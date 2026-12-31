@@ -556,28 +556,20 @@ async fn a_covered_or_clipped_target_is_refused_and_never_clicked() {
     ok_parts(run_op(&port, &tab, click_on("#plain")).await);
     assert!(read_until(&port, &tab, "log: plain").await);
     assert_refusal(&port, &tab, click_on("#covered"), "occluded").await;
-    assert_refusal(
-        &port,
-        &tab,
-        click_on("#clipped"),
-        "scrolled_not_in_viewport",
-    )
-    .await;
+    let clipped = click_on("#clipped");
+    assert_refusal(&port, &tab, clipped, "scrolled_not_in_viewport").await;
     ok_parts(run_op(&port, &tab, click_on("#flat")).await);
     // The hit test walks into shadow roots, open and closed: a free button there takes the click, a covered one does not.
-    for (label, reason) in [
-        ("Shadow free", None),
-        ("Shadow hid", Some("occluded")),
-        ("Shut inside", Some("occluded")),
-        ("Shut free", None),
-        ("Shut far", None),
+    for (label, expected) in [
+        ("Shadow free", "ok"),
+        ("Shadow hid", "occluded"),
+        ("Shut inside", "occluded"),
+        ("Shut free", "ok"),
+        ("Shut far", "ok"),
     ] {
         let target = ref_to(&port, &tab, label).await;
-        let clicked = run_op(&port, &tab, json!({"op": "click", "target": target})).await;
-        match reason {
-            Some(reason) => assert_eq!(refusal(clicked), reason, "{label}"),
-            None => drop(ok_parts(clicked)),
-        }
+        let click = json!({"op": "click", "target": target});
+        assert_outcomes(&port, &tab, [(click, expected)]).await;
     }
     // Whatever was refused would have logged its own name in between.
     assert!(read_until(&port, &tab, "log: plain flat free near far").await);
@@ -958,21 +950,15 @@ async fn a_drag_of_an_html5_source_drops_its_text_on_the_target() {
     let (_server, tab) = open_page(&port, DRAG_PAGE).await;
     let drag = |from: &str| json!({"op": "drag", "from": selector(from), "to": selector("#slot")});
     ok_parts(run_op(&port, &tab, drag("#card")).await);
-    assert!(
-        read_until(&port, &tab, "log: down1 start enter drop:card-1:0:uri=;").await,
-        "{}",
-        page_text(&port, &tab).await
-    );
+    let logged = read_until(&port, &tab, "log: down1 start enter drop:card-1:0:uri=;").await;
+    assert!(logged, "{}", page_text(&port, &tab).await);
     // Nothing is held or intercepted afterwards: an ordinary click works.
     ok_parts(run_op(&port, &tab, click_on("#after")).await);
     assert!(read_until(&port, &tab, "after-click").await);
     // The browser reports no drag for a source whose page cancels dragstart: its own text is dropped.
     ok_parts(run_op(&port, &tab, drag("#stuck")).await);
-    assert!(
-        read_until(&port, &tab, "drop:Card two:0:uri=;").await,
-        "{}",
-        page_text(&port, &tab).await
-    );
+    let logged = read_until(&port, &tab, "drop:Card two:0:uri=;").await;
+    assert!(logged, "{}", page_text(&port, &tab).await);
     port.shutdown().await;
 }
 
@@ -1043,25 +1029,20 @@ async fn text_goes_only_where_its_click_lands_and_the_focus_stays() {
     let Some(port) = port_or_skip() else { return };
     let (_server, tab) = open_page(&port, TYPING_PAGE).await;
     let shut = ref_to(&port, &tab, "Shut words").await;
-    for (op, target, reason) in [
-        ("type_text", selector("#covered"), Some("occluded")),
-        ("set_value", selector("#rich"), Some("occluded")),
-        ("type_text", selector("#robbed"), Some("focus_mismatch")),
-        ("set_value", selector("#robbedRich"), Some("focus_mismatch")),
-        ("type_text", selector("#behind"), Some("focus_mismatch")),
-        ("type_text", selector("#catcher"), None),
-        ("type_text", selector("#clipped"), None),
-        ("type_text", selector("#named"), None),
-        ("type_text", selector("#deep"), None),
-        ("type_text", shut, None),
-    ] {
-        let typed = json!({"op": op, "target": target, "text": "X"});
-        let outcome = run_op(&port, &tab, typed).await;
-        match reason {
-            Some(reason) => assert_eq!(refusal(outcome), reason, "{op} {target}"),
-            None => drop(ok_parts(outcome)),
-        }
-    }
+    let cases = [
+        ("type_text", selector("#covered"), "occluded"),
+        ("set_value", selector("#rich"), "occluded"),
+        ("type_text", selector("#robbed"), "focus_mismatch"),
+        ("set_value", selector("#robbedRich"), "focus_mismatch"),
+        ("type_text", selector("#behind"), "focus_mismatch"),
+        ("type_text", selector("#catcher"), "ok"),
+        ("type_text", selector("#clipped"), "ok"),
+        ("type_text", selector("#named"), "ok"),
+        ("type_text", selector("#deep"), "ok"),
+        ("type_text", shut, "ok"),
+    ]
+    .map(|(op, target, expected)| (json!({"op": op, "target": target, "text": "X"}), expected));
+    assert_outcomes(&port, &tab, cases).await;
     let typed = "log: catcher=X clipped=X named=X deep=X shutIn=X";
     assert!(read_until(&port, &tab, typed).await);
     port.shutdown().await;
@@ -1157,12 +1138,8 @@ inner.getElementById('deep').onclick = () => out.textContent += ' deep';
 #[tokio::test]
 async fn a_selector_falls_back_to_open_shadow_roots_and_same_origin_frames() {
     let Some(port) = port_or_skip() else { return };
-    let (_servers, address) = framed(
-        None,
-        PIERCE_PAGE,
-        r#"<body><button id="framed" onclick="parent.out.textContent+=' framed'">Framed</button></body>"#,
-    )
-    .await;
+    let inside = r#"<body><button id="framed" onclick="parent.out.textContent+=' framed'">Framed</button></body>"#;
+    let (_servers, address) = framed(None, PIERCE_PAGE, inside).await;
     let tab = open(&port, &address).await;
     for id in [".twice", "#deep", "#framed"] {
         let click = json!({"op": "click", "target": selector(id), "timeoutMs": 5000});
@@ -1213,15 +1190,12 @@ async fn ordinary_targets_still_take_clicks_and_drags_after_scrolling() {
 #[tokio::test]
 async fn a_selector_does_not_reach_into_a_frame_an_observation_withholds() {
     let Some(port) = port_or_skip() else { return };
-    let (servers, _) = framed(
-        None,
-        r#"<body><iframe src="/frame"></iframe><p>Page</p></body>"#,
-        r#"<body><button id="inside">Inside</button></body>"#,
-    )
-    .await;
+    let page = r#"<body><iframe src="/frame"></iframe><p>Page</p></body>"#;
+    let inside = r#"<body><button id="inside">Inside</button></body>"#;
+    let (servers, _) = framed(None, page, inside).await;
     for (host, wanted) in [
-        ("app.localhost", None),
-        ("login.localhost", Some("field_mismatch")),
+        ("app.localhost", "ok"),
+        ("login.localhost", "field_mismatch"),
     ] {
         let tab = open(&port, &format!("http://{host}:{}/", servers[0].port)).await;
         // Asked with evaluate: Chrome may count reading a frame's document as a side effect, which wait_for_function refuses.
@@ -1231,11 +1205,7 @@ async fn a_selector_does_not_reach_into_a_frame_an_observation_withholds() {
             value.is_some_and(|value| value.to_string().contains("frame-loaded"))
         });
         assert!(loaded.await, "{host}: the frame did not load");
-        let clicked = run_op(&port, &tab, click_on("#inside")).await;
-        match wanted {
-            None => drop(ok_parts(clicked)),
-            Some(reason) => assert_eq!(refusal(clicked), reason, "{host}"),
-        }
+        assert_outcomes(&port, &tab, [(click_on("#inside"), wanted)]).await;
     }
     port.shutdown().await;
 }
@@ -1258,10 +1228,8 @@ async fn a_checked_click_that_leaves_the_page_reads_nothing_from_the_next_one() 
     let set = json!({"op": "click", "target": selector("#box"), "checked": true});
     let value = ok_parts(run_op(&port, &tab, set).await).1.unwrap();
     assert_eq!(value["pressed"], json!(true), "{value}");
-    assert!(
-        value.get("checked").is_none() && value.get("suspected_noop").is_none(),
-        "{value}"
-    );
+    let claimed = value.get("checked").or(value.get("suspected_noop"));
+    assert!(claimed.is_none(), "{value}");
     assert!(read_until(&port, &tab, "Next").await);
     port.shutdown().await;
 }
@@ -1273,6 +1241,26 @@ struct DragBrowser {
     intercepts: bool,
     browser: std::sync::OnceLock<std::sync::Weak<crate::direct_cdp::browser::Browser>>,
     sent: std::sync::Mutex<Vec<String>>,
+}
+
+impl DragBrowser {
+    fn emit(&self, method: &str, params: Value) {
+        let browser = self.browser.get().and_then(std::sync::Weak::upgrade);
+        let target = CdpTarget::session("sess-1");
+        let method = method.to_owned();
+        let event = TransportEvent::Cdp {
+            target,
+            method,
+            params,
+        };
+        handle_transport_event(&browser.unwrap(), event);
+    }
+
+    fn navigate(&self, loader: &str) {
+        let frame =
+            json!({"id": "main-frame-1", "loaderId": loader, "url": "https://app.example/"});
+        self.emit("Page.frameNavigated", json!({"frame": frame}));
+    }
 }
 
 #[async_trait::async_trait]
@@ -1290,20 +1278,8 @@ impl CdpTransport for DragBrowser {
             "Input.dispatchMouseEvent"
                 if self.intercepts && params["buttons"] == 1 && params["type"] == "mouseMoved" =>
             {
-                let browser = self
-                    .browser
-                    .get()
-                    .and_then(std::sync::Weak::upgrade)
-                    .unwrap();
                 let data = json!({"items": [{"mimeType": "text/plain", "data": "card"}], "dragOperationsMask": 1});
-                handle_transport_event(
-                    &browser,
-                    TransportEvent::Cdp {
-                        target: CdpTarget::session("sess-1"),
-                        method: "Input.dragIntercepted".to_owned(),
-                        params: json!({"data": data}),
-                    },
-                );
+                self.emit("Input.dragIntercepted", json!({"data": data}));
                 Ok(json!({}))
             }
             "Input.dispatchDragEvent" if params["type"] == "dragOver" => Err(CdpError::Closed),
@@ -1312,6 +1288,16 @@ impl CdpTransport for DragBrowser {
                 message: "not found".to_owned(),
             }),
             "Page.createIsolatedWorld" => Ok(json!({"executionContextId": 9})),
+            "Runtime.callFunctionOn"
+                if params["functionDeclaration"]
+                    == crate::direct_cdp::scripts::SETTLE_TARGET_FN =>
+            {
+                // The page leaves while the last check before the input is on its way.
+                if params["arguments"][0]["value"]["last"] == true {
+                    self.navigate("loader-2");
+                }
+                Ok(json!({"result": {"value": "still"}}))
+            }
             "Runtime.callFunctionOn" => Ok(json!({"result": {"value": self.source}})),
             _ => Ok(json!({})),
         }
@@ -1325,7 +1311,11 @@ impl CdpTransport for DragBrowser {
 }
 
 /// Drags from one point to another in a page with that source; answers the outcome and what was sent.
-async fn drag_in(source: Value, intercepts: bool) -> (Value, Vec<String>) {
+fn point(x: i32) -> Value {
+    json!({"kind": "point", "point": {"x": x, "y": 10}})
+}
+
+async fn drag_in(from: Value, source: Value, intercepts: bool) -> (Value, Vec<String>) {
     let transport = Arc::new(DragBrowser {
         source,
         intercepts,
@@ -1344,8 +1334,8 @@ async fn drag_in(source: Value, intercepts: bool) -> (Value, Vec<String>) {
         deadline: Instant::now() + std::time::Duration::from_secs(10),
         frame: None,
     };
-    let point = |x: i32| json!({"kind": "point", "point": {"x": x, "y": 10}});
-    let request = json!({"from": point(10), "to": point(200)});
+    transport.navigate("loader-1");
+    let request = json!({"from": from, "to": point(200)});
     let outcome = run(&handle, "drag", request.as_object().unwrap(), &[]).await;
     let sent = transport.sent.lock().unwrap().clone();
     (outcome, sent)
@@ -1356,16 +1346,28 @@ async fn drag_in(source: Value, intercepts: bool) -> (Value, Vec<String>) {
 #[tokio::test]
 async fn nothing_is_pressed_when_the_browser_cannot_intercept_drags() {
     for source in [json!({"text": "card"}), Value::Null] {
-        let (outcome, sent) = drag_in(source.clone(), false).await;
+        let (outcome, sent) = drag_in(point(10), source.clone(), false).await;
         assert_eq!(outcome, refused("unsupported_op"), "{source}");
         assert!(!sent.iter().any(|m| m == "mousePressed"), "{sent:?}");
     }
 }
 
+#[tokio::test]
+async fn an_input_never_reaches_the_next_document() {
+    let target = json!({"kind": "ref", "elementRef": {"backendNodeId": 7}});
+    let (outcome, sent) =
+        drag_in(target, json!({"x": 10, "y": 10, "state": "visible"}), true).await;
+    assert_eq!(outcome["reason"], "stale_reference", "{outcome} {sent:?}");
+    assert!(
+        !sent.iter().any(|what| what.starts_with("mouse")),
+        "{sent:?}"
+    );
+}
+
 /// A drag that fails on its way to the drop is cancelled, and interception goes off after it.
 #[tokio::test]
 async fn an_intercepted_drag_that_never_drops_is_cancelled() {
-    let (outcome, sent) = drag_in(json!({"text": "card"}), true).await;
+    let (outcome, sent) = drag_in(point(10), json!({"text": "card"}), true).await;
     assert_eq!(outcome["kind"], "unknown");
     let end = &sent[sent.len() - 3..];
     assert_eq!(end, ["dragOver", "dragCancel", "Input.setInterceptDrags"]);
@@ -1458,13 +1460,13 @@ async fn a_waiting_click_by_ref_never_reaches_another_row_or_document() {
     let Some(port) = port_or_skip() else { return };
     let recycled = "document.querySelector('b').textContent = 'Eve'; cover.remove()";
     let renamed = "ann.textContent = 'Drop now'; cover.remove()";
-    for (change, by_ref, refused) in [
-        ("0", false, Some("occluded")),
-        ("cover.remove()", true, None),
-        (recycled, true, Some("stale_reference")),
-        (renamed, true, Some("stale_reference")),
-        (renamed, false, None),
-        ("location.search = 'next'", true, Some("stale_reference")),
+    for (change, by_ref, expected) in [
+        ("0", false, "occluded"),
+        ("cover.remove()", true, "ok"),
+        (recycled, true, "stale_reference"),
+        (renamed, true, "stale_reference"),
+        (renamed, false, "ok"),
+        ("location.search = 'next'", true, "stale_reference"),
     ] {
         let (_server, tab) = open_page(&port, COVERED_ROWS).await;
         let target = match by_ref {
@@ -1475,11 +1477,12 @@ async fn a_waiting_click_by_ref_never_reaches_another_row_or_document() {
         ok_parts(run_op(&port, &tab, later).await);
         let wait = if change == "0" { 600 } else { 5000 };
         let click = json!({"op": "click", "target": target, "timeoutMs": wait});
-        match refused {
-            Some(reason) => assert_refusal(&port, &tab, click, reason).await,
-            None => drop(ok_parts(run_op(&port, &tab, click).await)),
-        }
-        let log = refused.map_or("log: Ann", |_| "log:\"");
+        assert_outcomes(&port, &tab, [(click, expected)]).await;
+        let log = if expected == "ok" {
+            "log: Ann"
+        } else {
+            "log:\""
+        };
         assert!(read_until(&port, &tab, log).await, "{change}");
     }
     port.shutdown().await;
