@@ -5,8 +5,8 @@ use super::super::scripts;
 use super::super::tab::TabHandle;
 use super::checked;
 use super::dispatch::{
-    MAX_KEY_CHARS, MAX_TEXT_UNITS, active_text_translation, clear_and_insert, click_at, expired,
-    insert_rich_text, mouse, parse_modifiers, press_combo, viewport_center,
+    Keyboard, MAX_KEY_CHARS, MAX_TEXT_UNITS, active_text_translation, check_focus, click_at,
+    expired, input_kind, mouse, parse_modifiers, press_combo, viewport_center,
 };
 use super::landing::{Element, Landing, resolve_point, resolve_typed};
 use super::target::{Target, parse_target, resolve_element};
@@ -73,31 +73,32 @@ pub(super) async fn run_click(
     };
     let wait_until = deadline_with_timeout(handle, timeout_ms);
     let mut retry = super::super::ops::ActionabilityRetry::default();
-    // With `checked` the state is read first: a target that already matches is left alone.
-    let checkable = match want_checked {
-        None => None,
-        Some(_) if matches!(target, Target::Point(..) | Target::ScreenshotPoint(..)) => {
-            return refused("params_not_allowed");
-        }
-        Some(want) => {
-            let (on, id) = loop {
-                match resolve_element(handle, &target).await {
-                    Ok(found) => break found,
-                    Err(o)
-                        if timeout_ms.is_some()
-                            && is_not_yet_actionable(&o)
-                            && Instant::now() < wait_until =>
-                    {
-                        retry.pause(wait_until).await;
-                    }
-                    Err(o) => return o,
+    // Once a timed click found its node, a replacement matching the selector must not take its click.
+    let aimed = if timeout_ms.is_some() && matches!(target, Target::Selector(_)) {
+        loop {
+            match super::resolve_node(handle, &target).await {
+                Ok(id) => break Target::Ref(id),
+                Err(o) if is_not_yet_actionable(&o) && Instant::now() < wait_until => {
+                    retry.pause(wait_until).await;
                 }
-            };
-            match checked::find(handle, on, id, want).await {
-                Ok(found) => Some((found, want)),
-                Err(answer) => return answer,
+                Err(o) => return o,
             }
         }
+    } else {
+        target.clone()
+    };
+    let document = handle.with_tab(|tab| tab.doc_generation);
+    let checkable = if let Some(want) = want_checked {
+        let (on, id) = match resolve_element(handle, &aimed).await {
+            Ok(found) => found,
+            Err(o) => return o,
+        };
+        match checked::find(handle, on, id, want).await {
+            Ok(found) => Some((found, want)),
+            Err(answer) => return answer,
+        }
+    } else {
+        None
     };
     let click = Click {
         button,
@@ -105,24 +106,43 @@ pub(super) async fn run_click(
         modifiers: &modifiers,
         opens_chooser: false,
     };
-    loop {
-        match click.press(handle, &target, effect, None).await {
-            Ok(()) => break,
+    let landing = loop {
+        if handle.with_tab(|tab| tab.doc_generation) != document {
+            return effect.fail("stale_reference");
+        }
+        match resolve_point(handle, &aimed, Some(click.hit()), effect).await {
+            Ok(landing) => break landing,
             Err(o)
-                if timeout_ms.is_some()
-                    && !effect.started
-                    && is_not_yet_actionable(&o)
+                if !effect.started
+                    && timeout_ms.is_some()
+                    && o["reason"] == "field_mismatch"
                     && Instant::now() < wait_until =>
             {
                 retry.pause(wait_until).await;
             }
+            Err(o) if o["reason"] == "occluded" || o["reason"] == "scrolled_occluded" => {
+                if timeout_ms.is_none() || Instant::now() >= wait_until {
+                    return if effect.started {
+                        refused("scrolled_occluded")
+                    } else {
+                        o
+                    };
+                }
+                retry.pause(wait_until).await;
+            }
             Err(o) => return o,
         }
-    }
-    match checkable {
-        Some((found, want)) => found.settle(handle, &target, &click, want).await,
-        None => dispatched_ok(&handle.request_id, None),
-    }
+    };
+    super::super::witness::measure(handle, "click", async {
+        if let Err(o) = click.press_at(landing, effect).await {
+            return o;
+        }
+        match checkable {
+            Some((found, want)) => found.settle(handle, &target, &click, want).await,
+            None => dispatched_ok(&handle.request_id, None),
+        }
+    })
+    .await
 }
 
 pub(super) async fn run_hover(
@@ -167,8 +187,13 @@ pub(super) async fn focus_by_click(
     handle: &TabHandle,
     target: &Target,
     effect: &mut Effect,
-) -> Result<TabHandle, Value> {
+) -> Result<Keyboard, Value> {
     let landing = resolve_typed(handle, target, effect).await?;
+    if landing.element.is_some()
+        && input_kind(&landing.on, landing.element, true).await != Some(json!("pinned"))
+    {
+        return Err(effect.fail("field_mismatch"));
+    }
     if expired(handle) {
         return Err(effect.fail("expired"));
     }
@@ -179,16 +204,41 @@ pub(super) async fn focus_by_click(
     {
         return Err(lost_channel());
     }
-    // A dialog the click opened holds the page: no key is sent then, and the caller hears of the dialog.
-    let dialog = handle.with_tab(|t| t.dialog.is_some()) == Some(true);
-    if !dialog && !landing.holds_focus().await {
-        return Err(if expired(handle) {
-            lost_channel()
-        } else {
-            refused("focus_mismatch")
-        });
+    // A native field may take the focus on a later frame. A wrapper must also prove which control took it.
+    let until = (Instant::now() + std::time::Duration::from_millis(100)).min(handle.deadline);
+    loop {
+        if handle.with_tab(|t| t.dialog.is_some()) == Some(true) {
+            return Err(lost_channel());
+        }
+        // Coordinates name no node. A key or a clear at a point needs no text classification.
+        let translation = match landing.element {
+            Some(element) => active_text_translation(&landing.on, Some(element)).await,
+            None => None,
+        };
+        if landing.element.is_none() || translation.is_some() {
+            return Ok(Keyboard {
+                on: landing.on,
+                element: landing.element,
+                translation,
+            });
+        }
+        if Instant::now() >= until
+            || !matches!(
+                race_with_dialog(handle, async { Ok(landing.holds_focus().await) }).await,
+                Ok(Some(true))
+            )
+        {
+            return Err(if expired(handle) {
+                lost_channel()
+            } else {
+                refused("focus_mismatch")
+            });
+        }
+        tokio::time::sleep_until(
+            (Instant::now() + std::time::Duration::from_millis(25)).min(until),
+        )
+        .await;
     }
-    Ok(landing.on)
 }
 
 pub(super) async fn run_type_text(
@@ -208,24 +258,37 @@ pub(super) async fn run_type_text(
     if replace {
         return super::replace_field(handle, target, &text, effect).await;
     }
-    let mut on = handle.clone();
-    if let Some(target) = target {
-        on = match focus_by_click(handle, &target, effect).await {
-            Ok(on) => on,
+    let keyboard = match target {
+        Some(target) => match focus_by_click(handle, &target, effect).await {
+            Ok(focused) => focused,
             Err(o) => return o,
-        };
-    }
+        },
+        None => match active_text_translation(handle, None).await {
+            Some(translation) => Keyboard {
+                on: handle.clone(),
+                element: None,
+                translation: Some(translation),
+            },
+            None => return refused("unavailable"),
+        },
+    };
     if expired(handle) {
         return effect.fail("expired");
     }
-    let (translate_enter, translate_tab) = active_text_translation(&on).await;
-    match insert_rich_text(&on, &text, translate_enter, translate_tab).await {
+    if check_focus(&keyboard.on, keyboard.element).await.is_err() {
+        return refused("focus_mismatch");
+    }
+    match keyboard.insert(&text).await {
         Ok(()) => dispatched_ok(&handle.request_id, None),
         Err(_) => lost_channel(),
     }
 }
 
-pub(super) async fn run_press_key(handle: &TabHandle, request: &Map<String, Value>) -> Value {
+pub(super) async fn run_press_key(
+    handle: &TabHandle,
+    request: &Map<String, Value>,
+    effect: &mut Effect,
+) -> Value {
     let key = request.get("key").and_then(Value::as_str);
     let modifiers = parse_modifiers(request.get("modifiers"));
     let (Some(key), Some(modifiers)) = (key, modifiers) else {
@@ -234,10 +297,25 @@ pub(super) async fn run_press_key(handle: &TabHandle, request: &Map<String, Valu
     if key.is_empty() || key.chars().count() > MAX_KEY_CHARS || key_def(key).is_none() {
         return refused("params_not_allowed");
     }
+    let (on, element) = match request.get("target") {
+        None => (handle.clone(), None),
+        Some(raw) => {
+            let Some(target) = parse_target(Some(raw)) else {
+                return refused("params_not_allowed");
+            };
+            match focus_by_click(handle, &target, effect).await {
+                Ok(focused) => (focused.on, focused.element),
+                Err(outcome) => return outcome,
+            }
+        }
+    };
     if expired(handle) {
-        return refused("expired");
+        return effect.fail("expired");
     }
-    match press_combo(handle, key, &modifiers).await {
+    if check_focus(&on, element).await.is_err() {
+        return refused("focus_mismatch");
+    }
+    match press_combo(&on, key, &modifiers, element).await {
         Ok(()) => dispatched_ok(&handle.request_id, None),
         Err(_) => lost_channel(),
     }
@@ -290,11 +368,15 @@ async fn replace_text(
     translation: Option<(bool, bool)>,
     effect: &mut Effect,
 ) -> Value {
-    let on = match focus_by_click(handle, target, effect).await {
-        Ok(on) => on,
+    let mut keyboard = match focus_by_click(handle, target, effect).await {
+        Ok(focused) => focused,
         Err(o) => return o,
     };
-    match clear_and_insert(&on, text, translation).await {
+    if check_focus(&keyboard.on, keyboard.element).await.is_err() {
+        return refused("focus_mismatch");
+    }
+    keyboard.translation = translation.or(keyboard.translation);
+    match keyboard.clear_and_insert(text).await {
         Ok(()) => dispatched_ok(&handle.request_id, None),
         Err(_) => lost_channel(),
     }

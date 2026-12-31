@@ -37,9 +37,13 @@ const PAGES: Record<string, string> = {
     <div id="bar">Header</div>${list(3)}${COUNT_CLICKS}`,
   "/selection": `<!doctype html><input id="text" value="one two"><textarea id="area">one two</textarea>
     <input id="mail" type="email" value="one@two.kr"><input id="num" type="number" value="1234"><input id="day" type="date" value="2026-12-27">`,
-  "/typing": `<!doctype html><body style="margin:0"><input id="covered"><input id="other" style="position:fixed;z-index:1;top:200px">
+  "/typing": `<!doctype html><body style="margin:0"><input id="covered"><input id="other" style="position:fixed;z-index:1;top:80px;right:0;width:30px">
     <div id="modal" role="dialog" style="position:fixed;inset:0 0 auto;height:60px;background:#ccc"></div>
     <div style="margin-top:80px"><input id="robbed" onfocus="other.focus()"><div id="robbedRich" contenteditable onfocus="other.focus()">rich</div></div>
+    <label id="redirect"><input onfocus="other.focus()"></label><span id="wrap"><input id="inner"></span>
+    <label id="reassign" for="inner" onclick="this.htmlFor='other'; other.focus()">Change field</label>
+    <span id="ambiguous"><input><input></span><button id="steal" onclick="other.focus()">Redirect</button>
+    <iframe style="display:block" srcdoc="<input id=framed><input id=away onfocus='parent.other.focus()'>"></iframe><textarea id="leaves" onkeydown="other.focus()"></textarea>
     <div style="position:relative"><input id="named" style="width:200px"><label for="named" style="position:absolute;left:0;top:0;width:200px;height:20px">Name</label></div>
     <div class="CodeMirror" style="position:relative;height:60px;background:#eee" onmousedown="event.preventDefault(); requestAnimationFrame(() => clipped.focus())"><div style="overflow:hidden;position:relative;width:3px;height:0"><textarea id="clipped" style="position:absolute;width:30px;height:16px"></textarea></div></div>
     <div class="monaco-editor" style="position:relative;height:60px"><textarea id="catcher" style="position:absolute;left:9px;top:9px;z-index:-1"></textarea>
@@ -150,12 +154,16 @@ describe("Desktop actions on real Chrome", { skip: TEST_CHROME === undefined ? "
 
   it("types only where the focusing click lands and the focus stays", async () => {
     await tab.open("/typing");
-    for (const [id, reason] of [["covered", "occluded"], ["robbed", "focus_mismatch"], ["robbedRich", "focus_mismatch"]] as const) {
+    for (const [id, reason] of [["covered", "occluded"], ["robbed", "focus_mismatch"], ["robbedRich", "focus_mismatch"], ["redirect", "focus_mismatch"], ["away", "focus_mismatch"]] as const) {
       for (const op of ["type_text", "set_value"]) assert.deepEqual(await tab.run(op, { target: css(`#${id}`), text: "X" }), { kind: "refused", reason }, `${op} ${id}`);
     }
+    for (const id of ["steal", "ambiguous", "redirect", "reassign"]) assert.deepEqual(await tab.run("press_key", { target: css("#" + id), key: "a" }), { kind: "refused", reason: "focus_mismatch" }, id);
     assert.equal(tab.sent.some((each) => /insertText|KeyEvent/.test(each.method)), false);
-    for (const id of ["catcher", "clipped", "named", "deep"]) assert.equal((await tab.run("type_text", { target: css(`#${id}`), text: "X" })).kind, "ok", id);
-    assert.deepEqual(await tab.evaluate("edits"), ["catcher", "clipped", "named", "deep"]);
+    for (const id of ["catcher", "clipped", "named", "deep", "wrap", "framed"]) assert.equal((await tab.run("type_text", { target: css(`#${id}`), text: "X" })).kind, "ok", id);
+    assert.deepEqual(await tab.evaluate("edits"), ["catcher", "clipped", "named", "deep", "inner"]);
+    assert.equal(await tab.evaluate("document.querySelector('iframe').contentDocument.querySelector('input').value"), "X");
+    assert.deepEqual(await tab.run("type_text", { target: css("#leaves"), text: "a\nsecond" }), { kind: "unknown", reason: "lost_channel" });
+    assert.equal(await tab.evaluate("other.value"), "");
   });
 
   it("does not scroll a page behind a modal, and refuses when no scroll frees the target", async () => {

@@ -32,6 +32,7 @@ export interface DomSettleResult {
 }
 
 export interface ActionProbeOptions {
+  readonly focus?: { readonly key: string; readonly pin: boolean };
   readonly backendNodeId?: number;
   readonly frameId?: string;
   readonly readDialog?: boolean;
@@ -124,7 +125,7 @@ export function createWitnessActions(ctx: ActionContext): {
       const navPhase = toAutomationNavState(checked.state.navStatus, checked.state).phase;
       let target: ActionProbeResult["target"];
       if (!isDialogOpen && options?.backendNodeId !== undefined && Number.isSafeInteger(options.backendNodeId) && options.backendNodeId > 0 && ctx.tabs.probeElementState) {
-        const probed = await ctx.tabs.probeElementState(ref.tabId, options.backendNodeId, options.frameId);
+        const probed = await ctx.tabs.probeElementState(ref.tabId, options.backendNodeId, options.frameId, options.focus);
         if (probed !== null && typeof probed === "object") target = probed;
       }
       const dialogOpen = options?.readDialog && ctx.tabs.hasOpenDialog ? isDialogOpen : undefined;

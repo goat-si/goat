@@ -59,6 +59,13 @@ struct Click<'a> {
 }
 
 impl Click<'_> {
+    fn hit(&self) -> HitTest<'_> {
+        HitTest {
+            button: self.button,
+            file_input: self.opens_chooser,
+        }
+    }
+
     /// Clicks the target where it takes the click, or refuses.
     async fn press(
         &self,
@@ -67,18 +74,18 @@ impl Click<'_> {
         effect: &mut Effect,
         retry: Option<(&checked::Checkable, bool)>,
     ) -> Result<(), Value> {
-        let hit = HitTest {
-            button: self.button,
-            file_input: self.opens_chooser,
-        };
-        let Landing { on, x, y, element } =
-            resolve_point(handle, target, Some(hit), effect).await?;
+        let landing = resolve_point(handle, target, Some(self.hit()), effect).await?;
         if let Some((check, want)) = retry
-            && !check.still_needed(&on, element, want).await
+            && !check.still_needed(&landing.on, landing.element, want).await
         {
             return Err(effect.fail("field_mismatch"));
         }
-        if expired(handle) {
+        self.press_at(landing, effect).await
+    }
+
+    async fn press_at(&self, landing: Landing, effect: &mut Effect) -> Result<(), Value> {
+        let Landing { on, x, y, .. } = landing;
+        if expired(&on) {
             return Err(effect.fail("expired"));
         }
         effect.started = true;
@@ -219,7 +226,7 @@ async fn replace_field(
     let sent = async {
         // Some editors cancel an insert of nothing.
         if text.is_empty() {
-            press_combo(&on, "Backspace", &[]).await
+            press_combo(&on, "Backspace", &[], Some(element)).await
         } else {
             dispatch(&on, "Input.insertText", json!({"text": text})).await
         }
@@ -263,7 +270,7 @@ pub(crate) async fn run(
         "hover" => actions::run_hover(handle, request, &mut effect).await,
         "type_text" => actions::run_type_text(handle, request, &mut effect).await,
         "paste" => paste(handle, request, &mut effect).await,
-        "press_key" => actions::run_press_key(handle, request).await,
+        "press_key" => actions::run_press_key(handle, request, &mut effect).await,
         "scroll" => actions::run_scroll(handle, request, &mut effect).await,
         "set_value" => actions::run_set_value(handle, request, &mut effect).await,
         "select" => actions::run_select(handle, request).await,
@@ -279,3 +286,68 @@ use {dispatch::parse_modifiers, tokio::time::Instant};
 #[cfg(test)]
 #[path = "ops_input_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[tokio::test]
+async fn keyboard_and_click_wait_for_the_named_control() {
+    use super::test_support::*;
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(html(r#"<!doctype html><body style="margin:0">
+        <button id="behind">Behind</button><div role="dialog" style="position:fixed;inset:0 0 auto;height:45px">Sign in</div>
+        <div style="margin-top:80px"><input id="other" oninput="out.textContent='wrong'">
+        <label id="reassign" for="leaves" onclick="this.htmlFor='other';other.focus()">Change field</label>
+        <label id="redirect"><input onfocus="other.focus()"></label><span id="wrap"><input oninput="out.textContent+=this.value"></span></div>
+        <textarea id="leaves" onkeydown="other.focus()"></textarea><textarea id="asks" onkeydown="confirm('Continue?')"></textarea><p id="out">got:</p>
+        <div style="position:relative;margin-top:150vh"><button id="late" onclick="this.animate([], 450).finished.then(() => next.hidden=false)">Ready</button><button id="next" hidden>Next</button>
+        <div id="cover" style="position:absolute;inset:0">Loading</div></div>
+        <script>addEventListener('scroll', () => requestAnimationFrame(() => cover.remove()), {once:true})</script>"#)).await;
+    let tab = open(&port, &server.url("/")).await;
+    let act = async |op: &str, selector: &str| {
+        let text = if matches!(selector, "#leaves" | "#asks") {
+            "a\nsecond"
+        } else {
+            "x"
+        };
+        let args = json!({"tabRef":tab, "target":{"kind":"selector", "selector":selector}, "key":"a", "text":text, "timeoutMs":1000});
+        port.dispatch_for_test(
+            thread().as_str(),
+            op,
+            selector,
+            args.as_object().unwrap(),
+            soon(),
+        )
+        .await
+    };
+    for op in ["type_text", "press_key"] {
+        assert_eq!(
+            act(op, "#redirect").await,
+            refused("focus_mismatch"),
+            "{op}"
+        );
+        assert_eq!(act(op, "#wrap").await["kind"], "ok", "{op}");
+    }
+    assert!(read_until(&port, &tab, "got:x").await);
+    assert_eq!(
+        act("type_text", "#reassign").await,
+        refused("focus_mismatch")
+    );
+    assert_eq!(act("click", "#behind").await, refused("occluded"));
+    let late = act("click", "#late").await;
+    assert_eq!(late["kind"], "ok");
+    assert!(!late.to_string().contains("observed:dom_mutated"));
+    assert_eq!(act("click", "#next").await["kind"], "ok");
+    assert_eq!(act("type_text", "#leaves").await, lost_channel());
+    assert!(read_until(&port, &tab, "got:x").await);
+    // An interrupted edit holds the tab until the agent observes it.
+    let observe = || send(&port, json!({"op":"observe", "tabRef":tab}));
+    ok_parts(observe().await);
+    let interrupted =
+        tokio::time::timeout(std::time::Duration::from_secs(5), act("type_text", "#asks")).await;
+    assert_eq!(interrupted.unwrap(), lost_channel());
+    assert_eq!(
+        ok_parts(observe().await).1.unwrap()["dialog"]["type"],
+        "confirm"
+    );
+    ok_parts(send(&port, json!({"op":"dialog", "tabRef":tab, "accept":false})).await);
+    port.shutdown().await;
+}

@@ -38,7 +38,7 @@ const PAGE = `<!doctype html>
   <label class="row"><input type="checkbox" id="linked"><a class="art" href="#terms">Terms</a></label>
   <label class="row"><input type="checkbox" id="off" disabled><span class="art">Off</span></label>
   <div class="row"><input type="checkbox" id="foreign"><label class="art" for="inside">Other control</label></div>
-  <div class="row"><button id="quiet" type="button" class="art">Quiet</button><div id="cover" class="art">Loading</div></div>
+  <div class="row" style="margin-top:150vh"><button id="quiet" type="button" class="art">Quiet</button><div id="cover" class="art">Loading</div></div>
   <script>
     document.getElementById("toggle").addEventListener("click", function () {
       var modal = document.createElement("div");
@@ -298,10 +298,10 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
   });
 
   it("does not count a layer that went away before the click as the click's effect", async () => {
-    // A wait installs the witness, and the 700 ms below outlast the page's own late insert, so the page is quiet when the click starts.
+    // The first hit test cannot see the layer. Only scrolling the button into view starts its removal.
     await timedWait({ target: { kind: "selector", selector: "#quiet" } });
     // discipline-allow: test-fixed-sleep the page removes its own cover later; the click waits for that with timeoutMs
-    await cdp?.send("Runtime.evaluate", { expression: `new Promise((r) => setTimeout(r, 700)).then(() => { setTimeout(() => document.getElementById("cover").remove(), 250); })`, awaitPromise: true });
+    await cdp?.send("Runtime.evaluate", { expression: `new Promise((r) => setTimeout(r, 700)).then(() => addEventListener("scroll", () => setTimeout(() => document.getElementById("cover").remove(), 250), { once: true }))`, awaitPromise: true });
     const clicked = await run("click", { target: { kind: "selector", selector: "#quiet" }, timeoutMs: 5_000 });
     assert.equal(clicked.kind, "ok", JSON.stringify(clicked));
     assert.ok(!(verdict(clicked)?.evidence ?? []).includes("observed:dom_mutated"), JSON.stringify(verdict(clicked)));
