@@ -16,24 +16,31 @@ use std::time::{Duration, Instant};
 
 use curve25519_dalek::scalar::Scalar;
 use goat2_pen_proto::identity::{PenIdentity, fill_random};
+use goat2_pen_proto::noise::MAX_PLAINTEXT;
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 use zeroize::Zeroizing;
 
 use super::auth::BridgeSecret;
 use super::ipc::ensure_secure_run_dir;
 
 mod cpace;
+mod session;
 
 use cpace::Cpace;
 
 /// The WebSocket subprotocol, and the CPace channel identifier.
 pub const PROTOCOL: &str = "goat2-chrome.1";
+/// The largest message of the protocol: a full Noise record.
+pub const MAX_MESSAGE_BYTES: usize = MAX_PLAINTEXT + 16;
+/// From accepting a connection to its first frame for the broker.
+pub const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long an unused code works.
 pub const CODE_TTL: Duration = Duration::from_secs(180);
 /// Pen's client list limit, so that every paired browser also fits a relay registration.
 pub const MAX_BROWSERS: usize = 8;
 
+const MAX_SESSIONS: usize = 16;
 /// 32 characters without I, O, 0 and 1.
 const CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -50,6 +57,13 @@ pub enum Closed {
     Version = 4426,
     Busy = 4429,
     BridgeDown = 4503,
+}
+
+/// What a transport sends for [WsBridge::serve].
+#[derive(Debug)]
+pub enum Outgoing {
+    Message(Vec<u8>),
+    Close(Closed),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +86,21 @@ struct State {
     browsers: Vec<PairedBrowser>,
 }
 
+impl PairedBrowser {
+    /// The same key in the same extension and profile.
+    fn is(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.extension_id == other.extension_id
+            && self.instance_id == other.instance_id
+    }
+}
+
+impl State {
+    fn admits(&self, run: u64, browser: &PairedBrowser) -> bool {
+        self.enabled && self.run == run && self.browsers.iter().any(|b| b.is(browser))
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Saved {
@@ -88,6 +117,8 @@ pub struct WsBridge {
     /// Held for every write of the settings file.
     saving: Mutex<()>,
     code: Mutex<Option<(Zeroizing<String>, Instant)>>,
+    failures: Mutex<(Instant, u32)>,
+    sessions: Semaphore,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -130,6 +161,8 @@ impl WsBridge {
             state: watch::Sender::new(state),
             saving: Mutex::new(()),
             code: Mutex::new(None),
+            failures: Mutex::new((Instant::now(), 0)),
+            sessions: Semaphore::new(MAX_SESSIONS),
         })
     }
 

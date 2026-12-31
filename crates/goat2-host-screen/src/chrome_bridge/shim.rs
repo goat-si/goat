@@ -395,7 +395,7 @@ pub async fn run_shim_loop<F>(
     }
 }
 
-async fn connect_and_auth_ipc(
+pub(super) async fn connect_and_auth_ipc(
     data_dir: &Path,
     extension_origin: &str,
 ) -> Result<super::ipc::IpcStream, &'static str> {
