@@ -372,6 +372,17 @@ async fn an_unattested_screen_names_its_cause_to_the_agent() {
         refused.message()
     );
     assert!(!refused.message().contains(BUBBLE));
+
+    let mut gap = chat();
+    gap["surfaceAttested"] = json!(false);
+    gap["surfaceGaps"] = json!([BUBBLE, "window_position_unproven"]);
+    gap["secureScreenDetected"] = json!(true);
+    gap["privacyCurtainActive"] = json!(true);
+    let err = phone(vec![gap]).observe().await.unwrap_err();
+    assert_eq!(err.code(), "surface_metadata_invalid");
+    assert_eq!(err.detail().unwrap().as_str(), "security_finding_reported");
+    assert!(err.message().contains("window position"));
+    assert!(!err.message().contains(BUBBLE));
 }
 
 fn picture(red: u8) -> String {

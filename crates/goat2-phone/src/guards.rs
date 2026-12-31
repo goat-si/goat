@@ -56,7 +56,7 @@ pub(crate) use goat_links::{
 pub use pause_fence::PauseFence;
 pub use policy::*;
 pub(crate) use surface_cause::{
-    FOREGROUND_MISMATCH_KEY, cause_of, malformed_field, security_finding_cause,
+    FOREGROUND_MISMATCH_KEY, cause_of, malformed_field, security_finding_cause, window_gap,
 };
 pub use surface_cause::{SurfaceCause, surface_cause, surface_field};
 pub use surface_leak::{

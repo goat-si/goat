@@ -1,6 +1,4 @@
-//! Long text through phone.type on an iOS Simulator (#7409). The driver types printable ASCII key by
-//! key, and above about 30 characters it cannot confirm the result: it empties the field and answers
-//! with an unknown outcome. Every fill replaces what the field holds.
+//! Simulator before alpha.30, with a dropped Cmd+V at the 32-byte boundary (#7409).
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,8 +13,7 @@ use super::*;
 
 const DEVICE: &str = "sim-1";
 const APP: &str = "si.goat.goat2.mobile.dev";
-/// The longest text the driver confirms in the report.
-const DRIVER_LIMIT: usize = 30;
+const DRIVER_LIMIT: usize = 31;
 
 /// What goes wrong on the phone, counted in pieces sent after the first.
 #[derive(Clone, Copy, PartialEq)]
@@ -34,6 +31,8 @@ enum Fault {
     HangsAt(usize),
     /// The focus goes to a second field after this many pieces. It holds the same text already.
     TwinField,
+    ConflictingFocus,
+    LostFocusAfter(usize),
     /// The text shows up in a field of another place after this many pieces.
     MovesAsideAfter(usize),
     /// Another app with the same field comes to the front as soon as the first piece is in.
@@ -81,8 +80,18 @@ impl Sim {
             })
         };
         let mut elements = vec![field("@e1", x, 200.0)];
+        // The daemon serializes only positive focus. A lost focus has no key at all.
+        if self.filled && !matches!(self.fault, Fault::LostFocusAfter(n) if after(n)) {
+            elements[0]["focused"] = json!(true);
+        }
         if self.fault == Fault::TwinField {
             elements.push(field("@e2", x, 300.0));
+        }
+        if self.fault == Fault::ConflictingFocus {
+            let mut other = field("@e2", x, 300.0);
+            other["value"] = json!("");
+            other["focused"] = json!(true);
+            elements.push(other);
         }
         json!({
             "deviceId": DEVICE, "platform": self.platform, "orientation": "portrait",
@@ -317,11 +326,12 @@ async fn a_pairing_link_is_typed_whole() {
 
 #[tokio::test]
 async fn every_length_around_the_limit_arrives() {
-    for length in [1, 24, 30, 31, 38, 48, 49, 72] {
+    for length in [1, 24, 30, 31, 32, 38, 48, 49, 72] {
         let phone = phone_on("ios_simulator", Fault::None);
         let text: String = ('a'..='z').cycle().take(length).collect();
         phone.type_text(&text).await.unwrap();
         assert_eq!(phone.field(), text, "{length}");
+        assert_eq!(phone.sent().len() == 1, length <= DRIVER_LIMIT, "{length}");
     }
 }
 
@@ -377,7 +387,13 @@ async fn the_rest_never_goes_to_an_app_or_a_password_screen_that_came_up() {
 /// Text in some field is not proof that the field it belongs to has it, nor that this one has the focus.
 #[tokio::test]
 async fn the_rest_goes_only_to_the_field_that_got_the_beginning() {
-    for (fault, sent) in [(Fault::TwinField, 1), (Fault::MovesAsideAfter(1), 2)] {
+    for (fault, sent) in [
+        (Fault::TwinField, 1),
+        (Fault::ConflictingFocus, 1),
+        (Fault::LostFocusAfter(0), 1),
+        (Fault::LostFocusAfter(1), 2),
+        (Fault::MovesAsideAfter(1), 2),
+    ] {
         let phone = phone_on("ios_simulator", fault);
         let stopped = phone.type_text(&pairing_link()).await.unwrap_err();
         assert_eq!(stopped.code(), "text_not_confirmed");
