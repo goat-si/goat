@@ -287,57 +287,53 @@ async fn b6_rich_editor_file_chooser_canvas_dpr_and_lit_shadow_dom() {
     let Some(port) = port_or_skip() else { return };
     let (_server, tab) = open_page(&port, B6_PAGE).await;
 
+    let ok = async |op: Value| {
+        ok_parts(run_op(&port, &tab, op).await)
+            .1
+            .unwrap_or_default()
+    };
+
     // 1. Lit nested Shadow DOM + <slot> + fallback + <canvas> role in observe() and read_page().
-    let (_, obs_val) = ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await);
-    let obs = obs_val.unwrap();
-    let els = obs["elements"].as_array().unwrap();
-    assert!(
-        els.iter().any(|e| e["role"] == "canvas"),
-        "expected canvas role in observe: {els:?}"
-    );
+    let obs = ok(json!({"op": "observe"})).await;
+    let find = |key: &str, wanted: &str| {
+        let found = obs["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e[key] == wanted);
+        found.unwrap_or_else(|| panic!("no {key} {wanted}: {obs}"))
+    };
+    let at =
+        |e: &Value| json!({"kind": "ref", "elementRef": {"backendNodeId": e["backendNodeId"]}});
+    find("role", "canvas");
     let read = page_text(&port, &tab).await;
-    assert!(read.contains("Nested Shadow Heading"), "{read}");
-    assert!(read.contains("Slotted Light Text"), "{read}");
-    assert!(read.contains("Bare Slotted Text"), "{read}");
-    assert!(read.contains("Fallback Slot Text"), "{read}");
+    for shown in [
+        "Nested Shadow Heading",
+        "Slotted Light Text",
+        "Bare Slotted Text",
+        "Fallback Slot Text",
+    ] {
+        assert!(read.contains(shown), "{shown}: {read}");
+    }
     assert!(!read.contains("Hidden Slot Text"), "{read}");
 
     // Bare slotted text node has bounds and clicking it does not crash center_by_id.js or latch unknown_effect.
-    let slotted_text_el = els
-        .iter()
-        .find(|e| e["text"].as_str() == Some("Bare Slotted Text"))
-        .expect("bare slotted text element");
-    assert!(slotted_text_el.get("bounds").is_some(), "{slotted_text_el}");
-    ok_parts(run_op(&port, &tab, json!({"op": "click", "target": {"kind": "ref", "elementRef": {"backendNodeId": slotted_text_el["backendNodeId"]}}})).await);
+    let slotted = find("text", "Bare Slotted Text");
+    assert!(slotted.get("bounds").is_some(), "{slotted}");
+    ok(json!({"op": "click", "target": at(slotted)})).await;
 
     // Closed-shadow non-editable button refuses set_value with field_mismatch without mutating.
-    let closed_btn = els
-        .iter()
-        .find(|e| e["name"] == "Closed Only Btn" || e["text"] == "Closed Only Btn")
-        .expect("closed shadow button");
-    let closed =
-        json!({"kind": "ref", "elementRef": {"backendNodeId": closed_btn["backendNodeId"]}});
-    let nope = json!({"op": "set_value", "target": closed, "text": "nope"});
+    let nope =
+        json!({"op": "set_value", "target": at(find("name", "Closed Only Btn")), "text": "nope"});
     assert_eq!(refusal(run_op(&port, &tab, nope).await), "field_mismatch");
 
     // 2. ContentEditable rich editor: set_value clears "old" and replaces via real Enter/Tab + NFC Korean.
-    let nfd_korean: String = "한글".nfd().collect();
-    let rich_text = format!("alpha\n\t{nfd_korean}");
-    ok_parts(
-        run_op(
-            &port,
-            &tab,
-            json!({"op": "set_value", "target": selector("#rich"), "text": rich_text}),
-        )
-        .await,
-    );
+    let rich_text = format!("alpha\n\t{}", "한글".nfd().collect::<String>());
+    ok(json!({"op": "set_value", "target": selector("#rich"), "text": rich_text})).await;
     let after_rich = page_text(&port, &tab).await;
     assert!(after_rich.contains("keys:Enter,Tab"), "{after_rich}");
     assert!(after_rich.contains("한글"), "{after_rich}");
-    assert!(
-        !after_rich.contains("old"),
-        "expected old text cleared: {after_rich}"
-    );
+    assert!(!after_rich.contains("old"), "{after_rich}");
 
     // 3. Page.fileChooserOpened deterministic button upload + post-click single-file mismatch settles as unknown/lost_channel.
     let tmp = tempfile::tempdir().unwrap();
@@ -369,49 +365,28 @@ async fn b6_rich_editor_file_chooser_canvas_dpr_and_lit_shadow_dom() {
         matches!(multi_after_click, ScreenTabOutcome::Unknown { .. }),
         "post-click multi-file mismatch must settle unknown, got {multi_after_click:?}"
     );
-    let _ = ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await);
-
-    let single_ok = upload(json!([f1.to_string_lossy()])).await;
-    assert!(
-        matches!(single_ok, ScreenTabOutcome::Ok { .. }),
-        "{single_ok:?}"
-    );
+    ok(json!({"op": "observe"})).await;
+    ok_parts(upload(json!([f1.to_string_lossy()])).await);
     assert!(read_until(&port, &tab, "files:report.txt").await);
 
     // 5. Screenshot returns DPR/scale metadata (scale = pixelWidth / cssWidth) and screenshot-space click maps onto canvas.
-    let (_, shot_val) = ok_parts(send(&port, json!({"op": "screenshot", "tabRef": tab})).await);
-    let shot = shot_val.unwrap();
-    let pw = shot["pixelWidth"].as_u64().unwrap_or(0);
-    let cw = shot["cssWidth"].as_f64().unwrap_or(0.0);
-    assert!(pw > 0 && cw > 0.0, "{shot}");
-    assert!(shot["dpr"].as_f64().unwrap_or(0.0) > 0.0, "{shot}");
+    let shot = ok(json!({"op": "screenshot"})).await;
+    let size = |key: &str| shot[key].as_f64().unwrap_or(0.0);
+    for key in ["pixelWidth", "cssWidth", "dpr", "pageScaleFactor"] {
+        assert!(size(key) > 0.0, "{key}: {shot}");
+    }
+    let scale = size("scale");
     assert!(
-        shot["pageScaleFactor"].as_f64().unwrap_or(0.0) > 0.0,
+        (scale - size("pixelWidth") / size("cssWidth")).abs() < 0.01,
         "{shot}"
     );
-    let scale = shot["scale"].as_f64().unwrap_or(1.0);
-    assert!(
-        (scale - (pw as f64 / cw)).abs() < 0.01,
-        "scale={scale}, pw={pw}, cw={cw}"
-    );
     // Canvas sits at CSS (320..520, 10..110); click CSS (420, 60) via screenshot pixels (420 * scale, 60 * scale).
-    ok_parts(
-        run_op(
-            &port,
-            &tab,
-            json!({
-                "op": "click", "target": {
-                    "kind": "point",
-                    "point": {
-                        "x": (420.0 * scale).round() as i32,
-                        "y": (60.0 * scale).round() as i32,
-                        "coordinateSpace": "screenshot"
-                    }
-                }
-            }),
-        )
-        .await,
+    let (x, y) = (
+        (420.0 * scale).round() as i32,
+        (60.0 * scale).round() as i32,
     );
+    let point = json!({"x": x, "y": y, "coordinateSpace": "screenshot"});
+    ok(json!({"op": "click", "target": {"kind": "point", "point": point}})).await;
     assert!(page_text(&port, &tab).await.contains("canvas:420,60"));
 
     port.shutdown().await;
@@ -767,6 +742,29 @@ async fn a_left_click_passes_through_a_label_or_an_editor_and_a_right_one_does_n
     port.shutdown().await;
 }
 
+/// Runs each op and compares its outcome: ok, "differs" when the field holds something else, or the reason.
+async fn assert_outcomes(
+    port: &crate::direct_cdp::port::DirectCdpTabPort,
+    tab: &Value,
+    cases: impl IntoIterator<Item = (Value, &'static str)>,
+) {
+    let mut wrong = Vec::new();
+    for (op, expected) in cases {
+        let outcome = serde_json::to_value(run_op(port, tab, op.clone()).await).unwrap();
+        let differs = outcome["value"]["matches"] == json!(false);
+        let said = outcome["reason"].as_str().or(outcome["kind"].as_str());
+        if said.filter(|_| !differs).unwrap_or("differs") != expected {
+            wrong.push(format!("{op}: {outcome}, not {expected}"));
+        }
+        // An unknown outcome holds the tab until it is observed.
+        let (_, seen) = ok_parts(run_op(port, tab, json!({"op": "observe"})).await);
+        if seen.is_some_and(|seen| !seen["dialog"].is_null()) {
+            ok_parts(run_op(port, tab, json!({"op": "dialog", "accept": true})).await);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 const LISTS: &str = r#"<!doctype html><p id="out">log:</p>
 <select id="off" disabled><option>a</option></select>
 <select id="many" multiple><option>x</option><option disabled>y</option><optgroup disabled label="G"><option>g</option></optgroup><option>z</option></select>
@@ -791,7 +789,7 @@ async fn select_refuses_what_is_unclear_and_reports_what_the_page_did() {
     let Some(port) = port_or_skip() else { return };
     let (_server, tab) = open_page(&port, LISTS).await;
     let decomposed: String = "한국".nfd().collect();
-    for (id, choice, expected) in [
+    let cases = [
         ("#off", json!({"value": "a"}), "field_mismatch"),
         ("#many", json!({"value": "y"}), "field_mismatch"),
         ("#many", json!({"value": "g"}), "field_mismatch"),
@@ -825,20 +823,13 @@ async fn select_refuses_what_is_unclear_and_reports_what_the_page_did() {
         ("#shuts", json!({"value": "b"}), "lost_channel"),
         ("#asks", json!({"value": "b"}), "lost_channel"),
         ("#asksLate", json!({"value": "b"}), "lost_channel"),
-    ] {
-        let mut op = json!({"op": "select", "target": selector(id)});
-        op.as_object_mut()
-            .unwrap()
-            .extend(choice.as_object().unwrap().clone());
-        let outcome = serde_json::to_value(run_op(&port, &tab, op).await).unwrap();
-        let said = outcome["reason"].as_str().or(outcome["kind"].as_str());
-        assert_eq!(said, Some(expected), "{id} {choice}");
-        // An unknown outcome holds the tab until it is observed.
-        ok_parts(run_op(&port, &tab, json!({"op": "observe"})).await);
-        if id.starts_with("#asks") {
-            ok_parts(run_op(&port, &tab, json!({"op": "dialog", "accept": true})).await);
-        }
-    }
+    ];
+    let cases = cases.map(|(id, mut op, expected)| {
+        op["op"] = json!("select");
+        op["target"] = selector(id);
+        (op, expected)
+    });
+    assert_outcomes(&port, &tab, cases).await;
     let log = "log: many=0,3 one=1 one=2 one=4 gone=1 veiled=1 anew=1 speaks=1 reused=1 back=1 later=1 asksLate=1";
     let text = page_text(&port, &tab).await;
     assert!(text.contains(log) && !text.contains("shuts="), "{text}");
@@ -872,8 +863,7 @@ document.addEventListener('input', (e) => out.textContent += ' ' + e.target.id +
 async fn replace_writes_the_whole_field_or_says_that_it_did_not() {
     let Some(port) = port_or_skip() else { return };
     let (_server, tab) = open_page(&port, FIELDS).await;
-    let mut wrong = Vec::new();
-    for (id, text, expected) in [
+    let cases = [
         ("#ads", "new", "ok"),
         ("#plain", "new", "ok"),
         ("#plain", "", "ok"),
@@ -906,24 +896,15 @@ async fn replace_writes_the_whole_field_or_says_that_it_did_not() {
         ("#turns", "new", "redaction_refused"),
         ("#moves", "new", "focus_mismatch"),
         ("#asks", "new", "lost_channel"),
-    ] {
-        let op = json!({"op": "type_text", "target": selector(id), "text": text, "replace": true});
-        let outcome = serde_json::to_value(run_op(&port, &tab, op).await).unwrap();
-        let differs = outcome["value"]["matches"] == json!(false);
-        let said = if differs {
-            Some("differs")
-        } else {
-            outcome["reason"].as_str().or(outcome["kind"].as_str())
-        };
-        if said != Some(expected) {
-            wrong.push(format!("{id} {text:?}: {said:?}, not {expected}"));
-        }
-        ok_parts(run_op(&port, &tab, json!({"op": "observe"})).await);
-        if id == "#asks" {
-            ok_parts(run_op(&port, &tab, json!({"op": "dialog", "accept": true})).await);
-        }
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
+    ];
+    let cases = cases.map(|(id, text, expected)| {
+        let target = selector(id);
+        (
+            json!({"op": "type_text", "target": target, "text": text, "replace": true}),
+            expected,
+        )
+    });
+    assert_outcomes(&port, &tab, cases).await;
     let text = page_text(&port, &tab).await;
     for wrote in [
         "plain=new",
@@ -961,8 +942,7 @@ const show = () => Array.from(document.querySelectorAll('input:not([type=checkbo
 async fn paste_goes_in_once_or_says_that_it_did_not() {
     let Some(port) = port_or_skip() else { return };
     let (_server, tab) = open_page(&port, PASTES).await;
-    let mut wrong = Vec::new();
-    for (id, html, expected) in [
+    let cases = [
         ("#plain", false, "ok"),
         ("", false, "ok"),
         ("#takes", false, "ok"),
@@ -979,23 +959,16 @@ async fn paste_goes_in_once_or_says_that_it_did_not() {
         ("#box", false, "field_mismatch"),
         ("#go", false, "field_mismatch"),
         ("#asks", false, "lost_channel"),
-    ] {
-        let mut op =
-            json!({"op": "paste", "text": if html { "<b>X</b>y" } else { "X" }, "html": html});
+    ];
+    let cases = cases.map(|(id, html, expected)| {
+        let text = if html { "<b>X</b>y" } else { "X" };
+        let mut op = json!({"op": "paste", "text": text, "html": html});
         if !id.is_empty() {
             op["target"] = selector(id);
         }
-        let outcome = serde_json::to_value(run_op(&port, &tab, op).await).unwrap();
-        let said = outcome["reason"].as_str().or(outcome["kind"].as_str());
-        if said != Some(expected) {
-            wrong.push(format!("{id}: {said:?}, not {expected}"));
-        }
-        ok_parts(run_op(&port, &tab, json!({"op": "observe"})).await);
-        if id == "#asks" {
-            ok_parts(run_op(&port, &tab, json!({"op": "dialog", "accept": true})).await);
-        }
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
+        (op, expected)
+    });
+    assert_outcomes(&port, &tab, cases).await;
     let read = json!({"op": "evaluate", "expression": "out.textContent + ' ' + show()"});
     let (_, value) = ok_parts(run_op(&port, &tab, read).await);
     let text = value.unwrap().to_string();
