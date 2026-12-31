@@ -504,6 +504,10 @@ impl SubagentTracker {
                 ..ToolState::default()
             });
         merged.merge(update);
+        if crate::items::is_plain_driver(&self.driver) {
+            (merged.is_screen, merged.is_code_run) = (false, false);
+            merged.is_unresolved_goat_call = false;
+        }
         if merged.is_screen || merged.is_unresolved_goat_call {
             self.held_tools.remove(&id);
             let mut projected = update.clone();

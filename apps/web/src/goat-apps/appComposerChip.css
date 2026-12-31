@@ -1,0 +1,22 @@
+.goat-composer-app-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: .375rem;
+  max-width: 100%;
+  padding: .25rem .5rem;
+  border-radius: var(--radius-mark);
+  background: var(--surface-code-well);
+  color: var(--fg-muted);
+  font-size: max(12px, .75rem);
+  line-height: 1rem;
+  transition: background-color 90ms ease-out;
+}
+.goat-composer-app-chip:hover { background: var(--surface-row-hover); transition-duration: 0ms; }
+.goat-composer-app-chip span:nth-of-type(2) { color: var(--fg-primary); }
+.goat-composer-app-chip span:nth-of-type(3) { color: var(--fg-faint); max-width: 14rem; }
+.goat-composer-app-chip button {
+  display: grid; place-items: center; flex: none; cursor: pointer; background: transparent;
+  color: var(--fg-faint); border: none; border-radius: var(--radius-mark); width: 1rem; height: 1rem;
+}
+.goat-composer-app-chip button:hover { background: var(--surface-row-selected); color: var(--fg-primary); }
+.goat-composer-app-chip button:focus-visible { outline: 2px solid var(--goat2-focus-ring); }

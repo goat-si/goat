@@ -11,6 +11,7 @@ import type { PreviewFrameEvent } from "@goat2/contracts-rs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 delete (window as { goat2Desktop?: unknown }).goat2Desktop;
+HTMLImageElement.prototype.decode = async () => {};
 if (typeof globalThis.ResizeObserver === "undefined") {
   globalThis.ResizeObserver = class {
     observe() {}

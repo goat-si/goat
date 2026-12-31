@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as NodeVm from "node:vm";
 import { decideFrame, prepareCaptureRedaction, CAPTURE_TEXT_BUDGET_BYTES } from "./CaptureRedaction.ts";
+import { recordingOverlay } from "./recordingOverlay.ts";
 import { captureRedactionPage, type CollectedFrame, type FrameVerification } from "./captureRedactionPage.ts";
 import { PreviewCaptureRedactionError } from "./ManagerErrors.ts";
 import { makeFakeCdp, type FakeFrame, TOP_FRAME } from "../test-fixtures/captureTestkit.ts";
@@ -612,13 +613,8 @@ describe("captureRedactionPage in-page false-positive fixes and security invaria
       getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1", overflowX: "visible", overflowY: "visible", overflow: "visible" }),
     };
     sandbox["globalThis"] = sandbox;
-    const installer = NodeVm.runInNewContext(`(${captureRedactionPage.toString()})`, sandbox) as (
-      showAttr: string,
-      maskAttr: string,
-      key: string,
-      live: boolean,
-    ) => boolean;
-    assert.equal(installer("data-show", "data-mask", "liveKey", true), true);
+    const install = `(${captureRedactionPage})("data-show", "data-mask", "liveKey", {overlay: ${recordingOverlay}, signalPrivate() {}})`;
+    assert.equal(NodeVm.runInNewContext(install, sandbox), true);
     assert.equal(attachedShadowMode, "closed", "live recording overlay MUST use closed ShadowRoot");
     assert.equal(docElChildren.length, 1, "overlay host attaches to documentElement, never body");
     const helper = sandbox["liveKey"] as {

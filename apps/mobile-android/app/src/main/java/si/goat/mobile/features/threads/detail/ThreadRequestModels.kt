@@ -55,6 +55,10 @@ data class ThreadPendingHandoffRequest(
     val expiresAt: String? = null,
     val opened: Boolean = false,
     val humanDetails: ThreadHandoffHumanDetails? = null,
+    /** Why only a person can do it, in the word of the host. */
+    val need: String? = null,
+    /** The agent's browser tab that waits for the person. */
+    val tabId: String? = null,
     val isSignIn: Boolean = false,
     val isAppRequest: Boolean = false,
     val apps: List<String> = emptyList(),

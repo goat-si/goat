@@ -380,6 +380,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         remote_bots: false,
         remote_routines: false,
         remote_secrets: false,
+        vault_items: false,
         remote_fleet_routing: false,
         remote_usage_ledger: false,
         checkpoint_revert_markers: false,

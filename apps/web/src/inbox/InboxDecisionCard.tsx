@@ -7,6 +7,8 @@ import { Button } from "../components/ui/button";
 import { Kbd } from "../components/ui/kbd";
 import { ChevronRightIcon } from "../components/solar";
 import { markdownProseDirection, textDirection } from "@goat2/client/text-direction";
+import { useTextSecretCheck } from "../composer/useTextSecretCheck.tsx";
+import { destinationOfThread } from "../composer/composerSecretScope.ts";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { unlessChanged, useKeptText } from "../ui-state/keptText.ts";
@@ -23,6 +25,43 @@ export function OptionRadio({ checked }: { readonly checked: boolean }) {
     >
       {checked ? <span className="size-2 rounded-full bg-foreground" /> : null}
     </span>
+  );
+}
+
+/** The box for an answer in the person's own words. */
+function OwnAnswer({ decision, check, text, disabled, canSubmit }: {
+  readonly decision: InboxDecisionView;
+  readonly check: ReturnType<typeof useTextSecretCheck<void>>;
+  readonly text: string;
+  readonly disabled: boolean;
+  readonly canSubmit: boolean;
+}) {
+  const t = useWebT();
+  const { bar, box, write, send } = check;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <label className="sr-only" htmlFor={`inbox-decision-input-${decision.requestId}`}>
+        {t("inbox.decision.freeTextLabel")}
+      </label>
+      {bar}
+      <textarea
+        ref={box}
+        id={`inbox-decision-input-${decision.requestId}`}
+        data-inbox-free-text=""
+        value={text}
+        disabled={disabled}
+        placeholder={t(decision.options.length > 0 ? "inbox.decision.freeTextPlaceholder" : "inbox.question.freeTextPlaceholder")}
+        onChange={(event) => write(event.target.value)}
+        onKeyDown={(event) => {
+          if (!event.metaKey && !event.ctrlKey && isImeComposingEvent(event)) return;
+          if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && canSubmit) {
+            event.preventDefault();
+            send();
+          }
+        }}
+        className="goat2-inbox-textarea"
+      />
+    </div>
   );
 }
 
@@ -103,6 +142,14 @@ export function DecisionCardBody({
       void submit({ outcome: "decided", optionId: selectedOptionId });
     }
   };
+
+  const check = useTextSecretCheck({
+    text: customText,
+    setText: (next) => keep({ optionId: next.trim().length > 0 ? null : selectedOptionId, text: next }),
+    canSend: () => canSubmit,
+    send: handleSubmit,
+    destination: destinationOfThread(threadId, machine),
+  });
 
   const fullPrompt = decision.context ? `${decision.title}\n\n${decision.context}` : decision.title;
   const promptDir = markdownProseDirection(fullPrompt);
@@ -228,34 +275,7 @@ export function DecisionCardBody({
           ) : null}
 
           {decision.allowFreeText ? (
-            <div className="flex flex-col gap-1.5">
-              <label className="sr-only" htmlFor={`inbox-decision-input-${decision.requestId}`}>
-                {t("inbox.decision.freeTextLabel")}
-              </label>
-              <textarea
-                id={`inbox-decision-input-${decision.requestId}`}
-                data-inbox-free-text=""
-                value={customText}
-                disabled={disabled || submitting}
-                placeholder={
-                  decision.options.length > 0
-                    ? t("inbox.decision.freeTextPlaceholder")
-                    : t("inbox.question.freeTextPlaceholder")
-                }
-                onChange={(event) => {
-                  const next = event.target.value;
-                  keep({ optionId: next.trim().length > 0 ? null : selectedOptionId, text: next });
-                }}
-                onKeyDown={(event) => {
-                  if (!event.metaKey && !event.ctrlKey && isImeComposingEvent(event)) return;
-                  if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && canSubmit) {
-                    event.preventDefault();
-                    handleSubmit();
-                  }
-                }}
-                className="goat2-inbox-textarea"
-              />
-            </div>
+            <OwnAnswer decision={decision} check={check} text={customText} disabled={disabled || submitting} canSubmit={canSubmit} />
           ) : null}
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
@@ -275,7 +295,7 @@ export function DecisionCardBody({
               variant="default"
               data-inbox-submit=""
               disabled={!canSubmit}
-              onClick={handleSubmit}
+              onClick={() => check.send()}
             >
               {submitting ? t("ux.decision.submitting") : t("ux.decision.submitAnswer")}
             </Button>

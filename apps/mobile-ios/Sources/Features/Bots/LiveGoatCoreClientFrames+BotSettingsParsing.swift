@@ -331,7 +331,7 @@ struct LiveBotPoolOwner: Equatable, Sendable {
     let poolMainBotID: String?
 
     var isRemoteHub: Bool { poolMainNodeID != nil }
-    var wireExpectedPoolOwner: [String: Any] {
+    var wireExpectedPoolOwner: [String: String] {
         ["clusterId": clusterID, "nodeId": nodeID, "generation": generation, "rosterRevision": rosterRevision]
     }
     func contains(botID: String) -> Bool { roster.values.contains(botID) }

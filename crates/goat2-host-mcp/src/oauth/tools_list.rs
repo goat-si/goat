@@ -30,9 +30,29 @@ enum Failure {
     Other(String),
 }
 
-struct Session {
-    id: Option<String>,
+/// What the requests of an open session name.
+#[derive(Clone)]
+pub(crate) struct Session {
+    pub(crate) id: Option<String>,
     version: String,
+}
+
+/// Why a server opened no session.
+pub(crate) enum Unopened {
+    Unreachable,
+    /// It answered with this HTTP status.
+    Status(u16),
+    Other(String),
+}
+
+impl From<Unopened> for String {
+    fn from(why: Unopened) -> Self {
+        match why {
+            Unopened::Unreachable => "Upstream MCP handshake failed.".to_owned(),
+            Unopened::Status(status) => format!("Upstream initialize returned HTTP {status}."),
+            Unopened::Other(message) => message,
+        }
+    }
 }
 
 /// The `tools/list` answer, with every page's tools in `result.tools`. `authorization` is the whole
@@ -138,11 +158,11 @@ async fn list_all(
     )))
 }
 
-async fn initialize(
+pub(crate) async fn initialize(
     client: &reqwest::Client,
     url: &url::Url,
     authorization: &str,
-) -> Result<Session, String> {
+) -> Result<Session, Unopened> {
     let body = json!({
         "jsonrpc": "2.0",
         "id": INIT_ID,
@@ -153,24 +173,22 @@ async fn initialize(
             "clientInfo": {"name": "GOAT", "version": env!("CARGO_PKG_VERSION")}
         }
     });
-    let failed = |_| "Upstream MCP handshake failed.".to_owned();
+    let failed = |_| Unopened::Unreachable;
     let resp = post(client, url, authorization, None, &body)
         .await
         .map_err(failed)?;
     if !resp.status().is_success() {
-        return Err(format!(
-            "Upstream initialize returned HTTP {}.",
-            resp.status().as_u16()
-        ));
+        return Err(Unopened::Status(resp.status().as_u16()));
     }
     let id = resp
         .headers()
         .get("mcp-session-id")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    let answer = read_answer(resp, INIT_ID).await?;
+    let answer = read_answer(resp, INIT_ID).await.map_err(Unopened::Other)?;
     if answer.get("error").is_some() {
-        return Err("Upstream initialize returned a JSON-RPC error.".to_owned());
+        let message = "Upstream initialize returned a JSON-RPC error.".to_owned();
+        return Err(Unopened::Other(message));
     }
     let version = answer
         .pointer("/result/protocolVersion")
@@ -206,7 +224,7 @@ async fn end_session(
     }
 }
 
-async fn post(
+pub(crate) async fn post(
     client: &reqwest::Client,
     url: &url::Url,
     authorization: &str,
@@ -231,7 +249,7 @@ async fn post(
 
 /// The JSON-RPC answer to `id`. An event stream is read only until that answer arrives, since a
 /// server may keep the stream open.
-async fn read_answer(mut resp: reqwest::Response, id: &str) -> Result<Value, String> {
+pub(crate) async fn read_answer(mut resp: reqwest::Response, id: &str) -> Result<Value, String> {
     let is_stream = resp
         .headers()
         .get(header::CONTENT_TYPE)
@@ -265,11 +283,11 @@ async fn read_answer(mut resp: reqwest::Response, id: &str) -> Result<Value, Str
             .ok_or_else(|| "Upstream MCP stream ended without an answer.".to_owned());
     }
     let value: Value = serde_json::from_slice(&bytes)
-        .map_err(|_| "Upstream tools/list returned non-JSON body.".to_owned())?;
+        .map_err(|_| "Upstream MCP server returned non-JSON body.".to_owned())?;
     if answers(&value, id) {
         Ok(value)
     } else {
-        Err("Upstream tools/list response failed JSON-RPC 2.0 id check.".to_owned())
+        Err("Upstream MCP response failed JSON-RPC 2.0 id check.".to_owned())
     }
 }
 

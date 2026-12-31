@@ -7,12 +7,8 @@ import type { ComposerContextRecord, QuotedMessage } from "@goat2/contracts-rs";
 import { shortcutLabelForCommand } from "../keybindings";
 import { isMacPlatform } from "../lib/utils";
 import { useResolvedKeybindings } from "../keybindingsStore.ts";
-import {
-  areContextRecordsEqual,
-  extractContextRecordsFromMarkdown,
-  mergeContextRecords,
-  pruneStaleTabContextRecords,
-} from "./composerContextRecords.ts";
+import { areContextRecordsEqual, pruneStaleTabContextRecords } from "./composerContextRecords.ts";
+import { contextRecordsForSend } from "./contextRecordsForSend.ts";
 import {
   composerDraftKeyForThread,
   getComposerDraft,
@@ -50,6 +46,7 @@ import {
 } from "./promptStashStore.ts";
 import { recordUnlessSecret } from "./composerSecretUi.ts";
 import type { ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
+import { clearAppChips, setActiveAppDraft, useHasAppChips, withAppChips } from "../goat-apps/deferredApps.ts";
 
 export interface ThreadComposerState {
   readonly draftKey: string;
@@ -148,6 +145,7 @@ export function useThreadComposerState(input: {
   const historyScopeKey = explicitDraftKey ?? threadId;
   const chatKey = input.chatKey ?? historyScopeKey;
   const persisted = useComposerDraft(draftKey);
+  const hasAppChips = useHasAppChips(draftKey);
   const { text: draft, largePastes, contextRecords } = persisted;
 
   const draftRef = useRef(draft);
@@ -163,6 +161,7 @@ export function useThreadComposerState(input: {
   const deferReleasesRef = useRef(deferReleases);
   // ratchet-allow react-effect-hooks -- useLatestRef's commit-time write for refs the handlers below also write ahead of a render
   useInsertionEffect(() => {
+    setActiveAppDraft(draftKey);
     draftRef.current = draft;
     pastesRef.current = largePastes;
     contextRecordsRef.current = contextRecords;
@@ -298,29 +297,21 @@ export function useThreadComposerState(input: {
     uploadedPasteChipIds?: ReadonlySet<string>,
   ) => {
     const base = textOverride ?? draftRef.current;
-    return expandCapabilityChipsForSend(
+    return withAppChips(draftKey, expandCapabilityChipsForSend(
       expandComposerPayload(base, pastesRef.current, uploadedPasteChipIds),
-    );
+    ));
   };
 
   const snapshotForSend = () => {
-    const liveText =
-      !suspendedRef.current && editorRef.current
-        ? editorRef.current.getValue()
-        : draftRef.current;
-    const liveRecords =
-      !suspendedRef.current && editorRef.current
-        ? editorRef.current.getContextRecords()
-        : [];
+    const editor = suspendedRef.current ? null : editorRef.current;
+    const liveText = editor ? editor.getValue() : draftRef.current;
+    const liveRecords = editor ? editor.getContextRecords() : [];
     const savedRecords =
       getComposerDraft(draftKey).contextRecords ?? contextRecordsRef.current;
-    const prunedSaved = pruneStaleTabContextRecords(liveText, savedRecords);
-    const fallbackRecords = extractContextRecordsFromMarkdown(liveText, prunedSaved);
-    const mergedRecords = mergeContextRecords(liveRecords, fallbackRecords);
     return {
       text: liveText,
       largePastes: pastesRef.current,
-      contextRecords: mergedRecords,
+      contextRecords: contextRecordsForSend(liveText, liveRecords, savedRecords),
       // From the store, as the text is: a pick made just before Enter counts.
       botTarget: botTargets ? getComposerDraft(draftKey).botTarget ?? null : null,
       quotedMessage: getComposerDraft(draftKey).quotedMessage ?? null,
@@ -423,6 +414,7 @@ export function useThreadComposerState(input: {
     if (nextText === "") {
       clearLiveEditorIfMatching();
     }
+    clearAppChips(draftKey);
   };
 
   const recordSent = (prompt: string, createdThreadKey?: string, keepInHistory = true) => {
@@ -523,7 +515,7 @@ export function useThreadComposerState(input: {
 
   if (stashEntries.length === 0 && stashMenuOpen) setStashMenuOpen(false);
 
-  const hasContent = draft.trim().length > 0 || largePastes.length > 0;
+  const hasContent = draft.trim().length > 0 || largePastes.length > 0 || hasAppChips;
 
   return {
     draftKey,

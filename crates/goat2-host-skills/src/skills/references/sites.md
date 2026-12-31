@@ -44,6 +44,12 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
   - `await tab.fillCard(secretRef, target?)`
 - For SSO/OAuth redirects, passkeys, 2FA/MFA challenges, or unshared credentials, ask the person to complete sign-in directly in the browser and re-observe once they hand control back.
 
+## Replacing and pasting text
+
+- `await tab.type(text, target, { replace: true })` replaces what the field holds. A result with `matches: false` means the page cut or formatted the text, so read the field before you go on. Code editors are refused; click into them and type.
+- `await tab.paste(text, target?, { html: true })` hands the page a paste with your text. It goes in at the caret, after a click on the target when you name one, and the text already there stays. Use it for long or formatted text in rich editors. An editor that does not handle a paste itself gets the plain text only. It neither reads nor changes the person's clipboard.
+- Both also work on locators: `tab.getByLabel("Title").type(text, { replace: true })`.
+
 ## File uploads
 
 - Supply absolute file paths directly with `await tab.upload(target, ["/abs/path/to/file"])`.

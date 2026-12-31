@@ -1,6 +1,7 @@
-//! Images and videos an aside CLI turn left in the artifacts folder of its session.
+//! Images and videos an aside CLI turn left in the artifacts folder of its session, and the images it displayed.
 //!
-//! The CLI prints text only. Nothing else of Aside's data folder is opened here.
+//! The CLI prints text only. Nothing else of Aside's data folder is opened here. The folder of displayed images
+//! also holds saved command output, so only the files the CLI names are opened there and it is never listed.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -9,12 +10,12 @@ use std::time::{Duration, SystemTime};
 
 #[cfg(unix)]
 use goat2_engine_api::tool_media::anchored;
-use goat2_engine_api::tool_media::image_mime_for_name;
+use goat2_engine_api::tool_media::{image_mime_for_name, is_plain_name};
 use serde_json::{Value, json};
 
 use crate::config::AsideAcpConfig;
 use crate::local_models::account_folder;
-use crate::media::{Image, ImageBudget, MAX_IMAGE_BYTES, tool_content};
+use crate::media::{Image, ImageBudget, MAX_IMAGE_BYTES, MAX_IMAGES, tool_content};
 
 /// Most entries read of one folder.
 const MAX_ENTRIES: usize = 65_536;
@@ -67,8 +68,9 @@ impl ArtifactWatch {
             .join(account)
             .join("sessions");
         let resumed = resumed.filter(|id| is_session_id(id)).map(|id| {
-            let folder = sessions.join(id).join("artifacts");
-            (id.to_owned(), Listing::before(&folder))
+            let listing = session_folder(&sessions, id)
+                .map(|folder| Listing::before(&folder.join("artifacts")));
+            (id.to_owned(), listing.unwrap_or_default())
         });
         Some(Self {
             sessions,
@@ -78,7 +80,7 @@ impl ArtifactWatch {
     }
 
     /// The updates that show what the turn added or changed. Empty without any.
-    pub(crate) fn updates(self, session_id: &str) -> Vec<Value> {
+    pub(crate) fn updates(&self, session_id: &str) -> Vec<Value> {
         let content = self.new_content(session_id);
         if content.is_empty() {
             return Vec::new();
@@ -101,18 +103,48 @@ impl ArtifactWatch {
         ]
     }
 
-    fn new_content(self, session_id: &str) -> Vec<Value> {
-        if !is_session_id(session_id) {
+    /// The images the CLI says it saved what this session displayed to, as far as they are new, with their paths.
+    pub(crate) fn displayed(&self, session_id: &str, paths: Vec<String>) -> Vec<(String, Image)> {
+        let mut budget = ImageBudget::default();
+        let Some(session) = session_folder(&self.sessions, session_id) else {
             return Vec::new();
-        }
-        let path = self.sessions.join(session_id).join("artifacts");
+        };
+        let read = |path: &Path| {
+            let name = path.file_name()?.to_str()?;
+            let folder = path.parent()?.parent()?;
+            let ours = path.parent()?.file_name()? == ".internal"
+                && folder.file_name() == session.file_name()
+                && folder.parent()?.canonicalize().ok()? == self.sessions;
+            // Another name is a file the agent saved there itself, without displaying it.
+            let displayed = name.starts_with("repl-display-") && is_plain_name(name);
+            if !ours || !displayed || image_mime_for_name(name).is_none() {
+                return None;
+            }
+            let folder = Folder::open(&session.join(".internal")).ok()?;
+            let is_new = folder.stamp(name)?.changed >= self.started.checked_sub(TIME_SLACK)?;
+            is_new.then(|| folder.read_image(name)).flatten()
+        };
+        let images = paths.into_iter().take(MAX_IMAGES).filter_map(|path| {
+            let image = read(Path::new(&path))?;
+            budget.admit(image.bytes.len()).ok()?;
+            Some((path, image))
+        });
+        images.collect()
+    }
+
+    fn new_content(&self, session_id: &str) -> Vec<Value> {
+        let Some(session) = session_folder(&self.sessions, session_id) else {
+            return Vec::new();
+        };
+        let path = session.join("artifacts");
         let Ok(folder) = Folder::open(&path) else {
             return Vec::new();
         };
         // Without a list for this very session, only the times tell what is new.
-        let before = match self.resumed {
+        let none = Listing::default();
+        let before = match &self.resumed {
             Some((id, listing)) if id == session_id => listing,
-            _ => Listing::default(),
+            _ => &none,
         };
         let since = self.started.checked_sub(TIME_SLACK);
         let mut new: Vec<(String, Stamp)> = Listing::read(&folder)
@@ -315,6 +347,41 @@ fn is_video(name: &str) -> bool {
                 .iter()
                 .any(|known| extension.eq_ignore_ascii_case(known))
     })
+}
+
+/// The one folder of a session, named by its id or by a date, "_" and the id.
+fn session_folder(sessions: &Path, id: &str) -> Option<PathBuf> {
+    if !is_session_id(id) {
+        return None;
+    }
+    let mut found = std::fs::read_dir(sessions).ok()?.filter_map(|entry| {
+        let name = entry.ok()?.file_name().into_string().ok()?;
+        let start = name.strip_suffix(id)?;
+        let is_date =
+            |date: &str| date.len() == 10 && date.chars().all(|c| c.is_ascii_digit() || c == '-');
+        (start.is_empty() || start.strip_suffix('_').is_some_and(is_date)).then_some(name)
+    });
+    let name = found.next()?;
+    found.next().is_none().then(|| sessions.join(name))
+}
+
+/// Whether the file at an absolute path is still the one that was there at that time. Nothing is opened, as macOS
+/// may ask the person when a program opens one of their folders.
+pub(crate) fn is_unchanged(path: &str, since: SystemTime) -> bool {
+    let path = Path::new(path);
+    let Ok(meta) = path.symlink_metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    let changed = {
+        use std::os::unix::fs::MetadataExt;
+        let nanos = i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec());
+        let nanos = u64::try_from(nanos).ok();
+        nanos.map(|nanos| SystemTime::UNIX_EPOCH + Duration::from_nanos(nanos))
+    };
+    #[cfg(not(unix))]
+    let changed = meta.modified().ok().max(meta.created().ok());
+    path.is_absolute() && meta.is_file() && changed.is_some_and(|changed| changed <= since)
 }
 
 fn is_session_id(id: &str) -> bool {

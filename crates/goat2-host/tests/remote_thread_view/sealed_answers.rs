@@ -587,13 +587,22 @@ async fn a_browser_that_the_host_cannot_place_cannot_pick_a_saved_item() {
     asked.mesh.close().await;
 }
 
+fn page_login() -> serde_json::Value {
+    json!({"origin": "https://login.example", "username": "ann", "password": SECRET_CANARY})
+}
+
+fn new_key() -> serde_json::Value {
+    json!({"name": "NEW_KEY", "content": {"type": "api_key", "value": SECRET_CANARY}})
+}
+
 #[tokio::test]
 async fn only_a_person_uses_the_vault_commands() {
     let asked = asked_for(Some("https://shop.example")).await;
     let id = asked.save_item().await;
     let ask = async |sender, kind: &str| {
         let frame = json!({"type": kind, "reqId": "r", "clientRequestId": "c", "id": id, "field": "value",
-            "threadId": asked.thread, "value": SECRET_CANARY, "patch": {"agentAccess": "auto_use"}});
+            "threadId": asked.thread, "value": SECRET_CANARY, "patch": {"agentAccess": "auto_use"},
+            "password": SECRET_CANARY, "login": page_login(), "replace": false, "item": new_key()});
         let frame = serde_json::from_value::<ClientFrame>(frame).unwrap();
         let host = &asked.mesh.b.host;
         match frame.is_local_window_vault() {
@@ -602,25 +611,23 @@ async fn only_a_person_uses_the_vault_commands() {
         }
     };
     let (window, own_phone) = (SealedSender::LocalWindow, phone(OWN_PHONE, 3));
+    let (web, refused_here) = (SealedSender::WebSession, "not_allowed");
+    let confirm = "confirmation_required";
     for (sender, kind, reason) in [
-        (
-            SealedSender::WebSession,
-            "update_secret_metadata",
-            "not_allowed",
-        ),
+        (web.clone(), "update_secret_metadata", "not_allowed"),
+        (web, "create_vault_item", "not_allowed"),
+        (SealedSender::Browser, "change_vault_password", refused_here),
+        (own_phone.clone(), "save_vault_login", "not_allowed"),
+        (own_phone.clone(), "check_vault_login", "not_allowed"),
         (SealedSender::Browser, "list_vault_audit", "not_allowed"),
         (own_phone.clone(), "reveal_secret_field", "not_allowed"),
         (own_phone.clone(), "unlock_vault", "not_allowed"),
         // This computer cannot ask the person to confirm yet.
-        (
-            window.clone(),
-            "reveal_secret_field",
-            "confirmation_required",
-        ),
-        (window.clone(), "unlock_vault", "confirmation_required"),
+        (window.clone(), "reveal_secret_field", confirm),
+        (window.clone(), "unlock_vault", confirm),
         // Nothing could unlock a Vault without a passphrase again.
         (window.clone(), "lock_vault", "not_available"),
-        (window, "hold_composer_secret", "not_available"),
+        (window.clone(), "hold_composer_secret", "not_available"),
     ] {
         let refused = ask(sender, kind).await.unwrap_err();
         assert_eq!(refused.reason, reason, "{kind}");
@@ -631,14 +638,38 @@ async fn only_a_person_uses_the_vault_commands() {
     let history = ask(own_phone, "list_vault_audit").await.unwrap();
     let history = json!(history.vault.unwrap());
     assert_eq!(history["entries"][0]["action"], "changed", "{history}");
+    for (kind, answer) in [
+        (
+            "check_vault_login",
+            json!({"type": "login_state", "state": "new"}),
+        ),
+        (
+            "save_vault_login",
+            json!({"type": "login_saved", "outcome": "created"}),
+        ),
+        (
+            "check_vault_login",
+            json!({"type": "login_state", "state": "same"}),
+        ),
+    ] {
+        let reply = ask(window.clone(), kind).await.unwrap();
+        assert_eq!(json!(reply.vault.unwrap()), answer);
+    }
+    let created = ask(phone(OWN_PHONE, 3), "create_vault_item").await.unwrap();
+    let created = json!(created.secret.unwrap());
+    assert_eq!(created["vault"]["itemKind"], "api_key");
+    assert!(!created.to_string().contains(SECRET_CANARY), "{created}");
     asked.mesh.close().await;
 }
 
 /// Every frame about secrets, with the reason an agent run gets. A new frame fails here until it is added.
-const SECRET_FRAMES: [(&str, &str); 18] = [
+const SECRET_FRAMES: [(&str, &str); 22] = [
     ("answer_secret_envelope", "not_available"),
     ("answer_secret_request", "not_allowed"),
+    ("change_vault_password", "not_available"),
+    ("check_vault_login", "not_available"),
     ("create_secret", "not_allowed"),
+    ("create_vault_item", "not_available"),
     ("hold_composer_secret", "not_available"),
     ("list_secrets", "not_allowed"),
     ("list_vault_audit", "not_available"),
@@ -649,6 +680,7 @@ const SECRET_FRAMES: [(&str, &str); 18] = [
     ("reveal_secret_field", "not_available"),
     ("revoke_secret", "not_allowed"),
     ("rotate_secret", "not_allowed"),
+    ("save_vault_login", "not_available"),
     ("scrub_thread_secret", "not_available"),
     ("secret_providers", "not_allowed"),
     ("unlock_vault", "not_available"),
@@ -666,7 +698,8 @@ async fn an_agent_run_can_use_no_command_about_secrets() {
             let mut frame = json!({"type": kind, "reqId": "r", "clientRequestId": "c", "threadId": asked.thread,
                 "requestId": asked.request, "answer": {"type": "save", "secret": SECRET_CANARY}, "envelope": envelope,
                 "id": "sec_1", "name": "TOKEN", "scope": "global", "value": SECRET_CANARY,
-                "field": "password", "patch": {}, "passphrase": SECRET_CANARY});
+                "field": "password", "patch": {}, "passphrase": SECRET_CANARY, "password": SECRET_CANARY,
+                "login": page_login(), "replace": true, "item": new_key()});
             match kind {
                 "machine_check" => frame["request"] = json!({"op": "start"}),
                 "remote_vault" => {

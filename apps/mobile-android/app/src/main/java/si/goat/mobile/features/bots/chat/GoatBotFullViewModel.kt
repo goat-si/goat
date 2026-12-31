@@ -195,7 +195,8 @@ class GoatBotFullViewModel(
                 val isWriting = writeMutex.isLocked
                 if (!nextSnap.isReachable) wasAwayWhileBusy = true
                 editWithPrebuilt(prebuilt) { it.withConversationOf(nextSnap, isWriting) }
-                if (wasAwayWhileBusy || prevSnap?.chatTabs != nextSnap.chatTabs ||
+                val relayChanged = prevSnap != null && prevSnap.attachmentRelayUnavailable != nextSnap.attachmentRelayUnavailable
+                if (relayChanged || wasAwayWhileBusy || prevSnap?.chatTabs != nextSnap.chatTabs ||
                     (isWriting && prevSnap?.isReachable == false && nextSnap.isReachable)
                 ) catchUpOnceIdle()
                 return
@@ -249,7 +250,9 @@ class GoatBotFullViewModel(
         val clearing = !isRouted && staged.isEmpty() && GoatBotComposerRules.isClearCommand(text)
         val outgoing = ComposerContextWireCodec.expandCapabilityMentionsForSend(text.trim())
         edit { it.copy(isSending = true, actionErrorMessage = null) }
-        viewModelScope.launch(quoteContext(quote)) {
+        val sendContext = if (staged.isEmpty()) quoteContext(quote)
+            else quoteContext(quote) + LiveGoatBotSendAndProactive.AttachmentDestination(state.snapshot)
+        viewModelScope.launch(sendContext) {
             try {
                 writeMutex.withLock {
                     if (!isRouted) GoatBotFollowUpBridge.stage(state.snapshot, state.followUpChoice) else GoatBotFollowUpBridge.clear(state.snapshot)
@@ -644,15 +647,19 @@ class GoatBotFullViewModel(
         }
     }
 
-    fun addAttachments(items: List<GoatBotDraftAttachment>) {
-        if (items.isEmpty()) return
-        edit { state ->
-            val seen = state.attachments.mapTo(HashSet()) { it.id }
-            state.copy(attachments = state.attachments + items.filterNot { it.id in seen }, actionErrorMessage = null)
-        }
+    internal fun importAttachments(
+        key: String?, count: Int, limitMessage: String, onRead: () -> Unit = {},
+        resolve: suspend (Int) -> GoatBotAttachmentResolution,
+    ): Boolean = drafts.importFiles(key, count, limitMessage, onRead, resolve, ::addAttachments)
+
+    fun addAttachments(items: List<GoatBotDraftAttachment>, key: String? = null, error: String? = null) {
+        if (key != null && drafts.saveFilesElsewhere(key, _uiState.value, items, error)) return
+        edit { it.copy(attachments = (it.attachments + items).distinctBy { file -> file.id }, actionErrorMessage = error) }
     }
 
-    fun removeAttachment(id: String) = edit { it.copy(attachments = it.attachments.filterNot { a -> a.id == id }) }
+    fun removeAttachment(id: String) = edit { state ->
+        if (state.isSending) state else state.copy(attachments = state.attachments.filterNot { it.id == id })
+    }
 
     fun reportAttachmentError(message: String) { if (message.isNotBlank()) edit { it.copy(actionErrorMessage = message) } }
 

@@ -14,7 +14,7 @@
 //! The host opens this by default, with an opt-out switch; UI commands and `artifact.*` tools
 //! reach it through the host boundary.
 
-mod blobs;
+pub(crate) mod blobs;
 
 mod helpers;
 mod store_delete;
@@ -68,7 +68,7 @@ mod schema_v5;
 mod search;
 #[cfg(test)]
 mod search_tests;
-mod sqlite;
+pub(crate) mod sqlite;
 mod sweep;
 #[cfg(test)]
 mod sweep_tests;

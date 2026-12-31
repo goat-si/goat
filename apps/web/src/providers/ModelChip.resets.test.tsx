@@ -14,6 +14,7 @@ import { ProvidersProvider } from "./context.tsx";
 import { __resetFavoritesCacheForTests } from "./favorites.ts";
 import type { HostProviderPort } from "./hostProviderPort.ts";
 import { ModelChip, useBotModelChange, type Selection } from "./ModelChip.tsx";
+import { refusedSwitch, setRefusedSwitch } from "../workspace-transfer/workspaceRefusal.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -128,6 +129,14 @@ describe("useQueuedModelChange across queues", () => {
     });
     expect(latest!.error).toBe("Still disabled.");
     expect(latest!.selection).toEqual(current);
+    act(() => { latest!.change?.({ ...claude, instanceId: "claude-work" }); });
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => {
+      resolvers.at(-1)!({ ok: false, error: { message: "This chat holds Google Workspace data (Gmail), and Work Claude needs your permission to receive it. Allow it, then try again." } });
+    });
+    const target = refusedSwitch("t-a")?.refusal.instanceId;
+    setRefusedSwitch("t-a", null);
+    expect(target).toBe("claude-work");
   });
 });
 

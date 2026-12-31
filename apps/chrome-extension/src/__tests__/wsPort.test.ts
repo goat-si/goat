@@ -1,13 +1,17 @@
 // discipline-allow: test-no-duplicate-sibling-file auth.test.ts covers the handshake inside this connection
-// discipline-allow: test-bloat-ratio the check pairs tests with code in one folder, and this code is in src/
+// discipline-allow: test-bloat-ratio the check pairs tests with code in one folder, and the code they test is in src/
+import { createServer, type AddressInfo } from "node:net";
 import { CipherState } from "@goat2/pen-protocol/client/noise";
 import { generateX25519 } from "@goat2/pen-protocol/client/crypto";
+import { startLoopbackNode } from "@goat2/pen-protocol/testing/loopback-node";
 import { afterEach, expect, it, vi } from "vitest";
 import { startCpace } from "../cpace.ts";
 import { Line } from "../line.ts";
+import { SYSTEM_CLOCK } from "../nativePort.ts";
+import { dialPen, LOCAL_HEAD_START_MS, nearest, readRoute, type Route } from "../near.ts";
 import { MAX_HOST_FRAME_BYTES } from "../protocol.ts";
 import { STORAGE_KEY_WS, WsCarrier } from "../wsCarrier.ts";
-import { connectWsPort, LOCAL_HOST } from "../wsPort.ts";
+import { connectWsPort, LOCAL_HOST, type WsPortOptions } from "../wsPort.ts";
 import { FakeClock, MemoryStorage } from "./testHelpers.ts";
 /** What the Rust host answered to the random values and the hello below: a pairing, then a second connection. */
 import host from "./wsPortHost.json" with { type: "json" };
@@ -56,19 +60,25 @@ class RecordedHost extends EventTarget {
   }
 }
 
-function dial(answers: Uint8Array[], trust: Uint8Array | string, seed: number) {
+function dial(answers: Uint8Array[], trust: Uint8Array | string, seed: number, route: Route | null = null) {
   const socket = new RecordedHost(answers);
   const clock = new FakeClock();
-  const seen = { messages: [] as unknown[], opened: [] as Uint8Array[], closed: [] as number[], disconnected: 0 };
+  const seen = { messages: [] as unknown[], opened: [] as Uint8Array[], closed: [] as (number | null)[], routes: [] as unknown[], dialed: [] as string[], disconnected: 0 };
   const port = connectWsPort({
     ...LOCAL_HOST,
     extensionId: EXTENSION_ID,
     browserKey: generateX25519(fixedRandom(0x40)),
     random: fixedRandom(seed),
     trust,
+    route,
+    isIdle: () => true,
+    onRoute: (route) => seen.routes.push(route),
     onOpen: (key) => seen.opened.push(key),
     onClosed: (code) => seen.closed.push(code),
-    createSocket: () => socket as unknown as WebSocket,
+    createSocket: (url) => {
+      seen.dialed.push(url);
+      return socket as unknown as WebSocket;
+    },
     clock,
   });
   port.onMessage.addListener((message) => seen.messages.push(message));
@@ -114,6 +124,17 @@ it("pairs with the host by code, then connects by its key", async () => {
   expect(again.seen.messages).toHaveLength(1);
 });
 
+it("forgets the Pen address as soon as the paired host says so", async () => {
+  vi.spyOn(Line.prototype, "open").mockImplementation(function (this: Line) {
+    this.onRoute(false);
+    throw new Error("The host ended the line.");
+  });
+  const again = dial(host.again.map(bytes), bytes(host.hostKey), 0x20);
+  const pairing = dial(host.pairing.map(bytes), host.code, 1);
+  await vi.waitFor(() => expect([again.seen.disconnected, pairing.seen.disconnected]).toEqual([1, 1]));
+  expect([again.seen.routes, again.seen.opened, pairing.seen.routes]).toEqual([[null], [], []]);
+});
+
 it("stores no pairing and passes nothing on unless the host proves the code or its key", async () => {
   const changed = (messages: string[], at: number) =>
     messages.map(bytes).map((message, i) => (i === at ? message.with(-1, message.at(-1)! ^ 1) : message));
@@ -156,7 +177,7 @@ it("carries whole frames in records and refuses the rest", () => {
     const [sender, receiver] = [new CipherState(key), line()];
     return () => parts.map((part) => receiver.open(sender.seal(part)));
   };
-  expect(raw(Uint8Array.of(2, 7), Uint8Array.of(1, 5))()).toEqual([null, Uint8Array.of(5)]);
+  expect(raw(Uint8Array.of(3, 7), Uint8Array.of(1, 5))()).toEqual([null, Uint8Array.of(5)]);
   const long = new Uint8Array(65_000);
   for (const parts of [[Uint8Array.of(1)], [Uint8Array.of(0)], [new Uint8Array(0)]]) {
     expect(raw(...parts)).toThrow();
@@ -173,6 +194,7 @@ async function recordedCarrier(pairing = host.pairing) {
   vi.spyOn(crypto, "getRandomValues").mockImplementation(
     (array) => ((array as unknown as Uint8Array).fill(seeds.shift() ?? 0x50), array),
   );
+  const ports: WsPortOptions[] = [];
   let port: chrome.runtime.Port | null = null;
   const connect = () => {
     port?.disconnect();
@@ -183,6 +205,11 @@ async function recordedCarrier(pairing = host.pairing) {
     storage,
     getExtensionId: () => EXTENSION_ID,
     reconnect: async () => connect(),
+    isIdle: () => true,
+    connectPort(options) {
+      ports.push(options);
+      return connectWsPort(options);
+    },
     createSocket: () => {
       sockets.push(new RecordedHost(answers.shift() ?? []));
       return sockets.at(-1) as unknown as WebSocket;
@@ -190,7 +217,7 @@ async function recordedCarrier(pairing = host.pairing) {
   });
   await carrier.load();
   const saved = async () => (await storage.get([STORAGE_KEY_WS]))[STORAGE_KEY_WS];
-  return { carrier, connect, sockets, saved };
+  return { carrier, connect, sockets, saved, ports };
 }
 const hostKey = Buffer.from(host.hostKey, "base64").toString("base64url");
 
@@ -231,5 +258,201 @@ it("does not bring back a pairing that was forgotten while it finished", async (
   await Promise.all([forgotten, pairing]);
   await new Promise(setImmediate);
   expect([carrier.isPaired(), carrier.failure]).toEqual([false, null]);
+  expect(Object.keys((await saved()) as object)).toEqual(["browserKey"]);
+});
+
+const ROUTE = { nodeId: "a".repeat(26), noisePub: "B".repeat(43), relays: ["wss://one.example", "wss://two.example"] };
+
+it("tries Pen only when the local port is slow or fails", async () => {
+  const clock = new FakeClock();
+  const pen = vi.fn(async () => "pen");
+  expect(await nearest(Promise.resolve("local"), pen, clock)).toBe("local");
+  clock.advance(LOCAL_HEAD_START_MS);
+  await new Promise(setImmediate);
+  expect(pen).toHaveBeenCalledTimes(0);
+  expect(await nearest(Promise.reject(new Error("nobody")), pen, clock)).toBe("pen");
+  const slow = nearest(new Promise<string>(() => {}), pen, clock);
+  clock.advance(LOCAL_HEAD_START_MS - 1);
+  await new Promise(setImmediate);
+  expect(pen).toHaveBeenCalledTimes(1);
+  clock.advance(1);
+  expect(await slow).toBe("pen");
+  await expect(nearest(Promise.reject(new Error("no")), () => Promise.reject(new Error("no")), clock)).rejects.toThrow();
+});
+
+it("takes a Pen address only in the form a host sends", () => {
+  expect(readRoute({ ...ROUTE, relays: ["https://one.example", "wss://two.example", "https://three.example"] })).toEqual(ROUTE);
+  for (const wrong of [null, { ...ROUTE, nodeId: "A" }, { ...ROUTE, noisePub: "x" }, { ...ROUTE, relays: ["http://one.example", "https://one.example:8443", "one", 1] }]) {
+    expect(readRoute(wrong)).toBeNull();
+  }
+  const key = new Uint8Array(32).fill(1);
+  const line = new Line({ handshakeHash: key, send: new CipherState(key), recv: new CipherState(key) });
+  line.onRoute = vi.fn();
+  const text = new TextEncoder().encode(JSON.stringify(ROUTE));
+  expect(line.open(new CipherState(key).seal(Uint8Array.of(2, ...text)))).toBeNull();
+  expect(line.onRoute).toHaveBeenCalledWith(ROUTE);
+});
+
+/** A Pen node whose service gives the recorded answers of a second connection. */
+async function penHost() {
+  const service = createServer((stream) => {
+    const answers = host.again.map(bytes);
+    let got = Buffer.alloc(0);
+    stream.on("data", (data) => {
+      for (got = Buffer.concat([got, data]); got.length >= 4 && got.length >= 4 + got.readUInt32BE(); ) {
+        const length = got.readUInt32BE();
+        got = got.subarray(4 + length);
+        const answer = length === 16 ? undefined : answers.shift();
+        if (answer) stream.write(Buffer.concat([Buffer.from(Uint32Array.of(answer.length).buffer).swap32(), answer]));
+      }
+    });
+  });
+  await new Promise<void>((resolve) => service.listen(0, "127.0.0.1", resolve));
+  const random = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+  const key = generateX25519(random);
+  const node = startLoopbackNode({ nodeId: ROUTE.nodeId, key, target: { host: "127.0.0.1", port: (service.address() as AddressInfo).port }, random });
+  const route = { ...ROUTE, noisePub: Buffer.from(key.publicKey).toString("base64url"), relays: ["wss://one.example"] };
+  return { node, route, random, close: () => (node.close(), service.close()) };
+}
+
+it("moves to Pen when nobody proves to be the host here, and home again only while idle", async () => {
+  const pen = await penHost();
+  const clock = new FakeClock();
+  const locals: RecordedHost[] = [];
+  const relays: { readonly readyState: number }[] = [];
+  const seen = { opened: 0, closed: [] as unknown[], disconnected: 0 };
+  let idle = false;
+  // How many random values a Pen session takes. After one for the local handshake that fails and these, the recorded line begins.
+  let forPen = 0;
+  const counted = (length: number) => (forPen++, pen.random(length));
+  const browserKey = generateX25519(fixedRandom(0x40));
+  (await dialPen(pen.route, { browserKey, proto: "pen", random: counted }, SYSTEM_CLOCK, () => pen.node.factory("") as unknown as WebSocket)).close();
+  let calls = 0;
+  const protos = [LOCAL_HOST.proto, "pen", LOCAL_HOST.proto, LOCAL_HOST.proto];
+  const port = connectWsPort({
+    url: LOCAL_HOST.url,
+    // The test node speaks another prologue than GOAT's own.
+    get proto() {
+      return protos.shift()!;
+    },
+    extensionId: EXTENSION_ID,
+    browserKey,
+    random: (length) => (calls++ > forPen ? new Uint8Array(length).fill(0x20) : pen.random(length)),
+    trust: bytes(host.hostKey),
+    route: pen.route,
+    isIdle: () => idle,
+    onRoute: () => {},
+    onOpen: () => (seen.opened += 1),
+    onClosed: (code) => seen.closed.push(code),
+    createSocket: (url) => {
+      if (url === LOCAL_HOST.url) {
+        locals.push(new RecordedHost(locals.length === 0 ? [Uint8Array.of(0)] : host.again.map(bytes)));
+        return locals.at(-1) as unknown as WebSocket;
+      }
+      const socket = pen.node.factory(url);
+      relays.push(socket);
+      return socket as unknown as WebSocket;
+    },
+    clock,
+  });
+  port.onDisconnect.addListener(() => (seen.disconnected += 1));
+  port.postMessage(HELLO);
+  await vi.waitFor(() => expect(seen.opened).toBe(1));
+  expect([locals.length, relays.length]).toEqual([1, 1]);
+  expect(locals[0]!.close).toHaveBeenCalledTimes(1);
+
+  // In steps, so that the relay's pings are answered.
+  const fiveMinutes = async () => {
+    for (let at = 0; at < 60; at += 1) {
+      clock.advance(5_000);
+      await new Promise(setImmediate);
+    }
+  };
+  await fiveMinutes();
+  expect([locals.length, seen.disconnected]).toEqual([1, 0]);
+  idle = true;
+  await fiveMinutes();
+  await vi.waitFor(() => expect(seen.disconnected).toBe(1));
+  expect([locals.length, seen.closed]).toEqual([2, []]);
+  expect(locals[1]!.close).toHaveBeenCalledTimes(1);
+  await vi.waitFor(() => expect(relays[0]!.readyState).toBeGreaterThan(1));
+  pen.close();
+});
+
+it("closes a port that is not the host at once, and the relays it is still dialing with the port", async () => {
+  const { port, socket, seen } = dial([Uint8Array.of(0)], bytes(host.hostKey), 1, ROUTE);
+  await vi.waitFor(() => expect(seen.dialed).toHaveLength(3));
+  expect(socket.close).toHaveBeenCalledTimes(1);
+  port.disconnect();
+  await vi.waitFor(() => expect(socket.close.mock.calls.length).toBeGreaterThanOrEqual(3));
+});
+
+it("dials no relay after the port was closed", async () => {
+  const { port, clock, socket, seen } = dial([], bytes(host.hostKey), 1, ROUTE);
+  await vi.waitFor(() => expect(socket.sent).toBe(1));
+  port.disconnect();
+  await vi.waitFor(() => expect(socket.close).toHaveBeenCalledTimes(1));
+  clock.advance(LOCAL_HEAD_START_MS);
+  await new Promise(setImmediate);
+  expect(seen).toMatchObject({ dialed: [LOCAL_HOST.url], closed: [], disconnected: 0 });
+});
+
+it("carries messages over a Pen stream and reads why the host ended it", async () => {
+  // Answers with what it got, in pieces that fit no message, and then with the end the Rust host writes.
+  const service = createServer((stream) => {
+    let got = Buffer.alloc(0);
+    stream.on("data", (data) => {
+      got = Buffer.concat([got, data]);
+      if (got.length < 4 + 65_535 + 4 + 1) return;
+      for (let at = 0; at < got.length; at += 50_001) stream.write(got.subarray(at, at + 50_001));
+      stream.write(Buffer.from([0, 0, 0, 0, 4410 >> 8, 4410 & 0xff]));
+    });
+  });
+  await new Promise<void>((resolve) => service.listen(0, "127.0.0.1", resolve));
+  const random = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+  const key = generateX25519(random);
+  const target = { host: "127.0.0.1", port: (service.address() as AddressInfo).port };
+  const node = startLoopbackNode({ nodeId: ROUTE.nodeId, key, target, random });
+  const route = { ...ROUTE, noisePub: Buffer.from(key.publicKey).toString("base64url") };
+  const options = { browserKey: generateX25519(random), proto: "pen", random };
+  const pen = await dialPen(route, options, SYSTEM_CLOCK, () => node.factory("") as unknown as WebSocket);
+  const large = new Uint8Array(65_535).map((_, i) => i % 251);
+  pen.send(large);
+  pen.send(Uint8Array.of(7));
+  expect([await pen.next(), await pen.next(), pen.code()]).toEqual([large, Uint8Array.of(7), null]);
+  await expect(pen.next()).rejects.toThrow();
+  expect(pen.code()).toBe(4410);
+  pen.close();
+  node.close();
+  service.close();
+});
+
+it("keeps the Pen address while remote use lasts, and only that long", async () => {
+  const { carrier, connect, saved, ports } = await recordedCarrier();
+  await carrier.pair(host.code);
+  connect();
+  const port = () => ports.at(-1)!;
+  expect(port().route).toBeNull();
+  port().onOpen(bytes(host.hostKey));
+  port().onRoute(ROUTE);
+  expect(await saved()).toMatchObject({ hostKey, route: ROUTE });
+  connect();
+  expect(port().route).toEqual(ROUTE);
+  // Nobody proved to be GOAT, so this decides nothing.
+  port().onClosed(4410);
+  expect(await saved()).toMatchObject({ route: ROUTE });
+  port().onClosed(null);
+  expect(carrier.failure).toContain("over Pen");
+  // A close code is sent outside the encryption, also on a connection where the host proved itself.
+  port().onOpen(bytes(host.hostKey));
+  port().onClosed(4410);
+  expect(await saved()).toMatchObject({ route: ROUTE });
+  port().onRoute(null);
+  expect(await saved()).toMatchObject({ hostKey });
+  expect(await saved()).not.toHaveProperty("route");
+  port().onRoute(ROUTE);
+  const late = port();
+  await carrier.forget();
+  late.onRoute(ROUTE);
   expect(Object.keys((await saved()) as object)).toEqual(["browserKey"]);
 });

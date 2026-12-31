@@ -33,8 +33,9 @@ pub(in crate::ws) fn needs_owner_trust(frame: &ClientFrame) -> bool {
     }
 }
 
-/// The two commands that show a value or open the Vault stay at this computer. The rest is for the owner's own phone. A
-/// browser that is only signed in to the account has owner trust as well, so PhoneSession::frame_allowed refuses it.
+/// The commands that show a value, open the Vault or are about a page of this computer stay here. The rest is for the
+/// owner's own phone. A browser that is only signed in to the account has owner trust as well, so
+/// PhoneSession::frame_allowed refuses it.
 pub(super) fn vault_policy(frame: &ClientFrame) -> PhoneFramePolicy {
     match frame {
         ClientFrame::VaultTotpCode { .. }
@@ -44,6 +45,8 @@ pub(super) fn vault_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         }
         ClientFrame::LockVault { .. }
         | ClientFrame::UpdateSecretMetadata { .. }
+        | ClientFrame::CreateVaultItem { .. }
+        | ClientFrame::ChangeVaultPassword { .. }
         | ClientFrame::ListVaultAudit { .. } => PhoneFramePolicy::OwnerScopes(&["settings:write"]),
         _ => PhoneFramePolicy::LocalUiOnly,
     }
@@ -100,9 +103,15 @@ mod tests {
             ("lock_vault", settings),
             ("update_secret_metadata", settings),
             ("list_vault_audit", settings),
+            ("create_vault_item", settings),
+            ("change_vault_password", settings),
+            ("save_vault_login", PhoneFramePolicy::LocalUiOnly),
+            ("check_vault_login", PhoneFramePolicy::LocalUiOnly),
         ] {
             let frame = serde_json::json!({"type": kind, "reqId": "r", "clientRequestId": "c", "id": "s",
-                "field": "password", "patch": {}, "threadId": "t", "value": "v"});
+                "field": "password", "patch": {}, "threadId": "t", "value": "v", "password": "p", "replace": false,
+                "login": {"origin": "https://a.example", "username": "u", "password": "p"},
+                "item": {"name": "n", "content": {"type": "api_key", "value": "v"}}});
             let frame: ClientFrame = serde_json::from_value(frame).unwrap();
             assert_eq!(
                 (frame.is_vault(), phone_frame_policy(&frame)),

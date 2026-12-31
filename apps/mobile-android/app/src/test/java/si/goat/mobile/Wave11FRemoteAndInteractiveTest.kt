@@ -8,7 +8,10 @@ import kotlin.math.sqrt
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -2972,11 +2975,7 @@ class Wave11FRemoteBrowserReviewR1Test {
         var openResult: RemoteBrowserOpenResult? = null
         var releaseError: Throwable? = null
 
-        override suspend fun takeControl(
-            threadId: String,
-            surface: RemoteBrowserSurface,
-            tabId: String?,
-        ): RemoteBrowserControlState {
+        override suspend fun takeControl(threadId: String, surface: RemoteBrowserSurface, tabId: String?): RemoteBrowserControlState {
             takes += tabId
             takeGate?.let { return it.await() }
             return RemoteBrowserControlState(threadId, surface, tabId, RemoteBrowserController.YOU, canOperate = true)
@@ -2988,24 +2987,14 @@ class Wave11FRemoteBrowserReviewR1Test {
             releaseError?.let { throw it }
         }
 
-        override suspend fun sendInput(
-            threadId: String,
-            surface: RemoteBrowserSurface,
-            tabId: String?,
-            generation: Long,
-            input: RemoteBrowserInput,
-        ) {
+        override suspend fun sendInput(threadId: String, surface: RemoteBrowserSurface, tabId: String?, generation: Long, input: RemoteBrowserInput) {
             inputs += tabId to input
         }
 
-        override suspend fun openAddress(threadId: String, tabId: String?, url: String): RemoteBrowserOpenResult {
-            openGate?.let { return it.await() }
-            return openResult ?: error("open result missing")
-        }
+        override suspend fun openAddress(threadId: String, tabId: String?, url: String): RemoteBrowserOpenResult =
+            openGate?.await() ?: openResult ?: error("open result missing")
 
-        override suspend fun emergencyStop(threadId: String, surface: RemoteBrowserSurface, reason: String) {
-            stopGate?.await()
-        }
+        override suspend fun emergencyStop(threadId: String, surface: RemoteBrowserSurface, reason: String) { stopGate?.await() ?: Unit }
     }
 
     private fun clearVm(vm: RemoteBrowserViewModel) {
@@ -3018,14 +3007,7 @@ class Wave11FRemoteBrowserReviewR1Test {
         store.clear()
     }
 
-    private fun frameImage() = RemoteBrowserFrame.Image(
-        seq = 1,
-        width = 100,
-        height = 100,
-        viewportWidth = 100,
-        viewportHeight = 100,
-        bytes = byteArrayOf(1, 2, 3),
-    )
+    private fun frameImage() = RemoteBrowserFrame.Image(seq = 1, width = 100, height = 100, viewportWidth = 100, viewportHeight = 100, bytes = byteArrayOf(1, 2, 3))
 
     @Test fun t_RB_22_stopThenClearStillReleasesAndRetries() {
         val dispatcher = StandardTestDispatcher()
@@ -3286,16 +3268,12 @@ class Wave11FRemoteBrowserReviewR1Test {
 
     @Test fun t_RB_31_cancelAndReleaseControlReleasesLeaseAndCancelsPendingTake() {
         val heldClient = Client()
-        val heldVm = RemoteBrowserViewModel(
-            heldClient,
-            RemoteBrowserControlState("thr-inactive-held", RemoteBrowserSurface.BROWSER, "a", RemoteBrowserController.YOU, canOperate = true),
-        )
+        val heldVm = RemoteBrowserViewModel(heldClient, RemoteBrowserControlState("thr-inactive-held", RemoteBrowserSurface.BROWSER, "a", RemoteBrowserController.YOU, canOperate = true))
         heldVm.cancelAndReleaseControl()
         assertFalse(heldVm.uiState.value.hasControlLease)
         assertEquals(listOf("a"), heldClient.releases)
 
-        val takeClient = Client()
-        takeClient.takeGate = CompletableDeferred()
+        val takeClient = Client().apply { takeGate = CompletableDeferred() }
         val base = RemoteBrowserControlState("thr-inactive-take", RemoteBrowserSurface.BROWSER, "a")
         val takeVm = RemoteBrowserViewModel(takeClient, base)
         takeVm.takeControl()
@@ -3305,6 +3283,28 @@ class Wave11FRemoteBrowserReviewR1Test {
         takeClient.takeGate!!.complete(base.copy(controller = RemoteBrowserController.YOU, canOperate = true))
         assertFalse(takeVm.uiState.value.hasControlLease)
         assertEquals(listOf("a"), takeClient.releases)
+    }
+
+    @Test fun t_RB_33_aStepIsDoneOnlyAfterControlIsBackAndTheComputerAgrees() = runTest {
+        val client = Client().apply { takeGate = CompletableDeferred(); releaseError = java.io.IOException("away") }
+        val base = RemoteBrowserControlState("thr-step", RemoteBrowserSurface.BROWSER, "a")
+        val vm = RemoteBrowserViewModel(client, base)
+        val answers = mutableListOf(false, true)
+        val step = RemoteBrowserHandoff(si.goat.mobile.navigation.GoatThreadRef("env", "thr-step"), "a", flowOf(RemoteBrowserStep(true, true)), takeOver = {}) { answers.removeAt(0) }
+        vm.onTabs(listOf("a", "b").map { RemoteBrowserTab(it, RemoteBrowserTabOwner.AGENT) }, ownersReady = true)
+        vm.takeControl()
+        vm.selectTab("b") // Gives up the request, which the computer still answers.
+        val finishing = launch { step.finish(vm) }
+        runCurrent()
+        assertFalse(vm.uiState.value.canTakeControl)
+        client.takeGate!!.complete(base.copy(controller = RemoteBrowserController.YOU, canOperate = true))
+        finishing.join()
+        client.apply { releaseError = null; releases.clear() } // Or the release is tried again for ever.
+        assertEquals("The computer still holds the page for this phone", 2 to true, answers.size to (step.error != null))
+        step.finish(vm)
+        assertEquals("Refused, after also ending control whose grant never arrived", Triple(1, false, true), Triple(answers.size, step.isDone, null in client.releases))
+        step.finish(vm)
+        assertTrue(step.isDone)
     }
 }
 

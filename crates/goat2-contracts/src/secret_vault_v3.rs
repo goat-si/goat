@@ -178,6 +178,66 @@ pub struct SecretMetadataPatch {
     pub allowed_hosts: Option<Vec<String>>,
 }
 
+/// What create_vault_item saves. A card has no field for its security code, which is never stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct NewVaultItem {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub domain: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub description: Option<String>,
+    /// Absent until the owner sets one. A card then asks every time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent_access: Option<VaultAgentAccessPolicyKnown>,
+    pub content: NewVaultItemContent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum NewVaultItemContent {
+    Login {
+        username: SecretPlaintext,
+        password: SecretPlaintext,
+        /// The setup key or otpauth link of its sign-in codes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        authenticator_setup_key: Option<SecretPlaintext>,
+    },
+    PaymentCard {
+        number: SecretPlaintext,
+        expiry_month: SecretPlaintext,
+        expiry_year: SecretPlaintext,
+        name: SecretPlaintext,
+    },
+    ApiKey {
+        value: SecretPlaintext,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(optional, as = "Option<Vec<String>>")]
+        allowed_hosts: Vec<String>,
+    },
+    TotpOnly {
+        authenticator_setup_key: SecretPlaintext,
+    },
+}
+
+/// A user name and password that a page used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VaultPageLogin {
+    pub origin: String,
+    pub username: SecretPlaintext,
+    pub password: SecretPlaintext,
+}
+
 /// The one field of a Vault item that reveal_secret_field shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -222,6 +282,27 @@ pub struct VaultAuditEntry {
     pub origin: Option<String>,
 }
 
+/// What saving a login did. After exists nothing changed: the login has another password, and nobody agreed to replace it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultLoginSaved {
+    Created,
+    Updated,
+    Unchanged,
+    Exists,
+    Locked,
+}
+
+/// Whether the Vault has a login. Changed means with another password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultLoginState {
+    New,
+    Changed,
+    Same,
+    Locked,
+}
+
 /// Result of a Vault command. Only revealed and totp_code carry a value, and Debug never prints it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(
@@ -254,5 +335,11 @@ pub enum VaultReply {
     },
     Scrubbed {
         replacements: u32,
+    },
+    LoginSaved {
+        outcome: VaultLoginSaved,
+    },
+    LoginState {
+        state: VaultLoginState,
     },
 }

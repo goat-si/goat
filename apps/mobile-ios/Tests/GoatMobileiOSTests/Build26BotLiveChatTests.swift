@@ -69,6 +69,21 @@ final class Build26BotLiveChatTests: XCTestCase {
     }
     #endif
 
+    func testRelayedPhotoBeforeFleetDiscovery() async throws {
+        let host = try await Build26LiveHost(relayed: true)
+        let target = try host.client.resolveSentMediaTarget(thread: GoatThreadRef(environmentId: "env-home", threadId: "bot-chat"))
+        XCTAssertEqual(target.transportEnvironmentID, "env-hub")
+        XCTAssertEqual(target.remoteMachine?.nodeID, "env-home")
+        let model = host.model()
+        defer { model.dismissAttachmentAlert(); model.cancelAllTasks() }
+        host.client.frames.botSettings.clearEnvironment("env-hub")
+        host.emit(#"{"type":"host_status","poolOwner":{"phase":"preparing","nodeId":"env-home"}}"#)
+        await host.client.waitForDrainIdle()
+        model.applyParity(await host.client.goatBotParityState(botID: host.botID, chatID: "bot-chat"))
+        XCTAssertEqual(model.stagePastedImages([.init(data: Data([1]), mimeType: "image/png", fileExtension: "png")]), 0)
+        XCTAssertEqual(model.attachmentAlert?.message, GoatBotChatCopy.attachmentRelayUnavailable)
+    }
+
     // MARK: - An event while the chat opens (B3)
 
     func testATurnThatEndsWhileTheChatOpensDoesNotStayOnThinking() async throws {

@@ -574,3 +574,78 @@ async fn responsive_capture_respects_disabled_scripts_through_freeze_and_reset()
     assert_ne!(titles[2], titles[0]);
     rig.port.shutdown().await;
 }
+
+/// A clock that is drawn twice a second, and things a button acts on that an observation says nothing about.
+const FILES: &str = r##"<!doctype html><main tabindex="-1"><form><input id="live" type="radio" name="parentElement" hidden>
+<p id="clock">Now </p></form></main><iframe id="order" srcdoc="<p>Order</p>"></iframe><ul><li id="ann" role="option"
+aria-selected="true"><span>Ann</span><li id="bob" role="option"><span>Bob</span></ul><div id="photo"></div>
+<input id="note" value="yes"><input id="send" type="button" value="Approve"><script>
+const button = send, field = note, node = clock.appendChild(document.createTextNode('')), event = document.createElement('p');
+const time = (ahead) => new Date(Date.now() + ahead).toTimeString().slice(0, 8), show = (ahead, who = '') => { node.data = who + time(ahead); };
+let draw = () => show(0), half = 0, ticks = 1;
+draw(); setInterval(() => { draw(); if (half ^= 1) dispatchEvent(new Event('tick')); }, 500);
+const afterTick = (change) => new Promise((done) => addEventListener('tick', () => queueMicrotask(() => done(change())), { once: true }));
+const reload = () => new Promise((done) => { order.onload = done; order.contentWindow.location.reload(); });
+const settle = async () => { for (; ticks > 0; ticks -= 1) await afterTick(() => 1); ticks = 1; };
+const hurry = async () => { for (const s of [1, 2, 3, 4, 5]) { show(s * 1000); await 0; } };
+const log = (entries) => {
+  const rows = entries.map(() => document.createElement('div')); document.body.replaceChildren(button, ...rows);
+  draw = () => rows.forEach((row, i) => { row.textContent = time(entries[i]); });
+};
+const motion = (ahead) => { event.textContent = 'Motion ' + time(ahead); };
+const latest = () => { draw = () => {}; motion(0); document.body.replaceChildren(field, button, event); };
+const child = document.createElement('iframe');
+const framed = (role) => new Promise((done) => {
+  Object.assign(child, { onload: done, src: location.href.replace('127.0.0.1', 'localhost') + '#' + role }); document.body.append(child);
+});
+const ask = () => new Promise((done) => { onmessage = done; child.contentWindow.postMessage(1, '*'); });
+if (location.hash === '#clock') document.body.replaceChildren(clock);
+if (location.hash === '#form') {
+  draw = () => {}; document.body.replaceChildren(field);
+  onmessage = (e) => { field.value = 'no'; e.source.postMessage(1, '*'); };
+}
+</script>"##;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ref_outlives_a_ticking_clock_and_no_other_change() {
+    let Some(rig) = Rig::page(FILES).await else {
+        return;
+    };
+    let code = r#"const [held, changed] = [[], []], tick = (change) => t.evaluate('afterTick(() => (' + change + '))');
+        const click = async (change, send = 2, read = { interactiveOnly: true }) => {
+            await t.evaluate('settle()'); const seen = await t.observe(read);
+            await tick(change);
+            return t.click(seen.ref(send)).then(() => 'clicked', (e) => e.code);
+        };"#;
+    let unseen = r#"held.push(await click('1', 5, {}), await click('1'));
+        for (const change of ['ann.ariaSelected = null, bob.ariaSelected = true',
+            'send.setAttribute("value", "Reject")', 'photo.style.background = "blue"',
+            'note.value = "no"', 'live.checked = true', 'reload()',
+            'bob.firstChild.textContent = "Dan", bob.firstChild.textContent = "Bob"']) changed.push(await click(change));"#;
+    let jumps = r#"for (const change of ['hurry()', 'show(-1000)', 'node.data = "01:02:03"', 'show(1000, "Bob ")'])
+            changed.push(await click('ticks = 3, ' + change));
+        held.push(await click('1'));"#;
+    let events = r#"for (const [page, send, ...changes] of [['ann.append(clock)', 2, '1'], ['log([0, 1000])', 1, '1'],
+            ['log([0, 0])', 1, '1'], ['latest(), document.body.append(time(2000))', 2, 'motion(0)'],
+            ['latest()', 2, '1', 'motion(-3000)'], ['latest()', 2, 'motion(9000)', 'motion(8000)']])
+            changed.push(await changes.reduce((last, change) => last.then(() => click(change, send)), t.reload().then(() => t.evaluate(page))));"#;
+    let no_clock = r#"await t.evaluate('latest()'); held.push(await click('1'));
+        changed.push(await click('motion(9000)'), await click('event.textContent = event.textContent'));
+        held.push(await click('field.value = "no"'));"#;
+    let frames = r#"await t.evaluate('latest(), framed("clock")'); held.push(await click('1'), await click('1'));
+        changed.push(await click('field.value = "no"'));
+        await t.reload().then(() => t.evaluate('framed("form")')); held.push(await click('1'));
+        changed.push(await click('ask()'));"#;
+    for (rest, held, changed) in [
+        (unseen, 2, 7),
+        (jumps, 1, 4),
+        (events, 0, 6),
+        (no_clock, 2, 2),
+        (frames, 3, 2),
+    ] {
+        let code = format!("{code}{rest} return {{ held, changed }};");
+        let (out, _) = rig.cell((800, 600, 1, false), &code).await;
+        let [held, changed] = [vec!["clicked"; held], vec!["stale_ref"; changed]];
+        assert_eq!(out, json!({"held": held, "changed": changed}));
+    }
+}

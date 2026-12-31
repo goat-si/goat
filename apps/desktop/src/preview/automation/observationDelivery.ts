@@ -28,7 +28,7 @@ const [MIN_CLOSED_SECRET, MAX_CLOSED_SECRET] = [13, 64];
 const MAX_PLACES = 6;
 /** How far a search goes at first. It goes further where it ends inside a secret, a token in parts or an address. */
 const FIRST_REACH = 256;
-const [TOKEN, NO_TOKEN, OPEN_ADDRESS] = [/eyJ|g2s1\.|:\/\//, /[^\w.+/=-]/, /:\/\/[^\s/?#@]*@?$/];
+const [TOKEN, NO_TOKEN, OPEN_ADDRESS] = [/eyJ|g2s1\.|:\/\//, /[^\w.+/=-]/, /:\/\/[^\s/?#@"'<>`\\,;&()[\]{}|]*@?$/];
 /** More of one text than a read delivers. */
 const MAX_SEARCHED = 120_000;
 /** The names of plans and tabs in a row are no credentials: "Basic", "Standard", "Premium". */
@@ -141,7 +141,9 @@ class SplitSearch {
         size += values[to]?.length ?? 0;
         // A page can break the start of a token too. An address shows its password only with what follows it.
         const seen = tail + (values[to] ?? "").trim();
-        tail = OPEN_ADDRESS.test(seen) ? "://" : (TOKEN.exec(seen.split(NO_TOKEN).at(-1) ?? "")?.[0] ?? seen.slice(-4));
+        // Where another address starts, the one before has none.
+        const from = seen.search(OPEN_ADDRESS), isAddress = from === 0 || (from > 0 && tail !== "://");
+        tail = isAddress ? "://" : (TOKEN.exec(seen.split(NO_TOKEN).at(-1) ?? "")?.[0] ?? seen.slice(-4));
       }
       const isNamed = (place: number): boolean => /\bbasic\s*$/i.test(values[place - 1] ?? "") && [place, place + 1].every((next) => NAME.test(values[next] ?? "Name"));
       const single = places.slice(0, MAX_PLACES).filter((place) => !isNamed(place)).map((place) => (next: number) => (next === place ? " " : this.tight(next)));

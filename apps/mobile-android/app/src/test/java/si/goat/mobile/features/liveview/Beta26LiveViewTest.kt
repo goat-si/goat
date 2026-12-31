@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -29,6 +30,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.features.liveview.overlay.Wave11FText
 import si.goat.mobile.Beta22TestScreen
 import si.goat.mobile.R
@@ -54,7 +56,12 @@ import si.goat.mobile.features.liveview.overlay.wave11fServicesFor
 import si.goat.mobile.features.liveview.remotebrowser.REMOTE_BROWSER_FINISHED_REASON
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserClient
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserControlState
+import si.goat.mobile.features.liveview.remotebrowser.REMOTE_BROWSER_CONTROLS_TAG
+import si.goat.mobile.features.liveview.remotebrowser.REMOTE_BROWSER_STAGE_TAG
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserController
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserFrame
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserHandoff
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserStep
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserInput
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserKey
 import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserLiveAccess
@@ -354,7 +361,7 @@ class Beta26LiveViewTest {
         }
 
     private fun tabs(vararg ids: String) = ids.map { RemoteBrowserTab(it, RemoteBrowserTabOwner.AGENT) }
-    private fun picture(seq: Long = 1L) = RemoteBrowserFrame.Image(seq = seq, width = 100, height = 80, bytes = ByteArray(0))
+    private fun picture(seq: Long = 1L, bytes: ByteArray = ByteArray(0)) = RemoteBrowserFrame.Image(seq = seq, width = 100, height = 80, bytes = bytes)
 
     @Test
     fun closingATabMovesToTheNextAndTheLastOneLeaves() = browser { page, vm ->
@@ -400,6 +407,68 @@ class Beta26LiveViewTest {
             assertEquals(1 to 0, hides to opened)
         } finally {
             screen.close()
+        }
+    }
+
+    private fun stepView(control: RemoteBrowserController = RemoteBrowserController.NONE, error: String? = null, body: (RemoteBrowserViewModel, Beta22TestScreen) -> Unit) {
+        val vm = RemoteBrowserViewModel(Page(), RemoteBrowserControlState("t", RemoteBrowserSurface.BROWSER, "one", control, canOperate = true))
+        vm.setCapabilities(phoneMayOperate = true, hostAdvertisesControl = true, hostAdvertisesStop = true)
+        vm.setLiveAccess(RemoteBrowserLiveAccess.CONTROL)
+        vm.onTabs(tabs("one", "two"), ownersReady = true)
+        val step = RemoteBrowserHandoff(GoatThreadRef("a", "t"), "one", MutableStateFlow(RemoteBrowserStep(isOpen = true, canFinish = true)), takeOver = {}) { true }
+        step.error = error?.let(Wave11FText::Raw)
+        val screen = Beta22TestScreen { GoatNativeTheme { RemoteBrowserScreen(vm, handoff = step) } }
+        try { body(vm, screen) } finally { screen.close() }
+    }
+
+    private val png = java.io.ByteArrayOutputStream().also {
+        android.graphics.Bitmap.createBitmap(100, 80, android.graphics.Bitmap.Config.ARGB_8888).compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+    }.toByteArray()
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun doneWaitsForAPictureOfItsTabThatIsReallyShown() = stepView { vm, screen ->
+        val done = context.getString(R.string.w4c_handoff_done)
+        var seq = 0L
+        fun isOffAfter(tab: String, bytes: ByteArray): Boolean {
+            vm.selectTab(tab)
+            vm.onFrame(picture(++seq, bytes))
+            repeat(20) { screen.settle(); Thread.sleep(5) } // discipline-allow: test-fixed-sleep nothing says that a picture was not decoded
+            return screen.isOff(done)
+        }
+        assertTrue("A picture that cannot be read", isOffAfter("one", byteArrayOf(1)))
+        assertTrue("Another tab", isOffAfter("two", png))
+        val window = screen.windowHeight.toInt()
+        screen.showStatusBar(0, keyboard = window - 60)
+        assertTrue("No room for it", isOffAfter("one", png))
+        vm.selectTab("two")
+        screen.showStatusBar(0)
+        assertFalse(isOffAfter("one", png))
+        vm.onTabs(tabs("two"), ownersReady = true)
+        screen.settle()
+        assertFalse("The tab closed by itself, as after a sign-in", screen.isOff(done))
+    }
+
+    /** 360 dp are left in a split screen, and 540 dp on a phone with its keyboard open. An answer can also have failed. */
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-mdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun thePictureStopAndDoneStayOnAShortScreen() {
+        val problem = "The computer did not take the answer. ".repeat(6)
+        for (left in listOf(295, 320, 360, 540)) for (control in listOf(RemoteBrowserController.NONE, RemoteBrowserController.YOU)) for (error in listOf(null, problem)) stepView(control, error) { vm, screen ->
+            vm.apply { onFrame(picture()); setAgentStepRunning(true) }
+            screen.showStatusBar(0, keyboard = 891 - left)
+            val stop = screen.touchAreaOf(context.getString(R.string.w11f_remote_stop_browser_control))
+            val done = screen.touchAreaOf(context.getString(R.string.w4c_handoff_done))
+            val picture = screen.boundsOfTag(REMOTE_BROWSER_STAGE_TAG).height
+            val controls = screen.boundsOfTag(REMOTE_BROWSER_CONTROLS_TAG)
+            val isPinned = left - (if (error == null) 0 else 44) >= 314
+            val shown = "$left $control $error: picture $picture, $controls, stop $stop, done $done"
+            assertTrue(shown, picture >= (if (isPinned) 88f else 60f) && done.height >= 48f && done.bottom <= left && controls.bottom <= done.top && controls.height >= 48f)
+            if (isPinned) assertTrue(shown, stop.height >= 48f && stop.center.y < controls.top)
+            screen.click(context.getString(R.string.w11f_remote_tabs))
+            screen.click("Browser 2")
+            assertEquals("The tabs stay in reach", "two", vm.uiState.value.selectedTabId)
         }
     }
 

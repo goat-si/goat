@@ -41,6 +41,7 @@ use crate::secrets::approval_values::{ApprovalValueRegistration, ApprovalValues}
 
 mod challenge;
 mod endpoint;
+mod once;
 mod rate_limits;
 mod registration;
 mod rejections;
@@ -63,7 +64,8 @@ pub use challenge::{ChallengeReply, MAX_CHALLENGE_BYTES};
 pub(super) use endpoint::PreviousSecret;
 pub(crate) use endpoint::validate_endpoint;
 pub use endpoint::{WebhookEndpoint, WebhookEndpointSpec, WebhookSender};
-pub use rate_limits::WebhookRateLimits;
+pub use once::{ClaimedOnce, ProvenOnce};
+pub use rate_limits::{RateSlot, WebhookRateLimits};
 pub use registration::{RegistrationScheme, parse_registration};
 pub(super) use rejections::EarlyRefusal;
 pub use signing::{

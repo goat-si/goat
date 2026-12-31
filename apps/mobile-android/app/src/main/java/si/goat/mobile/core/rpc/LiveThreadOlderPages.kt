@@ -224,7 +224,8 @@ internal class LiveThreadOlderPages(
     }
 
     /** Newest first. The older rows go to the end, so the list keeps its place. */
-    private fun joined(shown: List<ThreadFeedItem>, older: List<ThreadFeedItem>, newest: Long): List<ThreadFeedItem> {
+    private fun joined(current: List<ThreadFeedItem>, older: List<ThreadFeedItem>, newest: Long): List<ThreadFeedItem> {
+        val shown = ThreadPageMerge.withReportUploads(current, older)
         val ids = shown.mapTo(HashSet()) { it.id }
         val fresh = older.filter { ids.add(it.id) }
         // A replay of a branched thread can bring single rows from far back.

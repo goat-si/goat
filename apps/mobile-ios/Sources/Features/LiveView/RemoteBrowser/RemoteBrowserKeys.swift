@@ -147,6 +147,10 @@ extension RemoteBrowserL10n {
         case floatPlaceOn = "remote_browser_float_place_on"
         case openLiveView = "remote_browser_open_live_view"
         case agentCursor = "remote_browser_agent_cursor"
+        case solve = "remote_browser_solve"
+        case stepDone = "remote_browser_step_done"
+        case needCaptcha = "remote_browser_need_captcha"
+        case needPayment = "remote_browser_need_payment"
     }
 
     static func string(_ key: Key, locale: Locale = GoatL10n.activeLocale) -> String {

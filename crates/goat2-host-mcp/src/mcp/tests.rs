@@ -13,6 +13,7 @@ mod tool_listing;
 mod vault_fence;
 use async_trait::async_trait;
 use goat2_contracts::{RunId, ThreadId, ThreadKind};
+use goat2_host_ports::mcp::goat_apps;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Default)]

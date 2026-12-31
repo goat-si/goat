@@ -50,10 +50,15 @@ function KeyRow({ shown, naming, first, readOnly, hintId }: { readonly shown: Sh
 
 const noSubscribe = () => () => {};
 
-function useMessageMachine(client: HostClient | null, scopeKey: string, destination: SecretDestination): MachineRef | null {
+/** Where a key of this message is saved. The agent reads the Vault of the machine it runs on, so it is that one or none. */
+function useSaveTarget(client: HostClient | null, scopeKey: string, destination: SecretDestination) {
   const key = threadKeyOfMessage(scopeKey, destination);
   const cardMachine = useSyncExternalStore(client ? client.subscribe : noSubscribe, () => (key === null ? null : (client?.getSnapshot().state.cards[key]?.machine ?? null)), () => null);
-  return machineOfMessage(key, cardMachine, destination);
+  const machine: MachineRef | null = machineOfMessage(key, cardMachine, destination);
+  const remoteSecrets = useHostCapability(client, "remoteSecrets");
+  if (machine === null) return { machine, machineName: "", cannotSave: false, sayWhy: false };
+  const unknown = machine.nodeId === "";
+  return { machine, machineName: machine.name.trim() || machine.nodeId, cannotSave: unknown || remoteSecrets !== true, sayWhy: unknown || remoteSecrets === false };
 }
 
 function ShieldChoices({ scopeKey, shield, disabled, destination, onInsertText }: ShieldBarProps & { readonly shield: SecretShield }) {
@@ -73,11 +78,7 @@ function ShieldChoices({ scopeKey, shield, disabled, destination, onInsertText }
   const only = shield.keys.length === 1 ? shield.keys[0] : undefined;
 
   const locked = busy || disabled;
-  // The agent reads the Vault of the machine it runs on, so a key is saved there and nowhere else.
-  const machine = useMessageMachine(client, scopeKey, destination);
-  const remoteSecrets = useHostCapability(client, "remoteSecrets");
-  const cannotSave = machine !== null && remoteSecrets !== true;
-  const machineName = machine ? machine.name.trim() || machine.nodeId : "";
+  const { machine, machineName, cannotSave, sayWhy } = useSaveTarget(client, scopeKey, destination);
 
   const wait = (work: Promise<ShieldProblem | null>) => {
     setBusy(true);
@@ -154,7 +155,7 @@ function ShieldChoices({ scopeKey, shield, disabled, destination, onInsertText }
           {t(shield.purpose === "paste" ? "composer.shield.pasteAsIs" : "composer.shield.sendAnyway")}
         </Button>
       </div>
-      {cannotSave && remoteSecrets === false ? <p className="text-muted-foreground">{t("composer.shield.saveOnUnavailable", { machine: machineName })}</p> : null}
+      {sayWhy ? <p className="text-muted-foreground">{t("composer.shield.saveOnUnavailable", { machine: machineName })}</p> : null}
       {client !== null && holdThread !== null && holdable ? <p className="text-muted-foreground">{t("composer.shield.holdHint")}</p> : null}
     </form>
   );

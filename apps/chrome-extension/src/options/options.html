@@ -21,7 +21,7 @@
           <h1>GOAT Browser Bridge Options</h1>
         </div>
         <p class="lead">
-          Manage optional browser permissions and inspect local Native Messaging bridge diagnostics.
+          Manage optional browser permissions and the connection to GOAT.
         </p>
       </header>
 
@@ -37,6 +37,28 @@
           <input id="profile-label-input" class="text-input" type="text" maxlength="64" autocomplete="off" spellcheck="false" placeholder="Profile" />
           <button class="btn" type="submit">Save</button>
         </form>
+      </section>
+
+      <section id="pair-card" class="card" aria-labelledby="pair-heading" hidden>
+        <div class="card-header">
+          <h2 id="pair-heading">Pair with GOAT</h2>
+        </div>
+        <div id="paired-row" class="setting-row" hidden>
+          <div class="setting-copy">
+            <div id="paired-name" class="setting-name" tabindex="-1">This profile is paired</div>
+            <div class="setting-desc">It connects to your GOAT over its own encrypted connection. Without the pairing it uses the native messaging bridge again.</div>
+          </div>
+          <button id="unpair-btn" class="btn" type="button">Remove pairing</button>
+        </div>
+        <form id="pair-form" class="setting-row">
+          <label class="setting-copy" for="pair-code-input">
+            <span class="setting-name">Pairing code</span>
+            <span class="setting-desc">Connects without installing the bridge. In GOAT on this computer, open Settings, then Browser, allow pairing by code, and choose Pair a browser.</span>
+          </label>
+          <input id="pair-code-input" class="text-input code-input" type="text" maxlength="9" autocomplete="off" autocapitalize="characters" spellcheck="false" required aria-describedby="pair-problem" />
+          <button id="pair-btn" class="btn" type="submit">Pair</button>
+        </form>
+        <p id="pair-problem" class="problem" role="alert"></p>
       </section>
 
       <section class="card" aria-labelledby="permissions-heading">

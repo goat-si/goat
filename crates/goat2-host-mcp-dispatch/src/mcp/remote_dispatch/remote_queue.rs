@@ -10,8 +10,8 @@ use super::*;
 use crate::mcp::refusal;
 use goat2_host_peer::peer::{MESH_CAP_REMOTE_PROJECTS, MESH_CAP_REMOTE_QUEUE};
 use goat2_host_ports::remote_symmetry::{
-    RemoteQueueCall, RemoteRepoMapTarget, remote_command_key, remote_project_summary,
-    with_call_ceiling,
+    RemoteQueueCall, RemoteRepoMapTarget, as_outside_edit, remote_command_key,
+    remote_project_summary, with_call_ceiling,
 };
 use serde::Deserialize;
 
@@ -248,7 +248,8 @@ pub async fn handle_remote_queue(
     }
     let key = |k: &str| remote_command_key(&peer.node_id, &caller_thread_id, &path, k);
     let effect = crate::core::queue_ops::queue_effect(host, &card, call, &key);
-    with_call_ceiling(ceiling, effect).await
+    // Nobody here knows who stands behind an agent there.
+    with_call_ceiling(ceiling, as_outside_edit(effect)).await
 }
 
 /// `project.list` or `project.read` (`args` without `host`) read on `peer_host`, its answer redacted

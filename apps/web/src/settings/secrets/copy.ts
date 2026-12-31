@@ -1,5 +1,5 @@
 import { t, type WebLocale } from "../../i18n/index.ts";
-import type { SecretNameValidationError, SecretScope, SecretScopeFilter, SecretSourceKind } from "./types.ts";
+import type { SecretNameValidationError, SecretScope, SecretSourceKind } from "./types.ts";
 
 export interface SecretsCopy {
   readonly pageTitle: string;
@@ -12,8 +12,7 @@ export interface SecretsCopy {
   readonly agentAccessBody: string;
   readonly searchLabel: string;
   readonly searchPlaceholder: string;
-  readonly scopeFilterLabel: string;
-  readonly scopes: Readonly<Record<SecretScopeFilter, string>>;
+  readonly scopes: Readonly<Record<SecretScope, string>>;
   readonly sources: Readonly<Record<SecretSourceKind, string>>;
   readonly loadingLabel: string;
   readonly retryButton: string;
@@ -28,10 +27,6 @@ export interface SecretsCopy {
   readonly filteredEmptyTitle: string;
   readonly filteredEmptyBody: string;
   readonly clearFiltersButton: string;
-  readonly summaryTotalLabel: string;
-  readonly summaryVaultLabel: string;
-  readonly summaryReferenceLabel: string;
-  readonly summaryDomainsLabel: string;
   readonly createTitle: string;
   readonly createSubtitle: string;
   readonly nameLabel: string;
@@ -85,9 +80,7 @@ export function getSecretsCopy(locale: WebLocale): SecretsCopy {
     agentAccessBody: t("settings.secrets.agentAccessBody", undefined, locale),
     searchLabel: t("settings.secrets.searchLabel", undefined, locale),
     searchPlaceholder: t("settings.secrets.searchPlaceholder", undefined, locale),
-    scopeFilterLabel: t("settings.secrets.scopeFilterLabel", undefined, locale),
     scopes: {
-      all: t("settings.secrets.scopes.all", undefined, locale),
       global: t("settings.secrets.scopes.global", undefined, locale),
       project: t("settings.secrets.scopes.project", undefined, locale),
       provider: t("common.secretsScopesProvider", undefined, locale),
@@ -111,10 +104,6 @@ export function getSecretsCopy(locale: WebLocale): SecretsCopy {
     filteredEmptyTitle: t("settings.secrets.filteredEmptyTitle", undefined, locale),
     filteredEmptyBody: t("settings.secrets.filteredEmptyBody", undefined, locale),
     clearFiltersButton: t("settings.secrets.clearFiltersButton", undefined, locale),
-    summaryTotalLabel: t("settings.secrets.summaryTotalLabel", undefined, locale),
-    summaryVaultLabel: t("settings.secrets.summaryVaultLabel", undefined, locale),
-    summaryReferenceLabel: t("settings.secrets.summaryReferenceLabel", undefined, locale),
-    summaryDomainsLabel: t("settings.secrets.summaryDomainsLabel", undefined, locale),
     createTitle: t("settings.secrets.createTitle", undefined, locale),
     createSubtitle: t("settings.secrets.createSubtitle", undefined, locale),
     nameLabel: t("settings.secrets.nameLabel", undefined, locale),

@@ -1,5 +1,4 @@
-// Lane T2 wiring: the Terminals rail destination (last by default, shown unless hidden, every older destination keeping
-// its place) and the entry budget rule that the whole workspace loads only through its lazy route.
+// New rail destinations append after Terminals so existing shortcuts keep their slots.
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,9 +25,9 @@ function staticGraph(entry: string): Set<string> {
 }
 
 describe("Terminals rail destination", () => {
-  it("comes last in the default order so older destinations keep their places and rail-jump slots", () => {
-    expect(GOAT2_RAIL_DESTINATIONS.slice(0, -1)).toEqual(["decisions", "usage", "pullRequests", "memory", "scheduled", "fleet", "artifacts", "media"]);
-    expect(GOAT2_RAIL_DESTINATIONS.at(-1)).toBe("terminals");
+  it("keeps every earlier rail-jump slot, with Apps immediately after Terminals", () => {
+    expect(GOAT2_RAIL_DESTINATIONS.slice(0, -2)).toEqual(["decisions", "usage", "pullRequests", "memory", "scheduled", "fleet", "artifacts", "media"]);
+    expect(GOAT2_RAIL_DESTINATIONS.slice(-2)).toEqual(["terminals", "apps"]);
   });
 
   it("is shown by default and stays hidden once the person hides it", () => {
@@ -39,10 +38,10 @@ describe("Terminals rail destination", () => {
     expect(resolveGoat2RailDestinations(back).find((d) => d.id === "terminals")?.shown).toBe(true);
   });
 
-  it("keeps a saved order from before Terminals existed and appends Terminals after it", () => {
+  it("keeps a saved order from before Terminals existed and appends Terminals and Apps in order", () => {
     const saved = { order: ["media", "decisions", "usage"], shown: [], hidden: [] };
     expect(resolveGoat2RailDestinations(saved).map((d) => d.id).slice(0, 3)).toEqual(["media", "decisions", "usage"]);
-    expect(resolveGoat2RailDestinations(saved).at(-1)?.id).toBe("terminals");
+    expect(resolveGoat2RailDestinations(saved).slice(-2).map(d => d.id)).toEqual(["terminals", "apps"]);
   });
 });
 

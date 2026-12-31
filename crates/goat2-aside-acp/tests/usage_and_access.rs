@@ -8,29 +8,16 @@ use std::sync::Arc;
 use axum::extract::{Path as AxumPath, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+#[cfg(unix)]
 use goat2_aside_acp::config::AsideAcpConfig;
 use goat2_aside_acp::remote::RemoteControlClient;
 #[cfg(unix)]
-use goat2_aside_acp::server::run_server;
-#[cfg(unix)]
 use serde_json::Value;
 use serde_json::json;
-use support::cli_config;
+use support::serve_remote;
 #[cfg(unix)]
-use support::{TestClient, fake_cli};
-#[cfg(unix)]
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpListener;
+use support::{TestClient, cli_config, fake_cli, serve};
 use tokio::sync::Mutex;
-
-async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    (format!("http://{addr}"), task)
-}
 
 /// The `_meta` of the model option a new session answers with.
 #[cfg(unix)]
@@ -53,18 +40,12 @@ fn model_meta(answer: &Value) -> Value {
 
 #[cfg(unix)]
 async fn new_session_answer(config: AsideAcpConfig) -> Value {
-    let (mut to_server, server_in) = tokio::io::duplex(64 * 1024);
-    let (server_out, from_server) = tokio::io::duplex(64 * 1024);
-    let server = tokio::spawn(run_server(config, BufReader::new(server_in), server_out));
-    let request =
-        json!({"jsonrpc": "2.0", "id": 1, "method": "session/new", "params": {"cwd": ""}});
-    to_server
-        .write_all(format!("{request}\n").as_bytes())
-        .await
-        .expect("write");
-    let mut lines = BufReader::new(from_server).lines();
-    let line = lines.next_line().await.expect("read").expect("a line");
-    server.abort();
+    let mut client = TestClient::start(config);
+    let request = json!({"cwd": ""});
+    client.send_request("session/new", request).await;
+    // Without a time limit, as a test moves the clock.
+    let line = client.reader.next_line().await;
+    let line = line.expect("read").expect("a line");
     serde_json::from_str(&line).expect("json")
 }
 
@@ -97,6 +78,18 @@ async fn wait_for_file(path: std::path::PathBuf) {
     assert!(appeared, "the fake child never started");
 }
 
+/// Moves the clock and stops it. A running blocking task keeps a paused clock from advancing by itself.
+#[cfg(unix)]
+async fn move_clock(ms: u64) -> (std::sync::mpsc::Sender<()>, tokio::task::JoinHandle<()>) {
+    let (hold, held) = std::sync::mpsc::channel::<()>();
+    let holder = tokio::task::spawn_blocking(move || {
+        let _ = held.recv();
+    });
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_millis(ms)).await;
+    (hold, holder)
+}
+
 /// The billing reply can take 15 s. The clock is moved by hand once the child runs, so the test
 /// neither waits that long nor depends on how loaded the machine is.
 #[cfg(unix)]
@@ -117,13 +110,7 @@ echo '{{"plan":{{"slug":"pro","name":"Pro"}},"weekly":{{"remainingPercent":64}}}
     let session = tokio::spawn(new_session_answer(cli_config(dir.path(), cli)));
     wait_for_file(started).await;
 
-    // A running blocking task keeps the paused clock from advancing by itself.
-    let (hold, held) = std::sync::mpsc::channel::<()>();
-    let holder = tokio::task::spawn_blocking(move || {
-        let _ = held.recv();
-    });
-    tokio::time::pause();
-    tokio::time::advance(std::time::Duration::from_secs(17)).await;
+    let (hold, holder) = move_clock(17_000).await;
     for _ in 0..50 {
         tokio::task::yield_now().await;
     }
@@ -168,14 +155,9 @@ async fn the_subscription_reply_carries_the_same_facts() {
             }))
         }),
     );
-    let (api_url, server) = serve(app).await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let client = RemoteControlClient::from_config(&AsideAcpConfig {
-        api_token: Some("test-rc-token".to_owned()),
-        api_url,
-        ..cli_config(dir.path(), "nonexistent-aside-cli".into())
-    })
-    .expect("client");
+    let (config, server) = serve_remote(dir.path(), app).await;
+    let client = RemoteControlClient::from_config(&config).expect("client");
     let usage = serde_json::to_value(client.fetch_usage().await.expect("usage")).expect("json");
     assert_eq!(usage["usedPercent"], 20, "{usage}");
     assert_eq!(usage["remainingPercent"], 80, "{usage}");
@@ -350,14 +332,9 @@ async fn remote_control_sends_only_allowlisted_procedures() {
             ),
         )
         .with_state(Arc::clone(&calls));
-    let (api_url, server) = serve(app).await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let client = RemoteControlClient::from_config(&AsideAcpConfig {
-        api_token: Some("test-rc-token".to_owned()),
-        api_url,
-        ..cli_config(dir.path(), "nonexistent-aside-cli".into())
-    })
-    .expect("client");
+    let (config, server) = serve_remote(dir.path(), app).await;
+    let client = RemoteControlClient::from_config(&config).expect("client");
     for procedure in ["settings.listFolderGrants", "settings.revokeFolderGrant"] {
         client
             .trpc_call("host-1", procedure, json!({}))
@@ -414,7 +391,7 @@ async fn a_silent_remote_control_hands_over_to_the_cli_within_seventeen_seconds(
             std::future::pending::<()>().await;
         }),
     );
-    let (api_url, server) = serve(app).await;
+    let (config, server) = serve_remote(dir.path(), app).await;
     let started = dir.path().join("started");
     let cli = fake_cli(
         dir.path(),
@@ -424,17 +401,11 @@ async fn a_silent_remote_control_hands_over_to_the_cli_within_seventeen_seconds(
         ),
     );
     let session = tokio::spawn(new_session_answer(AsideAcpConfig {
-        api_token: Some("test-rc-token".to_owned()),
-        api_url,
-        ..cli_config(dir.path(), cli)
+        aside_bin: cli,
+        ..config
     }));
     wait_for_file(asked).await;
-    let (hold, held) = std::sync::mpsc::channel::<()>();
-    let holder = tokio::task::spawn_blocking(move || {
-        let _ = held.recv();
-    });
-    tokio::time::pause();
-    tokio::time::advance(std::time::Duration::from_millis(17_100)).await;
+    let (hold, holder) = move_clock(17_100).await;
     // The clock stands still here, so only a wait that is over lets the CLI start.
     wait_for_file(started).await;
     tokio::time::resume();

@@ -8,7 +8,7 @@ import type { MachineRef as ArtifactsMachineRef } from "@goat2/contracts-rs";
 import type { MachineIdentity, MachineInvite, MachineJoinResult, SshConnectResult, SshForgetResult, SshHostList, TailnetPeerList, CodeJoinStarted, CodeJoinResult, CodeJoinAnswer, AccountJoinAnswer, LanConnectionsStatus } from "@goat2/contracts-rs";
 import type { CommandBody, CommandResult } from "../wire.ts";
 import type { ClientFrame, HostSettings, HostSettingsReadIssue, McpServerInput, ThreadId } from "@goat2/contracts-rs";
-import type { ClientAppearanceSettings, MachineRef, ProjectId, ProjectServerAction, SecretMetadataPatch, VaultSecretField } from "@goat2/contracts-rs";
+import type { ClientAppearanceSettings, MachineRef, NewVaultItem, ProjectId, ProjectServerAction, SecretMetadataPatch, VaultPageLogin, VaultSecretField } from "@goat2/contracts-rs";
 import { FLEET_COMMAND_TIMEOUT_MS, MACHINE_COMMAND_TIMEOUT_MS, PROJECT_SERVER_COMMAND_TIMEOUT_MS, awaitHostAnswer, commandTimeoutFor, composerSkillsBody, fleetUpdateApplyBody, fleetUpdateCheckBody, forwardReadKind, openCodexSyncBody, parsedAnswer, patchMcpServerBody, rescanGlobalSkillsBody, sshHostPrepareBody, type FleetCommandType, type ForwardReadType, type RescanGlobalSkillsOptions } from "../settingsCommands.ts";
 import { commandValueAnswer, parseAppearanceRead, parseAppearanceUpdate, refusedAnswer, type ValueAnswer } from "../commandAnswer.ts";
 import { notifyListeners } from "../watchCommands.ts";
@@ -141,6 +141,28 @@ export abstract class HostClientSettings extends HostClientWatches {
 
   holdComposerSecret(threadId: ThreadId, value: string, clientRequestId = newId()): Promise<CommandResult> {
     return this.command({ type: "hold_composer_secret", threadId, value }, clientRequestId);
+  }
+
+  createVaultItem(item: NewVaultItem, clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "create_vault_item", item }, clientRequestId);
+  }
+
+  /** The Vault keeps the earlier password. */
+  changeVaultPassword(id: string, password: string, clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "change_vault_password", id, password }, clientRequestId);
+  }
+
+  /**
+   * Only the window of the host's own computer gets an answer. With another password saved and replace false nothing
+   * changes and the outcome is exists.
+   */
+  saveVaultLogin(login: VaultPageLogin, replace: boolean, clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "save_vault_login", login, replace }, clientRequestId);
+  }
+
+  /** Only the window of the host's own computer gets an answer. */
+  checkVaultLogin(login: VaultPageLogin, clientRequestId = newId()): Promise<CommandResult> {
+    return this.command({ type: "check_vault_login", login }, clientRequestId);
   }
 
   listVaultAudit(query: { readonly id?: string; readonly cursor?: string } = {}, clientRequestId = newId()): Promise<CommandResult> {

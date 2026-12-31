@@ -93,6 +93,45 @@ it("leaves no line of a private key behind, whatever stands around its lines", (
     const cut = key.slice(0, key.indexOf(body[3]!));
     expect(body.filter((line) => replaceComposerSecrets(cut, findComposerSecrets(cut), () => "#").includes(line)), form + ", cut").toEqual([]);
   }
+  for (const foreign of ["# generated today", "7", "<br>", "MessageID: abc", "[snip]", '"\\n" +']) {
+    const cut = [begin, foreign, body[0], foreign, body[1]].join("\n");
+    expect(replaceComposerSecrets(cut, findComposerSecrets(cut), () => "#"), foreign).toBe("#");
+  }
+  const columns = [begin + " | -----BEGIN CERTIFICATE-----", ...body.map((line) => line + " | " + "Q".repeat(64)), end + " | -----END CERTIFICATE-----"].join("\n");
+  expect(body.filter((line) => replaceComposerSecrets(columns, findComposerSecrets(columns), () => "#").includes(line))).toEqual([]);
+  const armor = [begin, ...Array.from({ length: 6 }, (_, index) => "Comment: line " + index), "", ...body.slice(0, 2)].join("\n");
+  expect(replaceComposerSecrets(armor, findComposerSecrets(armor), () => "#")).toBe("#");
+  // A certificate beside the key that is shorter than it, on either side.
+  const cells = (index: number, line: string) => (index < 1 ? "Q".repeat(64) : index === 1 ? "-----END CERTIFICATE-----" : "") + " | " + line;
+  const left = ["-----BEGIN CERTIFICATE----- | " + begin, ...body.map((line, index) => cells(index, line)), " | " + end].join("\n");
+  const right = left.split("\n").map((line) => line.split(" | ").toReversed().join(" | ")).join("\n");
+  for (const table of [left, right]) expect(body.filter((line) => replaceComposerSecrets(table, findComposerSecrets(table), () => "#").includes(line)), table).toEqual([]);
+  const pem = [begin, ...body, end];
+  const cert = ["-----BEGIN CERTIFICATE-----", "Q".repeat(64), "-----END CERTIFICATE-----"];
+  const rows = (cells: (index: number) => ReadonlyArray<string>) => pem.map((_, index) => cells(index).join(" | ")).join("\n");
+  for (const table of [
+    rows((index) => ["", pem[index]!.padEnd(64), (cert[index] ?? "").padEnd(64), ""]),
+    rows((index) => [pem[index]!, cert[index] ?? "", cert[index] ?? ""]),
+    rows((index) => [pem[index]!, index === 0 ? cert[0] + " (leaf)" : (cert[index] ?? "")]),
+    rows((index) => [pem[index]!, cert[index - 1] ?? ""]),
+    rows((index) => [cert[index % 3]!, pem[index]!]),
+    [begin, "this is my key", ...body.flatMap((line) => line.match(/.{1,24}/g)!.map((part) => "> " + part + " | note")), end].join("\n"),
+  ]) expect(body.filter((line) => replaceComposerSecrets(table, findComposerSecrets(table), () => "#").includes(line.slice(0, 12))), table).toEqual([]);
+  const grouped = [begin, ...body.slice(0, 2).map((line) => line.match(/.{1,8}/g)!.join(" ")), "abcdefgh ijklmnop qrstuvwx", end].join("\n");
+  expect(replaceComposerSecrets(grouped, findComposerSecrets(grouped), () => "#")).toBe("#");
+  // Quoted, in a diff or with a note, only the BEGIN line matches the rule for a whole key.
+  for (const [mark, size, note] of [["> ", 4, ""], ["+", 8, ""], ["> ", 12, " | note"]] as const) {
+    const quoted = [begin, ...body.map((line) => line.match(new RegExp(".{1," + size + "}", "g"))!.join(" ") + note), "abcd efgh ijkl mnop", end].map((line) => mark + line).join("\n");
+    expect(replaceComposerSecrets(quoted, findComposerSecrets(quoted), () => "#"), mark + size).toBe(mark + "#");
+  }
+  const remark = [begin, ...body.slice(0, 2), "# this is the last part", "bGFzdA", end].join("\n");
+  expect(replaceComposerSecrets(remark, findComposerSecrets(remark), () => "#")).toBe("#");
+  for (const between of ["Please fix the bug and add ten tests", "\uD14C\uC2A4\uD2B8\uB97C \uC5F4 \uAC1C\uB9CC \uB354 \uCD94\uAC00\uD574 \uC8FC\uC138\uC694", "\u8BF7\u4FEE\u590D\u767B\u5F55\u95EE\u9898\u5E76\u6DFB\u52A0\u6D4B\u8BD5"].flatMap((words) => [words + ".", words])) {
+    const mention = begin + " " + between + " " + end;
+    expect(replaceComposerSecrets(mention, findComposerSecrets(mention), () => "#")).toBe(mention.replace(begin, "#"));
+  }
+  const fields = JSON.stringify({ a: begin, note: "please keep this sentence here", b: begin + "\n" + body[0] });
+  expect(replaceComposerSecrets(fields, findComposerSecrets(fields), () => "#")).toContain("please keep this sentence here");
   const oneLine = begin + " " + body[0] + " thanks";
   expect(replaceComposerSecrets(oneLine, findComposerSecrets(oneLine), () => "#")).toBe("# thanks");
 });

@@ -35,24 +35,33 @@ import si.goat.mobile.features.threads.detail.CameraCaptureUriStore
  * The full-resolution photo goes into a pending MediaStore row that the attachment then points to.
  */
 @Composable
-internal fun rememberGoatBotTakePhoto(onPhoto: suspend (Uri) -> Unit, onError: (String) -> Unit): () -> Unit {
+internal fun rememberGoatBotTakePhoto(
+    onPhoto: (String, suspend () -> Uri?) -> Boolean,
+    onError: (String) -> Unit,
+): (String?) -> Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val latestOnPhoto by rememberUpdatedState(onPhoto)
     val latestOnError by rememberUpdatedState(onError)
     var refusal by remember { mutableStateOf<ComposerCameraRefusal?>(null) }
+    var pendingDraft by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingUri by rememberSaveable { mutableStateOf<String?>(null) }
 
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
         val uri = pendingUri?.let(Uri::parse) ?: return@rememberLauncherForActivityResult
+        val key = pendingDraft
         pendingUri = null
-        scope.launch {
-            val kept = withContext(NonCancellable + Dispatchers.IO) {
-                (saved && CameraCaptureUriStore.finalizePendingCaptureUri(context, uri)).also { kept ->
-                    if (!kept) CameraCaptureUriStore.deletePendingCaptureUri(context, uri)
+        pendingDraft = null
+        val accepted = saved && key != null && latestOnPhoto(key) {
+            withContext(NonCancellable + Dispatchers.IO) {
+                if (CameraCaptureUriStore.finalizePendingCaptureUri(context, uri)) uri else {
+                    CameraCaptureUriStore.deletePendingCaptureUri(context, uri)
+                    null
                 }
             }
-            if (kept) latestOnPhoto(uri) else if (saved) latestOnError("Could not read the captured photo.")
+        }
+        if (!accepted) scope.launch(NonCancellable + Dispatchers.IO) {
+            CameraCaptureUriStore.deletePendingCaptureUri(context, uri)
         }
     }
 
@@ -85,7 +94,8 @@ internal fun rememberGoatBotTakePhoto(onPhoto: suspend (Uri) -> Unit, onError: (
         )
     }
 
-    return {
+    return { key ->
+        pendingDraft = key
         when {
             !hasDeviceCamera(context) -> refusal = ComposerCameraRefusal.CAMERA_UNAVAILABLE
             isCameraPermissionDeclaredInManifest(context) && !isCameraPermissionGranted(context) ->

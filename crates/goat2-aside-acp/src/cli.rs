@@ -6,10 +6,11 @@
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use goat2_engine_api::process::scrub_host_runtime_env;
 use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
@@ -20,6 +21,7 @@ use crate::catalog::{
     SessionSelection,
 };
 use crate::citations::CitationStreamFilter;
+use crate::cli_args::{row_title, tool_input};
 pub use crate::cli_discovery::{DiscoveredAccount, DiscoveredHost, DiscoveredProfile};
 use crate::cli_discovery::{
     parse_accounts_json, parse_hosts_json, parse_profiles_json, validate_cli_selector,
@@ -60,14 +62,32 @@ pub enum CliStreamEvent {
         id: String,
         name: String,
         args_preview: String,
+        /// The arguments, unless their text could not be read.
+        fields: Option<Map<String, Value>>,
     },
     ToolResult {
         id: String,
         output: String,
+        /// The change of a file that the CLI says this call made, as an ACP diff.
+        change: Option<Value>,
+        images: ResultImages,
+        /// The text starts like an error, so the row must show it. How the call ended.
+        error_status: Option<&'static str>,
     },
     ErrorLine(String),
     /// Text on stderr that belongs to no part of the turn, such as why the CLI did not start one.
     UnknownLine(String),
+}
+
+/// The images a result speaks of. Only a result whose call is certain has any.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum ResultImages {
+    #[default]
+    None,
+    /// The files the CLI says it saved what the REPL displayed to.
+    Displayed(Vec<String>),
+    /// The file a call read as an image, and when it started.
+    Read(String, SystemTime),
 }
 
 /// Completed outcome of one `aside` CLI turn.
@@ -798,24 +818,52 @@ pub fn cli_event_to_acp_update(event: &CliStreamEvent) -> Option<Value> {
             id,
             name,
             args_preview,
+            fields,
+        } => {
+            let (kind, input) = tool_input(name, args_preview, fields.as_ref());
+            Some(json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": id,
+                "name": name,
+                "title": row_title(name, fields.as_ref()),
+                "kind": kind,
+                "status": "in_progress",
+                "rawInput": input
+            }))
+        }
+        CliStreamEvent::ToolResult {
+            id,
+            change: Some(diff),
+            ..
         } => Some(json!({
-            "sessionUpdate": "tool_call",
-            "toolCallId": id,
-            "title": name,
-            "kind": tool_kind_for_name(name),
-            "status": "in_progress",
-            "rawInput": { "args": args_preview }
-        })),
-        CliStreamEvent::ToolResult { id, output } => Some(json!({
             "sessionUpdate": "tool_call_update",
             "toolCallId": id,
             "status": "completed",
-            "content": if output.is_empty() {
-                json!([])
-            } else {
-                json!([{ "type": "content", "content": { "type": "text", "text": output } }])
-            }
+            "kind": "edit",
+            "content": [diff]
         })),
+        CliStreamEvent::ToolResult {
+            id,
+            output,
+            error_status,
+            ..
+        } => {
+            let mut update = json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": id,
+                "status": "completed",
+                "content": if output.is_empty() {
+                    json!([])
+                } else {
+                    json!([{ "type": "content", "content": { "type": "text", "text": output } }])
+                }
+            });
+            if let Some(status) = error_status {
+                update["status"] = json!(status);
+                update["kind"] = json!("other");
+            }
+            Some(update)
+        }
     }
 }
 

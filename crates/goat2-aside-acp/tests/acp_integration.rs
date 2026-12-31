@@ -10,10 +10,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use goat2_aside_acp::config::AsideAcpConfig;
 use serde_json::{Value, json};
-use support::{TestClient, cli_config};
-use tokio::net::TcpListener;
+use support::{TestClient, serve_remote};
 use tokio::sync::{Mutex, Notify};
 
 #[derive(Default)]
@@ -24,6 +22,10 @@ struct MockRemoteState {
     resolved_suspensions: Mutex<Vec<Value>>,
     suspension_resolved_notify: Notify,
     payment_required: bool,
+}
+
+fn hosts(id: &str) -> Value {
+    json!({ "hosts": [{ "id": id, "deviceName": "Test-Mac", "online": true, "remoteControlEnabled": true }] })
 }
 
 async fn mock_hosts(
@@ -44,17 +46,7 @@ async fn mock_hosts(
             ),
         );
     }
-    (
-        StatusCode::OK,
-        Json(json!({
-            "hosts": [{
-                "id": "host-mac-1",
-                "deviceName": "Test-Mac",
-                "online": true,
-                "remoteControlEnabled": true
-            }]
-        })),
-    )
+    (StatusCode::OK, Json(hosts("host-mac-1")))
 }
 
 async fn mock_subscription() -> impl IntoResponse {
@@ -139,100 +131,54 @@ async fn mock_bayside_ws(
     ws.on_upgrade(move |socket| handle_mock_ws(socket, st))
 }
 
+async fn send(socket: &mut WebSocket, frame: Value) {
+    let _ = socket
+        .send(AxumWsMessage::Text(frame.to_string().into()))
+        .await;
+}
+
+async fn send_event(socket: &mut WebSocket, event: Value) {
+    send(socket, json!({ "t": "event", "event": event })).await;
+}
+
 async fn handle_mock_ws(mut socket: WebSocket, st: Arc<MockRemoteState>) {
     while let Some(Ok(AxumWsMessage::Text(raw))) = socket.recv().await {
         let Ok(frame) = serde_json::from_str::<Value>(&raw) else {
             continue;
         };
         if frame.get("op").and_then(Value::as_str) == Some("submit") {
-            let req_id = frame["requestId"].as_str().unwrap_or_default().to_owned();
-            let _ = socket
-                .send(AxumWsMessage::Text(
-                    json!({ "t": "ack", "requestId": req_id })
-                        .to_string()
-                        .into(),
-                ))
-                .await;
-            let _ = socket
-                .send(AxumWsMessage::Text(
-                    json!({
-                        "t": "draft",
-                        "key": "m1",
-                        "channel": "block:0:thinking",
-                        "op": "append",
-                        "chunk": "Inspecting project"
-                    })
-                    .to_string()
-                    .into(),
-                ))
-                .await;
-            let _ = socket
-                .send(AxumWsMessage::Text(
-                    json!({
-                        "t": "draft",
-                        "key": "m1",
-                        "channel": "block:1:toolCall",
-                        "op": "replace",
-                        "value": { "id": "tc_perm_1", "name": "bash" }
-                    })
-                    .to_string()
-                    .into(),
-                ))
-                .await;
-            // Trigger an interactive approval suspension and await resolveSuspension before finishing.
-            let _ = socket
-                .send(AxumWsMessage::Text(
-                    json!({ "t": "event", "event": { "kind": "park" } })
-                        .to_string()
-                        .into(),
-                ))
-                .await;
-            let _ = tokio::time::timeout(
-                std::time::Duration::from_secs(10),
-                st.suspension_resolved_notify.notified(),
+            let draft = |channel: &str| json!({ "t": "draft", "key": "m1", "channel": channel });
+            send(
+                &mut socket,
+                json!({ "t": "ack", "requestId": frame["requestId"] }),
             )
             .await;
-            let _ = socket
-                .send(AxumWsMessage::Text(
-                    json!({
-                        "t": "event",
-                        "event": {
-                            "kind": "message",
-                            "message": {
-                                "role": "toolResult",
-                                "toolCallId": "tc_perm_1",
-                                "content": [{ "text": "ok" }],
-                                "isError": false
-                            }
-                        }
-                    })
-                    .to_string()
-                    .into(),
-                ))
-                .await;
-            let _ = socket
-                .send(AxumWsMessage::Text(
-                    json!({
-                        "t": "draft",
-                        "key": "m1",
-                        "channel": "block:2:text",
-                        "op": "append",
-                        "chunk": "Remote Control streaming succeeded!"
-                    })
-                    .to_string()
-                    .into(),
-                ))
-                .await;
-            let _ = socket
-                .send(AxumWsMessage::Text(
-                    json!({
-                        "t": "event",
-                        "event": { "kind": "turnEnd", "status": "completed" }
-                    })
-                    .to_string()
-                    .into(),
-                ))
-                .await;
+            let mut thinking = draft("block:0:thinking");
+            (thinking["op"], thinking["chunk"]) = (json!("append"), json!("Inspecting project"));
+            send(&mut socket, thinking).await;
+            let mut call = draft("block:1:toolCall");
+            (call["op"], call["value"]) = (
+                json!("replace"),
+                json!({ "id": "tc_perm_1", "name": "bash" }),
+            );
+            send(&mut socket, call).await;
+            // Trigger an interactive approval suspension and await resolveSuspension before finishing.
+            send_event(&mut socket, json!({ "kind": "park" })).await;
+            let resolved = st.suspension_resolved_notify.notified();
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(10), resolved).await;
+            let result = json!({ "role": "toolResult", "toolCallId": "tc_perm_1", "content": [{ "text": "ok" }], "isError": false });
+            send_event(&mut socket, json!({ "kind": "message", "message": result })).await;
+            let mut text = draft("block:2:text");
+            (text["op"], text["chunk"]) = (
+                json!("append"),
+                json!("Remote Control streaming succeeded!"),
+            );
+            send(&mut socket, text).await;
+            send_event(
+                &mut socket,
+                json!({ "kind": "turnEnd", "status": "completed" }),
+            )
+            .await;
             break;
         }
     }
@@ -252,36 +198,12 @@ async fn remote_control_dynamic_catalog_cwd_binding_suspension_and_mid_session_u
     let _ = client
         .call("initialize", json!({ "protocolVersion": 1 }))
         .await;
-    let (new_resp, _) = client
-        .call(
-            "session/new",
-            json!({ "cwd": proj_dir.to_string_lossy(), "mcpServers": [] }),
-        )
-        .await;
-    let sid = new_resp["result"]["sessionId"]
-        .as_str()
-        .expect("sid")
-        .to_owned();
-    let cfg_opts = new_resp["result"]["configOptions"]
-        .as_array()
-        .expect("configOptions");
-    let model_opt = cfg_opts
-        .iter()
-        .find(|o| o["id"] == "model")
-        .expect("model opt");
+    let (sid, model_opt) = client.open_session(&proj_dir).await;
     assert_eq!(model_opt["_meta"]["transport"], "remote_control");
-    assert_eq!(
-        model_opt["_meta"]["providerSources"][0]["label"],
-        "Opencodex"
-    );
-    assert_eq!(
-        model_opt["_meta"]["providerSources"][1]["label"],
-        "Aside Pro"
-    );
-    assert_eq!(
-        model_opt["_meta"]["providerSources"][1]["remainingPercent"],
-        84
-    );
+    let sources = &model_opt["_meta"]["providerSources"];
+    assert_eq!(sources[0]["label"], "Opencodex");
+    assert_eq!(sources[1]["label"], "Aside Pro");
+    assert_eq!(sources[1]["remainingPercent"], 84);
 
     let mut saw_perm_request = false;
     let (prompt_resp, updates) = client
@@ -328,12 +250,8 @@ async fn remote_control_dynamic_catalog_cwd_binding_suspension_and_mid_session_u
     assert_eq!(resolved[0]["response"]["account"], false);
 
     // Mid-session switch updates the SAME Aside session in-place via sessions.update.
-    let (upd_resp, _) = client
-        .call(
-            "session/set_config_option",
-            json!({ "sessionId": sid, "configId": "model", "value": "aside/normal" }),
-        )
-        .await;
+    let normal = json!({ "sessionId": sid, "configId": "model", "value": "aside/normal" });
+    let (upd_resp, _) = client.call("session/set_config_option", normal).await;
     assert!(upd_resp.get("error").is_none());
     let updated = updates_sent(&state, 1).await;
     assert_eq!(updated.len(), 1);
@@ -359,39 +277,20 @@ async fn remote_control_payment_required_falls_back_gracefully_to_cli() {
     let _ = client
         .call("initialize", json!({ "protocolVersion": 1 }))
         .await;
-    let (new_resp, _) = client.call("session/new", json!({ "cwd": "" })).await;
-    assert!(new_resp.get("error").is_none());
-    let model_opt = new_resp["result"]["configOptions"]
-        .as_array()
-        .and_then(|a| a.iter().find(|o| o["id"] == "model"))
-        .expect("model opt");
+    let (_, model_opt) = client.open_session("".as_ref()).await;
     assert_eq!(model_opt["_meta"]["transport"], "cli_fallback");
 
     // Unknown session/resume must error instead of silently creating an empty session.
     let (unknown_resume, _) = client
         .call("session/resume", json!({ "sessionId": "acp_nonexistent" }))
         .await;
-    assert!(
-        unknown_resume.get("error").is_some(),
-        "unknown session/resume must return JSON-RPC error"
-    );
+    assert!(unknown_resume["error"].is_object(), "{unknown_resume}");
 
     // Invalid modeId must error instead of silently mapping to full-access.
-    let (new_ok, _) = client.call("session/new", json!({ "cwd": "" })).await;
-    let valid_sid = new_ok["result"]["sessionId"]
-        .as_str()
-        .expect("valid sid")
-        .to_owned();
-    let (bad_mode, _) = client
-        .call(
-            "session/set_mode",
-            json!({ "sessionId": valid_sid, "modeId": "unknown-bogus-mode" }),
-        )
-        .await;
-    assert!(
-        bad_mode.get("error").is_some(),
-        "invalid modeId must return JSON-RPC error"
-    );
+    let valid_sid = client.new_session().await;
+    let bogus = json!({ "sessionId": valid_sid, "modeId": "unknown-bogus-mode" });
+    let (bad_mode, _) = client.call("session/set_mode", bogus).await;
+    assert!(bad_mode["error"].is_object(), "{bad_mode}");
 
     client.shutdown().await;
     srv.abort();
@@ -411,16 +310,7 @@ async fn remote_control_cancel_during_suspension_and_premature_close_error() {
     let app = Router::new()
         .route(
             "/remote/hosts",
-            get(|| async {
-                Json(json!({
-                    "hosts": [{
-                        "id": "host-cancel-1",
-                        "deviceName": "Test-Mac",
-                        "online": true,
-                        "remoteControlEnabled": true
-                    }]
-                }))
-            }),
+            get(|| async { Json(hosts("host-cancel-1")) }),
         )
         .route("/billing/v2/subscription", get(mock_subscription))
         .route(
@@ -482,13 +372,7 @@ async fn remote_control_cancel_during_suspension_and_premature_close_error() {
                                     // Drop socket immediately without turnEnd.
                                     return;
                                 }
-                                let _ = socket
-                                    .send(AxumWsMessage::Text(
-                                        json!({ "t": "event", "event": { "kind": "park" } })
-                                            .to_string()
-                                            .into(),
-                                    ))
-                                    .await;
+                                send_event(&mut socket, json!({ "kind": "park" })).await;
                                 // Keep socket open until cancelled.
                                 while socket.recv().await.is_some() {}
                                 return;
@@ -521,11 +405,9 @@ async fn remote_control_cancel_during_suspension_and_premature_close_error() {
         .await;
 
     // Wait until agent sends `session/request_permission`.
-    loop {
-        let msg = client.read_msg().await;
-        if msg.get("method").and_then(Value::as_str) == Some("session/request_permission") {
-            break;
-        }
+    let mut asked = client.read_msg().await;
+    while asked["method"] != "session/request_permission" {
+        asked = client.read_msg().await;
     }
 
     // A concurrent prompt goes into the running turn, so the cancel answers both.
@@ -546,25 +428,24 @@ async fn remote_control_cancel_during_suspension_and_premature_close_error() {
         .send_request("session/cancel", json!({ "sessionId": sid }))
         .await;
 
-    let (mut got_dup_cancelled, mut got_mode_ok, mut got_cancel_ok, mut got_p1_cancelled) =
-        (false, false, false, false);
-    while !(got_dup_cancelled && got_mode_ok && got_cancel_ok && got_p1_cancelled) {
+    let mut waiting = vec![p1, dup_id, mode_id, cancel_id];
+    while !waiting.is_empty() {
         let msg = client.read_msg().await;
-        if msg.get("id") == Some(&json!(dup_id)) {
-            assert_eq!(msg["result"]["stopReason"], "cancelled");
-            got_dup_cancelled = true;
-        } else if msg.get("id") == Some(&json!(mode_id)) {
-            assert!(msg.get("error").is_none());
-            got_mode_ok = true;
-        } else if msg.get("id") == Some(&json!(cancel_id)) {
-            assert!(msg.get("error").is_none());
-            got_cancel_ok = true;
-        } else if msg.get("id") == Some(&json!(p1)) {
-            assert_eq!(msg["result"]["stopReason"], "cancelled");
-            got_p1_cancelled = true;
-        }
+        let Some(at) = waiting.iter().position(|id| msg["id"] == json!(id)) else {
+            continue;
+        };
+        let prompt = [p1, dup_id].contains(&waiting.remove(at));
+        assert!(msg.get("error").is_none(), "{msg}");
+        assert!(
+            !prompt || msg["result"]["stopReason"] == "cancelled",
+            "{msg}"
+        );
     }
     assert!(*interrupted.lock().await >= 1);
+    let cancelled = json!({ "outcome": { "outcome": "cancelled" } });
+    client
+        .send_raw(json!({ "jsonrpc": "2.0", "id": asked["id"], "result": cancelled }))
+        .await;
 
     // Confirm concurrent `guard` mode was NOT overwritten by turn completion.
     let (reloaded, _) = client
@@ -580,10 +461,7 @@ async fn remote_control_cancel_during_suspension_and_premature_close_error() {
             json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "drop ws" }] }),
         )
         .await;
-    assert!(
-        premature_resp.get("error").is_some(),
-        "premature WS close must return JSON-RPC error"
-    );
+    assert!(premature_resp["error"].is_object(), "{premature_resp}");
 
     client.shutdown().await;
     srv.abort();
@@ -595,8 +473,7 @@ async fn proactive_sets_the_remote_control_sessions_mode() {
     let dir = tempfile::tempdir().expect("tempdir");
     let state = Arc::new(MockRemoteState::default());
     let (mut client, srv) = remote_client(dir.path(), &state).await;
-    let (new, _) = client.call("session/new", json!({ "cwd": "" })).await;
-    let sid = new["result"]["sessionId"].as_str().expect("sid").to_owned();
+    let sid = client.new_session().await;
     let prompt =
         |text: &str| json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": text }] });
     let allow = |_: &str, _: &Value| json!({ "outcome": { "outcome": "selected", "optionId": "allow_once" } });
@@ -643,8 +520,7 @@ async fn an_option_changed_during_a_turn_stays_applied_after_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let state = Arc::new(MockRemoteState::default());
     let (mut client, srv) = remote_client(dir.path(), &state).await;
-    let (new, _) = client.call("session/new", json!({ "cwd": "" })).await;
-    let sid = new["result"]["sessionId"].as_str().expect("sid").to_owned();
+    let sid = client.new_session().await;
     let prompt = json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "Run check" }] });
     let allow = |_: &str, _: &Value| json!({ "outcome": { "outcome": "selected", "optionId": "allow_once" } });
     // The first turn binds the options to the Aside session.
@@ -711,15 +587,6 @@ async fn client_for_app(
     dir: &std::path::Path,
     app: Router,
 ) -> (TestClient, tokio::task::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    let client = TestClient::start(AsideAcpConfig {
-        api_token: Some("test-rc-token".to_owned()),
-        api_url: format!("http://{addr}"),
-        ..cli_config(dir, "nonexistent-aside-cli".into())
-    });
-    (client, srv)
+    let (config, srv) = serve_remote(dir, app).await;
+    (TestClient::start(config), srv)
 }

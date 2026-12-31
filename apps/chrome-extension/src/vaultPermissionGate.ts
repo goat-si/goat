@@ -179,6 +179,11 @@ export class VaultPermissionGate {
     return grant;
   }
 
+  hasGrants(): boolean {
+    this.pruneExpired();
+    return this.grantsBySession.size > 0;
+  }
+
   assertAuthorizedForForward(input: VaultForwardCheckInput): void {
     this.pruneExpired();
     const normalizedOrigin = normalizeHttpOrigin(input.origin);

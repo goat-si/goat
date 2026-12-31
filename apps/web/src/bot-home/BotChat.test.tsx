@@ -8,6 +8,7 @@ import { Face } from "./Face.tsx";
 import { ThreadColumn } from "../threads/ThreadMode.tsx";
 import { SplitThreadPane } from "./SplitThreadPane.tsx";
 import { requestToggleModelPicker } from "../ui-state/v1ShortcutsDispatch.ts";
+import { setRefusedSwitch } from "../workspace-transfer/workspaceRefusal.ts";
 import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import { item as makeItem, line as makeLine } from "../host/fakeHost.ts";
@@ -167,6 +168,13 @@ describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
     expect(option).toBeDefined();
     await act(async () => { option!.click(); await Promise.resolve(); });
     expect(transport.sent).toContainEqual(expect.objectContaining({ type: "change_thread", threadId: card.id, runtimeMode: "approval-required" }));
+    await act(async () => {
+      await import("../workspace-transfer/WorkspaceRefusalNotice.tsx");
+      setRefusedSwitch(card.id, { refusal: { kind: "blocked", connectors: ["gmail"], receiver: "Grok", instanceId: "grok" }, again: vi.fn() });
+    });
+    const start = host.querySelector<HTMLButtonElement>("[data-workspace-new-chat]");
+    act(() => setRefusedSwitch(card.id, null));
+    expect(start).toHaveProperty("disabled", true);
   });
   it("keeps a side chat's parent-aware composer controls inside Split", async () => {
     const { client } = testClient();

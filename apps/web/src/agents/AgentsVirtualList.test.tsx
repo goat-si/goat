@@ -41,7 +41,8 @@ vi.mock('./AgentTranscript', () => ({
     createElement('div', { 'data-testid': 'mock-transcript' }, data.activity ?? data.finalResponse ?? ''),
 }))
 
-vi.mock('./AgentListRow', () => ({
+vi.mock('./AgentListRow', async (original) => ({
+  ...await original<typeof import('./AgentListRow')>(),
   AgentRowStatus: ({ agent, action }: { agent: AgentEntry; action?: unknown }) =>
     createElement('span', { 'data-testid': `status-${agent.key}` }, agent.lifecycle, action as never),
 }))

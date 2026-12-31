@@ -392,43 +392,33 @@ fn cgate_r1_regressions_pagination_pending_requests_stalls_attribution_and_strea
         json!({
             "lines": [
                 { "seq": 1, "type": "request_resolved", "requestId": "req-early", "outcome": "accept" },
-                {
-                    "seq": 2,
-                    "type": "item.completed",
-                    "item": {
-                        "id": "it-early",
-                        "type": "approval_request",
-                        "requestId": "req-early",
-                        "requestKind": "command",
-                        "prompt": "Run test"
-                    }
-                },
-                {
-                    "seq": 3,
-                    "type": "request_opened",
-                    "requestId": "req-hooks-merge",
-                    "itemId": "it-hooks",
-                    "kind": "approval",
-                    "summary": "Hooks review"
-                },
-                {
-                    "seq": 4,
-                    "type": "item.completed",
-                    "item": {
-                        "id": "it-hooks",
-                        "type": "approval_request",
-                        "requestId": "req-hooks-merge",
-                        "requestKind": "codex-hooks",
-                        "prompt": "Review hooks"
-                    }
-                }
+                { "seq": 2, "type": "item.completed", "item": {
+                    "id": "it-early", "type": "approval_request", "requestId": "req-early",
+                    "requestKind": "command", "prompt": "Run test"
+                } },
+                { "seq": 3, "type": "request_opened", "requestId": "req-hooks-merge",
+                  "itemId": "it-hooks", "kind": "approval", "summary": "Hooks review" },
+                { "seq": 4, "type": "item.completed", "item": {
+                    "id": "it-hooks", "type": "approval_request", "requestId": "req-hooks-merge",
+                    "requestKind": "codex-hooks", "prompt": "Review hooks"
+                } },
+                // Opened before the page: only the checkpoint knows which request the items belong to.
+                { "seq": 5, "type": "checkpoint", "fold": { "openRequests": [
+                    { "requestId": "req-kept", "runId": null, "itemId": "it-kept", "kind": "approval" },
+                    { "requestId": "req-run", "runId": "r-1", "itemId": "it-run", "kind": "approval" }
+                ] } },
+                { "seq": 6, "type": "item.completed",
+                  "item": { "id": "it-kept", "type": "approval_request", "prompt": "Deploy" } },
+                { "seq": 7, "type": "item.completed", "runId": "r-1",
+                  "item": { "id": "it-run", "type": "approval_request", "prompt": "Push" } },
+                { "seq": 8, "type": "request.resolved", "requestId": "req-run", "outcome": "accept" }
             ]
         }),
         None,
     );
     assert_eq!(
         out_of_order_requests["metadata"]["pendingRequestIds"],
-        json!([])
+        json!(["req-kept"])
     );
     let req_items = out_of_order_requests["items"].as_array().unwrap();
     let early = req_items
@@ -442,6 +432,8 @@ fn cgate_r1_regressions_pagination_pending_requests_stalls_attribution_and_strea
         .find(|i| i["hostRequestId"] == "req-hooks-merge")
         .unwrap();
     assert_eq!(hooks["isNoticeOnly"], true);
+    let answered = req_items.iter().find(|i| i["hostRequestId"] == "req-run");
+    assert_eq!(answered.unwrap()["resolved"], true);
 
     // P1 #4 + P2 #7 + P1 #5: prepass resets active_run at inherited -> own boundary,
     // watchdog stall notices deduplicate by stall.dedup_key, and non-human attribution inherits

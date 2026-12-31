@@ -85,7 +85,11 @@ function useQueuedModelChange(
       const r = await send(selection);
       // The chat offers the way out next to the composer; the chip only has room for the reason.
       const refusal = r.ok ? null : workspaceRefusalOfError(r.error);
-      if (mine === latest.current) setRefusedSwitch(queueKey, refusal === null ? null : { refusal, again: () => change?.(selection) });
+      if (mine === latest.current) setRefusedSwitch(queueKey, refusal === null ? null : {
+        // update_bot can return the host's sentence without the structured account id.
+        refusal: { ...refusal, instanceId: refusal.instanceId ?? selection.instanceId },
+        again: () => change?.(selection),
+      });
       if (!r.ok) settle({ pending: null, error: r.error?.message ?? webT("modelChip.error.changeFailed") });
       else settle(r.applied ? { pending: r.applied, error: null } : { error: null });
       return tookSoFar && r.ok;

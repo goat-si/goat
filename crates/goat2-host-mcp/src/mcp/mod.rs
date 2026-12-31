@@ -161,7 +161,8 @@ const UNTRUSTED_OUTPUT_PATHS: &[&str] = &[
 ];
 
 pub(crate) fn is_untrusted_output_path(path: &str) -> bool {
-    UNTRUSTED_OUTPUT_PATHS.contains(&path)
+    // Installed apps are written by strangers, and so are their names and answers.
+    UNTRUSTED_OUTPUT_PATHS.contains(&path) || goat2_host_ports::mcp::goat_apps::handles(path)
 }
 
 fn is_meta_path(path: &str) -> bool {
@@ -499,8 +500,9 @@ impl Service {
         breaker: &circuit_breaker::McpCircuitBreaker,
         grant: McpGrant,
         path: &str,
-        mut args: Value,
+        args: Value,
     ) -> SurfaceResult {
+        let (path, mut args) = goat2_host_ports::mcp::goat_apps::one_path(path, args);
         if let Err(refused) = thread_links::resolve(path, &mut args) {
             return *refused;
         }

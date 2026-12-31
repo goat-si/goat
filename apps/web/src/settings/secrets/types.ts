@@ -1,9 +1,12 @@
 import "../../i18n/groups/settings.ts";
 import { t, type WebLocale } from "../../i18n/index.ts";
 import { uiDateTimeFormat } from "../../uiDateTime.ts";
+import type { SecretMetadataPatch, VaultAgentAccessPolicy, VaultItemKind } from "@goat2/contracts-rs";
 
 export type SecretScope = "global" | "project" | "provider" | "mcp" | "webhook";
-export type SecretScopeFilter = "all" | SecretScope;
+/** The groups of the Vault page. A login that also makes sign-in codes is in two of them. */
+export const VAULT_CATEGORIES = ["all", "login", "card", "apiKey", "totp", "other"] as const;
+export type VaultCategory = (typeof VAULT_CATEGORIES)[number];
 export type SecretSourceKind = "local_vault" | "secret_reference";
 
 export const SECRET_SCOPES: readonly SecretScope[] = [
@@ -30,6 +33,11 @@ export interface SecretEntry {
   readonly createdAt: string;
   readonly rotatedAt?: string | null;
   readonly lastUsedAt?: string | null;
+  /** Absent for a plain value that nobody gave a kind or a rule. */
+  readonly itemKind?: VaultItemKind;
+  readonly agentAccess?: VaultAgentAccessPolicy;
+  readonly allowedHosts?: readonly string[];
+  readonly hasTotp?: boolean;
 }
 
 export interface CreateSecretInput {
@@ -66,6 +74,7 @@ export interface SecretsStorePort {
   createSecret(input: CreateSecretInput): Promise<SecretsMutationResult<SecretEntry>>;
   rotateSecret(input: RotateSecretInput): Promise<SecretsMutationResult<SecretEntry>>;
   revokeSecret(id: string): Promise<SecretsMutationResult>;
+  updateSecret(id: string, patch: SecretMetadataPatch): Promise<SecretsMutationResult<SecretEntry>>;
 }
 
 export type SecretNameValidationError =
@@ -98,44 +107,31 @@ export function validateSecretDomain(raw: string): boolean {
   return !/\s/.test(trimmed);
 }
 
-export function filterSecrets(
-  secrets: readonly SecretEntry[],
-  scopeFilter: SecretScopeFilter,
-  query: string,
-): readonly SecretEntry[] {
-  const normalizedQuery = query.trim().toLowerCase();
-  return secrets.filter((entry) => {
-    if (scopeFilter !== "all" && entry.scope !== scopeFilter) return false;
-    if (normalizedQuery.length === 0) return true;
-    const haystack = [
-      entry.name,
-      entry.domain ?? "",
-      entry.projectTitle ?? "",
-      entry.description ?? "",
-      entry.providerHint ?? "",
-      entry.scope,
-    ]
-      .join(" ")
-      .toLowerCase();
-    return haystack.includes(normalizedQuery);
-  });
+const CATEGORY_OF_KIND: Readonly<Record<string, VaultCategory>> = {
+  login: "login",
+  payment_card: "card",
+  api_key: "apiKey",
+  totp_only: "totp",
+};
+
+export function isInCategory(entry: SecretEntry, category: VaultCategory): boolean {
+  if (category === "all") return true;
+  if (category === "totp" && entry.hasTotp) return true;
+  return (CATEGORY_OF_KIND[entry.itemKind ?? ""] ?? "other") === category;
 }
 
-export function countSecretsByScope(
+export function filterSecrets(
   secrets: readonly SecretEntry[],
-): Readonly<Record<SecretScopeFilter, number>> {
-  const counts: Record<SecretScopeFilter, number> = {
-    all: secrets.length,
-    global: 0,
-    project: 0,
-    provider: 0,
-    mcp: 0,
-    webhook: 0,
-  };
-  for (const entry of secrets) {
-    counts[entry.scope] += 1;
-  }
-  return counts;
+  category: VaultCategory,
+  query: string,
+  scopeNames: Readonly<Record<SecretScope, string>>,
+): readonly SecretEntry[] {
+  const wanted = query.trim().toLowerCase();
+  return secrets.filter((entry) => {
+    if (!isInCategory(entry, category)) return false;
+    const { name, domain, projectTitle, description, providerHint, scope, allowedHosts = [] } = entry;
+    return [name, domain, projectTitle, description, providerHint, scopeNames[scope], ...allowedHosts].join(" ").toLowerCase().includes(wanted);
+  });
 }
 
 export function formatSecretTimestamp(iso: string | null | undefined, locale: WebLocale): string {

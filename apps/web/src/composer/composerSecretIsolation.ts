@@ -210,6 +210,21 @@ interface IsolationSpan {
   readonly name?: string;
 }
 
+/** Lines without key text that can stand inside a key, such as a comment or a line number, when it has no END line. */
+const MAX_FOREIGN_LINES = 3;
+const ARMOR_HEADER = /\b(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset|MessageID): /;
+const BEGIN_LINE = /-----BEGIN (?:[A-Z0-9]{1,16} ){0,4}[A-Z0-9]{1,16}-----/g;
+const PRIVATE_END_LINE = /-----END (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?-----/g;
+
+/**
+ * Words between a BEGIN and an END line that are only mentioned: three in a row, or a piece in a script without spaces. A run of
+ * sixteen or a line of one piece, with a capital or a digit, looks like a key, and then it counts as one.
+ */
+const isProse = (text: string) =>
+  /(?<![\p{L}\p{N}])\p{L}{1,30} \p{L}{1,30} \p{L}{1,30}|[\u0E00-\u0E7F\u3040-\u30FF\u3400-\u9FFF]{4}/u.test(text) &&
+  !/(?<![A-Za-z0-9+/])(?=[a-z+/]*[A-Z0-9])[A-Za-z0-9+/]{16,}/.test(text) &&
+  !/^[^A-Za-z0-9+/\n]*(?=[a-z+/]*[A-Z0-9])[A-Za-z0-9+/]{8,}={0,2}[^A-Za-z0-9\n]*$/m.test(text);
+
 /** Where the key text of a line ends, or 0 without any. A shorter run counts only when the line has no other words. */
 function keyTextEnd(line: string): number {
   const runs = [...line.matchAll(/[A-Za-z0-9+/]{16,}={0,2}|[A-Za-z0-9+/]{1,15}={1,2}/g)];
@@ -219,25 +234,64 @@ function keyTextEnd(line: string): number {
   return runs.some((run) => run[0].length >= 32) || !/[A-Za-z]/.test(words) ? last.index + last[0].length : 0;
 }
 
+interface BeginLines {
+  /** Where a key with an END line ends at the latest: at the next private key. */
+  readonly privateKeys: ReadonlyArray<number>;
+  /** Without an END line: at the next BEGIN, except a certificate in a column beside the key. */
+  readonly any: ReadonlyArray<number>;
+}
+
+function beginLines(text: string): BeginLines {
+  const privateKeys: number[] = [];
+  const any: number[] = [];
+  let lineEnd = -1;
+  for (const begin of text.matchAll(BEGIN_LINE)) {
+    const after = begin.index + begin[0].length;
+    const isPrivate = begin[0].includes(" PRIVATE KEY");
+    const beside = !isPrivate && begin.index < lineEnd && /^[^A-Za-z0-9\n]{0,20}(?:\n|$)/.test(text.slice(after, after + 21));
+    if (!beside) any.push(begin.index);
+    if (!isPrivate) continue;
+    privateKeys.push(begin.index);
+    if (begin.index >= lineEnd) {
+      const lineBreak = text.indexOf("\n", after);
+      lineEnd = lineBreak === -1 ? text.length : lineBreak;
+    }
+  }
+  return { privateKeys, any };
+}
+
 /**
- * A key that is quoted, commented, in a diff or cut matches only with its first line. It goes on to its END line, whatever stands
- * before each line, and without one as long as the lines have key text. The answers are for headers in the order of the text.
+ * A key that is quoted, commented, in a diff or cut matches only with its first lines. It goes on to its END line, whatever stands
+ * before each line, and without one as long as the lines have key text. The answers are for keys in the order of the text.
  */
-function privateKeyEnds(text: string): (headerEnd: number) => number {
-  let closing = text.indexOf("-----END ");
-  return (headerEnd) => {
-    const next = text.indexOf("-----BEGIN ", headerEnd);
-    const limit = next === -1 ? text.length : next;
-    if (closing !== -1 && closing < headerEnd) closing = text.indexOf("-----END ", headerEnd);
-    if (closing !== -1 && closing < limit) return closing + (/^-----END [A-Z0-9 ]*-*/.exec(text.slice(closing, closing + 80))?.[0].length ?? 0);
-    let end = headerEnd;
-    for (let from = headerEnd; from < limit; ) {
+function privateKeyEnds(text: string): (start: number, matchEnd: number) => number {
+  const { privateKeys, any } = beginLines(text);
+  const closings = [...text.matchAll(PRIVATE_END_LINE)];
+  let [next, nextAny, closing] = [0, 0, 0];
+  return (start, matchEnd) => {
+    const headerEnd = text.indexOf("-----", start + 11) + 5;
+    while ((privateKeys[next] ?? text.length) <= start) next += 1;
+    while ((any[nextAny] ?? text.length) < matchEnd) nextAny += 1;
+    while ((closings[closing]?.index ?? text.length) < headerEnd) closing += 1;
+    const own = closings[closing];
+    if (own && own.index < (privateKeys[next] ?? text.length)) {
+      const between = text.slice(headerEnd, own.index);
+      // Every piece has to be a word, because a key can be written in short groups.
+      const mentioned = isProse(between) && !/[A-Za-z][A-Z]|[0-9+/=]/.test(between);
+      return mentioned ? headerEnd : own.index + own[0].length;
+    }
+    const limit = any[nextAny] ?? text.length;
+    let end = matchEnd;
+    let foreign = 0;
+    for (let from = matchEnd; from < limit; ) {
       const lineBreak = text.indexOf("\n", from);
       const lineEnd = lineBreak === -1 ? limit : Math.min(lineBreak, limit);
       const line = text.slice(from, lineEnd);
       const keyEnd = keyTextEnd(line);
-      if (keyEnd > 0) end = from + keyEnd;
-      else if (from !== headerEnd && /[A-Za-z0-9]/.test(line) && !/\b(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset): /.test(line)) break;
+      if (keyEnd > 0) {
+        end = from + keyEnd;
+        foreign = 0;
+      } else if (from !== matchEnd && /[A-Za-z0-9]/.test(line) && !ARMOR_HEADER.test(line) && (foreign += 1) > MAX_FOREIGN_LINES) break;
       from = lineEnd + 1;
     }
     return end;
@@ -260,7 +314,7 @@ function candidateSpans(text: string): IsolationSpan[] {
   const endOfKey = privateKeyEnds(text);
   const candidates: IsolationSpan[] = ruleSpans.map((span) => {
     const name = envNames.get(spanKey(span.start, span.end));
-    return { start: span.start, end: span.ruleId === "pem-private-key-header" ? endOfKey(span.end) : span.end, ruleId: span.ruleId, ...(name ? { name } : {}) };
+    return { start: span.start, end: span.ruleId.startsWith("pem-private-key-") ? endOfKey(span.start, span.end) : span.end, ruleId: span.ruleId, ...(name ? { name } : {}) };
   });
   const covered = new Set(candidates.map((span) => spanKey(span.start, span.end)));
   for (const item of scan.secrets) {

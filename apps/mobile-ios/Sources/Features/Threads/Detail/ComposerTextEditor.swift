@@ -4,6 +4,8 @@ import UIKit
 import UniformTypeIdentifiers
 #endif
 
+typealias ComposerImagePasteHandler = @MainActor ([ComposerPastedImagePayload]) -> Void
+
 /// Modifier keys held with a hardware Return.
 public struct ComposerReturnKeyModifiers: OptionSet, Sendable, Hashable, CustomStringConvertible {
     public let rawValue: Int
@@ -289,7 +291,9 @@ struct ComposerTextEditor: UIViewRepresentable {
     /// hardware Return.
     var acceptsInput = true
     /// Called when the person pastes one or more clipboard images without plain text (`W5-P1-2`).
-    var onPasteImages: ([ComposerPastedImagePayload]) -> Void = { _ in }
+    var onPasteImages: ComposerImagePasteHandler = { _ in }
+    /// Reserve the destination before a large clipboard image is encoded off the main actor.
+    var beginImagePaste: (@MainActor (Int) -> ComposerImagePasteHandler?)?
     /// Called with pasted text; anything but `.insert` keeps it out of the field.
     var onPasteText: (_ text: String, _ selectionLength: Int) -> ComposerPasteHandling = { _, _ in .insert }
     /// Where the picked references stand in this text, to tint each as one token.
@@ -464,7 +468,7 @@ struct ComposerTextEditor: UIViewRepresentable {
             coordinator.lastAppliedAccessibilityLabel = placeholder
         }
         coordinator.refreshInlineTokenHighlightsIfSafe(in: view)
-        view.onPasteImages = onPasteImages
+        view.beginImagePaste = beginImagePaste ?? { [onPasteImages] _ in onPasteImages }
         view.onPasteText = onPasteText
         view.mentionRanges = mentionRanges
         view.onReturn = { [weak coordinator] modifiers in

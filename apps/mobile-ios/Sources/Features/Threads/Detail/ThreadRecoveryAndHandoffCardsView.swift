@@ -36,6 +36,8 @@ struct ThreadHumanHandoffCardView: View {
     var isUnconfirmed = false
     var human: InboxHandoffHuman? = nil
     var isOffline: Bool = false
+    /// Opens the agent's browser tab for the step. Nil when it is not in a browser or no live view is registered.
+    var onSolve: (() -> Void)?
     let onAction: (ThreadHumanHandoffAction) -> Void
 
     private var targetSymbol: String {
@@ -90,7 +92,11 @@ struct ThreadHumanHandoffCardView: View {
 
             if card.state == .pending {
                 ThreadWrappingButtons {
-                    actionButton(GoatL10n.sourceText("Review request", locale: effectiveLocale), primary: true, disabled: disabled) { onAction(.review) }
+                    if let onSolve {
+                        actionButton(RemoteBrowserL10n.string(.solve, locale: effectiveLocale), primary: true, disabled: disabled, action: onSolve)
+                    } else {
+                        actionButton(GoatL10n.sourceText("Review request", locale: effectiveLocale), primary: true, disabled: disabled) { onAction(.review) }
+                    }
                     actionButton(GoatL10n.sourceText("Decline", locale: effectiveLocale), primary: false, disabled: disabled) { onAction(.decline) }
                     if card.canCancel {
                         actionButton(GoatL10n.sourceText("Cancel request", locale: effectiveLocale), primary: false, disabled: disabled) { onAction(.cancel) }
@@ -98,6 +104,9 @@ struct ThreadHumanHandoffCardView: View {
                 }
             } else if card.state == .opened {
                 ThreadWrappingButtons {
+                    if let onSolve {
+                        actionButton(RemoteBrowserL10n.string(.solve, locale: effectiveLocale), primary: false, disabled: disabled, action: onSolve)
+                    }
                     // Taken over elsewhere or reopened here: ask the host for the link and code again.
                     if human == nil {
                         actionButton(GoatL10n.sourceText("Review request", locale: effectiveLocale), primary: false, disabled: disabled) { onAction(.review) }

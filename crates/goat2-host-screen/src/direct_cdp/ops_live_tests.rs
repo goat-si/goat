@@ -127,13 +127,11 @@ async fn live_frames_are_scaled_jpegs() {
     let Some(port) = port_or_skip() else { return };
     let server = Server::start(html(LIVE_PAGE)).await;
     let tab = open(&port, &server.url("/")).await;
-    let (_, frame) = ok_parts(
-        send(
-            &port,
-            json!({"op": "live_frame", "tabRef": tab, "maxWidth": 720, "quality": 80}),
-        )
-        .await,
-    );
+    let (_, frame) = answered(
+        &port,
+        json!({"op": "live_frame", "tabRef": tab, "maxWidth": 720, "quality": 80}),
+    )
+    .await;
     let frame = frame.unwrap();
     assert_eq!(frame["mimeType"], "image/jpeg");
     assert_eq!(
@@ -228,13 +226,11 @@ async fn a_person_in_control_drives_the_tab_and_the_agent_waits() {
         );
     }
     // The person's own live view keeps its frames.
-    let (_, frame) = ok_parts(
-        send(
-            &port,
-            json!({"op": "live_frame", "tabRef": tab, "allowHumanOwner": true}),
-        )
-        .await,
-    );
+    let (_, frame) = answered(
+        &port,
+        json!({"op": "live_frame", "tabRef": tab, "allowHumanOwner": true}),
+    )
+    .await;
     assert_eq!(frame.unwrap()["mimeType"], "image/jpeg");
     // Click the button, focus the field and type, hold Shift.
     for event in [
