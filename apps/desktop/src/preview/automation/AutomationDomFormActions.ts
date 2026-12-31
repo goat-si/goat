@@ -19,14 +19,18 @@ import type { FileUploadStatus } from "./FileChooserAndInputs.ts";
 import { checkUploadDirectory } from "./UploadDirectoryGuard.ts";
 
 const FIELD_WORLD_NAME = "goat2-field-writes";
-const pageScript = (file: string) => readFileSync(new URL(`../../../../../packages/browser-core/src/page-scripts/${file}`, import.meta.url), "utf8");
-const fieldScript = (file: string) => `function(args, node) {${SENSITIVE_FIELD_PAGE_SOURCE}
+// The build puts the text of a page script in place of its read, so each read names its file in full.
+const FIELD_TARGET_SOURCE = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/parts/field_target.js", import.meta.url), "utf8");
+const fieldScript = (source: string) => `function(args, node) {${SENSITIVE_FIELD_PAGE_SOURCE}
   function isSecretField(el) { return goatSensitiveField(el) || goatMaskedByCss(el); }
-${pageScript("parts/field_target.js")}
-  return (${pageScript(file)})(args, node);
+${FIELD_TARGET_SOURCE}
+  return (${source})(args, node);
 }`;
-const SELECT_OPTION_SCRIPT = pageScript("select_option_by_id.js");
-const FIELD_SCRIPTS = { replace: fieldScript("replace_field.js"), paste: fieldScript("paste_virtual.js") };
+const FIELD_SCRIPTS = {
+  replace: fieldScript(readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/replace_field.js", import.meta.url), "utf8")),
+  paste: fieldScript(readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/paste_virtual.js", import.meta.url), "utf8")),
+};
+const SELECT_OPTION_SCRIPT = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/select_option_by_id.js", import.meta.url), "utf8");
 /** The document a call ran in is gone: the page went elsewhere. */
 const DOCUMENT_GONE = /context was destroyed|cannot find context|context with .*id not found|target navigated/i;
 

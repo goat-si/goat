@@ -29,9 +29,19 @@
     var scope = scopeOf(field);
     return active && (active === field || scope.contains(active)) ? active : null;
   }
+  // The text of HTML with its lines kept, for a field that takes no HTML.
   function plainOf(html) {
-    try { return new DOMParser().parseFromString(html, "text/html").body.textContent || ""; } catch (_) { return html.replace(/<[^>]*>/g, ""); }
+    var page = new DOMParser().parseFromString(html, "text/html");
+    page.querySelectorAll("style,script,template").forEach(function(one) { one.remove(); });
+    page.querySelectorAll("br").forEach(function(one) { one.replaceWith("\n"); });
+    page.querySelectorAll("p,div,li,tr,h1,h2,h3,h4,h5,h6,blockquote,pre,section,article").forEach(function(one) {
+      one.before("\n");
+      one.after("\n");
+    });
+    return page.body.textContent.replace(/\n{2,}/g, "\n").replace(/^\n|\n$/g, "");
   }
+  function squash(text) { return plain(text).replace(/\s+/g, " ").trim().toLowerCase(); }
+  function countOf(text, wanted) { return wanted === "" ? 0 : squash(text).split(wanted).length - 1; }
 
   if (args.phase === "looks") {
     var last = globalThis[PIN_KEY];
@@ -63,11 +73,16 @@
     data.setData("text/plain", text);
     if (args.html) data.setData("text/html", args.text);
     pin.before = textOf(scope);
+    pin.wanted = squash(text);
     var event = new ClipboardEvent("paste", { bubbles: true, cancelable: true, composed: true, clipboardData: data });
     var open = heldBy(pin.field).dispatchEvent(event);
     if (!open) return "handled";
     return drawn().then(function() {
-      if (!isLive(scope) || textOf(scope) !== pin.before) return "handled";
+      // A page that put the text in without cancelling the event gets it once. Any other change leaves it to the insert, as
+      // in a browser.
+      if (!isLive(scope) || countOf(textOf(scope), pin.wanted) > countOf(pin.before, pin.wanted)) return "handled";
+      if (text === "") return "not_pasted";
+      pin.before = textOf(scope);
       var late = check();
       if (late) return late === "focus_mismatch" ? "gone" : late;
       guardInsert(pin, pin.field, plain(text), function() { return check() === null; });
@@ -83,6 +98,8 @@
     if (globalThis[PIN_KEY] === pin) delete globalThis[PIN_KEY];
     if (pin.letGo) pin.letGo();
     if (!isLive(scope)) return "gone";
-    return textOf(scope) === pin.before ? "not_pasted" : "ok";
+    var now = textOf(scope);
+    if (now === pin.before) return "not_pasted";
+    return pin.wanted === "" || countOf(now, pin.wanted) > 0 ? "ok" : "differs";
   })();
 })

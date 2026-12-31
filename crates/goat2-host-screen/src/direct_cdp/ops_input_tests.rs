@@ -896,41 +896,45 @@ async fn replace_writes_the_whole_field_or_says_that_it_did_not() {
 
 const PASTES: &str = r#"<!doctype html><p id="out">log:</p><input id="plain" value="ab">
 <input id="takes" value="ab" onpaste="event.preventDefault(); this.value += event.clipboardData.getData('text/plain')">
-<input id="adds" value="ab" onpaste="this.value += '+'"><input id="eats" value="ab" onpaste="event.preventDefault()">
+<input id="adds" value="ab" onpaste="this.value += '+'"><textarea id="gaps"></textarea><input id="loud" value="ab" onpaste="event.preventDefault(); this.value = '#'"><input id="eats" value="ab" onpaste="event.preventDefault()">
 <div id="rich" contenteditable>ab</div><div id="html" contenteditable onpaste="event.preventDefault(); this.innerHTML = event.clipboardData.getData('text/html')">ab</div>
 <div class="cm-editor" id="code"><div contenteditable onpaste="event.preventDefault(); this.textContent = 'code:' + event.clipboardData.getData('text/plain')">ab</div></div>
 <input id="secret" type="password"><input id="turns" value="zz" onfocus="this.type = 'password'"><input id="leaves" value="ab" onpaste="secret.focus()">
 <input id="slips" value="ab"><input id="off" disabled><input id="box" type="checkbox"><button id="go">Go</button><input id="asks" value="ab" onpaste="confirm('Sure?')">
 <script>addEventListener('beforeinput', (e) => { if (e.target === slips) secret.focus(); }, true);
 document.addEventListener('paste', (e) => out.textContent += ' event:' + e.target.id, true);
-const show = () => Array.from(document.querySelectorAll('input:not([type=checkbox]), [contenteditable]'), (at) => (at.id || 'code') + '=' + (at.value ?? at.innerHTML)).join(' ');</script>"#;
+const show = () => Array.from(document.querySelectorAll('input:not([type=checkbox]), textarea, [contenteditable]'), (at) => (at.id || 'code') + '=' + (at.value ?? at.innerHTML)).join(' ');</script>"#;
 
 /// paste hands the page its event first, inserts only what the page left alone, and never touches a secret field.
 #[tokio::test]
 async fn paste_goes_in_once_or_says_that_it_did_not() {
     let Some(port) = port_or_skip() else { return };
     let (_server, tab) = open_page(&port, PASTES).await;
+    let lines = "<p>one</p>a<br>b<style>x{}</style>";
     let cases = [
-        ("#plain", false, "ok"),
-        ("", false, "ok"),
-        ("#takes", false, "ok"),
-        ("#adds", false, "ok"),
-        ("#rich", true, "ok"),
-        ("#html", true, "ok"),
-        ("#code", false, "ok"),
-        ("#eats", false, "lost_channel"),
-        ("#leaves", false, "lost_channel"),
-        ("#slips", false, "lost_channel"),
-        ("#turns", false, "redaction_refused"),
-        ("#secret", false, "redaction_refused"),
-        ("#off", false, "field_mismatch"),
-        ("#box", false, "field_mismatch"),
-        ("#go", false, "field_mismatch"),
-        ("#asks", false, "lost_channel"),
+        ("#plain", "X", "ok"),
+        ("", "X", "ok"),
+        ("#plain", "<img>", "lost_channel"),
+        ("#gaps", lines, "ok"),
+        ("#takes", "X", "ok"),
+        ("#adds", "X", "ok"),
+        ("#loud", "X", "differs"),
+        ("#rich", "<b>X</b>y", "ok"),
+        ("#html", "<b>X</b>y", "ok"),
+        ("#code", "X", "ok"),
+        ("#eats", "X", "lost_channel"),
+        ("#leaves", "X", "lost_channel"),
+        ("#slips", "X", "lost_channel"),
+        ("#turns", "X", "redaction_refused"),
+        ("", "X", "redaction_refused"),
+        ("#secret", "X", "redaction_refused"),
+        ("#off", "X", "field_mismatch"),
+        ("#box", "X", "field_mismatch"),
+        ("#go", "X", "field_mismatch"),
+        ("#asks", "X", "lost_channel"),
     ];
-    let cases = cases.map(|(id, html, expected)| {
-        let text = if html { "<b>X</b>y" } else { "X" };
-        let mut op = json!({"op": "paste", "text": text, "html": html});
+    let cases = cases.map(|(id, text, expected)| {
+        let mut op = json!({"op": "paste", "text": text, "html": text.starts_with('<')});
         if !id.is_empty() {
             op["target"] = selector(id);
         }
@@ -943,7 +947,8 @@ async fn paste_goes_in_once_or_says_that_it_did_not() {
     for holds in [
         "plain=abXX",
         "takes=abX",
-        "adds=ab+",
+        "adds=ab+X",
+        r"gaps=one\na\nb",
         "eats=ab",
         "rich=abXy",
         "html=<b>X</b>y",

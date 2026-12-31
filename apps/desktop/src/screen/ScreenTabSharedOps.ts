@@ -74,7 +74,7 @@ export async function serveTextOp(op: "replace" | "paste", { port, id, tabRef, r
   const target = parseTarget(request["target"]);
   const { text: raw, html = false } = request;
   const focused = op === "paste" && request["target"] === undefined;
-  if (typeof raw !== "string" || typeof html !== "boolean" || (!target && !focused) || target?.kind === "point") return refused("params_not_allowed");
+  if (typeof raw !== "string" || typeof html !== "boolean" || (op === "paste" && raw === "") || (!target && !focused) || target?.kind === "point") return refused("params_not_allowed");
   const text = normalizeInputText(raw).replace(/\r\n?/g, "\n");
   const node = target ? await resolveTargetNode(port, tabRef, target) : undefined;
   if (node && "kind" in node) return node;
@@ -94,7 +94,8 @@ export async function serveTextOp(op: "replace" | "paste", { port, id, tabRef, r
     let done: ScreenTabOutcome = target && node ? await click(target, node) : { kind: "ok" };
     if (done.kind !== "ok") return done;
     const ready = await step(op === "paste" ? "paste" : "marks");
-    if (ready === "focus_mismatch") return refused(ready);
+    // Without a target nothing was clicked.
+    if (ready === "focus_mismatch") return refused(target ? ready : "field_mismatch");
     if (ready === "redaction_refused") return { kind: "unknown", reason: ready };
     const insert = op === "replace" && ready === "ok" ? text : ready?.startsWith("insert\n") ? ready.slice("insert\n".length) : null;
     if (insert === null && ready !== "handled") return LOST;

@@ -12,6 +12,7 @@ const INPUT_OPS: &[&str] = &[
     "click",
     "hover",
     "type_text",
+    "paste",
     "press_key",
     "set_value",
     "select",

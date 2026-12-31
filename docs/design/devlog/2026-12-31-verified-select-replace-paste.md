@@ -32,7 +32,7 @@ options silently took the first. A desktop from before this work ignores `replac
 ## Part 3: paste, and the capability
 
 - `paste_virtual.js` hands the page a paste event that carries the text. The system clipboard is never read or written.
-- A page that changes its content has taken the paste. A page that leaves the event alone gets one plain insert, under the same
+- A page that puts the text in, or cancels the event and changes its content, has taken the paste. Any other gets one plain insert, under the same
   checks as a replace. A page that cancels the event and changes nothing answers unknown.
 - The helpers that find and judge a field are one file for replace and paste, `parts/field_target.js`.
 - The old Desktop paste path had no caller outside its tests and is gone.

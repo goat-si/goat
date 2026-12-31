@@ -112,7 +112,8 @@ async fn paste(handle: &TabHandle, request: &Map<String, Value>, effect: &mut Ef
             target,
             Some(Target::Point(..) | Target::ScreenshotPoint(..))
         );
-    let (Some(text), Some(html), true) = (actions::text_param(request), html, known) else {
+    let text = actions::text_param(request).filter(|text| !text.is_empty());
+    let (Some(text), Some(html), true) = (text, html, known) else {
         return refused("params_not_allowed");
     };
     let (on, id) = match &target {
@@ -148,23 +149,38 @@ async fn paste(handle: &TabHandle, request: &Map<String, Value>, effect: &mut Ef
     let said = step("paste").await;
     match said.as_str() {
         "handled" => {}
+        // Without a target nothing was clicked.
+        "focus_mismatch" if id.is_none() => return refused("field_mismatch"),
         "focus_mismatch" => return refused("focus_mismatch"),
         "redaction_refused" => return json!({"kind": "unknown", "reason": "redaction_refused"}),
         _ => {
             let Some(plain) = said.strip_prefix("insert\n").filter(|_| !expired(&on)) else {
                 return lost_channel();
             };
-            let plain: String = plain.nfc().collect();
-            let insert = dispatch(&on, "Input.insertText", json!({"text": plain}));
+            let insert = dispatch(&on, "Input.insertText", json!({"text": one_newline(plain)}));
             if !matches!(race_with_dialog(&on, insert).await, Ok(Some(_))) {
                 return lost_channel();
             }
         }
     }
-    match step("took").await.as_str() {
+    took(handle, &step("took").await)
+}
+
+/// The outcome of what a field holds after a write. A page may format or cut what it is given.
+fn took(handle: &TabHandle, said: &str) -> Value {
+    match said {
         "ok" => dispatched_ok(&handle.request_id, None),
+        "differs" => dispatched_ok(&handle.request_id, Some(json!({"matches": false}))),
         _ => lost_channel(),
     }
+}
+
+/// Text as the insert takes it: composed, with one kind of line break.
+fn one_newline(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .nfc()
+        .collect()
 }
 
 /// Replaces the text of a field with one insert, and says ok only when the field then holds something new. Until the
@@ -207,8 +223,7 @@ async fn replace_field(
         "redaction_refused" => return json!({"kind": "unknown", "reason": "redaction_refused"}),
         _ => return lost_channel(),
     }
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let text: String = text.nfc().collect();
+    let text = one_newline(text);
     let sent = async {
         // Some editors cancel an insert of nothing.
         if text.is_empty() {
@@ -220,12 +235,7 @@ async fn replace_field(
     if !matches!(race_with_dialog(&on, sent).await, Ok(Some(_))) {
         return lost_channel();
     }
-    match step("took").await.as_str() {
-        "ok" => dispatched_ok(&handle.request_id, None),
-        // The page formats or cuts what it is given.
-        "differs" => dispatched_ok(&handle.request_id, Some(json!({"matches": false}))),
-        _ => lost_channel(),
-    }
+    took(handle, &step("took").await)
 }
 
 /// Resolves and clicks a trigger target for `Page.fileChooserOpened` interception.
