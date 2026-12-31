@@ -24,7 +24,7 @@ struct SecretRequestSheet: View {
     /// A typed op:// reference. On a sealed route it is refused instead.
     private var isReference: Bool { (kind == .value || kind == .code) && OnePasswordReference.isValid(form.wrappedValue.value) }
     private var savedCards: [VaultChoiceItem] { SecretRouteStore.shared.cards(routeKey).items }
-    private var pickedCard: VaultChoiceItem? { savedCards.first { $0.id == form.wrappedValue.savedCardID } }
+    private var pickedCard: VaultChoiceItem? { form.wrappedValue.savedCard.flatMap { savedCards.contains($0) ? $0 : nil } }
     private var form: Binding<SecretRequestForm> {
         Binding(
             get: { SecretRequestDraftStore.shared.form(scope: viewModel.draftKey, requestID: card.decisionID) },
@@ -60,7 +60,11 @@ struct SecretRequestSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(SecretVaultL10n.pick("닫기", "Close")) { dismiss() }.tint(palette.foreground.color)
+                    Button(SecretVaultL10n.pick("닫기", "Close")) {
+                        // At once. The sheet is on screen for a moment longer, and a check in flight could still send.
+                        flow.close()
+                        dismiss()
+                    }.tint(palette.foreground.color)
                 }
             }
         }
@@ -69,8 +73,8 @@ struct SecretRequestSheet: View {
         .interactiveDismissDisabled(flow.isSending)
         // A machine may have been checked since the last look, for example by a scan.
         .task { if route.locksInput { await viewModel.checkSecretRoute(card) } }
-        .onChange(of: savedCards.map(\.id), initial: true) { _, offered in
-            guard let id = form.wrappedValue.savedCardID, !offered.contains(id) else { return }
+        .onChange(of: savedCards, initial: true) {
+            guard form.wrappedValue.savedCard != nil, pickedCard == nil else { return }
             form.wrappedValue.pickCard(nil)
             // The list also ends with a request that was answered.
             if flow.notice == nil, !flow.isSending, viewModel.openSecretRequestIDs.contains(card.decisionID) { flow.notice = .cardGone }
@@ -173,7 +177,7 @@ struct SecretRequestSheet: View {
             VStack(alignment: .leading, spacing: 8) {
                 heading(SecretVaultL10n.pick("저장된 항목", "Saved"))
                 ForEach(savedCards) { card in
-                    row(symbol: "creditcard", title: card.name, subtitle: "", isPicked: pickedCard?.id == card.id) { form.wrappedValue.pickCard(card.id) }
+                    row(symbol: "creditcard", title: card.name, subtitle: "", isPicked: pickedCard?.id == card.id) { form.wrappedValue.pickCard(card) }
                 }
                 row(symbol: "plus", title: SecretVaultL10n.pick("다른 카드 입력", "Enter another card"), subtitle: "", isPicked: pickedCard == nil) {
                     form.wrappedValue.pickCard(nil)
@@ -257,7 +261,7 @@ struct SecretRequestSheet: View {
             Task { if await flow.send(VaultChoiceItem(id: reference, name: "1Password", provider: provider), seen: seen) { dismiss() } }
             return
         }
-        if kind == .card, form.wrappedValue.savedCardID != nil {
+        if kind == .card, form.wrappedValue.savedCard != nil {
             guard let pickedCard, let code = form.wrappedValue.card["cvc"] else { return }
             let seen = route
             Task { if await flow.send(card: pickedCard, code: code, seen: seen) { dismiss() } }

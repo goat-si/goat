@@ -100,7 +100,7 @@ struct SecretRequestForm: Equatable, CustomStringConvertible, CustomReflectable 
     var setupKey = ""
     var card: [String: String] = [:]
     /// The saved card to use. Only its security code is typed then.
-    var savedCardID: String?
+    var savedCard: VaultChoiceItem?
     /// The composer key the value came from. It is dropped once it was used.
     var readyID: UUID?
     /// The 1Password account a typed op:// reference is read from, when there are several.
@@ -110,10 +110,10 @@ struct SecretRequestForm: Equatable, CustomStringConvertible, CustomReflectable 
     var customMirror: Mirror { Mirror(self, children: [:]) }
 
     /// The code of one card must not go out with another one.
-    mutating func pickCard(_ id: String?) {
-        guard id != savedCardID else { return }
+    mutating func pickCard(_ picked: VaultChoiceItem?) {
+        guard picked != savedCard else { return }
         card = [:]
-        savedCardID = id
+        savedCard = picked
     }
 }
 

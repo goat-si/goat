@@ -25,7 +25,7 @@ final class SecretRequestFlowTests: XCTestCase {
         var isOpen = true
         var answers: [InboxSecretSubmission] = []
         var choices: [VaultChoiceItem] = []
-        var cards = SavedCards(), codes: [String] = []
+        var cards = SavedCards(), codes: [String] = [], isOutdated = false
         var confirm: () -> BiometricAuthorizationOutcome = { .authorized }
         var created: [String] = []
         var createResults: [VaultSaveResult]
@@ -44,7 +44,7 @@ final class SecretRequestFlowTests: XCTestCase {
 
         func flow() -> SecretRequestFlow {
             SecretRequestFlow(actions: SecretRequestActions(
-                checkRoute: { await self.routeGate?.pass(); return SecretRouteCheck(state: self.route, pin: self.pin, cards: self.cards) },
+                checkRoute: { await self.routeGate?.pass(); return SecretRouteCheck(state: self.route, pin: self.pin, cards: self.cards, isOutdated: self.isOutdated) },
                 answer: {
                     self.usedPins.append($1)
                     await self.answerGate?.pass()
@@ -314,7 +314,7 @@ final class SecretRequestFlowTests: XCTestCase {
             (.cardGone, { $0.cards = SavedCards(); return .authorized }), (.cardGone, { $0.cards = cards(start + "1235", start + "5678"); return .authorized }),
             (.cardGone, { $0.cards = cards(start + "1234", start + " 1234"); return .authorized }),
             (.routeChanged, { $0.route = .hubUnconfirmed(hub: "Hub", id: "h", trusted: true); return .authorized }),
-            (.answeredElsewhere, { $0.isOpen = false; return .authorized }),
+            (.answeredElsewhere, { $0.isOpen = false; return .authorized }), (.routeChanged, { $0.isOutdated = true; return .authorized }),
         ]
         for (notice, change) in changes {
             let host = Host(), flow = host.flow()
@@ -326,11 +326,11 @@ final class SecretRequestFlowTests: XCTestCase {
             XCTAssertEqual(host.codes, notice == nil ? ["sec_0 123 s2"] : [])
         }
         var form = SecretRequestForm(card: ["number": "4000000000000000", "cvc": "123"])
-        form.pickCard("sec_0")
+        form.pickCard(card)
         XCTAssertFalse(form.isComplete(.card), "a code belongs to one card")
         form.card["cvc"] = "123"
         XCTAssertTrue(form.isComplete(.card))
-        form.pickCard("sec_1")
+        form.pickCard(VaultChoiceItem(id: card.id, name: "Renamed", origin: site))
         XCTAssertTrue(form.card.isEmpty)
     }
 

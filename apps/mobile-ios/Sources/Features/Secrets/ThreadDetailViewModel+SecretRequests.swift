@@ -51,7 +51,7 @@ extension ThreadDetailViewModel {
         if state.tier == nil || state.locksInput { cards = SavedCards() }
         // A check that failed says nothing about the cards. The route is locked until one succeeds.
         if state != .failed { store.setCards(cards, for: key, generation: generation) }
-        return SecretRouteCheck(state: state, pin: pin, ticket: ticket, cards: cards)
+        return SecretRouteCheck(state: state, pin: pin, ticket: ticket, cards: cards, isOutdated: store.generation(key) != generation)
     }
 
     func secretActions(for card: ThreadSecretRequestCard) -> SecretRequestActions {

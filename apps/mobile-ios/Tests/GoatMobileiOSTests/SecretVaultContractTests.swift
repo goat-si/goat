@@ -51,7 +51,7 @@ final class SecretVaultContractTests: XCTestCase {
           {"id":"sec_1","name":"Duplicate"},
           {"id":"two\nlines","name":"Bad id"},
           {"id":"sec_2","name":"Bad provider","provider":"-x"},
-          {"id":"sec_3"}, 7]}
+          {"id":"sec_3"}, {"id":"sec_4","name":"Damaged provider","provider":7}, 7]}
         """#)))
         XCTAssertEqual(details.choices.map(\.id), ["sec_1", "op://Work/GitHub/password"])
         XCTAssertEqual(details.choices.map(\.provider), ["local_vault", "1password"])

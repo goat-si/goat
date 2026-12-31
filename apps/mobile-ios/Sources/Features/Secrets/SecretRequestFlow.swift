@@ -29,6 +29,8 @@ struct SecretRouteCheck {
     var pin: SecretRoutePin?
     var ticket: SealedAnswerTicket?
     var cards = SavedCards()
+    /// A newer check has begun, and what it finds may be stricter.
+    var isOutdated = false
 }
 
 /// The host calls of one request, bound to its thread and request when the sheet opens. A call with a pin goes over the
@@ -173,7 +175,7 @@ final class SecretRequestFlow {
             guard self.mayContinue() else { return false }
             let current = await self.actions.checkRoute()
             guard self.mayContinue() else { return false }
-            guard current.state == route, let pin = current.pin else {
+            guard current.state == route, !current.isOutdated, let pin = current.pin else {
                 self.notice = .routeChanged
                 return false
             }

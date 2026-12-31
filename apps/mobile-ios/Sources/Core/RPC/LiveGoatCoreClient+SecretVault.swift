@@ -80,8 +80,11 @@ extension LiveGoatCoreClient: SecretVaultActionsClient {
             environmentID: environmentID, method: method, paramsJSON: params, clientRequestID: UUID().uuidString, timeoutMs: 10_000,
             expectedSocketID: pin.socketID
         )
-        let intake = try Self.parseSecretIntake(raw)
+        var intake = try Self.parseSecretIntake(raw)
         capability.remember(targetID)
+        // A card is no answer by reference. The route also stays the same when only the cards change.
+        let offered = intake.choices
+        if request.kind == "card" { intake.choices = offered.map { _ in [] } }
         var check = SecretIntakeCheck(
             reply: SecretIntakeCapability.reply(intake, viaHub: viaHub, hub: hub, hubID: hubID), pin: pin, machineName: ownName,
             choices: intake.choices, skip: intake.skip
@@ -92,11 +95,7 @@ extension LiveGoatCoreClient: SecretVaultActionsClient {
         } else if intake.route.tier == .directUnpinnedSas {
             applyDirectCheck(to: &check, intake: intake, environmentID: environmentID)
         }
-        if request.kind == "card" {
-            if !viaHub { check.cards = SavedCards(intake.choices, origin: request.origin) }
-            // A card is no answer by reference.
-            check.choices = intake.choices.map { _ in [] }
-        }
+        if request.kind == "card", !viaHub { check.cards = SavedCards(offered, origin: request.origin) }
         return check
     }
 
