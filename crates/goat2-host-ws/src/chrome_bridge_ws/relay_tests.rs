@@ -240,9 +240,20 @@ async fn over_pen() {
         served.act("disableRemote").await["remote"],
         json!({ "enabled": false, "error": null })
     );
+    let last = session.recv.decrypt_record(&stream.next().await.unwrap());
+    assert_eq!(last.unwrap(), b"false", "forget the address");
     assert_eq!(stream.next().await, Err(4410));
     assert_eq!(node_sees.recv().await, Some(Value::Null));
     assert_eq!(served.ask("", "token", None).await.1["listening"], true);
+    served.act("disable").await;
+    let refused = served
+        .ask("", "token", Some(json!({ "action": "enableRemote" })))
+        .await;
+    assert_eq!(
+        (refused.0, &refused.1["error"]["code"]),
+        (409, &json!("cannot_change"))
+    );
+    served.act("enable").await;
     served.act("enableRemote").await;
     let registered = node_sees.recv().await.unwrap();
     node_sees.recv().await.unwrap();
@@ -251,13 +262,17 @@ async fn over_pen() {
     stream
         .send(&session.send.encrypt_record(&hello).unwrap())
         .await;
-    stream.next().await.unwrap();
-    stream.next().await.unwrap();
+    for _ in ["route", "auth.challenge"] {
+        let record = stream.next().await.unwrap();
+        session.recv.decrypt_record(&record).unwrap();
+    }
 
     // A removal reaches the node and ends the open stream. Without browsers the service is gone.
     let remove =
         |key: &PenIdentity| Some(json!({ "action": "remove", "id": base32_id(key.noise_pub()) }));
     served.ask("", "token", remove(&browser)).await;
+    let last = session.recv.decrypt_record(&stream.next().await.unwrap());
+    assert_eq!(last.unwrap(), b"false");
     assert_eq!(stream.next().await, Err(4410));
     assert_eq!(
         node_sees.recv().await.unwrap()["clients"],

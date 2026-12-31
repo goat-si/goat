@@ -87,6 +87,8 @@ pub struct State {
     epoch: u64,
     /// Counts turn-offs, each of which ends every session.
     run: u64,
+    /// The same for sessions over Pen, which end with either switch.
+    remote_run: u64,
     browsers: Vec<PairedBrowser>,
 }
 
@@ -108,10 +110,19 @@ impl State {
             .collect()
     }
 
+    /// Which time the carrier is on since the host started, or None while it is off.
+    pub fn turn(&self) -> Option<u64> {
+        self.enabled.then_some(self.run)
+    }
+
+    fn run(&self, relayed: bool) -> u64 {
+        if relayed { self.remote_run } else { self.run }
+    }
+
     fn admits(&self, run: u64, browser: &PairedBrowser, relayed: bool) -> bool {
         self.enabled
             && (self.remote || !relayed)
-            && self.run == run
+            && self.run(relayed) == run
             && self.browsers.iter().any(|b| b.is(browser))
     }
 }
@@ -173,6 +184,7 @@ impl WsBridge {
             remote: saved.remote && saved.enabled,
             epoch: 0,
             run: 0,
+            remote_run: 0,
             browsers: saved.browsers,
         });
         Ok(Self {
@@ -207,16 +219,27 @@ impl WsBridge {
 
     /// Whether browsers may come over Pen, and why they cannot now.
     pub fn remote(&self) -> (bool, Option<String>) {
-        (
-            self.state.borrow().remote,
-            self.route.borrow().clone().err(),
-        )
+        // One lock at a time: [Self::set_remote] takes them the other way round.
+        let remote = self.state.borrow().remote;
+        (remote, self.route.borrow().clone().err())
     }
 
     /// False while the carrier is off.
     pub fn set_remote(&self, remote: bool) -> io::Result<bool> {
         if !remote {
-            return self.restrict(|state| state.remote = false).map(|()| true);
+            let saved = self.restrict(|state| {
+                state.remote = false;
+                state.remote_run += 1;
+            });
+            // Tells the browsers that are here to forget the address.
+            self.route.send_if_modified(|route| {
+                let off = !self.state.borrow().remote;
+                if off {
+                    *route = Err(String::new());
+                }
+                off
+            });
+            return saved.map(|()| true);
         }
         let since = self.state.borrow().epoch;
         self.extend(since, |state| {
@@ -236,6 +259,7 @@ impl WsBridge {
             state.enabled = false;
             state.remote = false;
             state.run += 1;
+            state.remote_run += 1;
         });
         // After the state changed: a code made meanwhile saw the carrier on.
         *lock(&self.code) = None;
@@ -247,6 +271,14 @@ impl WsBridge {
         let known = self.state.borrow().browsers.iter().any(|b| b.id == id);
         self.restrict(|state| state.browsers.retain(|b| b.id != id))?;
         Ok(known)
+    }
+
+    pub fn remove_all(&self) -> io::Result<()> {
+        *lock(&self.code) = None;
+        let saved = self.restrict(|state| state.browsers.clear());
+        // And one that was made while the list was still there.
+        *lock(&self.code) = None;
+        saved
     }
 
     /// A new pairing code, in place of any earlier one. None while off or with [MAX_BROWSERS] paired.

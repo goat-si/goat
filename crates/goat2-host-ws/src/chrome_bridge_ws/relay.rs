@@ -9,17 +9,32 @@ use goat2_host_peer::pen::pen_node;
 use goat2_host_screen::chrome_bridge::ws_bridge::State;
 use goat2_mesh::pen::{Delivery, encode_key32};
 use tokio::io::{AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use super::*;
 
 const MAX_RELAYS: usize = 8;
 
-/// Runs until dropped, which ends every session.
-pub(super) async fn run(bridge: Arc<WsBridge>, data_dir: PathBuf) {
+/// Pen cuts the sessions of a browser it no longer lists, so it hears of a removal this much later. Those sessions have
+/// ended by then, and told their browsers.
+const PEN_HEARS_AFTER: Duration = Duration::from_secs(1);
+
+/// Runs until the carrier's `turn` is over or this is dropped, which ends every session.
+pub(super) async fn run(bridge: Arc<WsBridge>, data_dir: PathBuf, turn: u64) {
+    let mut state = bridge.watch();
+    let is_on = |state: &State| state.turn() == Some(turn);
+    if !is_on(&state.borrow()) {
+        return;
+    }
     bridge.set_route(Err("connecting".into()));
+    let (pen_hears, heard) = watch::channel(state.borrow_and_update().clone());
+    let mut due = None;
     let (tx, mut streams) = mpsc::channel(MAX_WAITING);
     let on_node = |node: Result<NodeInfo, String>| {
+        // An address stored now would not reach the browsers when remote use comes back with the same one.
+        if !is_on(&bridge.watch().borrow()) || !bridge.remote().0 {
+            return;
+        }
         bridge.set_route(node.and_then(|node| {
             if node.relays.is_empty() {
                 return Err("Pen has no relay".into());
@@ -32,19 +47,26 @@ pub(super) async fn run(bridge: Arc<WsBridge>, data_dir: PathBuf) {
             .to_string())
         }));
     };
-    let service = chrome_relay::run(
-        pen_node(&data_dir),
-        bridge.watch(),
-        State::listed,
-        on_node,
-        tx,
-    );
+    let service = chrome_relay::run(pen_node(&data_dir), heard, State::listed, on_node, tx);
     tokio::pin!(service);
     let waiting = Arc::new(Semaphore::new(MAX_WAITING));
     let mut sessions = JoinSet::new();
     loop {
         tokio::select! {
             () = &mut service => return,
+            Ok(()) = state.changed(), if due.is_none() => {
+                let next = state.borrow().listed();
+                let ends_one = pen_hears.borrow().listed().iter().any(|browser| !next.contains(browser));
+                due = Some(tokio::time::Instant::now() + if ends_one { PEN_HEARS_AFTER } else { Duration::ZERO });
+            }
+            () = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => {
+                due = None;
+                let now = state.borrow_and_update().clone();
+                if !is_on(&now) {
+                    return;
+                }
+                pen_hears.send_replace(now);
+            }
             Some(_) = sessions.join_next() => {}
             Some((id, delivery)) = streams.recv() => {
                 if let Ok(place) = waiting.clone().try_acquire_owned() {

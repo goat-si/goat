@@ -37,6 +37,12 @@ pub const DELETE_ACCOUNT_CONFIRM_PHRASE: &str = "DELETE ACCOUNT";
 
 /// Generous timeout for Pen's 6-step `account.delete` cascade (remote HTTP + 15s push revoke + peer push).
 pub(super) const PEN_DELETE_TIMEOUT: Duration = Duration::from_secs(45);
+const LATE_DELETION_CHECKS: u32 = 60;
+const LATE_DELETION_EVERY: Duration = if cfg!(test) {
+    Duration::from_millis(20)
+} else {
+    Duration::from_secs(10)
+};
 
 /// Pen's account.room.key may first exchange revocations with every other member (one or two
 /// parallel rounds of a few seconds each).
@@ -385,6 +391,55 @@ pub(super) async fn handle_unbind_core(
     }
 }
 
+/// Pen took back the access of every phone and browser. This host would list its browsers there again. A warning when
+/// that could not be saved.
+async fn remove_paired_browsers(state: &AccountHttpState) -> Option<DeleteAccountStepPayload> {
+    let dir = state.data_dir.clone()?;
+    let removed = tokio::task::spawn_blocking(move || {
+        crate::chrome_bridge_ws::shared_bridge(&dir)?.remove_all()
+    });
+    let err = match removed.await {
+        Ok(Ok(())) => return None,
+        Ok(Err(err)) => err,
+        Err(err) => std::io::Error::other(err),
+    };
+    tracing::warn!(kind = ?err.kind(), "the paired browsers were not removed with the account");
+    Some(DeleteAccountStepPayload {
+        step: "remove_paired_browsers".to_owned(),
+        status: "failed".to_owned(),
+        detail: Some(
+            "The paired browsers may return when GOAT restarts. Check them in Settings then."
+                .to_owned(),
+        ),
+    })
+}
+
+/// Pen may still finish a deletion after this host stopped waiting, and a retry then finds no account to delete.
+fn clean_up_when_deleted(state: &AccountHttpState) {
+    let state = state.clone();
+    tokio::spawn(async move {
+        for _ in 0..LATE_DELETION_CHECKS {
+            {
+                let _guard = state.mutation_lock.lock().await;
+                let asked = json!({ "op": "account.status" });
+                if let Ok(raw) = state.client.call(asked, PEN_STATUS_TIMEOUT).await {
+                    let status = build_status_payload(&state, Some(&raw), None);
+                    // Pen says so for as long as the deletion runs or waits for a retry. A later sign-out is none.
+                    if !status.deletion_pending {
+                        let bound = status.mesh_bound && !status.deletion_hold;
+                        if !status.authenticated && !bound {
+                            clear_host_account_caches(&state);
+                            remove_paired_browsers(&state).await;
+                        }
+                        return;
+                    }
+                }
+            }
+            tokio::time::sleep(LATE_DELETION_EVERY).await;
+        }
+    });
+}
+
 /// Shared account-deletion handler (`POST /api/account/delete`).
 pub(super) async fn handle_delete_core(
     state: &AccountHttpState,
@@ -395,7 +450,19 @@ pub(super) async fn handle_delete_core(
         Err(r) => return *r,
         Ok(b) => b,
     };
-    let req = match serde_json::from_slice::<DeleteAccountRequestBody>(&bytes) {
+    // Outlives the request: Pen closes the connection of the phone that asked, and then goes on.
+    let state = state.clone();
+    let deletion = tokio::spawn(async move { delete_account(&state, &bytes).await });
+    deletion.await.unwrap_or_else(|_| {
+        json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            json!({ "error": "account_deletion_status_unknown", "message": "Account deletion stopped unexpectedly. Check your account status." }),
+        )
+    })
+}
+
+async fn delete_account(state: &AccountHttpState, bytes: &[u8]) -> Response {
+    let req = match serde_json::from_slice::<DeleteAccountRequestBody>(bytes) {
         Err(_) => {
             return json_response(
                 StatusCode::BAD_REQUEST,
@@ -466,6 +533,7 @@ pub(super) async fn handle_delete_core(
         Err(PenAccountError::Unavailable(msg))
             if msg.to_ascii_lowercase().contains("timed out") =>
         {
+            clean_up_when_deleted(state);
             return json_response(
                 StatusCode::GATEWAY_TIMEOUT,
                 json!({
@@ -525,7 +593,7 @@ pub(super) async fn handle_delete_core(
         .get("completed")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let partial_warnings: Vec<DeleteAccountStepPayload> = steps
+    let mut partial_warnings: Vec<DeleteAccountStepPayload> = steps
         .iter()
         .filter(|s| s.status == "failed")
         .cloned()
@@ -539,6 +607,7 @@ pub(super) async fn handle_delete_core(
     {
         Ok(v) => v,
         Err(_) => {
+            clean_up_when_deleted(state);
             return json_response(
                 StatusCode::GATEWAY_TIMEOUT,
                 json!({
@@ -576,6 +645,7 @@ pub(super) async fn handle_delete_core(
 
     if !post_status.authenticated && remote_ok {
         clear_host_account_caches(state);
+        partial_warnings.extend(remove_paired_browsers(state).await);
         return json_response(
             StatusCode::OK,
             AccountDeleteResponsePayload {

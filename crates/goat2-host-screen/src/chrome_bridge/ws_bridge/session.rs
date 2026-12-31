@@ -30,10 +30,13 @@ use crate::chrome_bridge::{
 };
 
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_FAILURES_PER_MINUTE: u32 = 30;
 const PAIR: u8 = 0x10;
-/// Flag of a record that holds [WsBridge::set_route]'s JSON, or null. Frames have 0 and 1.
+/// Flag of a record that holds [WsBridge::set_route]'s JSON, null while there is none, or [NO_ROUTE]. Frames have 0 and 1.
 const ROUTE: u8 = 2;
+/// The browser has no way here over Pen until it is told another: remote use is off, or the browser was removed.
+const NO_ROUTE: &str = "false";
 const STREAM: &str = "chrome";
 const PROFILE_PREFIX: usize = 8;
 
@@ -56,7 +59,7 @@ impl WsBridge {
             .run(extension_id, admitted, deadline, waiting, &mut tx, &mut rx)
             .await;
         tracing::info!(reason = ?why, "chrome websocket carrier connection ended");
-        let _ = tokio::time::timeout(Duration::from_secs(5), tx.send(Outgoing::Close(why))).await;
+        let _ = tokio::time::timeout(CLOSE_TIMEOUT, tx.send(Outgoing::Close(why))).await;
     }
 
     async fn run<S, R>(
@@ -78,7 +81,7 @@ impl WsBridge {
         let mut state = self.state.subscribe();
         let (epoch, run) = match &*state.borrow_and_update() {
             state if state.enabled && (state.remote || admitted.is_none()) => {
-                (state.epoch, state.run)
+                (state.epoch, state.run(admitted.is_some()))
             }
             _ => return Closed::Removed,
         };
@@ -98,7 +101,7 @@ impl WsBridge {
         let opened = tokio::time::timeout_at(deadline, opening)
             .await
             .unwrap_or(Err(Closed::Timeout));
-        let (browser, hello, incoming, cipher) = match opened {
+        let (browser, hello, incoming, mut cipher) = match opened {
             Ok(opened) => opened,
             Err(why) => {
                 self.too_many_failures(admitted, true);
@@ -109,11 +112,17 @@ impl WsBridge {
             return Closed::Busy;
         };
         drop(waiting);
+        let gone = state.wait_for(|state| !state.admits(run, &browser, admitted.is_some()));
         tokio::select! {
             biased;
-            _ = state.wait_for(|state| !state.admits(run, &browser, admitted.is_some())) => Closed::Removed,
-            why = self.relay(extension_id, hello, incoming, cipher, tx) => why,
+            _ = gone => {}
+            why = self.relay(extension_id, hello, incoming, &mut cipher, tx) => return why,
         }
+        // Anything on the local port can send a close code, so the browser forgets this host's address only for this.
+        if let Ok(record) = cipher.encrypt_record(&[&[ROUTE], NO_ROUTE.as_bytes()].concat()) {
+            let _ = tokio::time::timeout(CLOSE_TIMEOUT, send(tx, record)).await;
+        }
+        Closed::Removed
     }
 
     /// Counted for each browser over Pen, so that none can lock out another or this machine.
@@ -268,7 +277,7 @@ impl WsBridge {
         extension_id: &str,
         hello: Vec<u8>,
         mut incoming: Incoming<'_, R>,
-        mut cipher: CipherState,
+        cipher: &mut CipherState,
         tx: &mut S,
     ) -> Closed
     where
@@ -310,7 +319,9 @@ impl WsBridge {
                     biased;
                     Ok(()) = route.changed() => {
                         let route = route.borrow_and_update().clone();
-                        let route = route.unwrap_or_else(|_| "null".into());
+                        let remote = self.state.borrow().remote;
+                        // Null is not now.
+                        let route = if remote { route.unwrap_or("null".into()) } else { NO_ROUTE.into() };
                         vec![[&[ROUTE], route.as_bytes()].concat()]
                     }
                     frame = frames.next() => {
