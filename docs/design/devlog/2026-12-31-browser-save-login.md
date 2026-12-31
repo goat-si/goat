@@ -20,7 +20,7 @@ Base `c848569e7cc9d16137daf725c993d64546892985`, observed on 2026-12-31.
 - Four pull requests: the broker, then field rules with unlock, then the capture in the page, then the bar. The
   capture is off until the host can save a login. `mainSubsystemInstall.ts` passes no writer, and without one no page is armed.
 - Main decides whether a sign-in worked. It asks the page after 1 second, then less and less often, and after each navigation. The
-  offer appears when no password field is visible. An error next to a visible password field, an HTTP error, 60 seconds or a
+  offer appears when two answers two seconds apart show no password field. A page that has drawn nothing counts as loading. An error next to a visible password field, an HTTP error, 60 seconds or a
   closed tab ends it. Chromium also waits for a separate sign of success. Firefox offers at once, also for a wrong password.
 - Each document gets a token bound to its site, and a sign-in counts for the site of its token. The page's main frame must send it.
   One late sign-in of the page before is accepted, because the message can arrive after a navigation.
@@ -43,6 +43,16 @@ Base `c848569e7cc9d16137daf725c993d64546892985`, observed on 2026-12-31.
 - A new password during the code step ends the attempt. Main cannot tell which of the two worked.
 - Copying the password of an offer comes with the bar. The repository policy reads the list of allowed clipboard writers from the
   base branch, so the entry has to land before the code.
+- The page capture installs its listeners only when main arms the page. Seven signals start a capture: a submitted form, Enter, a
+  click on a sign-in button, a changed address, a removed field, a hidden field, and leaving the page.
+- The address, field and leaving signals need a press in the ten seconds before, after the last typing. The address and field signals
+  also need an answered request that started after the press. Cancel, Escape and following a link end the attempt. A button that
+  shows the password, asks for a new one or signs in with another account does not count as a press.
+- A field that is swapped for a visible one with the same text counts as still there.
+- Leaving is read at beforeunload. At pagehide main may no longer know the document as the sender.
+- The page keeps a reference to the fields, never a value, and holds shadow roots weakly. An attempt that goes nowhere is dropped
+  after ten seconds. Names and values are cut or refused at the limits main has.
+- A field that was masked once counts as a password field for good, so "show password" does not look like a finished sign-in.
 
 ## Active Branches/SHAs
 
@@ -50,14 +60,19 @@ Base `c848569e7cc9d16137daf725c993d64546892985`, observed on 2026-12-31.
 |---|---|
 | `feat/browser-w4b2-1-electron-save-login` | broker, IPC, bridge, registration |
 | `feat/browser-w4b2-1b-login-rules-unlock` | field rules, one-time-code step, unlock |
+| `feat/browser-w4b2-2-login-capture` | capture in the page |
 
 ## Verification Proofs
 
-- Desktop typecheck and the touched suites pass. Fifty-two single guards were removed one at a time from the broker, its IPC and the
+- Desktop typecheck and the touched suites pass. Fifty-five single guards were removed one at a time from the broker, its IPC and the
   field rules, and the suite failed each time.
 - The channel names of the feature live in `loginOfferIpc.ts` and not in `IPC_CHANNELS`, which loads at startup. The boot chunk is
   199,839 bytes of 200,000. The first version was 19 bytes over, and the batch run found it.
-- NOT RUN: a real sign-in. It needs the capture and the host command.
+- Fifty-two fixture pages ran in Electron 45 with the real preload and broker, trusted input events and a stand-in for the Vault: the
+  seven signals one by one, wrong passwords, a code step, two-step and sign-up forms, shadow DOM, Back, Cancel, a link, an ignored
+  form, a form a script submitted, and presses that are no sign-in. Twenty-six guards of the capture were removed one at a time, and the matching page failed each time.
+  The runner is a local script and is not part of the repository.
+- NOT RUN: a sign-in on a real site, and saving to the real Vault. The host command is missing.
 - NOT RUN: a real Touch ID prompt. The tests use a stand-in.
 
 ## Open Gaps
@@ -65,5 +80,7 @@ Base `c848569e7cc9d16137daf725c993d64546892985`, observed on 2026-12-31.
 - Zeroing covers the buffers GOAT owns. JavaScript strings, IPC copies and the JSON text sent to the host stay until they are freed.
 - A site that hides its form before it shows an error can lead to a wrong offer. The person decides about every save.
 - A page that keeps a short number field in view after the sign-in, such as a postal code, looks like a code step and gets no offer.
+- A page that shows its frame at once and its sign-in form with the error more than two seconds later can still lead to a wrong offer.
 - A sign-in that moves to another site right after the one-time code is not offered.
-- Page capture and the bar follow.
+- Popups, frames inside a page and closed shadow roots are not seen. A page restored by Back is not armed again.
+- The bar follows.

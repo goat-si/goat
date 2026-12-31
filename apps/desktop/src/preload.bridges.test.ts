@@ -89,15 +89,19 @@ function loadPreload(build: typeof BUILD | null = BUILD, clock: Pick<DateConstru
   return { desktop: exposed["goat2Desktop"] as DesktopBridge, invokes, listeners, sent };
 }
 
+/** A page that listens to update states. */
+const listenForUpdates = () => {
+  const { desktop, listeners, invokes } = loadPreload();
+  const received: DesktopUpdateState[] = [];
+  const unsubscribe = desktop.onUpdateState?.((state) => received.push(state));
+  const emit = (payload: unknown) => listeners.get(IPC_CHANNELS.UPDATE_STATE)?.({}, payload);
+  return { desktop, listeners, invokes, received, unsubscribe, emit };
+};
+
 describe("preload desktop updater bridge", () => {
   it("validates onUpdateState payloads strictly and unsubscribes cleanly", () => {
-    const { desktop, listeners } = loadPreload();
-
-    const received: DesktopUpdateState[] = [];
-    const unsubscribe = desktop.onUpdateState?.((state) => received.push(state));
+    const { listeners, received, unsubscribe, emit } = listenForUpdates();
     assert.equal(typeof unsubscribe, "function");
-
-    const emit = (payload: unknown) => listeners.get(IPC_CHANNELS.UPDATE_STATE)?.({}, payload);
     const valid = initialState("1.0.0", "latest");
     const validDownloaded: DesktopUpdateState = {
       ...valid,
@@ -110,34 +114,21 @@ describe("preload desktop updater bridge", () => {
 
     emit(valid);
     emit({ ...valid, status: "checking", checkedAt: "2026-12-01T00:00:00Z" });
-    emit({
-      ...valid,
-      status: "available",
-      availableVersion: "1.1.0",
-      releaseNotes: [{ version: "1.1.0", items: ["Fix updater"], totalItems: 1 }],
-    });
+    emit({ ...valid, status: "available", availableVersion: "1.1.0", releaseNotes: [{ version: "1.1.0", items: ["Fix updater"], totalItems: 1 }] });
     emit({ ...valid, status: "downloading", availableVersion: "1.1.0", downloadPercent: 42 });
     emit(validDownloaded);
     emit({ ...valid, status: "up-to-date", checkedAt: "2026-12-01T00:01:00Z" });
     emit({ ...valid, status: "error", message: "Offline", errorContext: "check", canRetry: true });
 
     // Malformed payloads must be rejected silently
-    emit(null);
-    emit("string");
-    emit([]);
-    emit({ ...valid, status: "bogus" });
-    emit({ ...valid, channel: "beta" });
-    emit({ ...valid, downloadPercent: 150 });
-    emit({ ...valid, downloadPercent: Number.NaN });
-    emit({ ...valid, releaseNotes: "not-array" });
-    emit({ ...valid, releaseNotes: [{ version: 123, items: [], totalItems: 0 }] });
-    emit({ ...valid, releaseNotes: [{ version: "1.1.0", items: [42], totalItems: 1 }] });
-    emit({ ...valid, pendingUpdate: { version: 123, channel: "latest", downloadedAt: "now" } });
+    for (const malformed of [null, "string", []]) emit(malformed);
+    for (const wrong of [
+      { status: "bogus" }, { channel: "beta" }, { downloadPercent: 150 }, { downloadPercent: Number.NaN },
+      { releaseNotes: "not-array" }, { releaseNotes: [{ version: 123, items: [], totalItems: 0 }] },
+      { releaseNotes: [{ version: "1.1.0", items: [42], totalItems: 1 }] }, { pendingUpdate: { version: 123, channel: "latest", downloadedAt: "now" } },
+    ]) emit({ ...valid, ...wrong });
 
-    assert.deepEqual(
-      received.map((entry) => entry.status),
-      ["idle", "checking", "available", "downloading", "downloaded", "up-to-date", "error"],
-    );
+    assert.deepEqual(received.map((entry) => entry.status), ["idle", "checking", "available", "downloading", "downloaded", "up-to-date", "error"]);
 
     // Idempotent unsubscribe removes listener and ignores subsequent emissions
     unsubscribe?.();
@@ -148,28 +139,20 @@ describe("preload desktop updater bridge", () => {
   });
 
   it("passes the installer's and the update helper's reason for a failed install, and drops malformed ones", () => {
-    const { desktop, listeners } = loadPreload();
-    const received: DesktopUpdateState[] = [];
-    desktop.onUpdateState?.((state) => received.push(state));
+    const { received, emit: push } = listenForUpdates();
     const emit = (lastInstallFailure: unknown) =>
-      listeners.get(IPC_CHANNELS.UPDATE_STATE)?.({}, { ...initialState("1.0.0", "latest"), notAppliedVersion: "1.1.0", lastInstallFailure });
+      push({ ...initialState("1.0.0", "latest"), notAppliedVersion: "1.1.0", lastInstallFailure });
     emit({ version: "1.1.0", installerExitCode: 6, folder: "C:\\P\\GOAT 2.update-new" });
     emit({ version: "1.1.0", installerExitCode: null, folder: null, helperExitCode: 2, reason: "blocked", blocker: "goat2-host (pid 4242)" });
     emit({ version: "1.1.0", installerExitCode: null, folder: null, helperExitCode: 9, reason: "helper-error", detail: "Access is denied." });
     emit({ version: "1.1.0", installerExitCode: "6", folder: null });
     emit({ version: "1.1.0", installerExitCode: null, folder: null, helperExitCode: 2.5 });
     emit({ version: "1.1.0", installerExitCode: null, folder: null, helperExitCode: 2, blocker: 42 });
-    assert.deepEqual(
-      received.map((state) => state.lastInstallFailure?.helperExitCode ?? state.lastInstallFailure?.installerExitCode),
-      [6, 2, 9],
-    );
+    assert.deepEqual(received.map((state) => state.lastInstallFailure?.helperExitCode ?? state.lastInstallFailure?.installerExitCode), [6, 2, 9]);
   });
 
   it("passes the host core state, the app-only choice and Restart host now", async () => {
-    const { desktop, invokes, listeners } = loadPreload();
-    const received: DesktopUpdateState[] = [];
-    desktop.onUpdateState?.((state) => received.push(state));
-    const push = (state: unknown) => listeners.get(IPC_CHANNELS.UPDATE_STATE)?.({}, state);
+    const { desktop, invokes, received, emit: push } = listenForUpdates();
     const hostCore = { runningVersion: "v1.0.0", shippedVersion: "v1.1.0", replaceQueued: true, busyThreads: null };
     const base = initialState("1.1.0", "latest");
     const restart = { attemptId: "a", startedAtMs: 1, deadlineMs: 2, activeWorkCount: 2, preStaged: true, uiOnlyAvailable: true };
@@ -188,35 +171,20 @@ describe("preload desktop updater bridge", () => {
 describe("preload desktop passkeys bridge", () => {
   it("validates onState payloads strictly and unsubscribes idempotently", () => {
     const { desktop, listeners } = loadPreload();
-
     const received: DesktopPasskeyStateSnapshot[] = [];
     const unsubscribe = desktop.passkeys?.onState?.((state) => received.push(state));
     assert.equal(typeof unsubscribe, "function");
 
     const emit = (payload: unknown) => listeners.get(IPC_CHANNELS.PASSKEY_STATE)?.({}, payload);
     const validIdle: DesktopPasskeyStateSnapshot = {
-      status: {
-        available: true,
-        platform: "mac_os",
-        supportsAssertion: true,
-        supportsRegistration: true,
-        requiresUserPresence: true,
-        unavailableReason: null,
-      },
+      status: { available: true, platform: "mac_os", supportsAssertion: true, supportsRegistration: true, requiresUserPresence: true, unavailableReason: null },
       activePrompt: null,
     };
     const validActive: DesktopPasskeyStateSnapshot = {
       ...validIdle,
       activePrompt: {
-        requestId: "req-1",
-        operation: "assert",
-        rpId: "example.com",
-        origin: "https://app.example.com",
-        phase: "pending_presence",
-        requiresUserPresence: true,
-        startedAt: "2026-12-02T00:00:00Z",
-        settledAt: null,
-        detail: null,
+        requestId: "req-1", operation: "assert", rpId: "example.com", origin: "https://app.example.com", phase: "pending_presence",
+        requiresUserPresence: true, startedAt: "2026-12-02T00:00:00Z", settledAt: null, detail: null,
       },
     };
 
@@ -227,10 +195,7 @@ describe("preload desktop passkeys bridge", () => {
     emit("bad");
     emit({ status: { available: "yes" }, activePrompt: null });
     emit({ status: { ...validIdle.status, platform: "solaris" }, activePrompt: null });
-    emit({
-      status: validIdle.status,
-      activePrompt: { ...validActive.activePrompt, phase: "unknown_phase" },
-    });
+    emit({ status: validIdle.status, activePrompt: { ...validActive.activePrompt, phase: "unknown_phase" } });
 
     assert.equal(received.length, 2);
     assert.equal(received[0]?.activePrompt, null);
@@ -247,7 +212,6 @@ describe("preload desktop passkeys bridge", () => {
 describe("preload preview bridges", () => {
   it("exposes session config/clear and downloads bridges on trusted pages while preserving native desktop.passkeys", async () => {
     const { desktop, invokes, listeners } = loadPreload();
-
     const preview = desktop.preview;
     assert.ok(preview, "expected preview bridge on trusted page");
     assert.ok(desktop.passkeys, "expected native desktop.passkeys bridge to remain intact");

@@ -44,6 +44,7 @@ it("keeps sandboxed preload channels and main handlers in sync", () => {
   for (const [path, , mayHoldLiterals] of MAIN_SOURCES) {
     if (!mayHoldLiterals) assert.doesNotMatch(read(path), /["']goat2:[a-z-]+["']/u, path);
   }
+  assert.equal(read("./preview/loginOfferIpc.ts").match(/["']goat2:[a-z-]+["']/gu)?.length, Object.keys(LOGIN_OFFER_CHANNELS).length);
   // The Mini-HUD is retired: the preload's legacy enable getter/setter always answer false.
   const settingsIpc = read("./mainSettingsBridge.ts");
   assert.match(settingsIpc, /CUA_MINI_HUD_GET_ENABLED,\s*\(\)\s*=>\s*false/u);

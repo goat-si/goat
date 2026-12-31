@@ -51,6 +51,8 @@ export interface LoginOfferPorts {
 
 const FIRST_PROBE_MS = 1_000;
 const SETTLED_PROBE_MS = 300;
+/** A refused sign-in may land on a page that draws its form a moment later. */
+const CONFIRM_MS = 2_000;
 const MAX_PROBE_MS = 8_000;
 const VERIFY_TTL_MS = 60_000;
 const OFFER_TTL_MS = 5 * 60_000;
@@ -82,8 +84,8 @@ interface HeldLogin {
   updateFor: string | null;
   /** The user name the person agreed to replace the password of. */
   consentFor: string | null;
-  /** Took its user name from an earlier step. */
-  readonly usedEarlier: boolean;
+  /** The earlier step it took its user name from. */
+  readonly earlier: Guest["earlier"];
   state: "verifying" | "checking" | DesktopPreviewLoginOffer["state"];
   expiry: unknown;
 }
@@ -96,6 +98,8 @@ interface Guest {
   held: HeldLogin | null;
   /** Waits for a one-time code after the password. */
   secondStep: boolean;
+  /** The page looked signed in at the last probe. One more has to agree. */
+  looksDone: boolean;
   /** The user name of an earlier step of the same sign-in. */
   earlier: { readonly origin: string; readonly username: string; readonly expiry: unknown } | null;
   request: number;
@@ -142,14 +146,16 @@ export class BrowserLoginOfferBroker {
     const { id } = contents;
     if (!this.#writer || this.#guests.has(id) || contents.isDestroyed() || !contents.session.isPersistent()) return;
     const guest: Guest = {
-      contents, tokens: [], agentTouched: false, held: null, secondStep: false, earlier: null, request: 0, probe: undefined, probeDelay: FIRST_PROBE_MS,
+      contents, tokens: [], agentTouched: false, held: null, secondStep: false, looksDone: false, earlier: null, request: 0, probe: undefined, probeDelay: FIRST_PROBE_MS,
     };
-    const settled = () => { if (guest.held?.state === "verifying") this.#probeAfter(guest, SETTLED_PROBE_MS); };
+    // The second look keeps its distance to the first.
+    const settled = () => { if (guest.held?.state === "verifying" && !guest.looksDone) this.#probeAfter(guest, SETTLED_PROBE_MS); };
     this.#guests.set(id, guest);
     contents.ipc.on(LOGIN_CAPTURE_CHANNEL, (event, raw: unknown) => this.#onCapture(guest, event, raw));
     contents.ipc.on(LOGIN_STATE_CHANNEL, (event, raw: unknown) => this.#onState(guest, event, raw));
     contents.on("dom-ready", () => this.#arm(guest));
     contents.on("did-navigate", (_event, url, status) => {
+      guest.looksDone = false;
       if (guest.agentTouched) guest.tokens = [];
       guest.agentTouched = false;
       if (guest.held?.state !== "verifying") return;
@@ -252,7 +258,7 @@ export class BrowserLoginOfferBroker {
     const { held } = guest;
     if (!held) return;
     guest.held = null;
-    guest.secondStep = false;
+    guest.secondStep = guest.looksDone = false;
     this.#stopProbes(guest);
     this.#ports.clearTimeout(held.expiry);
     held.password.fill(0);
@@ -319,7 +325,7 @@ export class BrowserLoginOfferBroker {
     this.#drop(guest, "discarded");
     const held: HeldLogin = {
       offer: { offerId: randomUUID(), webContentsId: guest.contents.id, origin: issued.origin },
-      password: copyOf(password), username: name, updateFor: null, consentFor: null, usedEarlier: typed === "", state: "verifying", expiry: undefined,
+      password: copyOf(password), username: name, updateFor: null, consentFor: null, earlier: typed === "" ? guest.earlier : null, state: "verifying", expiry: undefined,
     };
     guest.held = held;
     guest.probeDelay = FIRST_PROBE_MS;
@@ -337,6 +343,8 @@ export class BrowserLoginOfferBroker {
     const { held } = guest;
     if (event.senderFrame !== guest.contents.mainFrame || !isRecord(raw) || held?.state !== "verifying") return;
     if (guest.request === 0 || raw["request"] !== guest.request) return;
+    const lookedDone = guest.looksDone;
+    guest.looksDone = false;
     if (raw["loading"] !== false || !Array.isArray(raw["fields"])) return;
     const fields = raw["fields"].slice(0, MAX_FIELDS + 1).map(loginFieldOf).filter((field) => field !== null);
     // A field main cannot read may be the password or the code.
@@ -347,12 +355,15 @@ export class BrowserLoginOfferBroker {
       if (raw["error"] === true) this.#drop(guest, "discarded");
       return;
     }
-    if (!guest.secondStep && raw["error"] === false) void this.#offerIfNew(guest, held);
+    if (guest.secondStep || raw["error"] !== false) return;
+    if (lookedDone) return void this.#offerIfNew(guest, held);
+    guest.looksDone = true;
+    this.#probeAfter(guest, CONFIRM_MS);
   }
 
   async #offerIfNew(guest: Guest, held: HeldLogin): Promise<void> {
     this.#stopProbes(guest);
-    if (held.usedEarlier) this.#forgetEarlier(guest);
+    if (guest.earlier === held.earlier) this.#forgetEarlier(guest);
     held.state = "checking";
     let answer: Awaited<ReturnType<VaultLoginWriter["check"]>> | undefined;
     try {

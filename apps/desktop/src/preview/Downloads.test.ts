@@ -60,31 +60,19 @@ const makeFakeDownloadItem = (input: {
     cancel() {
       item.cancelCalls += 1;
       state = "cancelled";
-      if (input.emitDoneOnCancel !== false) {
-        item.emitDone("cancelled");
-      }
+      if (input.emitDoneOnCancel !== false) { item.emitDone("cancelled"); }
     },
-    on(event, listener) {
-      if (event === "updated") updatedListeners.add(listener);
-    },
+    on(event, listener) { if (event === "updated") updatedListeners.add(listener); },
     off(event, listener) {
-      if (event === "updated") {
-        updatedListeners.delete(listener as (event: unknown, state: "progressing" | "interrupted") => void);
-      }
-      if (event === "done") {
-        doneListeners.delete(listener as (event: unknown, state: "completed" | "cancelled" | "interrupted") => void);
-      }
+      if (event === "updated") { updatedListeners.delete(listener as (event: unknown, state: "progressing" | "interrupted") => void); }
+      if (event === "done") { doneListeners.delete(listener as (event: unknown, state: "completed" | "cancelled" | "interrupted") => void); }
     },
-    once(event, listener) {
-      if (event === "done") doneListeners.add(listener);
-    },
+    once(event, listener) { if (event === "done") doneListeners.add(listener); },
     emitUpdated(nextState, nextReceived, nextTotal) {
       state = nextState;
       receivedBytes = nextReceived;
       if (nextTotal !== undefined) totalBytes = nextTotal;
-      for (const listener of [...updatedListeners]) {
-        listener({}, nextState);
-      }
+      for (const listener of [...updatedListeners]) { listener({}, nextState); }
     },
     emitDone(terminalState) {
       state = terminalState;
@@ -105,17 +93,11 @@ interface FakeDownloadSession extends DownloadSessionLike {
 const makeFakeDownloadSession = (): FakeDownloadSession => {
   const listeners = new Set<(event: unknown, item: DownloadItemLike, webContents: DownloadWebContentsLike) => void>();
   return {
-    on(event, listener) {
-      if (event === "will-download") listeners.add(listener);
-    },
-    off(event, listener) {
-      if (event === "will-download") listeners.delete(listener);
-    },
+    on(event, listener) { if (event === "will-download") listeners.add(listener); },
+    off(event, listener) { if (event === "will-download") listeners.delete(listener); },
     listenerCount: () => listeners.size,
     emitWillDownload(item, webContents = { id: 101 }) {
-      for (const listener of [...listeners]) {
-        listener({}, item, webContents);
-      }
+      for (const listener of [...listeners]) { listener({}, item, webContents); }
     },
   };
 };
@@ -126,6 +108,12 @@ const makeManaged = (options: Parameters<typeof createBrowserDownloadManager>[0]
   const session = makeFakeDownloadSession();
   manager.installOnSession(session);
   return { manager, session };
+};
+
+const start = (session: FakeDownloadSession, input: Parameters<typeof makeFakeDownloadItem>[0], id?: number): FakeDownloadItem => {
+  const item = makeFakeDownloadItem(input);
+  session.emitWillDownload(item, id === undefined ? undefined : { id });
+  return item;
 };
 
 describe("Downloads path helpers", () => {
@@ -177,16 +165,10 @@ describe("Downloads path helpers", () => {
 
   it("resolves non-colliding save paths with numbered suffixes and UUID fallback", () => {
     const existing = new Set<string>(["/downloads/report.pdf", "/downloads/report (1).pdf"]);
-    assert.equal(
-      resolveUniqueSavePath("/downloads", "report.pdf", (p) => existing.has(p)),
-      "/downloads/report (2).pdf",
-    );
+    assert.equal(resolveUniqueSavePath("/downloads", "report.pdf", (p) => existing.has(p)), "/downloads/report (2).pdf");
 
     const existingNoExt = new Set<string>(["/downloads/README"]);
-    assert.equal(
-      resolveUniqueSavePath("/downloads", "README", (p) => existingNoExt.has(p)),
-      "/downloads/README (1)",
-    );
+    assert.equal(resolveUniqueSavePath("/downloads", "README", (p) => existingNoExt.has(p)), "/downloads/README (1)");
 
     const alwaysExists = resolveUniqueSavePath("/downloads", "busy.zip", () => true);
     assert.match(alwaysExists, /^\/downloads\/busy-[0-9a-f]{8}\.zip$/);
@@ -287,8 +269,7 @@ describe("createBrowserDownloadManager", () => {
     const { manager: cancelManager, session: session2 } = makeManaged({
       resolveSaveTarget: () => ({ mode: "cancel", reason: "blocked-by-test" }),
     });
-    const blocked = makeFakeDownloadItem({ url: "https://example.com/bad.exe", filename: "bad.exe" });
-    session2.emitWillDownload(blocked, { id: 88 });
+    const blocked = start(session2, { url: "https://example.com/bad.exe", filename: "bad.exe" }, 88);
     assert.equal(blocked.cancelCalls, 1);
     assert.equal(cancelManager.listDownloads().length, 0);
   });
@@ -337,27 +318,23 @@ describe("createBrowserDownloadManager", () => {
       assert.equal(a2.setSavePathCalls[0], join(alphaDirReal, "report (1).csv"));
 
       // Thread B gets its own separate bucket directory.
-      const b1 = makeFakeDownloadItem({ url: "https://example.com/b.csv", filename: "report.csv", totalBytes: 256 });
-      session.emitWillDownload(b1, { id: 802 });
+      const b1 = start(session, { url: "https://example.com/b.csv", filename: "report.csv", totalBytes: 256 }, 802);
       const betaDirReal = realpathSync(resolveAgentDownloadsDir(dataDir, "thr_beta"));
       assert.equal(b1.setSavePathCalls[0], join(betaDirReal, "report.csv"));
       assert.notEqual(alphaDirReal, betaDirReal);
 
       // Symlinked bucket pointing outside baseDir -> cancelled fail-closed, setSavePath never called.
-      const evilItem = makeFakeDownloadItem({ url: "https://example.com/e.csv", filename: "escape.csv", totalBytes: 128 });
-      session.emitWillDownload(evilItem, { id: 803 });
+      const evilItem = start(session, { url: "https://example.com/e.csv", filename: "escape.csv", totalBytes: 128 }, 803);
       assert.equal(evilItem.cancelCalls, 1);
       assert.equal(evilItem.setSavePathCalls.length, 0);
 
       // Auto-save exceeding maxAutoSaveBytes at start -> cancelled fail-closed.
-      const tooBig = makeFakeDownloadItem({ url: "https://example.com/huge.bin", filename: "huge.bin", totalBytes: 2_048 });
-      session.emitWillDownload(tooBig, { id: 801 });
+      const tooBig = start(session, { url: "https://example.com/huge.bin", filename: "huge.bin", totalBytes: 2_048 }, 801);
       assert.equal(tooBig.cancelCalls, 1);
       assert.equal(tooBig.setSavePathCalls.length, 0);
 
       // Auto-save exceeding maxAutoSaveBytes mid-stream -> cancelled during updated.
-      const streamTooBig = makeFakeDownloadItem({ url: "https://example.com/stream.bin", filename: "stream.bin", totalBytes: 0 });
-      session.emitWillDownload(streamTooBig, { id: 802 });
+      const streamTooBig = start(session, { url: "https://example.com/stream.bin", filename: "stream.bin", totalBytes: 0 }, 802);
       assert.equal(streamTooBig.setSavePathCalls.length, 1);
       streamTooBig.emitUpdated("progressing", 2_048, 2_048);
       assert.equal(streamTooBig.cancelCalls, 1);
@@ -387,14 +364,12 @@ describe("createBrowserDownloadManager", () => {
         agentDownloadsBaseDir: baseDir,
         getAgentDownloadsDir: () => baseDir,
       });
-      const baseSelfItem = makeFakeDownloadItem({ url: "https://example.com/root.txt", filename: "root.txt", totalBytes: 10 });
-      baseSelfSession.emitWillDownload(baseSelfItem, { id: 801 });
+      const baseSelfItem = start(baseSelfSession, { url: "https://example.com/root.txt", filename: "root.txt", totalBytes: 10 }, 801);
       assert.equal(baseSelfItem.cancelCalls, 1);
       assert.equal(baseSelfItem.setSavePathCalls.length, 0);
 
       // Person tab exceeding maxAutoSaveBytes keeps native Save dialog without auto-save cancellation.
-      const personHuge = makeFakeDownloadItem({ url: "https://example.com/movie.mp4", filename: "movie.mp4", totalBytes: 50_000 });
-      session.emitWillDownload(personHuge, { id: 999 });
+      const personHuge = start(session, { url: "https://example.com/movie.mp4", filename: "movie.mp4", totalBytes: 50_000 }, 999);
       assert.equal(personHuge.cancelCalls, 0);
       assert.equal(personHuge.setSavePathCalls.length, 0);
       personHuge.emitUpdated("progressing", 50_000, 50_000);
@@ -409,8 +384,7 @@ describe("createBrowserDownloadManager", () => {
         },
         pathExists: () => false,
       });
-      const blocked = makeFakeDownloadItem({ url: "https://example.com/x.txt", filename: "x.txt", totalBytes: 10 });
-      s2.emitWillDownload(blocked, { id: 801 });
+      const blocked = start(s2, { url: "https://example.com/x.txt", filename: "x.txt", totalBytes: 10 }, 801);
       assert.equal(blocked.cancelCalls, 1);
       assert.equal(blocked.setSavePathCalls.length, 0);
     } finally {
@@ -452,19 +426,15 @@ describe("data: URI downloads (Part 4-2 2.9d)", () => {
 
   it("cancels a dangerous, malformed or oversized data: download, even with a preset save path, and keeps safe ones", () => {
     const { manager, session } = makeManaged({ maxDataUriBytes: 64 });
-    const html = makeFakeDownloadItem({ url: "data:text/html,<script>1</script>", filename: "download", totalBytes: 0, initialSavePath: "/tmp/x" });
-    session.emitWillDownload(html);
+    const html = start(session, { url: "data:text/html,<script>1</script>", filename: "download", totalBytes: 0, initialSavePath: "/tmp/x" });
     assert.equal(html.cancelCalls, 1);
-    const big = makeFakeDownloadItem({ url: `data:;base64,${"A".repeat(100)}`, filename: "big.txt", totalBytes: 0 });
-    session.emitWillDownload(big);
+    const big = start(session, { url: `data:;base64,${"A".repeat(100)}`, filename: "big.txt", totalBytes: 0 });
     assert.equal(big.cancelCalls, 1);
-    const exe = makeFakeDownloadItem({ url: "data:application/octet-stream;base64,TVo=", filename: "Payload.EXE" });
-    session.emitWillDownload(exe);
+    const exe = start(session, { url: "data:application/octet-stream;base64,TVo=", filename: "Payload.EXE" });
     assert.equal(exe.cancelCalls, 1);
     assert.equal(manager.listDownloads().length, 0);
 
-    const csv = makeFakeDownloadItem({ url: `data:text/csv;base64,${b64("a,b")}`, filename: "report.csv", mimeType: "text/csv" });
-    session.emitWillDownload(csv);
+    const csv = start(session, { url: `data:text/csv;base64,${b64("a,b")}`, filename: "report.csv", mimeType: "text/csv" });
     assert.equal(csv.cancelCalls, 0);
     assert.equal(manager.listDownloads()[0]?.url, "data:");
   });
@@ -478,15 +448,12 @@ describe("data: URI downloads (Part 4-2 2.9d)", () => {
         pathExists: () => false,
         mkdir: () => undefined,
       });
-      const tooBig = makeFakeDownloadItem({ url: `data:text/plain;base64,${b64("0123456789ABCDEF")}`, filename: "notes.txt", totalBytes: 0 });
-      session.emitWillDownload(tooBig);
+      const tooBig = start(session, { url: `data:text/plain;base64,${b64("0123456789ABCDEF")}`, filename: "notes.txt", totalBytes: 0 });
       assert.equal(tooBig.cancelCalls, 1, "totalBytes 0 never hides the decoded size");
-      const program = makeFakeDownloadItem({ url: "https://example.com/tool", filename: "Setup.Exe", totalBytes: 5 });
-      session.emitWillDownload(program);
+      const program = start(session, { url: "https://example.com/tool", filename: "Setup.Exe", totalBytes: 5 });
       assert.equal(program.cancelCalls, 1);
       assert.equal(isBlockedAutoSaveExecutable("burst.bin"), false);
-      const small = makeFakeDownloadItem({ url: "data:,hi", filename: "hi.txt", totalBytes: 0 });
-      session.emitWillDownload(small);
+      const small = start(session, { url: "data:,hi", filename: "hi.txt", totalBytes: 0 });
       assert.equal(small.cancelCalls, 0);
       assert.equal(small.setSavePathCalls.length, 1);
     } finally {
@@ -503,17 +470,13 @@ describe("auto-save program guard and data: byte counting (C-Gate #1)", () => {
     for (const name of ["burst.bin", "stream.bin", "report.csv", "page.html"]) assert.equal(isBlockedAutoSaveExecutable(name), false, name);
 
     const { manager, session } = makeManaged({ isAgentOrBackground: (wc) => wc.id === 700 });
-    const agentPreset = makeFakeDownloadItem({ url: "https://example.com/t", filename: "tool.js", initialSavePath: "/tmp/agent/tool.js" });
-    session.emitWillDownload(agentPreset, { id: 700 });
+    const agentPreset = start(session, { url: "https://example.com/t", filename: "tool.js", initialSavePath: "/tmp/agent/tool.js" }, 700);
     assert.equal(agentPreset.cancelCalls, 1);
-    const renamed = makeFakeDownloadItem({ url: "https://example.com/t", filename: "notes.txt", initialSavePath: "/tmp/agent/notes.AppImage" });
-    session.emitWillDownload(renamed, { id: 700 });
+    const renamed = start(session, { url: "https://example.com/t", filename: "notes.txt", initialSavePath: "/tmp/agent/notes.AppImage" }, 700);
     assert.equal(renamed.cancelCalls, 1, "the preset path's own name is checked too");
-    const agentBin = makeFakeDownloadItem({ url: "https://example.com/b", filename: "preset.bin", initialSavePath: "/tmp/agent/preset.bin" });
-    session.emitWillDownload(agentBin, { id: 700 });
+    const agentBin = start(session, { url: "https://example.com/b", filename: "preset.bin", initialSavePath: "/tmp/agent/preset.bin" }, 700);
     assert.equal(agentBin.cancelCalls, 0);
-    const personPreset = makeFakeDownloadItem({ url: "https://example.com/t", filename: "tool.js", initialSavePath: "/home/me/tool.js" });
-    session.emitWillDownload(personPreset, { id: 701 });
+    const personPreset = start(session, { url: "https://example.com/t", filename: "tool.js", initialSavePath: "/home/me/tool.js" }, 701);
     assert.equal(personPreset.cancelCalls, 0, "a person's own download keeps its choice");
   });
 
