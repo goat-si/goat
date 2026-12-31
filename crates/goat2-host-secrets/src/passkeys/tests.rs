@@ -212,7 +212,7 @@ impl MacPasskeyBridge for MockMacBridge {
             }),
             Self::UserCancelled => Err(PasskeyError::UserCancelled),
             Self::TimesOutAfter { delay, replied } => {
-                // discipline-allow: test-fixed-sleep every test with this bridge runs on a paused clock
+                // discipline-allow: test-fixed-sleep every test that reaches this runs on a paused clock
                 tokio::time::sleep(*delay).await;
                 replied.store(true, Ordering::SeqCst);
                 Err(PasskeyError::TimedOut)

@@ -282,6 +282,11 @@ fn vault_error(error: ResolveSecretError) -> CommandError {
                 "The Vault item is gone or saved for another site, so nothing was sent",
             )
         }
+        ResolveSecretError::Vault(VaultError::Refused) => refusal(
+            Code::FailedPrecondition,
+            "vault_item_unusable",
+            "This Vault item cannot be sent to another machine",
+        ),
         ResolveSecretError::Vault(_) => refusal(
             Code::Unavailable,
             "not_available",

@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use goat2_contracts::{
-    ModelSelection, RequestSecretInput, RunId, RuntimeMode, SecretPlaintext,
-    SecretRequestKindKnown, SecretScope, ThreadId, ThreadKind,
+    ModelSelection, RequestSecretInput, RunId, RuntimeMode, SecretRequestKindKnown, SecretScope,
+    ThreadId, ThreadKind,
 };
 
 use crate::HostMcp as _;
@@ -13,7 +13,8 @@ use crate::engine::fake::{FakeEngine, FakeScript};
 use crate::screen::login_handoff_guard::{
     SAVED_LOGIN_HANDOFF_BLOCKED_CODE, record_fill_login_attempt,
 };
-use crate::secrets::{CreateManagedSecretInput, ManagedSecretsVault, system_clock};
+use crate::secrets::vault::items::{LoginPayload, VaultItem, VaultPayload};
+use crate::secrets::{ManagedSecretsVault, system_clock};
 use crate::stall::StallRecorder;
 use crate::store::{LaneAStore, ThreadStore};
 
@@ -78,14 +79,20 @@ async fn handoff_create_blocks_raw_login_when_vault_matches_until_fill_login_or_
 
     let vault =
         ManagedSecretsVault::open(dir.path().join("secrets"), system_clock()).expect("open vault");
+    let login = LoginPayload {
+        username: "ann".into(),
+        password: "unused-canary-value".into(),
+        totp: None,
+        previous_passwords: Vec::new(),
+    };
+    let item = VaultItem {
+        name: "acme_staging_login".to_owned(),
+        domain: Some("acme-guard.example.com".to_owned()),
+        access: goat2_contracts::VaultAgentAccessPolicy::AskEveryTime,
+        payload: VaultPayload::Login(login),
+    };
     vault
-        .create(CreateManagedSecretInput {
-            name: "acme_staging_login".to_owned(),
-            scope: SecretScope::Global,
-            domain: Some("acme-guard.example.com".to_owned()),
-            description: Some("Saved staging login".to_owned()),
-            value: SecretPlaintext::new("unused-canary-value".to_owned()),
-        })
+        .create_item(SecretScope::Global, None, item)
         .expect("seed saved vault entry");
 
     // 1. Generic boilerplate reason without recent fill_login must be refused fail-closed.

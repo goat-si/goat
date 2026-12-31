@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 
 use goat2_contracts::{
     CardDetails, HostSecret, MAX_MANAGED_SECRET_VALUE_BYTES, ManagedSecretEntry, SecretPlaintext,
-    SecretScope, VaultAgentAccessPolicy, VaultItemKind, VaultItemMetadataSummary,
-    normalize_card_details,
+    SecretRequestAnswer, SecretRequestKind, SecretScope, VaultAgentAccessPolicy, VaultItemKind,
+    VaultItemMetadataSummary, normalize_card_details,
 };
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -16,8 +16,8 @@ use zeroize::Zeroizing;
 use super::envelope::Format;
 use super::records::{RecordRef, Unlocked};
 use super::{
-    Content, ManagedSecretsVault, VaultError, saved_site, validate_description, validate_domain,
-    validate_name, validate_plaintext,
+    Content, ManagedSecretsVault, VaultError, saved_for_origin, saved_site, validate_description,
+    validate_domain, validate_name, validate_plaintext,
 };
 use crate::authenticator::AuthenticatorSetup;
 use crate::migration::managed_record;
@@ -111,6 +111,46 @@ impl PaymentCardPayload {
 }
 
 impl VaultItem {
+    /// The answer to a request of `kind` that this item gives, as if the person had typed it. `None` when it does not fit.
+    /// The password goes as it is: spaces around it are part of it.
+    pub(crate) fn into_answer(
+        self,
+        kind: &SecretRequestKind,
+        cvc: Option<&str>,
+    ) -> Option<(SecretRequestAnswer, Option<AuthenticatorSetup>)> {
+        let own = |text: &SecretPlaintext| text.as_str().to_owned();
+        Some(match (kind, cvc, self.payload) {
+            (SecretRequestKind::Login, None, VaultPayload::Login(login)) => {
+                let answer = SecretRequestAnswer::SaveLogin {
+                    username: own(&login.username),
+                    password: own(&login.password),
+                    authenticator_setup_key: None,
+                };
+                (answer, login.totp)
+            }
+            (SecretRequestKind::Card, Some(cvc), VaultPayload::PaymentCard(card)) => {
+                let answer = SecretRequestAnswer::SaveCard {
+                    number: own(&card.number),
+                    expiry_month: own(&card.expiry_month),
+                    expiry_year: own(&card.expiry_year),
+                    cvc: cvc.to_owned(),
+                    name: own(&card.name),
+                };
+                (answer, None)
+            }
+            (
+                SecretRequestKind::Secret,
+                None,
+                VaultPayload::ApiKey(ApiKeyPayload { value, .. }),
+            )
+            | (SecretRequestKind::Secret, None, VaultPayload::Secret(value)) => {
+                let secret = value.as_str().trim().to_owned();
+                (SecretRequestAnswer::Save { secret }, None)
+            }
+            _ => return None,
+        })
+    }
+
     pub fn kind(&self) -> VaultItemKind {
         match &self.payload {
             VaultPayload::Login(_) => VaultItemKind::Login,
@@ -228,16 +268,34 @@ impl VaultItem {
 }
 
 /// Whether a host feature or `secret.fetch` finds this kind by its name.
-pub(super) fn is_read_by_name(kind: &VaultItemKind) -> bool {
+pub(crate) fn is_read_by_name(kind: &VaultItemKind) -> bool {
     !matches!(
         kind,
         VaultItemKind::Login | VaultItemKind::PaymentCard | VaultItemKind::TotpOnly
     )
 }
 
-/// The same by the list alone.
+/// The kind the list gives. An entry without one counts as a value that is read by name.
+pub(crate) fn listed_kind(entry: &ManagedSecretEntry) -> VaultItemKind {
+    let kind = entry.vault.as_ref().and_then(|v| v.item_kind.clone());
+    kind.unwrap_or(VaultItemKind::Secret)
+}
+
+/// [is_read_by_name] by the list alone.
 pub(crate) fn is_listed_by_name(entry: &ManagedSecretEntry) -> bool {
-    is_read_by_name(&Identity::listed(entry).kind)
+    is_read_by_name(&listed_kind(entry))
+}
+
+/// Whether the list says that the owner never lets an agent use this entry.
+pub(crate) fn is_never_shared(entry: &ManagedSecretEntry) -> bool {
+    let access = entry.vault.as_ref().and_then(|v| v.agent_access.as_ref());
+    access == Some(&VaultAgentAccessPolicy::NeverShare)
+}
+
+/// Whether an entry of this kind and site may be picked for `origin`. A card without a site pays anywhere.
+pub(crate) fn fits_site(kind: &VaultItemKind, domain: Option<&str>, origin: &str) -> bool {
+    let pays_anywhere = *kind == VaultItemKind::PaymentCard && domain.is_none();
+    pays_anywhere || saved_for_origin(domain, origin)
 }
 
 /// What two items may not share.
@@ -252,9 +310,8 @@ pub(super) struct Identity<'a> {
 impl<'a> Identity<'a> {
     /// By the list alone. An entry without a kind counts as a value that is read by name.
     pub(super) fn listed(entry: &'a ManagedSecretEntry) -> Self {
-        let kind = entry.vault.as_ref().and_then(|v| v.item_kind.clone());
         Self {
-            kind: kind.unwrap_or(VaultItemKind::Secret),
+            kind: listed_kind(entry),
             name: &entry.name,
             site: saved_site(entry.domain.as_deref()),
             username: None,

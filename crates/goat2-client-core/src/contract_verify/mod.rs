@@ -708,6 +708,7 @@ pub fn validate_phone_client_frame(method: &str, params_json: &str) -> ContractV
         "workspace_create_directory" | "create_directory" => ok(&["filesystem:write"]),
         "terminal_list" | "subscribe_terminal" => ok(&["terminal:read"]),
         "import_from_dev" | "dismiss_dev_import_offer" => ok(&["settings:write"]),
+        "update_secret_metadata" | "list_vault_audit" | "lock_vault" => ok(&["settings:write"]),
         m if ORCHESTRATION_READ_METHODS.contains(&m) => ok(&["orchestration:read"]),
         m if ORCHESTRATION_OPERATE_METHODS.contains(&m) => ok(&["orchestration:operate"]),
         m if FILESYSTEM_READ_METHODS.contains(&m) => ok(&["filesystem:read"]),

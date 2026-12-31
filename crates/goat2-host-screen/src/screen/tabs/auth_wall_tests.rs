@@ -4,12 +4,14 @@ use crate::screen::login_handoff_guard::{
     entries_have_matching_saved_login, evaluate_login_handoff_guard,
     has_recent_fill_login_attempt_at, record_fill_login_attempt_at,
 };
-use goat2_contracts::{ManagedSecretEntry, SecretScope, SecretSourceKind};
+use goat2_contracts::{
+    ManagedSecretEntry, SecretScope, SecretSourceKind, VaultItemKind, VaultItemMetadataSummary,
+};
 
-fn sample_vault_entry(name: &str, domain: Option<&str>) -> ManagedSecretEntry {
+fn saved(domain: Option<&str>, kind: Option<VaultItemKind>) -> ManagedSecretEntry {
     ManagedSecretEntry {
-        id: format!("sec-{name}"),
-        name: name.to_owned(),
+        id: "sec_1".to_owned(),
+        name: "Saved".to_owned(),
         scope: SecretScope::Global,
         domain: domain.map(str::to_owned),
         project_title: None,
@@ -20,7 +22,10 @@ fn sample_vault_entry(name: &str, domain: Option<&str>) -> ManagedSecretEntry {
         rotated_at: None,
         last_used_at: None,
         allow_cross_machine_auto_transfer: false,
-        vault: None,
+        vault: kind.map(|kind| VaultItemMetadataSummary {
+            item_kind: Some(kind),
+            ..Default::default()
+        }),
     }
 }
 
@@ -231,48 +236,71 @@ fn captcha_handoff_includes_lan_shared_ip_cascade_warning_without_bypass() {
 
 #[test]
 fn saved_login_handoff_guard_requires_recent_fill_login_or_explicit_reason() {
-    let entries = vec![
-        sample_vault_entry("acme_login", Some("acme.example.com")),
-        sample_vault_entry("leading_dot", Some(".dot.example.com")),
-        sample_vault_entry("wildcard_url", Some("https://*.wild.example.com/login")),
-        sample_vault_entry("ipv6_bracketed", Some("[::1]:8443")),
-        sample_vault_entry("ipv6_bare", Some("2001:db8::1")),
-        sample_vault_entry("global_key", None),
-    ];
-
-    // Domain matching: exact + subdomain + leading-dot + wildcard URL + IPv6, never suffix spoofing.
-    assert!(entries_have_matching_saved_login(
-        &entries,
-        "https://acme.example.com"
-    ));
-    assert!(entries_have_matching_saved_login(
-        &entries,
-        "https://sso.acme.example.com/login"
-    ));
-    assert!(entries_have_matching_saved_login(
-        &entries,
-        "https://app.dot.example.com/login"
-    ));
-    assert!(entries_have_matching_saved_login(
-        &entries,
-        "https://portal.wild.example.com"
-    ));
-    assert!(entries_have_matching_saved_login(
-        &entries,
-        "https://[::1]:8443/login"
-    ));
-    assert!(entries_have_matching_saved_login(
-        &entries,
-        "https://[2001:db8::1]/login"
-    ));
-    assert!(!entries_have_matching_saved_login(
-        &entries,
-        "https://evil-acme.example.com"
-    ));
-    assert!(!entries_have_matching_saved_login(
-        &entries,
-        "https://other.example.org"
-    ));
+    let login = Some(VaultItemKind::Login);
+    for (domain, kind, origin, matches) in [
+        (
+            Some("acme.example.com"),
+            login.clone(),
+            "https://acme.example.com/login",
+            true,
+        ),
+        (
+            Some("https://[::1]:8443"),
+            login.clone(),
+            "https://[::1]:8443/login",
+            true,
+        ),
+        (
+            Some("http://localhost:3000"),
+            login.clone(),
+            "http://localhost:3000",
+            true,
+        ),
+        // Exactly the site: tab.fillLogin fills nowhere else.
+        (
+            Some("acme.example.com"),
+            login.clone(),
+            "https://sso.acme.example.com",
+            false,
+        ),
+        (
+            Some("acme.example.com"),
+            login.clone(),
+            "https://acme.example.com:8443",
+            false,
+        ),
+        (
+            Some("acme.example.com"),
+            login.clone(),
+            "https://evil-acme.example.com",
+            false,
+        ),
+        (
+            Some("*.acme.example.com"),
+            login.clone(),
+            "https://sso.acme.example.com",
+            false,
+        ),
+        (None, login.clone(), "https://acme.example.com", false),
+        // Agents never fill there, so the person has to sign in.
+        (Some("github.com"), login, "https://github.com", false),
+        // Only a login signs in.
+        (
+            Some("acme.example.com"),
+            Some(VaultItemKind::ApiKey),
+            "https://acme.example.com",
+            false,
+        ),
+        (
+            Some("acme.example.com"),
+            None,
+            "https://acme.example.com",
+            false,
+        ),
+    ] {
+        let found = entries_have_matching_saved_login(&[saved(domain, kind.clone())], origin);
+        assert_eq!(found, matches, "{kind:?} for {domain:?} at {origin}");
+    }
 
     // When no matching saved login exists, raw login handoff is allowed even with brief reason.
     assert!(

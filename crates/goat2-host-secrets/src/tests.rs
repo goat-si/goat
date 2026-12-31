@@ -1230,7 +1230,6 @@ async fn an_answer_the_request_cannot_take_is_refused_and_neither_stored_nor_rec
     ];
     for (case, kind) in [
         ("saved card for a login", Login),
-        ("saved card for a card", Card),
         ("saved card for a code", Code),
         ("saved card for a secret", Secret),
         ("saved card for a newer kind", Unknown("passkey".into())),

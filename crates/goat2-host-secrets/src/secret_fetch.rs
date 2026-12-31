@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::Engine;
-use goat2_contracts::SecretPlaintext;
+use goat2_contracts::{SecretPlaintext, ThreadId, VaultAgentAccessPolicy};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use url::Url;
 use zeroize::Zeroizing;
@@ -34,6 +34,8 @@ const MAX_REDIRECTS: usize = 5;
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct SecretBinding {
+    /// The Vault entry, only from a read of its value.
+    pub entry_id: String,
     pub domain: String,
     /// Exact host names, https on port 443 only.
     pub allowed_hosts: Vec<String>,
@@ -102,6 +104,8 @@ pub trait SecretFetchVault: Send + Sync {
         &self,
         name: &str,
     ) -> Result<Option<(SecretBinding, SecretPlaintext)>, SecretFetchError>;
+    /// Writes down that the value goes to the site of `url`. After an error it must not go.
+    fn record_use(&self, saved: &SecretBinding, url: &Url) -> Result<(), SecretFetchError>;
 }
 
 #[async_trait]
@@ -124,11 +128,19 @@ impl HostResolver for SystemHostResolver {
 
 pub struct ManagedSecretsVaultAdapter<'a> {
     vault: &'a ManagedSecretsVault,
+    thread: ThreadId,
+    without_card: bool,
 }
 
 impl<'a> ManagedSecretsVaultAdapter<'a> {
-    pub fn new(vault: &'a ManagedSecretsVault) -> Self {
-        Self { vault }
+    /// `thread` is where the agent asks, for the Vault's history. With `without_card` no person was asked, so each read
+    /// gives the value only while its own record says "use without asking".
+    pub fn new(vault: &'a ManagedSecretsVault, thread: ThreadId, without_card: bool) -> Self {
+        Self {
+            vault,
+            thread,
+            without_card,
+        }
     }
 }
 
@@ -161,14 +173,28 @@ impl SecretFetchVault for ManagedSecretsVaultAdapter<'_> {
         let named = self.vault.read_named(name);
         Ok(named
             .map_err(|_| SecretFetchError::VaultUnavailable)?
+            .filter(|named| !self.without_card || named.rule() == VaultAgentAccessPolicy::AutoUse)
             .map(|named| {
                 let binding = SecretBinding {
+                    entry_id: named.id,
                     domain: named.domain.unwrap_or_default(),
                     allowed_hosts: named.allowed_hosts,
                     ..Default::default()
                 };
                 (binding, named.value)
             }))
+    }
+
+    fn record_use(&self, saved: &SecretBinding, url: &Url) -> Result<(), SecretFetchError> {
+        let origin = url.origin().ascii_serialization();
+        let (id, thread) = (&saved.entry_id, Some(&self.thread));
+        let written = (self.vault).record_use(id, thread, &origin, self.without_card);
+        written.map_err(|error| match error {
+            crate::vault::VaultError::NotFound | crate::vault::VaultError::Refused => {
+                SecretFetchError::SecretUnavailable
+            }
+            _ => SecretFetchError::VaultUnavailable,
+        })
     }
 }
 
@@ -338,6 +364,10 @@ where
                 if !sent.as_ref().is_none_or(same) {
                     return Err(SecretFetchError::HostNotAllowed);
                 }
+                if secret.0.len() < MIN_SECRET_BYTES {
+                    return Err(SecretFetchError::SecretTooShort);
+                }
+                vault.record_use(&saved, &url)?;
                 Ok((addresses, saved, secret))
             };
             // After the first hop a site has the value. The error must not say that nothing was sent, because then the
@@ -462,9 +492,6 @@ impl Hop<'_> {
         secret: &SecretBytes,
         configure: impl Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
     ) -> Result<reqwest::Response, SecretFetchError> {
-        if secret.0.len() < MIN_SECRET_BYTES {
-            return Err(SecretFetchError::SecretTooShort);
-        }
         let username = self.request.username.as_deref();
         let mut headers = HeaderMap::new();
         for (name, value) in render_headers(self.header_templates, secret, username)? {

@@ -1,9 +1,11 @@
 use async_trait::async_trait;
+use goat2_contracts::VaultAgentAccessPolicy;
 use goat2_contracts::{
     ClientFrame, CommandError, CommandValue, HostSecret, RequestId, SecretDelivery,
     SecretIntakeOffer, SecretPlaintext, SecretRequestAnswer, SecretRequestKind, SecretScope,
     ThreadId,
 };
+use goat2_host_secrets::vault::items::{ApiKeyPayload, LoginPayload, VaultItem, VaultPayload};
 use goat2_host_secrets::{
     CreateManagedSecretInput, ManagedSecretsVault, VaultBackend, system_clock,
 };
@@ -127,9 +129,40 @@ fn a_vault_describes_only_the_items_of_one_site_and_no_secret() {
             })
             .unwrap();
     }
+    // Only what can be sent: a key its owner shares.
+    let login = LoginPayload {
+        username: "alice".into(),
+        password: CANARY.into(),
+        totp: None,
+        previous_passwords: Vec::new(),
+    };
+    let key = || ApiKeyPayload {
+        value: CANARY.into(),
+        allowed_hosts: Vec::new(),
+    };
+    for (name, never, payload) in [
+        ("KEY", false, VaultPayload::ApiKey(key())),
+        ("NEVER", true, VaultPayload::ApiKey(key())),
+        ("LOGIN", false, VaultPayload::Login(login)),
+    ] {
+        let access = match never {
+            true => VaultAgentAccessPolicy::NeverShare,
+            false => VaultAgentAccessPolicy::AskEveryTime,
+        };
+        let (name, domain) = (name.to_owned(), Some("deploy.example".to_owned()));
+        let item = VaultItem {
+            name,
+            domain,
+            access,
+            payload,
+        };
+        let sent = vault.create_item(SecretScope::Global, None, item).unwrap();
+        let resolved = vault.resolve_for_origin(&sent.id, SITE);
+        assert_eq!(resolved.is_ok(), sent.name == "KEY", "{}", sent.name);
+    }
     let found = describe(vault.items_for_origin(SITE).unwrap(), SITE, "node-a", "Mac");
     let labels: Vec<_> = found.iter().map(|item| item.label.as_str()).collect();
-    assert_eq!(labels, ["DEPLOY", "DEPLOY_ORIGIN"]);
+    assert_eq!(labels, ["DEPLOY", "DEPLOY_ORIGIN", "KEY"]);
     let wire = serde_json::to_string(&found).unwrap();
     assert!(!wire.contains(CANARY) && !wire.contains("alice"), "{wire}");
     assert!(found.iter().all(|i| !i.allow_cross_machine_auto_transfer));

@@ -1,4 +1,7 @@
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+use serde_json::json;
 
 use super::*;
 
@@ -10,11 +13,15 @@ struct FakeRun {
 }
 
 impl FakeRun {
-    fn new(output: Result<&str, ()>) -> Arc<Self> {
+    fn new(output: Result<&[u8], ()>) -> Arc<Self> {
         Arc::new(Self {
-            output: output.map(|o| o.as_bytes().to_vec()),
-            calls: Mutex::new(Vec::new()),
+            output: output.map(<[u8]>::to_vec),
+            calls: Mutex::default(),
         })
+    }
+
+    fn last_call(&self) -> Vec<String> {
+        self.calls.lock().unwrap().last().unwrap().1.clone()
     }
 }
 
@@ -37,15 +44,18 @@ fn reader(account: &str, run: Arc<impl Run + 'static>) -> OnePasswordReader {
     )
 }
 
+fn reference_of(provider: &str, value: &str) -> SecretReference {
+    serde_json::from_value(json!({"provider": provider, "reference": value})).unwrap()
+}
+
 fn reference(value: &str) -> SecretReference {
-    serde_json::from_value(serde_json::json!({"provider": "1password", "reference": value}))
-        .unwrap()
+    reference_of("1password", value)
 }
 
 // v1 onePassword.test.ts:5 "returns the exact secret without revealing it in an error".
 #[tokio::test]
 async fn returns_the_exact_secret_and_runs_v1s_command() {
-    let run = FakeRun::new(Ok("  secret\n"));
+    let run = FakeRun::new(Ok(b"  secret\n"));
     let value = reader("account", run.clone())
         .read(&reference(REF))
         .await
@@ -72,47 +82,33 @@ async fn returns_the_exact_secret_and_runs_v1s_command() {
 // v1 :19 "rejects invalid account and reference before starting a process".
 #[tokio::test]
 async fn rejects_an_invalid_account_or_reference_before_starting_a_process() {
-    let run = FakeRun::new(Ok("secret"));
-    assert!(
-        reader("--help", run.clone())
-            .read(&reference(REF))
-            .await
-            .is_err()
-    );
-    for bad in [
-        "op://vault/item",
-        "https://vault/item/field",
-        "op://vault/item/field?X=1",
+    let run = FakeRun::new(Ok(b"secret"));
+    for (account, provider, path) in [
+        ("--help", "1password", REF),
+        ("account", "1password", "op://vault/item"),
+        ("account", "1password", "https://vault/item/field"),
+        ("account", "1password", "op://vault/item/field?X=1"),
+        ("account", "other", REF),
     ] {
-        assert!(
-            reader("account", run.clone())
-                .read(&reference(bad))
-                .await
-                .is_err()
-        );
+        let reader = reader(account, run.clone());
+        let read = reader.read(&reference_of(provider, path)).await;
+        assert!(read.is_err(), "{account} {provider} {path}");
     }
-    let unknown: SecretReference =
-        serde_json::from_value(serde_json::json!({"provider": "other", "reference": REF})).unwrap();
-    assert!(reader("account", run.clone()).read(&unknown).await.is_err());
     assert!(run.calls.lock().unwrap().is_empty());
 }
 
 // v1 :28 and :40: a failed process or an empty value is a value-free failure, never a
 // fallback.
 #[tokio::test]
-async fn a_failed_process_or_an_empty_value_is_refused() {
-    assert!(
-        reader("account", FakeRun::new(Err(())))
-            .read(&reference(REF))
-            .await
-            .is_err()
-    );
-    assert!(
-        reader("account", FakeRun::new(Ok(" \n")))
-            .read(&reference(REF))
-            .await
-            .is_err()
-    );
+async fn a_failed_process_or_an_empty_or_non_utf8_value_is_refused() {
+    for (case, output) in [
+        ("failed process", Err(())),
+        ("empty value", Ok(b" \n".as_slice())),
+        ("not UTF-8", Ok(b"\xff\xfea".as_slice())),
+    ] {
+        let reader = reader("account", FakeRun::new(output));
+        assert!(reader.read(&reference(REF)).await.is_err(), "{case}");
+    }
 }
 
 #[test]
@@ -121,6 +117,8 @@ fn accepts_v1s_reference_shapes() {
         REF,
         "op://Private Vault/My Item/section/field",
         "op://v/i/f?attribute=otp",
+        // A name may contain "--" (v1 too); it is still one op:// argument, never an option.
+        "op://vault/item/--help",
     ] {
         assert!(is_one_password_reference(good), "{good}");
     }
@@ -128,40 +126,61 @@ fn accepts_v1s_reference_shapes() {
         "op:// vault/item/field",
         "op://v/i/f/g/h",
         &format!("op://v/i/{}", "f".repeat(1020)),
+        // v1 :19: a reference with a newline and an option never reaches a process.
+        "op://vault/item/field\n--help",
     ] {
         assert!(!is_one_password_reference(bad), "{bad}");
     }
 }
 
+#[cfg(unix)]
+fn sh(script: &str) -> Vec<String> {
+    vec!["-c".to_owned(), script.to_owned()]
+}
+
 // v1 :48 "captures successful output but refuses oversized output".
 #[cfg(unix)]
 #[tokio::test]
-async fn the_bounded_run_returns_stdout_and_refuses_oversized_output() {
-    let run = BoundedRun::default();
-    let sh = |script: &str| vec!["-c".to_owned(), script.to_owned()];
-    assert_eq!(
-        run.run("sh", &sh("printf fixture")).await.unwrap(),
-        b"fixture"
-    );
-    assert!(
-        run.run("sh", &sh("head -c 1048577 /dev/zero"))
-            .await
-            .is_err()
-    );
-    assert!(run.run("sh", &sh("printf x; exit 3")).await.is_err());
+async fn the_bounded_run_returns_stdout_and_refuses_failures_and_oversized_output() {
+    let v1 = BoundedRun::default();
+    let eight_bytes = BoundedRun {
+        timeout: READ_TIMEOUT,
+        max_output: 8,
+    };
+    for (run, script, expected) in [
+        (&v1, "printf fixture", Some("fixture")),
+        (&v1, "head -c 1048577 /dev/zero", None),
+        (&v1, "printf x; exit 3", None),
+        (&eight_bytes, "printf 12345678", Some("12345678")),
+        (&eight_bytes, "printf 123456789", None),
+    ] {
+        let output = run.run("sh", &sh(script)).await;
+        let expected = expected.map(str::as_bytes);
+        assert!(output.ok().as_deref() == expected, "{script}");
+    }
+}
+
+// A real process: arguments arrive as given (no shell splitting), stdin is closed (EOF at
+// once) and stderr is not captured.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_real_process_gets_the_exact_arguments_and_closed_streams() {
+    let mut args = sh(r#"read line || printf eof; printf ' %s' "$0" "$@"; printf leaked >&2"#);
+    args.extend(["argv0", "a b", "--c"].map(String::from));
+    let output = BoundedRun::default().run("sh", &args).await.unwrap();
+    assert_eq!(String::from_utf8(output).unwrap(), "eof argv0 a b --c");
 }
 
 /// A runner whose runs wait until released, counting how many are running.
 struct HeldRun {
-    running: std::sync::atomic::AtomicUsize,
+    running: AtomicUsize,
     release: tokio::sync::Semaphore,
 }
 
 #[async_trait]
 impl Run for HeldRun {
     async fn run(&self, _program: &str, _args: &[String]) -> Result<Vec<u8>, ()> {
-        self.running
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.running.fetch_add(1, SeqCst);
         self.release.acquire().await.map_err(|_| ())?.forget();
         Ok(b"held-value".to_vec())
     }
@@ -171,20 +190,12 @@ impl Run for HeldRun {
 // the next is refused at once.
 #[tokio::test]
 async fn direct_reads_take_the_gate_eight_running_128_waiting_then_refused() {
-    use std::sync::atomic::Ordering;
     let run = Arc::new(HeldRun {
-        running: std::sync::atomic::AtomicUsize::new(0),
+        running: AtomicUsize::new(0),
         release: tokio::sync::Semaphore::new(0),
     });
     let gate = Arc::new(ReadAdmission::new());
-    let reader = Arc::new(
-        OnePasswordReader::with_run(
-            HashMap::from([("1password".to_owned(), "account".to_owned())]),
-            "op",
-            run.clone(),
-        )
-        .with_admission(gate),
-    );
+    let reader = Arc::new(reader("account", run.clone()).with_admission(gate));
     let mut reads = Vec::new();
     for _ in 0..(8 + 128) {
         let reader = reader.clone();
@@ -193,7 +204,7 @@ async fn direct_reads_take_the_gate_eight_running_128_waiting_then_refused() {
         ));
     }
     tokio::time::timeout(Duration::from_secs(5), async {
-        while run.running.load(Ordering::SeqCst) < 8 {
+        while run.running.load(SeqCst) < 8 {
             tokio::task::yield_now().await;
         }
     })
@@ -202,7 +213,7 @@ async fn direct_reads_take_the_gate_eight_running_128_waiting_then_refused() {
     for _ in 0..50 {
         tokio::task::yield_now().await;
     }
-    assert_eq!(run.running.load(Ordering::SeqCst), 8, "eight at a time");
+    assert_eq!(run.running.load(SeqCst), 8, "eight at a time");
     let refused = tokio::time::timeout(Duration::from_secs(1), reader.read(&reference(REF)))
         .await
         .expect("refused at once, not queued");
@@ -222,70 +233,17 @@ async fn direct_reads_take_the_gate_eight_running_128_waiting_then_refused() {
     );
 }
 
-// v1 :19: a reference with a newline and an option never reaches a process.
-#[test]
-fn a_reference_carrying_a_newline_and_an_option_is_refused() {
-    assert!(!is_one_password_reference("op://vault/item/field\n--help"));
-    // A name may contain "--" (v1 too); it is still one op:// argument, never an option.
-    assert!(is_one_password_reference("op://vault/item/--help"));
-}
-
-#[tokio::test]
-async fn output_that_is_not_utf8_is_refused() {
-    let run = Arc::new(FakeRun {
-        output: Ok(vec![0xff, 0xfe, b'a']),
-        calls: Mutex::new(Vec::new()),
-    });
-    assert!(reader("account", run).read(&reference(REF)).await.is_err());
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn the_output_limit_is_exact() {
-    let run = BoundedRun {
-        timeout: READ_TIMEOUT,
-        max_output: 8,
-    };
-    let sh = |script: &str| vec!["-c".to_owned(), script.to_owned()];
-    assert_eq!(
-        run.run("sh", &sh("printf 12345678")).await.unwrap(),
-        b"12345678"
-    );
-    assert!(run.run("sh", &sh("printf 123456789")).await.is_err());
-}
-
-// A real process: arguments arrive as given (no shell splitting), stdin is closed (EOF at
-// once) and stderr is not captured.
-#[cfg(unix)]
-#[tokio::test]
-async fn a_real_process_gets_the_exact_arguments_and_closed_streams() {
-    let run = BoundedRun::default();
-    let args = [
-        "-c",
-        r#"read line || printf eof; printf ' %s' "$0" "$@"; printf leaked >&2"#,
-        "argv0",
-        "a b",
-        "--c",
-    ]
-    .map(String::from);
-    assert_eq!(
-        String::from_utf8(run.run("sh", &args).await.unwrap()).unwrap(),
-        "eof argv0 a b --c"
-    );
-}
-
 /// A reader elsewhere that forwards a gated reader: its reads go to that reader, through
 /// the gate; its own read is never called (review 2: no transferable token).
 struct Forwarding {
     inner: OnePasswordReader,
-    own_reads: std::sync::atomic::AtomicUsize,
+    own_reads: AtomicUsize,
 }
 
 #[async_trait]
 impl ReferenceReader for Forwarding {
     async fn read(&self, _reference: &SecretReference) -> Result<SecretValue, ()> {
-        self.own_reads
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.own_reads.fetch_add(1, SeqCst);
         Ok(SecretValue::new("ungated"))
     }
 
@@ -297,19 +255,14 @@ impl ReferenceReader for Forwarding {
 #[tokio::test]
 async fn forwarding_a_gated_reader_only_delegates_to_it() {
     let forwarding = Forwarding {
-        inner: reader("account", FakeRun::new(Ok("gated-value"))),
-        own_reads: std::sync::atomic::AtomicUsize::new(0),
+        inner: reader("account", FakeRun::new(Ok(b"gated-value"))),
+        own_reads: AtomicUsize::new(0),
     };
     let value = crate::secrets::read_reference(&forwarding, &reference(REF))
         .await
         .unwrap();
     assert_eq!(value.expose(), "gated-value");
-    assert_eq!(
-        forwarding
-            .own_reads
-            .load(std::sync::atomic::Ordering::SeqCst),
-        0
-    );
+    assert_eq!(forwarding.own_reads.load(SeqCst), 0);
 }
 
 /// Real child processes, following the owner's rule for tests with a fake child and a short
@@ -348,10 +301,9 @@ mod processes {
     /// A shell that starts a descendant, writes both pids, then runs `then`.
     fn script(dir: &Path, then: &str) -> Vec<String> {
         let d = dir.display();
-        vec![
-            "-c".to_owned(),
-            format!("sleep 30 & echo $! > '{d}/kid'; echo $$ > '{d}/pid'; {then}"),
-        ]
+        sh(&format!(
+            "sleep 30 & echo $! > '{d}/kid'; echo $$ > '{d}/pid'; {then}"
+        ))
     }
 
     fn complete(path: &Path) -> Option<String> {
@@ -359,63 +311,41 @@ mod processes {
         text.ends_with('\n').then(|| text.trim().to_owned())
     }
 
-    /// Waits (bounded) until the shell and its descendant have written their pids.
-    async fn started(dir: &Path) -> (String, String) {
+    /// Waits (bounded) until every one of `names` has written its pid, and checks they all run.
+    async fn started<const N: usize>(dir: &Path, names: [&str; N]) -> [String; N] {
+        let pid = |name: &str| complete(&dir.join(name));
         assert!(
-            within_10s(
-                || complete(&dir.join("pid")).is_some() && complete(&dir.join("kid")).is_some()
-            )
-            .await,
-            "the child started"
+            within_10s(|| names.iter().all(|name| pid(name).is_some())).await,
+            "{names:?} started"
         );
-        let pids = (
-            complete(&dir.join("pid")).unwrap(),
-            complete(&dir.join("kid")).unwrap(),
-        );
+        let pids = names.map(|name| pid(name).unwrap());
         assert!(
-            alive(&pids.0) && alive(&pids.1),
-            "both are running before the end"
+            pids.iter().all(|pid| alive(pid)),
+            "{names:?} are running before the end"
         );
         pids
     }
 
-    async fn assert_gone((pid, kid): (String, String)) {
+    async fn assert_gone(case: &str, pids: &[String]) {
         assert!(
-            within_10s(|| !alive(&pid) && !alive(&kid)).await,
-            "the child {pid} and its descendant {kid} were ended"
+            within_10s(|| !pids.iter().any(|pid| alive(pid))).await,
+            "{case}: {pids:?} were ended"
         );
     }
 
     #[tokio::test]
-    async fn a_timeout_ends_the_child_and_its_descendants() {
-        let dir = tempfile::tempdir().unwrap();
-        let child = Contained::spawn("sh", &script(dir.path(), "wait")).unwrap();
-        let pids = started(dir.path()).await;
-        assert!(
-            child
-                .finish(Duration::from_millis(200), MAX_OUTPUT_BYTES)
-                .await
-                .is_err()
-        );
-        assert_gone(pids).await;
-    }
-
-    #[tokio::test]
-    async fn oversized_output_ends_the_child_and_its_descendants() {
-        let dir = tempfile::tempdir().unwrap();
-        let child = Contained::spawn("sh", &script(dir.path(), "printf 123456789; wait")).unwrap();
-        let pids = started(dir.path()).await;
-        assert!(child.finish(READ_TIMEOUT, 4).await.is_err());
-        assert_gone(pids).await;
-    }
-
-    /// The descendant's pid, once written.
-    async fn descendant(dir: &Path) -> String {
-        assert!(
-            within_10s(|| complete(&dir.join("kid")).is_some()).await,
-            "the descendant started"
-        );
-        complete(&dir.join("kid")).unwrap()
+    async fn a_timeout_or_oversized_output_ends_the_child_and_its_descendants() {
+        let short = Duration::from_millis(200);
+        for (case, then, timeout, limit) in [
+            ("timeout", "wait", short, MAX_OUTPUT_BYTES),
+            ("oversized", "printf 123456789; wait", READ_TIMEOUT, 4),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let child = Contained::spawn("sh", &script(dir.path(), then)).unwrap();
+            let pids = started(dir.path(), ["pid", "kid"]).await;
+            assert!(child.finish(timeout, limit).await.is_err(), "{case}");
+            assert_gone(case, &pids).await;
+        }
     }
 
     /// Runs a shell that starts a detached descendant, waits until the test lets it go, then
@@ -424,17 +354,13 @@ mod processes {
     async fn run_leaving_a_descendant(end: &str) -> (Result<Vec<u8>, ()>, String) {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path().display();
-        let script = vec![
-            "-c".to_owned(),
-            format!(
-                "sleep 30 >/dev/null & echo $! > '{d}/kid'; \\
+        let script = sh(&format!(
+            "sleep 30 >/dev/null & echo $! > '{d}/kid'; \\
                  while [ ! -f '{d}/go' ]; do sleep 0.05; done; {end}"
-            ),
-        ];
+        ));
         let child = Contained::spawn("sh", &script).unwrap();
         let read = tokio::spawn(child.finish(READ_TIMEOUT, MAX_OUTPUT_BYTES));
-        let kid = descendant(dir.path()).await;
-        assert!(alive(&kid), "the descendant runs before the leader exits");
+        let [kid] = started(dir.path(), ["kid"]).await;
         std::fs::write(dir.path().join("go"), b"").unwrap();
         (read.await.unwrap(), kid)
     }
@@ -442,23 +368,12 @@ mod processes {
     // Review 2: a successful exit still ends what the child left running (its stdout
     // detached so the read can finish), and a failed exit does too.
     #[tokio::test]
-    async fn a_successful_read_ends_what_the_child_left_running() {
-        let (output, kid) = run_leaving_a_descendant("printf ok").await;
-        assert_eq!(output.unwrap(), b"ok");
-        assert!(
-            within_10s(|| !alive(&kid)).await,
-            "the leftover {kid} was ended"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_failed_exit_ends_what_the_child_left_running() {
-        let (output, kid) = run_leaving_a_descendant("exit 3").await;
-        assert!(output.is_err());
-        assert!(
-            within_10s(|| !alive(&kid)).await,
-            "the leftover {kid} was ended"
-        );
+    async fn a_successful_read_or_a_failed_exit_ends_what_the_child_left_running() {
+        for (end, expected) in [("printf ok", Ok(b"ok".to_vec())), ("exit 3", Err(()))] {
+            let (output, kid) = run_leaving_a_descendant(end).await;
+            assert_eq!(output, expected, "{end}");
+            assert_gone(end, &[kid]).await;
+        }
     }
 
     // Review 3: a read dropped while it waits for the leader's exit ends the group and leaves
@@ -467,35 +382,24 @@ mod processes {
     async fn a_read_dropped_while_waiting_for_the_exit_ends_the_child() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path().display();
-        let script = vec![
-            "-c".to_owned(),
-            format!("exec 1>&-; echo $$ > '{d}/pid'; sleep 30"),
-        ];
+        let script = sh(&format!("exec 1>&-; echo $$ > '{d}/pid'; sleep 30"));
         let child = Contained::spawn("sh", &script).unwrap();
         let read = tokio::spawn(child.finish(READ_TIMEOUT, MAX_OUTPUT_BYTES));
-        assert!(
-            within_10s(|| complete(&dir.path().join("pid")).is_some()).await,
-            "the child started"
-        );
-        let pid = complete(&dir.path().join("pid")).unwrap();
-        assert!(alive(&pid));
+        let pids = started(dir.path(), ["pid"]).await;
         read.abort();
         assert!(read.await.unwrap_err().is_cancelled());
-        assert!(
-            within_10s(|| !alive(&pid)).await,
-            "the child {pid} was ended"
-        );
+        assert_gone("dropped while waiting for the exit", &pids).await;
     }
 
     #[tokio::test]
     async fn a_dropped_read_ends_the_child_and_its_descendants() {
         let dir = tempfile::tempdir().unwrap();
         let child = Contained::spawn("sh", &script(dir.path(), "wait")).unwrap();
-        let pids = started(dir.path()).await;
+        let pids = started(dir.path(), ["pid", "kid"]).await;
         let read = tokio::spawn(child.finish(READ_TIMEOUT, MAX_OUTPUT_BYTES));
         read.abort();
         assert!(read.await.unwrap_err().is_cancelled());
-        assert_gone(pids).await;
+        assert_gone("dropped read", &pids).await;
     }
 }
 
@@ -509,7 +413,7 @@ impl TimedRun {
     fn new(delay: Duration) -> Arc<Self> {
         Arc::new(Self {
             delay,
-            calls: Mutex::new(Vec::new()),
+            calls: Mutex::default(),
         })
     }
 
@@ -633,16 +537,11 @@ async fn process_start_values_are_cached_for_60_s_and_forgotten_on_check() {
     read(start_options()).await;
     assert_eq!(run.calls(), 4, "a check empties the cache");
     // Another account is another entry.
-    reader
-        .read_with(
-            &reference(REF),
-            &ReadOptions {
-                one_password_account: Some("other".into()),
-                ..start_options()
-            },
-        )
-        .await
-        .unwrap();
+    read(ReadOptions {
+        one_password_account: Some("other".into()),
+        ..start_options()
+    })
+    .await;
     assert_eq!(run.calls(), 5);
 }
 
@@ -650,28 +549,22 @@ async fn process_start_values_are_cached_for_60_s_and_forgotten_on_check() {
 async fn option_reads_refuse_bad_accounts_vaults_and_references_before_a_process() {
     let run = TimedRun::new(Duration::ZERO);
     let reader = reader("account", run.clone());
-    for options in [
-        ReadOptions {
-            one_password_account: Some("--help".into()),
-            ..start_options()
-        },
-        ReadOptions {
-            one_password_vault: Some("../x".into()),
-            ..start_options()
-        },
+    for (path, account, vault) in [
+        (REF, Some("--help"), None),
+        (REF, None, Some("../x")),
+        // Two segments without a default vault are not a reference.
+        ("op://item/field", None, None),
     ] {
-        let failure = reader
-            .read_with(&reference(REF), &options)
-            .await
-            .unwrap_err();
-        assert_eq!(failure.code, ReadFailureCode::InvalidReference);
+        let options = ReadOptions {
+            one_password_account: account.map(str::to_owned),
+            one_password_vault: vault.map(str::to_owned),
+            ..start_options()
+        };
+        let read = reader.read_with(&reference(path), &options).await;
+        let code = read.unwrap_err().code;
+        let case = format!("{path} {account:?} {vault:?}");
+        assert_eq!(code, ReadFailureCode::InvalidReference, "{case}");
     }
-    // Two segments without a default vault are not a reference.
-    let failure = reader
-        .read_with(&reference("op://item/field"), &start_options())
-        .await
-        .unwrap_err();
-    assert_eq!(failure.code, ReadFailureCode::InvalidReference);
     assert_eq!(run.calls(), 0);
     assert_eq!(
         with_default_vault("op://v/i/f", Some("Other")).unwrap(),
@@ -680,22 +573,24 @@ async fn option_reads_refuse_bad_accounts_vaults_and_references_before_a_process
     );
 }
 
+fn write_accounts(dir: &tempfile::TempDir, accounts: serde_json::Value) {
+    std::fs::write(dir.path().join(PROVIDERS_FILE), accounts.to_string()).unwrap();
+}
+
 #[test]
 fn loads_valid_one_password_accounts_from_data_dir_and_skips_invalid_entries() {
     let dir = tempfile::tempdir().unwrap();
     assert!(load_accounts_from_data_dir(dir.path()).is_empty());
 
-    std::fs::write(
-        dir.path().join(PROVIDERS_FILE),
-        serde_json::json!({
+    write_accounts(
+        &dir,
+        json!({
             "1password": { "kind": "one_password", "config": { "account": "team.1password.com" } },
             "bad-account": { "kind": "one_password", "config": { "account": "--help" } },
             "other-kind": { "kind": "bitwarden", "config": { "account": "bw.example" } },
             "bad slug!": { "kind": "one_password", "config": { "account": "acct" } }
-        })
-        .to_string(),
-    )
-    .unwrap();
+        }),
+    );
     let accounts = load_accounts_from_data_dir(dir.path());
     assert_eq!(
         accounts,
@@ -712,39 +607,31 @@ fn loads_valid_one_password_accounts_from_data_dir_and_skips_invalid_entries() {
     assert!(load_accounts_from_data_dir(dir.path()).is_empty());
 }
 
-fn write_accounts(dir: &tempfile::TempDir, accounts: serde_json::Value) {
-    std::fs::write(dir.path().join(PROVIDERS_FILE), accounts.to_string()).unwrap();
-}
-
 fn from_file(dir: &tempfile::TempDir, run: Arc<FakeRun>) -> OnePasswordReader {
     let mut reader = OnePasswordReader::from_data_dir(dir.path());
     reader.run = run;
     reader
 }
 
-fn last_call(run: &FakeRun) -> Vec<String> {
-    run.calls.lock().unwrap().last().unwrap().1.clone()
-}
-
 #[tokio::test]
 async fn an_account_added_later_is_used_without_a_restart() {
     let dir = tempfile::tempdir().unwrap();
-    let run = FakeRun::new(Ok("secret"));
+    let run = FakeRun::new(Ok(b"secret"));
     let reader = from_file(&dir, run.clone());
     assert!(reader.read(&reference(REF)).await.is_err());
     write_accounts(
         &dir,
-        serde_json::json!({ "1password": { "kind": "one_password", "config": { "account": "a.example", "vault": "Dev" } } }),
+        json!({ "1password": { "kind": "one_password", "config": { "account": "a.example", "vault": "Dev" } } }),
     );
     reader.read(&reference("op://item/field")).await.unwrap();
-    let call = last_call(&run);
+    let call = run.last_call();
     assert_eq!(
         (call[2].as_str(), call[4].as_str()),
         ("--account=a.example", "op://Dev/item/field")
     );
     // A reference with its own vault keeps it, and so does one with a vault from the project.
     reader.read(&reference(REF)).await.unwrap();
-    assert_eq!(last_call(&run)[4], REF);
+    assert_eq!(run.last_call()[4], REF);
     let options = ReadOptions {
         one_password_vault: Some("Project".into()),
         ..ReadOptions::default()
@@ -753,37 +640,32 @@ async fn an_account_added_later_is_used_without_a_restart() {
         .read_with(&reference("op://item/field"), &options)
         .await
         .unwrap();
-    assert_eq!(last_call(&run)[4], "op://Project/item/field");
+    assert_eq!(run.last_call()[4], "op://Project/item/field");
 }
 
 /// Clients sent "1password" whatever the entry was called.
 #[tokio::test]
 async fn the_old_provider_name_means_the_only_account() {
     let dir = tempfile::tempdir().unwrap();
-    let run = FakeRun::new(Ok("secret"));
+    let run = FakeRun::new(Ok(b"secret"));
     let reader = from_file(&dir, run.clone());
-    let account =
-        |name: &str| serde_json::json!({ "kind": "one_password", "config": { "account": name } });
-    write_accounts(&dir, serde_json::json!({ "work": account("w.example") }));
+    let account = |name: &str| json!({ "kind": "one_password", "config": { "account": name } });
+    write_accounts(&dir, json!({ "work": account("w.example") }));
     reader.read(&reference(REF)).await.unwrap();
-    assert_eq!(last_call(&run)[2], "--account=w.example");
-    let named = |provider: &str| SecretReference {
-        provider: provider.into(),
-        reference: REF.into(),
-    };
-    assert!(reader.read(&named("other")).await.is_err());
+    assert_eq!(run.last_call()[2], "--account=w.example");
+    assert!(reader.read(&reference_of("other", REF)).await.is_err());
 
     write_accounts(
         &dir,
-        serde_json::json!({ "work": account("w.example"), "home": account("h.example") }),
+        json!({ "work": account("w.example"), "home": account("h.example") }),
     );
     assert!(reader.read(&reference(REF)).await.is_err());
-    reader.read(&named("home")).await.unwrap();
-    assert_eq!(last_call(&run)[2], "--account=h.example");
+    reader.read(&reference_of("home", REF)).await.unwrap();
+    assert_eq!(run.last_call()[2], "--account=h.example");
     write_accounts(
         &dir,
-        serde_json::json!({ "work": account("w.example"), "1password": account("o.example") }),
+        json!({ "work": account("w.example"), "1password": account("o.example") }),
     );
     reader.read(&reference(REF)).await.unwrap();
-    assert_eq!(last_call(&run)[2], "--account=o.example");
+    assert_eq!(run.last_call()[2], "--account=o.example");
 }

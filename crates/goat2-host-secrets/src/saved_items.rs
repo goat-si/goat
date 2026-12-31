@@ -9,10 +9,16 @@ use std::time::Duration;
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use goat2_contracts::{SecretRequestKind, ThreadId, VaultChoiceSummary, VaultSkipReason};
+use goat2_contracts::{
+    SecretRequestAnswer, SecretRequestKind, ThreadId, VaultChoiceSummary, VaultItemKind,
+    VaultSkipReason,
+};
+use zeroize::Zeroizing;
 
-use crate::requests::{Clock, SecretValue, normalize_secret_origin};
-use crate::vault::{ManagedSecretsVault, VaultError, saved_for_origin};
+use crate::authenticator::AuthenticatorSetup;
+use crate::requests::{Clock, normalize_secret_origin};
+use crate::vault::items::{fits_site, is_never_shared, is_read_by_name, listed_kind};
+use crate::vault::{ManagedSecretsVault, Picked, VaultError};
 
 /// Most items offered for one request. Clients show no more.
 const MAX_CHOICES: usize = 20;
@@ -79,14 +85,15 @@ impl SavedItems {
         if !(self.allowed)(thread) {
             return Offer::default();
         }
-        match kind {
-            SecretRequestKind::Secret => {}
-            // An item holds one value.
-            SecretRequestKind::Login | SecretRequestKind::Card | SecretRequestKind::Code => {
-                return Offer::skipped(VaultSkipReason::FieldKind);
-            }
+        let wanted = match kind {
+            // Everything that is read by name.
+            SecretRequestKind::Secret => None,
+            SecretRequestKind::Login => Some(VaultItemKind::Login),
+            SecretRequestKind::Card => Some(VaultItemKind::PaymentCard),
+            // An item gives its codes only along with its login.
+            SecretRequestKind::Code => return Offer::skipped(VaultSkipReason::FieldKind),
             SecretRequestKind::Unknown(_) => return Offer::default(),
-        }
+        };
         let Some(site) = site_origin else {
             return Offer::skipped(VaultSkipReason::NoSecret);
         };
@@ -98,7 +105,15 @@ impl SavedItems {
             // Kept until the lookup ends, also when nobody waits for it any more.
             let _turn = turn;
             let mut entries = open()?.list()?;
-            entries.retain(|entry| saved_for_origin(entry.domain.as_deref(), &origin));
+            entries.retain(|entry| {
+                let kind = listed_kind(entry);
+                let fits = match &wanted {
+                    None => is_read_by_name(&kind),
+                    Some(wanted) => kind == *wanted,
+                };
+                fits && !is_never_shared(entry)
+                    && fits_site(&kind, entry.domain.as_deref(), &origin)
+            });
             let choices = entries.into_iter().map(|entry| VaultChoiceSummary {
                 id: entry.id,
                 name: entry.name,
@@ -126,29 +141,44 @@ impl SavedItems {
         }
     }
 
-    /// The value of the item `id` that a person picked for `site_origin`. The error has no reason, so a reply cannot
-    /// tell an item for another site from one that does not exist.
+    /// The answer that the item `id`, picked by a person for `site_origin`, gives to a request of `kind`. A card needs the
+    /// security code the person typed. The error has no reason, so a reply cannot tell an item for another site from one
+    /// that does not exist.
     pub(crate) async fn picked(
         &self,
         thread: &ThreadId,
         id: &str,
+        kind: &SecretRequestKind,
+        cvc: Option<Zeroizing<String>>,
         site_origin: Option<&str>,
-    ) -> Result<SecretValue, ()> {
+    ) -> Result<(SecretRequestAnswer, Option<AuthenticatorSetup>), ()> {
         if !(self.allowed)(thread) {
             return Err(());
         }
         let origin = site_origin.and_then(normalize_secret_origin).ok_or(())?;
         // Without a limit: a system prompt for another pick can take a person a while.
         let turn = (Arc::clone(&self.picks).acquire_owned().await).map_err(|_| ())?;
-        let (open, id) = (Arc::clone(&self.open), id.to_owned());
+        let (open, id, kind) = (Arc::clone(&self.open), id.to_owned(), kind.clone());
+        let thread = thread.clone();
         tokio::task::spawn_blocking(move || {
             let _turn = turn;
             let vault = open().map_err(|_| ())?;
-            let value = vault.resolve_for_origin(&id, &origin).map_err(|error| {
+            let picked = vault.pick_for_origin(&id, &origin).map_err(|error| {
                 tracing::info!(reason = error.code(), "a picked Vault item was not used");
             })?;
-            let text = std::str::from_utf8(value.expose()).map_err(|_| ())?;
-            Ok(SecretValue::new(text.trim()))
+            let answer = match picked {
+                Picked::Item(item) => item.into_answer(&kind, cvc.as_ref().map(|c| c.as_str())),
+                Picked::Value(value) if kind == SecretRequestKind::Secret && cvc.is_none() => {
+                    let text = std::str::from_utf8(value.expose()).map_err(|_| ())?;
+                    let secret = text.trim().to_owned();
+                    Some((SecretRequestAnswer::Save { secret }, None))
+                }
+                Picked::Value(_) => None,
+            }
+            .ok_or(())?;
+            // The person decided. The value is written down as used before the request gets it.
+            let used = vault.record_use(&id, Some(&thread), &origin, false);
+            used.map(|()| answer).map_err(|_| ())
         })
         .await
         .map_err(|_| ())?

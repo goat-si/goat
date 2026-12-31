@@ -25,8 +25,14 @@ impl SecretRequests {
         }
         let matches = match (&item.kind, &answer) {
             (_, SecretRequestAnswer::Decline) => true,
+            (SecretRequestKind::Login, SecretRequestAnswer::Reference { .. }) => {
+                answer.picks_saved_item()
+            }
             (SecretRequestKind::Login, a) => matches!(a, SecretRequestAnswer::SaveLogin { .. }),
-            (SecretRequestKind::Card, a) => matches!(a, SecretRequestAnswer::SaveCard { .. }),
+            (SecretRequestKind::Card, a) => matches!(
+                a,
+                SecretRequestAnswer::SaveCard { .. } | SecretRequestAnswer::UseSavedCard { .. }
+            ),
             // A saved item holds no codes.
             (SecretRequestKind::Code, a) if a.picks_saved_item() => false,
             (SecretRequestKind::Code | SecretRequestKind::Secret, a) => matches!(
@@ -38,6 +44,29 @@ impl SecretRequests {
         };
         if !matches {
             return Err(Reason::AnswerMismatch.into());
+        }
+        // A picked item answers like the same text typed by the person, so every rule below holds for both.
+        let mut picked_setup = None;
+        if answer.picks_saved_item() {
+            if !entry.asker_active {
+                return Err(Reason::AgentStopped.into());
+            }
+            let (id, cvc) = match &answer {
+                SecretRequestAnswer::UseSavedCard { vault_item_id, cvc } => {
+                    (vault_item_id.clone(), Some(Zeroizing::new(cvc.clone())))
+                }
+                SecretRequestAnswer::Reference { reference } => (reference.reference.clone(), None),
+                _ => return Err(Reason::AnswerMismatch.into()),
+            };
+            let items = self.saved_items.as_ref();
+            let items = items.ok_or(Reason::ReferenceUnreadable)?;
+            let site = item.site_origin.as_deref();
+            let picked = items.picked(&thread_id, &id, &item.kind, cvc, site);
+            let (typed, setup) = picked.await.map_err(|()| Reason::ReferenceUnreadable)?;
+            if matches!(&typed, SecretRequestAnswer::Save { secret } if secret.is_empty()) {
+                return Err(Reason::ReferenceUnreadable.into());
+            }
+            (answer, picked_setup) = (typed, setup);
         }
         // Wiped on every way out, like the answer itself.
         let card = match &answer {
@@ -72,7 +101,7 @@ impl SecretRequests {
                 authenticator_setup_key: Some(key),
                 ..
             } => Some(parse_setup_key(key).ok_or(Reason::InvalidAuthenticatorSetupKey)?),
-            _ => None,
+            _ => picked_setup,
         };
         if code_setup.is_some() && item.site_origin.is_none() {
             return Err(Reason::OriginRequired.into());
@@ -103,16 +132,9 @@ impl SecretRequests {
         }
         let reference_value = match &answer {
             SecretRequestAnswer::Reference { reference } => {
-                let value = if answer.picks_saved_item() {
-                    let items = self.saved_items.as_ref();
-                    let items = items.ok_or(Reason::ReferenceUnreadable)?;
-                    let site = item.site_origin.as_deref();
-                    items.picked(&thread_id, &reference.reference, site).await
-                } else {
-                    let reader = self.reader.as_deref().ok_or(Reason::ReferenceUnreadable)?;
-                    self.admission.read(reader, reference).await
-                }
-                .map_err(|()| Reason::ReferenceUnreadable)?;
+                let reader = self.reader.as_deref().ok_or(Reason::ReferenceUnreadable)?;
+                let value = self.admission.read(reader, reference).await;
+                let value = value.map_err(|()| Reason::ReferenceUnreadable)?;
                 if value.expose().trim_matches(is_js_space).is_empty() {
                     return Err(Reason::ReferenceUnreadable.into());
                 }
@@ -207,7 +229,7 @@ impl SecretRequests {
                     security_code = Some(std::mem::take(&mut *code));
                     json_text(&card)?
                 }
-                // No request kind accepts it above, because this host stores no cards in its Vault yet.
+                // Replaced above.
                 SecretRequestAnswer::UseSavedCard { .. } => {
                     return Err(Reason::AnswerMismatch.into());
                 }

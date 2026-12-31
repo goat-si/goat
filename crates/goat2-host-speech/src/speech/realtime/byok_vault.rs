@@ -211,14 +211,11 @@ pub fn set_byok_api_key(
     })?;
     let (secret_name, domain) = secret_spec(provider);
     let vault = open_vault(data_dir)?;
-    let entries = vault.list().map_err(|_| {
+    let existing = vault.find_by_name(secret_name).map_err(|_| {
         LiveVoiceError::Unavailable("Could not list host encrypted secrets vault.".into())
     })?;
     let value = SecretPlaintext::new(validated.expose().to_owned());
-    if let Some(existing) = entries
-        .iter()
-        .find(|entry| entry.name.eq_ignore_ascii_case(secret_name))
-    {
+    if let Some(existing) = existing {
         vault.rotate(&existing.id, value).map_err(|_| {
             LiveVoiceError::Unavailable("Could not update API key in host secrets vault.".into())
         })?;
@@ -245,13 +242,10 @@ pub fn delete_byok_api_key(
 ) -> Result<(), LiveVoiceError> {
     let (secret_name, _) = secret_spec(provider);
     let vault = open_vault(data_dir)?;
-    let entries = vault.list().map_err(|_| {
+    let existing = vault.find_by_name(secret_name).map_err(|_| {
         LiveVoiceError::Unavailable("Could not list host encrypted secrets vault.".into())
     })?;
-    if let Some(existing) = entries
-        .iter()
-        .find(|entry| entry.name.eq_ignore_ascii_case(secret_name))
-    {
+    if let Some(existing) = existing {
         vault.revoke(&existing.id).map_err(|_| {
             LiveVoiceError::Unavailable("Could not remove API key from host secrets vault.".into())
         })?;

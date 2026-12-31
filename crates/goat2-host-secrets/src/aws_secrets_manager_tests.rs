@@ -102,42 +102,28 @@ fn each_part_is_one_flag_value_argument() {
 
 #[test]
 fn json_fields_are_picked_out_or_refused() {
-    let found = |json: &str, key: &str| json_field(json, key).map(|v| v.expose().to_owned());
-    assert_eq!(
-        found(r#"{"user":"app","password":"pw-1"}"#, "password").unwrap(),
-        "pw-1"
-    );
-    assert_eq!(
-        found(r#"{"port":5432,"tls":true}"#, "port").unwrap(),
-        "5432"
-    );
-    assert_eq!(found(r#"{"tls":true}"#, "tls").unwrap(), "true");
-    assert_eq!(
-        found(r#"{"a":1}"#, "b").unwrap_err().code,
-        ReadFailureCode::KeyMissing
-    );
-    assert_eq!(
-        found(r#"{"a":{"b":1}}"#, "a").unwrap_err().code,
-        ReadFailureCode::NotText
-    );
-    assert_eq!(
-        found(r#"{"a":null}"#, "a").unwrap_err().code,
-        ReadFailureCode::NotText
-    );
-    assert_eq!(
-        found("plain-text", "a").unwrap_err().code,
-        ReadFailureCode::KeyMissing
-    );
-    assert!(
-        found(r#"{"a":"1","a":"2"}"#, "a").is_err(),
-        "a key given twice is refused"
-    );
-    assert_eq!(
-        secret_string(br#"{"Name":"x","SecretBinary":"AAEC"}"#)
-            .unwrap_err()
-            .code,
-        ReadFailureCode::NotText
-    );
+    use ReadFailureCode::{KeyMissing, NotText};
+    for (json, key, expected) in [
+        (
+            r#"{"user":"app","password":"pw-1"}"#,
+            "password",
+            Ok("pw-1"),
+        ),
+        (r#"{"port":5432,"tls":true}"#, "port", Ok("5432")),
+        (r#"{"tls":true}"#, "tls", Ok("true")),
+        (r#"{"a":1}"#, "b", Err(KeyMissing)),
+        (r#"{"a":{"b":1}}"#, "a", Err(NotText)),
+        (r#"{"a":null}"#, "a", Err(NotText)),
+        ("plain-text", "a", Err(KeyMissing)),
+        // A key given twice is refused.
+        (r#"{"a":"1","a":"2"}"#, "a", Err(KeyMissing)),
+    ] {
+        let found = json_field(json, key);
+        let found = found.as_ref().map(|v| v.expose()).map_err(|e| e.code);
+        assert_eq!(found, expected, "{key} of {json}");
+    }
+    let binary = secret_string(br#"{"Name":"x","SecretBinary":"AAEC"}"#);
+    assert_eq!(binary.unwrap_err().code, NotText);
 }
 
 #[test]
@@ -170,6 +156,8 @@ mod cli {
 
     const ANSWER: &str = r#"{"ARN":"arn:aws:secretsmanager:us-east-1:123456789012:secret:db-AbCdEf","Name":"db","SecretString":"plain-s3cret-value","VersionId":"v1"}"#;
 
+    const DB: &str = "aws://us-east-1/db";
+
     pub(super) fn script(dir: &Path, body: &str) -> PathBuf {
         let path = dir.join("aws.sh");
         let d = dir.display();
@@ -193,17 +181,26 @@ mod cli {
         AwsSecretsManagerReader::with_script(HashMap::new(), &script(dir, body))
     }
 
+    /// A script body that prints `answer`.
+    fn prints(answer: &str) -> String {
+        format!("printf '%s' '{answer}'")
+    }
+
+    /// A process start's read of `value` through a provider that is not configured.
+    async fn read(
+        reader: &AwsSecretsManagerReader,
+        value: &str,
+        profile: Option<&str>,
+    ) -> Result<SecretValue, ReadFailure> {
+        let reference = reference("project", value);
+        reader.read_with(&reference, &options(profile)).await
+    }
+
     #[tokio::test]
     async fn reads_a_plain_secret_with_the_profile_and_no_pager_or_prompt() {
         let dir = tempfile::tempdir().unwrap();
-        let reader = reader(dir.path(), &format!("printf '%s' '{ANSWER}'"));
-        let value = reader
-            .read_with(
-                &reference("project", "aws://us-east-1/db"),
-                &options(Some("dev")),
-            )
-            .await
-            .unwrap();
+        let reader = reader(dir.path(), &prints(ANSWER));
+        let value = read(&reader, DB, Some("dev")).await.unwrap();
         assert_eq!(value.expose(), "plain-s3cret-value");
         assert_eq!(
             args(dir.path()),
@@ -216,10 +213,8 @@ mod cli {
                 "--profile=dev"
             ]
         );
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("env")).unwrap(),
-            "|off"
-        );
+        let env = std::fs::read_to_string(dir.path().join("env")).unwrap();
+        assert_eq!(env, "|off");
     }
 
     #[tokio::test]
@@ -227,23 +222,11 @@ mod cli {
         let dir = tempfile::tempdir().unwrap();
         let answer =
             r#"{"Name":"db","SecretString":"{\"username\":\"app\",\"password\":\"pw-123456\"}"}"#;
-        let reader = reader(dir.path(), &format!("printf '%s' '{answer}'"));
-        let read = |key: &'static str| {
-            let reader = &reader;
-            async move {
-                reader
-                    .read_with(
-                        &reference("project", &format!("aws://us-east-1/db#{key}")),
-                        &options(None),
-                    )
-                    .await
-            }
-        };
-        assert_eq!(read("password").await.unwrap().expose(), "pw-123456");
-        assert_eq!(
-            read("missing").await.unwrap_err().code,
-            ReadFailureCode::KeyMissing
-        );
+        let reader = reader(dir.path(), &prints(answer));
+        let value = read(&reader, "aws://us-east-1/db#password", None).await;
+        assert_eq!(value.unwrap().expose(), "pw-123456");
+        let missing = read(&reader, "aws://us-east-1/db#missing", None).await;
+        assert_eq!(missing.unwrap_err().code, ReadFailureCode::KeyMissing);
     }
 
     #[tokio::test]
@@ -253,10 +236,7 @@ mod cli {
             dir.path(),
             "printf '\\nAn error occurred (AccessDeniedException) when calling the GetSecretValue operation: denied; token ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\n' >&2; exit 254",
         );
-        let failure = reader
-            .read_with(&reference("project", "aws://us-east-1/db"), &options(None))
-            .await
-            .unwrap_err();
+        let failure = read(&reader, DB, None).await.unwrap_err();
         assert_eq!(failure.code, ReadFailureCode::CliFailed);
         assert!(
             failure
@@ -272,10 +252,7 @@ mod cli {
     async fn more_than_1_mib_of_output_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let reader = reader(dir.path(), "head -c 1048577 /dev/zero");
-        let failure = reader
-            .read_with(&reference("project", "aws://us-east-1/db"), &options(None))
-            .await
-            .unwrap_err();
+        let failure = read(&reader, DB, None).await.unwrap_err();
         assert_eq!(failure.code, ReadFailureCode::TooLarge);
     }
 
@@ -283,10 +260,7 @@ mod cli {
     async fn a_missing_cli_and_an_invalid_profile_never_start_a_process() {
         let missing =
             AwsSecretsManagerReader::with_program(HashMap::new(), "/nonexistent/goat2-aws");
-        let failure = missing
-            .read_with(&reference("project", "aws://us-east-1/db"), &options(None))
-            .await
-            .unwrap_err();
+        let failure = read(&missing, DB, None).await.unwrap_err();
         assert_eq!(failure.code, ReadFailureCode::CliMissing);
         assert_eq!(
             failure.message,
@@ -295,18 +269,10 @@ mod cli {
 
         let dir = tempfile::tempdir().unwrap();
         let reader = reader(dir.path(), "printf x");
-        for (value, profile) in [
-            ("aws://us-east-1/--debug", None),
-            ("aws://us-east-1/db", Some("--debug")),
-        ] {
-            assert_eq!(
-                reader
-                    .read_with(&reference("project", value), &options(profile))
-                    .await
-                    .unwrap_err()
-                    .code,
-                ReadFailureCode::InvalidReference
-            );
+        for (value, profile) in [("aws://us-east-1/--debug", None), (DB, Some("--debug"))] {
+            let code = read(&reader, value, profile).await.unwrap_err().code;
+            let case = format!("{value} {profile:?}");
+            assert_eq!(code, ReadFailureCode::InvalidReference, "{case}");
         }
         assert!(!dir.path().join("args").exists(), "the fake CLI never ran");
     }
@@ -316,29 +282,15 @@ mod cli {
         let dir = tempfile::tempdir().unwrap();
         let reader = AwsSecretsManagerReader::with_script(
             HashMap::from([("aws-prod".to_owned(), Some("prod".to_owned()))]),
-            &script(dir.path(), &format!("printf '%s' '{ANSWER}'")),
+            &script(dir.path(), &prints(ANSWER)),
         );
-        assert!(
-            reader
-                .read(&reference("aws-prod", "aws://us-east-1/db"))
-                .await
-                .is_ok()
-        );
-        assert_eq!(args(dir.path()).last().unwrap(), "--profile=prod");
-        assert!(
-            reader
-                .read(&reference("aws", "aws://us-east-1/db"))
-                .await
-                .is_ok()
-        );
-        assert_eq!(args(dir.path()).last().unwrap(), "--output=json");
+        for (provider, last_arg) in [("aws-prod", "--profile=prod"), ("aws", "--output=json")] {
+            let read = reader.read(&reference(provider, DB)).await;
+            assert!(read.is_ok(), "{provider}");
+            assert_eq!(args(dir.path()).last().unwrap(), last_arg, "{provider}");
+        }
         std::fs::remove_file(dir.path().join("args")).unwrap();
-        assert!(
-            reader
-                .read(&reference("other", "aws://us-east-1/db"))
-                .await
-                .is_err()
-        );
+        assert!(reader.read(&reference("other", DB)).await.is_err());
         assert!(
             !dir.path().join("args").exists(),
             "an unknown provider starts nothing"
@@ -351,18 +303,12 @@ mod cli {
     async fn direct_reads_wait_for_the_gate() {
         let dir = tempfile::tempdir().unwrap();
         let gate = Arc::new(ReadAdmission::new());
-        let reader = AwsSecretsManagerReader::with_script(
-            HashMap::new(),
-            &script(dir.path(), &format!("printf '%s' '{ANSWER}'")),
-        )
-        .with_admission(gate.clone());
+        let reader = reader(dir.path(), &prints(ANSWER)).with_admission(gate.clone());
         let mut held = Vec::new();
         for _ in 0..8 {
             held.push(gate.enter().await.unwrap());
         }
-        let reference = reference("project", "aws://us-east-1/db");
-        let options = options(None);
-        let read = reader.read_with(&reference, &options);
+        let read = read(&reader, DB, None);
         tokio::pin!(read);
         assert!(
             tokio::time::timeout(Duration::from_millis(300), &mut read)
@@ -409,7 +355,7 @@ mod cli {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path().display();
         let fake = script(dir.path(), &format!("echo $$ > '{d}/pid'; exec sleep 30"));
-        let parsed = parse_aws_reference("aws://us-east-1/db").unwrap();
+        let parsed = parse_aws_reference(DB).unwrap();
         let mut args = vec![fake.to_str().unwrap().to_owned()];
         args.extend(aws_cli_args(&parsed, None));
         let child = Contained::spawn_with("sh", &args, &CLI_ENV, true).unwrap();
@@ -438,10 +384,7 @@ mod cli {
 
         // Through the reader: the same deadline, reported without a value.
         let reader = reader(dir.path(), "exec sleep 30");
-        let failure = reader
-            .read_with(&reference("project", "aws://us-east-1/db"), &options(None))
-            .await
-            .unwrap_err();
+        let failure = read(&reader, DB, None).await.unwrap_err();
         assert_eq!(failure.code, ReadFailureCode::TimedOut);
         assert_eq!(
             failure.message,
