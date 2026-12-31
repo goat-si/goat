@@ -7,9 +7,7 @@ import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
 import { consumeEscape } from "../../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import {
-  disabledStyle,
   INPUT_STYLE,
-  SECONDARY_BUTTON,
   SELECT_STYLE,
 } from "../projects/styles.tsx";
 import type { SecretsCopy } from "./copy.ts";
@@ -24,6 +22,7 @@ import {
   type SecretEntry,
 } from "./types.ts";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
+import { SecretValueGenerator, SecretValueInput } from "./SecretValueInput.tsx";
 import { VaultDialogFrame } from "./VaultDialogFrame.tsx";
 import { holdDialogFocus, isEscapeForAnother } from "./vaultDialogFocus.ts";
 import { keptPlace, unlessChanged, useKeptText } from "../../ui-state/keptText.ts";
@@ -86,6 +85,7 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel, machineId }: Secre
     protectedSecret.mask();
     if (valueInputRef.current) {
       valueInputRef.current.value = "";
+      valueInputRef.current.dispatchEvent(new Event("input", { bubbles: true }));
     }
   };
 
@@ -289,39 +289,19 @@ export function SecretCreatePanel({ copy, onSubmit, onCancel, machineId }: Secre
             }}
             style={{ display: "flex", alignItems: "center", gap: 8 }}
           >
-            <input
-              ref={valueInputRef}
+            <SecretValueInput
+              inputRef={valueInputRef}
+              guard={protectedSecret}
+              disabled={submitting}
               id={valueId}
               name="secretValue"
-              type={protectedSecret.revealed ? "text" : "password"}
-              autoComplete="new-password"
-              spellCheck={false}
-              data-secret-input=""
-              data-protected-secret={protectedSecret.phase}
-              disabled={submitting}
               placeholder={copy.valuePlaceholder}
-              aria-invalid={valueError !== null}
-              aria-describedby={valueError ? `${valueId}-err` : `${valueId}-hint`}
-              onCopy={(event) => event.preventDefault()}
-              onCut={(event) => event.preventDefault()}
-              onInput={() => {
-                if (valueError) setValueError(null);
-              }}
-              style={{ ...INPUT_STYLE, flex: "1 1 200px", minWidth: 0 }}
+              isInvalid={valueError !== null}
+              describedBy={valueError ? `${valueId}-err` : `${valueId}-hint`}
+              onInput={() => setValueError(null)}
             />
-            <button
-              type="button"
-              data-secret-btn="secondary"
-              data-protected-arming={!protectedSecret.revealed && !protectedSecret.armed ? "true" : undefined}
-              aria-label={protectedSecret.revealed ? webT("secret.action.hideSecretAria") : webT("secret.action.showSecretAria")}
-              aria-pressed={protectedSecret.revealed}
-              disabled={submitting || (!protectedSecret.revealed && !protectedSecret.armed)}
-              onClick={protectedSecret.toggleReveal}
-              style={{ ...SECONDARY_BUTTON, ...disabledStyle(submitting || (!protectedSecret.revealed && !protectedSecret.armed)) }}
-            >
-              {protectedSecret.revealed ? webT("secret.action.hide") : webT("secret.action.show")}
-            </button>
           </div>
+          <SecretValueGenerator inputRef={valueInputRef} guard={protectedSecret} disabled={submitting} onGenerate={() => setValueError(null)} />
           {protectedSecret.revealed ? (
             <div data-protected-auto-hide="" style={{ ...text(12, MUTED), fontVariantNumeric: "tabular-nums" }}>
               {webT("secret.status.autoHide", { seconds: protectedSecret.remainingAutoHideSeconds })}

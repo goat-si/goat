@@ -31,6 +31,16 @@ other sites of an entry. Its value is never part of that form.
 - **A line has the name from the list on the page.** The host keeps only the id. An entry that was deleted, or added in another window
   since the list was loaded, has no name there.
 
+## Generated values
+
+- **A generated value can be copied until somebody changes it.** The value fields refuse to copy, and nothing shows a value after it was
+  saved. Without this button a password made here could not be entered on the site it is for.
+- **The value stands in the input only**, never in component state. The button that copies goes with the first change by the person.
+- **Every value the generator can return is equally likely.** A random byte that would favour some characters is drawn again, and so is
+  a whole value without one character of each kind. I, l, O, 0 and 1 are left out, because they look alike.
+- **A form that clears its value says so with an input event**, so that the button and the hint go away with the value.
+- **One menu for length and kind**, so that the row does not need a switch beside it.
+
 ## Known limits
 
 - The page does not say whether the Vault is locked, because no client can read that yet.
@@ -63,5 +73,17 @@ For the activity and the codes, on `0ee57ff3a7`:
   obsolete entries of `scripts/surface-parity.json` and this file.
 - An independent review ran the races of a code (focus, a hidden page, a refused or late guard, quick clicks, leaving the page)
   against the sources of `e4176ae23d` and `0ee57ff3a7`.
+
+On `db9e3f88c2`, with goat2 `24641117d7` merged in, the ratchets, the other gates above, the web build with the entry bundle and the
+1,217 tests of `src/settings` pass. NOT RUN there: the full web suite.
+
+For the generator, on `cf20893539`, stacked on `db9e3f88c2`:
+
+- The 1,292 unit tests of `src/settings` and `src/i18n`, the browser tests of `src/settings/secrets`, `typecheck`, the web build with the entry
+  bundle, `check-discipline`, `check:ratchets`, `lint:oxlint`, `check:i18n`, `check:parity`, `check:frontend` and the React Compiler check pass.
+- The full web run is from `9660d9a83d`: 12,347 passed, 3 skipped, 2 failed, the two named above. Later commits changed only the
+  announcement of a repeated copy, one Russian label, two unused imports, the test of the generator and this file.
+- The tests fail when the clearing, the button that keeps the focus, the check for a late copy or the repeated announcement is taken out.
+- An independent review of `9660d9a83d` passed. NOT RUN: the clipboard and the focus in a real browser window.
 
 NOT RUN: the packaged app, a live host, a screen reader.
