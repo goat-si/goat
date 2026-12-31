@@ -1,5 +1,6 @@
 // Contract tests for Stage 2 `ci:train` changed-area routing, `pr-web-browser` runner/cache safety,
 // and `PR Fast Gate` activation enforcement in `.github/workflows/ci.yml`.
+import "../packages/shared/src/testing/gitEnv.setup.ts";
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChild from "node:child_process";
 import * as NodeFS from "node:fs";

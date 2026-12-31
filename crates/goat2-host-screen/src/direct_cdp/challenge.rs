@@ -33,7 +33,7 @@ fn could_act(op: &str) -> bool {
 pub(super) async fn visible(handle: &TabHandle) -> Result<Option<Value>, &'static str> {
     let look = handle.call_world(super::super::scripts::CHALLENGE_PROBE_FN, &[]);
     match super::race_with_dialog(handle, look).await {
-        Ok(Some(Value::Null)) => Ok(None),
+        Ok(Some(Value::Bool(false))) => Ok(None),
         Ok(Some(shown)) if shown["vendor"].is_string() => Ok(Some(shown)),
         Ok(Some(_)) => Err("unavailable"),
         // A dialog blocks the page's scripts.
@@ -51,7 +51,7 @@ pub(crate) async fn refusal(
     request: &Map<String, Value>,
 ) -> Option<Value> {
     // A reset only takes back what the agent changed. The host sends one after every cell that emulated.
-    let resets = request.get("emulation") == Some(&json!({"reset": true}));
+    let resets = op == "emulate" && request.get("emulation") == Some(&json!({"reset": true}));
     if !could_act(op) || resets {
         return None;
     }

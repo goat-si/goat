@@ -297,28 +297,45 @@ pub(super) async fn run_press_key(
     if key.is_empty() || key.chars().count() > MAX_KEY_CHARS || key_def(key).is_none() {
         return refused("params_not_allowed");
     }
+    let page = || handle.with_tab(|tab| tab.doc_generation);
+    let document = page();
     let (on, element) = match request.get("target") {
         None => (handle.clone(), None),
         Some(raw) => {
             let Some(target) = parse_target(Some(raw)) else {
                 return refused("params_not_allowed");
             };
-            match focus_by_click(handle, &target, effect).await {
-                Ok(focused) => (focused.on, focused.element),
+            let focused = match focus_by_click(handle, &target, effect).await {
+                Ok(focused) => focused,
                 Err(outcome) => return outcome,
-            }
+            };
+            // What the click changes on the page is no evidence of the key.
+            let settle = std::time::Duration::from_millis(scripts::ACTION_SETTLE_MS);
+            tokio::time::sleep(settle).await;
+            (focused.on, focused.element)
         }
     };
-    if expired(handle) {
-        return effect.fail("expired");
-    }
-    if check_focus(&on, element).await.is_err() {
-        return refused("focus_mismatch");
-    }
-    match press_combo(&on, key, &modifiers, element).await {
-        Ok(()) => dispatched_ok(&handle.request_id, None),
-        Err(_) => lost_channel(),
-    }
+    super::super::witness::measure(handle, "press_key", async {
+        // The page went on while it was looked at.
+        if expired(handle) {
+            return effect.fail("expired");
+        }
+        if handle.with_tab(|tab| tab.dialog.is_some()) == Some(true) {
+            return effect.fail("dialog_open");
+        }
+        // A point names no element whose focus would tell. Without a target the key goes to whatever is there.
+        if element.is_none() && effect.started && page() != document {
+            return effect.fail("stale_reference");
+        }
+        if check_focus(&on, element).await.is_err() {
+            return refused("focus_mismatch");
+        }
+        match press_combo(&on, key, &modifiers, element).await {
+            Ok(()) => dispatched_ok(&handle.request_id, None),
+            Err(_) => lost_channel(),
+        }
+    })
+    .await
 }
 
 pub(super) async fn run_scroll(

@@ -297,7 +297,7 @@ async fn keyboard_and_click_wait_for_the_named_control() {
         <div style="margin-top:80px"><input id="other" oninput="out.textContent='wrong'">
         <label id="reassign" for="leaves" onclick="this.htmlFor='other';other.focus()">Change field</label>
         <label id="redirect"><input onfocus="other.focus()"></label><span id="wrap"><input oninput="out.textContent+=this.value"></span></div>
-        <textarea id="leaves" onkeydown="other.focus()"></textarea><textarea id="asks" onkeydown="confirm('Continue?')"></textarea><p id="out">got:</p>
+        <textarea id="leaves" onkeydown="other.focus()"></textarea><textarea id="asks" onkeydown="confirm('Continue?')"></textarea><button id="confirms" onclick="requestAnimationFrame(() => confirm())">Delete</button><p id="out">got:</p>
         <div style="position:relative;margin-top:150vh"><button id="late" onclick="this.animate([], 450).finished.then(() => next.hidden=false)">Ready</button><button id="next" hidden>Next</button>
         <div id="cover" style="position:absolute;inset:0">Loading</div></div>
         <script>addEventListener('scroll', () => requestAnimationFrame(() => cover.remove()), {once:true})</script>"#)).await;
@@ -308,7 +308,7 @@ async fn keyboard_and_click_wait_for_the_named_control() {
         } else {
             "x"
         };
-        let args = json!({"tabRef":tab, "target":{"kind":"selector", "selector":selector}, "key":"a", "text":text, "timeoutMs":1000});
+        let args = json!({"tabRef":tab, "target":{"kind":"selector", "selector":selector}, "key":if selector == "#other" { "ArrowLeft" } else { "a" }, "text":text, "timeoutMs":1000});
         port.dispatch_for_test(
             thread().as_str(),
             op,
@@ -326,6 +326,8 @@ async fn keyboard_and_click_wait_for_the_named_control() {
         );
         assert_eq!(act(op, "#wrap").await["kind"], "ok", "{op}");
     }
+    let idle = act("press_key", "#other").await;
+    assert!(idle["kind"] == "ok" && idle["value"].is_null(), "{idle}");
     assert!(read_until(&port, &tab, "got:x").await);
     assert_eq!(
         act("type_text", "#reassign").await,
@@ -349,5 +351,7 @@ async fn keyboard_and_click_wait_for_the_named_control() {
         "confirm"
     );
     ok_parts(send(&port, json!({"op":"dialog", "tabRef":tab, "accept":false})).await);
+    // The dialog that the click opened swallows the key.
+    assert_eq!(act("press_key", "#confirms").await, lost_channel());
     port.shutdown().await;
 }

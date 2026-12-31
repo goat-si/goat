@@ -46,6 +46,8 @@ mod fill;
 mod held;
 #[cfg(test)]
 mod held_tests;
+mod message;
+pub use message::{HeldForMessage, HoldError};
 #[cfg(test)]
 mod origin_tests;
 mod refs;

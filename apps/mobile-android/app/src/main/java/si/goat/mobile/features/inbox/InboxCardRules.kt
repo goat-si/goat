@@ -43,6 +43,7 @@ internal fun InboxQueueItem.isDismissibleQuestion(): Boolean =
 /** RN secretRequest.ts:80-141 and contracts/src/secretReference.ts. */
 private const val PART = "[A-Za-z0-9._-](?:[A-Za-z0-9 ._-]*[A-Za-z0-9._-])?"
 private val referencePath = Regex("op://$PART(?:/$PART){2,3}(?:[?][a-z-]+=[A-Za-z0-9_-]+)?")
+private val cardCode = Regex("[0-9]{3,4}")
 private val providerId = Regex("[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}")
 
 private fun validInboxReference(answer: InboxSecretReply): Boolean {
@@ -64,6 +65,7 @@ internal fun inboxSecretValid(kind: InboxSecretKind, answer: InboxSecretReply): 
         answer.fields["number"].orEmpty().replace(" ", "").replace("-", "").matches(Regex("[0-9]{12,19}")) &&
         answer.fields["expiryMonth"].orEmpty().matches(Regex("0?[1-9]|1[0-2]")) &&
         answer.fields["expiryYear"].orEmpty().matches(Regex("[0-9]{2}|[0-9]{4}")) &&
-        answer.fields["cvc"].orEmpty().matches(Regex("[0-9]{3,4}")) && !answer.fields["name"].isNullOrBlank()
+        answer.fields["cvc"].orEmpty().matches(cardCode) && !answer.fields["name"].isNullOrBlank()
+    "use_saved_card" -> kind == InboxSecretKind.CARD && !answer.fields["vaultItemId"].isNullOrBlank() && answer.fields["cvc"].orEmpty().matches(cardCode)
     else -> false
 }

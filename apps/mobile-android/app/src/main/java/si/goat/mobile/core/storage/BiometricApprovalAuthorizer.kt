@@ -38,9 +38,13 @@ class AndroidBiometricApprovalAuthorizer(
 
     private val activityRef = WeakReference(activity)
 
-    override suspend fun authorize(
+    override suspend fun authorize(title: String, subtitle: String) = authorize(title, subtitle, null)
+
+    /** Android may cut the title and the subtitle to one line. The [description] can take several. */
+    suspend fun authorize(
         title: String,
         subtitle: String,
+        description: String?,
     ): BiometricAuthorizationResult {
         val activity = activityRef.get()
             ?: return BiometricAuthorizationResult.Unavailable("Activity is no longer available for biometric confirmation.")
@@ -64,6 +68,7 @@ class AndroidBiometricApprovalAuthorizer(
         val promptInfo = BiometricPrompt.PromptInfo.Builder()
             .setTitle(title)
             .setSubtitle(subtitle)
+            .setDescription(description)
             .setAllowedAuthenticators(authenticators)
             .build()
 

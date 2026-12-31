@@ -102,7 +102,7 @@ pub(crate) fn runs(params: &Value, script: &str) -> bool {
 }
 
 /// What observe's page script finds on a page with these elements.
-fn page_answer(
+pub(crate) fn page_answer(
     method: &str,
     params: &Value,
     url: &str,
@@ -944,7 +944,7 @@ async fn a_challenge_is_named_and_nothing_that_could_act_on_the_page_is_sent() {
     // Leaving the page stays possible, and an ordinary page is used as before.
     let away = json!({"op": "navigate", "url": server.url("/plain")});
     ok_parts(sent(&tab, &away).await);
-    assert!(named(&tab).await.is_null());
+    assert_eq!(named(&tab).await, false);
     ok_parts(sent(&tab, &press).await);
     // A click that did not take is not tried again once it brought up a challenge.
     let mut tick = press.clone();

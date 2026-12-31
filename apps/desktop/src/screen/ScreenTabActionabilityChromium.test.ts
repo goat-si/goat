@@ -120,7 +120,7 @@ describe("Desktop actions on real Chrome", { skip: TEST_CHROME === undefined ? "
       await tab.run("press_key", { key: "z", modifiers: [modifier, "shift"] });
       assert.equal(await tab.evaluate("text.value"), "old one", `${modifier}+shift+z`);
     }
-    for (const key of ["c", "x", "v"]) assert.deepEqual(await tab.run("press_key", { key, modifiers: ["ctrl"] }), { kind: "refused", reason: "params_not_allowed" }, key);
+    for (const [key, target] of [["c"], ["x"], ["v"], ["v", css("#text")]] as const) assert.deepEqual(await tab.run("press_key", { key, target, modifiers: ["ctrl"] }), { kind: "refused", reason: "params_not_allowed" }, key);
   });
 
   for (const [path, scroller] of [["/header", "document.scrollingElement"], ["/nested", "box"]] as const) {

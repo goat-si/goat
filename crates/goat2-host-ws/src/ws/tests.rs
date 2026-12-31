@@ -465,6 +465,7 @@ fn host_status_fixture() -> crate::api::HostStatusValue {
         pool_main: None,
         pool_brain: None,
         vault_fence: None,
+        vault_lock: None,
     }
 }
 
@@ -2580,10 +2581,8 @@ async fn single_pass_compact_and_batched_replay_on_250_turns_and_huge_latest_tur
     }))
     .await;
     assert_eq!(compact_unbatched.batch_frames, 0);
-    assert_eq!(
-        compact_unbatched.event_frames,
-        compact_unbatched.lines.len()
-    );
+    let got = compact_unbatched.event_frames;
+    assert_eq!(got, compact_unbatched.lines.len());
     assert_eq!(compact_unbatched.cursor["seq"], long_head);
     assert_eq!(counting.page_sized.load(Ordering::SeqCst), 1);
     assert_eq!(counting.latest_checkpoint.load(Ordering::SeqCst), 0);

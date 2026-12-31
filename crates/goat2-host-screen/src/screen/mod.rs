@@ -15,6 +15,7 @@ pub mod control_media;
 pub mod cua_event_lines;
 pub mod engines;
 pub mod goat_port;
+pub mod handoff_lease;
 pub mod headless_browser;
 pub mod image_ingest;
 pub mod journal;
