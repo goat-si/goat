@@ -22,7 +22,7 @@ and [ceilings](../../scripts/ratchets.json).
 
 | Scope | Rule |
 |---|---|
-| PR size | Limit net production growth to 500 lines. Only a [verified train](#stage-2-coordinator-train) can exceed this aggregate limit. Each member must pass individually. |
+| PR size | No limit. Above 500 net production lines the check prints the number and recommends splitting by responsibility. It never fails for size. |
 | Modules | Over-limit files cannot grow. Effective line limits are 500 for TS/JS, 600 for `.mjs`, 800 for non-Rust tests and 1,000 for Rust, including tests. Avoid re-export wrappers and mechanical splits. |
 | Functions | Production TS/JS functions have budgets of 200 lines and 40 branches. Neither metric may grow above its own limit or existing larger value. |
 | Tests | Across growing test files, at most 100 added lines may come from areas where tests outgrow same-directory, same-stem production additions. Inline Rust tests count as tests. Review what to keep for any new test file, at least 8 net new tests or at least 150 net new test lines. |
@@ -38,8 +38,8 @@ auth, data integrity, persistence, concurrency and protocol behavior before remo
 
 Where a rule permits an exception, put `// discipline-allow: <rule-id> <reason>` on the affected line or
 immediately above it. Give a specific reason of **at least 12 characters**. Each exception covers **one rule on one path**.
-For a file contribution to `pr-oversized-diff` or `test-bloat-ratio`, add the directive within its first three
-lines. Explain it in review. It excludes only that path from that sum in this diff. File and function
+For a file contribution to `test-bloat-ratio`, add the directive within its first three lines. Explain it in
+review. It excludes only that path from that sum in this diff. File and function
 caps and repository ceilings have no exemption. Mock calls, source reads and test quality violations
 are compared per path and rule against the base. Branch names and commit prefixes have no effect.
 
@@ -92,11 +92,10 @@ application order, using its numeric PR number and full lowercase 40-character h
 [{"pr":123,"sha":"0123456789abcdef0123456789abcdef01234567"},{"pr":124,"sha":"89abcdef0123456789abcdef0123456789abcdef"}]
 ```
 
-Only `ci:train` with a verified manifest can waive the aggregate 500-line limit. Each member must be
-ready against the train base with a successful latest CI run, `PR Fast Gate` and `Repo Ratchets & Bloat Gate`
-on the pinned head. Retarget stacked children after their parent lands. Missing or stale entries
-fail verification. Check the combined diff against the manifest. All other discipline checks and repository
-ratchets still apply.
+Each member must be ready against the train base with a successful latest CI run, `PR Fast Gate` and
+`Repo Ratchets & Bloat Gate` on the pinned head. Retarget stacked children after their parent lands.
+Missing or stale entries fail verification. Check the combined diff against the manifest. All discipline
+checks and repository ratchets still apply.
 
 **Recheck and land.** Fix failures on the train PR. If `goat2` moves, merge the new base into the train,
 resolve conflicts, push and recheck the resulting head, even for disjoint or docs-only changes. A changed
