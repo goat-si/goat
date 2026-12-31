@@ -780,7 +780,8 @@ internal class LiveGoatBotFullService(
     }
 
     override fun observeLink(): Flow<GoatBotLink> =
-        combine(runtime.fastRecovery.isForeground, runtime.fastRecovery.connections) { isForeground, connections ->
+        // A new socket may be up before its status confirms the computer that carries this chat.
+        combine(runtime.fastRecovery.isForeground, runtime.fastRecovery.connections, runtime.frames.fleetVersion) { isForeground, connections, _ ->
             GoatBotLink(isForeground, resolveRoute().transportEnvId?.let(connections::get) ?: 0L)
         }.distinctUntilChanged()
 

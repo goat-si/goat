@@ -759,7 +759,8 @@ class Beta22BotsAndNotesTest {
     private fun writeOffline(vararg messages: String) {
         openChat()
         disconnect()
-        assertTrue(viewModel.uiState.value.snapshot!!.canQueueOffline)
+        val offline = viewModel.uiState.value.snapshot!!
+        assertTrue(!offline.isOnline && offline.canQueueOffline)
         for (message in messages) {
             type(message)
             viewModel.send()

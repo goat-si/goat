@@ -17,8 +17,8 @@ internal class LinkedSecretStore : SecureSecretStore {
     override fun remove(key: String) = data.remove(key) != null
 }
 
-internal fun pairedHostStore(environmentId: String) = LinkedSecretStore().apply {
-    val host = JSONObject().put("environmentId", environmentId).put("label", "Mac Studio").put("nodeId", "node-$environmentId")
+internal fun pairedHostStore(environmentId: String, label: String = environmentId) = LinkedSecretStore().apply {
+    val host = JSONObject().put("environmentId", environmentId).put("label", label).put("nodeId", "node-$environmentId")
         .put("remoteNoisePubB64", ApprovalCodec.encode(ByteArray(32) { 0x11 })).put("deviceId", "phone-dev-1")
         .put("relays", JSONArray().put("wss://relay.example")).put("direct", JSONArray())
     putString(LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS, JSONArray().put(host).toString())

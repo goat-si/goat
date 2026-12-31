@@ -32,6 +32,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -211,8 +212,11 @@ class BotThreadRoutingLiveTest {
         assertEquals(ENV, sent.environmentId)
         val params = JSONObject(sent.paramsJson)
         assertEquals("thr-ops", params.getString("threadId"))
-        assertTrue(!params.has("machine") && !params.has("expectedPoolOwner"))
+        assertFalse(params.has("machine"))
+        assertFalse(params.has("expectedPoolOwner"))
 
+        emit(status.put("poolOwner", JSONObject.NULL).toString())
+        assertTrue(chat.sendMessage("Null owner") is M4CResult.Failure)
         val owner = JSONObject().put("nodeId", "other").put("clusterId", "cls-1").put("phase", "ready")
         emit(status.put("poolOwner", owner).toString())
         assertTrue(chat.sendMessage("Incomplete owner") is M4CResult.Failure)
@@ -336,7 +340,7 @@ class BotThreadRoutingLiveTest {
     private fun TestScope.attach(http: (JSONObject) -> JSONObject = { JSONObject().put("status", 404).put("body", "{}").put("bytesWritten", 2L) }) {
         bridge.rpcResponder = { rpc -> true to (answers[rpc.method]?.invoke(JSONObject(rpc.paramsJson)) ?: "{}") }
         client = LiveGoatCoreClient(
-            penChannel = PenChannel.DEV, bridge = bridge, secretStore = pairedHostStore(ENV),
+            penChannel = PenChannel.DEV, bridge = bridge, secretStore = pairedHostStore(ENV, "Mac Studio"),
             ioDispatcher = UnconfinedTestDispatcher(testScheduler), applicationContext = foregroundApplication(),
             penHttpExecute = { request, _ -> http(request) },
         )

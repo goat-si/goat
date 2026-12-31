@@ -14,9 +14,9 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
@@ -811,8 +811,11 @@ class LiveTF3AndroidGoatBotParityTest {
             assertTrue(bridge.sentSubscriptions.any {
                 it.topic == "subscribe_thread" && it.socketId == next && JSONObject(it.paramsJson!!).getString("threadId") == "thr-pool-main"
             })
-            val page = bridge.sentRpcs.filter { it.method == "read_page" }.drop(pages).first()
-            assertEquals("hub-mac-studio", JSONObject(page.paramsJson).getJSONObject("machine").getString("nodeId"))
+            val fetched = bridge.sentRpcs.filter { it.method == "read_page" }.drop(pages)
+            assertTrue("The open chat must fetch its missing page without a manual reload", fetched.isNotEmpty())
+            val page = JSONObject(fetched.first().paramsJson)
+            assertEquals("thr-pool-main", page.getString("threadId"))
+            assertEquals("hub-mac-studio", page.getJSONObject("machine").getString("nodeId"))
             assertTrue(chat.uiState.value.snapshot!!.entries.any { it is GoatBotEntry.Bot && it.text == "While away" })
             assertTrue(remoteSvc.sendMessage("Back online") is M4CResult.Success)
             val sent = JSONObject(bridge.sentRpcs.single { it.method == "send_input" }.paramsJson)
