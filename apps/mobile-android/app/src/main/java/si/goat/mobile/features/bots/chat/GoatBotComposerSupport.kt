@@ -168,7 +168,9 @@ internal data class GoatBotComposerRenderSlice(
     val sendGeneration: Int,
     val attachments: List<GoatBotDraftAttachment>,
     val canSend: Boolean,
+    val preparingAttachments: Boolean,
     val attachmentsSupported: Boolean,
+    val attachmentRelayUnavailable: Boolean,
     val maxUploadBytes: Long?,
     val composerMenuActions: List<GoatBotComposerMenuAction>,
     val selectedModel: ComposerSelection?,
@@ -194,7 +196,7 @@ internal data class GoatBotComposerRenderSlice(
     val draftKey: String? = null,
 ) {
     /** The draft is more than its words, so a "yes" in it never answers an open request. */
-    val hasExtras: Boolean get() = attachments.isNotEmpty() || quote != null
+    val hasExtras: Boolean get() = preparingAttachments || attachments.isNotEmpty() || quote != null
     val canAttach: Boolean get() = canType && attachmentsSupported && !editsQueued
 }
 
@@ -214,8 +216,10 @@ internal fun buildGoatBotComposerRenderSlice(
         target = state.composerTarget?.takeIf { it.botId != snapshot?.botId && state.editingQueuedId == null },
         sendGeneration = state.sendGeneration,
         attachments = state.attachments,
+        preparingAttachments = state.preparingAttachments,
         canSend = snapshot?.isOnline == true,
         attachmentsSupported = snapshot?.attachmentsSupported == true,
+        attachmentRelayUnavailable = snapshot?.attachmentRelayUnavailable == true,
         maxUploadBytes = snapshot?.maxUploadBytes,
         composerMenuActions = state.composerMenuActions,
         selectedModel = snapshot?.selectedModel,
@@ -226,7 +230,7 @@ internal fun buildGoatBotComposerRenderSlice(
         showsStopAction = state.showsStopAction,
         isStoppingRun = state.isStoppingRun,
         canResetSession = snapshot?.canResetSession == true,
-        canType = snapshot?.isOnline == true || snapshot?.keepsUnsent("", 0) == true,
+        canType = snapshot?.isOnline == true || snapshot?.keepsUnsent("", 0) == true || snapshot?.attachmentRelayUnavailable == true,
         followUpMode = state.offeredFollowUpMode(),
         editsQueued = state.editingQueuedId != null,
         addressesBots = state.editingQueuedId == null && snapshot?.addressesBots != false,

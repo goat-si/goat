@@ -99,6 +99,8 @@ class Wave12F2ReviewFixesTest {
         vm.updateComposer("Here is the screenshot")
         vm.send()
         runCurrent()
+        vm.removeAttachment(a.id)
+        assertEquals(listOf(a), vm.uiState.value.attachments)
         vm.addAttachments(listOf(b))
         upload.complete(Unit)
         advanceUntilIdle()

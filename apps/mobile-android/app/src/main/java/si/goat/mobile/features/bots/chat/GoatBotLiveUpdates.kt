@@ -27,6 +27,8 @@ internal fun GoatBotFullUiState.withConversationOf(next: GoatBotFullSnapshot, is
                 isOnline = reached.isOnline, availability = reached.availability,
                 entries = entries, activeRunId = next.activeRunId, activeWork = next.activeWork, workTasks = next.workTasks,
                 face = next.face,
+                attachmentsSupported = next.attachmentsSupported,
+                attachmentRelayUnavailable = next.attachmentRelayUnavailable,
                 hasMoreHistory = next.hasMoreHistory, historyFailed = next.historyFailed,
             ),
         ),

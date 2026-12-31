@@ -56,8 +56,8 @@ enum GoatBotAttachmentPreparation {
 
 extension GoatBotFullViewModel {
     /// Copies picked files into the chat's staging folder (RN pickComposerFiles), under the RN count and image limits.
-    public func stageFiles(_ urls: [URL]) {
-        let home = openAttachmentHome
+    public func stageFiles(_ urls: [URL], expectedGeneration: Int? = nil) {
+        guard let home = attachmentHome(of: expectedGeneration) else { return }
         for url in urls {
             let accessing = url.startAccessingSecurityScopedResource()
             defer { if accessing { url.stopAccessingSecurityScopedResource() } }
@@ -93,9 +93,9 @@ extension GoatBotFullViewModel {
         stageData(data, fileName: fileName, mimeType: mimeType, failureTitle: failureTitle, in: home)
     }
 
-    private func stageData(_ data: Data, fileName: String, mimeType: String, failureTitle: String, in home: GoatBotAttachmentHome) {
+    func stageData(_ data: Data, fileName: String, mimeType: String, failureTitle: String, in home: GoatBotAttachmentHome) {
         let waiting = unsentFiles[home.chat]
-        guard waiting.attachments.count + waiting.beingFitted < GoatBotAttachmentLimits.maxCount else {
+        guard waiting.attachments.count + waiting.preparing < GoatBotAttachmentLimits.maxCount else {
             unsentFiles[home.chat].alert = GoatBotAlertMessage(
                 title: failureTitle,
                 message: BotL10n.chatAttachmentLimit(GoatBotAttachmentLimits.maxCount, GoatL10n.activeLocale)
@@ -116,7 +116,9 @@ extension GoatBotFullViewModel {
             let result = await Task.detached(priority: .userInitiated) {
                 Result { try GoatBotAttachmentPreparation.prepare(data: data, fileName: fileName, mimeType: mimeType, maxUploadBytes: limit) }
             }.value
-            unsentFiles[home.chat].beingFitted = max(0, unsentFiles[home.chat].beingFitted - 1)
+            // A removed computer can already be paired again under the same chat key.
+            guard unsentFiles.isCurrent(home) else { return }
+            unsentFiles[home.chat].beingFitted -= 1
             do { try keep(result.get(), in: home) } catch { showAttachmentFailure(error, name: fileName, title: failureTitle, in: home) }
         }
     }

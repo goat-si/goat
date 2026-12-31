@@ -338,7 +338,7 @@ internal fun GoatBotTranscript(
                     is TranscriptRenderSlot.UnreadDividerSlot -> GoatBotUnreadDividerRow()
                     is TranscriptRenderSlot.RowSlot -> {
                         when (val row = slot.row) {
-                            is GoatBotChatRow.DayStamp -> GoatBotDayStampRow(row.label)
+                            is GoatBotChatRow.DayStamp -> GoatBotDayStampRow(row)
                             is GoatBotChatRow.Item -> {
                                 val stepsMark = placement.beforeRow[row.entry.id]
                                 val isOpen = longReplies.isOpen(row.entry.id)

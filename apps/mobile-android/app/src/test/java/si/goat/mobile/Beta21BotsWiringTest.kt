@@ -399,6 +399,8 @@ class Beta21BotsWiringTest {
 
     @Test
     fun a19_pasteCommandStillPastesText() {
+        org.robolectric.shadows.ShadowChoreographer.setPaused(true)
+        org.robolectric.shadows.ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16))
         openChat()
         val clipboard = controller!!.get().getSystemService(android.content.ClipboardManager::class.java)
         clipboard.setPrimaryClip(ClipData.newPlainText("text", "hello"))
