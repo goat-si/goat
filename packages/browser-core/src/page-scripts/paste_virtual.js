@@ -29,23 +29,49 @@
     var scope = scopeOf(field);
     return active && (active === field || scope.contains(active)) ? active : null;
   }
-  // The text of HTML with its lines kept, for a field that takes no HTML. Block tags end a line, however many meet.
-  function plainOf(html) {
-    var text = html.replace(/<!--[^]*?-->|<(style|script|template)\b[^]*?<\/\1\s*>/gi, "").replace(/<br\b[^>]*>/gi, "\n")
-      .replace(/<t[dh]\b[^>]*>/gi, "\t").replace(/<\/?(?:p|div|li|tr|h[1-6]|blockquote|pre|section|article)\b[^>]*>/gi, "\u0001")
-      .replace(/<[^>]*>/g, "").replace(/\u0001+\t?/g, "\u0001").replace(/^\u0001|\u0001$/g, "").replace(/\u0001/g, "\n");
-    try { return new DOMParser().parseFromString("<pre>\n" + text + "</pre>", "text/html").body.textContent; } catch (_) {
-      // A site may forbid pages to parse HTML from text.
-      var named = { lt: "<", gt: ">", quot: '"', "#39": "'", nbsp: " ", amp: "&" };
-      return text.replace(/&(lt|gt|quot|#39|nbsp|amp);/g, function(_, name) { return named[name]; });
-    }
+  // The text of HTML for a field that takes none: a line for each block, a tab between cells, and white space as it is drawn.
+  // \u0001 stands for the edge of a block and \u0002 for a space that pre keeps.
+  var BLOCK = /^(?:p|div|li|tr|h[1-6]|blockquote|pre|section|article)$/i;
+  var UNSEEN = /^(?:script|style|template)$/i;
+  function linesOf(marked) {
+    return marked.replace(/ *\t */g, "\t").replace(/ *\u0001[\u0001 ]*\t?/g, "\u0001").replace(/^\u0001|\u0001$/g, "")
+      .replace(/\u0001/g, "\n").replace(/\u0002/g, " ");
   }
-  function selectedIn(el) {
-    if (isNative(el)) return el.selectionStart === null ? "" : el.value.slice(el.selectionStart, el.selectionEnd);
-    return String(el.ownerDocument.defaultView.getSelection());
+  function oneSpace(text) { return text.replace(/[ \t\r\n\f]+/g, " "); }
+  function markedOf(at, inPre) {
+    return Array.from(at.childNodes, function(one) {
+      if (one.nodeType === 3) return inPre ? one.data.replace(/ /g, "\u0002") : oneSpace(one.data);
+      if (one.nodeType !== 1 || UNSEEN.test(one.tagName)) return "";
+      if (one.tagName === "BR") return "\n";
+      var inside = markedOf(one, inPre || one.tagName === "PRE");
+      return BLOCK.test(one.tagName) ? "\u0001" + inside + "\u0001" : /^T[DH]$/.test(one.tagName) ? "\t" + inside : inside;
+    }).join("");
+  }
+  // For a site that forbids pages to parse HTML from text.
+  function roughOf(html) {
+    var named = { lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0", amp: "&", mdash: "\u2014", ndash: "\u2013", hellip: "\u2026" };
+    return linesOf(oneSpace(html).replace(/<!--.*?-->|<(script|style|template|title)\b.*?<\/\1\s*>/gi, "")
+      .replace(/<(\/?)([a-z][a-z0-9]*)(?:"[^"]*"|'[^']*'|[^'">])*>/gi, function(_, closes, name) {
+        return /^br$/i.test(name) ? "\n" : BLOCK.test(name) ? "\u0001" : /^t[dh]$/i.test(name) && !closes ? "\t" : "";
+      })).replace(/&(?:#(\d+)|#x([0-9a-f]+)|(\w+));/gi, function(all, ten, hex, name) {
+        var code = ten ? parseInt(ten, 10) : hex ? parseInt(hex, 16) : 0;
+        return name ? named[name] || all : code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : all;
+      });
+  }
+  function plainOf(html) {
+    var page = null;
+    try { page = new DOMParser().parseFromString(html, "text/html"); } catch (_) {}
+    return page ? linesOf(markedOf(page.body, false)) : roughOf(html);
   }
   function squash(text) { return plain(text).replace(/\s+/g, " ").trim().toLowerCase(); }
   function countOf(text, wanted) { return wanted === "" ? 0 : squash(text).split(wanted).length - 1; }
+  // How often the text is in what a paste leaves standing.
+  function countKept(el, all, wanted) {
+    if (isNative(el) && el.selectionStart !== null) {
+      return countOf(el.value.slice(0, el.selectionStart), wanted) + countOf(el.value.slice(el.selectionEnd), wanted);
+    }
+    return countOf(all, wanted) - (isNative(el) ? 0 : countOf(el.ownerDocument.defaultView.getSelection(), wanted));
+  }
 
   if (args.phase === "looks") {
     var last = globalThis[PIN_KEY];
@@ -78,8 +104,7 @@
     if (args.html) data.setData("text/html", args.text);
     pin.before = textOf(scope);
     pin.wanted = squash(text);
-    // What the paste replaces no longer counts.
-    pin.had = countOf(pin.before, pin.wanted) - countOf(selectedIn(heldBy(pin.field)), pin.wanted);
+    pin.had = countKept(heldBy(pin.field), pin.before, pin.wanted);
     var event = new ClipboardEvent("paste", { bubbles: true, cancelable: true, composed: true, clipboardData: data });
     var open = heldBy(pin.field).dispatchEvent(event);
     if (!open) return "handled";

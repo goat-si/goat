@@ -910,7 +910,7 @@ const show = () => Array.from(document.querySelectorAll('input:not([type=checkbo
 async fn paste_goes_in_once_or_says_that_it_did_not() {
     let Some(port) = port_or_skip() else { return };
     let (_server, tab) = open_page(&port, PASTES).await;
-    let lines = "<p>one</p>a<br><br>b<table><tr><td>c<td>&amp;d</table><style>x{}</style>";
+    let lines = "<title>no</title><p class='[&>p]'>one</p>\n<p>2 < 3</p>a<br><br>b<table><tr><td>c<td>&amp;d</table>";
     let cases = [
         ("#plain", "X", "ok"),
         ("", "X", "ok"),
@@ -949,7 +949,7 @@ async fn paste_goes_in_once_or_says_that_it_did_not() {
         "plain=abXX",
         "takes=abX",
         "adds=ab+X",
-        r"gaps=one\na\n\nb\nc\t&d",
+        r"gaps=one\n2 < 3\na\n\nb\nc\t&d",
         "eats=ab",
         "rich=abXy",
         "html=<b>X</b>y",
@@ -964,10 +964,9 @@ async fn paste_goes_in_once_or_says_that_it_did_not() {
         assert!(!text.contains(quiet), "{quiet}: {text}");
     }
     // A site that forbids parsing HTML from text still gets the paste.
-    let strict = r#"<meta http-equiv="Content-Security-Policy" content="require-trusted-types-for 'script'"><textarea id="to"></textarea>"#;
+    let strict = r#"<meta http-equiv="Content-Security-Policy" content="require-trusted-types-for 'script'"><textarea id="to" oninput="if (this.value !== '1 < 2\u2014x\n3') this.value = ''"></textarea>"#;
     let (_strict, tab) = open_page(&port, strict).await;
-    let op =
-        json!({"op": "paste", "target": selector("#to"), "text": "<b>1 &lt; 2</b>", "html": true});
+    let op = json!({"op": "paste", "target": selector("#to"), "text": "<b title='>'>1 &lt; 2&#x2014;x</b><p>3", "html": true});
     assert_outcomes(&port, &tab, [(op, "ok")]).await;
     port.shutdown().await;
 }
