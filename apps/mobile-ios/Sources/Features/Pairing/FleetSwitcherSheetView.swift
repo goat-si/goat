@@ -21,6 +21,7 @@ public struct FleetSwitcherSheetState: Sendable, Equatable {
 /// selection does (tabs select and close, Settings › Machines opens the machine). There is no context menu
 /// and no swipe action on rows (FleetSwitcherSheet.tsx:201-270).
 public struct FleetSwitcherSheetView: View {
+    @Environment(\.locale) private var locale
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @State private var sheetState = FleetSwitcherSheetState()
