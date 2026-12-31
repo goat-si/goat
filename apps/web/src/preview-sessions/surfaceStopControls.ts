@@ -1,6 +1,7 @@
 import { deriveThread, type HostState } from "../host/store.ts";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { handBackRequest } from "../browser/handoffCompletion.ts";
 import {
   clearDesktopExplicitHumanTakeover,
   noteExplicitBrowserTakeover,
@@ -169,9 +170,7 @@ export function resumeBrowserCard(
     noteExplicitBrowserTakeover(threadId, `${CARD_TAKEOVER_PREFIX}${card.id}`, false);
   }
   if (client && card.threadId && typeof client.getSnapshot === "function" && typeof client.command === "function") {
-    const threadView = client.getSnapshot().state.threads[card.threadId];
-    // Done on a CAPTCHA has its own card, which asks the host to look at the page.
-    const openHandoff = deriveThread(threadView).openRequests.find((req) => req.kind === "handoff" && req.handoff?.need !== "captcha");
+    const openHandoff = handBackRequest(client.getSnapshot().state.threads[card.threadId]);
     if (openHandoff) {
       void Promise.resolve(
         client.command({
