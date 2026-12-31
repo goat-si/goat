@@ -5,6 +5,7 @@ import type { PreviewManager } from "./Manager.ts";
 import type { DesktopPreviewLoginOfferResponse } from "./previewContracts.ts";
 
 const MAX_USERNAME_CHARS = 1_024;
+const MAX_REASON_CHARS = 200;
 
 const parseResponse = (payload: unknown): { readonly offerId: string; readonly response: DesktopPreviewLoginOfferResponse } | null => {
   const { offerId, response } = (payload ?? {}) as { readonly offerId?: unknown; readonly response?: unknown };
@@ -18,6 +19,8 @@ const parseResponse = (payload: unknown): { readonly offerId: string; readonly r
 export function installBrowserLoginOffers(input: {
   readonly ipcMain: Pick<Electron.IpcMain, "handle">;
   readonly app: { once(event: "will-quit", listener: () => void): unknown };
+  readonly platform: string;
+  readonly touchId: Pick<Electron.SystemPreferences, "canPromptTouchID" | "promptTouchID">;
   readonly manager: Pick<PreviewManager, "mainWindowContents" | "subscribeStateChanges" | "isAgentControlledWebContents">;
   readonly trustedInvoke: (event: Electron.IpcMainInvokeEvent) => boolean;
   readonly isAppUrl: (url: string) => boolean;
@@ -39,6 +42,11 @@ export function installBrowserLoginOffers(input: {
     setTimeout: (callback, delayMs) => setTimeout(callback, delayMs).unref(),
     clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout> | undefined),
   });
+  /** Touch ID where the Mac has it. Without it the Vault's own prompt is the only gate. */
+  const confirmPerson = async (reason: string): Promise<boolean> => {
+    if (input.platform !== "darwin" || !input.touchId.canPromptTouchID()) return true;
+    return input.touchId.promptTouchID(reason).then(() => true, () => false);
+  };
   manager.subscribeStateChanges((tabId, { webContentsId, controller, agentActive }) => {
     if (webContentsId === null || (controller !== "agent" && agentActive !== true)) return void agentGuests.delete(tabId);
     agentGuests.set(tabId, webContentsId);
@@ -52,6 +60,10 @@ export function installBrowserLoginOffers(input: {
     const request = fromMainWindow(event) ? parseResponse(payload) : null;
     if (request === null) throw new Error("Login offer request refused.");
     return broker.respond(request.offerId, request.response);
+  });
+  ipcMain.handle(IPC_CHANNELS.LOGIN_OFFER_UNLOCK, (event, reason: unknown) => {
+    if (!fromMainWindow(event) || typeof reason !== "string" || reason.trim() === "") throw new Error("Vault unlock refused.");
+    return broker.unlock(() => confirmPerson(reason.slice(0, MAX_REASON_CHARS)));
   });
   input.app.once("will-quit", () => broker.dispose());
   return {

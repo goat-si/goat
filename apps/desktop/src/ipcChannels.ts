@@ -19,6 +19,7 @@ export const IPC_CHANNELS = Object.freeze({
   LOGIN_OFFER_EVENT: "goat2:login-offer-event",
   LOGIN_OFFER_LIST: "goat2:login-offer-list",
   LOGIN_OFFER_RESPOND: "goat2:login-offer-respond",
+  LOGIN_OFFER_UNLOCK: "goat2:login-offer-unlock",
   LOGIN_ITEM_GET_STATE: "goat2:login-item-get-state",
   LOGIN_ITEM_SET_ENABLED: "goat2:login-item-set-enabled",
   MAC_PERMISSION_HELPER: "goat2:mac-permission-helper",
