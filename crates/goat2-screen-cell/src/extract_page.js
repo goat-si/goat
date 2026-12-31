@@ -97,9 +97,10 @@
     const inside = document.createRange();
     if (last) inside.selectNodeContents(last);
     const box = (last?.getClientRects().length > 0 ? last : inside).getBoundingClientRect();
-    const top = scroller.scrollTop;
-    return { below: last ? Math.round(box.bottom - bottom) : 0, height: inner ? list.clientHeight : innerHeight, inner, top: Math.round(top),
-      room: scroller.scrollHeight - scroller.clientHeight - top > 1 };
+    // Not named top: the host takes that for the window and refuses the script.
+    const offset = scroller.scrollTop;
+    return { below: last ? Math.round(box.bottom - bottom) : 0, height: inner ? list.clientHeight : innerHeight, inner, offset: Math.round(offset),
+      room: scroller.scrollHeight - scroller.clientHeight - offset > 1 };
   };
   const pause = () => new Promise((resolve) => setTimeout(resolve, 60));
   return (async () => {
@@ -111,14 +112,14 @@
       const same = shown.length >= known && printOf(shown.slice(0, known)) === print;
       const changed = !same || shown.length > known;
       // Rows below the edge are read already. Without them, rows may still come.
-      const moved = before !== null && place.top !== before && place.below > 0;
-      if (performance.now() >= end || (place.top === was && (changed || moved))) {
+      const moved = before !== null && place.offset !== before && place.below > 0;
+      if (performance.now() >= end || (place.offset === was && (changed || moved))) {
         const from = same ? known : 0;
         const read = readFrom(shown, from);
-        const { below, height, inner, top, room } = place;
-        return [...read, [below, height, inner, top, room], from, printOf(shown.slice(0, from + read[3].length))];
+        const { below, height, inner, offset, room } = place;
+        return [...read, [below, height, inner, offset, room], from, printOf(shown.slice(0, from + read[3].length))];
       }
-      was = place.top;
+      was = place.offset;
       await pause();
     }
   })();
