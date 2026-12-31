@@ -82,6 +82,8 @@
   "settings.browser.bridge.hostNameLabel": "Native host",
   "settings.browser.bridge.localFilesHint": "GOAT can open them only when the browser allows it. In the details of the GOAT extension, check that “Allow access to file URLs” is on. The extension's popup shows when it is off.",
   "settings.browser.bridge.localFilesTitle": "Local files (file://)",
+  "settings.browser.bridge.profileFilesOff": "Local files off",
+  "settings.browser.bridge.profileFilesOn": "Local files on",
   "settings.browser.bridge.profileTabsCount": "Tabs attached: {count}",
   "settings.browser.bridge.statusConnected": "Connected ({count})",
   "settings.browser.bridge.statusDisabled": "Bridge disabled",

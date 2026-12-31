@@ -334,6 +334,9 @@ pub struct HelloFrame {
     pub client_nonce: String,
     #[serde(default)]
     pub capabilities: Vec<String>,
+    /// Whether the person allows file URLs. Absent from an older extension and a browser without the switch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_scheme_access: Option<bool>,
 }
 
 /// Step 2: Host -> Extension `auth.challenge` frame.
@@ -435,6 +438,7 @@ pub struct PendingChallenge {
     pub epoch: String,
     pub issued_at_ms: u64,
     pub negotiated_capabilities: Vec<String>,
+    pub file_scheme_access: Option<bool>,
     pub pair_secret: BridgeSecret,
 }
 
@@ -451,6 +455,7 @@ pub struct VerifiedSession {
     pub session_id: String,
     pub epoch: String,
     pub negotiated_capabilities: Vec<String>,
+    pub file_scheme_access: Option<bool>,
 }
 
 /// Validate `hello` before any secret lookup or persistence.
@@ -530,6 +535,7 @@ pub fn begin_handshake(
         epoch: epoch.to_owned(),
         issued_at_ms: now_ms,
         negotiated_capabilities,
+        file_scheme_access: hello.file_scheme_access,
         pair_secret,
     };
     Ok((pending, challenge))
@@ -603,6 +609,7 @@ pub fn complete_handshake(
         session_id: expected_session_id,
         epoch: pending.epoch,
         negotiated_capabilities: pending.negotiated_capabilities,
+        file_scheme_access: pending.file_scheme_access,
     };
     Ok((session, ok))
 }

@@ -14,6 +14,7 @@ pub struct ConnectedProfileInfo {
     pub browser_family: String,
     pub chrome_version: String,
     pub negotiated_capabilities: Vec<String>,
+    pub file_scheme_access: Option<bool>,
     pub attached_tabs: Vec<i64>,
 }
 

@@ -326,6 +326,7 @@ export function buildHelloFrame(params: {
   readonly profileLabel: string;
   readonly clientNonce: string;
   readonly capabilities?: readonly string[];
+  readonly fileSchemeAccess?: boolean | undefined;
 }): HelloFrame {
   return {
     v: PROTOCOL_VERSION,
@@ -339,6 +340,7 @@ export function buildHelloFrame(params: {
     profileLabel: sanitizeProfileLabel(params.profileLabel, params.instanceId),
     clientNonce: params.clientNonce,
     capabilities: params.capabilities ?? EXTENSION_CAPABILITIES,
+    ...(params.fileSchemeAccess !== undefined ? { fileSchemeAccess: params.fileSchemeAccess } : {}),
   };
 }
 

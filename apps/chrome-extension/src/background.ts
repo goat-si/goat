@@ -192,6 +192,7 @@ export class BridgeController {
         onTabDraggedOut: async (tabId) => {
           await this.humanYield.triggerYield(tabId, "tab_dragged_out");
         },
+        isHeldByPerson: (tabId) => this.humanYield.isHeldByPerson(tabId),
         onSessionStateChanged: () => {
           void this.persistSessionState();
         },
@@ -213,6 +214,7 @@ export class BridgeController {
           ...computeAdvertisedCapabilities(this.capabilities),
           ...(this.capabilities.hasDebugger ? [SCRIPT_CATALOG_CAPABILITY] : []),
         ],
+        getFileSchemeAccess: () => (this.capabilities.hasAllowedFileSchemeAccess ? this.cachedFileSchemeAllowed : undefined),
         identityStore: this.identityStore,
       },
       {
@@ -247,8 +249,8 @@ export class BridgeController {
 
     this.registerBrowserListeners();
     try {
-      this.cachedIdentity = await this.identityStore.loadOrCreate();
       await rehydrateSessionStateHelper(this.stateDeps());
+      this.cachedIdentity = await this.identityStore.loadOrCreate();
       if (typeof this.api.extension?.isAllowedFileSchemeAccess === "function") {
         try {
           this.cachedFileSchemeAllowed = (await this.api.extension.isAllowedFileSchemeAccess()) === true;

@@ -188,6 +188,7 @@ export interface NativePortDeps {
   readonly getExtensionVersion: () => string;
   readonly getUserAgent: () => string;
   readonly getCapabilities?: () => readonly string[];
+  readonly getFileSchemeAccess?: () => boolean | undefined;
   readonly identityStore: PersistentIdentityStore;
   readonly clock?: ClockAdapter;
   readonly hostName?: string;
@@ -364,6 +365,7 @@ export class NativePortManager {
         profileLabel: identity.profileLabel,
         clientNonce,
         ...(this.deps.getCapabilities ? { capabilities: this.deps.getCapabilities() } : {}),
+        fileSchemeAccess: this.deps.getFileSchemeAccess?.(),
       });
       this.postRawFrame(hello);
     } catch (err) {
@@ -580,10 +582,7 @@ export class NativePortManager {
       }
       const effectiveTtlMs = Math.min(challenge.expiresInMs, CHALLENGE_TTL_MS);
       if (effectiveTtlMs <= 0 || nowMs - challenge.issuedAtMs > effectiveTtlMs) {
-        this.setError(
-          "challenge_expired",
-          describeAuthErrorCode("challenge_expired", "Authentication challenge already expired."),
-        );
+        this.setError("challenge_expired", describeAuthErrorCode("challenge_expired", "Authentication challenge already expired."));
         this.disconnectInternal("challenge_expired", true);
         return;
       }

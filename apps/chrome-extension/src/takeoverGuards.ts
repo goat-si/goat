@@ -379,7 +379,9 @@ export class KeptPauses {
   }
 
   async keep({ humanYield, debuggerManager }: PauseOwners): Promise<void> {
-    const pauses = { paused: humanYield.getPausedTabIds(), canceled: debuggerManager.getUserCanceledTabIds() };
+    // Without the ones only a pause of the whole browser took: that is saved by itself, and its end gives them back.
+    const paused = humanYield.getPausedTabIds().filter((tabId) => humanYield.isHeldByPerson(tabId));
+    const pauses = { paused, canceled: debuggerManager.getUserCanceledTabIds() };
     const text = JSON.stringify(pauses);
     if (this.last === text) return;
     this.last = text;

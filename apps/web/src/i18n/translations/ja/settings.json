@@ -82,6 +82,8 @@
   "settings.browser.bridge.hostNameLabel": "ネイティブホスト",
   "settings.browser.bridge.localFilesHint": "ブラウザが許可している場合にだけ GOAT が開けます。GOAT 拡張機能の詳細で「ファイルの URL へのアクセスを許可する」がオンになっているか確認してください。オフのときは拡張機能のポップアップに表示されます。",
   "settings.browser.bridge.localFilesTitle": "ローカルファイル（file://）",
+  "settings.browser.bridge.profileFilesOff": "ローカルファイル オフ",
+  "settings.browser.bridge.profileFilesOn": "ローカルファイル オン",
   "settings.browser.bridge.profileTabsCount": "{count} タブ接続中",
   "settings.browser.bridge.statusConnected": "接続中 ({count})",
   "settings.browser.bridge.statusDisabled": "ブリッジ無効",

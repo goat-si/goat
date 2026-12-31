@@ -82,6 +82,8 @@
   "settings.browser.bridge.hostNameLabel": "Нативный хост",
   "settings.browser.bridge.localFilesHint": "GOAT может открывать их, только если это разрешено в браузере. Проверьте в сведениях о расширении GOAT, что включено «Разрешить открывать локальные файлы по ссылкам». Если доступ выключен, это видно в окне расширения.",
   "settings.browser.bridge.localFilesTitle": "Локальные файлы (file://)",
+  "settings.browser.bridge.profileFilesOff": "Локальные файлы выключены",
+  "settings.browser.bridge.profileFilesOn": "Локальные файлы включены",
   "settings.browser.bridge.profileTabsCount": "Подключено вкладок: {count}",
   "settings.browser.bridge.statusConnected": "Подключено ({count})",
   "settings.browser.bridge.statusDisabled": "Мост отключён",

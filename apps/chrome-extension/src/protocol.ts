@@ -81,6 +81,8 @@ export interface HelloFrame {
   readonly profileLabel: string;
   readonly clientNonce: string;
   readonly capabilities: readonly string[];
+  /** Whether the person allows file URLs. Absent where the browser has no such switch. */
+  readonly fileSchemeAccess?: boolean;
 }
 
 export interface AuthChallengeFrame {
@@ -339,6 +341,10 @@ export interface ControlledTabUiInfo {
 
 export interface BridgeUiSnapshot {
   readonly status: BridgeConnectionStatus;
+  /** The person keeps GOAT from taking any tab until they resume. */
+  readonly agentPaused: boolean;
+  /** False while a pause could not be saved, so it would end with this service worker. */
+  readonly agentPauseSaved: boolean;
   readonly profileLabel: string;
   readonly instanceIdShort: string;
   readonly profileKey: string | null;
@@ -361,6 +367,7 @@ export type UiMessage =
   | { readonly type: "goat.ui.set_profile_label"; readonly profileLabel: string }
   | { readonly type: "goat.ui.take_over_tab"; readonly tabId: number }
   | { readonly type: "goat.ui.hand_back_tab"; readonly tabId: number }
+  | { readonly type: "goat.ui.set_agent_paused"; readonly paused: boolean }
   | { readonly type: "goat.ui.detach_all" }
   | { readonly type: "goat.ui.reconnect" }
   | { readonly type: "goat.ui.open_panel"; readonly windowId: number };

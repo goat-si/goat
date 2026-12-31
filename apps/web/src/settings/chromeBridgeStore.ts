@@ -28,6 +28,8 @@ export interface ChromeBridgeProfileItem {
   readonly extensionId: string;
   readonly extensionVersion: string;
   readonly attachedTabCount: number;
+  /** Absent when the extension, or an older host, does not say. */
+  readonly fileSchemeAccess?: boolean;
 }
 
 export interface ChromeBridgeDoctorCheckItem {
