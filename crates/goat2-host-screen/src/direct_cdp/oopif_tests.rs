@@ -286,7 +286,7 @@ async fn observe_when(
 
 async fn act(port: &DirectCdpTabPort, mut request: Value, tab: &Value) -> ScreenTabOutcome {
     request["tabRef"] = tab.clone();
-    send(port, request).await
+    crate::direct_cdp::ops::on_heap(|| send(port, request)).await
 }
 
 #[tokio::test]

@@ -18,6 +18,7 @@ use super::tab::{OpError, TabHandle, attach_dialog_location};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -71,6 +72,14 @@ fn is_grant_watched_read_op(op: &str) -> bool {
             | "extract"
             | "collect"
     )
+}
+
+/// Builds a large future on the heap, in a frame that is gone before the future runs. `Box::pin(f())` inside an
+/// `async fn` keeps room for the whole future in that function's own frame in debug builds, and nested tab calls
+/// then overflow the 2 MiB stack of a Linux test thread.
+#[inline(never)]
+pub(super) fn on_heap<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
+    Box::pin(make())
 }
 
 /// Routes one tab op (ownership, generation and guards were checked by the port).
@@ -139,7 +148,7 @@ pub(crate) async fn dispatch(
     let core_fut = super::witness::with_action_witness(
         handle,
         op,
-        dispatch_core(handle, op, request, upload_roots),
+        on_heap(|| dispatch_core(handle, op, request, upload_roots)),
     );
     let outcome = if let Some((session, mut watcher)) = grant_context {
         let revoked_outcome = || {
@@ -198,7 +207,7 @@ async fn dispatch_core(
         "screenshot" => ops_screenshot::screenshot(handle, request).await,
         "click" | "hover" | "type_text" | "press_key" | "scroll" | "set_value" | "drag"
         | "select" | "select_text" | "paste" => {
-            super::ops_input::run(handle, op, request, upload_roots).await
+            on_heap(|| super::ops_input::run(handle, op, request, upload_roots)).await
         }
         "wait_for" | "verify_state" | "wait_for_function" | "dom_settle" => {
             super::ops_wait::run(handle, op, request).await

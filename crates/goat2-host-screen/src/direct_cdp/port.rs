@@ -6,6 +6,7 @@
 //! landed) and `refused disconnected` otherwise.
 
 use super::browser::{Browser, BrowserOptions, PolicyFn};
+use super::ops::on_heap;
 use super::outcome::{self, refused};
 use super::presence_lease::{
     BrowserPresenceLeaseRegistry, DEFAULT_PRESENCE_LEASE_TTL, LeaseOwnerKind,
@@ -871,12 +872,10 @@ impl DirectCdpTabPort {
         if effecting && !matches!(op, "claim" | "keep") {
             super::ops_routes::prepare_attached(&handle, op).await;
         }
-        // Box the dispatch future off the caller's stack: `ops::dispatch` spans all CDP ops and
-        // its unoptimized debug state machine otherwise overflows the 2 MiB Linux test stack.
         let result = if op == "human_navigate" {
-            Box::pin(super::ops_live::run(&handle, op, request)).await
+            on_heap(|| super::ops_live::run(&handle, op, request)).await
         } else {
-            Box::pin(super::ops::dispatch(&handle, op, request, upload_roots)).await
+            on_heap(|| super::ops::dispatch(&handle, op, request, upload_roots)).await
         };
         super::ops_live::settle_presence(leases, thread, tab_id, op, &result);
         if let Some(lease_id) = agent_lease {
