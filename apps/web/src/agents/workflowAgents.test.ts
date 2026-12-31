@@ -26,7 +26,7 @@ const workflow = {
 const work = (taskId: string, extra: Partial<LiveWorkItem> = {}): LiveWorkItem => ({ taskId, kind: 'subagent', driver: 'claudeAgent', status: 'running', runId: 'r1', startedAt: at(1), updatedAt: at(9), ...extra })
 const liveWork: ThreadLiveWork = { revision: 1, total: 4, items: [
   work('wf', { kind: 'workflow', itemId: 'call-wf', workflow }),
-  work('a-1', { parentTaskId: 'wf', status: 'waiting', lastToolName: 'Read', lastToolSummary: 'src/b.ts', tokens: 42 }),
+  work('a-1', { parentTaskId: 'wf', lastToolName: 'Read', lastToolSummary: 'src/b.ts', tokens: 42 }),
   work('a-9', { parentTaskId: 'wf', title: 'not in the cut list' }),
   work('sub', { itemId: 'call-sub', title: 'Explore' }),
 ] }
@@ -40,18 +40,6 @@ const project = (extra: object) => projectAgents({
 const brief = (projection: ReturnType<typeof project>) => projection.entries.map(entry => [entry.key.replace('native:p:claudeAgent:', ''), entry.title, entry.lifecycle])
 
 describe('live work in the agents list', () => {
-  it('isolates reused workflow and member ids across runs and drivers', () => {
-    const items = [work('wf', { runId: 'new', itemId: 'call-wf', title: 'New call' }),
-      work('wf', { driver: 'codex', kind: 'workflow', workflow }),
-      work('a-1', { driver: 'codex', runId: 'other', parentTaskId: 'wf', tokens: 99 })]
-    const { entries } = project({ lines: [ended], liveWork: { revision: 2, total: items.length, items } })
-    expect(entries.filter(e => e.isWorkflow).map(e => e.driver)).toEqual(['codex'])
-    expect(entries.find(e => e.driver === 'claudeAgent')).toMatchObject({ runId: 'new', title: 'New call' })
-    expect(entries.find(e => e.title === 'b')).toMatchObject({ runId: 'r1', tokens: 10, canStop: false })
-    const other = entries.find(e => e.runId === 'other')
-    expect(other).toMatchObject({ driver: 'codex', subagentId: 'a-1', canStop: true })
-    expect(other?.workflowKey).toBeUndefined()
-  })
   it('lists subagents, workflows and their agents that run after the turn, each once', () => {
     const projection = project({ liveWork })
     expect(brief(projection)).toEqual([
@@ -59,38 +47,18 @@ describe('live work in the agents list', () => {
       ['wf#0', 'a', 'done'], ['wf#1', 'b', 'running'], ['wf#2', 'c', 'failed'], ['wf#3', 'd', 'queued'], ['a-9', 'not in the cut list', 'running'],
     ])
     expect(projection.counts).toMatchObject({ total: 7, running: 4, failed: 1, done: 1 })
-    expect(projection.entries.find(entry => entry.title === 'b')).toMatchObject({ subagentId: 'a-1', runId: 'r1', waiting: true, canStop: true, tokens: 42, lastToolSummary: 'src/b.ts', task: 'Review · Check' })
+    expect(projection.entries.find(entry => entry.title === 'b')).toMatchObject({ subagentId: 'a-1', runId: 'r1', canStop: true, tokens: 42, lastToolSummary: 'src/b.ts', task: 'Review · Check' })
     expect(projection.entries.find(entry => entry.title === 'c')).toMatchObject({ error: 'Error: no table', canStop: false })
   })
 
   it('keeps an agent of an ended workflow, without anything to stop', () => {
-    expect(project({ lines: [ended] }).entries[0]).toMatchObject({ isWorkflow: true, lifecycle: 'done' })
-    const newer = work('wf', { kind: 'workflow', itemId: 'call-wf', workflow, updatedAt: at(30) })
-    expect(project({ lines: [ended], liveWork: { ...liveWork, items: [newer] } }).entries[0]).toMatchObject({ isWorkflow: true, lifecycle: 'running' })
     const projection = project({ lines: [ended], liveWork })
     expect(brief(projection).filter(([key]) => key!.startsWith('wf'))).toEqual([
       ['wf', 'Review', 'done'], ['wf#0', 'a', 'done'], ['wf#1', 'b', 'interrupted'], ['wf#2', 'c', 'failed'], ['wf#3', 'd', 'interrupted'],
     ])
-    expect(projection.entries.filter(entry => entry.workflowKey).some(entry => entry.waiting || entry.canStop || entry.title === 'not in the cut list')).toBe(false)
+    expect(projection.entries.filter(entry => entry.workflowKey).some(entry => entry.canStop || entry.title === 'not in the cut list')).toBe(false)
     // A workflow's prompt is its script, which is no task to show.
     expect(projection.entries.find(entry => entry.isWorkflow)?.task).toBeNull()
-  })
-
-  it('matches an unnamed live attempt and a stored workflow member without counting either twice', () => {
-    const agents = workflow.agents.map(agent => agent.index === 1 ? { index: 1, state: 'running', label: 'b', phaseIndex: 0 } : agent)
-    const items = [work('wf', { kind: 'workflow', workflow: { ...workflow, agents } }), work('wf:agent:1:2', { parentTaskId: 'wf', tokens: 54 })]
-    const member = item('p', 'r1', 'c', at(2), { type: 'subagent', origin: 'provider_native', driver: 'claudeAgent', providerInstanceId: 'claudeAgent', subagentId: 'a-0', prompt: 'a', result: 'Done', childThreadId: null })
-    const lines = [line(2, at(2), { type: 'item.completed', runId: 'r1', engineLocator: null, item: member })]
-    const projected = project({ lines, liveWork: { revision: 1, total: 2, items } })
-    expect(projected.counts.total).toBe(5)
-    expect(projected.entries.find(e => e.subagentId === 'a-0')?.itemId).toBe('c')
-    const asked = [...lines, line(3, at(3), { type: 'request.opened', requestId: 'q', runId: 'r1', itemId: 'c', kind: 'approval', summary: 'Review' })]
-    const pending = project({ lines: asked, liveWork })
-    expect(pending.counts.needsYou).toBe(1)
-    expect(pending.entries.find(e => e.subagentId === 'a-0')).toMatchObject({ needsYou: true, itemId: 'c' })
-    expect(project({ lines: [...asked, line(4, at(4), { type: 'request.resolved', requestId: 'q', outcome: 'accept' })], liveWork }).counts.needsYou).toBe(0)
-    expect(projected.entries.find(e => e.title === 'b')).toMatchObject({ tokens: 54, subagentId: 'wf:agent:1:2' })
-    expect(project({ liveWork: { ...liveWork, total: 65 } })).toMatchObject({ complete: false, nativeHistoryPending: false })
   })
 
   it('steps through the agents of one workflow in start order', () => {

@@ -216,8 +216,6 @@ it('opens native detail without a child and reads progress and result separately
   try {
     root.render(<App />)
     await openAgentsFromDetails(host)
-    await vi.waitFor(() => expect(document.querySelector('[data-worker-history]')).not.toBeNull())
-    document.querySelector<HTMLButtonElement>('[data-worker-history]')!.click()
     const nativeRow = await vi.waitFor(() => {
       const button = document.querySelector<HTMLButtonElement>('[aria-label="Agents"] [aria-label^="Details for"]')
       expect(button).not.toBeNull()

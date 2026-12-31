@@ -84,8 +84,9 @@ import { BotHistoryPlaceholder, BotTranscriptSkeleton } from "../bot-home/BotTra
 import { BotBareHistoryFallback, useBotHistoryBridge } from "../bot-home/useBotHistoryBridge.tsx";
 import { btn } from "./rail.tsx";
 
-function useBotModelPicker({ bot, current, running, openRequestNonce, welcome, machineProviders }: { machineProviders: MachineProviders; bot: BotRowData; current: Selection | null; running: boolean; openRequestNonce: number; welcome: ReturnType<typeof useWelcomeBotModel> }) {
+function BotModelPicker({ bot, running, openRequestNonce, welcome, machineProviders }: { machineProviders: MachineProviders; bot: BotRowData; running: boolean; openRequestNonce?: number; welcome: ReturnType<typeof useWelcomeBotModel> }) {
   const client = useClient();
+  const profileSelection = useHostSelector((s) => (bot.poolProfile ?? s.state.bots[bot.botId])?.defaultModelSelection, Object.is);
   // Use the remote bot's catalog and route changes to its machine, then refresh the Hub roster.
   // Lock changes if forwarding is unavailable or the machine is unreachable.
   const machine = bot.card?.machine ?? null;
@@ -96,10 +97,10 @@ function useBotModelPicker({ bot, current, running, openRequestNonce, welcome, m
     (m) => webTForLocale("modelChip.remoteLocked", { machine: m.name || m.nodeId }),
   );
   const remote = machine !== null && lockedReason === null ? machine : null;
-  const botModel = useBotModelChange(bot.tabThreadId ? null : bot.botId, bot.threadId, current ?? undefined, remote,
+  const botModel = useBotModelChange(bot.tabThreadId ? null : bot.botId, bot.threadId, bot.card?.engine.modelSelection ?? profileSelection, remote,
     () => poolMainReaderFor(client).refresh());
   // A chat tab (#4246) has its own model: change_thread on the tab, never the bot's default (update_bot).
-  const tabModel = useThreadModelChange(bot.tabThreadId ?? null, current ?? undefined, remote ?? undefined);
+  const tabModel = useThreadModelChange(bot.tabThreadId ?? null, bot.card?.engine.modelSelection ?? profileSelection, remote ?? undefined);
   const { change, error, selection, applying } = bot.tabThreadId ? tabModel : botModel;
   const locked = lockedReason !== null;
   const applySelection = welcome.kind === "needs-choice" || welcome.kind === "preference" || (welcome.kind === "error" && welcome.canChoose)
@@ -112,10 +113,9 @@ function useBotModelPicker({ bot, current, running, openRequestNonce, welcome, m
     }
     applySelection(next);
   };
-  const displayed = welcome.kind === "needs-choice" || welcome.kind === "loading" || welcome.kind === "error" ? null : welcome.selected ?? selection ?? DEFAULT_SELECTION;
-  const picker = <>
+  return (<>
     <ModelChip
-      selection={displayed}
+      selection={welcome.kind === "needs-choice" || welcome.kind === "loading" || welcome.kind === "error" ? null : welcome.selected ?? selection ?? DEFAULT_SELECTION}
       onChange={locked || welcome.kind === "loading" || welcome.kind === "saving" || (welcome.kind === "error" && !welcome.canChoose) ? null : applySelection}
       onSwitchNow={handleSwitchNow}
       label={bot.name}
@@ -125,11 +125,10 @@ function useBotModelPicker({ bot, current, running, openRequestNonce, welcome, m
       scopeKey={bot.threadId ?? bot.botId}
       locked={null}
       {...(machine ? { machine, entriesOverride: machineProviders.entries, lockedReason } : {})}
-      openRequestNonce={openRequestNonce}
+      {...(openRequestNonce !== undefined ? { openRequestNonce } : {})}
     />
     {welcome.canRetry ? <ProviderButton onClick={welcome.retry}>{webTForLocale("status.action.retry")}</ProviderButton> : null}
-  </>;
-  return { picker, displayed };
+  </>);
 }
 
 const BOT_NO_STREAMING: Readonly<Record<string, string>> = {};
@@ -140,7 +139,7 @@ const BOT_NOOP_RESTORE = () => {};
 export { chatExportFile } from "../bot-home/botChatExport.ts";
 export { BotChatTabs } from "../bot-home/BotChatTabs.tsx";
 
-export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenThread = onOpenTask, onOpenWork, onOpenComputerUseSettings, onShowTurnDiff, onOpenBotSettings, onOpenProviderSettings }: { bot: BotRowData; rightPanelOpen?: boolean; onOpenTask: (id: string) => void; onOpenThread?: (id: string) => void; onOpenWork?: () => void; onOpenComputerUseSettings?: () => void; onShowTurnDiff?: () => void; onOpenBotSettings?: () => void; onOpenProviderSettings?: (instanceId: string) => void }) {
+export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, onOpenComputerUseSettings, onShowTurnDiff, onOpenBotSettings, onOpenProviderSettings }: { bot: BotRowData; rightPanelOpen?: boolean; onOpenTask: (id: string) => void; onOpenWork?: () => void; onOpenComputerUseSettings?: () => void; onShowTurnDiff?: () => void; onOpenBotSettings?: () => void; onOpenProviderSettings?: (instanceId: string) => void }) {
   const client = useClient();
   const providerEntries = useProviderEntries();
   const welcome = useWelcomeBotModel(client, bot.botId, bot.role === "main" && !bot.card?.machine);
@@ -307,10 +306,14 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenThread 
   const contextProvider = bot.card?.machine ? machineProviders.entries?.find((p) => p.instanceId === modelSelection.instanceId) ?? null : engineProvider;
   const contextFallbackMaxTokens = resolveContextWindowFallbackMaxTokens(modelSelection, providerEntries);
   const contextModelName = resolveContextWindowModelDisplayName(modelSelection, providerEntries);
-  const activeProviderDriver = engineProvider?.driver ?? null;
+  const activeProvider = providerEntries?.find((p) => p.instanceId === modelSelection.instanceId);
+  const activeProviderDriver = activeProvider?.driver ?? null;
   const providerCwd = effectiveThreadCwd(bot.card);
-  const workspaceCommands = useV1ProviderCommands(engineProvider ?? undefined, bot.card?.machine ? null : providerCwd);
-  const fenced = bot.card?.fenced != null;
+  const workspaceCommands = useV1ProviderCommands(
+    activeProvider,
+    bot.card?.machine ? null : providerCwd,
+  );
+  const fenced = bot.card?.fenced !== undefined && bot.card?.fenced !== null;
   const compactDisabledReason = !hasCompactableConversation(view, bot.card ?? null) ? webTForLocale(bot.card && bot.card.hasDeliveredConversation === undefined ? "context.historyUnknown" : "context.startBotFirst", undefined, locale)
     : snap.connection !== "open" ? webTForLocale("context.offline", undefined, locale)
     : modelChangePending(bot.threadId ?? `bot:${bot.botId}`) ? webTForLocale("context.waitModel", undefined, locale)
@@ -807,7 +810,6 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenThread 
   const liveAction = useComposerLiveAction({ scopeKey: chatKey ?? `bot:${bot.botId}`, mode: "bot_live", threadId: chatKey ?? undefined, botId: bot.botId, botName: bot.name, contextLabel: bot.name, disabled: dock.inputDisabled || editing !== null || fenced || dock.active !== null, hasAnyDraftOrAttachment, showStop });
   const stopAndSend = <ComposerPrimaryActionButton mode={liveAction.mode} canSend={canSend} sendAriaLabel={sendLabels.ariaLabel} sendTitle={sendLabels.title} onSend={(opts) => sendUnlessHeld(inputRef, opts, () => void send(opts))} stop={effectiveStopButton} stopDataAttrs={{ "data-bot-stop": "" }} liveMode={liveAction.liveMode} liveAriaLabel={liveAction.liveAriaLabel} liveTitle={liveAction.liveTitle} onLivePrepare={liveAction.onLivePrepare} onLiveAction={liveAction.onLiveAction} />;
 
-  const { picker, displayed } = useBotModelPicker({ machineProviders, welcome, bot, current: explicitModelSelection, running: running || (!fenced && bot.card?.status === "running"), openRequestNonce: modelPickerNonce });
   return (
     <P.ChatColumn
       transcript={transcript}
@@ -819,7 +821,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenThread 
         {bot.role === "main" && !bot.card?.machine ? <ProactiveBriefingCard onOpenThread={onOpenTask} /> : null}
         {modelDock.element}
         <BotStallDock botId={bot.botId} lines={view?.lines} onOpenTask={onOpenTask} />
-        {bot.threadId && bot.card ? <WorkspaceRefusal threadId={bot.threadId} machine={bot.card.machine} engine={bot.card.engine} modePending={modePending !== null} selectedModel={displayed} onOpenThread={onOpenThread} onChooseAi={() => setModelPickerNonce((n) => n + 1)} openRequests={thread.openRequests} /> : null}
+        {bot.threadId && bot.card ? <WorkspaceRefusal threadId={bot.threadId} machine={bot.card.machine} instanceId={bot.card.engine.modelSelection.instanceId} openRequests={thread.openRequests} /> : null}
         {confirmModel && welcome.kind === "preference" && welcome.selected ? <div role="alert" data-composer-lane="" style={{ display: "flex", alignItems: "center", gap: 8, paddingBlock: 8 }}>
           <span>{webTForLocale("welcome.bot.confirmModel", { model: `${welcome.selected.instanceId} · ${welcome.selected.model}` }, locale)}</span>
           <ProviderButton onClick={() => { const selected = welcome.selected; if (!selected) return; void welcome.choose(selected).then((ok) => { if (ok) { setConfirmModel(null); if (confirmModel.sendAfter && latestDraftSignature() === confirmModel.draftSignature) void send({ ...(confirmModel.alternateModifier ? { alternateModifier: true } : {}), confirmedPreference: true }); } }); }}>{webTForLocale("welcome.bot.useModel", undefined, locale)}</ProviderButton>
@@ -955,7 +957,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenThread 
           editorRef={canDropThreadContext ? inputRef : undefined} pinnedSkills={triggers.pinnedSkills} folderDropRemote={bot.card?.machine !== undefined} workspaceCwd={providerCwd}
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           attachments={editing === null && dock.active !== "question" ? uploads : null}
-          picker={<div data-composer-model-phrase="" style={{ display: "flex", alignItems: "center", gap: 0, minWidth: 0, flexShrink: 1 }}>{picker}<ContextUsageRing key={chatKey ?? bot.botId} provider={contextProvider} machine={bot.card?.machine} usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /></div>}
+          picker={<div data-composer-model-phrase="" style={{ display: "flex", alignItems: "center", gap: 0, minWidth: 0, flexShrink: 1 }}><BotModelPicker machineProviders={machineProviders} welcome={welcome} bot={bot} running={running || (!fenced && bot.card?.status === "running")} openRequestNonce={modelPickerNonce} /><ContextUsageRing key={chatKey ?? bot.botId} provider={contextProvider} machine={bot.card?.machine} usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} /></div>}
           voice={{ scopeKey: bot.threadId ?? `bot:${bot.botId}`, disabled: dock.inputDisabled || editing !== null, onTranscript: (text) => inputRef.current?.insertTextAtCursor(text) }}
           send={dock.primary ?? stopAndSend}
         />

@@ -15,7 +15,6 @@ import { useOpenNativeAgent } from "../useOpenNativeAgent.ts";
 import { useLiveVisualFollowUp } from "../../components/chat/liveVisualFollowUp.ts";
 import { TimelineRowCtx } from "../../components/chat/timelineRowContext.ts";
 import { WorkflowCard, type WorkflowContinue, type WorkflowStop } from "./WorkflowCard.tsx";
-import { matchesWorkflowWork } from "../itemKeys.ts";
 import { useWorkflowDisclosure } from "./workflowDisclosure.ts";
 
 type SubagentItem = Extract<OrchestrationV2TurnItem, { type: "subagent" }>;
@@ -29,26 +28,25 @@ const agentStartsCache = new WeakMap<object, Map<string, ReadonlyMap<string, str
 const STOP_RETRY_MS = 15_000;
 
 /** The live row of a task, which names the run a stop is fenced on. */
-function useLiveWorkItem(client: HostClient | null, threadId: string | null, item: SubagentItem, enabled: boolean): LiveWorkItem | null {
+function useLiveWorkItem(client: HostClient | null, threadId: string | null, taskId: string, enabled: boolean): LiveWorkItem | null {
   const subscribe = enabled && client ? client.subscribe : NEVER;
   const read = enabled && client && threadId
-    ? () => client.getSnapshot().state.threads[threadId]?.liveWork?.items.find((work) => matchesWorkflowWork(threadId, item, work)) ?? null
+    ? () => client.getSnapshot().state.threads[threadId]?.liveWork?.items.find((work) => work.taskId === taskId) ?? null
     : READ_NULL;
   return useSyncExternalStore(subscribe, read, READ_NULL);
 }
 
 function agentStartsOf(
   liveWork: { readonly items: ReadonlyArray<LiveWorkItem> } | null,
-  item: Pick<LiveWorkItem, "driver" | "taskId" | "runId"> | null,
+  taskId: string,
 ): ReadonlyMap<string, string> {
-  if (!item || !liveWork || liveWork.items.length === 0) return EMPTY_STARTS;
+  if (!liveWork || liveWork.items.length === 0) return EMPTY_STARTS;
   let byTask = agentStartsCache.get(liveWork);
-  const scope = JSON.stringify([liveWorkDriver(item), item.runId, item.taskId]);
-  const hit = byTask?.get(scope);
+  const hit = byTask?.get(taskId);
   if (hit !== undefined) return hit;
   let map: Map<string, string> | null = null;
   for (const work of liveWork.items) {
-    if (work.parentTaskId === item.taskId && liveWorkDriver(work) === liveWorkDriver(item) && work.runId === item.runId) {
+    if (work.parentTaskId === taskId) {
       if (map === null) map = new Map();
       map.set(work.taskId, work.startedAt);
     }
@@ -58,25 +56,25 @@ function agentStartsOf(
     byTask = new Map();
     agentStartsCache.set(liveWork, byTask);
   }
-  byTask.set(scope, result);
+  byTask.set(taskId, result);
   return result;
 }
 
 /** When the agents a workflow runs now began. Its snapshot has only how long they had run by then. */
-function useAgentStarts(client: HostClient | null, threadId: string | null, item: LiveWorkItem | null, enabled: boolean): ReadonlyMap<string, string> {
+function useAgentStarts(client: HostClient | null, threadId: string | null, taskId: string, enabled: boolean): ReadonlyMap<string, string> {
   const subscribe = enabled && client ? client.subscribe : NEVER;
   const read = enabled && client && threadId
     ? () => client.getSnapshot().state.threads[threadId]?.liveWork ?? null
     : READ_NULL;
   const liveWork = useSyncExternalStore(subscribe, read, READ_NULL);
-  return agentStartsOf(liveWork, item);
+  return agentStartsOf(liveWork, taskId);
 }
 
 /** Whether a task ended and its stored item is still to come. */
-function useEndingWork(client: HostClient | null, threadId: string | null, item: SubagentItem, enabled: boolean): boolean {
+function useEndingWork(client: HostClient | null, threadId: string | null, taskId: string, enabled: boolean): boolean {
   const subscribe = enabled && client ? client.subscribe : NEVER;
   const read = enabled && client && threadId
-    ? () => client.getSnapshot().state.threads[threadId]?.endingWork?.some((work) => matchesWorkflowWork(threadId, item, work)) === true
+    ? () => client.getSnapshot().state.threads[threadId]?.endingWork?.some((work) => work.taskId === taskId) === true
     : READ_FALSE;
   return useSyncExternalStore(subscribe, read, READ_FALSE);
 }
@@ -91,7 +89,7 @@ function useWorkflowStop(client: HostClient | null, threadId: string | null, tas
   const t = useWebT();
   const [state, setState] = useState<{ readonly stopping: boolean; readonly error: string | null }>({ stopping: false, error: null });
   if (!client || threadId === null || live?.runId === undefined) return null;
-  const target = { kind: "native", driver: live.driver, subagentId: live.taskId, expectedRunId: live.runId } as const;
+  const target = { kind: "native", driver: liveWorkDriver(live), subagentId: live.taskId, expectedRunId: live.runId } as const;
   const onStop = () => {
     setState({ stopping: true, error: null });
     void createStopAgentsPort(client, threadId)([{ key: taskId, target }]).then(
@@ -150,9 +148,9 @@ export function WorkflowTimelineCard({ item, workflow }: { readonly item: Subage
   const run = projectWorkflowRun(workflow, item.status);
   // Completed workflow cards only need liveWork if the script prompt still has to be loaded on demand.
   const needLiveWork = run.isActive || item.prompt === "";
-  const live = useLiveWorkItem(client, threadId, item, needLiveWork);
-  const agentStarts = useAgentStarts(client, threadId, live, run.isActive);
-  const finishing = useEndingWork(client, threadId, item, run.isActive);
+  const live = useLiveWorkItem(client, threadId, item.subagentId, needLiveWork);
+  const agentStarts = useAgentStarts(client, threadId, item.subagentId, run.isActive);
+  const finishing = useEndingWork(client, threadId, item.subagentId, run.isActive);
   const stop = useWorkflowStop(client, threadId, item.subagentId, live);
   const script = useWorkflowPrompt(client, threadId, item, live);
   // The run a request was sent for, so the next one can be continued too.
@@ -172,7 +170,7 @@ export function WorkflowTimelineCard({ item, workflow }: { readonly item: Subage
         }
       : null;
   const openAgent = (agent: WorkflowAgentView) =>
-    openNativeAgent(agent.agentId ?? item.subagentId, item.driver, workflowAgentKey(threadId ?? item.threadId, live ? liveWorkDriver(live) : item.driver, item.subagentId, agent.index));
+    openNativeAgent(agent.agentId ?? item.subagentId, item.driver, workflowAgentKey(threadId ?? item.threadId, item.driver, item.subagentId, agent.index));
   return (
     <WorkflowCard
       run={run}

@@ -7,8 +7,6 @@ import '../lift-entry.css'
 import { HostProvider } from '../host/HostProvider.tsx'
 import { HostClient } from '../host/client.ts'
 import { memoryStorage } from '../host/outbox.ts'
-import { page, userEvent } from 'vitest/browser'
-import { withWorkerGraph } from '../host/demoWorkerGraph.ts'
 import { demoWorld } from '../host/demoWorld.ts'
 import { blankCard, FakeHost, item, line } from '../host/fakeHost.ts'
 import type { Transport } from '../host/transport.ts'
@@ -17,12 +15,10 @@ import { DEFAULT_UI, type UiState } from '../ui-state/uiState'
 import { useRightPanelStore } from '../rightPanelStore'
 import { rightPanelThreadRef } from '../rightPanel/V1ThreadRightPanel'
 
-async function mount(count: number | "graph", full = false, mixed = false, sidebarFixture = false) {
+async function mount(count: number, full = false, mixed = false, sidebarFixture = false) {
   useRightPanelStore.getState().removeThread(rightPanelThreadRef('t-reviewer'))
   const world = demoWorld()
-  const graph = count === "graph"
-  if (graph) withWorkerGraph(world)
-  const parent = world.threads[graph ? 't-coordinator' : 't-reviewer']!
+  const parent = world.threads['t-reviewer']!
   if (sidebarFixture) {
     const at = parent.card.updatedAt
     const owner = blankCard('sidebar-owner', 'user', 'Sidebar coordinator', at, { botId: null, parent: null, model: 'test', cwd: '/demo' })
@@ -31,10 +27,10 @@ async function mount(count: number | "graph", full = false, mixed = false, sideb
     world.threads[child.id] = { card: { ...child, status: 'running' }, lines: [] }
   }
   for (const [id, thread] of Object.entries(world.threads)) {
-    if (!graph && thread.card.parent?.threadId === parent.card.id) delete world.threads[id]
+    if (thread.card.parent?.threadId === parent.card.id) delete world.threads[id]
   }
-  if (!graph) parent.card = { ...parent.card, children: { total: count, running: count } }
-  for (let i = 0; !graph && i < count; i++) {
+  parent.card = { ...parent.card, children: { total: count, running: count } }
+  for (let i = 0; i < count; i++) {
     const id = `integration-agent-${i}`
     const card = blankCard(id, 'worker', `Integration agent ${i}`, parent.card.updatedAt,
       { botId: 'reviewer', parent: { threadId: parent.card.id, byItemId: `item-${i}` }, model: 'test', cwd: '/demo' })
@@ -139,44 +135,6 @@ async function openAgentsFromDetails(host: HTMLElement) {
   })
 }
 
-it('keeps only live workers in the graph and restores searchable history for 190 previous tasks', async () => {
-  const { host, root, client } = await mount("graph", true)
-  try {
-    const panel = await openAgentsFromDetails(host)
-    await vi.waitFor(() => expect(panel.querySelectorAll('button[data-worker]')).toHaveLength(5))
-    expect(panel.querySelectorAll('[data-agent-row]')).toHaveLength(0)
-    expect(panel.textContent).toContain('Launched 2 · Subagents 3')
-    expect(panel.textContent).toContain('190 past workers hidden')
-    expect(panel.querySelector('button[aria-label="Stop this thread’s subagents"]')).not.toBeNull()
-    expect(panel.querySelector('li li button')?.textContent).toContain('Check narrow panels')
-    await userEvent.click(page.getByRole('button', { name: 'Subagents only' }))
-    expect(panel.querySelectorAll('button[data-worker]')).toHaveLength(3)
-    expect(panel.querySelector('[data-worker="launch"]')).toBeNull()
-    const nested = page.getByRole('button', { name: 'Details for Check narrow panels' })
-    expect(panel.querySelector('[data-worker="sub"]')?.textContent).toContain('Review the desktop layout')
-    await userEvent.click(nested)
-    await vi.waitFor(() => expect(client.getSnapshot().state.threads.narrow?.caughtUp).toBe(true))
-    await userEvent.click(page.getByRole('button', { name: 'Back', exact: true }))
-    await expect.element(nested).toHaveFocus()
-    await userEvent.click(page.getByRole('button', { name: 'Details for Review release notes' }))
-    await expect.element(page.getByRole('group', { name: 'Agent navigation' })).toBeVisible()
-    const stopped = await client.command({ type: 'stop_agents', threadId: 't-coordinator', targets: [{ kind: 'thread', threadId: 'notes', expectedRunId: 'notes' }] })
-    expect(stopped).toMatchObject({ ok: true, value: { stopAgents: [{ status: 'stopped' }] } })
-    await vi.waitFor(() => expect(panel.querySelectorAll('button[data-worker]')).toHaveLength(2))
-    await vi.waitFor(() => expect(panel.querySelector('[aria-label="Agent navigation"]')).toBeNull())
-    await userEvent.click(page.getByRole('button', { name: 'Back', exact: true }))
-    await userEvent.click(page.getByRole('button', { name: /past workers hidden/ }))
-    await userEvent.fill(page.getByRole('searchbox', { name: 'Filter agents' }), 'Build check 189')
-    await expect.element(page.getByRole('button', { name: 'Details for Build check 189' })).toBeVisible()
-    await userEvent.click(page.getByRole('button', { name: /Live Graph/ }))
-    await userEvent.click(page.getByRole('button', { name: /past workers hidden/ }))
-    await expect.element(page.getByRole('searchbox', { name: 'Filter agents' })).toBeVisible()
-    await userEvent.click(page.getByRole('button', { name: /Live Graph/ }))
-    await userEvent.click(page.getByRole('button', { name: 'Open launched thread: Review the desktop layout' }))
-    await vi.waitFor(() => expect(client.getSnapshot().state.threads.layout?.caughtUp).toBe(true))
-  } finally { root.unmount(); useRightPanelStore.getState().removeThread(rightPanelThreadRef('t-coordinator')); client.close(); host.remove() }
-})
-
 it.each([0, 1, 3, 30])('integrates %i agents with the real thread column', async count => {
   const { host, root, client } = await mount(count)
   try {
@@ -222,10 +180,6 @@ it('stops all thirty distinct children through the real Agents panel', async () 
     await vi.waitFor(() => expect(document.querySelector('[role="tab"][aria-label="Agents 30"]')).not.toBeNull())
     ;[...panel.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === 'Stop all' || button.textContent === 'Stop all')!.click()
     await vi.waitFor(() => expect(panel.textContent).toContain('30 stopped'))
-    await vi.waitFor(() => expect(panel.querySelectorAll('button[data-worker]')).toHaveLength(0))
-    expect(panel.textContent).toContain('No active workers')
-    await userEvent.click(page.getByRole('button', { name: 'View history', exact: true }))
-    await expect.element(page.getByRole('searchbox', { name: 'Filter agents' })).toBeVisible()
     const call = command.mock.calls.find(([frame]) => frame.type === 'stop_agents')!
     expect(call).toBeDefined()
     const frame = call[0]

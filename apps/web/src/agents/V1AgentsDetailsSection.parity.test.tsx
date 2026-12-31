@@ -149,7 +149,6 @@ describe("V1AgentsDetailsSection parity (Lineage / Previous agents)", () => {
     const state = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, rightPanelThreadRef(parent.id));
     const surface = state.surfaces.find((entry) => entry.kind === "agents");
     expect(surface && surface.kind === "agents" ? surface.selectedAgentKey : null).toBe("thread:child-2");
-    expect(surface).toMatchObject({ history: true });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 

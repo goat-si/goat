@@ -98,7 +98,6 @@ export class ProjectCardPager {
   getSnapshot = () => this.pages;
 
   getLaunchSnapshot = () => this.launches;
-  getSubagentSnapshot = () => this.subagents;
 
   getSearchSnapshot = () => this.searchWindow;
 
@@ -150,8 +149,7 @@ export class ProjectCardPager {
     // project window: nothing in it can be paged with a project read.
     const projects = pages.filter(page => page.parentThreadId === undefined && !page.archived);
     const launches = pages.filter(page => page.parentThreadId !== undefined && !page.subagents);
-    const subagents = pages.filter(page => page.subagents);
-    if (!sameEntries(subagents, this.subagents)) this.subagents = subagents;
+    this.subagents = pages.filter(page => page.subagents);
     if (!sameEntries(projects, this.pages)) this.pages = projects;
     if (!sameEntries(launches, this.launches)) this.launches = launches;
     for (const listener of this.listeners) listener();
@@ -301,12 +299,14 @@ export class ProjectCardPager {
     return this.launches.find(page => page.parentThreadId === parentThreadId && page.nodeId === nodeId);
   }
 
-  /** Read one page so a closing history panel can stop requesting more. */
-  nextChildren(parentThreadId: string, nodeId?: string, subagents = false): Promise<boolean> {
-    const page = subagents ? this.subagentPage(parentThreadId, nodeId) : this.launchPage(parentThreadId, nodeId);
+  /** Loads up to LAUNCH_PAGE_STEP more of one launcher's quiet launched threads (newest update first). */
+  nextChildren(parentThreadId: string, nodeId?: string): Promise<boolean> {
+    const page = this.launchPage(parentThreadId, nodeId);
     if (!page || page.remaining <= 0 || !this.ready) return Promise.resolve(false);
     const request: ProjectCardRequest = {
-      kind: "children", parentThreadId, ...(nodeId === undefined ? {} : { nodeId }), before: page.before, ...(subagents ? { subagents } : {}),
+      kind: "children", parentThreadId,
+      ...(nodeId === undefined ? {} : { nodeId }),
+      before: page.before,
     };
     if (page.loading) return this.flights.get(JSON.stringify(request))?.result ?? Promise.resolve(false);
     return this.read(request, page, page.sort);
@@ -322,7 +322,13 @@ export class ProjectCardPager {
     for (;;) {
       const page = this.subagentPage(parentThreadId, nodeId);
       if (!page || page.remaining <= 0) return true;
-      if (!await this.nextChildren(parentThreadId, nodeId, true)) return false;
+      if (!this.ready) return false;
+      const request: ProjectCardRequest = {
+        kind: "children", parentThreadId,
+        ...(nodeId === undefined ? {} : { nodeId }),
+        before: page.before, subagents: true,
+      };
+      if (!await this.read(request, page, page.sort)) return false;
       if (this.subagentPage(parentThreadId, nodeId)?.before === page.before) return false;
     }
   }
