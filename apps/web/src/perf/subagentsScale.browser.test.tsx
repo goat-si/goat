@@ -178,6 +178,8 @@ it('agents list: the Agents tab with 30 running agents while they stream', async
   open!.click()
   await vi.waitFor(() => expect(document.querySelector('[role="tab"][aria-label^="Agents"]')).not.toBeNull(), { timeout: 20000 })
   const list = () => document.querySelector<HTMLElement>('section[aria-label="Agents"]')
+  await vi.waitFor(() => expect(list()?.querySelectorAll('[data-worker="sub"]')).toHaveLength(30))
+  list()!.querySelector<HTMLButtonElement>('[data-worker-history]')!.click()
   await vi.waitFor(() => expect(list()?.querySelectorAll('[data-agent-row]').length ?? 0).toBeGreaterThan(5), { timeout: 20000 })
   const mountedRows = list()!.querySelectorAll('[data-agent-row]').length
   const scroller = () => [...list()!.querySelectorAll<HTMLElement>('div')].find((el) => el.scrollHeight > el.clientHeight + 10 && /auto|scroll/.test(getComputedStyle(el).overflowY)) ?? null

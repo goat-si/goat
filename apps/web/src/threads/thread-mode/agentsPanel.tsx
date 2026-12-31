@@ -1,4 +1,5 @@
 // The agents surface of the thread right panel and the native subagent main view (split from ThreadMode.tsx).
+import { useWorkerGraph } from "../../agents/WorkerGraph.tsx";
 import { useAgentHistory } from "../../agents/useAgentHistory.ts";
 import { V1Boundary } from "../../surfaces.ts";
 import { useProviderEntries } from "../../providers/context.tsx";
@@ -17,18 +18,19 @@ import { type HostClient } from "../../host/client.ts";
 import "../../i18n/groups/threadView.ts";
 import { webT } from "../../i18n/index.ts";
 
-export function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, onOpenThread, onOpenAgent }: {
+export function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevision, history, onOpenThreadKey, onOpenThread, onOpenAgent }: {
   threadId: string; client: HostClient; selectedAgentKey: string | undefined;
-  selectionRevision: number | undefined; onOpenThread: (threadId: string) => void; onOpenAgent: (agent: AgentEntry) => void;
+  history?: boolean | undefined; onOpenThreadKey: (key: string) => void; selectionRevision: number | undefined; onOpenThread: (threadId: string) => void; onOpenAgent: (agent: AgentEntry) => void;
 }) {
   const projection = useAgents(client, threadId);
+  const graph = useWorkerGraph(client, threadId, projection.entries);
   const stopAgents = createStopAgentsPort(client, threadId);
   const providers = useProviderEntries();
   const { error, retry } = useAgentHistory(client, threadId);
   // AgentDetail's load effect depends on it: React Compiler caches it on client and threadId, the values it reads.
   const loadDetail: LoadAgentDetail = async (agent, signal, onUpdate) => {
     if (agent.origin === "provider_native") {
-      return loadNativeAgentDetail(client, threadId, agent, signal, onUpdate, webT("agents.detail.unavailableNative"));
+      return loadNativeAgentDetail(client, agent.parentThreadId, agent, signal, onUpdate, webT("agents.detail.unavailableNative"));
     }
     const child = agent.viewThreadId ?? agent.childThreadId;
     if (!child) return { kind: "unavailable", reason: webT("agents.detail.unavailableDefault") };
@@ -41,7 +43,7 @@ export function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevis
     const target = card ? { threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) } : { threadId: child };
     client.sendMessage(target, text, followUpModeOf(card));
   };
-  return <AgentsSurface onOpenAgent={onOpenAgent} sendMessage={sendAgentMessage} projection={projection} providers={providers ?? []} visible stopAgents={stopAgents} selectedAgentKey={selectedAgentKey ?? null} {...(selectionRevision === undefined ? {} : { selectionRevision })} onOpenThread={onOpenThread} loadDetail={loadDetail} error={error} onRetryHistory={retry} />;
+  return <AgentsSurface graph={graph} history={history} onOpenThreadKey={onOpenThreadKey} onOpenAgent={onOpenAgent} sendMessage={sendAgentMessage} projection={projection} providers={providers ?? []} visible stopAgents={stopAgents} selectedAgentKey={selectedAgentKey ?? null} {...(selectionRevision === undefined ? {} : { selectionRevision })} onOpenThread={onOpenThread} loadDetail={loadDetail} error={error} onRetryHistory={retry} />;
 }
 
 // Native subagents have no GOAT child thread. The v1 provider bar and timeline are shown in the main column.

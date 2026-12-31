@@ -5,8 +5,9 @@ import { NeedsYouDot } from './AgentAvatar'
 import type { AgentEntry } from './model'
 
 function rowStatusKey(agent: AgentEntry): WebTranslationKey {
-  if (agent.needsYou) return 'agents.row.status.waiting'
-  if (agent.lifecycle === 'running' || agent.lifecycle === 'queued') return 'agents.status.working'
+  if (agent.needsYou || agent.waiting) return 'agents.row.status.waiting'
+  if (agent.lifecycle === 'queued') return 'agents.status.queued'
+  if (agent.lifecycle === 'running') return 'agents.status.working'
   if (agent.lifecycle === 'done') return 'agents.row.status.completed'
   if (agent.lifecycle === 'failed') return 'agents.status.failed'
   if (agent.lifecycle === 'interrupted') return 'agents.row.status.interrupted'

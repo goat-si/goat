@@ -1,5 +1,7 @@
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { matchesThreadParent, resolveLauncherOwnerKey, threadKey } from "../host/threadIdentity.ts";
+import { childLifecycle } from "./lineageStatus.ts";
+import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 import { nativeRunKey, type AgentEntry } from "./model.ts";
 
 export interface WorkerNode {
@@ -16,6 +18,26 @@ export function isDelegatedChild(card: ThreadCard, parentKey: string, cards: Rea
 }
 
 export const isSubagent = (card?: ThreadCard) => !card || !!card.parent || card.launchedBy?.via === "delegate_task";
+
+export function cardAgent(child: ThreadCard, parentThreadId: string): AgentEntry {
+  const archived = child.archivedAt !== null;
+  const activeRunId = child.activeRunId ?? null;
+  const updatedMs = Date.parse(child.updatedAt);
+  const remotePeerLabel = child.machine?.name.trim() || child.machine?.nodeId;
+  return {
+    key: `thread:${threadKey(child.id, child.machine)}`, origin: "app_owned", parentThreadId,
+    childThreadId: child.id, viewThreadId: threadKey(child.id, child.machine), itemId: null, runId: activeRunId,
+    driver: child.engine.providerInstanceId || null, subagentId: null, title: child.title, task: null,
+    providerInstanceId: child.engine.providerInstanceId, model: child.engine.modelSelection.model, effort: null,
+    lifecycle: childLifecycle(child),
+    needsYou: !archived && cardNeedsYouCount(child) > 0,
+    createdAt: child.activeRunStartedAt ? Date.parse(child.activeRunStartedAt) : null,
+    updatedAt: Number.isFinite(updatedMs) ? updatedMs : null,
+    summary: child.latestAnswerExcerpt || null,
+    canOpen: true, canStop: false, canOpenDetail: isSubagent(child),
+    ...(remotePeerLabel ? { remotePeerLabel } : {}),
+  };
+}
 
 function buildThreadTree(
   root: ThreadCard,
@@ -34,7 +56,6 @@ function buildThreadTree(
       : launcher ? resolveLauncherOwnerKey(card, launcher, cards, localNodeId) : null;
     if (!parent) continue;
     const launched = !isSubagent(card);
-    if (launched && card.archivedAt !== null) continue;
     if (!card.parent && !launched) {
       if (!isDelegatedChild(card, parent, cards, localNodeId)) continue;
     } else if (!matchesThreadParent(card, parent, cards, {

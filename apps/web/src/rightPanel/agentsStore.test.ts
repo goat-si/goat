@@ -17,6 +17,9 @@ it('keeps one tab, updates selection, and closes and reopens it', () => {
   state = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref)
   expect(state.surfaces).toEqual([{ id: 'agents', kind: 'agents' }])
   expect(state.isOpen).toBe(true)
+  store.openAgents(ref, undefined, undefined, true)
+  store.openAgents(ref, undefined, undefined, true)
+  expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).surfaces).toEqual([{ id: 'agents', kind: 'agents', history: true, selectionRevision: 2 }])
 })
 
 it('keeps valid persisted agents and rejects invalid identities', () => {

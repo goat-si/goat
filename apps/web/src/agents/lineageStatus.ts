@@ -33,8 +33,9 @@ function lineageStatus(lifecycle: AgentLifecycle): string {
 
 export function cardLineageStatus(card: ThreadCard, agent?: AgentEntry): string {
   if (card.fenced || card.workspace?.preparation === "failed" || (card.status === "failed" && !card.activeRunId)) return "failed";
-  if (card.archivedAt === null && (card.status === "waiting" || cardNeedsYouCount(card) > 0)) return "waiting";
   const current = childLifecycle(card);
+  if (card.status === "idle" && (current === "interrupted" || current === "done" || current === "failed")) return lineageStatus(current);
+  if (card.archivedAt === null && (card.status === "waiting" || cardNeedsYouCount(card) > 0)) return "waiting";
   if (current === "unknown" && card.archivedAt === null && !card.latestRunOutcome && agent) return agentLineageStatus(agent);
   return lineageStatus(current);
 }

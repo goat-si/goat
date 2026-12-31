@@ -9,15 +9,14 @@ import { useCloseThreadDetails } from "../details/V1ThreadDetailsPopover";
 import { useOptionalHostClient } from "../host/HostProvider";
 import { MergeBackControl } from "./MergeBackControl";
 import { resolveLauncherOwnerKey, threadKey } from "../host/threadIdentity.ts";
-import { workerTree, isSubagent } from "./workerTree.ts";
+import { cardAgent, workerTree, isSubagent } from "./workerTree.ts";
 import { useLocalNodeId } from "../state/fleetSnapshot.ts";
 import { useWebT } from "../i18n/index.ts";
-import { agentLineageStatus, cardLineageStatus, childLifecycle, lineageStatusLabel } from "./lineageStatus.ts";
+import { agentLineageStatus, cardLineageStatus, lineageStatusLabel } from "./lineageStatus.ts";
 import { useProviderEntries } from "../providers/context";
 import { useAgents } from "./useAgents";
 import { agentName as agentTitleName } from "./agentTitle";
 import type { AgentEntry } from "./model";
-import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 import { V1AgentProviderIcon } from "./V1AgentInlineRow";
 import { V1AgentTimeLabel } from "./V1AgentTimeLabel";
 import { ThreadDetailsSection } from "../components/chat/ThreadDetailsSection";
@@ -349,38 +348,6 @@ function NeedsYouDot() {
   );
 }
 
-function cardToFallbackAgentEntry(child: ThreadCard, parentThreadId: string): AgentEntry {
-  const archived = child.archivedAt !== null;
-  const activeRunId = child.activeRunId ?? null;
-  const updatedMs = Date.parse(child.updatedAt);
-  const remotePeerLabel = readDelegatedFrom(child) !== null ? peerLabelOf(child) : null;
-  return {
-    key: `thread:${threadKey(child.id, child.machine)}`,
-    origin: "app_owned",
-    parentThreadId,
-    childThreadId: child.id,
-    viewThreadId: threadKey(child.id, child.machine),
-    itemId: null,
-    runId: activeRunId,
-    driver: child.engine.providerInstanceId || null,
-    subagentId: null,
-    title: child.title,
-    task: null,
-    providerInstanceId: child.engine.providerInstanceId,
-    model: child.engine.modelSelection.model,
-    effort: null,
-    lifecycle: childLifecycle(child),
-    needsYou: !archived && cardNeedsYouCount(child) > 0,
-    createdAt: null,
-    updatedAt: Number.isFinite(updatedMs) ? updatedMs : null,
-    summary: child.latestAnswerExcerpt || null,
-    canOpen: true,
-    canStop: !archived && !child.fenced && Boolean(activeRunId),
-    canOpenDetail: true,
-    ...(remotePeerLabel ? { remotePeerLabel } : {}),
-  };
-}
-
 function AgentPeerPill({ label }: { readonly label: string | null | undefined }) {
   if (!label) return null;
   return (
@@ -407,7 +374,7 @@ function ActiveAgentRow({
   const t = useWebT();
   const name = agentTitleName(agent, index);
   const driver = provider?.driver ?? agent.driver ?? agent.providerInstanceId ?? null;
-  const dotStatus = agent.needsYou ? "waiting" : agent.lifecycle === "queued" ? "queued" : "running";
+  const dotStatus = agentLineageStatus(agent);
   return (
     <li className="group relative flex h-8 items-center rounded-lg" data-lineage-active-agent={agent.key}>
       <ThreadDetailsControl
@@ -432,13 +399,13 @@ function ActiveAgentRow({
             <NeedsYouDot />
             <span>{t("agents.status.needsYou")}</span>
           </span>
-        ) : agent.lifecycle === "running" && agent.createdAt !== null ? (
+        ) : !agent.waiting && agent.lifecycle === "running" && agent.createdAt !== null ? (
           <span className="shrink-0 text-xs font-normal tabular-nums text-muted-foreground">
             <V1AgentTimeLabel startedAt={agent.createdAt} live />
           </span>
         ) : (
           <span className="shrink-0 text-xs text-muted-foreground">
-            {t(agent.lifecycle === "queued" ? "agents.status.queued" : "lineage.status.running")}
+            {lineageStatusLabel(dotStatus, t)}
           </span>
         )}
       </ThreadDetailsControl>
@@ -508,7 +475,7 @@ function lineageRows(card: ThreadCard, cards: Readonly<Record<string, ThreadCard
   const threadId = threadKey(card.id, card.machine);
   const direct = workerTree(card, cards, [], localNodeId).children;
   const launchedRows: LaunchedRow[] = direct.flatMap(({ card: child, key }) =>
-    child && !isSubagent(child) ? [{
+    child && !child.archivedAt && !isSubagent(child) ? [{
       threadId: key, title: child.title || child.id, status: cardLineageStatus(child),
       updatedAt: child.updatedAt, unread: child.unread === true,
     }] : [],
@@ -521,7 +488,7 @@ function lineageRows(card: ThreadCard, cards: Readonly<Record<string, ThreadCard
   });
   const known = new Set(subagentEntries.map(childKey));
   for (const { card: child, key } of direct) {
-    if (child && isSubagent(child) && !known.has(key)) subagentEntries.push(cardToFallbackAgentEntry(child, threadId));
+    if (child && isSubagent(child) && !known.has(key)) subagentEntries.push(cardAgent(child, threadId));
   }
   return { launchedRows, subagentEntries };
 }
@@ -613,8 +580,8 @@ export function V1AgentsDetailsSection({
     close();
   };
 
-  const openAgentAndClose = (agentKey?: string) => {
-    useRightPanelStore.getState().openAgents(rightPanelThreadRef(threadId), agentKey);
+  const openAgentAndClose = (agentKey?: string, history?: boolean) => {
+    useRightPanelStore.getState().openAgents(rightPanelThreadRef(threadId), agentKey, undefined, history);
     close();
   };
 
@@ -625,7 +592,7 @@ export function V1AgentsDetailsSection({
       headingId="thread-details-lineage-heading"
       title={runningCount > 0 ? webT("lineage.titleRunning", { count: runningCount }) : webT("lineage.title")}
       actions={
-        subagentEntries.length > 0 ? (
+        subagentEntries.length + launchedRows.length + heldLaunches.count > 0 ? (
           <button
             type="button"
             data-lineage-open-agents=""
@@ -782,7 +749,7 @@ export function V1AgentsDetailsSection({
             part="primary"
             aria-label={webT("lineage.openPreviousAria")}
             data-lineage-previous-open=""
-            onClick={() => openAgentAndClose()}
+            onClick={() => openAgentAndClose(undefined, true)}
           >
             <HistoryIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
             <span className={cn(THREAD_DETAILS_PANEL_LABEL_CLASS, "min-w-0 flex-1 truncate")}>
@@ -855,7 +822,7 @@ export function V1AgentsDetailsSection({
                           (candidate) => candidate.instanceId === agent.providerInstanceId,
                         ) ?? null
                       }
-                      onSelect={() => openAgentAndClose(agent.key)}
+                      onSelect={() => openAgentAndClose(agent.key, true)}
                     />
                   ))}
                 </ul>

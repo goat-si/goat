@@ -602,9 +602,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             boardBadge: (id: string) => <Suspense fallback={null}><LazyBoard part="count" placement="tab" id={id} client={client} threadId={selected.id} machine={selected.machine} /></Suspense>,
             boardChip: <Suspense fallback={null}><LazyBoard part="count" placement="chip" client={client} threadId={selected.id} machine={selected.machine} onOpen={() => openThreadBoard(ui.threadId)} /></Suspense>,
           } : {})}
-          agentsSurface={ui.threadId === null ? undefined : (key, revision, sourceThreadId) => {
+          agentsSurface={ui.threadId === null ? undefined : (key, revision, sourceThreadId, history) => {
             const threadId = sourceThreadId ?? ui.threadId;
-            return threadId === null ? null : <Suspense fallback={null}><LazyAgentsPanel key={threadId} threadId={threadId} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={openFromThread} onOpenAgent={(agent) => openAgent(agent, sourceThreadId)} /></Suspense>;
+            return threadId === null ? null : <Suspense fallback={null}><LazyAgentsPanel key={threadId} threadId={threadId} client={client} selectedAgentKey={key} selectionRevision={revision} history={history} onOpenThreadKey={openThreadKey} onOpenThread={openFromThread} onOpenAgent={(agent) => openAgent(agent, sourceThreadId)} /></Suspense>;
           }}
           onAsk={threadComposer && jobId === null && cloudRef === null ? (page) => threadComposer.insert(askText(page)) : undefined}
           sideChat={sideChatAvailable ? (id: string) => (
