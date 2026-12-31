@@ -1219,8 +1219,7 @@ async fn a_checked_click_reads_its_state_back_and_retries_once() {
     let mut value = value.unwrap();
     let states = ["pressed", "checked", "suspected_noop"].map(|key| value[key].take());
     assert_eq!(states, [json!(true), json!(false), json!(true)]);
-    let once = read_until(&port, &tab, "never:2").await;
-    assert!(once, "one retry, no more");
+    assert!(read_until(&port, &tab, "never:2").await);
     port.shutdown().await;
 }
 
