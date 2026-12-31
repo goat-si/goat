@@ -1,11 +1,9 @@
 {
-  "lineage.workerGraph": "Agentengraph",
-  "lineage.orchestrator": "Orchestrator",
-  "lineage.launchError": "Gestartete Threads konnten nicht geladen werden.",
   "lineage.collapsePreviousAria": "Liste früherer Agenten einklappen",
   "lineage.doneCount": "{count} fertig",
   "lineage.expandPreviousAria": "Liste früherer Agenten ausklappen",
   "lineage.labelTitle": "{label}: {title}",
+  "lineage.launchError": "Gestartete Threads konnten nicht geladen werden.",
   "lineage.launched.collapseAria": "Liste gestarteter Threads einklappen ({summary})",
   "lineage.launched.expandAria": "Liste gestarteter Threads ausklappen ({summary})",
   "lineage.launched.openAria": "Gestarteten Thread öffnen: {title}",
@@ -20,6 +18,7 @@
   "lineage.openPreviousAgentAria": "Früheren Agenten öffnen: {name}",
   "lineage.openPreviousAria": "Frühere Agenten im rechten Bereich öffnen",
   "lineage.openRunningAgentAria": "Laufenden Agenten öffnen: {name}",
+  "lineage.orchestrator": "Orchestrator",
   "lineage.previousAgents": "Frühere Agenten",
   "lineage.previousListAria": "Liste früherer Agenten",
   "lineage.promotedFrom": "Hochgestuft aus",
@@ -31,5 +30,7 @@
   "lineage.title": "Herkunft",
   "lineage.titleRunning": "Herkunft · {count} aktiv",
   "lineage.totalCount": "{count} insgesamt",
-  "lineage.unavailableAria": "{label} (nicht verfügbar)"
+  "lineage.unavailableAria": "{label} (nicht verfügbar)",
+  "lineage.workerError": "Die Agenten konnten nicht geladen werden.",
+  "lineage.workerGraph": "Agentengraph"
 }

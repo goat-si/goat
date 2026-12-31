@@ -103,7 +103,11 @@ export function projectionEqual(a: AgentProjection, b: AgentProjection): boolean
 function flatEqual(a: object, b: object): boolean {
   const ka = Object.keys(a)
   if (ka.length !== Object.keys(b).length) return false
-  return ka.every((k) => Object.is((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]))
+  return ka.every((k) => {
+    const left = (a as Record<string, unknown>)[k], right = (b as Record<string, unknown>)[k]
+    return Object.is(left, right) || (k === 'itemAliases' && Array.isArray(left) && Array.isArray(right) &&
+      left.length === right.length && left.every((id, i) => id === right[i]))
+  })
 }
 
 export class AgentProjectionStore {

@@ -3,7 +3,14 @@ import type { UiState } from "./ui-state/uiState.ts";
 import { threadKey } from "./host/threadIdentity.ts";
 
 const base: Partial<UiState> = { mode: "bots", botId: "reviewer", sidebarOpen: true, panelOpen: true, panelThreadId: null, pinned: ["main", "ci", "release"], railBots: [] };
+const threadDetailsScenes = new Map<string, Partial<UiState>>([
+  ["pr-watch", { ...base, mode: "threads", threadId: "t-billing", panelOpen: false }],
+  ["worker-graph", { mode: "threads", threadId: "t-atlas", panelOpen: false }],
+]);
+
 export function sceneUi(scene: string): Partial<UiState> {
+  const details = threadDetailsScenes.get(scene);
+  if (details) return { ...details };
   switch (scene) {
     case "2R-1": case "1KL4-1": case "1FKW-0": return base;
     case "FF-1": return { ...base, sidebarOpen: false };
@@ -35,8 +42,6 @@ export function sceneUi(scene: string): Partial<UiState> {
     case "settings-channels": return { ...base, mode: "settings", settingsPath: "/settings/channels", settingsSearch: {} };
     // Settings > Storage with the host's folder measurement (measure_storage).
     case "storage-measure": return { ...base, mode: "settings", settingsPath: "/settings/storage", settingsSearch: {} };
-    // The billing thread with a linked pull request (watch toggle in its PR popover).
-    case "pr-watch": return { ...base, mode: "threads", threadId: "t-billing", panelOpen: false };
     // #4245 verification scenes (not boards): Settings > Appearance; the Reviewer bot with a long table-and-code answer.
     case "settings-appearance": return { ...base, mode: "settings", settingsPath: "/settings/appearance", settingsSearch: {} };
     case "bot-long-answer": case "bot-reply-group": return base;

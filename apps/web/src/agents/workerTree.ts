@@ -1,6 +1,6 @@
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { matchesThreadParent, resolveLauncherOwnerKey, threadKey } from "../host/threadIdentity.ts";
-import type { AgentEntry } from "./model.ts";
+import { nativeRunKey, type AgentEntry } from "./model.ts";
 
 export interface WorkerNode {
   key: string;
@@ -9,12 +9,11 @@ export interface WorkerNode {
   children: WorkerNode[];
 }
 
-export function workerTree(
+function buildThreadTree(
   root: ThreadCard,
   cards: Readonly<Record<string, ThreadCard>>,
-  entries: readonly AgentEntry[],
   localNodeId: string | null,
-): WorkerNode {
+) {
   const rootKey = threadKey(root.id, root.machine);
   const tree: WorkerNode = { key: rootKey, card: root, children: [] };
   const children = new Map<string, WorkerNode[]>();
@@ -42,13 +41,26 @@ export function workerTree(
     node.children = children.get(node.key) ?? [];
     for (const child of node.children) reachable.set(child.key, child);
   }
+  return { tree, reachable };
+}
 
+export function workerTree(
+  root: ThreadCard,
+  cards: Readonly<Record<string, ThreadCard>>,
+  entries: readonly AgentEntry[],
+  localNodeId: string | null,
+): WorkerNode {
+  const { tree, reachable } = buildThreadTree(root, cards, localNodeId);
   const native = new Map<string, WorkerNode>();
-  const byItem = new Map<string, WorkerNode>();
-  const byTask = new Map<string, WorkerNode>();
-  const scope = (agent: AgentEntry, id: string) => JSON.stringify([agent.driver, agent.runId, id]);
+  const byItem = new Map<string, WorkerNode | null>();
+  const byTask = new Map<string, WorkerNode | null>();
+  const scope = (agent: AgentEntry, id: string) => nativeRunKey(agent.driver, agent.runId, id);
+  const index = (map: Map<string, WorkerNode | null>, key: string, node: WorkerNode) => {
+    const previous = map.get(key);
+    map.set(key, previous === undefined || previous === node ? node : null);
+  };
   for (const agent of entries) {
-    if (agent.parentThreadId !== rootKey) continue;
+    if (agent.parentThreadId !== tree.key) continue;
     if (agent.origin === "app_owned") {
       const node = reachable.get(agent.viewThreadId ?? agent.childThreadId ?? "");
       if (node && node !== tree) node.agent = agent;
@@ -58,14 +70,16 @@ export function workerTree(
     const linked = child ? reachable.get(child) : undefined;
     const node = linked ?? { key: agent.key, agent, children: [] };
     native.set(agent.key, node);
-    if (agent.itemId) byItem.set(scope(agent, agent.itemId), node);
-    if (agent.subagentId) byTask.set(scope(agent, agent.subagentId), node);
+    if (agent.itemId) index(byItem, scope(agent, agent.itemId), node);
+    for (const id of agent.itemAliases ?? []) index(byItem, scope(agent, id), node);
+    if (agent.subagentId) index(byTask, scope(agent, agent.subagentId), node);
   }
   const parents = new Map<WorkerNode, WorkerNode>();
   for (const node of native.values()) {
     const agent = node.agent;
     if (node.card || !agent) continue;
-    const parent = (agent.workflowKey && native.get(agent.workflowKey))
+    const workflow = agent.workflowKey ? native.get(agent.workflowKey) : undefined;
+    const parent = (workflow?.agent?.driver === agent.driver && workflow.agent.runId === agent.runId && workflow)
       || (agent.parentTaskId && byTask.get(scope(agent, agent.parentTaskId)))
       || (agent.parentItemId && byItem.get(scope(agent, agent.parentItemId)));
     if (parent) {

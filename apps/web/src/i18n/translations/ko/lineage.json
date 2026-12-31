@@ -1,11 +1,9 @@
 {
-  "lineage.workerGraph": "워커 그래프",
-  "lineage.orchestrator": "오케스트레이터",
-  "lineage.launchError": "시작한 스레드를 불러오지 못했습니다.",
   "lineage.collapsePreviousAria": "이전 에이전트 목록 접기",
   "lineage.doneCount": "완료 {count}개",
   "lineage.expandPreviousAria": "이전 에이전트 목록 펼치기",
   "lineage.labelTitle": "{label}: {title}",
+  "lineage.launchError": "시작한 스레드를 불러오지 못했습니다.",
   "lineage.launched.collapseAria": "시작한 스레드 목록 접기 ({summary})",
   "lineage.launched.expandAria": "시작한 스레드 목록 펼치기 ({summary})",
   "lineage.launched.openAria": "시작한 스레드 열기: {title}",
@@ -20,6 +18,7 @@
   "lineage.openPreviousAgentAria": "이전 에이전트 열기: {name}",
   "lineage.openPreviousAria": "오른쪽 패널에서 이전 에이전트 열기",
   "lineage.openRunningAgentAria": "실행 중인 에이전트 열기: {name}",
+  "lineage.orchestrator": "오케스트레이터",
   "lineage.previousAgents": "이전 에이전트",
   "lineage.previousListAria": "이전 에이전트 목록",
   "lineage.promotedFrom": "승격 원본",
@@ -31,5 +30,7 @@
   "lineage.title": "계보",
   "lineage.titleRunning": "계보 · 실행 중 {count}개",
   "lineage.totalCount": "총 {count}개",
-  "lineage.unavailableAria": "{label} (볼 수 없음)"
+  "lineage.unavailableAria": "{label} (볼 수 없음)",
+  "lineage.workerError": "에이전트를 불러오지 못했습니다.",
+  "lineage.workerGraph": "워커 그래프"
 }

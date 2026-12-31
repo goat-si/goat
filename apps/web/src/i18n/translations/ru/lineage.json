@@ -1,11 +1,9 @@
 {
-  "lineage.workerGraph": "Граф агентов",
-  "lineage.orchestrator": "Оркестратор",
-  "lineage.launchError": "Не удалось загрузить запущенные ветки.",
   "lineage.collapsePreviousAria": "Свернуть список предыдущих агентов",
   "lineage.doneCount": "Готово: {count}",
   "lineage.expandPreviousAria": "Развернуть список предыдущих агентов",
   "lineage.labelTitle": "{label}: {title}",
+  "lineage.launchError": "Не удалось загрузить запущенные ветки.",
   "lineage.launched.collapseAria": "Свернуть список запущенных тредов ({summary})",
   "lineage.launched.expandAria": "Развернуть список запущенных тредов ({summary})",
   "lineage.launched.openAria": "Открыть запущенный тред: {title}",
@@ -20,6 +18,7 @@
   "lineage.openPreviousAgentAria": "Открыть предыдущего агента: {name}",
   "lineage.openPreviousAria": "Открыть предыдущих агентов на правой панели",
   "lineage.openRunningAgentAria": "Открыть работающего агента: {name}",
+  "lineage.orchestrator": "Оркестратор",
   "lineage.previousAgents": "Предыдущие агенты",
   "lineage.previousListAria": "Список предыдущих агентов",
   "lineage.promotedFrom": "Повышено из",
@@ -31,5 +30,7 @@
   "lineage.title": "Происхождение",
   "lineage.titleRunning": "Происхождение · выполняется: {count}",
   "lineage.totalCount": "Всего: {count}",
-  "lineage.unavailableAria": "{label} (недоступно)"
+  "lineage.unavailableAria": "{label} (недоступно)",
+  "lineage.workerError": "Не удалось загрузить агентов.",
+  "lineage.workerGraph": "Граф агентов"
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { blankCard, item } from '../host/fakeHost.ts'
+import { blankCard, item, line } from '../host/fakeHost.ts'
 import { apply, emptyState, emptyThread } from '../host/store.ts'
 import type { NativeAgentRecord, RecoveredNativeSnapshot } from './model.ts'
 import { workerTree } from './workerTree.ts'
@@ -12,6 +12,36 @@ const state = () => ({ ...emptyState(), cardsCaughtUp: true, threads: { p: { ...
 const project = (s: ReturnType<typeof state>, recoveredNative: RecoveredNativeSnapshot, running?: { epoch: string; items: Record<string, ReturnType<typeof item>> }) => projectAgents({ state: s, parentThreadId: 'p', recoveredNative, ...(running ? { running } : {}) })
 
 describe('projectAgents', () => {
+  it('keeps children under a native spawn through a live wait and its completion', () => {
+    const root = { ...blankCard('p', 'user', 'Root', at, { botId: null, parent: null, model: 'm', cwd: '/' }), epoch: 'e', activeRunId: 'r' }
+    const s = { ...state(), cards: { p: root } }
+    const spawn = item('p', 'r', 'spawn', at, { type: 'subagent', origin: 'provider_native', driver: 'd', subagentId: 's',
+      providerInstanceId: 'p', childThreadId: null, prompt: 'task', result: null })
+    const wait = { ...spawn, id: 'wait', ordinal: 2 }
+    const done = (seq: number, value: typeof spawn) => line(seq, at, { type: 'item.completed', runId: 'r', engineLocator: null, item: value })
+    const child = { ...spawn, subagentId: 'child', id: 'c', parentItemId: 'spawn' }
+    s.threads.p.lines.push(done(1, spawn), done(2, child))
+    const tree = (running?: Parameters<typeof project>[2]) => workerTree(root, s.cards, project(s, snapshot([]), running).entries, null)
+    expect(tree({ epoch: 'e', items: { wait: { ...wait, status: 'running' } } }).children).toMatchObject([
+      { agent: { itemId: 'wait', lifecycle: 'running' }, children: [{ agent: { subagentId: 'child' } }] },
+    ])
+    s.threads.p.lines.push(done(3, wait))
+    expect(tree().children).toMatchObject([{ agent: { itemId: 'wait', lifecycle: 'done' }, children: [{ agent: { subagentId: 'child' } }] }])
+  })
+  it('only resolves a unique item owner in the same driver, run and machine', () => {
+    const root = blankCard('p', 'user', 'Root', at, { botId: null, parent: null, model: 'm', cwd: '/' })
+    const child = record({ subagentId: 'child', itemId: 'c', parentItemId: 'spawn' })
+    const parent = record({ firstItemId: 'spawn', itemId: 'wait', lastSeq: 3 })
+    const entries = (...parents: NativeAgentRecord[]) => project(state(), snapshot([child, ...parents])).entries
+    const nested = (list: ReturnType<typeof entries>) => workerTree(root, { p: root }, list, null).children
+      .filter(node => node.children.length).map(node => node.agent?.subagentId)
+    const reused = record({ subagentId: 'second', itemId: 'spawn' })
+    expect(nested(entries(parent, { ...reused, driver: 'other' }, { ...reused, runId: 'other' }))).toEqual(['s'])
+    expect(nested(entries(parent, reused))).toEqual([])
+    expect(nested(entries(reused, parent))).toEqual([])
+    expect(nested(entries({ ...parent, runId: 'old' }, record({ itemId: 'new', lastSeq: 4 })))).toEqual([])
+    expect(nested(entries(parent).map(e => e.subagentId === 's' ? { ...e, parentThreadId: ':remote:["peer","p"]' } : e))).toEqual([])
+  })
   it('nests historical subagents by item within a run and retains orphaned and cyclic workers', () => {
     const root = blankCard('p', 'user', 'Root', at, { botId: null, parent: null, model: 'm', cwd: '/' })
     const projection = project(state(), snapshot([

@@ -17,9 +17,17 @@ import { sideChatOpensWorld } from "./demoSideChatOpens.ts";
 import { withSlackConversations } from "./demoSlackActivity.ts";
 import { withOrchestration } from "./demoOrchestration.ts";
 import { withQuoteReply } from "./demoQuoteReply.ts";
+import { workerGraphWorld } from "./demoWorkerGraph.ts";
 import { withWorkflow } from "./demoWorkflow.ts";
 import { DEMO_NOW, demoWorld, withUnreadCompletion, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withArtifactCalls, withBotFileLinks, withBotNoReply, withBotReplyGroup, withRemoteProjectScripts, withSurfaceUseChips, withWorktreeCleanup, withWorktreeHandoff, withWorktreeRestore, withCodexHooksNotice, REMOTE_SCRIPTS_MACHINE } from "./demoWorld.ts";
 import type { HostContextValue } from "./HostProvider.tsx";
+
+const standaloneWorlds = new Map([
+  ["side-chat-opens", sideChatOpensWorld],
+  ["artifact-links", artifactLinksWorld],
+  ["link-parity", linkParityWorld],
+  ["worker-graph", workerGraphWorld],
+]);
 
 /** The fake host for `fakeScene` (a `?fake=` value), or the prototype demo when it is null. */
 export function createDemoHost(params: URLSearchParams, fakeScene: string | null): HostContextValue {
@@ -36,16 +44,13 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
     : scene === "bot-reply-group" ? withBotReplyGroup(demoWorld())
     : scene === "bot-file-links" ? withBotFileLinks(demoWorld())
     : scene === "bot-file-links-remote" ? withBotFileLinks(demoWorld(), REMOTE_SCRIPTS_MACHINE)
-    : scene === "side-chat-opens" ? sideChatOpensWorld()
-    : scene === "artifact-links" ? artifactLinksWorld()
-    : scene === "link-parity" ? linkParityWorld()
     : scene === "bot-no-reply" ? withBotNoReply(demoWorld())
     : scene === "quote-reply" || scene === "quote-reply-thread" ? withQuoteReply(demoWorld())
     : scene === "bot-slack-activity" ? withSlackConversations(demoWorld())
     : scene === "remote-project-scripts" ? withRemoteProjectScripts(demoWorld())
     : scene === "remote-project-scripts-outdated" ? withRemoteProjectScripts(demoWorld(), "outdated")
     : scene === "sidebar-sections" ? withUnreadCompletion(demoWorld())
-    : scene === "agents-running" ? withRunningSubagents(demoWorld()) : demoWorld();
+    : scene === "agents-running" ? withRunningSubagents(demoWorld()) : (standaloneWorlds.get(scene) ?? demoWorld)();
   // Scenes freeze the boards' clock so times read as on the boards; the prototype demo keeps real time.
   const frozen = fakeScene !== null;
   // Providers of Paper board 1PBB-2 (fakeProviders.ts); demo flows only, never a real provider.

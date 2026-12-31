@@ -1,11 +1,9 @@
 {
-  "lineage.workerGraph": "Graphe des agents",
-  "lineage.orchestrator": "Orchestrateur",
-  "lineage.launchError": "Impossible de charger les fils lancés.",
   "lineage.collapsePreviousAria": "Réduire la liste des agents précédents",
   "lineage.doneCount": "{count} terminés",
   "lineage.expandPreviousAria": "Développer la liste des agents précédents",
   "lineage.labelTitle": "{label} : {title}",
+  "lineage.launchError": "Impossible de charger les fils lancés.",
   "lineage.launched.collapseAria": "Réduire la liste des fils lancés ({summary})",
   "lineage.launched.expandAria": "Développer la liste des fils lancés ({summary})",
   "lineage.launched.openAria": "Ouvrir le fil lancé : {title}",
@@ -20,6 +18,7 @@
   "lineage.openPreviousAgentAria": "Ouvrir l’agent précédent : {name}",
   "lineage.openPreviousAria": "Ouvrir les agents précédents dans le panneau de droite",
   "lineage.openRunningAgentAria": "Ouvrir l’agent en cours : {name}",
+  "lineage.orchestrator": "Orchestrateur",
   "lineage.previousAgents": "Agents précédents",
   "lineage.previousListAria": "Liste des agents précédents",
   "lineage.promotedFrom": "Promu depuis",
@@ -31,5 +30,7 @@
   "lineage.title": "Lignée",
   "lineage.titleRunning": "Lignée · {count} en cours",
   "lineage.totalCount": "{count} au total",
-  "lineage.unavailableAria": "{label} (indisponible)"
+  "lineage.unavailableAria": "{label} (indisponible)",
+  "lineage.workerError": "Impossible de charger les agents.",
+  "lineage.workerGraph": "Graphe des agents"
 }

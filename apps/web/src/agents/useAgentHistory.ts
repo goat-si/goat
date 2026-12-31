@@ -8,13 +8,13 @@ export function useAgentHistory(client: HostClient, threadId: string) {
   const recoveryRef = useRef<AgentHistoryRecovery | null>(null);
   useEffect(() => {
     setError(null);
-    const recovery = new AgentHistoryRecovery(client, threadId, (e) => setError(e.message));
+    const recovery = new AgentHistoryRecovery(client, threadId, (e) => setError(e.message), () => setError(null));
     recoveryRef.current = recovery;
     recovery.start();
     return () => { recoveryRef.current = null; recovery.close(); };
   }, [client, threadId]);
   return {
     error: error ? localizeHostError(error) : error,
-    retry: () => { setError(null); recoveryRef.current?.retry(); },
+    retry: () => recoveryRef.current?.retry(),
   };
 }

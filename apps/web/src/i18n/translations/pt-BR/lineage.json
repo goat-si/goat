@@ -1,11 +1,9 @@
 {
-  "lineage.workerGraph": "Grafo de agentes",
-  "lineage.orchestrator": "Orquestrador",
-  "lineage.launchError": "Não foi possível carregar as conversas iniciadas.",
   "lineage.collapsePreviousAria": "Recolher a lista de agentes anteriores",
   "lineage.doneCount": "{count} concluídos",
   "lineage.expandPreviousAria": "Expandir a lista de agentes anteriores",
   "lineage.labelTitle": "{label}: {title}",
+  "lineage.launchError": "Não foi possível carregar as conversas iniciadas.",
   "lineage.launched.collapseAria": "Recolher a lista de conversas iniciadas ({summary})",
   "lineage.launched.expandAria": "Expandir a lista de conversas iniciadas ({summary})",
   "lineage.launched.openAria": "Abrir conversa iniciada: {title}",
@@ -20,6 +18,7 @@
   "lineage.openPreviousAgentAria": "Abrir agente anterior: {name}",
   "lineage.openPreviousAria": "Abrir Agentes anteriores no painel direito",
   "lineage.openRunningAgentAria": "Abrir agente em execução: {name}",
+  "lineage.orchestrator": "Orquestrador",
   "lineage.previousAgents": "Agentes anteriores",
   "lineage.previousListAria": "Lista de agentes anteriores",
   "lineage.promotedFrom": "Promovida de",
@@ -31,5 +30,7 @@
   "lineage.title": "Linhagem",
   "lineage.titleRunning": "Linhagem · {count} em execução",
   "lineage.totalCount": "{count} no total",
-  "lineage.unavailableAria": "{label} (indisponível)"
+  "lineage.unavailableAria": "{label} (indisponível)",
+  "lineage.workerError": "Não foi possível carregar os agentes.",
+  "lineage.workerGraph": "Grafo de agentes"
 }

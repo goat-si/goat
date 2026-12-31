@@ -1,3 +1,5 @@
+import type { WorkflowRunSnapshot } from '@goat2/contracts-rs'
+
 export type AgentOrigin = 'app_owned' | 'provider_native'
 export type AgentLifecycle = 'queued' | 'running' | 'done' | 'failed' | 'interrupted' | 'unknown'
 
@@ -11,6 +13,7 @@ export interface AgentEntry {
   parentItemId?: string | null
   parentTaskId?: string
   itemId: string | null
+  itemAliases?: readonly string[]
   runId: string | null
   driver: string | null
   subagentId: string | null
@@ -48,6 +51,8 @@ export interface NativeAgentRecord {
   parentTaskId?: string
   itemId: string
   firstItemId?: string | undefined
+  itemAliases?: readonly string[]
+  workflow?: WorkflowRunSnapshot | undefined
   runId?: string | null
   ordinal?: number | null
   driver: string
@@ -63,6 +68,28 @@ export interface NativeAgentRecord {
   lastSeq: number
   firstAt: number
   lastAt: number
+}
+
+export const nativeRunKey = (driver: string | null, runId: string | null | undefined, id: string) =>
+  JSON.stringify([driver, runId, id])
+
+/** First item is thread-wide for request matching. Graph edges only use items of the selected run. */
+export class NativeItemAliases {
+  private readonly ids = new Map<string, Set<string>>()
+
+  add(record: NativeAgentRecord) {
+    const key = nativeRunKey(record.driver, record.runId, record.subagentId)
+    const ids = this.ids.get(key) ?? new Set<string>()
+    if (record.itemId) ids.add(record.itemId)
+    if (record.itemAliases) for (const id of record.itemAliases) ids.add(id)
+    else if (record.firstItemId) ids.add(record.firstItemId)
+    this.ids.set(key, ids)
+  }
+
+  of(record: NativeAgentRecord) {
+    const ids = this.ids.get(nativeRunKey(record.driver, record.runId, record.subagentId))
+    return ids ? [...ids].filter(id => id !== record.itemId) : []
+  }
 }
 
 export interface RecoveredNativeSnapshot {

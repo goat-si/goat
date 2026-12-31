@@ -15,6 +15,8 @@ import { rightPanelThreadRef } from "../rightPanel/V1ThreadRightPanel.tsx";
 import { WorkerGraph } from "./WorkerGraph.tsx";
 import { workerTree } from "./workerTree.ts";
 import { threadKey } from "../host/threadIdentity.ts";
+import { V1I18n } from "../i18n.tsx";
+import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover.tsx";
 import { V1AgentsDetailsSection } from "./V1AgentsDetailsSection.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -217,21 +219,33 @@ describe("Worker graph", () => {
     document.body.appendChild(container);
     const root = createRoot(container);
     cleanup = () => { act(() => root.unmount()); unwatch(); client.close(); container.remove(); };
-    act(() => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
-      <WorkerGraph card={card} threadId={card.id} onOpenThread={vi.fn()} />
+    await act(async () => root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+      <V1I18n><Popover defaultOpen>
+        <PopoverTrigger>Details</PopoverTrigger>
+        <PopoverPopup variant="panel" initialFocus={false}>
+          <WorkerGraph card={card} threadId={card.id} onOpenThread={vi.fn()} />
+        </PopoverPopup>
+      </Popover></V1I18n>
     </HostProvider>));
-    const toggle = container.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    const toggle = document.querySelector<HTMLButtonElement>('button[data-slot="dialog-trigger"][aria-haspopup="dialog"]')!;
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    click(toggle);
-    const region = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+    toggle.focus();
+    await act(async () => toggle.click());
+    const dialog = () => document.querySelector<HTMLElement>('[role="dialog"][data-slot="dialog-popup"]')!;
+    expect(document.getElementById(dialog().getAttribute("aria-labelledby")!)?.textContent).toBe("Worker graph");
+    await act(async () => { dialog().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(dialog()).toBeNull();
+    expect(document.activeElement).toBe(toggle);
+    await act(async () => toggle.click());
+    const region = dialog().querySelector<HTMLElement>('[role="region"][aria-label="Worker graph"]')!;
+    expect(region.tabIndex).toBe(0);
     await vi.waitFor(() => expect(region.textContent).toContain("Auditor"));
     const worker = region.querySelector<HTMLButtonElement>('button[title="Auditor"]')!;
     expect(worker.textContent).toContain("Done");
     worker.focus();
     expect(document.activeElement).toBe(worker);
-    click(worker);
+    await act(async () => worker.click());
     expect(selectedAgent(rightPanel(card.id))).toBe("native:graph:codex:audit");
-    click(toggle);
     expect(region.isConnected).toBe(false);
   });
 });

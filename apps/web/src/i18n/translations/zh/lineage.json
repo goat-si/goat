@@ -1,11 +1,9 @@
 {
-  "lineage.workerGraph": "工作节点图",
-  "lineage.orchestrator": "编排器",
-  "lineage.launchError": "无法加载已启动的线程。",
   "lineage.collapsePreviousAria": "收起之前的代理列表",
   "lineage.doneCount": "{count} 个已完成",
   "lineage.expandPreviousAria": "展开之前的代理列表",
   "lineage.labelTitle": "{label}：{title}",
+  "lineage.launchError": "无法加载已启动的线程。",
   "lineage.launched.collapseAria": "收起已启动线程列表（{summary}）",
   "lineage.launched.expandAria": "展开已启动线程列表（{summary}）",
   "lineage.launched.openAria": "打开已启动的线程：{title}",
@@ -20,6 +18,7 @@
   "lineage.openPreviousAgentAria": "打开之前的代理：{name}",
   "lineage.openPreviousAria": "在右侧面板中打开之前的代理",
   "lineage.openRunningAgentAria": "打开运行中的代理：{name}",
+  "lineage.orchestrator": "编排器",
   "lineage.previousAgents": "之前的代理",
   "lineage.previousListAria": "之前的代理列表",
   "lineage.promotedFrom": "提升自",
@@ -31,5 +30,7 @@
   "lineage.title": "谱系",
   "lineage.titleRunning": "谱系 · {count} 个运行中",
   "lineage.totalCount": "共 {count} 个",
-  "lineage.unavailableAria": "{label}（不可用）"
+  "lineage.unavailableAria": "{label}（不可用）",
+  "lineage.workerError": "无法加载智能体。",
+  "lineage.workerGraph": "工作节点图"
 }

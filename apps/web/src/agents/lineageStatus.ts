@@ -1,22 +1,42 @@
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { isFailedStartHold } from "../host/cardSelectors.ts";
 import type { useWebT, WebTranslationKey } from "../i18n/index.ts";
-import type { AgentEntry } from "./model.ts";
+import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
+import type { AgentEntry, AgentLifecycle } from "./model.ts";
 
 type Translate = ReturnType<typeof useWebT>;
 
-export function cardLineageStatus(card: ThreadCard): string {
-  if (card.fenced !== undefined && card.fenced !== null) return "failed";
-  if (card.workspace?.preparation === "failed") return "failed";
-  if (card.status === "failed") return "failed";
+export function agentLifecycle(status: string): AgentLifecycle {
+  switch (status) {
+    case "queued": return "queued";
+    case "pending": case "running": case "waiting": case "needs_you": return "running";
+    case "completed": return "done";
+    case "failed": return "failed";
+    case "cancelled": case "interrupted": case "interrupted_by_restart": case "stopped_by_person": return "interrupted";
+    default: return "unknown";
+  }
+}
+
+// The last answer can belong to an earlier run. Only the outcome or a child report settles this one.
+export function childLifecycle(card: ThreadCard, reported?: string | null): AgentLifecycle {
+  const outcome = card.latestRunOutcome ?? reported ?? "unknown";
+  if (card.archivedAt !== null) return agentLifecycle(outcome);
+  if (card.activeRunId) return "running";
   if (isFailedStartHold(card)) return "failed";
-  if (card.status === "needs_you" || card.needsYou !== null) return "waiting";
-  if (card.activeRunId || card.status === "running") return "running";
-  if (card.status === "queued") return "queued";
-  if (card.latestRunOutcome === "failed") return "failed";
-  if (card.latestRunOutcome === "interrupted") return "interrupted";
-  if (card.latestRunOutcome === "completed" || card.latestAnswerExcerpt.length > 0) return "completed";
-  return "idle";
+  if (card.status === "needs_you") return "unknown";
+  return agentLifecycle(card.status === "idle" ? outcome : card.status);
+}
+
+function lineageStatus(lifecycle: AgentLifecycle): string {
+  return lifecycle === "done" ? "completed" : lifecycle === "unknown" ? "idle" : lifecycle;
+}
+
+export function cardLineageStatus(card: ThreadCard, agent?: AgentEntry): string {
+  if (card.fenced || card.workspace?.preparation === "failed") return "failed";
+  if (card.archivedAt === null && cardNeedsYouCount(card) > 0) return "waiting";
+  const current = childLifecycle(card);
+  if (current === "unknown" && !card.latestRunOutcome && agent) return agentLineageStatus(agent);
+  return lineageStatus(current);
 }
 
 export function lineageStatusLabel(status: string, t: Translate): string {
@@ -31,19 +51,5 @@ export function lineageStatusLabel(status: string, t: Translate): string {
 }
 
 export function agentLineageStatus(agent: AgentEntry): string {
-  if (agent.needsYou) return "waiting";
-  switch (agent.lifecycle) {
-    case "running":
-      return "running";
-    case "queued":
-      return "queued";
-    case "done":
-      return "completed";
-    case "failed":
-      return "failed";
-    case "interrupted":
-      return "interrupted";
-    default:
-      return "idle";
-  }
+  return agent.needsYou ? "waiting" : lineageStatus(agent.lifecycle);
 }

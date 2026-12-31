@@ -6,10 +6,10 @@ import { deriveThreadCached } from '../host/HostProvider.tsx'
 import { threadKey, threadKeyParts } from '../host/threadIdentity.ts'
 import type { ThreadCard, TurnItem } from '../host/wire.ts'
 import { cardNeedsYouCount } from '../requests/needsYouCount.ts'
-import { isFailedStartHold } from '../host/cardSelectors.ts'
+import { agentLifecycle as lifecycle, childLifecycle } from './lineageStatus.ts'
 import { liveWorkDriver } from '@goat2/client/runtime/state/liveWork'
 import { nativeAgentKey, workflowAgentsOf } from './workflowAgents.ts'
-import type { AgentEntry, AgentLifecycle, AgentProjection, NativeAgentRecord, RecoveredNativeSnapshot } from './model.ts'
+import type { AgentEntry, AgentProjection, NativeAgentRecord, RecoveredNativeSnapshot } from './model.ts'
 
 const isRemoteDelegatedChildOf = (card: ThreadCard, parentThreadId: string): boolean => {
   if ((!card.machine && card.id === parentThreadId) || card.parent !== null) return false
@@ -29,16 +29,6 @@ const time = (value: string | null | undefined): number | null => {
   const result = Date.parse(value)
   return Number.isFinite(result) ? result : null
 }
-const lifecycle = (status: string): AgentLifecycle => {
-  switch (status) {
-    case 'queued': return 'queued'
-    case 'pending': case 'running': case 'waiting': case 'needs_you': return 'running'
-    case 'completed': return 'done'
-    case 'failed': return 'failed'
-    case 'cancelled': case 'interrupted': case 'interrupted_by_restart': case 'stopped_by_person': return 'interrupted'
-    default: return 'unknown'
-  }
-}
 const terminal = (status: string) => ['done', 'failed', 'interrupted'].includes(lifecycle(status))
 const keyOf = (driver: string, id: string) => JSON.stringify([driver, id])
 /** Earliest of two start times where 0 means unknown. */
@@ -48,6 +38,36 @@ function extendedChildCounts(value: { total: number; running: number } | undefin
   if (!value) return false
   const extra = value as Partial<ExtendedChildCounts>
   return typeof extra.needsYou === 'number' && typeof extra.failed === 'number' && typeof extra.done === 'number'
+}
+
+function mergeNativeRecord(old: NativeAgentRecord | undefined, record: NativeAgentRecord): NativeAgentRecord {
+  if (!old) return record
+  if (old.nativeKey === record.nativeKey && old.runId === record.runId && old.lastSeq === record.lastSeq
+    && (!old.itemId || !record.itemId || old.itemId === record.itemId)) {
+    return {
+      ...old,
+      parentItemId: old.parentItemId ?? record.parentItemId ?? null,
+      itemId: old.itemId || record.itemId,
+      firstItemId: old.firstItemId || record.firstItemId,
+      ordinal: old.ordinal ?? record.ordinal ?? null,
+      childThreadId: old.childThreadId ?? record.childThreadId,
+      title: old.title ?? record.title,
+      task: old.task ?? record.task,
+      provider: old.provider ?? record.provider,
+      model: old.model ?? record.model,
+      summary: old.summary ?? record.summary ?? null,
+      // A summary has log times, while the loaded item has run times. Keep the widest known span.
+      firstAt: earliest(old.firstAt, record.firstAt),
+      lastAt: Math.max(old.lastAt, record.lastAt),
+    }
+  }
+  const newer = isNewerSubagentRecord(
+    { lastSeq: old.lastSeq, updatedAtMs: old.lastAt, isTerminal: terminal(old.status) },
+    { lastSeq: record.lastSeq, updatedAtMs: record.lastAt, isTerminal: terminal(record.status) },
+  )
+  if (newer) return { ...record, firstItemId: old.firstItemId || record.firstItemId }
+  if (!old.firstItemId && record.firstItemId) return { ...old, firstItemId: record.firstItemId }
+  return old
 }
 
 export function projectAgents({ state, parentThreadId, recoveredNative, snapshotNative, running }: {
@@ -98,17 +118,11 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
     const archived = card.archivedAt !== null
     // C5-9: absent is unknown on old cards and no active run once the current store has refreshed them.
     const activeRunId = card.activeRunId
-    const status = archived ? card.latestRunOutcome ?? detail?.status ?? 'unknown'
-      : activeRunId ? 'running'
-      // A run whose engine could not start is a failed child, never one waiting on the person (failed-marks.md).
-      : isFailedStartHold(card) ? 'failed'
-      : card.status === 'needs_you' ? 'unknown'
-      : card.status === 'idle' ? card.latestRunOutcome ?? detail?.status ?? 'unknown' : card.status
     const remotePeerLabel = remote ? peerLabelOf(card) : null
     return { key: `thread:${threadKey(card.id, card.machine)}`, origin: 'app_owned', parentThreadId, childThreadId: card.id, viewThreadId: threadKey(card.id, card.machine), itemId: null, runId: activeRunId || null,
       driver: childDrivers.get(card.id) ?? (card.engine.providerInstanceId || null), subagentId: null,
       title: card.title, task: detail?.task ?? null, providerInstanceId: card.engine.providerInstanceId, model: card.engine.modelSelection.model,
-      effort: null, lifecycle: lifecycle(status), needsYou: !archived && cardNeedsYouCount(card) > 0, createdAt: detail?.at ?? null,
+      effort: null, lifecycle: childLifecycle(card, detail?.status), needsYou: !archived && cardNeedsYouCount(card) > 0, createdAt: detail?.at ?? null,
       updatedAt: time(card.updatedAt), summary: detail?.summary ?? card.latestAnswerExcerpt ?? null, canOpen: true, canStop: !archived && !card.fenced && !!activeRunId, canOpenDetail: true,
       ...(remotePeerLabel ? { remotePeerLabel } : {}) }
   }
@@ -135,25 +149,7 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
   const add = (record: NativeAgentRecord) => {
     if (!valid || record.epoch !== epoch) return
     const key = keyOf(record.driver, record.subagentId)
-    const old = candidates.get(key)
-    if (old && old.nativeKey === record.nativeKey && old.runId === record.runId && old.lastSeq === record.lastSeq
-      && (!old.itemId || !record.itemId || old.itemId === record.itemId)) {
-      candidates.set(key, { ...old, parentItemId: old.parentItemId ?? record.parentItemId ?? null, itemId: old.itemId || record.itemId, firstItemId: old.firstItemId || record.firstItemId,
-        ordinal: old.ordinal ?? record.ordinal ?? null, childThreadId: old.childThreadId ?? record.childThreadId,
-        title: old.title ?? record.title, task: old.task ?? record.task, provider: old.provider ?? record.provider,
-        model: old.model ?? record.model, summary: old.summary ?? record.summary ?? null,
-        // The same event seen twice: a native summary carries the fold's log times (often 1 ms apart), the loaded item
-        // its real startedAt/updatedAt. Keep the widest known span so a finished agent never reads "1ms".
-        firstAt: earliest(old.firstAt, record.firstAt), lastAt: Math.max(old.lastAt, record.lastAt) })
-      return
-    }
-    const newer = !old || isNewerSubagentRecord(
-      { lastSeq: old.lastSeq, updatedAtMs: old.lastAt, isTerminal: terminal(old.status) },
-      { lastSeq: record.lastSeq, updatedAtMs: record.lastAt, isTerminal: terminal(record.status) },
-    )
-    if (!old) candidates.set(key, record)
-    else if (newer) candidates.set(key, { ...record, firstItemId: old.firstItemId || record.firstItemId })
-    else if (!old.firstItemId && record.firstItemId) candidates.set(key, { ...old, firstItemId: record.firstItemId })
+    candidates.set(key, mergeNativeRecord(candidates.get(key), record))
   }
   if (valid && snapshotNative?.epoch === epoch) for (const record of snapshotNative.entries.values()) add(record)
   if (valid && recoveredNative.epoch === epoch) for (const record of recoveredNative.entries.values()) add(record)

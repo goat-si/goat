@@ -1,11 +1,9 @@
 {
-  "lineage.workerGraph": "ワーカーグラフ",
-  "lineage.orchestrator": "オーケストレーター",
-  "lineage.launchError": "起動したスレッドを読み込めませんでした。",
   "lineage.collapsePreviousAria": "以前のエージェントの一覧を折りたたむ",
   "lineage.doneCount": "完了 {count}",
   "lineage.expandPreviousAria": "以前のエージェントの一覧を展開",
   "lineage.labelTitle": "{label}: {title}",
+  "lineage.launchError": "起動したスレッドを読み込めませんでした。",
   "lineage.launched.collapseAria": "起動したスレッドの一覧を折りたたむ（{summary}）",
   "lineage.launched.expandAria": "起動したスレッドの一覧を展開（{summary}）",
   "lineage.launched.openAria": "起動したスレッドを開く: {title}",
@@ -20,6 +18,7 @@
   "lineage.openPreviousAgentAria": "以前のエージェントを開く: {name}",
   "lineage.openPreviousAria": "右パネルで以前のエージェントを開く",
   "lineage.openRunningAgentAria": "実行中のエージェントを開く: {name}",
+  "lineage.orchestrator": "オーケストレーター",
   "lineage.previousAgents": "以前のエージェント",
   "lineage.previousListAria": "以前のエージェントの一覧",
   "lineage.promotedFrom": "昇格元",
@@ -31,5 +30,7 @@
   "lineage.title": "系譜",
   "lineage.titleRunning": "系譜 · 実行中 {count}",
   "lineage.totalCount": "合計 {count}",
-  "lineage.unavailableAria": "{label}（利用不可）"
+  "lineage.unavailableAria": "{label}（利用不可）",
+  "lineage.workerError": "エージェントを読み込めませんでした。",
+  "lineage.workerGraph": "ワーカーグラフ"
 }

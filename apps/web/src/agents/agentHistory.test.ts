@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import { HostClient } from '../host/client.ts'
-import { item } from '../host/fakeHost.ts'
+import { blankCard, item, line } from '../host/fakeHost.ts'
 import { memoryStorage } from '../host/outbox.ts'
+import { threadKey } from '../host/threadIdentity.ts'
 import type { ConnectionState, Transport } from '../host/transport.ts'
 import type { ClientFrame, HostFrame, LogLine } from '../host/wire.ts'
 import { AgentHistoryRecovery } from './agentHistory.ts'
 import { getAgentProjectionStore } from './projectionStore.ts'
+import { workerTree } from './workerTree.ts'
 
 const at = '2026-11-30T00:00:00Z'
 const end = (seq: number, runId = 'r'): LogLine => ({ v: 1, seq, at, type: 'run.finished', runId, outcome: 'completed' })
@@ -54,7 +56,109 @@ function fixture() {
   return { transport, client, sub, store, recovery, answer, caughtUp, errors, dispose }
 }
 
+function remote({ client, transport }: ReturnType<typeof fixture>, nodeId: string) {
+  const machine = { nodeId, name: nodeId }
+  const key = threadKey('p', machine)
+  const card = { ...blankCard('p', 'user', 'P', at, { botId: null, parent: null, model: 'm', cwd: '/' }), machine, epoch: 'e' }
+  const subId = client.getSnapshot().state.cardsSubId!
+  transport.emit({ type: 'card_changed', subId, card })
+  transport.emit({ type: 'cards_caught_up', subId, cursor: { epoch: 'cards', cardSeq: card.cardSeq } })
+  const stop = client.watchThread(key)
+  transport.emit({ type: 'thread_caught_up', subId: client.getSnapshot().state.threads[key]!.subId!, threadId: 'p', machine,
+    cursor: { epoch: 'e', seq: 300 }, nativeAgents: [], nativeAgentsFrom: 2, nativeAgentsTruncated: 1 })
+  const errors = vi.fn()
+  const recovery = new AgentHistoryRecovery(client, key, errors)
+  return { store: getAgentProjectionStore(client, key), errors, recovery, dispose() { recovery.close(); stop() } }
+}
+
 describe('detached native agent recovery', () => {
+  it.each([null, 'peer'])('recovers all 11 workflow members and intermediate parent items on %s', async peer => {
+    const f = fixture(), owner = peer ? remote(f, peer) : f
+    const machine = peer ? { nodeId: peer, name: peer } : undefined
+    const root = { ...blankCard('p', 'user', 'Root', at, { botId: null, parent: null, model: 'm', cwd: '/' }), ...(machine && { machine }) }
+    const workflow = { taskId: 'wf', workflowName: 'Review', status: 'completed', phases: [],
+      unphasedCounts: { total: 11, completed: 11, running: 0, failed: 0, queued: 0 },
+      agents: Array.from({ length: 11 }, (_, index) => ({ index, label: `Member ${index}`, state: 'completed', tokens: index + 1 })) }
+    const completed = (seq: number, id: string, extra: object) => line(seq, at, { type: 'item.completed', runId: 'r', engineLocator: null,
+      item: item('p', 'r', `item-${seq}`, at, { type: 'subagent', origin: 'provider_native', driver: 'codex', subagentId: id,
+        providerInstanceId: 'provider', childThreadId: null, prompt: 'script', result: null, ...extra }) })
+    const page = async (lines: LogLine[], hasMore: boolean) => {
+      f.transport.emit({ type: 'page', reqId: f.transport.pages().at(-1)!.reqId, threadId: 'p', ...(machine && { machine }), lines, hasMore })
+      await flush()
+    }
+    try {
+      const views = f.client.getSnapshot().state.threads
+      owner.recovery.start()
+      await page([agent(6, 'parent'), completed(5, 'child', { parentItemId: 'item-3' })], true)
+      await page([agent(1, 'parent'), completed(2, 'wf', { workflow }), agent(3, 'parent'), completed(4, 'wf', { driver: 'claudeAgent' })], false)
+      const projection = owner.store.getSnapshot()
+      expect(owner.errors).not.toHaveBeenCalled()
+      expect(projection).toMatchObject({ complete: true, counts: { total: 15, done: 15 } })
+      const roots = workerTree(root, {}, projection.entries, null).children
+      const group = roots.find(node => node.agent?.isWorkflow)
+      expect(group?.agent).toMatchObject({ driver: 'codex', title: 'Review', task: null })
+      expect(group?.children.map(n => n.agent?.tokens)).toEqual(workflow.agents.map(a => a.tokens))
+      expect(roots.find(n => n.agent?.driver === 'claudeAgent')?.agent?.isWorkflow).toBeUndefined()
+      expect(roots.find(n => n.agent?.itemId === 'item-6')?.children[0]?.agent?.subagentId).toBe('child')
+      expect(f.client.getSnapshot().state.threads).toBe(views)
+    } finally { owner.dispose(); if (peer) f.dispose() }
+  })
+  it('keeps pages for the same raw thread on two peers and the local host separate', async () => {
+    const f = fixture(), a = remote(f, 'a'), b = remote(f, 'b')
+    try {
+      a.recovery.start(); b.recovery.start(); f.recovery.start()
+      const views = f.client.getSnapshot().state.threads
+      const pages = f.transport.pages()
+      expect(pages.map(p => [p.threadId, p.machine?.nodeId])).toEqual([['p', 'a'], ['p', 'b'], ['p', undefined]])
+      for (const request of pages.reverse()) {
+        const { reqId, threadId, machine } = request
+        f.transport.emit({ type: 'page', reqId, threadId, ...(machine && { machine: { ...machine, name: 'renamed' } }),
+          lines: [agent(1, machine?.nodeId ?? 'local')], hasMore: false })
+      }
+      await flush()
+      for (const [owner, id] of [[a, 'a'], [b, 'b'], [f, 'local']] as const) {
+        expect(owner.errors).not.toHaveBeenCalled()
+        expect(owner.store.getSnapshot()).toMatchObject({ complete: true, entries: [{ subagentId: id }] })
+      }
+      expect(f.client.getSnapshot().state.threads).toBe(views)
+    } finally { a.dispose(); b.dispose(); f.dispose() }
+  })
+
+  it.each([
+    { peer: 'a', source: 'b', threadId: 'p', epoch: 'e' },
+    { peer: 'a', source: null, threadId: 'p', epoch: 'e' },
+    { peer: null, source: 'a', threadId: 'p', epoch: 'e' },
+    { peer: 'a', source: 'a', threadId: 'other', epoch: 'e' },
+    { peer: 'a', source: 'a', threadId: 'p', epoch: 'old' },
+  ])('rejects a page for $peer from $source/$threadId at epoch $epoch', async ({ peer, source, threadId, epoch }) => {
+    const f = fixture(), owner = peer ? remote(f, peer) : f
+    try {
+      owner.recovery.start()
+      f.transport.emit({ type: 'page', reqId: f.transport.pages()[0]!.reqId, threadId, epoch,
+        ...(source && { machine: { nodeId: source, name: 'a' } }), lines: [agent(1)], hasMore: false })
+      await flush()
+      expect(owner.errors).toHaveBeenCalledOnce()
+      expect(owner.store.getSnapshot()).toMatchObject({ complete: false, entries: [] })
+    } finally { owner.dispose(); if (peer) f.dispose() }
+  })
+
+  it('keeps completed older workers when a second surface closes after a slower partial page', async () => {
+    vi.useFakeTimers()
+    const f = fixture(), second = new AgentHistoryRecovery(f.client, 'p')
+    try {
+      f.recovery.start(); second.start()
+      const [first, ...duplicates] = f.transport.pages()
+      f.answer(first!, [agent(1, 'older'), agent(2, 'recent')], false)
+      await flush()
+      for (const request of duplicates) f.answer(request, [agent(2, 'recent')], true)
+      await flush()
+      second.close()
+      vi.advanceTimersByTime(1000)
+      expect(f.store.getSnapshot()).toMatchObject({ complete: true, nativeAgentsDropped: 0, counts: { total: 2 } })
+      expect(f.transport.pages()).toHaveLength(1)
+    } finally { second.close(); f.dispose(); vi.useRealTimers() }
+  })
+
   it('pages over 256 records once at a time, deduplicates, interrupts ended runs and completes without transcript pollution', async () => {
     const f = fixture()
     const view = f.client.getSnapshot().state.threads.p
@@ -93,15 +197,20 @@ describe('detached native agent recovery', () => {
     f.dispose()
   })
 
-  it('close cancels the outstanding page and swallows its late response', async () => {
+  it.each(['before', 'after'])('ignores pages settled %s the last close even on immediate remount', async (timing) => {
     const f = fixture(); f.recovery.start()
     const request = f.transport.pages()[0]!
     const view = f.client.getSnapshot().state.threads.p
-    f.recovery.close(); f.answer(request, [agent(1)], true)
+    if (timing === 'before') f.answer(request, [agent(1)], true)
+    f.recovery.close(); f.recovery.start()
+    if (timing === 'after') f.answer(request, [agent(1)], true)
     await flush()
-    expect(f.transport.pages()).toHaveLength(1)
+    expect(f.transport.pages()).toHaveLength(2)
     expect(f.client.getSnapshot().state.threads.p).toBe(view)
     expect(f.store.getSnapshot().complete).toBe(false)
+    f.answer(f.transport.pages()[1]!, [agent(1, 'remounted')], false)
+    await flush()
+    expect(f.store.getSnapshot().entries.map(e => e.subagentId)).toEqual(['remounted'])
     expect(f.errors).not.toHaveBeenCalled()
     f.dispose()
   })
@@ -156,16 +265,22 @@ describe('detached native agent recovery', () => {
     f.dispose()
   })
 
-  it('cancels an in-flight recovery when native coverage moves forward and ignores its late page', async () => {
-    const f = fixture(); f.recovery.start()
-    const old = f.transport.pages()[0]!
+  it('continues past the first close but replaces a shared request once on native coverage loss', async () => {
+    const f = fixture(), second = new AgentHistoryRecovery(f.client, 'p', f.errors)
+    f.recovery.start(); second.start()
+    f.recovery.close(); f.recovery.close()
+    f.answer(f.transport.pages()[0]!, [agent(30)], true)
+    await flush()
+    expect(f.transport.pages().map(p => p.before)).toEqual([301, 30])
+    f.recovery.start()
     f.transport.emit({ type: 'thread_caught_up', subId: f.sub.subId, threadId: 'p', cursor: { epoch: 'e', seq: 301 },
       nativeAgents: [], nativeAgentsFrom: 3, nativeAgentsTruncated: 300 })
-    expect(f.transport.pages()).toHaveLength(2)
-    f.answer(old, [agent(1, 'stale')], false)
+    expect(f.transport.pages().map(p => p.before)).toEqual([301, 30, 301])
+    second.close()
+    f.answer(f.transport.pages()[1]!, [agent(1, 'stale')], false)
     await flush()
     expect(f.store.getSnapshot().complete).toBe(false)
-    f.answer(f.transport.pages()[1]!, [agent(1, 'fresh')], false)
+    f.answer(f.transport.pages()[2]!, [agent(1, 'fresh')], false)
     await flush()
     expect(f.store.getSnapshot().entries.map(e => e.subagentId)).toEqual(['fresh'])
     expect(f.store.getSnapshot().complete).toBe(true)
@@ -228,7 +343,13 @@ describe('detached native agent recovery', () => {
     const view = f.client.getSnapshot().state.threads.p
     f.transport.emit({ type: 'error', reqId: f.transport.pages()[0]!.reqId, code: 'not_available', message: 'temporary' })
     await vi.waitFor(() => expect(f.errors).toHaveBeenCalledOnce())
-    f.recovery.retry(); f.recovery.retry()
+    const errors = vi.fn(), clear = vi.fn()
+    const second = new AgentHistoryRecovery(f.client, 'p', errors, clear)
+    second.start()
+    expect(errors).toHaveBeenCalledOnce()
+    f.recovery.retry(); second.retry()
+    expect(clear).toHaveBeenCalledOnce()
+    second.close()
     expect(f.transport.pages()).toHaveLength(2)
     f.answer(f.transport.pages()[1]!, [agent(1), agent(2)], false)
     await vi.waitFor(() => expect(f.store.getSnapshot().complete).toBe(true))

@@ -1,11 +1,9 @@
 {
-  "lineage.workerGraph": "Grafo de agentes",
-  "lineage.orchestrator": "Orquestador",
-  "lineage.launchError": "No se pudieron cargar los hilos iniciados.",
   "lineage.collapsePreviousAria": "Contraer la lista de agentes anteriores",
   "lineage.doneCount": "{count} terminados",
   "lineage.expandPreviousAria": "Expandir la lista de agentes anteriores",
   "lineage.labelTitle": "{label}: {title}",
+  "lineage.launchError": "No se pudieron cargar los hilos iniciados.",
   "lineage.launched.collapseAria": "Contraer la lista de hilos iniciados ({summary})",
   "lineage.launched.expandAria": "Expandir la lista de hilos iniciados ({summary})",
   "lineage.launched.openAria": "Abrir hilo iniciado: {title}",
@@ -20,6 +18,7 @@
   "lineage.openPreviousAgentAria": "Abrir agente anterior: {name}",
   "lineage.openPreviousAria": "Abrir Agentes anteriores en el panel derecho",
   "lineage.openRunningAgentAria": "Abrir agente en ejecución: {name}",
+  "lineage.orchestrator": "Orquestador",
   "lineage.previousAgents": "Agentes anteriores",
   "lineage.previousListAria": "Lista de agentes anteriores",
   "lineage.promotedFrom": "Promovido desde",
@@ -31,5 +30,7 @@
   "lineage.title": "Linaje",
   "lineage.titleRunning": "Linaje · {count} en ejecución",
   "lineage.totalCount": "{count} en total",
-  "lineage.unavailableAria": "{label} (no disponible)"
+  "lineage.unavailableAria": "{label} (no disponible)",
+  "lineage.workerError": "No se pudieron cargar los agentes.",
+  "lineage.workerGraph": "Grafo de agentes"
 }

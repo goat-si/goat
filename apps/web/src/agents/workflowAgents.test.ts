@@ -40,6 +40,16 @@ const project = (extra: object) => projectAgents({
 const brief = (projection: ReturnType<typeof project>) => projection.entries.map(entry => [entry.key.replace('native:p:claudeAgent:', ''), entry.title, entry.lifecycle])
 
 describe('live work in the agents list', () => {
+  it('isolates reused workflow and member ids across runs and drivers', () => {
+    const items = [work('wf', { runId: 'new', itemId: 'call-wf', title: 'New call' }),
+      work('wf', { driver: 'codex', kind: 'workflow', workflow }),
+      work('a-1', { driver: 'codex', runId: 'other', parentTaskId: 'wf', tokens: 99 })]
+    const { entries } = project({ lines: [ended], liveWork: { revision: 2, total: items.length, items } })
+    expect(entries.filter(e => e.isWorkflow).map(e => e.driver)).toEqual(['codex'])
+    expect(entries.find(e => e.driver === 'claudeAgent')).toMatchObject({ runId: 'new', title: 'New call' })
+    expect(entries.find(e => e.title === 'b')).toMatchObject({ runId: 'r1', tokens: 10, canStop: false })
+    expect(entries.find(e => e.runId === 'other')?.workflowKey).toBeUndefined()
+  })
   it('lists subagents, workflows and their agents that run after the turn, each once', () => {
     const projection = project({ liveWork })
     expect(brief(projection)).toEqual([

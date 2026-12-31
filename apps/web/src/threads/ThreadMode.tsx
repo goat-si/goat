@@ -103,6 +103,14 @@ const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
 // reads made after it comes back (readState.ts ReadVisits).
 const visits = new ReadVisits<ReadPosition>();
 
+function parentScrollPosition(threadId: string, scroll: HTMLElement) {
+  return {
+    threadId,
+    offset: scroll.scrollTop,
+    atEnd: scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= 40,
+  };
+}
+
 const MAIN_COMPOSER_SELECTORS = [
   '[data-chat-column] [data-chat-composer-area] [data-goat2-composer-editor="true"]',
   '[data-chat-column] [data-chat-composer-area] [role="textbox"]',
@@ -219,7 +227,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   }, [client, ui.threadId, selectedLoaded]);
   useAttendedRead(ui.threadId);
   const parentColumn = useRef<HTMLDivElement>(null);
-  const parentScroll = useRef<{ threadId: string; offset: number; atEnd: boolean } | null>(null);
+  const parentScroll = useRef<ReturnType<typeof parentScrollPosition> | null>(null);
   // MUX-2: a Space's chat panes are split thread columns; the thread opened in the single view stays the canvas below.
   const mux = useThreadMux({
     onShowTerminal: sidebarOverlay ? onDismissOverlay : undefined,
@@ -249,13 +257,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
     if (agent.origin === "app_owned" && agent.childThreadId) setUi({ threadId: agent.viewThreadId ?? agent.childThreadId, nativeAgent: null });
     else if (agent.origin === "provider_native") {
       const scroll = parentColumn.current?.querySelector<HTMLElement>(".messages-timeline-scroll");
-      if (scroll && sideThreadId === undefined) {
-        parentScroll.current = {
-          threadId: agent.parentThreadId,
-          offset: scroll.scrollTop,
-          atEnd: scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight <= 40,
-        };
-      }
+      if (scroll && sideThreadId === undefined) parentScroll.current = parentScrollPosition(agent.parentThreadId, scroll);
       setUi({ ...(sideThreadId === undefined ? {} : { threadId: sideThreadId }), nativeAgent: { parentThreadId: agent.parentThreadId, key: agent.key } });
     }
   };
@@ -673,12 +675,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             caught up a thread id with no card is a new thread. */}
         <div ref={parentColumn} onScrollCapture={(event) => {
           if (!nativePlace && ui.threadId && event.target instanceof HTMLElement && event.target.classList.contains("messages-timeline-scroll")) {
-            const scroller = event.target;
-            parentScroll.current = {
-              threadId: ui.threadId,
-              offset: scroller.scrollTop,
-              atEnd: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 40,
-            };
+            parentScroll.current = parentScrollPosition(ui.threadId, event.target);
           }
         }} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, visibility: nativePlace ? "hidden" : "visible" }}>
         {/* P4-C frame 1: an opening thread renders the started canvas with the thread's own composer (ThreadColumn

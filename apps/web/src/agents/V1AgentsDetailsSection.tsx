@@ -11,12 +11,12 @@ import { MergeBackControl } from "./MergeBackControl";
 import { matchesThreadParent, resolveLauncherOwnerKey, threadKey } from "../host/threadIdentity.ts";
 import { useLocalNodeId } from "../state/fleetSnapshot.ts";
 import { useWebT } from "../i18n/index.ts";
-import { agentLineageStatus, cardLineageStatus, lineageStatusLabel } from "./lineageStatus.ts";
+import { agentLineageStatus, cardLineageStatus, childLifecycle, lineageStatusLabel } from "./lineageStatus.ts";
 import { useProviderEntries } from "../providers/context";
 import { useAgents } from "./useAgents";
 import { agentName as agentTitleName } from "./agentTitle";
 import type { AgentEntry } from "./model";
-import { isFailedStartHold } from "../host/cardSelectors.ts";
+import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 import { V1AgentProviderIcon } from "./V1AgentInlineRow";
 import { V1AgentTimeLabel } from "./V1AgentTimeLabel";
 import { ThreadDetailsSection } from "../components/chat/ThreadDetailsSection";
@@ -362,45 +362,6 @@ function NeedsYouDot() {
 function cardToFallbackAgentEntry(child: ThreadCard, parentThreadId: string): AgentEntry {
   const archived = child.archivedAt !== null;
   const activeRunId = child.activeRunId ?? null;
-  const failedStart = !archived && isFailedStartHold(child);
-  const status = archived
-    ? child.latestRunOutcome ?? "unknown"
-    : activeRunId
-      ? "running"
-      : failedStart
-        ? "failed"
-        : child.status === "needs_you"
-          ? "unknown"
-          : child.status === "idle"
-            ? child.latestRunOutcome ?? "unknown"
-            : child.status;
-  let lifecycle: AgentEntry["lifecycle"];
-  switch (status) {
-    case "queued":
-      lifecycle = "queued";
-      break;
-    case "pending":
-    case "running":
-    case "waiting":
-    case "needs_you":
-      lifecycle = "running";
-      break;
-    case "completed":
-      lifecycle = "done";
-      break;
-    case "failed":
-      lifecycle = "failed";
-      break;
-    case "cancelled":
-    case "interrupted":
-    case "interrupted_by_restart":
-    case "stopped_by_person":
-      lifecycle = "interrupted";
-      break;
-    default:
-      lifecycle = "unknown";
-      break;
-  }
   const updatedMs = Date.parse(child.updatedAt);
   const remotePeerLabel = readDelegatedFrom(child) !== null ? peerLabelOf(child) : null;
   return {
@@ -418,8 +379,8 @@ function cardToFallbackAgentEntry(child: ThreadCard, parentThreadId: string): Ag
     providerInstanceId: child.engine.providerInstanceId,
     model: child.engine.modelSelection.model,
     effort: null,
-    lifecycle,
-    needsYou: !archived && !failedStart && (child.needsYou !== null || child.status === "needs_you"),
+    lifecycle: childLifecycle(child),
+    needsYou: !archived && cardNeedsYouCount(child) > 0,
     createdAt: null,
     updatedAt: Number.isFinite(updatedMs) ? updatedMs : null,
     summary: child.latestAnswerExcerpt || null,

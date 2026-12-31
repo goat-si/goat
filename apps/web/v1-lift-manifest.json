@@ -847,6 +847,7 @@
   "src/agents/V1AgentsDetailsSection.tsx",
   "src/agents/V1ProviderSubagentRow.browser.test.tsx",
   "src/agents/V1ProviderSubagentRow.tsx",
+  "src/agents/WorkerGraph.tsx",
   "src/agents/WorkflowAgentFacts.tsx",
   "src/appearanceHostSync.live.test.ts",
   "src/appearanceHostSync.ts",

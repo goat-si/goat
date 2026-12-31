@@ -1,11 +1,9 @@
 {
-  "lineage.workerGraph": "Worker graph",
-  "lineage.orchestrator": "Orchestrator",
-  "lineage.launchError": "Could not load launched threads.",
   "lineage.collapsePreviousAria": "Collapse previous agents list",
   "lineage.doneCount": "{count} done",
   "lineage.expandPreviousAria": "Expand previous agents list",
   "lineage.labelTitle": "{label}: {title}",
+  "lineage.launchError": "Could not load launched threads.",
   "lineage.launched.collapseAria": "Collapse launched threads list ({summary})",
   "lineage.launched.expandAria": "Expand launched threads list ({summary})",
   "lineage.launched.openAria": "Open launched thread: {title}",
@@ -20,6 +18,7 @@
   "lineage.openPreviousAgentAria": "Open previous agent: {name}",
   "lineage.openPreviousAria": "Open Previous agents in right panel",
   "lineage.openRunningAgentAria": "Open running agent: {name}",
+  "lineage.orchestrator": "Orchestrator",
   "lineage.previousAgents": "Previous agents",
   "lineage.previousListAria": "Previous agents list",
   "lineage.promotedFrom": "Promoted from",
@@ -31,5 +30,7 @@
   "lineage.title": "Lineage",
   "lineage.titleRunning": "Lineage · {count} running",
   "lineage.totalCount": "{count} total",
-  "lineage.unavailableAria": "{label} (unavailable)"
+  "lineage.unavailableAria": "{label} (unavailable)",
+  "lineage.workerError": "Could not load agents.",
+  "lineage.workerGraph": "Worker graph"
 }
