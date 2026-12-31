@@ -484,7 +484,7 @@ async fn observe_value_filtered(
     {
         secrets.sensitive_values.extend(seen);
     }
-    redact::ObserveLimits::keep_short_texts_apart(&mut raw, &mut secrets);
+    redact::ObserveLimits::keep_texts_apart(&mut raw, &mut secrets);
     let (mut observation, _) = redact::finalize_observation(&raw, &whole, &secrets);
     // Before anything can pick one of them.
     if !edge.is_empty() {

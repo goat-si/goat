@@ -6,6 +6,8 @@
     reg = { elToId: new WeakMap(), idToEl: new Map(), nextId: 1 };
     globalThis[REG_KEY] = reg;
   }
+  // The labels that stand for a control the page hides. A click may count on them (PROBE_CHECKED_FN in checked.rs).
+  reg.labels = new WeakMap();
   function getOrAssignId(el) {
     var existing = reg.elToId.get(el);
     if (existing !== undefined) {
@@ -324,9 +326,8 @@
 
     // A picture, an icon button or a box with a label reads as its name.
     function addName(el, tag, role, parentId) {
-      var named = isActing(el, role) ? nameOf(el, tag, role) : { from: "extra" };
-      var name = named.name;
-      if (named.from !== "extra") addText(el, parentId, " " + name + " ");
+      var named = isActing(el, role) ? nameOf(el, tag, role) : { extra: true };
+      if (!named.extra) addText(el, parentId, " " + named.name + " ");
     }
 
     function walk(node, parentId, inField, depth, fromSlot) {
@@ -398,6 +399,10 @@
       if (!isOuter || NAMED_BY_WORDS.test(role)) pointerElements.add(el);
       return isOuter;
     }
+    // Words that a name says already. The host still searches them for the parts of a secret, and then drops the row.
+    function addQuiet(el, parentId, words) {
+      if (words) push({ frameId: frame.id, backendNodeId: getOrAssignId(el), parentBackendNodeId: parentId, role: "text", text: words, quiet: true });
+    }
     // The title of a whole picture is the name of its row.
     function isPictureTitle(el) {
       var up = tagOf(el) === "TITLE" ? parentElementOf(el) : null;
@@ -417,21 +422,14 @@
         if (fInfo.sensitive) {
           entry.sensitive = true;
         } else {
-          var pair = control && nameOfPair(current, control);
-          var fieldLabel = pair ? pair.name : labelForInput(current);
-          if (pair && pair.from) entry.nameFrom = pair.from;
-          if (!fieldLabel && fInfo.field.kind === "file") {
-            fieldLabel = "Choose File";
-            entry.nameFrom = "extra";
-          }
+          var fieldLabel = control ? nameOfPair(current, control) : labelForInput(current);
+          if (!fieldLabel && fInfo.field.kind === "file") fieldLabel = "Choose File";
           if (fieldLabel) entry.name = fieldLabel;
           listOptions(current, entry.field);
         }
       } else {
-        var named = nameOf(current, tag, entry.role);
-        var name = named.name;
+        var name = nameOf(current, tag, entry.role).name;
         if (name) entry.name = name;
-        if (name && named.from) entry.nameFrom = named.from;
         if (ownText && ownText !== unmarked(name)) entry.text = ownText;
         if (tag === "A" && current.href) entry.href = String(current.href).slice(0, MAX_ADDRESS);
       }
@@ -454,12 +452,16 @@
       if (nodeTypeOf(node) !== 1) return;
       var current = node;
       var tag = tagOf(current);
-      if (TEXTLESS_TAGS[tag] || isPictureTitle(current)) return;
+      if (TEXTLESS_TAGS[tag]) return;
 
       var style = frame.win.getComputedStyle(current);
       if (!isDisplayed(current, style)) return;
       if (isTransparent(style) && !isUsableTransparent(current, tag, style)) return;
       var hiddenSelf = isHiddenSelf(style);
+      if (isPictureTitle(current)) {
+        if (!hiddenSelf && !inField) addQuiet(current, parentId, directText(current));
+        return;
+      }
       // The tools a page puts inside its editor are not part of the text.
       if (inField === "editable" && current.isContentEditable === false) inField = false;
 
@@ -517,6 +519,10 @@
           if (/^H[1-6]$/.test(tag)) entry.level = Number(tag.slice(1));
 
           describe(entry, current, control, fInfo, ownText);
+          if (control) {
+            reg.labels.set(current, control);
+            addQuiet(current, parentBackendNodeId, directText(current));
+          }
 
           if (reading) readField(entry);
           if (push(entry)) {
@@ -540,7 +546,11 @@
         }
         return;
       }
-      if (hasShadow) watch(shadow);
+      if (hasShadow) {
+        watch(shadow);
+        // Only a name around it shows this text.
+        if (!reading && !inField && !hiddenSelf && !fInfo) addQuiet(current, nextParentId, directText(shadow));
+      }
       var kids = childNodesOf(shadow || current);
       for (var ci = 0; ci < kids.length; ci += 1) {
         walk(kids[ci], nextParentId, nextInField, depth + (hasShadow ? 2 : 1), false);

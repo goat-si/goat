@@ -432,14 +432,10 @@ async fn a_page_has_these_rows() {
     };
     let pages = [
         r#"<style>.t{opacity:0}</style>
-<input type=checkbox class=t aria-label="clear check" style="width:0;height:0">
-<input type=radio class=t aria-label="clear radio">
-<input type=file class=t aria-label="clear file">
+<input type=checkbox class=t aria-label="clear check" style="width:0;height:0"><input type=radio class=t aria-label="clear radio"><input type=file class=t aria-label="clear file">
 <input class=t aria-label="clear text">
 <label for=b>Boxless labelled</label><input id=b class=t style="width:0;height:0;border:0;padding:0">
-<input class=t aria-label="nowhere" style="width:0;height:0;border:0;padding:0">
-<input class=t aria-label="untouchable" style="pointer-events:none">
-<input type=checkbox class=t aria-label="not displayed" style="display:none">
+<input class=t aria-label="nowhere" style="width:0;height:0;border:0;padding:0"><input class=t aria-label="untouchable" style="pointer-events:none"><input type=checkbox class=t aria-label="not displayed" style="display:none">
 <button class=t>clear button</button><p class=t>clear words</p>"#,
         "checkbox clear check checkbox offscreen|radio clear radio radio|button clear file file|textbox clear text text|generic Boxless labelled|textbox Boxless labelled text offscreen",
         r#"<select aria-label=Country><optgroup label=EU><option>France</option><option selected>Spain</option></optgroup></select>
@@ -463,11 +459,15 @@ async fn a_page_has_these_rows() {
         "button Save now Save|generic now|heading Plan|combobox select Free|textbox contenteditable|generic Amount|combobox Amount select EUR|link Hidden hint x pointer|dialog Delete file|generic Delete|generic file|button Close|generic Word|textbox text sensitive",
         r#"<div style="visibility:hidden" tabindex=0>hidden words<button>hidden button</button>
 <button style="visibility:visible">shown button</button></div>
-<div style="display:none"><button style="display:block">undisplayed</button></div>
-<div hidden><button>attribute</button></div>
+<div style="display:none"><button style="display:block">undisplayed</button></div><div hidden><button>attribute</button></div>
 <div id=h style="visibility:hidden">slotted words<b style="visibility:visible">slotted bold</b></div>
 <script>h.attachShadow({mode: "open"}).innerHTML = "<slot></slot>"</script>"#,
         "button shown button|generic slotted bold",
+        // A label with something else to use in it stands for nothing.
+        r#"<p id=h><button>Slotted</button></p><label>S <x-d></x-d><input type=checkbox hidden></label><label for=a>A <label for=b>B</label></label><input type=checkbox id=a hidden><input type=checkbox id=b hidden>
+<label>L <x-c></x-c><input type=checkbox hidden></label><fieldset disabled><label>Off<input type=checkbox hidden></label></fieldset>
+<script>const open = (e, html) => e.attachShadow({mode: "open"}).innerHTML = html; open(h, "<label><slot></slot><input type=checkbox hidden></label>"); open(document.querySelector("x-d"), "<button>Deep</button>")</script>"#,
+        "button Slotted|generic S|button Deep|generic A|checkbox B checkbox|generic L|checkbox Off checkbox disabled",
         "<details open tabindex=0 aria-label=One><summary>First</summary>shown</details>
 <details tabindex=0 aria-label=Two><summary>Second</summary>not yet</details>",
         "generic One shown expanded|generic First expanded|generic Two not yet collapsed|generic Second collapsed",
@@ -501,7 +501,12 @@ async fn names_never_give_away_what_rows_hide() {
         <b>zebra</b><p role=option><i>fish</i> <i>x</i>|<p role=option><i>Go</i> <i>zebra</i><p>fish|<p>zebra<p role=menuitem><a href=/x>fish</a>|\
         <p role=option>zebra</p><button title=Copy></button><p role=option>fish|<p>zebra<p role=tab>fish<sup>new</sup>|\
         <div role=tab><i>x</i><h4>zebra</h4></div><h4>fish</h4>|<h3>zebra</h3><label><input type=file hidden></label><p>fish|\
-        <i aria-label=zebra tabindex=0></i><input type=reset><p role=option><i>fish</i> <i>x</i>";
+        <i aria-label=zebra tabindex=0></i><input type=reset><p role=option><i>fish</i> <i>x</i>|\
+        <b>zebra</b><p role=switch aria-label=Dark></p><b>fish</b>|<b>zebra</b><label><input type=checkbox hidden aria-label=Keep></label><b>fish</b>|\
+        <label>zebra <b>fish</b><input type=checkbox hidden></label>|<p role=option><i>copy</i><x-z></x-z></p><b>fish</b><script>document.querySelector('x-z').attachShadow({mode: 'open'}).innerHTML = 'zebra'</script>|\
+        <input type=button value=zebra><svg><title>x</title></svg><b>fish</b>|<label>zebra<input type=checkbox hidden aria-label='Keep me signed in'></label><b>fish</b>|\
+        <svg aria-label=Logo><title>zebra</title></svg><b>fish</b>|<b id=z>zebra</b><b>fish</b><button aria-labelledby=z></button>|\
+        <svg style=-webkit-text-security:disc><title>zq7title</title></svg>|<input type=password value=zq7><p role=option>Code<b>zq7.</b></p><label>CVV<b>zq7:</b><input type=checkbox hidden></label><p role=tab><b>pin zq7</b><b>copy</b>";
     let split = split.split('|');
     let split = split.map(|body| format!("<input type=password value=zebrafish>{body}"));
     let hidden = ["div role=option", "button", "div style=cursor:pointer", "label"].map(|tag| {
@@ -517,23 +522,26 @@ async fn names_never_give_away_what_rows_hide() {
 /// Where not everything fits, what can be used in view comes first. The rows keep the order of the page.
 #[tokio::test]
 async fn what_is_left_of_a_long_page_is_what_can_be_used() {
-    let body = "<label>Above<input type=checkbox hidden></label><h2>Words</h2><button>Here</button><p style='margin-top:2000px'>End</p><script>scrollTo(0, 30)</script>";
+    let body = "<label id=m>Above<input type=checkbox hidden></label><h2>Words</h2><button>Here</button><p style='margin-top:2000px'>End</p><label id=l><input type=checkbox><a href=#t>All the terms</a></label><script>scrollTo(0, 30)</script>";
     let Some(page) = page(body).await else { return };
-    let names = ["Above", "Words", "Here"];
     for count in 1..4 {
         let limits = json!({"limits": {"elements": count}});
         let seen = page.observe_with(limits).await;
         let kept: Vec<&Value> = elements(&seen).iter().map(|e| &e["name"]).collect();
-        assert_eq!(kept, names[3 - count..]);
+        assert_eq!(kept, ["Above", "Words", "Here"][3 - count..]);
         assert!(seen["truncated"] == true && seen["scrolled"]["y"] == 30);
     }
     // A label stands for the control the page hides.
-    let label = json!({"kind": "selector", "selector": "label"});
+    let label = json!({"kind": "selector", "selector": "#m"});
     let click = json!({"op": "click", "target": label, "checked": true});
     page.op(click).await;
     assert!(has_state(named(&page.observe().await, "Above"), "checked"));
     let wait = json!({"op": "wait_for", "condition": {"target": label, "checked": true}});
     assert_eq!(page.op(wait).await["met"], true);
+    let mut linked =
+        json!({"op": "click", "target": {"kind": "selector", "selector": "#l"}, "checked": true});
+    linked["tabRef"] = page.tab.clone();
+    assert_eq!(refusal(send(&page.port, linked).await), "field_mismatch");
     page.port.shutdown().await;
 }
 

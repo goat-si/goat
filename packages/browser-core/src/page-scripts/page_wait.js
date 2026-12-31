@@ -34,7 +34,7 @@
     var control = el.tagName === "LABEL" ? el.control : null;
     return control && !control.checkVisibility({ visibilityProperty: true }) ? control : el;
   }
-  function isEnabled(label) { var el = used(label); return !(el.disabled === true || attr(el, "aria-disabled") === "true"); }
+  function isEnabled(label) { var el = used(label); return !(el.matches(":disabled") || attr(el, "aria-disabled") === "true"); }
   function isChecked(label) { var el = used(label); return el.checked === true || attr(el, "aria-checked") === "true"; }
   function isSelected(el) { return el.selected === true || attr(el, "aria-selected") === "true"; }
   function hasState(el, name) {

@@ -57,13 +57,12 @@
   function drawnWords(words, el, part) {
     return words.trim() && isDotted(frame.win.getComputedStyle(el, part || null)) ? "••••••••" : words;
   }
-  // A name joins its texts without a space, and a secret of a few letters is only known where it stands alone. The host
-  // looks at each short text between two marks and takes the marks out (keep_short_texts_apart in redact_observe.rs).
+  // A name joins its texts without a space, and a secret can be one of them or split over some. The host looks at each
+  // text between two marks and takes the marks out (keep_texts_apart in redact_observe.rs).
   var MARK = "\uFDD0";
   function marked(words) {
-    var short = squash(unmarked(words));
-    if (!short || short.length > 3) return words;
-    return (/^\s/.test(words) ? " " : "") + MARK + short + MARK + (/\s$/.test(words) ? " " : "");
+    var text = squash(unmarked(words));
+    return text ? (/^\s/.test(words) ? " " : "") + MARK + text + MARK + (/\s$/.test(words) ? " " : "") : words;
   }
   function unmarked(text) {
     return text.split(MARK).join("");
@@ -187,16 +186,15 @@
     return all.length > 0 ? all[0] : "";
   }
 
-  // The name of an element that is no field. from is "words" when it repeats the texts in the element and "extra" when
-  // the page draws no such text there: a secret split over what stands around it is searched for without it.
+  // The name of an element that is no field. extra says that a read of the page has no such text there.
   function nameOf(el, tag, role) {
     var given = labelledByText(el, labelText) || (attributeOf(el, "aria-label") || "").trim();
     if (!given && tag === "IMG") given = drawnWords(attributeOf(el, "alt") || "", el).trim();
     if (given) return { name: given };
     var words = NAMED_BY_WORDS.test(role) ? visibleText(el) : "";
-    if (words) return { name: words, from: "words" };
+    if (words) return { name: words };
     var extra = (tag === "INPUT" && buttonWords(el)) || (tag === "SVG" && titleOf(el)) || (isActing(el, role) && attributeOf(el, "title")) || "";
-    return { name: extra.trim(), from: "extra" };
+    return { name: extra.trim(), extra: true };
   }
   var NAMED_BY_WORDS = /^(?:button|link|heading|option|tab|menuitem(?:checkbox|radio)?|switch|checkbox|radio)$/;
   // What a button made of an input says. The browser fills in the usual words.
@@ -209,7 +207,7 @@
   // The words an SVG picture shows on hover.
   function titleOf(svg) {
     for (var child = firstChildOf(svg); child; child = nextSiblingOf(child)) {
-      if (nodeTypeOf(child) === 1 && tagOf(child) === "TITLE") return rawText(child);
+      if (nodeTypeOf(child) === 1 && tagOf(child) === "TITLE") return drawnWords(rawText(child), child);
     }
     return "";
   }
@@ -218,14 +216,21 @@
   var searchLeft = 40000;
   var ACTS = /^(?:button|link|checkbox|radio|switch|tab|menuitem(?:checkbox|radio)?|option|combobox|listbox|slider|spinbutton|textbox|searchbox)$/;
   function acts(el) {
-    return Boolean(FIELD_TAGS[tagOf(el)]) || ACTS.test(computeRole(el)) || hasAttribute(el, "onclick") || el.tabIndex >= 0;
+    var tag = tagOf(el);
+    // What a component keeps closed cannot be looked at.
+    if (/^(?:LABEL|IFRAME|OBJECT|EMBED)$/.test(tag) || (tag.indexOf("-") > 0 && !shadowRootOf(el))) return true;
+    return Boolean(FIELD_TAGS[tag]) || ACTS.test(computeRole(el)) || hasAttribute(el, "onclick") || el.tabIndex >= 0;
   }
   // Whether a label holds something to use besides its own control, or too much to tell.
   function othersIn(label, control) {
-    var all = label.ownerDocument.createTreeWalker(label, NodeFilter.SHOW_ELEMENT);
-    for (var count = 0, el = all.nextNode(); el; count += 1, el = all.nextNode()) {
+    var left = [label];
+    for (var count = 0; left.length > 0; count += 1) {
+      var el = left.pop();
       searchLeft -= 1;
-      if (count >= 400 || searchLeft < 0 || (el !== control && acts(el))) return true;
+      if (count > 400 || searchLeft < 0 || (el !== control && el !== label && acts(el))) return true;
+      var inside = drawnIn(el);
+      if (inside.length > 400) return true;
+      for (var i = 0; i < inside.length; i += 1) if (nodeTypeOf(inside[i]) === 1) left.push(inside[i]);
     }
     return false;
   }
@@ -241,7 +246,7 @@
   function nameOfPair(label, control) {
     var words = labelText(label);
     var given = labelledByText(control, labelText) || (attributeOf(control, "aria-label") || attributeOf(control, "title") || "").trim();
-    return given.length > unmarked(words).length ? { name: given } : { name: words, from: "words" };
+    return given.length > unmarked(words).length ? given : words;
   }
 
   var TAG_ROLES = {

@@ -202,7 +202,7 @@
 
   function computeStates(el, rect, style) {
     var states = [];
-    if (el.disabled === true || attributeOf(el, "aria-disabled") === "true") states.push("disabled");
+    if (el.matches(":disabled") || attributeOf(el, "aria-disabled") === "true") states.push("disabled");
     if (el.checked === true || attributeOf(el, "aria-checked") === "true") states.push("checked");
     if (attributeOf(el, "aria-checked") === "mixed" || attributeOf(el, "aria-pressed") === "mixed") states.push("mixed");
     var exp = attributeOf(el, "aria-expanded");

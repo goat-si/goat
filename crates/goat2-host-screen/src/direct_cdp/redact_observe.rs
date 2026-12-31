@@ -6,7 +6,9 @@ mod pieces;
 
 use super::{ROLES, is_sensitive_subframe_url, redact_observed_with, redact_url_with};
 use crate::direct_cdp::dynamic_secrets::{DynamicSecretRedactor, DynamicSecrets};
-use crate::direct_cdp::sensitive_redaction::redact_cross_frame_fragments;
+use crate::direct_cdp::sensitive_redaction::{
+    redact_cross_frame_fragments, redact_normalized_secrets,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -257,32 +259,34 @@ fn clamp(s: String, limit: usize, remaining: &mut usize, cut: &mut bool) -> Stri
 const MARK: char = '\u{fdd0}';
 
 impl ObserveLimits {
-    /// Hides each short text that is a secret by itself and takes the marks out. Joined to others it would not be found: a code
-    /// with each digit in a slot of its own reads whole in its heading.
-    pub(crate) fn keep_short_texts_apart(raw: &mut Value, secrets: &mut DynamicSecrets) {
+    /// Takes the marks out of the names and labels, and hides each text between two that is a secret by itself. Joined to
+    /// others it would not be found: a code with each digit in a slot of its own reads whole in its heading. The texts of a
+    /// name stay with it as "pieces" for the search for split secrets.
+    pub(crate) fn keep_texts_apart(raw: &mut Value, secrets: &mut DynamicSecrets) {
         let values = &mut secrets.sensitive_values;
         let unmarked = values.iter().filter(|value| value.contains(MARK));
         let unmarked: Vec<String> = unmarked.map(|value| value.replace(MARK, "")).collect();
         values.extend(unmarked);
+        // Rules for a longer secret find it in the whole text too.
         let short = values.iter().map(|value| one_spaced(value));
-        let short: HashSet<String> = short.filter(|value| value.len() < 4).collect();
-        let judge = |text: &mut Value| {
+        let short: Vec<String> = short.filter(|value| value.len() < 4).collect();
+        let judge = |text: &mut Value| -> Vec<String> {
             let Some(marked) = text.as_str().filter(|text| text.contains(MARK)) else {
-                return;
+                return Vec::new();
             };
-            let mut joined = String::with_capacity(marked.len());
-            for part in marked.split(MARK) {
-                if !part.is_empty() && short.contains(part.trim()) {
-                    joined.push('•');
-                } else {
-                    joined.push_str(part);
-                }
-            }
-            *text = json!(joined);
+            let parts = marked.split(MARK);
+            let parts: Vec<String> = parts
+                .map(|part| redact_normalized_secrets(part, &short, "•"))
+                .collect();
+            *text = json!(parts.concat());
+            parts
         };
         for element in raw["elements"].as_array_mut().into_iter().flatten() {
-            for key in ["name", "text"] {
-                element.get_mut(key).map(judge);
+            element.get_mut("text").map(judge);
+            let mut pieces = element.get_mut("name").map(judge).unwrap_or_default();
+            pieces.retain(|piece| !piece.trim().is_empty());
+            if !pieces.is_empty() {
+                element["pieces"] = json!(pieces);
             }
             for key in ["selected", "options"] {
                 let labels = element
@@ -512,8 +516,10 @@ pub(crate) fn finalize_observation(
                 }
             }
         }
-        if ["words", "extra"].iter().any(|from| e["nameFrom"] == *from) {
-            v["nameFrom"] = e["nameFrom"].clone();
+        for key in ["pieces", "quiet"] {
+            if !e[key].is_null() {
+                v[key] = e[key].clone();
+            }
         }
         if let Some(f) = e["field"].as_object() {
             let kind = field_kind(f.get("kind").unwrap_or(&Value::Null));
@@ -593,8 +599,10 @@ pub(crate) fn finalize_observation(
         let _ =
             redact_cross_frame_fragments(&mut elements, &redactor.secret_values(), "[REDACTED]");
     }
+    elements.retain(|element| element["quiet"] != true);
     for element in elements.iter_mut().filter_map(Value::as_object_mut) {
-        element.remove("nameFrom");
+        element.remove("pieces");
+        element.remove("quiet");
     }
     let total: usize = reasons.values().fold(0usize, |a, b| a.saturating_add(*b));
     let reference = json!({"threadId":clean(raw["ref"]["threadId"].as_str().unwrap_or(""), redactor, false).chars().take(256).collect::<String>(),"tabId":clean(raw["ref"]["tabId"].as_str().unwrap_or(""), redactor, false).chars().take(256).collect::<String>(),"generation":raw["ref"]["generation"].as_u64().unwrap_or(0)});
