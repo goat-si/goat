@@ -8,7 +8,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::http::{HeaderMap, HeaderValue};
+use goat2_contracts::tool_output::compact_tool_output;
 use goat2_engine_api::goat_turn::GOAT_TURN_KEY;
+use goat2_host_ports::mcp::aside_answers::AsideAnswer;
+use rmcp::model::CallToolResult;
 use serde_json::{Map, Value, json};
 
 use super::http::is_from_this_computer;
@@ -85,6 +88,31 @@ pub(super) fn call_as(
             "This goatTurn names no running turn. Nothing was run. Use only the goatTurn from the most recent message.",
         )),
     }
+}
+
+/// Keeps what a call of an Aside turn was answered ([goat2_host_ports::mcp::aside_answers]).
+pub(super) fn note_answer(
+    host: &dyn McpHost,
+    grant: &McpGrant,
+    tool: &str,
+    path: String,
+    answer: &CallToolResult,
+) {
+    let text = answer.content.first().and_then(|block| block.as_text());
+    let (Some(turn), Some(text)) = (&grant.aside_turn, text) else {
+        return;
+    };
+    let output =
+        json!({ "content": [{ "type": "text", "text": text.text }], "isError": answer.is_error });
+    let answer = AsideAnswer {
+        thread: grant.thread_id.clone(),
+        run: turn.run_id.clone(),
+        tool: tool.to_owned(),
+        path,
+        text: text.text.clone(),
+        meta: compact_tool_output(Some(&output)),
+    };
+    host.note_aside_answer(turn, answer);
 }
 
 fn is_write(tool: &str, args: &Map<String, Value>) -> bool {

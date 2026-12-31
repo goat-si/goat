@@ -88,3 +88,50 @@ permission. Remote Control needs a plan, a sign-in and a relay, and stays as it 
 - `cargo test --locked -p goat2-aside-acp` and clippy with `-D warnings`: exit 0.
 
 NOT RUN: Windows, a newer CLI.
+
+## Labels and GOAT calls (second change)
+1. Arguments become real fields, such as `command`, `path` and `query`. Text that does not parse stays raw, and the raw
+   text of a `bash` call is its command, so that a command is always shown.
+2. Aside picks the arguments and titles of its calls, and its settings name its MCP servers. The host, the store and the
+   clients read the name and the input of a finished row again to see whose call it is. So the row itself holds nothing
+   to read that from (`items/plain_call.rs`): a fixed list of Aside's own tools keeps their names, and any other name is put
+   in "aside(...)", such as "aside(goat2.goat_call)". Some clients read only the end of a name, others the start. A person
+   reads "goat2 · goat_call". Titles lose control and direction characters, and the title of a `repl` call stands behind
+   "Repl: ", so that nobody takes the agent's words for GOAT's.
+   Arguments outside a fixed list stand as text under "arguments". For `bash` that is every one except the command and the
+   title, in a comment after the command and an empty line. Hidden characters in a command and in code are written out, such
+   as "\u{202e}". The call that approvals read keeps them. Secrets are taken out of the title, the arguments and the code, as
+   from every output. The command is shown as for other agents, which is without that.
+3. Only the host makes such a row GOAT's. It already checks the `goatTurn` of each such call and now keeps the length and
+   the hash of the answer it gave until the run ends. A finished row becomes a GOAT row only when it shows that answer to
+   the same tool in the same run. Each answer counts once, one under 32 bytes never, and equal answers to calls of
+   different paths name neither.
+4. This changes how a row reads. Approvals, grants and auto-allow read the call itself and are the same or
+   stricter: a call whose arguments name one of GOAT's own tools can be refused where the person was asked before.
+5. A file counts as changed only when the CLI says so for this very file: "Successfully wrote '<path>'", "Successfully
+   replaced N block(s) in <path>." with the number of its edits, or "Successfully appended to <path>." Everything
+   else is a plain row with the arguments and the result. So is a change whose text was cut, since its number of lines would be
+   wrong.
+
+Seen with the real CLI: "EACCES: permission denied, open '<path>'", "Error: edits[0].old_string not found in <path>",
+"Error: file already exists at '<path>'. cannot overwrite", "Error: file not found: <path>", "[exit code 3]" and "Error:
+Error: test error". All of them stay in the row. `webfetch` and `websearch` errors were not provoked.
+
+Limits:
+- A GOAT call reads as a call to the other server until it finishes. It stays one when its result was in doubt, its answer was
+  short or GOAT refused its `goatTurn`. Aside cuts an output near 16,000 characters and GOAT answers up to 32 KiB, so a long
+  answer is not recognised either. The code of such a call stays visible, as for every other server.
+- The title of a `bash` call is not shown.
+- A failed call has no mark of its own, only its text. The row of `websearch` and `webfetch` shows the query or the address and
+  the links of the result, but not an error or a list of queries.
+- The line count of a change can be too low: empty last lines are not counted, a new file always reads as one without a line end
+  at its end, and several edits at once are counted as one text.
+
+Verification: a recorded turn replayed through throwaway hosts before and after, with its code mode call run on that
+host. Before: "Ran bash", ".get", "Mcp__goat2__goat_run". After: the commands and "Ran code mode, 2 calls (docs.search)".
+
+NOT RUN for the second change: Windows, Linux, `cargo test --workspace`. On macOS ten `stdio_pool` teardown
+tests of `goat2-host-mcp` fail with and without these changes.
+
+An approval question that the client never answers keeps the bridge from ending when its input closes. This is older than
+these changes and was seen in a Remote Control test, whose client now answers it.

@@ -3,22 +3,10 @@
 
 mod support;
 
-use std::path::{Path, PathBuf};
-
 use goat2_aside_acp::config::AsideAcpConfig;
 use goat2_aside_acp::state::{ActiveSessionJournalEntry, StateStore};
 use serde_json::{Value, json};
-use support::{TestClient, cli_config};
-
-fn write_executable_script(dir: &Path, name: &str, body: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let path = dir.join(name);
-    std::fs::write(&path, body).expect("write script");
-    let mut perms = std::fs::metadata(&path).expect("meta").permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&path, perms).expect("chmod");
-    path
-}
+use support::{TestClient, cli_config, write_cli};
 
 fn say(session: &str, text: &str) -> Value {
     json!({ "sessionId": session, "prompt": [{ "type": "text", "text": text }] })
@@ -31,15 +19,12 @@ async fn fake_cli_full_lifecycle_streaming_handoff_cancel_delete_and_orphan_swee
     let started_flag = dir.path().join("hang-started");
     let context = dir.path().join("context");
     std::fs::write(&context, r#"{"usedTokens":0,"totalTokens":0}"#).expect("context");
-    let fake_cli = write_executable_script(
+    let fake_cli = write_cli(
         dir.path(),
-        "fake-aside",
         &format!(
             r#"#!/bin/sh
 echo "ARGV: $*" >> "{log}"
-[ "$*" != "usage --help" ] || exec echo "Usage: aside usage"
 case "$1" in
-  --version) echo 2.26.1229.110 ;;
   usage)
     echo '{{"plan":{{"slug":"free","name":"Free"}},"weekly":{{"remainingPercent":92}}}}'
     exit 0
@@ -145,12 +130,8 @@ speeds = ["standard", "fast", "ultrafast"]
 
     let work_dir = dir.path().join("project-alpha");
     std::fs::create_dir_all(&work_dir).expect("mkdir");
-    let (new_resp, _) = client
-        .call(
-            "session/new",
-            json!({ "cwd": work_dir.to_string_lossy(), "mcpServers": [] }),
-        )
-        .await;
+    let new = json!({ "cwd": work_dir.to_string_lossy(), "mcpServers": [] });
+    let (new_resp, _) = client.call("session/new", new).await;
     let sid = new_resp["result"]["sessionId"]
         .as_str()
         .expect("sessionId")
@@ -168,20 +149,11 @@ speeds = ["standard", "fast", "ultrafast"]
     assert_eq!(sources[1]["remainingPercent"], 92);
 
     // Update options before turn 1.
-    let (set_resp, _) = client
-        .call(
-            "session/set_config_option",
-            json!({ "sessionId": sid, "configId": "thought_level", "value": "ultrabrowse" }),
-        )
-        .await;
-    assert!(set_resp.get("error").is_none());
-    let (set_speed, _) = client
-        .call(
-            "session/set_config_option",
-            json!({ "sessionId": sid, "configId": "serviceTier", "value": "fast" }),
-        )
-        .await;
-    assert!(set_speed.get("error").is_none());
+    for (id, value) in [("thought_level", "ultrabrowse"), ("serviceTier", "fast")] {
+        let option = json!({ "sessionId": sid, "configId": id, "value": value });
+        let (set, _) = client.call("session/set_config_option", option).await;
+        assert!(set.get("error").is_none());
+    }
 
     // Turn 1: exec with explicit permission, model, effort, speed, cwd context, streaming chunks.
     let (prompt_resp, updates) = client
@@ -213,12 +185,8 @@ speeds = ["standard", "fast", "ultrafast"]
     std::fs::write(&context, "null").expect("context");
 
     // Turn 3 (mid-thread model switch): transparently starts fresh exec with handoff summary.
-    let (switch_resp, _) = client
-        .call(
-            "session/set_config_option",
-            json!({ "sessionId": sid, "configId": "model", "value": "aside/normal" }),
-        )
-        .await;
+    let normal = json!({ "sessionId": sid, "configId": "model", "value": "aside/normal" });
+    let (switch_resp, _) = client.call("session/set_config_option", normal).await;
     assert!(switch_resp.get("error").is_none());
     let (post_switch, switch_updates) = client
         .call("session/prompt", say(&sid, "Continue on Aside Normal"))
@@ -271,28 +239,13 @@ speeds = ["standard", "fast", "ultrafast"]
     client.shutdown().await;
 
     let log_text = std::fs::read_to_string(&log_path).expect("read cli.log");
-    for (line, what) in [
-        (
-            "session stop --account u0 --json ses_orphan_999",
-            "expected startup zombie sweep in log",
-        ),
-        (
-            "--permission full-access",
-            "expected explicit permission in log",
-        ),
-        (
-            "session resume --account u0 ses_cli_001",
-            "expected session resume on turn 2",
-        ),
-        (
-            "Continuing conversation after model/option change",
-            "expected mid-thread handoff summary after model change",
-        ),
-        (
-            "session delete --account u0 --yes --json ses_cli_001",
-            "expected session delete",
-        ),
+    for expected in [
+        "session stop --account u0 --json ses_orphan_999",
+        "--permission full-access",
+        "session resume --account u0 ses_cli_001",
+        "Continuing conversation after model/option change",
+        "session delete --account u0 --yes --json ses_cli_001",
     ] {
-        assert!(log_text.contains(line), "{what}:\n{log_text}");
+        assert!(log_text.contains(expected), "{expected} in:\n{log_text}");
     }
 }

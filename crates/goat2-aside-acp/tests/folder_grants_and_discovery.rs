@@ -19,20 +19,10 @@ use goat2_aside_acp::remote::{
     RemoteControlClient, validate_folder_grant_path, validate_path_segment,
 };
 use serde_json::{Value, json};
-use support::cli_config;
 #[cfg(unix)]
 use support::fake_cli;
-use tokio::net::TcpListener;
+use support::{cli_config, serve, serve_remote};
 use tokio::sync::Mutex;
-
-async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    (format!("http://{addr}"), task)
-}
 
 #[test]
 fn validates_path_segments_and_folder_grant_paths_strictly() {
@@ -143,13 +133,8 @@ async fn folder_grants_list_and_revoke_over_allowlisted_trpc_and_reject_traversa
             ),
         )
         .with_state(Arc::clone(&calls));
-    let (api_url, server) = serve(app).await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let cfg = AsideAcpConfig {
-        api_token: Some("opaque_secret_tok_987654".to_owned()),
-        api_url,
-        ..cli_config(dir.path(), "nonexistent-aside".into())
-    };
+    let (cfg, server) = serve_remote(dir.path(), app).await;
 
     let client = RemoteControlClient::from_config(&cfg).expect("client");
     let (grants, omitted) = client
@@ -224,13 +209,8 @@ async fn folder_grants_fails_closed_on_unknown_shape_and_false_revoke_reply() {
             },
         ),
     );
-    let (api_url, server) = serve(app).await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let cfg = AsideAcpConfig {
-        api_token: Some("opaque_secret_tok_112233".to_owned()),
-        api_url,
-        ..cli_config(dir.path(), "nonexistent-aside".into())
-    };
+    let (cfg, server) = serve_remote(dir.path(), app).await;
     let client = RemoteControlClient::from_config(&cfg).expect("client");
     assert!(
         client.list_folder_grants("host-1").await.is_err(),

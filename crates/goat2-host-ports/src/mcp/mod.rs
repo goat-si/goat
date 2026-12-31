@@ -11,6 +11,7 @@ pub mod agent_attachments;
 pub mod artifact_answers;
 pub mod artifact_transfer;
 pub mod artifacts;
+pub mod aside_answers;
 pub mod aside_turns;
 pub mod cell_recover;
 pub mod cloud;

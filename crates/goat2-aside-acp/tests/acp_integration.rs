@@ -10,10 +10,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use goat2_aside_acp::config::AsideAcpConfig;
 use serde_json::{Value, json};
-use support::{TestClient, cli_config};
-use tokio::net::TcpListener;
+use support::{TestClient, serve_remote};
 use tokio::sync::{Mutex, Notify};
 
 #[derive(Default)]
@@ -521,11 +519,9 @@ async fn remote_control_cancel_during_suspension_and_premature_close_error() {
         .await;
 
     // Wait until agent sends `session/request_permission`.
-    loop {
-        let msg = client.read_msg().await;
-        if msg.get("method").and_then(Value::as_str) == Some("session/request_permission") {
-            break;
-        }
+    let mut asked = client.read_msg().await;
+    while asked["method"] != "session/request_permission" {
+        asked = client.read_msg().await;
     }
 
     // A concurrent prompt goes into the running turn, so the cancel answers both.
@@ -565,6 +561,10 @@ async fn remote_control_cancel_during_suspension_and_premature_close_error() {
         }
     }
     assert!(*interrupted.lock().await >= 1);
+    let cancelled = json!({ "outcome": { "outcome": "cancelled" } });
+    client
+        .send_raw(json!({ "jsonrpc": "2.0", "id": asked["id"], "result": cancelled }))
+        .await;
 
     // Confirm concurrent `guard` mode was NOT overwritten by turn completion.
     let (reloaded, _) = client
@@ -711,15 +711,6 @@ async fn client_for_app(
     dir: &std::path::Path,
     app: Router,
 ) -> (TestClient, tokio::task::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    let srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    let client = TestClient::start(AsideAcpConfig {
-        api_token: Some("test-rc-token".to_owned()),
-        api_url: format!("http://{addr}"),
-        ..cli_config(dir, "nonexistent-aside-cli".into())
-    });
-    (client, srv)
+    let (config, srv) = serve_remote(dir, app).await;
+    (TestClient::start(config), srv)
 }

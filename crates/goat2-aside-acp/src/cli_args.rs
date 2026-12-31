@@ -1,6 +1,8 @@
 //! Arguments of a tool call as the Aside CLI prints them: "key: value" pairs of JavaScript literals.
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
+
+use crate::cli_batch::{BoundedText, MAX_ARGUMENT_BYTES};
 
 const MAX_DEPTH: usize = 32;
 
@@ -154,4 +156,56 @@ fn code(chars: &mut std::str::Chars<'_>, digits: usize) -> Option<char> {
     let code = u32::from_str_radix(hex, 16).ok()?;
     chars.nth(digits - 1);
     Some(char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER))
+}
+
+/// The fields with long texts cut. None when another value is as long.
+pub(crate) fn bounded(fields: Map<String, Value>) -> Option<Map<String, Value>> {
+    let bounded = fields.into_iter().map(|(key, value)| match value {
+        Value::String(text) => Some((key, Value::String(BoundedText::arguments(&text)))),
+        value => (value.to_string().len() <= MAX_ARGUMENT_BYTES).then_some((key, value)),
+    });
+    bounded.collect()
+}
+
+/// What the row of a call is called: the title the agent gave it, else the name of the tool. A command shows itself.
+pub(crate) fn row_title(name: &str, fields: Option<&Map<String, Value>>) -> String {
+    let text = |key: &str| {
+        let text = fields?.get(key)?.as_str()?.lines().next()?.trim();
+        (!text.is_empty()).then(|| text.chars().take(120).collect::<String>())
+    };
+    match name {
+        // The name of the tool first: the words after it are the agent's.
+        "repl" => text("title").map_or_else(|| name.to_owned(), |title| format!("Repl: {title}")),
+        "search_tools" => text("query").map_or_else(
+            || "Searched tools".to_owned(),
+            |query| format!("Searched tools: {query}"),
+        ),
+        _ => name.to_owned(),
+    }
+}
+
+/// The kind and the input of a call, in the fields other agents use.
+pub(crate) fn tool_input(
+    name: &str,
+    printed: &str,
+    fields: Option<&Map<String, Value>>,
+) -> (&'static str, Value) {
+    let is_shown = |fields: &&Map<String, Value>| {
+        name != "bash" || fields.get("command").is_some_and(Value::is_string)
+    };
+    let input = match fields.filter(is_shown) {
+        Some(fields) => json!(fields),
+        // A command is always shown, if need be as it was printed.
+        None if name == "bash" => json!({ "command": printed }),
+        None if printed.is_empty() => json!({}),
+        None => json!({ "args": printed }),
+    };
+    // A file counts as changed only when the result says so.
+    let kind = match name {
+        "bash" => "execute",
+        "websearch" => "search",
+        "webfetch" => "fetch",
+        _ => "other",
+    };
+    (kind, input)
 }

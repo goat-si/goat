@@ -290,6 +290,9 @@ pub(crate) fn fallback_mcp_call_with_commands(
     state: &ToolState,
     embedded_commands: &[&str],
 ) -> Option<McpCall> {
+    if state.is_plain {
+        return None;
+    }
     let raw_input = state.raw_input.as_ref().filter(|v| v.is_object());
     let tool_cmd = crate::items::tool_command(state);
     let command_line = raw_input.and_then(|i| trimmed(i.get("CommandLine")));
@@ -431,6 +434,9 @@ fn mcp_call_with_commands_and_extra(
     embedded_commands: &[&str],
     extra_goat_tools: &[String],
 ) -> Option<McpCall> {
+    if state.is_plain {
+        return None;
+    }
     let is_known_goat_tool = |name: &str| {
         is_goat_mcp_tool(name) || extra_goat_tools.iter().any(|t| !t.is_empty() && t == name)
     };

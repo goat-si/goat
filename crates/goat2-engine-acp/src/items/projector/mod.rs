@@ -712,6 +712,16 @@ impl TurnProjector {
         ItemId::new(format!("{}:tool:{tool_call_id}", self.turn_id))
     }
 
+    /// The call its row is made from. Approvals read the call as it came.
+    fn shown_call(&self, state: &ToolState) -> ToolState {
+        let state = state.clone();
+        if super::is_plain_driver(&self.driver) {
+            state.into_plain(&self.redaction)
+        } else {
+            state
+        }
+    }
+
     fn tool_title(&self, state: &ToolState, body: &TurnItemBody) -> Option<String> {
         if state.is_screen {
             let from_meta = match body {
@@ -742,7 +752,7 @@ impl TurnProjector {
         turn_end: Option<TurnItemStatus>,
         out: &mut Vec<EngineEvent>,
     ) {
-        let state = self.tools[index].clone();
+        let state = self.shown_call(&self.tools[index]);
         if self.written_tools.contains(&state.tool_call_id) {
             return;
         }
@@ -818,7 +828,7 @@ impl TurnProjector {
         {
             return;
         }
-        let state = state.clone();
+        let state = self.shown_call(state);
         let ordinal = self.take_ordinal();
         self.tool_ordinals
             .insert(state.tool_call_id.clone(), ordinal);

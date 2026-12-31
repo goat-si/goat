@@ -28,19 +28,52 @@ pub fn cli_config(dir: &Path, aside_bin: PathBuf) -> AsideAcpConfig {
 #[cfg(unix)]
 const VERSION: &str = r#"case "$*" in --version) exec echo 2.26.1229.110 ;; "usage --help") exec echo "Usage: aside usage" ;; esac"#;
 
+/// Writes a script that stands in for the CLI, and answers those questions before it.
 #[cfg(unix)]
 #[allow(dead_code)]
-pub fn fake_cli(dir: &Path, body: &str) -> PathBuf {
+pub fn write_cli(dir: &Path, script: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join("fake-aside");
-    std::fs::write(&path, format!("#!/bin/sh\n{VERSION}\n{body}\n")).expect("write script");
+    let body = script.strip_prefix("#!/bin/sh\n").expect("a shell script");
+    std::fs::write(&path, format!("#!/bin/sh\n{VERSION}\n{body}")).expect("write script");
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     path
 }
 
+#[cfg(unix)]
+#[allow(dead_code)]
+pub fn fake_cli(dir: &Path, body: &str) -> PathBuf {
+    write_cli(dir, &format!("#!/bin/sh\n{body}\n"))
+}
+
+/// Serves a mock Aside API and answers its URL.
+#[allow(dead_code)]
+pub async fn serve(app: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let task = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{addr}"), task)
+}
+
+/// Serves a mock Remote Control API and answers the settings of a bridge that uses it.
+#[allow(dead_code)]
+pub async fn serve_remote(
+    dir: &Path,
+    app: axum::Router,
+) -> (AsideAcpConfig, tokio::task::JoinHandle<()>) {
+    let (api_url, server) = serve(app).await;
+    let mut config = cli_config(dir, "nonexistent-aside-cli".into());
+    (config.api_token, config.api_url) = (Some("test-rc-token".to_owned()), api_url);
+    (config, server)
+}
+
 pub struct TestClient {
     writer: tokio::io::DuplexStream,
-    reader: tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
+    pub reader: tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
     server_task: tokio::task::JoinHandle<std::io::Result<()>>,
     next_id: u64,
 }
@@ -73,13 +106,8 @@ impl TestClient {
     pub async fn send_request(&mut self, method: &str, params: Value) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
-        self.send_raw(json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params
-        }))
-        .await;
+        let request = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        self.send_raw(request).await;
         id
     }
 
@@ -114,12 +142,8 @@ impl TestClient {
             if let Some(m) = msg.get("method").and_then(Value::as_str) {
                 if let Some(req_id) = msg.get("id").cloned() {
                     let result = on_request(m, msg.get("params").unwrap_or(&Value::Null));
-                    self.send_raw(json!({
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "result": result
-                    }))
-                    .await;
+                    let answer = json!({ "jsonrpc": "2.0", "id": req_id, "result": result });
+                    self.send_raw(answer).await;
                 } else {
                     notifications.push(msg);
                 }
@@ -132,11 +156,16 @@ impl TestClient {
             .await
     }
 
+    #[allow(dead_code)]
+    pub async fn new_session(&mut self) -> String {
+        let (new, _) = self.call("session/new", json!({ "cwd": "" })).await;
+        new["result"]["sessionId"].as_str().expect("id").to_owned()
+    }
+
     pub async fn shutdown(self) {
         drop(self.writer);
         let wait = std::time::Duration::from_secs(5);
-        if let Ok(ended) = tokio::time::timeout(wait, self.server_task).await {
-            ended.expect("join").expect("server");
-        }
+        let ended = tokio::time::timeout(wait, self.server_task).await;
+        ended.expect("in time").expect("join").expect("server");
     }
 }

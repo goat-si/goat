@@ -14,7 +14,7 @@ use goat2_aside_acp::config::AsideAcpConfig;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
-use crate::support::{TestClient, cli_config};
+use crate::support::{TestClient, cli_config, serve};
 
 pub fn config(dir: &Path, aside_bin: PathBuf, api_url: Option<String>) -> AsideAcpConfig {
     AsideAcpConfig {
@@ -36,8 +36,7 @@ pub async fn open_session(client: &mut TestClient) -> String {
 }
 
 pub async fn new_session(client: &mut TestClient) -> String {
-    let (new, _) = client.call("session/new", json!({ "cwd": "" })).await;
-    new["result"]["sessionId"].as_str().expect("sid").to_owned()
+    client.new_session().await
 }
 
 pub async fn prompt(client: &mut TestClient, session: &str, text: &str) -> u64 {
@@ -198,13 +197,7 @@ impl Remote {
                 "/remote/hosts/{host}/bayside/sessions/{session}",
                 get(socket),
             );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind");
-        let url = format!("http://{}", listener.local_addr().expect("addr"));
-        let server = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
+        let (url, server) = serve(app).await;
         Self {
             received,
             send,

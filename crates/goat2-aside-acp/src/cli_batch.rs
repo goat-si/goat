@@ -3,11 +3,13 @@
 //!
 //! No output is lost. What has no certain owner is shown in a row of its own.
 
+use serde_json::{Map, Value, json};
+
 use crate::cli::CliStreamEvent;
 
 /// Most bytes kept of one tool's arguments, and of its output. Aside itself ends an output near 16,000 characters,
 /// which can take four bytes each.
-const MAX_ARGUMENT_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_ARGUMENT_BYTES: usize = 16 * 1024;
 const MAX_TOOL_TEXT_BYTES: usize = 64 * 1024;
 /// About what the outputs of one step may take together, and what a row without an owner shows of them.
 const MAX_BATCH_BYTES: usize = 4 * 1024 * 1024;
@@ -21,6 +23,7 @@ const SIGNATURES: &[(&str, &str)] = &[
     ("Displayed image saved to: ", "repl"),
     ("Successfully wrote '", "write_file"),
     ("Successfully replaced ", "edit_file"),
+    ("Successfully appended to ", "edit_file"),
     ("Todo list updated:", "write_todos"),
 ];
 
@@ -37,7 +40,58 @@ pub(crate) struct Batch {
 struct Call {
     id: String,
     name: String,
+    fields: Map<String, Value>,
     ended: bool,
+}
+
+impl Call {
+    fn text(&self, field: &str) -> &str {
+        let text = self.fields.get(field).and_then(Value::as_str);
+        text.unwrap_or_default()
+    }
+
+    /// What the call changed, when the CLI says that it did so to this very file. None when a part is not known or
+    /// has no place in a diff: the row then shows the arguments and the result as they are.
+    fn change(&self, output: &str) -> Option<Value> {
+        let done = output.trim().strip_prefix("Successfully ")?;
+        let has_only = |own: &[&str]| self.fields.keys().all(|key| own.contains(&key.as_str()));
+        let edits = self.fields.get("edits").and_then(Value::as_array);
+        let texts = |key: &str| {
+            let edits = edits.into_iter().flatten();
+            let texts = edits.map(|edit| edit.get(key)?.as_str().filter(|text| !is_cut(text)));
+            Some(texts.collect::<Option<Vec<_>>>()?.join("\n"))
+        };
+        let (path, expected, old, new) = match self.name.as_str() {
+            "write_file" if has_only(&["file_path", "content"]) => {
+                let (path, new) = (self.text("file_path"), self.text("content"));
+                (path, format!("wrote '{path}'"), None, new.to_owned())
+            }
+            "edit_file" if has_only(&["path", "edits", "appendText"]) => {
+                let (path, added) = (self.text("path"), self.text("appendText"));
+                let (count, old) = (edits.map_or(0, Vec::len), Some(texts("oldText")?));
+                match added {
+                    "" => {
+                        let expected = format!("replaced {count} block(s) in {path}.");
+                        (path, expected, old, texts("newText")?)
+                    }
+                    _ if count == 0 => {
+                        (path, format!("appended to {path}."), old, added.to_owned())
+                    }
+                    // The CLI was not seen to say that it did both.
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        (done == expected && !path.is_empty() && !is_cut(&new))
+            .then(|| json!({ "type": "diff", "path": path, "oldText": old, "newText": new }))
+    }
+}
+
+/// Whether a text ends in the note of the CLI or of [BoundedText] about what is missing.
+fn is_cut(text: &str) -> bool {
+    let note = text.rsplit_once("… ").map_or("", |(_, note)| note);
+    note.ends_with(" bytes not shown]") || note.ends_with(" more characters")
 }
 
 /// A part of the output, up to the next line that looks like the start of a result.
@@ -111,10 +165,11 @@ impl BoundedText {
 }
 
 impl Batch {
-    pub(crate) fn call(&mut self, id: String, name: String) {
+    pub(crate) fn call(&mut self, id: String, name: String, fields: Map<String, Value>) {
         self.calls.push(Call {
             id,
             name,
+            fields,
             ended: false,
         });
     }
@@ -189,7 +244,12 @@ impl Batch {
         self.pieces.clear();
         let shown = self.calls.iter_mut().zip(results).map(|(call, text)| {
             call.ended = true;
-            result(&call.id, text.shown())
+            let output = text.shown();
+            CliStreamEvent::ToolResult {
+                id: call.id.clone(),
+                change: call.change(&output),
+                output,
+            }
         });
         Some(shown.collect())
     }
@@ -234,6 +294,7 @@ impl Batch {
                     count => format!("Output of {count} parallel calls ({names})"),
                 },
                 args_preview: String::new(),
+                fields: None,
             },
             result(&id, text),
         ]
@@ -250,5 +311,6 @@ fn result(id: &str, output: String) -> CliStreamEvent {
     CliStreamEvent::ToolResult {
         id: id.to_owned(),
         output,
+        change: None,
     }
 }

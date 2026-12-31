@@ -27,6 +27,7 @@ pub(crate) use goat2_engine_api::{now_ms, parse_rfc3339_ms, rfc3339_ms};
 mod body;
 mod diff;
 mod echo_guard;
+mod plain_call;
 mod projector;
 mod reply_parts;
 mod segments;
@@ -37,6 +38,7 @@ mod tool_text;
 pub use body::{inline_result_images, started_tool_body, tool_body, workspace_read_image};
 pub use diff::FILE_CHANGE_PATCH_MAX_BYTES;
 pub(crate) use diff::build_unified_hunks;
+pub(crate) use plain_call::is_plain_driver;
 pub(crate) use projector::image_row;
 pub use projector::{TurnProjector, content_text, unfinished_stop_message, user_message_text};
 pub(crate) use reply_parts::{ReplyPart, reply_parts};
@@ -85,6 +87,8 @@ pub struct ToolState {
     /// ([goat2_contracts::is_unresolved_goat_call]). Latched like [Self::is_screen] and handled
     /// as fail closed as a screen call (redacted, never an ordinary approval), but named honestly.
     pub is_unresolved_goat_call: bool,
+    /// Nothing in this call says that it is GOAT's ([plain_call]).
+    pub is_plain: bool,
     /// Validated single-line cell `title` from `rawInput` (before bounding/redaction).
     pub cell_title: Option<String>,
     pub started_ms: i64,
