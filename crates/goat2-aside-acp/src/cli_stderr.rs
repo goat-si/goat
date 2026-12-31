@@ -45,7 +45,8 @@ const READ_BYTES: usize = 128 * 1024;
 const QUEUED_READS: usize = 64;
 
 /// Whether the pipe may have been full, so that the next read goes on with the same write. macOS tells the size of a
-/// pipe, which is a multiple of 512. Elsewhere only the least a full pipe can hold is known.
+/// pipe, which is a multiple of 512. On Windows, as measured, only a read that fills our buffer ends inside a write.
+/// Elsewhere only the least a full pipe can hold is known.
 fn may_end_in_a_write(_stderr: &File, read: usize) -> bool {
     #[cfg(target_os = "macos")]
     {
@@ -53,10 +54,51 @@ fn may_end_in_a_write(_stderr: &File, read: usize) -> bool {
         let size = _stderr.metadata().map_or(0, |pipe| pipe.st_blksize());
         read as u64 >= size || read.is_multiple_of(512)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        read >= READ_BYTES
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         read >= 8 * 1024
     }
+}
+
+#[cfg(unix)]
+fn stderr_pipe() -> std::io::Result<(File, PipeWriter)> {
+    let (reader, writer) = create_locked(std::io::pipe)?;
+    Ok((File::from(std::os::fd::OwnedFd::from(reader)), writer))
+}
+
+/// A pipe with room for one byte. As measured, one waiting writer then has each write read on its own. Windows may take
+/// the size as a hint. With more room, writes can share a read, and then their owner stays unknown.
+#[cfg(windows)]
+fn stderr_pipe() -> std::io::Result<(File, PipeWriter)> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    let (mut reader, mut writer) = (std::ptr::null_mut(), std::ptr::null_mut());
+    create_locked(|| {
+        // SAFETY: both pointers are valid for the call. Without security attributes no child inherits an end.
+        let made = unsafe {
+            windows_sys::Win32::System::Pipes::CreatePipe(
+                &raw mut reader,
+                &raw mut writer,
+                std::ptr::null(),
+                1,
+            )
+        };
+        if made == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    })?;
+    // SAFETY: CreatePipe just made both handles, and nothing else owns them.
+    let (reader, writer) = unsafe {
+        (
+            File::from_raw_handle(reader),
+            OwnedHandle::from_raw_handle(writer),
+        )
+    };
+    Ok((reader, PipeWriter::from(writer)))
 }
 
 /// What one read of stderr took, and when.
@@ -87,11 +129,7 @@ impl StderrEnd {
 /// after the last one, so the thread sleeps in the read itself, and takes what comes before it wakes up the parser.
 pub(crate) fn open_stderr() -> std::io::Result<(PipeWriter, StderrEnd, mpsc::Receiver<StderrRead>)>
 {
-    let (stderr, writer) = create_locked(std::io::pipe)?;
-    #[cfg(unix)]
-    let mut stderr = File::from(std::os::fd::OwnedFd::from(stderr));
-    #[cfg(windows)]
-    let mut stderr = File::from(std::os::windows::io::OwnedHandle::from(stderr));
+    let (mut stderr, writer) = stderr_pipe()?;
     let exited = Arc::new(AtomicBool::new(false));
     // No output can hold it by chance, and what a process left behind writes may follow it.
     let mark = format!("\0{}\0", uuid::Uuid::new_v4()).into_bytes();
@@ -236,6 +274,9 @@ impl StderrEvents {
             };
             parser.write_starts =
                 self.line.is_empty() && (!self.full || parser.pause == Pause::Long);
+            // The CLI prints a mark in one write. Another program that has its stderr may not.
+            parser.split_mark |=
+                parser.after_empty_line && self.line.len() < " > ".len() && !self.full;
             self.full = read.full;
             self.last_read = read.at;
             self.unread = std::io::Cursor::new(read.bytes);
@@ -276,6 +317,8 @@ struct StderrLineParser {
     write_starts: bool,
     /// The empty line before surely started a write.
     empty_line_starts_write: bool,
+    /// A write ended between the empty line and the end of the mark of a result.
+    split_mark: bool,
     /// How long the CLI has printed nothing.
     pause: Pause,
     /// The person sent a message into the turn, after which a call may have no id again.
@@ -306,6 +349,7 @@ impl StderrLineParser {
         let line = raw_line.trim_end_matches(&['\r', '\n'][..]);
         let mut events = Vec::new();
         let write_starts = std::mem::take(&mut self.write_starts);
+        let split_mark = std::mem::take(&mut self.split_mark);
         if !self.open_call.is_empty() {
             if line.starts_with(' ') && self.open_call.len() < MAX_LINE_BYTES {
                 self.open_call.push('\n');
@@ -339,6 +383,7 @@ impl StderrLineParser {
             && (after_empty_line || !in_output)
         {
             self.block = Block::Output;
+            self.batch.doubt |= split_mark;
             let certain = !in_output || (after_empty_line && self.empty_line_starts_write);
             self.batch.start(Start::of_result(certain), text);
             return events;
