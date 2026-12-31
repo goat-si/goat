@@ -918,6 +918,8 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
         "blocked_browser_hosts",
         // browser_capture_redaction: it reads the person's capture setting in that policy.
         "browser_capture_redaction",
+        // browser_field_writes: it replaces a field's text, selects by index and pastes.
+        "browser_field_writes",
         ...(deps.permissionGuideAvailable ? ["permission_guide"] : []),
         ...(canHost ? [] : ["tabs_unavailable"]),
         // tab_list: this desktop names its open agent tabs after it attaches; tabs_listed: it has named them all. Only

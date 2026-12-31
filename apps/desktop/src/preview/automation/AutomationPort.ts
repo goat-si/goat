@@ -284,8 +284,8 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
     requestId: string, ref: AgentTabRef, backendNodeId: number,
     options: { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string>; readonly index?: number; readonly frameId?: string; readonly deadlineAt?: number },
   ): Promise<AutomationReceipt>;
-  /** One step of a text replacement in the page: what it said, or null when the page gave no answer or opened a dialog. */
-  replaceStep?(ref: AgentTabRef, backendNodeId: number, step: import("./AutomationPortsContract.ts").ReplaceStep): Promise<{ readonly said: string | null } | AutomationRefusal>;
+  /** One step of a replacement or paste in the page: what it said, or null when the page gave no answer or opened a dialog. */
+  fieldStep?(ref: AgentTabRef, backendNodeId: number | undefined, step: import("./AutomationPortsContract.ts").FieldStep): Promise<{ readonly said: string | null } | AutomationRefusal>;
   selectText(
     requestId: string,
     ref: AgentTabRef,
@@ -326,7 +326,6 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
   setSpecializedInputValue?(requestId: string, ref: AgentTabRef, backendNodeId: number, value: string, options?: { readonly frameId?: string; readonly deadlineAt?: number }): Promise<{ readonly status: "ok" | "not_specialized"; readonly inputKind?: "rich_editor" | "native_textarea" | "native_input"; readonly receipt?: AutomationReceipt } | AutomationReceipt>;
   requestHandoff(requestId: string, ref: AgentTabRef, ask: { readonly reason: string }): Promise<AutomationReceipt>;
   importLocalStorage?(ref: AgentTabRef, input: { readonly expectedOrigin: string; readonly entries: ReadonlyArray<{ readonly key: string; readonly value: string }>; readonly clearExisting?: boolean }): Promise<{ readonly imported: number; readonly origin: string } | AutomationRefusal>;
-  pasteVirtualClipboard?(ref: AgentTabRef, input: { readonly text: string; readonly html?: string; readonly frameId?: string }): Promise<{ readonly dispatched: boolean; readonly handledByPage: boolean; readonly insertedFallback: boolean; readonly targetTag: string | null; readonly inShadowDom: boolean } | AutomationRefusal>;
   receipt(requestId: string): AutomationReceipt;
   subscribe(listener: (event: AutomationEvent) => void, options?: { readonly maxQueued?: number }): () => void;
   dispose(): void;
