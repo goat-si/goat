@@ -150,12 +150,20 @@ Text of a locator (ninth pull request):
   either stays hidden, and the words on the same line can go with it.
 - A first version sent every text twice. The host refuses a reply over 64 KB, so long pages could not be read any more. A text that
   does not fit twice is now sent once, as the page has it. A token on the line after the word Bearer then shows, as in an evaluate call.
-  A text that does not fit even once goes without its indentation. Known limit: a known secret of several indented lines is not found
+  A text that does not fit even once goes without its indentation. Known limit: a known secret with indented or blank lines inside is not found
   in such a text.
 - A name put together from several elements keeps a line break between them, or a Cookie header in the second one would show.
 - Desktop reads an answer together with the one before it. After a text that ended in `token=` it masked the names in the next answer, and
   the locator found nothing. Each text now ends with a line break. An answer that is masked all the same is an error.
 - The random test found 189 texts in 1,000 pages before that a masked evaluate of the same element hides, and none in 12,000 after.
+
+Collecting rows (tenth pull request):
+
+- `tab.collect` repeats the read of extract while it scrolls. The page script says how far the last row lies below what is shown, and the
+  scroll goes that far and half a screen. The last row read stays in sight, so a list that reuses its elements skips none.
+- A list that grows is read on from its last known row. When another row stands there, the list reuses its elements and is read whole.
+- An error after the first rows ends the read and is named in `stopped`. The rows are kept.
+- The pause between writes has no smaller value for this, as once planned: it does not count scrolls.
 
 ## Verification Proofs
 The pull request lists the commands and results for its final head. Pi 1.12.0 loaded the two files in RPC mode, and refused

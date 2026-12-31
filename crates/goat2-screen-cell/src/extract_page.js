@@ -29,6 +29,17 @@
     inside.selectNodeContents(el);
     return el.getClientRects().length > 0 || inside.getClientRects().length > 0;
   };
+  // How far the last row ends below what is shown of its list, and how high that part is.
+  const placeOf = (el) => {
+    const inside = document.createRange();
+    inside.selectNodeContents(el);
+    const { bottom } = (el.getClientRects().length > 0 ? el : inside).getBoundingClientRect();
+    let list = el.parentElement;
+    while (list && list !== document.body && !(list.scrollHeight > list.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(list).overflowY))) list = list.parentElement;
+    const inner = Boolean(list) && list !== document.body && list !== document.documentElement;
+    const box = inner ? list.getBoundingClientRect() : { top: 0, bottom: innerHeight };
+    return [Math.round(bottom - Math.min(innerHeight, box.bottom)), Math.round(Math.min(innerHeight, box.bottom) - Math.max(0, box.top)), inner];
+  };
   let found;
   try {
     found = Array.from(document.querySelectorAll(spec.rows));
@@ -40,7 +51,7 @@
   let left = spec.maxChars;
   // Desktop refuses an answer over 64,000 bytes, and masks can make it longer.
   let room = 48000;
-  for (const row of shown.slice(0, spec.maxRows)) {
+  for (const row of shown.slice(spec.from, spec.from + spec.maxRows)) {
     const values = spec.fields.map(({ selector, get }) => {
       const el = selector ? row.querySelector(selector) : row;
       return el ? read(el, get) : null;
@@ -70,5 +81,5 @@
     if (left < 0 || room < 0) break;
     rows.push(answer);
   }
-  return ['ok', shown.length > rows.length, shown.length, rows];
+  return ['ok', shown.length > spec.from + rows.length, shown.length, rows, shown.length > 0 ? placeOf(shown[shown.length - 1]) : []];
 })

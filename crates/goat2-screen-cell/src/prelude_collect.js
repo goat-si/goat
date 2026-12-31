@@ -1,4 +1,4 @@
-// Structured reads of repeated page parts: tab.extract().
+// Structured reads of repeated page parts: tab.extract() and tab.collect().
 const __EXTRACT_PAGE_FN = __EXTRACT_PAGE.slice(__EXTRACT_PAGE.indexOf('(function'));
 const __EXTRACT_GETS = ['text', 'href', 'label'];
 const __extractFields = (given) => {
@@ -16,35 +16,32 @@ const __extractLimit = (name, value, most) => {
   if (!Number.isInteger(value) || value < 1 || value > most) throw __locatorProblem(name + ' is a whole number from 1 to ' + most);
   return value;
 };
-// Reads repeated rows as plain objects. The host masks secrets in what the page answers, a row's whole text included.
-const __extractRows = async (tab, call, given) => {
-  if (!tab) throw new ScreenError('unsupported', 'extract is only available on tabs.', true);
-  const options = __only('extract options', given, ['rows', 'fields', 'maxRows', 'maxChars']);
+const __rowOptions = (tab, what, given, more) => {
+  if (!tab) throw new ScreenError('unsupported', what + ' is only available on tabs.', true);
+  const options = __only(what + ' options', given, ['rows', 'fields', 'maxRows', ...more]);
   if (typeof options.rows !== 'string' || options.rows.trim() === '')
-    throw __locatorProblem('extract needs rows: a CSS selector that matches each row');
-  const fields = __extractFields(options.fields);
-  const spec = {
-    rows: options.rows,
-    fields: fields.map(({ selector, get }) => ({ selector, get })),
-    maxRows: __extractLimit('maxRows', options.maxRows ?? 50, 200),
-    maxChars: __extractLimit('maxChars', options.maxChars ?? 20000, 48000),
-  };
+    throw __locatorProblem(what + ' needs rows: a CSS selector that matches each row');
+  return { options, fields: __extractFields(options.fields) };
+};
+// Reads repeated rows as plain objects. The host masks secrets in what the page answers, a row's whole text included.
+const __readRows = async (call, what, fields, limits) => {
+  const spec = { ...limits, fields: fields.map(({ selector, get }) => ({ selector, get })) };
   const expression = __EXTRACT_PAGE_FN + '(' + __safeStringify(spec) + ')';
   // Desktop refuses a longer one without naming the reason.
-  if (expression.length > 16384) throw __locatorProblem('The selectors of extract are too long');
+  if (expression.length > 16384) throw __locatorProblem('The selectors of ' + what + ' are too long');
   const answer = await call('tab_evaluate', { expression });
-  const [status, more, total, read] = answer && Array.isArray(answer.result) ? answer.result : [];
-  if (status === 'invalid_selector') throw __locatorProblem('extract got an invalid CSS selector');
+  const [status, more, total, read, place] = answer && Array.isArray(answer.result) ? answer.result : [];
+  if (status === 'invalid_selector') throw __locatorProblem(what + ' got an invalid CSS selector');
   const whole = status === 'ok' && answer.truncated !== true && Array.isArray(read) &&
     read.every((row) => Array.isArray(row) && Array.isArray(row[0]) && Array.isArray(row[1]) && typeof row[2] === 'string');
   if (!whole)
-    throw new ScreenError('unknown_outcome', 'extract got no whole answer from the page. It only reads, so try again with fewer rows.', false);
-  let withheld = 0;
+    throw new ScreenError('unknown_outcome', what + ' got no whole answer from the page. It only reads, so try again with fewer rows.', false);
   const rows = read.map(([pieces, values, marks]) => {
     const lines = pieces.map(__normNfc);
     // Masked marks count nothing.
     const counts = /^[a-z]( [a-z])*$/.test(marks) ? marks.split(' ').map((mark) => mark.charCodeAt(0) - 97) : [];
-    return Object.fromEntries(fields.map(({ name, get }, index) => {
+    let withheld = 0;
+    const row = Object.fromEntries(fields.map(({ name, get }, index) => {
       const value = typeof values[index] === 'string' ? __normNfc(values[index]) : values[index];
       if (value === null || value === '' || (get !== 'text' && value !== false)) return [name, value];
       // Every piece that had the text must still have it after masking: one alone may lack the word that shows a secret.
@@ -52,6 +49,88 @@ const __extractRows = async (tab, call, given) => {
       withheld += 1;
       return [name, null];
     }));
+    return { row, withheld };
   });
-  return { rows, total: typeof total === 'number' ? total : null, truncated: more !== false, ...(withheld > 0 ? { withheld } : {}) };
+  return { rows, total: typeof total === 'number' ? total : null, more: more !== false, place: Array.isArray(place) ? place : [] };
+};
+const __withheldIn = (read) => {
+  const withheld = read.reduce((sum, row) => sum + row.withheld, 0);
+  return withheld > 0 ? { withheld } : {};
+};
+const __extractRows = async (tab, call, given) => {
+  const { options, fields } = __rowOptions(tab, 'extract', given, ['maxChars']);
+  const { rows, total, more } = await __readRows(call, 'extract', fields, {
+    rows: options.rows, from: 0,
+    maxRows: __extractLimit('maxRows', options.maxRows ?? 50, 200), maxChars: __extractLimit('maxChars', options.maxChars ?? 20000, 48000),
+  });
+  return { rows: rows.map(({ row }) => row), total, truncated: more, ...__withheldIn(rows) };
+};
+// Reads a list that shows more rows as it scrolls. A row counts once, by its key or by all its fields.
+const __collectRows = async (tab, call, act, given) => {
+  const { options, fields } = __rowOptions(tab, 'collect', given, ['key', 'in', 'from', 'maxScrolls', 'waitMs']);
+  const { key, in: list, from = { rows: [] }, waitMs = 2000 } = options;
+  const maxRows = __extractLimit('maxRows', options.maxRows ?? 200, 1000);
+  const maxScrolls = __extractLimit('maxScrolls', options.maxScrolls ?? 10, 30);
+  if (key !== undefined && !fields.some(({ name }) => name === key)) throw __locatorProblem('key is the name of one of the fields');
+  if (list !== undefined && (typeof list !== 'string' || list.trim() === '')) throw __locatorProblem('in is the CSS selector of the element that scrolls');
+  if (!Number.isInteger(waitMs) || waitMs < 0 || waitMs > 10000) throw __locatorProblem('waitMs is a whole number from 0 to 10000');
+  if (!from || !Array.isArray(from.rows) || from.rows.length > 1000 || !from.rows.every((row) => row && typeof row === 'object'))
+    throw __locatorProblem('from is what an earlier collect returned');
+  const whole = (row) => __safeStringify(fields.map(({ name }) => row[name] ?? null));
+  const sign = (row) => (key === undefined || (row[key] ?? null) === null ? whole(row) : __safeStringify(row[key]));
+  const found = new Map(from.rows.map((row) => [sign(row), { row, withheld: 0 }]));
+  let next = 0;
+  let last;
+  let reused = false;
+  let calls = 0;
+  // Reads the rows after the last known one. A list that reuses its elements has another row there and is read from its start.
+  const read = async () => {
+    let check = next > 0 && !reused;
+    let at = check ? next - 1 : 0;
+    for (;;) {
+      calls += 1;
+      const got = await __readRows(call, 'collect', fields, { rows: options.rows, from: at, maxRows: 200, maxChars: 48000 });
+      if (check && (got.rows.length === 0 || whole(got.rows[0].row) !== last)) { reused = true; check = false; at = 0; continue; }
+      check = false;
+      for (const item of got.rows) if (found.size < maxRows && !found.has(sign(item.row))) found.set(sign(item.row), item);
+      at += got.rows.length;
+      next = at;
+      if (got.rows.length > 0) last = whole(got.rows[got.rows.length - 1].row);
+      if (!got.more || got.rows.length === 0 || found.size >= maxRows) return { place: got.place, stuck: got.more && got.rows.length === 0 };
+    }
+  };
+  let scrolls = 0;
+  let stopped;
+  try {
+    let { place, stuck } = await read();
+    while (stopped === undefined) {
+      const [below, height, inner] = [Number(place[0]) || 0, Number(place[1]) || 600, place[2] === true];
+      if (inner && list === undefined) throw __locatorProblem('These rows scroll inside an element of the page; pass its CSS selector as in');
+      if (found.size >= maxRows) stopped = 'max_rows';
+      else if (stuck) stopped = 'row_too_long';
+      else if (scrolls >= maxScrolls) stopped = 'max_scrolls';
+      else if (__goatBudgetState()[4] < waitMs + 3000) stopped = 'time';
+      // A cell has 64 calls, and the rest of it needs some.
+      else if (calls + scrolls >= 48) stopped = 'max_calls';
+      if (stopped !== undefined) break;
+      const before = found.size;
+      // The last row stays in sight, so a list that reuses its elements skips none.
+      const deltaY = Math.min(20000, Math.max(0, below) + Math.max(50, Math.round(height / 2)));
+      await act('scroll', 'scroll', { ...(list === undefined ? {} : { selector: list }), deltaY }, false, true);
+      scrolls += 1;
+      const end = __locatorNow() + waitMs;
+      for (let turn = 0; ; turn += 1) {
+        await __sleep(__LOCATOR_DELAYS_MS[Math.min(turn, __LOCATOR_DELAYS_MS.length - 1)]);
+        ({ place, stuck } = await read());
+        if (found.size > before || stuck || __locatorNow() >= end) break;
+      }
+      if (found.size === before && !stuck && (Number(place[0]) || 0) === below) stopped = 'no_new_rows';
+    }
+  } catch (error) {
+    // A person took the tab, or a limit was reached: what was read is kept.
+    if (!(error instanceof ScreenError) || error.code === 'invalid_argument' || found.size === from.rows.length) throw error;
+    stopped = error.code;
+  }
+  const kept = Array.from(found.values());
+  return { rows: kept.map(({ row }) => row), stopped, scrolls, ...__withheldIn(kept) };
 };

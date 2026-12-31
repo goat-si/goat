@@ -52,7 +52,7 @@ async fn evaluate_runs_in_the_page_and_redacts_secrets() {
     let extract = page_fn(include_str!(
         "../../../goat2-screen-cell/src/extract_page.js"
     ));
-    let spec = json!({"rows": "li", "maxRows": 9, "maxChars": 9000, "fields": [{"get": "text"}, {"selector": "b + b", "get": "text"}]});
+    let spec = json!({"rows": "li", "from": 0, "maxRows": 9, "maxChars": 9000, "fields": [{"get": "text"}, {"selector": "b + b", "get": "text"}]});
     let rows = result(&format!("{extract}({spec})")).await;
     let (rows, token) = (&rows[3], "opaqueTokenValue12345678");
     assert_eq!(rows[0][0], json!(["Bearer [REDACTED]"]), "{rows}");
