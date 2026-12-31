@@ -331,6 +331,7 @@ async fn observe_value_filtered(
     // elements is only recognised while all of them are there. The filters, the query and the caller's limits come after.
     let most = redact::ObserveLimits {
         max_text_chars: usize::MAX,
+        max_run_chars: limits.max_run_chars,
         ..redact::lower_limits(None)
     };
     let whole = redact::ObserveLimits {
@@ -349,7 +350,10 @@ async fn observe_value_filtered(
     let mut raw = if let Some(d) = &dialog {
         dialog_only_raw(d)
     } else {
-        let opts = json!({"maxElements": walk_cap});
+        let mut opts = json!({"maxElements": walk_cap});
+        if filters.read {
+            opts["read"] = json!(true);
+        }
         match race_with_dialog(handle, handle.call_world(scripts::OBSERVE_FN, &[opts])).await? {
             Some(v) => v,
             None => {
@@ -460,6 +464,9 @@ async fn observe_value_filtered(
             id.is_some_and(|id| kept.contains(&id))
         });
     }
+    if filters.read && filters.scope.is_none() {
+        redact::ObserveLimits::keep_main(&mut observation);
+    }
     if let Some(query) = query {
         filter_observation_by_query(&mut observation, query);
     }
@@ -567,6 +574,8 @@ struct ObserveFilters<'a> {
     interactive_only: bool,
     viewport_only: bool,
     scope: Option<&'a str>,
+    /// Texts in the order and the places they are read in, for [read_page].
+    read: bool,
 }
 
 /// Checks real DOM + open Shadow DOM composed containment against `document.querySelector(selector)`.
@@ -725,6 +734,7 @@ async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         interactive_only,
         viewport_only,
         scope,
+        read: false,
     };
     let observed = tokio::select! {
         biased;
@@ -801,10 +811,13 @@ async fn read_page(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     {
         limits.max_text_chars = limits.max_text_chars.min(n as usize + 16_384);
     }
+    // Whole text nodes come from the page, and only share the budget of all texts.
+    limits.max_run_chars = usize::MAX;
     let filters = ObserveFilters {
         interactive_only: false,
         viewport_only: false,
         scope,
+        read: true,
     };
     let mut grant_watcher = handle
         .browser

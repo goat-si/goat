@@ -471,14 +471,8 @@ async fn names_are_made_of_the_text_a_person_sees() {
 <button><svg width=9 height=9><title>Close</title></svg></button>
 <label for=p2><span hidden>password</span>Word</label><input id=p2 value=zebra9>"#;
     let Some(seen) = seen(body).await else { return };
-    for (role, name) in [
-        ("button", "Save now"),
-        ("heading", "Plan"),
-        ("combobox", "Amount"),
-        ("link", "Hidden hint"),
-        ("dialog", "Delete file"),
-        ("button", "Close"),
-    ] {
+    let names = "button=Save now|heading=Plan|combobox=Amount|link=Hidden hint|dialog=Delete file|button=Close";
+    for (role, name) in names.split('|').filter_map(|pair| pair.split_once('=')) {
         assert_eq!(named(&seen, name)["role"], role, "{name}: {seen}");
     }
     // A hidden word still tells that a field holds a secret.
@@ -500,11 +494,105 @@ async fn text_that_only_repeats_its_parent_comes_once() {
     assert_eq!(texts, ["Buy", "now", "Echo", "Echo"], "{seen}");
     let base = page.server.url("");
     let expected = format!(
-        "Save\n[Read more]({base}/a)\nBuy\nnow\n## [First post]({base}/post)\n### [Second post]({base}/two)\n[Photo]({base}/p)\n[Photo]({base}/q)\nEcho\nEcho"
+        "Save\n[Read more]({base}/a)\nBuy now\n## [First post]({base}/post)\n### [Second post]({base}/two)\n[Photo]({base}/p)[Photo]({base}/q)\nEcho\nEcho"
     );
     assert_eq!(page.read("markdown").await, expected);
-    let plain = "Save\nRead more\nBuy\nnow\nFirst post\nSecond post\nPhoto\nPhoto\nEcho\nEcho";
+    let plain = "Save\nRead more\nBuy now\nFirst post\nSecond post\nPhotoPhoto\nEcho\nEcho";
     assert_eq!(page.read("text").await, plain);
+    page.port.shutdown().await;
+}
+
+/// A read keeps what the page's layout says: links in their sentence, lists, tables, code, and the main part alone.
+#[tokio::test]
+async fn a_page_reads_as_the_document_it_shows() {
+    let body = r#"<nav><a href=/home>Home</a></nav><main><h1 style="display:contents">Title</h1>
+<p>Hello <b>bold</b> and <a href=/x>a <i>link</i></a>, tail<br>next <span style="visibility:hidden">hidden</span></p>
+<ul><li>One<ol start=3><li>Deep</li></ol></li><li><p>Two</p><p>more</p></li></ul>
+<table><tr><th>A<th>B<th>C<tr><td>1<td><td>x|<a href=/y>y</a></table>
+<pre>fn a() {
+    b(```)
+}</pre><div id=host> slotted</div><button aria-label=Close></button><img alt=Logo></main><footer>Foot</footer>
+<script>host.attachShadow({mode: "open"}).innerHTML = "Light<slot></slot>"</script>"#;
+    let Some(page) = page(body).await else { return };
+    let base = page.server.url("");
+    let expected = format!(
+        "# Title\nHello bold and [a link]({base}/x), tail\nnext\n- One\n  3. Deep\n- Two\n  more\n| A | B | C |\n| --- | --- | --- |\n| 1 |  | x\\|[y]({base}/y) |\n````\nfn a() {{\n    b(```)\n}}\n````\nLight slotted\nClose Logo"
+    );
+    assert_eq!(page.read("markdown").await, expected);
+    let plain = "Title\nHello bold and a link, tail\nnext\nOne\nDeep\nTwo\nmore\nA\tB\tC\n1\t\tx|y\nfn a() {\n    b(```)\n}\nLight slotted\nClose Logo";
+    assert_eq!(page.read("text").await, plain);
+    let nav = json!({"op": "read_page", "scope": "nav"});
+    assert_eq!(page.op(nav).await["text"], format!("[Home]({base}/home)"));
+    let part = json!({"op": "read_page", "scope": "p i"});
+    assert_eq!(page.op(part).await["text"], format!("[link]({base}/x)"));
+    page.port.shutdown().await;
+}
+
+/// Reading puts the pieces of a text back together, so what only the pieces give away together is masked in all of them.
+#[tokio::test]
+async fn a_read_never_joins_the_pieces_of_a_secret() {
+    let filler = "word ".repeat(5000);
+    let key = "AbCdEfGh1234".repeat(200);
+    let body = format!(
+        "<input type=password value=zebrafish><nav>{filler}<pre id=long>{filler}-----BEGIN PRIVATE KEY-----\n{key}\n-----END PRIVATE KEY-----</pre><p>zebra</p></nav><main><p>fish</p>
+<p>ze<a href=/a>bra</a>fish</p><p>Card 4111 1111<a href=/b> 1111 1111</a> due</p><p>Card 4111 1111<br>1111 1111 due</p>
+<div style='display:flex'>4111<i></i>1111<i></i>1111<i></i>1111</div><p>Bearer<br>opaqueTokenValue12345</p>
+<p>api_key =<br>zq81hhx0pl</p><p>4111 1111 <b>x</b><br> 1111 1111</p>
+<pre>4111 1111\n1111 1111</pre><pre>4111\t1111\t1111\t1111</pre><pre>4111&nbsp;1111&nbsp;1111&nbsp;1111</pre>
+<pre>password =\nhunter2value</pre><pre><span style='display:block'>4111 1111</span><span style='display:block'>1111 1111</span></pre>
+<p>Key<span>sk-proj-ABCDEFGHIJKLMNOP1234</span></p><p>Send <code>Cookie: sid=abc123def</code></p>
+<p>zebra<span style='display:inline-block'>fish</span></p><p>4111 1111 <input aria-label='1111 1111'></p>
+<table><tr><th>a<th>b<tr><td><div>4111 1111</div><div>1111 1111</div><td><div>Bearer</div><div>opaqueTokenValue12345</div></table>
+<p>token = Bearer<br>opaqueTokenValue12345</p><p>Bearer<br>opa<b>queTokenValue12345</b></p>
+<div style='display:flex'><i>Bearer</i><i>opaqueTokenValue12345</i></div><ol><meter role=listitem max=9e15 value=4111111111111111>x</meter></ol>
+<p>Key<code><i>sk-ABCDEFGHIJ</i><i>KLMNOP1234</i></code></p><p>Send <code>Cookie: <span>sid=abc123def</span></code></p>
+<pre>git clone https://deploy:<span>hunter2pass</span>@git.example.com/r.git</pre><p>https://app.example/cb#access_token=<b>2YotnFZFEjr1</b></p>
+<div style='white-space:pre-wrap'>GET / HTTP/1.1\nCookie: sid=abc123def</div><p>Send <code>Cookie:\n<span>sid=abc123def</span></code> (<b>Cookie</b>:\nsid=abc123<wbr>def)</p><p>Auth<b>Bearer\nopaque</b><i>TokenValue12345</i></p>
+<p><b>Token</b><i>eyJhbGciOiJSUzI1NiJ9</i>.<i id=jwt></i>.<i>c2lnbmF0dXJlMTIzNDU2</i></p><pre>cd https://example.com\nmake\ntoken=hunter2222\n./run</pre><p>data:<b>sk-ABCDEFGHIJ</b><i>KLMNOP1234</i></p><p>Auth<b>Bearer <i id=one></i><i id=two></i></b></p><p>Key<code>A3-ABCDEF<i>-GHIJKL-MNOPQ-RSTUV-WXYZ2-34567</i></code><a href=/c>Copy</a></p><p id=nodes></p><p id=count></p><p>Safe <a href=/c>https://example.com</a>. End</p></main><script>one.textContent = 'A1b2'.repeat(75); two.textContent = 'A1b2'.repeat(175); jwt.textContent = 'eyJ' + 'A1b2'.repeat(600); nodes.append('4111 1111', ' ', '1111 1111'); for (let i = 1; i < 32; i++) count.append(i, ' ')</script>"
+    );
+    let Some(page) = page(&body).await else {
+        return;
+    };
+    let request = json!({"op": "read_page", "maxChars": 2000});
+    let read = page.op(request).await;
+    let text = read["text"].as_str().unwrap();
+    for gone in
+        "zebra|bra|fish|111|opaque|queTok|zq81|hunter2|sk-proj|ABCDE|KLMN|abc123|A1b2|c2ln|TokenV|2Yotn|word word"
+            .split('|')
+    {
+        assert!(!text.contains(gone), "{gone}: {text}");
+    }
+    let base = page.server.url("");
+    let days: Vec<String> = (1..32).map(|day| day.to_string()).collect();
+    let end = format!(
+        "{}\nSafe [https://example.com/]({base}/c). End",
+        days.join(" ")
+    );
+    assert!(text.ends_with(&end), "{text}");
+    let code = "cd https://example.com/\nmake\ntoken=[REDACTED]\n./run";
+    assert!(text.contains(code), "{text}");
+    let long = page.op(json!({"op": "read_page", "scope": "#long"})).await;
+    let long = long["text"].as_str().unwrap();
+    assert!(long.contains("word [REDACTED]") && !long.contains("AbCd"));
+    assert_eq!(
+        (&read["truncated"], &read["part"]),
+        (&json!(false), &json!("main"))
+    );
+    page.port.shutdown().await;
+}
+
+/// Names stand in where a page shows no words, what speaks to the person stays, and a frame keeps its texts to itself.
+#[tokio::test]
+async fn a_read_keeps_what_has_no_words_of_its_own() {
+    let body = r#"<main><h1 aria-label=GoatHub><svg></svg></h1><button aria-label=Dismiss><span style="display:none">x</span></button>
+<div role=tab aria-label=Files></div><a href=/z aria-label=Zoom><input aria-label=Level></a><p style="opacity:0" tabindex=0 aria-label=Ghost></p>
+<form><input name=childNodes aria-label=First><p>In a form</p></form>
+<p>before <iframe srcdoc="<body style='display:inline'>inside"></iframe> after</p></main>
+<div role=alert>Payment failed</div><dialog open>Sure?</dialog><aside>Aside</aside>"#;
+    let Some(page) = page(body).await else { return };
+    let wanted =
+        "GoatHub|Dismiss|Files|Level|First|In a form|before|inside|after|Payment failed|Sure?";
+    assert_eq!(page.read("text").await.replace('\n', "|"), wanted);
     page.port.shutdown().await;
 }
 

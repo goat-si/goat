@@ -31,8 +31,7 @@ fn reference_body(element: &Value) -> String {
         let (w, h) = (w.round() as i64, h.round() as i64);
         body.push_str(&format!(" [size={w}x{h}]"));
     }
-    // State comes before the name (Part 4-2 2.7): a long name cut by the line or observe budget never hides that a
-    // control is disabled or checked. The prefix is compact and stable: known states in one fixed order, each once.
+    // State comes before the name, so that a cut never hides it.
     let mut states: Vec<&str> = Vec::new();
     let raw = element["states"].as_array().into_iter().flatten();
     let flags = ["required", "filled"].into_iter();
@@ -42,7 +41,6 @@ fn reference_body(element: &Value) -> String {
             states.push(state);
         }
     }
-    // Stable sort: unknown states keep their source order after the known ones.
     states.sort_by_key(|state| state_prefix_rank(state));
     if !states.is_empty() {
         body.push_str(&format!(" [{}]", states.join(", ")));
@@ -51,7 +49,6 @@ fn reference_body(element: &Value) -> String {
         body.push_str(&format!(" {name:?}"));
     }
     let filled_in = |key: &str| field[key].as_str().filter(|text| !text.is_empty());
-    // An empty text field's prompt, when the desktop found one that adds to the name.
     if let Some(placeholder) = filled_in("placeholder") {
         body.push_str(&format!(" placeholder={placeholder:?}"));
     }
@@ -78,44 +75,28 @@ fn list(values: &Value) -> &[Value] {
 
 /// Every combination of the values a row can show, with characters that need escaping.
 fn sample_elements() -> Vec<Value> {
-    let names = json!([
-        null,
-        "",
-        "Save",
-        "줄\n바꿈 \"quoted\" \\ 'x'",
-        "\u{301}e\u{301} \u{200b}\u{1f468}\u{200d}\u{1f469}\t",
-    ]);
-    let states = json!([
-        null,
-        [],
-        ["checked", "disabled"],
-        [
-            "busy",
-            "offscreen",
-            "",
-            "busy",
-            7,
-            "focused",
-            "required",
-            "modal",
-            "checked"
+    let values = json!({
+        "names": [null, "", "Save", "줄\n바꿈 \"quoted\" \\ 'x'", "\u{301}e\u{301} \u{200b}\u{1f468}\u{200d}\u{1f469}\t"],
+        "states": [
+            null, [], ["checked", "disabled"],
+            ["busy", "offscreen", "", "busy", 7, "focused", "required", "modal", "checked"],
         ],
-    ]);
-    let fields = json!([
-        null,
-        {"kind": "file", "required": true, "filled": true},
-        {"kind": "text", "filled": true},
-        {"kind": "email", "placeholder": "a@b.c \"x\"", "value": ""},
-        {"kind": "select", "selected": ["One"], "value": "1"},
-        {"selected": ["A \"1\"", "", "\u{301}B'\n", 3, "C"], "required": false},
-        {"selected": []},
-        {"selected": [1, 2], "value": "줄\r\n"},
-        {"selected": ["", ""]},
-    ]);
+        "fields": [
+            null,
+            {"kind": "file", "required": true, "filled": true},
+            {"kind": "text", "filled": true},
+            {"kind": "email", "placeholder": "a@b.c \"x\"", "value": ""},
+            {"kind": "select", "selected": ["One"], "value": "1"},
+            {"selected": ["A \"1\"", "", "\u{301}B'\n", 3, "C"], "required": false},
+            {"selected": []},
+            {"selected": [1, 2], "value": "줄\r\n"},
+            {"selected": ["", ""]},
+        ],
+    });
     let mut out = Vec::new();
-    for name in list(&names) {
-        for state in list(&states) {
-            for field in list(&fields) {
+    for name in list(&values["names"]) {
+        for state in list(&values["states"]) {
+            for field in list(&values["fields"]) {
                 out.push(json!({"role": "textbox", "name": name, "states": state, "field": field}));
                 out.push(json!({"name": name, "states": state, "field": field,
                     "text": "본문 \"raw\"", "href": "https://example.com/?q=\"1\""}));

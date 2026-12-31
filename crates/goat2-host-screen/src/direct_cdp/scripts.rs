@@ -7,6 +7,7 @@ pub(crate) const OBSERVE_FN: &str = concat!(
     "(function (opts) {\n",
     include_str!("../../../../packages/browser-core/src/page-scripts/parts/observe_fields.js"),
     include_str!("../../../../packages/browser-core/src/page-scripts/parts/observe_names.js"),
+    include_str!("../../../../packages/browser-core/src/page-scripts/parts/observe_read.js"),
     "return (\n",
     include_str!("../../../../packages/browser-core/src/page-scripts/observe.js"),
     "\n)(opts);\n})"
