@@ -12,8 +12,9 @@ struct PRInlineSubmitSheet: View {
             GoatSheetHeader(
                 title: PRReviewRules.submitSheetTitle,
                 subtitle: viewModel.context.map { PRReviewRules.reviewSubtitle(number: $0.number, headSHA: $0.headSHA, repository: $0.repository) },
-                onClose: { if !viewModel.isSubmitting { dismiss() } }
+                onClose: { dismiss() }
             )
+            .disabled(viewModel.isSubmitting)
             ScrollView {
                 VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
                     if viewModel.offeredVerdicts.count > 1 {
