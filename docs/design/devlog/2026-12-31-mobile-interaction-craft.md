@@ -148,3 +148,15 @@ waits for the owner.
   name the last provider of a thread and not the next one. Messages in the phone's queue run with the thread's model of that moment.
 - Review P2, for a later PR: the provider lookup does not follow a cancelled caller.
 - Item 1: what sending from the Threads tab does when no project was chosen.
+
+## PR 5, one double tap acts once (F1, F2, F3, N1, N5)
+- Media Studio ignores the same request within a second while the first runs. Another prompt, or the same one later, still runs. Fork ignores a
+  repeat for the same reply, New chat a second request while the first is open, and Add project turns its button off until the computer refuses.
+- Opening the page that is already on top does nothing. Android `navigate` did this before, `push` and iOS did not. A new terminal opened from a new
+  terminal has the same route, but no screen offers that: the sheet for it opens from the Threads list and the iPad shortcut skips it already.
+- Review of `72ae06ab0eb`: approved, with three P2. The New chat guard is now for each computer and bot, and a clock set back no longer blocks a
+  picture. Kept: another number of pictures for the same request within the same second is ignored.
+- Every case has a test that failed first. The rule is `MOB-CRAFT-10`.
+- From the design audit of PR 4: in a window 280dp high, Done in the Android webhook secret sheet was 9dp high, and it is the only way out. The sheet
+  scrolls now. iOS also has Done in its header.
+- Open: a second tap on Close can close the page below (N6), and two quick taps on New session on Android (F5). Both need a device.

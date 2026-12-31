@@ -444,7 +444,8 @@ extension GoatBotFullViewModel {
     public var canOpenNewChat: Bool { bot?.chatTabsSupported == true && bot?.isConnected == true }
 
     public func newChat() async {
-        guard canOpenNewChat, let bot else { return }
+        guard canOpenNewChat, let bot, openingChats.insert([bot.machineID, bot.id]).inserted else { return }
+        defer { openingChats.remove([bot.machineID, bot.id]) }
         let captured = generation
         do {
             let chat = try await service.openChat(botID: bot.id)
