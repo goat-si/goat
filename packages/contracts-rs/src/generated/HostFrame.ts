@@ -363,7 +363,9 @@ executionMachineDefaults?: boolean,
  */
 remoteSecrets?: boolean,
 /**
- * This host answers create_vault_item, change_vault_password, save_vault_login and check_vault_login.
+ * This connection may send create_vault_item and change_vault_password: the window of this computer, or a
+ * paired phone of the owner with settings:write. Only the window may send save_vault_login and
+ * check_vault_login too.
  */
 vaultItems?: boolean,
 /**
