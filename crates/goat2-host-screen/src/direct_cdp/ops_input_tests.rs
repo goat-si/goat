@@ -1379,7 +1379,7 @@ async fn a_checked_retry_does_not_press_a_replacement_control() {
     assert!(text.contains("replaced"), "{text}");
 }
 
-/// Controls that move in every way: into place, for ever, in place, slowly, for a moment, and one a bar slides over.
+/// Controls that move in every way: into place, for ever, in place, slowly, for a moment, and in a box that a script moves on and on.
 const MOVING: &str = r#"<!doctype html><body style="margin:0;height:4000px"><style>
 @keyframes slide { from { transform: translateX(-8000px) } }
 @keyframes jump { to { transform: translateX(900px) } }
@@ -1388,15 +1388,15 @@ const MOVING: &str = r#"<!doctype html><body style="margin:0;height:4000px"><sty
 button, a { position: absolute; left: 300px } #drawer.open { animation: slide 1s linear } #drawer button { width: 10px; padding: 0 }
 #jumps { top: 100px; left: 0; animation: jump 150ms linear infinite alternate }
 #pulses { top: 200px; animation: pulse 300ms infinite alternate } #flat { top: 300px; width: 90px; animation: rise 20s }
-.open ~ #toasts { top: 400px; animation: toast 6s } #low { top: 3970px }
-#bar { position: fixed; bottom: 0; width: 100%; height: 60px; background: #ccc; transform: translateY(60px); transition: transform 150ms }</style>
+.open ~ #toasts { top: 400px; animation: toast 6s } #streams { top: 0; left: 600px; width: 200px; transition: height .3s }
+</style>
 <div id="drawer"></div><button id="jumps">Jumps</button><button id="pulses">Pulses</button><button id="toasts">Undo</button>
 <a id="flat"><i style="position:absolute;width:90px;height:40px;background:#ccc"></i></a>
-<form><input name="parentElement" hidden><input name="getRootNode" hidden><button type="button" id="low">Low</button></form>
-<div id="bar"></div><p id="out" style="position:fixed;top:0">log:</p><script>
+<form><input name="parentElement" hidden><input name="getRootNode" hidden></form>
+<div id="streams" style="position:absolute;height:60px"><button type="button" id="stops" style="left:0">Stop</button></div><p id="out" style="position:fixed;top:0">log:</p><script>
 for (let i = 0; i < 60; i++) drawer.innerHTML += '<button id="d' + i + '" style="left:' + i * 10 + 'px">.</button>';
 onclick = (e) => { out.textContent += ' ' + (e.target.closest('[id]')?.id || 'page'); };
-onscroll = () => { bar.style.transform = scrollY ? 'none' : ''; };
+let height = 60; const stream = () => { streams.style.height = (height += 0.2) + 'px'; requestAnimationFrame(stream); }; stream();
 </script></body>"#;
 
 #[tokio::test]
@@ -1407,16 +1407,17 @@ async fn a_moving_target_is_clicked_where_it_stops_or_not_at_all() {
     ok_parts(run("drawer.className = 'open'").await);
     ok_parts(run_op(&port, &tab, click_on("#d30")).await);
     let started = Instant::now();
-    for slow_enough in ["#toasts", "#pulses", "#flat", "#low"] {
+    for slow_enough in ["#toasts", "#pulses", "#flat", "#stops"] {
         assert_outcomes(&port, &tab, [(click_on(slow_enough), "ok")]).await;
     }
     let took = started.elapsed();
     assert!(took.as_millis() < 2500, "{took:?}");
-    ok_parts(run("scrollTo(0, 0)").await);
     assert_refusal(&port, &tab, click_on("#jumps"), "field_mismatch").await;
     let text = page_text(&port, &tab).await;
-    let log = "log: d30 toasts pulses flat low\"";
-    assert!(text.contains(log), "{text}");
+    assert!(
+        text.contains("log: d30 toasts pulses flat stops\""),
+        "{text}"
+    );
     ok_parts(run("void (out.animate([], 700).onfinish = () => alert('Hi'))").await);
     assert_refusal(&port, &tab, click_on("#jumps"), "dialog_open").await;
     port.shutdown().await;
@@ -1424,10 +1425,10 @@ async fn a_moving_target_is_clicked_where_it_stops_or_not_at_all() {
 
 /// Rows with two buttons that say the same, the first row under a layer that is part of it. The page behind ?next has
 /// no layer.
-const COVERED_ROWS: &str = r#"<!doctype html><body><div><b>Ann</b> <button id="ann">Drop</button><button>Drop</button>
+const COVERED_ROWS: &str = r#"<!doctype html><body><div><b>Ann</b> <span>am <button id="ann">Drop</button></span><span>pm <button>Drop</button></span>
 <i id="done">45%</i><div id="cover" style="position:fixed;inset:0;background:#ccc">Loading</div></div>
-<div id="bob"><b>Bob</b> <button>Drop</button><button>Drop</button></div><p id="out">log:</p><script>if (location.search) cover.remove();
-onclick = (e) => { out.textContent += ' ' + e.target.previousElementSibling.textContent; };
+<div id="bob"><b>Bob</b> <span>am <button>Drop</button></span></div><p id="out">log:</p><script>if (location.search) cover.remove();
+onclick = (e) => { out.textContent += ' ' + e.target.closest('div').firstChild.textContent; };
 const then = (change) => { out.animate([], 700).onfinish = change; };
 const reuse = () => { document.querySelector('b').textContent = 'Eve'; };
 </script></body>"#;
@@ -1443,19 +1444,16 @@ async fn a_waiting_click_by_ref_never_reaches_another_row_or_document() {
     let reused = "then(() => { reuse(); cover.remove() })";
     let slides =
         "cover.remove(); then(reuse); document.body.animate([{ translate: '-9000px' }, {}], 1500)";
-    for (change, by_ref, expected) in [
-        ("0", false, "occluded"),
-        (loaded, true, "ok"),
-        (reused, true, "stale_reference"),
-        (slides, true, "stale_reference"),
-        (slides, false, "ok"),
-        (renamed, true, "stale_reference"),
-        (renamed, false, "ok"),
-        (
-            "then(() => { location.search = 'next' })",
-            true,
-            "stale_reference",
-        ),
+    let next = "then(() => { location.search = 'next' })";
+    for (change, by_ref, expected, log) in [
+        ("0", false, "occluded", "log:\""),
+        (loaded, true, "ok", "log: Ann"),
+        (reused, true, "stale_reference", "log:\""),
+        (slides, true, "stale_reference", "log:\""),
+        (slides, false, "ok", "log: Eve"),
+        (renamed, true, "stale_reference", "log:\""),
+        (renamed, false, "ok", "log: Ann"),
+        (next, true, "stale_reference", "log:\""),
     ] {
         let (_server, tab) = open_page(&port, COVERED_ROWS).await;
         let target = match by_ref {
@@ -1467,12 +1465,23 @@ async fn a_waiting_click_by_ref_never_reaches_another_row_or_document() {
         let wait = if change == "0" { 600 } else { 5000 };
         let click = json!({"op": "click", "target": target, "timeoutMs": wait});
         assert_outcomes(&port, &tab, [(click, expected)]).await;
-        let log = match expected {
-            "ok" if change == slides => "log: Eve",
-            "ok" => "log: Ann",
-            _ => "log:\"",
-        };
         assert!(read_until(&port, &tab, log).await, "{change}");
     }
+    port.shutdown().await;
+}
+
+/// A frame of another site that is out of view draws nothing, so an animation in it begins only after the scroll.
+#[tokio::test]
+async fn a_click_reaches_a_frame_whose_animation_has_not_begun() {
+    let Some(port) = port_or_skip() else { return };
+    let holder = r#"<body style="height:9000px"><iframe src="__CROSS__/frame" style="margin-top:4000px"></iframe></body>"#;
+    let inside = r#"<style>@keyframes in { from { translate: 0 20px } }</style><button style="animation: in .4s infinite" onclick="textContent='Paid'">Pay</button>"#;
+    let (_servers, address) = framed(Some("localhost"), holder, inside).await;
+    let tab = open(&port, &address).await;
+    let target = ref_to(&port, &tab, "Pay").await;
+    let started = Instant::now();
+    ok_parts(run_op(&port, &tab, json!({"op": "click", "target": target})).await);
+    assert!(started.elapsed().as_millis() < 2500);
+    ref_to(&port, &tab, "Paid").await;
     port.shutdown().await;
 }

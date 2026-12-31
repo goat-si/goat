@@ -46,40 +46,49 @@
     if (at.tagName !== "TEXTAREA" && at.tagName !== "SELECT" && !at.isContentEditable) said.push(wordsOf(at.textContent));
     return at.tagName + JSON.stringify(said);
   }
-  // The texts of a row beside the control itself, others that say the same, and a layer over it.
+  // The row of a repeated control: the outermost box around it that has another box of its kind beside it with such a
+  // control inside. Else the dialog, article or list item around it. With it come the boxes in the row that belong to
+  // other such controls.
+  function rowOf(label) {
+    var all = el.ownerDocument.getElementsByTagName(el.tagName);
+    var row = null;
+    var others = new Set();
+    // A long text is no control's label, and reading it for every box around it takes long.
+    var lettersLeft = el.textContent.length > 500 ? 0 : 200000;
+    function isLike(one, other) {
+      var names = Array.from(one.classList);
+      return one.tagName === other.tagName && (names.length ? names.some(function (name) { return other.classList.contains(name); }) : !other.classList.length);
+    }
+    for (var i = 0; i < all.length && i < 4096 && lettersLeft > 0; i += 1) {
+      var twin = all[i];
+      if (twin === el || twin.childElementCount !== el.childElementCount || holds(twin, el)) continue;
+      lettersLeft -= twin.textContent.length;
+      if (labelOf(twin) !== label) continue;
+      while (parentOf(twin) && !holds(parentOf(twin), el)) twin = parentOf(twin);
+      others.add(twin);
+      for (var own = el; parentOf(own) && parentOf(own) !== parentOf(twin); ) own = parentOf(own);
+      if (own !== el && isLike(own, twin) && !(row && holds(row, own))) row = own;
+    }
+    return {
+      box: row || el.closest('dialog,[role="dialog"],[role="alertdialog"],article,[role="article"],li,[role="listitem"],tr,[role="row"],[role="option"]'),
+      others: others,
+    };
+  }
+  // The texts of a row beside the control itself, others like it, and a layer over it.
   function textsIn(row) {
     var box = el.getBoundingClientRect();
     var layer = rootOf(el).elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
     if (layer && (holds(layer, el) || holds(el, layer))) layer = null;
     while (layer && parentOf(layer) && !holds(parentOf(layer), el)) layer = parentOf(layer);
-    var own = wordsOf(el.textContent);
+    var beside = Array.from(row.others).concat(el, layer || []).filter(function (one) { return holds(row.box, one); });
     var texts = new Set();
-    var walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    var walker = document.createTreeWalker(row.box, NodeFilter.SHOW_TEXT);
     for (var left = 512; left > 0 && walker.nextNode(); left -= 1) {
       var at = walker.currentNode;
       var words = wordsOf(at.data);
-      if (words && words !== own && !holds(el, at) && !(layer && holds(layer, at))) texts.add(words);
+      if (words && !beside.some(function (one) { return holds(one, at); })) texts.add(words);
     }
     return texts;
-  }
-  // The row of a repeated control: what is around it has another of its kind beside it, with such a control inside. Else
-  // the dialog, article or list item around it.
-  function rowOf(label) {
-    var looksLeft = 2048;
-    function isRepeated(row, around) {
-      var all = Element.prototype.getElementsByTagName.call(around, el.tagName);
-      for (var i = 0; i < all.length && looksLeft > 0; i += 1, looksLeft -= 1) {
-        var twin = all[i];
-        if (holds(row, twin) || twin.childElementCount !== el.childElementCount || labelOf(twin) !== label) continue;
-        while (parentOf(twin) !== around) twin = parentOf(twin);
-        if (twin.tagName === row.tagName) return true;
-      }
-      return false;
-    }
-    for (var row = parentOf(el); row && parentOf(row); row = parentOf(row)) {
-      if (isRepeated(row, parentOf(row)) && textsIn(row).size) return row;
-    }
-    return el.closest('dialog,[role="dialog"],[role="alertdialog"],article,[role="article"],li,[role="listitem"],tr,[role="row"],[role="option"]');
   }
   function hasOther(texts, than) {
     return Array.from(texts).some(function (text) { return !than.has(text); });
@@ -87,26 +96,11 @@
   // Text that only came or only went is a row that loads. Text in place of other text is another row.
   function isChanged(pin) {
     if (pin.label !== labelOf(el)) return true;
-    if (!pin.row) return false;
-    if (!holds(pin.row, el)) return true;
+    if (!pin.row.box) return false;
+    if (!holds(pin.row.box, el)) return true;
     var texts = textsIn(pin.row);
     return hasOther(texts, pin.texts) && hasOther(pin.texts, texts);
   }
-  // A second try of the same request comes after a wait.
-  var waited = false;
-  var pin = null;
-  if (args.pinned) {
-    if (!reg.pins || reg.pins.request !== args.request) reg.pins = { request: args.request, of: new WeakMap() };
-    pin = reg.pins.of.get(el);
-    waited = !!pin;
-    if (!pin) {
-      pin = { label: labelOf(el) };
-      pin.row = rowOf(pin.label);
-      pin.texts = pin.row && textsIn(pin.row);
-      reg.pins.of.set(el, pin);
-    }
-  }
-
   // The target and everything around it, through shadow roots and same-origin frames.
   var around = [];
   for (var at = el; at; ) {
@@ -135,7 +129,8 @@
       x += host.left;
       y += host.top;
     }
-    return { at: performance.now(), x: x + box.width / 2, y: y + box.height / 2, w: box.width, h: box.height };
+    // Animations move once a frame, however late in it this runs.
+    return { at: document.timeline.currentTime || 0, x: x + box.width / 2, y: y + box.height / 2, w: box.width, h: box.height };
   }
   function nextFrame() {
     return new Promise(function (resolve) {
@@ -143,24 +138,42 @@
       setTimeout(resolve, 100);
     });
   }
-  // Whether a click at the middle still hits the target 25 ms later. A link around floating content has no size.
+  // Whether a click at the middle still hits the target 16 ms later. A link around floating content has no size.
   function isSlow(from, to) {
-    var share = 25 / Math.max(to.at - from.at, 1);
+    var share = 16 / Math.max(to.at - from.at, 1);
     return Math.abs(to.x - from.x) * share <= Math.max(to.w / 2, 8) && Math.abs(to.y - from.y) * share <= Math.max(to.h / 2, 8);
   }
   // A hidden page draws no frames, so nothing on it moves.
+  var moving = document.hidden ? [] : carriers();
+  var pin = null;
+  // A second try of the same request comes after a wait.
+  var waited = false;
+  if (args.pinned && (args.retries || moving.length)) {
+    if (!reg.pins || reg.pins.request !== args.request) reg.pins = { request: args.request, of: new WeakMap() };
+    pin = reg.pins.of.get(el);
+    waited = !!pin;
+    if (!pin) {
+      pin = { label: labelOf(el) };
+      pin.row = rowOf(pin.label);
+      pin.texts = pin.row.box && textsIn(pin.row);
+      reg.pins.of.set(el, pin);
+    }
+  }
+  // One that has not begun yet shows its first position. A frame out of view begins none, and a page may start new ones
+  // all the time.
+  var beginning = moving.filter(function (animation) { return animation.pending; });
+  var begun = performance.now() + 250;
   var until = performance.now() + args.waitMs;
-  var boxes = [];
-  for (var moving; !document.hidden && (moving = carriers()).length; ) {
-    // One that has not begun yet still shows its first position.
-    if (moving.some(function (animation) { return animation.pending; })) boxes = [];
+  for (var boxes = []; moving.length; moving = carriers()) {
+    beginning = beginning.filter(function (animation) { return animation.pending; });
+    if (beginning.length && performance.now() < begun) boxes = [];
     boxes = boxes.slice(-2).concat(boxNow());
     if (boxes.length === 3) {
       // Where a target turns back, one of two frames in a row is still fast.
       if (isSlow(boxes[0], boxes[1]) && isSlow(boxes[1], boxes[2])) break;
+      if (performance.now() >= until) return "moving";
       waited = true;
     }
-    if (performance.now() >= until) return "moving";
     await nextFrame();
     if (isGone()) return null;
   }

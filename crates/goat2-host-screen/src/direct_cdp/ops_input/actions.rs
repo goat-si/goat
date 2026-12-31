@@ -113,7 +113,7 @@ pub(super) async fn run_click(
     };
     let landing = loop {
         if handle.with_tab(|tab| tab.doc_generation) != document {
-            return effect.fail("stale_reference");
+            return refused("stale_reference");
         }
         // A try that fails sent nothing but a scroll, which does not make the outcome of the next one unknown.
         let mut scroll = Effect::default();
@@ -122,7 +122,7 @@ pub(super) async fn run_click(
         match tried {
             Ok(landing) => break landing,
             Err(o)
-                if !effect.started
+                if !scroll.started
                     && timeout_ms.is_some()
                     && o["reason"] == "field_mismatch"
                     && Instant::now() < wait_until =>
@@ -491,7 +491,7 @@ pub(super) async fn admitted_element(
 }
 
 /// The documents behind a handle: the page's, and that of the child frame it is scoped to.
-fn documents_of(on: &TabHandle) -> (Option<u64>, Option<String>) {
+pub(super) fn documents_of(on: &TabHandle) -> (Option<u64>, Option<String>) {
     let page = on.with_tab(|t| t.doc_generation);
     let state = on.browser.state.lock().unwrap_or_else(|e| e.into_inner());
     let frame = on.frame.as_ref().map(|scope| &scope.frame_id);
