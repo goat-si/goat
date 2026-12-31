@@ -7,6 +7,7 @@
 //! - [`composer_triggers`] & [`slash_router`]: UTF-16 safe `$`, `@`, `/`, `#` trigger parser,
 //!   CommonMark code detector, typed `/slash` catalog & send-intercept router.
 //! - [`skill_ranking`] & [`mention_usage`]: the two zones of the skill menus, and what was picked before.
+//! - [`secret_scan`] & [`secret_refs`]: keys in composer text, and the references a message carries instead of them.
 //! - [`context_serializer`] & [`context_envelope`]: Canonical `ComposerContextRecord` wire
 //!   validation/serialization (`context_links` reads and writes links, `context_codec` the text and JSON forms) and `<goat_context version="1">` expander, extractor, and collapser.
 
@@ -22,6 +23,9 @@ pub mod context_serializer;
 pub mod feed_thread_titles;
 pub mod mention_usage;
 pub mod nested_fold;
+pub mod secret_refs;
+pub mod secret_request;
+pub mod secret_scan;
 pub mod skill_ranking;
 pub mod slash_ranking;
 pub mod slash_router;
@@ -84,6 +88,13 @@ pub use mention_usage::{
     MentionUsage, mention_frecency, rank_recent_mentions, record_mention_pick,
 };
 pub use nested_fold::fold_nested_thread_tree;
+pub use secret_refs::{
+    SecretReference, SecretReferenceKind, is_one_password_reference, read_secret_references,
+};
+pub use secret_request::{
+    ProjectedRequestSecret, ProjectedSecretItemKind, ProjectedVaultChoice, project_request_secret,
+};
+pub use secret_scan::{ComposerSecret, is_valid_secret_name, scan_composer_secrets};
 pub use skill_ranking::{
     RankedSkill, SkillRankContext, SkillRankInput, SkillSourceKind, SkillZone, rank_skill_menu,
 };

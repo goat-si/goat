@@ -26,7 +26,7 @@ pub use surfaces::{
 };
 
 use rules::{CompiledRule, RULES};
-use spans::{find_first_rule_match, redact_snapshot};
+use spans::{for_each_rule_match, redact_snapshot};
 
 /// Pseudonyms for device, network, chat and person ids in text that is exported.
 pub mod identifiers;
@@ -389,17 +389,51 @@ pub struct SecretMatch {
 /// (use [find_first_live_secret_offset] for live-secret checks).
 pub fn find_first_secret_match(text: &str, scope: SecretMatchScope) -> Option<SecretMatch> {
     let high_confidence_only = matches!(scope, SecretMatchScope::HighConfidenceOnly);
-    find_first_rule_match(
+    let mut best: Option<(u32, SecretMatch)> = None;
+    for_each_rule_match(
         text.as_bytes(),
         &RULES.text,
         RULES.replacement.as_bytes(),
-        high_confidence_only,
-    )
-    .map(|(rule_id, start, end)| SecretMatch {
-        rule_id,
-        start,
-        end,
-    })
+        |rule| !(high_confidence_only && rule.is_text_context_only()),
+        |start, end, priority, rule_id| {
+            let found = SecretMatch {
+                rule_id,
+                start,
+                end,
+            };
+            if start < end && best.is_none_or(|(rank, kept)| (start, priority) < (kept.start, rank))
+            {
+                best = Some((priority, found));
+            }
+        },
+    );
+    best.map(|(_, found)| found)
+}
+
+/// Every match of the high-confidence rules and of the rules named in `context_rules`, by start and then by rule order.
+/// Matches can overlap: the caller knows which rule matters more to it.
+pub fn find_secret_matches(text: &str, context_rules: &[&str]) -> Vec<SecretMatch> {
+    let mut found = Vec::new();
+    for_each_rule_match(
+        text.as_bytes(),
+        &RULES.text,
+        RULES.replacement.as_bytes(),
+        |rule| !rule.is_text_context_only() || context_rules.contains(&rule.id()),
+        |start, end, priority, rule_id| {
+            if start < end {
+                found.push((
+                    priority,
+                    SecretMatch {
+                        rule_id,
+                        start,
+                        end,
+                    },
+                ));
+            }
+        },
+    );
+    found.sort_by_key(|(priority, found)| (found.start, *priority));
+    found.into_iter().map(|(_, found)| found).collect()
 }
 
 #[cfg(test)]

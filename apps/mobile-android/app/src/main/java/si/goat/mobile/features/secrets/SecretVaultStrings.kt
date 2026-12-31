@@ -334,6 +334,10 @@ class SecretVaultText internal constructor(private val ko: Boolean) {
         "값은 이 폰의 메모리에만 있고, 이 대화를 떠나고 2분이 지나면 지워져요. 에이전트는 이름만 봐요.",
         "The value stays in this phone's memory and is cleared 2 minutes after you leave this chat. The agent sees only the name.",
     )
+    val referenceNote = t(
+        "1Password 참조예요. 메시지에는 참조 주소만 들어가고 비밀번호는 들어가지 않아요.",
+        "This is a 1Password reference. The message carries the reference, not the password.",
+    )
     fun keysGone(names: String) = t("$names 값은 이 폰에 더 이상 없어요. 다시 추가해 주세요.", "$names is no longer on this phone. Add it again.")
     val filledRequest = t("키를 열려 있는 요청에 넣었어요. 아직 보내지 않았어요.", "The key went into the open request. It has not been sent.")
     fun chipDescription(name: String, masked: String) = t("비밀 값 $name, $masked", "Secret $name, $masked")

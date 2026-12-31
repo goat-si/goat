@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use goat2_client_core::composer_subagent::project_request_secret;
 use goat2_contracts::{SealedSecretEnvelope, SecretEnvelopeMeta, SecretIntakeOffer};
 use goat2_mobile_transport::pen::identity::node_id;
 use goat2_mobile_transport::pen::machine_check::{CheckError, MachineKeys, Opening, PhoneRun};
@@ -229,6 +230,20 @@ fn to_wire(meta: &SecretEnvelopeMeta, envelope: &Envelope) -> SealedSecretEnvelo
         ciphertext: URL_SAFE_NO_PAD.encode(&envelope.ciphertext),
         device_sig: URL_SAFE_NO_PAD.encode(envelope.device_sig),
     }
+}
+
+/// A secret request (`secret` of request.opened) with the saved items of the open_secret_intake reply, as JSON: label,
+/// reason, itemKind, origin, vaultChoices and cardSummary. Nothing for text that is not such a request.
+#[uniffi::export]
+pub fn project_secret_request_json(
+    secret_json: String,
+    intake_json: Option<String>,
+) -> Option<String> {
+    std::panic::catch_unwind(|| {
+        let secret = project_request_secret(&secret_json, intake_json.as_deref())?;
+        serde_json::to_string(&secret).ok()
+    })
+    .unwrap_or_default()
 }
 
 /// How this phone came to know a machine's keys.

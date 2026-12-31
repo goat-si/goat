@@ -102,6 +102,8 @@ pub enum FfiPrivacyCurtainReason {
     AppNotApproved,
     PermissionMissing,
     AccessOff,
+    AuthWall,
+    Captcha,
     Unknown,
 }
 
@@ -115,6 +117,8 @@ impl From<FfiPrivacyCurtainReason> for PrivacyCurtainReason {
             FfiPrivacyCurtainReason::AppNotApproved => Self::AppNotApproved,
             FfiPrivacyCurtainReason::PermissionMissing => Self::PermissionMissing,
             FfiPrivacyCurtainReason::AccessOff => Self::AccessOff,
+            FfiPrivacyCurtainReason::AuthWall => Self::AuthWall,
+            FfiPrivacyCurtainReason::Captcha => Self::Captcha,
             FfiPrivacyCurtainReason::Unknown => Self::Unknown,
         }
     }
@@ -130,6 +134,8 @@ impl From<PrivacyCurtainReason> for FfiPrivacyCurtainReason {
             PrivacyCurtainReason::AppNotApproved => Self::AppNotApproved,
             PrivacyCurtainReason::PermissionMissing => Self::PermissionMissing,
             PrivacyCurtainReason::AccessOff => Self::AccessOff,
+            PrivacyCurtainReason::AuthWall => Self::AuthWall,
+            PrivacyCurtainReason::Captcha => Self::Captcha,
             PrivacyCurtainReason::Unknown => Self::Unknown,
         }
     }

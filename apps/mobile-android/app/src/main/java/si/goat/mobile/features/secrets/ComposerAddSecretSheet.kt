@@ -24,7 +24,7 @@ import si.goat.mobile.features.inbox.InboxSecretProvider
 import si.goat.mobile.features.inbox.InboxSecretReply
 import si.goat.mobile.features.inbox.inboxSecretValid
 
-/** Adds a secret to the message being written, from the attachment menu or `/secret`. The message gets only the name. */
+/** Adds a secret to the message being written, from the attachment menu or `/secret`. The message gets the name, or a 1Password reference. */
 @Composable
 fun ComposerAddSecretSheet(threadKey: String, providers: List<InboxSecretProvider>, onDismiss: () -> Unit) {
     val text = rememberSecretVaultText()
@@ -98,7 +98,7 @@ internal fun ComposerAddSecretContent(
             showPaste = true,
             errorMessage = if (enteredValue.isNotEmpty() && !referenceValid) text.referenceInvalid else null,
         )
-        Text(text.composerNote, style = GoatTheme.type.caption, color = GoatTheme.colors.foregroundMuted)
+        Text(if (providerId.isEmpty()) text.composerNote else text.referenceNote, style = GoatTheme.type.caption, color = GoatTheme.colors.foregroundMuted)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             GoatPrimaryButton(
                 text = if (problem == SecretNameProblem.TAKEN) text.replaceExisting else text.add,

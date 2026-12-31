@@ -96,24 +96,25 @@ internal fun takeKeysIntoEdit(threadKey: String, before: TextFieldValue, after: 
     return (kept ?: after) to (names + added).distinct()
 }
 
-/** The keys that travel, by name only, with one message. Names are fixed when the person taps send. */
+/** The keys that travel with one message, each by its name or 1Password reference. They are fixed when the person taps send. */
 class ComposerSecretMessage internal constructor(
     private val store: PendingComposerSecretsStore?,
     private val threadKey: String,
-    private val names: List<String>,
+    private val chips: List<PendingComposerSecretChip>,
 ) {
     /** A command is read by its exact words, so it carries no names. */
-    fun outgoing(text: String): String = if (carries(text)) ComposerSecretReferences.outgoingText(text, names) else text
+    fun outgoing(text: String): String = if (carries(text)) ComposerSecretReferences.withTokens(text, chips.map { it.messageToken }) else text
 
     /** The host took the message, or it waits in the outbox: its keys leave the composer but can still answer a request. */
     fun accepted(text: String) {
         val store = store ?: return
         if (!carries(text)) return
+        val names = chips.map { it.name }
         if (Looper.myLooper() == Looper.getMainLooper()) store.markSent(threadKey, names)
         else Handler(Looper.getMainLooper()).post { store.markSent(threadKey, names) }
     }
 
-    private fun carries(text: String) = names.isNotEmpty() && !text.trimStart().startsWith("/")
+    private fun carries(text: String) = chips.isNotEmpty() && !text.trimStart().startsWith("/")
 
     companion object {
         private val none = ComposerSecretMessage(null, "", emptyList())
@@ -122,7 +123,7 @@ class ComposerSecretMessage internal constructor(
         fun forThread(thread: Pair<String, String>): ComposerSecretMessage {
             val store = PendingComposerSecretsStore.sharedIfUsed ?: return none
             val threadKey = secretThreadKey(thread.first, thread.second)
-            return ComposerSecretMessage(store, threadKey, store.unsentNames(threadKey))
+            return ComposerSecretMessage(store, threadKey, store.unsent(threadKey))
         }
     }
 }
