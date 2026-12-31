@@ -139,7 +139,7 @@ it("typesets math in the timeline and Markdown artifact preview", async () => {
       for (const selector of [".user-message-markdown", ".chat-markdown:not(.user-message-markdown)"]) {
         const bubble = side.querySelector<HTMLElement>(selector)!;
         await expect.poll(() => [...bubble.querySelectorAll(".katex annotation")].map((node) => node.textContent)).toEqual(["X", "p"]);
-        expect(bubble.innerText).toContain("$10 ~ $20");
+        await expect.poll(() => bubble.innerText).toContain("$10 ~ $20");
         expect(bubble.querySelector("code")?.textContent).toBe("\\(X\\)");
       }
       expect([...document.fonts].some((face) => face.family === "KaTeX_Main" && face.status === "loaded")).toBe(true);
