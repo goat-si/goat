@@ -1,10 +1,10 @@
 import "../i18n/groups/boardTab.ts";
 import { webT } from "../i18n/index";
 import { JoinAsidePlace } from "../onboarding/joinAsidePlace.tsx";
-import { ArtifactPanelSurface } from "./ArtifactPanelSurface.tsx";
+import { ContentPanelSurface, isContentSurface } from "./ContentPanelSurface.tsx";
+import type { ContentSurface } from "../rightPanelContentTabs.ts";
 import { AttachmentPanelSurface } from "./AttachmentPanelSurface.tsx";
 import { PanelThreadContext } from "./panelThreadContext.ts";
-import { MediaPanelSurface } from "../media-gen/MediaPanelSurface.tsx";
 import { findThreadCard } from "../host/threadIdentity.ts";
 import { withBoardSurface } from "../board/boardPanel.ts";
 import { closeThreadRightPanelTab, offeredRightPanelSurfaces, registerThreadSurfaceCloser, rightPanelThreadRef, toggleThreadRightPanelMaximized, useThreadRightPanel } from "./rightPanelControls.ts";
@@ -113,7 +113,7 @@ function prewarmRightPanelSurface(key: string): void {
 
 const NO_PENDING: ReadonlySet<string> = new Set();
 
-type UnavailableKind = Exclude<RightPanelSurface["kind"], "side-chat" | "preview" | "agents" | "device" | "artifact" | "media">;
+type UnavailableKind = Exclude<RightPanelSurface["kind"], "side-chat" | "preview" | "agents" | "device" | ContentSurface["kind"]>;
 
 function UnavailableSurface({ surface }: { surface: Extract<RightPanelSurface, { kind: UnavailableKind }> }) {
   const t = useWebT();
@@ -533,8 +533,7 @@ function PresentRightPanel(
     props.boardSurface
       ? <div data-right-panel="board" className="flex min-h-0 min-w-0 flex-1 flex-col">{props.boardSurface(open)}</div>
       : <UnavailableSurface surface={activeSurface} />
-  ) : activeSurface.kind === "media" ? <MediaPanelSurface key={activeSurface.id} threadId={activeSurface.threadId} attachmentId={activeSurface.attachmentId} />
-  : activeSurface.kind === "artifact" ? <ArtifactPanelSurface key={activeSurface.id} panelId={scopedThreadKey(ref)} artifactId={activeSurface.artifactId} machine={activeSurface.machine} version={activeSurface.version} openedAt={activeSurface.openedAt} onClose={props.fullPane && state.surfaces.length === 1 ? () => { closeThreadRightPanelTab(props.threadId); } : undefined} />
+  ) : isContentSurface(activeSurface) ? <ContentPanelSurface key={activeSurface.id} surface={activeSurface} panelId={scopedThreadKey(ref)} threadId={props.threadId} closesPane={props.fullPane === true && state.surfaces.length === 1} />
   : activeSurface.kind === "file" && activeSurface.attachment ? <AttachmentPanelSurface key={activeSurface.id} attachment={activeSurface.attachment} threadId={activeSurface.threadId ?? ref.threadId} />
   : worktreeNotice !== null &&
     (activeSurface.kind === "files" ||

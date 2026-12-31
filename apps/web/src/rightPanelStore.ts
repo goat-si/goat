@@ -7,6 +7,17 @@ import { createJSONStorage, persist } from "zustand/middleware";
 import { useClosedViewStore } from "./closedViewStore";
 import { resolveStorage } from "./lib/storage";
 import type { ThreadPanelPresentation } from "./rightPanelLayout";
+import {
+  artifactSurface,
+  goatAppSurface,
+  isContentKind,
+  mediaSurface,
+  restoreContentSurface,
+  type ArtifactTab,
+  type ContentSurface,
+  type GoatAppTab,
+  type MediaTab,
+} from "./rightPanelContentTabs.ts";
 import { pullRequestSurface } from "./rightPanelPullRequestSurface";
 import {
   settledPullRequestReveal,
@@ -30,6 +41,7 @@ const RIGHT_PANEL_KINDS = [
   "artifact",
   "media",
   "board",
+  "goat-app",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
@@ -98,45 +110,8 @@ export type RightPanelSurface =
   | { id: "side-chat"; kind: "side-chat" }
   /** GOAT 2 (P3-T side chat tabs): one tab per side chat, named by its thread title ("Side N"). */
   | { id: `side-chat:${string}`; kind: "side-chat"; threadId: string; title: string }
-  /** GOAT 2 (Artifacts P1-D): one durable artifact; machine null is this machine. */
-  | {
-      id: `artifact:${string}`;
-      kind: "artifact";
-      artifactId: string;
-      machine: { nodeId: string; name: string } | null;
-      title: string;
-      /** The version to show (a timeline chip's); absent shows the latest. */
-      version?: number;
-      /** When this tab was last opened (openArtifact): opening it again shows the asked version again. */
-      openedAt?: number;
-    }
-  | {
-      id: `media:${string}`;
-      kind: "media";
-      threadId: string;
-      attachmentId: string;
-      title: string;
-    };
-
-export interface MediaTab {
-  /** The thread that made it and its attachment id (the library resolves the item from these). */
-  readonly threadId: string;
-  readonly attachmentId: string;
-  readonly title: string;
-}
-
-export const mediaSurfaceId = (attachmentId: string) => `media:${attachmentId}` as const;
-
-export interface ArtifactTab {
-  readonly artifactId: string;
-  readonly machine: { readonly nodeId: string; readonly name: string } | null;
-  readonly title: string;
-  /** The version to show; absent shows the latest. */
-  readonly version?: number | null;
-}
-
-export const artifactSurfaceId = (artifactId: string, machineNodeId: string | null) =>
-  `artifact:${machineNodeId ?? "local"}:${artifactId}` as const;
+  /** GOAT 2: a saved item that is not the thread's own (rightPanelContentTabs.ts). */
+  | ContentSurface;
 
 export interface SideChatTab {
   readonly threadId: string;
@@ -189,7 +164,7 @@ interface RightPanelStoreState {
   ) => boolean;
   open: (
     ref: ScopedThreadRef,
-    kind: Exclude<RightPanelKind, "file" | "terminal" | "pull-request" | "artifact" | "media">,
+    kind: Exclude<RightPanelKind, "file" | "terminal" | "pull-request" | "artifact" | "media" | "goat-app">,
   ) => void;
   /** Shows the Changes tab for the panel's thread, or for sourceThreadId (a Side Chat beside it). */
   openDiff: (ref: ScopedThreadRef, sourceThreadId?: string) => void;
@@ -255,6 +230,8 @@ interface RightPanelStoreState {
   openArtifact: (ref: ScopedThreadRef, tab: ArtifactTab) => void;
   /** GOAT 2 (Media Studio): shows a generated media item's tab (added at the end when new) and makes it active. */
   openMedia: (ref: ScopedThreadRef, tab: MediaTab) => void;
+  /** GOAT 2 (Track A-Web): mounts an installed GOAT App inside the right dock panel. */
+  openGoatApp: (ref: ScopedThreadRef, tab: GoatAppTab) => void;
   /**
    * GOAT 2 (P3-T): one tab per live side chat of the thread. `live` (in "Side N" number order) gains missing tabs, each
    * placed before the first existing side chat tab that comes later in `live` (else at the end), so tabs read in number
@@ -275,7 +252,7 @@ interface RightPanelStoreState {
   toggleVisibility: (ref: ScopedThreadRef) => void;
   toggle: (
     ref: ScopedThreadRef,
-    kind: Exclude<RightPanelKind, "file" | "terminal" | "pull-request" | "artifact" | "media">,
+    kind: Exclude<RightPanelKind, "file" | "terminal" | "pull-request" | "artifact" | "media" | "goat-app">,
   ) => void;
   setThreadPanelOpen: (
     ref: ScopedThreadRef,
@@ -351,6 +328,12 @@ const upsertSurface = (
     : [...current.surfaces, surface],
   activeSurfaceId: activate ? surface.id : current.activeSurfaceId,
 });
+
+/** Shows a content tab; one that is already open takes the requested title and version. */
+const showContent = (current: ThreadRightPanelState, surface: ContentSurface): ThreadRightPanelState => {
+  const next = upsertSurface(current, surface);
+  return { ...next, surfaces: next.surfaces.map((entry) => (entry.id === surface.id ? surface : entry)) };
+};
 
 /** Shows a singleton tab for the panel's own thread, or for threadId; a tab another thread opened is pointed back. */
 const showSingleton = (current: ThreadRightPanelState, kind: SingletonKind, threadId?: string): ThreadRightPanelState => {
@@ -512,33 +495,7 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                 ? validThreadState.surfaces.flatMap<RightPanelSurface>((surface) => {
                     const kind = (surface as { kind?: string }).kind;
                     if (kind === "plan") return [];
-                    if (kind === "artifact") {
-                      const raw = surface as unknown as Record<string, unknown>;
-                      const machine = raw.machine as Record<string, unknown> | null | undefined;
-                      if (typeof raw.artifactId !== "string" || typeof raw.title !== "string") return [];
-                      const validMachine =
-                        machine && typeof machine.nodeId === "string" && typeof machine.name === "string"
-                          ? { nodeId: machine.nodeId, name: machine.name }
-                          : null;
-                      if (machine && !validMachine) return [];
-                      const version =
-                        typeof raw.version === "number" && Number.isSafeInteger(raw.version) && raw.version > 0
-                          ? raw.version
-                          : null;
-                      return [{
-                        id: artifactSurfaceId(raw.artifactId, validMachine?.nodeId ?? null),
-                        kind: "artifact",
-                        artifactId: raw.artifactId,
-                        machine: validMachine,
-                        title: raw.title,
-                        ...(version !== null ? { version } : {}),
-                      }];
-                    }
-                    if (kind === "media") {
-                      const raw = surface as unknown as Record<string, unknown>;
-                      if (typeof raw.threadId !== "string" || typeof raw.attachmentId !== "string" || typeof raw.title !== "string") return [];
-                      return [{ id: mediaSurfaceId(raw.attachmentId), kind: "media", threadId: raw.threadId, attachmentId: raw.attachmentId, title: raw.title }];
-                    }
+                    if (isContentKind(kind)) return restoreContentSurface(kind, surface);
                     if (kind === "agents") {
                       if (surface.id !== "agents") return [];
                       return [{ id: "agents", kind: "agents", ...(typeof (surface as { selectedAgentKey?: unknown }).selectedAgentKey === "string" ? { selectedAgentKey: (surface as { selectedAgentKey: string }).selectedAgentKey } : {}), ...(typeof (surface as { threadId?: unknown }).threadId === "string" ? { threadId: (surface as { threadId: string }).threadId } : {}) }];
@@ -1139,39 +1096,11 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           }),
         ),
       openArtifact: (ref, tab) =>
-        set((state) =>
-          userAction(state, scopedThreadKey(ref), (current) => {
-            const id = artifactSurfaceId(tab.artifactId, tab.machine?.nodeId ?? null);
-            const surface: RightPanelSurface = {
-              id,
-              kind: "artifact",
-              artifactId: tab.artifactId,
-              machine: tab.machine ? { nodeId: tab.machine.nodeId, name: tab.machine.name } : null,
-              title: tab.title,
-              ...(tab.version != null ? { version: tab.version } : {}),
-              openedAt: Date.now(),
-            };
-            if (current.surfaces.some((entry) => entry.id === id)) {
-              return {
-                ...current,
-                isOpen: true,
-                activeSurfaceId: id,
-                surfaces: current.surfaces.map((entry) => (entry.id === id ? surface : entry)),
-              };
-            }
-            return upsertSurface(current, surface);
-          }),
-        ),
+        set((state) => userAction(state, scopedThreadKey(ref), (current) => showContent(current, artifactSurface(tab)))),
       openMedia: (ref, tab) =>
-        set((state) =>
-          userAction(state, scopedThreadKey(ref), (current) => {
-            const id = mediaSurfaceId(tab.attachmentId);
-            if (current.surfaces.some((entry) => entry.id === id)) {
-              return { ...current, isOpen: true, activeSurfaceId: id };
-            }
-            return upsertSurface(current, { id, kind: "media", threadId: tab.threadId, attachmentId: tab.attachmentId, title: tab.title });
-          }),
-        ),
+        set((state) => userAction(state, scopedThreadKey(ref), (current) => upsertSurface(current, mediaSurface(tab)))),
+      openGoatApp: (ref, tab) =>
+        set((state) => userAction(state, scopedThreadKey(ref), (current) => showContent(current, goatAppSurface(tab)))),
       reconcileSideChatSurfaces: (ref, live, gone) =>
         set((state) => {
           const current = selectThreadRightPanelState(state.byThreadKey, ref);

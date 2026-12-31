@@ -6,6 +6,7 @@ import type { ReactNode, ComponentType, HTMLAttributes, Ref, KeyboardEvent as Re
 import type { El } from "./paper/parts";
 import type { WebTranslationKey } from "./i18n/index.ts";
 import type { ProviderPortShape } from "./providers/providerPortTypes.ts";
+import type { RailMorePopoverProps } from "./sidebar/RailMorePopover.tsx";
 import type { CuaLocale } from "./surfaces.screens.types.ts";
 export * from "./surfaces.composer.types.ts";
 export * from "./surfaces.screens.types.ts";
@@ -316,7 +317,7 @@ export declare const SidebarResizeHandle: ComponentType<{
 }>;
 
 /** Left-rail destination IDs (lifted v1 destinationRail.logic.ts via sidebar/railPrefs.ts, G23 Item D). */
-export type Goat2RailDestinationId = "decisions" | "usage" | "pullRequests" | "memory" | "scheduled" | "fleet" | "artifacts" | "media" | "terminals";
+export type Goat2RailDestinationId = "decisions" | "usage" | "pullRequests" | "memory" | "scheduled" | "fleet" | "artifacts" | "media" | "terminals" | "apps";
 export interface Goat2RailPrefs {
   readonly order: string[];
   readonly shown: string[];
@@ -336,35 +337,7 @@ export declare function resolveGoat2RailDestinations(prefs?: Goat2RailPrefs, con
 export declare function isGoat2RailCustomized(prefs?: Goat2RailPrefs, context?: Goat2RailContextOverrides): boolean;
 
 /** Unified left-rail `•••` popover: hidden destination quick-jump, bots pin/unpin, and rail customization (G23 Item D). */
-export interface RailMoreBotEntry {
-  readonly botId: string;
-  readonly name: string;
-  readonly line: string;
-  readonly role: string;
-  readonly face: ReactNode;
-}
-export interface RailMoreDestinationEntry {
-  readonly id: Goat2RailDestinationId;
-  readonly label: string;
-  readonly shown: boolean;
-  readonly live: boolean;
-  readonly badgeCount?: number;
-  readonly icon: ReactNode;
-  readonly onOpen: () => void;
-}
-export declare const RailMorePopover: ComponentType<{
-  readonly bots: ReadonlyArray<RailMoreBotEntry>;
-  readonly railBots: ReadonlyArray<string>;
-  readonly onPinBot: (botId: string) => void;
-  readonly onUnpinBot: (botId: string) => void;
-  readonly destinations: ReadonlyArray<RailMoreDestinationEntry>;
-  readonly onToggleDestination: (id: Goat2RailDestinationId, shown: boolean) => void;
-  readonly onMoveDestination: (id: Goat2RailDestinationId, delta: -1 | 1) => void;
-  readonly onResetDestinations: () => void;
-  readonly isCustomized: boolean;
-  readonly anchorRef?: { readonly current: HTMLElement | null } | undefined;
-  readonly onClose: () => void;
-}>;
+export declare const RailMorePopover: ComponentType<RailMorePopoverProps>;
 // The provider port types live on the GOAT 2 side (providers/providerPortTypes.ts, PART_HOT W4 §6 W3): GOAT 2's
 // providers code, which seam files import, types against them without importing the lifted screens.
 export type { ProviderPortEntry, ProviderPortMethod, ProviderPortShape, ProviderPortStream } from "./providers/providerPortTypes.ts";

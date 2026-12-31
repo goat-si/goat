@@ -1,7 +1,7 @@
 // Keep these declarations separate because the surfaces barrel imports UI state transitively.
 
 /** GOAT 2's rail destinations in their default order. */
-export declare const GOAT2_RAIL_DESTINATIONS: readonly ["decisions", "usage", "pullRequests", "memory", "scheduled", "fleet", "artifacts", "media", "terminals"];
+export declare const GOAT2_RAIL_DESTINATIONS: readonly ["decisions", "usage", "pullRequests", "memory", "scheduled", "fleet", "artifacts", "media", "terminals", "apps"];
 
 export type Goat2RailDestinationId = (typeof GOAT2_RAIL_DESTINATIONS)[number];
 

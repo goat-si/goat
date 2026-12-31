@@ -29,6 +29,7 @@ import { readShowBotConversationsInThreads, useShowBotConversationsInThreads } f
 import { BotCodingFold } from "./BotCodingFold.tsx";
 import { useBotCodingFoldKeys } from "./useBotCodingFoldKeys.ts";
 import { cloudRefOfRow, cloudRowKey } from "../ui-state/rowPlace.ts";
+import { DeferredSidebarApps } from "../goat-apps/deferredApps.ts";
 import { isNewChatOpen, panelKeyOf, type UiState } from "../ui-state/uiState.ts";
 import { CloudBreadcrumbSlot, CloudPageButtonSlot, CloudThreadSlot } from "../cloud-agents/CloudSlots.tsx";
 import { cloudSessionPlace } from "../cloud-agents/openCloudSession.ts";
@@ -514,9 +515,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           quickTerminal={mux.quickTerminalButton}
         />
       </V1Boundary>
-      {/* D5: every bot's running coding work as one collapsed line above the list (BotCodingFold.tsx). */}
       <BotCodingFold activeThreadId={ui.threadId} foldKeys={botFoldKeys} projectNames={projectNames} onOpenThread={open} /></>}
-      list={<>{mux.spacesSection}<V1Boundary data-thread-sidebar-list="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "hidden" }}>
+      list={<>{mux.spacesSection}<DeferredSidebarApps threadId={panelKeyOf(ui)} dismiss={onDismissOverlay} overlay={sidebarOverlay} /><V1Boundary data-thread-sidebar-list="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "hidden" }}>
         <SidebarOrganizeProvider activityActive={effectiveActivityActive} onToggleActivity={effectiveToggleActivity} activityShortcutLabel={effectiveActivityShortcutLabel}>
         {/* Decisions are listed only in the rail Inbox (owner 2026-11-29), so v1's decision row is not drawn here. */}
         <ThreadSidebarCards ui={ui} manualUnread={manualUnread} showBotConversations={showBotConversations} botFoldKeys={botFoldKeys} activeThreadId={cloudRef ? cloudRowKey(cloudRef) : ui.threadId} onOpenCloud={openCloud} providers={providers} projects={sidebarProjects}

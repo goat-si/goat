@@ -15,7 +15,7 @@ import {
 export interface CloudSessionRef { readonly id: string; readonly machine: MachineRef | null }
 
 export interface UiState {
-  mode: "bots" | "threads" | "settings" | "inbox" | "fleet" | "usage" | "routines" | "pulls" | "artifacts" | "media" | "terminals";
+  mode: "bots" | "threads" | "settings" | "inbox" | "fleet" | "usage" | "routines" | "pulls" | "artifacts" | "media" | "terminals" | "apps";
   /** Fleet's tab (Table, Devices, Routing, Analysis); Table by default. */
   fleetTab?: "table" | "devices" | "routing" | "analysis";
   botId: string;
@@ -36,6 +36,8 @@ export interface UiState {
   pinned: string[];
   /** Bots added to the rail from "…" (the main bot is always there). */
   railBots: string[];
+  /** Installed GOAT Apps pinned to Rail Zone 3 from "…" popover. */
+  railApps?: string[];
   railPrefs?: { order: string[]; shown: string[]; hidden: string[] };
   /** No longer written (read state is readPositions); pruned to {} after a full card sync. */
   readMarks: Record<string, string>;
@@ -230,6 +232,13 @@ export class UiStore {
 
 export const addToRail = (s: UiState, botId: string): Partial<UiState> => (s.railBots.includes(botId) ? {} : { railBots: [...s.railBots, botId] });
 export const removeFromRail = (s: UiState, botId: string): Partial<UiState> => ({ railBots: s.railBots.filter((id) => id !== botId) });
+export const addAppToRail = (s: UiState, appId: string): Partial<UiState> => {
+  const current = s.railApps ?? [];
+  return current.includes(appId) ? {} : { railApps: [...current, appId] };
+};
+export const removeAppFromRail = (s: UiState, appId: string): Partial<UiState> => ({
+  railApps: (s.railApps ?? []).filter((id) => id !== appId),
+});
 export const setRailItemShown = (s: UiState, id: Goat2RailDestinationId, shown: boolean): Partial<UiState> => ({
   railPrefs: setGoat2RailDestinationShown(s.railPrefs as Goat2RailPrefs | undefined, id, shown),
 });

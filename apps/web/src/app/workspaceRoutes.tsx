@@ -14,6 +14,7 @@ import { DeferredLoadFailedNotice } from "../DeferredLoadFailed.tsx";
 import { deferredSurface, type DeferredSurface } from "../deferredSurface.ts";
 import * as P from "../paper/parts.tsx";
 import type { TerminalsMode } from "../terminals/TerminalsMode.tsx";
+import type { GoatAppsMode } from "../goat-apps/GoatAppsMode.tsx";
 import type { ThreadMode } from "../threads/ThreadMode.tsx";
 import type { UiState } from "../ui-state/uiState.ts";
 import type { BotChat } from "./BotChat.tsx";
@@ -45,6 +46,23 @@ export const TerminalsRoute = deferredSurface<Parameters<typeof TerminalsMode>[0
     reloadGuard: "terminals-mode",
   },
 );
+
+// Track A-Web: the GOAT Apps Hub & Full-Tab App Surface, loaded as its own chunk.
+export const GoatAppsRoute = deferredSurface<Parameters<typeof GoatAppsMode>[0]>(
+  () => import("../goat-apps/GoatAppsMode.tsx").then((m) => m.GoatAppsMode),
+  {
+    pending: ({ rail, top, wrapSidebar }) => framePending(rail, top, wrapSidebar ? wrapSidebar(<RouteSidebarPlaceholder />) : null),
+    reloadGuard: "goat-apps-mode",
+  },
+);
+
+/** The modes that are one deferred surface in the plain frame, with their top bar titles. */
+export const FRAME_MODE_TITLES = { terminals: "nav.terminals", apps: "nav.apps" } as const;
+export const isFrameMode = (mode: UiState["mode"]): mode is keyof typeof FRAME_MODE_TITLES => mode in FRAME_MODE_TITLES;
+
+export function FrameModeRoute({ mode, activeThreadId, ...frame }: Parameters<typeof GoatAppsMode>[0] & { readonly mode: keyof typeof FRAME_MODE_TITLES }) {
+  return mode === "apps" ? <GoatAppsRoute {...frame} activeThreadId={activeThreadId} /> : <TerminalsRoute {...frame} />;
+}
 
 // A bot's split thread pane and worker panel sit in the bot panel slot, so they hold it with the panel's skeleton, and a
 // chunk that did not load says so in that slot with a retry instead of taking the bot screen down.

@@ -7,12 +7,13 @@ import { ArtifactsIcon } from "../artifacts/ArtifactIcons.tsx";
 import { RailMedia } from "../media-gen/RailMedia.tsx";
 import { GalleryIcon } from "../media-gen/GalleryIcon.tsx";
 import { type BotRowData } from "../host/store.ts";
-import { useUi } from "../ui-state/uiState.ts";
+import { useUi, type UiState, type UiStore } from "../ui-state/uiState.ts";
 import { RAIL_REORDER_KEYS } from "../ui-state/workspaceRailOrder.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useV1InboxSummary } from "../surfaces.shell.ts";
+import { appsMark } from "../goat-apps/appsGridMark.tsx";
 import type { Goat2RailDestinationId } from "../surfaces.types.ts";
 import { t as webTForLocale, useWebLocale } from "../i18n/index.ts";
 import { modShortcutLabel } from "../ui-state/shortcuts.ts";
@@ -43,15 +44,21 @@ const RAIL_ITEM_ACTIVE_STYLE = { ...RAIL_ITEM_STYLE, backgroundColor: "var(--sur
 const RAIL_ACTIVE: P.El = { "data-active": true, "aria-current": "page" };
 const RAIL_IDLE: P.El = { "data-active": false };
 
-/** The Terminals destination, built outside the hook so its rail item costs the entry no memo slots. */
-function terminalsDestination(active: boolean, open: () => void, label: string) {
-  return {
-    label,
-    live: true,
-    icon: terminalsMark(14),
-    onOpen: open,
-    renderRailItem: (trigger: P.El) => <div key="terminals" {...railTrigger(btn(label, open, active ? RAIL_ACTIVE : RAIL_IDLE), trigger)} data-rail-terminals="" style={active ? RAIL_ITEM_ACTIVE_STYLE : RAIL_ITEM_STYLE}>{terminalsMark(15, active)}</div>,
+/** Terminals and GOAT Apps, built outside the hook so their rail items cost the entry no memo slots. */
+function workspaceDestinations(uiMode: UiState["mode"], setUi: UiStore["set"], locale: ReturnType<typeof useWebLocale>) {
+  const destination = (mode: "terminals" | "apps", mark: (size: number, active?: boolean) => ReactNode, marker: P.El) => {
+    const active = uiMode === mode;
+    const label = webTForLocale(mode === "apps" ? "nav.apps" : "nav.terminals", undefined, locale);
+    const onOpen = () => setUi({ mode });
+    return {
+      label,
+      live: true,
+      icon: mark(14),
+      onOpen,
+      renderRailItem: (trigger: P.El) => <div key={mode} {...railTrigger(btn(label, onOpen, active ? RAIL_ACTIVE : RAIL_IDLE), trigger)} {...marker} style={active ? RAIL_ITEM_ACTIVE_STYLE : RAIL_ITEM_STYLE}>{mark(15, active)}</div>,
+    };
   };
+  return { terminals: destination("terminals", terminalsMark, { "data-rail-terminals": "" }), apps: destination("apps", (size, active) => appsMark(size, active ? "var(--fg-primary)" : "var(--fg-muted)"), { "data-rail-apps": "" }) };
 }
 
 /** A rail bot's badge: the open items waiting on the person in its session thread (docs/structure/71 §5, per request). */
@@ -276,7 +283,7 @@ export function useRailDestinationMeta({ artifactsAvailable, inbox, locale, setU
         />
       ),
     },
-    terminals: terminalsDestination(uiMode === "terminals", () => setUi({ mode: "terminals" }), webTForLocale("nav.terminals", undefined, locale)),
+    ...workspaceDestinations(uiMode, setUi, locale),
   };
   return meta;
 }

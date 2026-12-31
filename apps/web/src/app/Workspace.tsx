@@ -14,7 +14,7 @@ import { Rail as PaperRail } from "../paper/parts.tsx"; // By name: a compiled `
 import { useArtifactsFeed } from "../artifacts/api.ts";
 import { ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab, onOpenArtifactSourceThread, onOpenArtifactsStudio, onOpenInArtifacts, onRequestArtifactRevision } from "../artifacts/navigation.ts";
 import { followSavedArtifacts } from "../artifacts/offline/deferredCopies.ts";
-import { useCardsSelector, useClient, useHostContext, useMachineInterest } from "../host/HostProvider.tsx";
+import { useCardsSelector, useHostContext, useMachineInterest } from "../host/HostProvider.tsx";
 import { useHostProjects, useRetryHostProjects } from "../host/useHostProjects.ts";
 import { botRows, type BotRowData } from "../host/store.ts";
 import { useBotChatSelection } from "../bot-home/useBotChatSelection.tsx";
@@ -87,7 +87,9 @@ import { ProactiveDot, useProactiveAttention } from "../bot-home/proactiveAttent
 import { HostedFullScreenOverlay, HostedPrimaryHubOfflineBanner, HostedTempSessionCountdown, HostedTopBarActions, hostedAuthGateSnapshot, hostedFullScreenOverlayKind } from "./hostedGate.tsx";
 import { DockedSidebar, WorkspaceCardSync, WithHostCards, botRowsEqual, Disconnected, DesktopHostDownBanner } from "./workspaceParts.tsx";
 import { WorkspaceBannerRows } from "./WorkspaceBannerRows.tsx";
-import { BotChatRoute, SplitThreadPaneRoute, TerminalsRoute, ThreadModeRoute, WorkerPanelRoute } from "./workspaceRoutes.tsx";
+import { BotChatRoute, FRAME_MODE_TITLES, FrameModeRoute, isFrameMode, SplitThreadPaneRoute, ThreadModeRoute, WorkerPanelRoute } from "./workspaceRoutes.tsx";
+import { appsOffered, followInstalledApps, useRailApps } from "../goat-apps/deferredApps.ts";
+import { railSlots } from "./railSlots.ts";
 import { useModeOverlays } from "./modeOverlays.ts";
 import { HelpDocsDialog, ReportProblemDialog } from "../help/deferredHelpDialogs.ts";
 import { openHelpDocs, openReportProblem, useHelpDialogsState } from "../help/helpDialogsStore.ts";
@@ -118,11 +120,12 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const dreamReview = useMemoryDreamReview();
   const locale = useWebLocale();
   const webT = useWebT();
-  const [ui, setUi] = useUi(store);
-  const client = useClient();
+  const [place, setUi] = useUi(store);
+  const ui = place.mode === "apps" && !appsOffered() ? { ...place, mode: "threads" as const } : place;
+  const { client, desktop, build, now, rawTransport } = useHostContext();
   // ratchet-allow react-effect-hooks -- Artifact links, the shelf and source threads navigate for the app's lifetime; saved copies are followed for as long.
   useEffect(() => {
-    const stopFollowing = followSavedArtifacts(client);
+    const stopFollowing = followSavedArtifacts(client), stopApps = followInstalledApps(rawTransport, store);
     const open = () => setUi({ mode: "artifacts" });
     const stopLink = onOpenInArtifacts((artifact) => {
       openArtifactInThreadPanel(ARTIFACTS_PAGE_PANEL_ID, artifactPanelTab(artifact));
@@ -131,8 +134,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     const stopShelf = onOpenArtifactsStudio(open);
     // A source thread opens on the machine that owns it.
     const stopSource = onOpenArtifactSourceThread((id, machine) => setUi(sourceThreadPatch(id, machine)));
-    return () => { stopLink(); stopShelf(); stopSource(); stopFollowing(); };
-  }, [setUi, client]);
+    return () => { stopLink(); stopShelf(); stopSource(); stopFollowing(); stopApps(); };
+  }, [setUi, store, client, rawTransport]);
   // ratchet-allow react-effect-hooks -- Apply a revision request to the composer before navigating to its thread.
   useEffect(() => onRequestArtifactRevision((id, machine, prompt) => { appendArtifactRevisionDraft(id, prompt); setUi(sourceThreadPatch(id, machine)); }), [setUi]);
   // Media Studio: "Open in Studio" / Edit / Reuse from a chat card or the right panel switches to the Media page.
@@ -153,7 +156,6 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const poolMain = usePoolMain(client);
   useMachineInterest(poolMain && poolMain !== "waiting" && !poolMain.local ? poolMain.machine : null, "visible");
   const rows = useCardsSelector((s) => poolMain === null ? botRows(s.state) : poolMainRows(s.state.cards, poolMain), botRowsEqual);
-  const { desktop, build, now } = useHostContext();
   const { projects, unavailable: projectsUnavailable, loaded: projectsLoaded } = useHostProjects();
   const retryProjects = useRetryHostProjects();
   // Publish host projects at app root so lifted CommandPalette sees them across all modes (bots, threads, fleet, inbox, settings).
@@ -375,8 +377,9 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const resolvedRailDestinations = resolveGoat2RailDestinations(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable }).map((item) =>
     item.id === "scheduled" && !explicitlyHiddenScheduled ? { ...item, shown: true } : item,
   );
-  const railOrder = workspaceRailOrder(ui.railBots, ui.railPrefs?.order);
-  const defaultOrder = workspaceRailOrder(ui.railBots);
+  const railApps = useRailApps(ui, setUi);
+  const railOrder = workspaceRailOrder(ui.railBots, ui.railPrefs?.order, railApps.pinnedIds);
+  const defaultOrder = workspaceRailOrder(ui.railBots, [], railApps.pinnedIds);
   const knownIcons = new Set(defaultOrder);
   const orderCustomized = railOrder.filter((id) => knownIcons.has(id)).some((id, index) => id !== defaultOrder[index]);
   const railCustomized = railOrder.includes(ACCOUNT_RAIL_ICON) || orderCustomized || explicitlyHiddenScheduled || isGoat2RailCustomized(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable });
@@ -397,20 +400,13 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const railJumpLabels = useRailJumpShortcutLabels();
   const railExtraRows = ui.railBots.map((id) => rows.find((r) => r.botId === id)).filter((r): r is BotRowData => !!r && r.role !== "main");
   const shownRailDestinations = resolvedRailDestinations.filter((item) => item.shown);
-  const jumpableIds = new Set<string>([
+  const railSlot = railSlots(railOrder, [
     ...(main ? [MAIN_RAIL_ICON] : []),
     ...railExtraRows.map((r) => botRailIcon(r.botId)),
     THREADS_RAIL_ICON,
     ...shownRailDestinations.map((item) => item.id),
-  ]);
-  const railSlotIndex = new Map<string, number>();
-  for (const id of railOrder) {
-    if (jumpableIds.has(id)) railSlotIndex.set(id, railSlotIndex.size);
-  }
-  const railSlot = (id: string, name: string) => {
-    const index = railSlotIndex.get(id) ?? 0;
-    return { index, name, shortcut: railJumpLabels[index] ?? null };
-  };
+    ...railApps.pinnedIconIds,
+  ], railJumpLabels);
   const mainProactive = proactiveAttention && !main?.card?.machine;
   const railIcons = new Map<string, ReactNode>();
   if (main) {
@@ -447,6 +443,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
           railBots={ui.railBots}
           onPinBot={(id) => setUi((s) => addToRail(s, id))}
           onUnpinBot={(id) => setUi((s) => removeFromRail(s, id))}
+          {...railApps.popoverProps}
           destinations={railMoreDestinations}
           onToggleDestination={(id, shown) => setUi((s) => setRailItemShown(s, id, shown))}
           onMoveDestination={(id, delta) => setUi((s) => moveRailItem(s, id, delta))}
@@ -467,6 +464,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
       </div>,
     );
   }
+  railApps.addRailIcons(railIcons, railSlot);
   railIcons.set(
     ACCOUNT_RAIL_ICON,
     <RailAccountMenu
@@ -791,9 +789,8 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         now={now}
       /><LazyRouteLoaded route="artifacts-content" /></Suspense></LazyRouteBoundary>
     );
-  } else if (ui.mode === "terminals") {
-    // Lane T2: the dedicated Terminals workspace (no chat timeline, composer or drawer), its own chunk.
-    screen = <TerminalsRoute top={renderTopBar(<TopBarTitle>{webT("nav.terminals")}</TopBarTitle>, stamp)} rail={rail} wrapSidebar={responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null} setUi={setUi} />;
+  } else if (isFrameMode(ui.mode)) {
+    screen = <FrameModeRoute mode={ui.mode} top={renderTopBar(<TopBarTitle>{webT(FRAME_MODE_TITLES[ui.mode])}</TopBarTitle>, stamp)} rail={rail} wrapSidebar={responsiveSidebar.effectiveOpen ? wrapFrameSidebar : null} activeThreadId={ui.threadId} setUi={setUi} />;
   } else if (ui.mode === "media") {
     const mediaTop = renderTopBar(<TopBarTitle>{webT("mediaGen.nav")}</TopBarTitle>, stamp);
     screen = (

@@ -1,0 +1,1039 @@
+/* GOAT Apps Web UI — Recessed Precision (DESIGN.md INV-01..10, PHIL-01..07)
+   Tokens only: zero raw hex/rgb literals, zero <12px fonts, zero backdrop-filter blur,
+   zero side accent stripes, zero box-shadow transitions, pure CSS hover (0ms enter / 90ms leave). */
+
+.goat-apps-sidebar {
+  color: var(--fg-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+  padding: 10px 8px;
+  word-break: keep-all;
+}
+
+.goat-apps-sidebar-top {
+  display: flex;
+  flex-direction: column;
+}
+
+.goat-app-btn-keycap {
+  align-items: center;
+  background: var(--surface-row-active);
+  border: 1px solid var(--border-bevel-inner);
+  border-radius: var(--radius-control);
+  box-shadow: inset 0 1px 0 var(--bevel-highlight);
+  color: var(--fg-primary);
+  cursor: pointer;
+  display: inline-flex;
+  font-size: 13px;
+  font-weight: 600;
+  gap: 7px;
+  justify-content: center;
+  line-height: 18px;
+  min-height: 34px;
+  padding: 6px 12px;
+  transition: background-color 90ms ease-out;
+}
+.goat-app-btn-keycap:hover {
+  background: var(--surface-bevel-inner);
+  transition-duration: 0ms;
+}
+.goat-app-btn-keycap:focus-visible,
+.goat-apps-side-row:focus-visible,
+.goat-app-btn-primary:focus-visible,
+.goat-app-btn-secondary:focus-visible,
+.goat-app-btn-quiet:focus-visible,
+.goat-app-icon-btn:focus-visible,
+.goat-app-switch:focus-visible,
+.goat-app-segment-btn:focus-visible,
+.goat-apps-tab-select:focus-visible,
+.goat-apps-tab-close:focus-visible,
+.goat-app-input:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring);
+  outline-offset: 2px;
+}
+
+.goat-apps-sidebar-group,
+.goat-apps-sidebar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.goat-apps-sidebar-section-label {
+  color: var(--fg-faint);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  margin-top: 8px;
+  padding: 0 8px;
+}
+
+.goat-apps-sidebar-empty {
+  color: var(--fg-faint);
+  font-size: 12px;
+  line-height: 18px;
+  margin: 4px 0 0;
+  padding: 0 8px;
+}
+
+.goat-apps-side-row {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-control);
+  color: var(--fg-primary);
+  cursor: pointer;
+  display: flex;
+  font-size: 13px;
+  font-weight: 500;
+  gap: 8px;
+  line-height: 18px;
+  min-height: 32px;
+  padding: 6px 8px;
+  text-align: left;
+  transition: background-color 90ms ease-out;
+  width: 100%;
+}
+.goat-apps-side-row:hover {
+  background: var(--surface-row-hover);
+  transition-duration: 0ms;
+}
+.goat-apps-side-row-selected {
+  background: var(--surface-row-selected);
+  font-weight: 600;
+}
+.goat-apps-side-row-selected:hover {
+  background: var(--surface-row-selected);
+}
+.goat-apps-side-row-warn {
+  color: var(--signal-warning);
+}
+.goat-apps-side-row-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.goat-apps-well {
+  background: var(--surface-well);
+  color: var(--fg-primary);
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+  word-break: keep-all;
+}
+
+.goat-apps-tabbar {
+  align-items: center;
+  background: var(--surface-shell);
+  border-bottom: var(--hairline-width, 1px) solid var(--border-subtle);
+  display: flex;
+  flex-shrink: 0;
+  gap: 4px;
+  overflow-x: auto;
+  padding: 6px 12px;
+}
+
+.goat-apps-tab {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-control);
+  color: var(--fg-muted);
+  cursor: pointer;
+  display: inline-flex;
+  font-size: 12px;
+  font-weight: 500;
+  gap: 6px;
+  line-height: 16px;
+  padding: 5px 8px;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+}
+.goat-apps-tab:hover {
+  background: var(--surface-row-hover);
+  color: var(--fg-primary);
+  transition-duration: 0ms;
+}
+.goat-apps-tab-active {
+  background: var(--surface-row-selected);
+  color: var(--fg-primary);
+  font-weight: 600;
+}
+.goat-apps-tab-select {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
+  gap: 6px;
+  padding: 0;
+}
+.goat-apps-tab-close {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-mark);
+  color: var(--fg-faint);
+  cursor: pointer;
+  display: inline-flex;
+  height: 18px;
+  justify-content: center;
+  padding: 0;
+  width: 18px;
+}
+.goat-apps-tab-close:hover {
+  background: var(--surface-row-hover);
+  color: var(--fg-primary);
+}
+
+.goat-apps-fulltab-stage {
+  display: flex;
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+}
+.goat-apps-inline-side {
+  border-left: var(--hairline-width, 1px) solid var(--border-subtle);
+  flex: 0 0 320px;
+  overflow-y: auto;
+  padding: 14px;
+}
+
+.goat-apps-hub-scroll {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 24px 28px 40px;
+}
+
+.goat-apps-hub-container {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  margin: 0 auto;
+  max-width: 960px;
+}
+
+.goat-apps-hub-head {
+  align-items: flex-start;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  justify-content: space-between;
+}
+.goat-apps-hub-title {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: 26px;
+  margin: 0;
+}
+.goat-apps-hub-subtitle {
+  color: var(--fg-muted);
+  font-size: 13px;
+  line-height: 19px;
+  margin: 4px 0 0;
+}
+.goat-apps-hub-head-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* PHIL-07: Data before lists */
+.goat-apps-metrics {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+}
+.goat-apps-metric-card {
+  background: var(--surface-bevel-outer);
+  border-radius: var(--radius-card);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 14px 16px;
+}
+.goat-apps-metric-value {
+  font-size: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 26px;
+}
+.goat-apps-metric-label {
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.goat-apps-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.goat-apps-section-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  margin: 0;
+}
+
+.goat-apps-installed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.goat-apps-installed-card {
+  background: var(--surface-card);
+  border: var(--hairline-width, 1px) solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+}
+.goat-apps-card-top {
+  align-items: flex-start;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  justify-content: space-between;
+}
+.goat-apps-card-ident {
+  align-items: flex-start;
+  display: flex;
+  flex: 1 1 320px;
+  gap: 12px;
+  min-width: 0;
+}
+.goat-apps-card-icon {
+  align-items: center;
+  background: var(--surface-code-well);
+  border-radius: var(--radius-control);
+  color: var(--fg-primary);
+  display: inline-flex;
+  flex-shrink: 0;
+  height: 36px;
+  justify-content: center;
+  width: 36px;
+}
+.goat-apps-card-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.goat-apps-card-name-row {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.goat-apps-card-name {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+.goat-apps-card-desc {
+  color: var(--fg-muted);
+  font-size: 13px;
+  line-height: 19px;
+  margin: 0;
+}
+.goat-apps-card-meta-line {
+  color: var(--fg-faint);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 12px;
+  gap: 6px;
+  line-height: 16px;
+}
+.goat-apps-card-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.goat-apps-card-footer {
+  align-items: center;
+  border-top: var(--hairline-width, 1px) solid var(--border-subtle);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 10px;
+}
+.goat-app-spacer {
+  flex: 1 1 auto;
+}
+.goat-apps-sha-inline {
+  display: flex;
+  gap: 8px;
+  padding-top: 4px;
+}
+.goat-apps-card-perms {
+  border-top: var(--hairline-width, 1px) solid var(--border-subtle);
+  padding-top: 12px;
+}
+
+.goat-apps-catalog-toolbar {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  justify-content: space-between;
+}
+.goat-apps-toolbar-controls {
+  min-width: 0;
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.goat-apps-search {
+  align-items: center;
+  background: var(--surface-code-well);
+  border: var(--hairline-width, 1px) solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  color: var(--fg-muted);
+  display: inline-flex;
+  gap: 6px;
+  padding: 0 10px;
+}
+.goat-apps-search input {
+  background: transparent;
+  border: 0;
+  color: var(--fg-primary);
+  font-size: 13px;
+  height: 32px;
+  min-width: 180px;
+  outline: none;
+}
+
+.goat-apps-catalog-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(min(270px, 100%), 1fr));
+}
+.goat-apps-catalog-card {
+  background: var(--surface-card);
+  border: var(--hairline-width, 1px) solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  justify-content: space-between;
+  padding: 16px;
+}
+.goat-apps-catalog-card-head {
+  align-items: flex-start;
+  display: flex;
+  gap: 10px;
+}
+.goat-apps-catalog-card-foot {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+  margin-top: 4px;
+}
+
+/* Monochrome controls (INV-01, PHIL-03, PHIL-05) */
+.goat-app-btn-primary, .goat-app-btn-secondary, .goat-app-btn-quiet, .goat-app-icon-btn {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-control);
+  color: var(--fg-muted);
+  cursor: pointer;
+  display: inline-flex;
+  font-size: 12px;
+  font-weight: 500;
+  gap: 5px;
+  line-height: 16px;
+  min-height: 28px;
+  padding: 4px 8px;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+}
+.goat-app-btn-primary, .goat-app-btn-secondary {
+  color: var(--fg-primary);
+  gap: 6px;
+  min-height: 30px;
+  padding: 6px 12px;
+  font-weight: 600;
+}
+.goat-app-btn-primary {
+  background: var(--fg-primary);
+  color: var(--fg-on-primary);
+  transition: opacity 90ms ease-out;
+}
+.goat-app-btn-secondary {
+  background: var(--surface-bevel-outer);
+  border: var(--hairline-width) solid var(--border-subtle);
+}
+.goat-app-btn-primary:hover:not(:disabled) { opacity: 0.9; transition-duration: 0ms; }
+.goat-app-btn-primary:disabled, .goat-app-btn-secondary:disabled { cursor: not-allowed; opacity: 0.45; }
+.goat-app-btn-secondary:hover:not(:disabled), .goat-app-btn-quiet:hover:not(:disabled), .goat-app-icon-btn:hover {
+  background: var(--surface-row-hover);
+  color: var(--fg-primary);
+  transition-duration: 0ms;
+}
+.goat-app-btn-danger { color: var(--signal-danger); }
+.goat-app-btn-warn { color: var(--signal-warning); }
+.goat-app-icon-btn { height: 28px; justify-content: center; padding: 0; width: 28px; }
+
+.goat-app-modal .goat-app-segment { align-self: flex-start; }
+.goat-apps-toolbar-controls .goat-app-segment { flex-wrap: wrap; }
+.goat-app-segment {
+  background: var(--segment-track, var(--surface-bevel-outer));
+  border-radius: var(--radius-control);
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+}
+.goat-app-segment-btn {
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-mark);
+  color: var(--fg-muted);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  padding: 5px 10px;
+}
+.goat-app-segment-active {
+  background: var(--segment-thumb, var(--surface-popover));
+  color: var(--fg-primary);
+  font-weight: 600;
+}
+
+/* Embedded App Surface & Dock Host */
+.goat-app-dock-root {
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+}
+.goat-app-dock-drawer {
+  background: var(--surface-popover);
+  border-top: var(--hairline-width, 1px) solid var(--border-subtle);
+  padding: 12px 14px;
+}
+.goat-app-dock-empty {
+  align-items: center;
+  color: var(--fg-primary);
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  gap: 8px;
+  justify-content: center;
+  padding: 24px;
+  text-align: center;
+}
+.goat-app-dock-empty-title {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0;
+}
+.goat-app-dock-empty-body {
+  color: var(--fg-muted);
+  font-size: 13px;
+  margin: 0;
+  max-width: 280px;
+}
+.goat-app-dock-empty-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.goat-app-surface {
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.goat-app-surface-bar {
+  align-items: center;
+  background: var(--surface-well);
+  border-bottom: var(--hairline-width, 1px) solid var(--border-subtle);
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+  justify-content: space-between;
+  min-height: 40px;
+  padding: 6px 12px;
+}
+.goat-app-surface-identity,
+.goat-app-surface-signals,
+.goat-app-surface-actions {
+  align-items: center;
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+.goat-app-icon-slot {
+  color: var(--fg-muted);
+  display: inline-flex;
+}
+.goat-app-surface-name {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.goat-app-chip-badge {
+  background: var(--surface-code-well);
+  border-radius: var(--radius-mark);
+  color: var(--fg-primary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  max-width: 220px;
+  overflow: hidden;
+  padding: 2px 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.goat-app-signal-tag {
+  background: var(--surface-code-well);
+  border-radius: var(--radius-mark);
+  color: var(--fg-muted);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  padding: 2px 6px;
+}
+.goat-app-signal-warn {
+  color: var(--signal-warning);
+}
+.goat-app-meta-quiet {
+  color: var(--fg-faint);
+  font-size: 12px;
+  line-height: 16px;
+}
+.goat-app-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.goat-app-frame-host {
+  background: var(--surface-code-well);
+  display: flex;
+  flex: 1 1 0%;
+  min-height: 0;
+  position: relative;
+}
+.goat-app-iframe {
+  border: 0;
+  display: block;
+  flex: 1 1 0%;
+  height: 100%;
+  opacity: 0;
+  transition: opacity 140ms ease-out;
+  width: 100%;
+}
+.goat-app-iframe[data-shown="true"] {
+  opacity: 1;
+}
+
+
+.goat-app-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.goat-app-panel-head {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+}
+.goat-app-panel-title-row {
+  align-items: center;
+  display: flex;
+  gap: 6px;
+}
+.goat-app-panel-title {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0;
+}
+.goat-app-panel-subtitle {
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 18px;
+  margin: 0;
+}
+.goat-app-perm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.goat-app-perm-row {
+  align-items: center;
+  background: var(--surface-code-well);
+  border-radius: var(--radius-row);
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  padding: 10px 12px;
+}
+.goat-app-perm-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.goat-app-perm-label-row {
+  align-items: center;
+  display: flex;
+  gap: 6px;
+}
+.goat-app-perm-label {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+}
+.goat-app-perm-desc {
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+.goat-app-deviation-dot {
+  background: var(--fg-primary);
+  border-radius: 999px;
+  display: inline-block;
+  height: 6px;
+  width: 6px;
+}
+.goat-app-switch {
+  background: var(--surface-row-selected);
+  border: var(--hairline-width, 1px) solid var(--border-subtle);
+  border-radius: 999px;
+  cursor: pointer;
+  flex-shrink: 0;
+  height: 22px;
+  padding: 2px;
+  position: relative;
+  transition: background-color 90ms ease-out;
+  width: 38px;
+}
+.goat-app-switch-on {
+  background: var(--fg-primary);
+}
+.goat-app-switch-thumb {
+  background: var(--surface-popover);
+  border-radius: 999px;
+  display: block;
+  height: 16px;
+  transform: translateX(0);
+  transition: transform 90ms ease-out;
+  width: 16px;
+}
+.goat-app-switch-on .goat-app-switch-thumb {
+  background: var(--fg-on-primary);
+  transform: translateX(16px);
+}
+
+/* 100% Opaque Default Overlays (INV-06: backdrop-filter: none) */
+.goat-app-modal-backdrop,
+.goat-app-drawer-backdrop {
+  align-items: center;
+  backdrop-filter: none;
+  background: color-mix(in srgb, var(--surface-shell) 72%, transparent);
+  display: flex;
+  inset: 0;
+  justify-content: center;
+  padding: 20px;
+  position: fixed;
+  z-index: 60;
+}
+.goat-app-drawer-backdrop {
+  align-items: stretch;
+  justify-content: flex-end;
+  padding: 0;
+}
+.goat-app-modal {
+  background: var(--surface-popover);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-card);
+  color: var(--fg-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: calc(100vh - 40px);
+  max-width: 540px;
+  overflow-y: auto;
+  padding: 20px;
+  width: 100%;
+}
+.goat-app-drawer {
+  background: var(--surface-popover);
+  border-left: 1px solid var(--border-strong);
+  color: var(--fg-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  height: 100%;
+  max-width: 440px;
+  overflow-y: auto;
+  padding: 20px;
+  width: 100%;
+}
+.goat-app-drawer-wide {
+  max-width: 680px;
+}
+.goat-app-modal-head {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+}
+.goat-app-modal-title {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 22px;
+  margin: 0;
+}
+.goat-app-modal-foot {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  padding-top: 6px;
+}
+.goat-app-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.goat-app-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.goat-app-label-row {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+}
+.goat-app-label {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+}
+.goat-app-sha-row {
+  display: flex;
+  gap: 8px;
+}
+.goat-app-input {
+  background: var(--surface-code-well);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  color: var(--fg-primary);
+  flex: 1 1 auto;
+  font-size: 13px;
+  line-height: 18px;
+  min-width: 0;
+  padding: 7px 10px;
+}
+.goat-app-sha-ok {
+  color: var(--signal-success);
+  font-size: 12px;
+  font-weight: 600;
+}
+.goat-app-inline-error {
+  background: var(--surface-code-well);
+  border: 1px solid var(--signal-danger);
+  border-radius: var(--radius-control);
+  color: var(--signal-danger);
+  font-size: 12px;
+  line-height: 18px;
+  padding: 8px 10px;
+}
+
+.goat-app-preview-box,
+.goat-app-notice-box,
+.goat-app-sidecar-consent,
+.goat-app-conflict-card,
+.goat-app-empty-card {
+  background: var(--surface-code-well);
+  border: var(--hairline-width, 1px) solid var(--border-subtle);
+  border-radius: var(--radius-row);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+}
+.goat-app-sidecar-consent {
+  border-color: var(--signal-warning);
+}
+.goat-app-preview-head {
+  align-items: flex-start;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.goat-app-preview-name {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+}
+.goat-app-preview-desc,
+.goat-app-sidecar-copy {
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 18px;
+  margin: 0;
+}
+.goat-app-summary-grid {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0;
+}
+.goat-app-summary-grid dt {
+  color: var(--fg-faint);
+  font-size: 12px;
+  font-weight: 600;
+}
+.goat-app-summary-grid dd {
+  font-size: 12px;
+  margin: 2px 0 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.goat-app-code-line {
+  background: var(--surface-well);
+  border-radius: var(--radius-mark);
+  display: block;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  overflow-x: auto;
+  padding: 6px 8px;
+}
+.goat-app-checkbox-row {
+  align-items: flex-start;
+  cursor: pointer;
+  display: flex;
+  font-size: 12px;
+  gap: 8px;
+  line-height: 18px;
+}
+.goat-app-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 12px;
+}
+.goat-app-diff-well {
+  background: var(--surface-well);
+  border: var(--hairline-width, 1px) solid var(--border-subtle);
+  border-radius: var(--radius-mark);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 18px;
+  margin: 0;
+  max-height: 200px;
+  overflow: auto;
+  padding: 8px 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.goat-app-conflict-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.goat-app-conflict-meta {
+  align-items: flex-start;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.goat-app-conflict-columns {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.goat-app-conflict-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.goat-app-conflict-pane-head {
+  color: var(--fg-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.goat-app-conflict-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.goat-app-not-granted-box {
+  background: var(--surface-code-well);
+  border: var(--hairline-width, 1px) solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+}
+.goat-app-not-granted-head {
+  color: var(--fg-primary);
+  font-size: 12px;
+  line-height: 16px;
+}
+.goat-app-not-granted-body {
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 18px;
+  margin: 0;
+}
+.goat-app-not-granted-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+@media (max-width: 640px) {
+  .goat-apps-hub-scroll {
+    padding: 16px;
+  }
+  .goat-app-conflict-columns,
+  .goat-app-summary-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .goat-app-iframe,
+  .goat-app-switch,
+  .goat-app-switch-thumb,
+  .goat-apps-side-row,
+  .goat-app-btn-keycap {
+    transition: none;
+  }
+}

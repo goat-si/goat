@@ -111,6 +111,8 @@ export function surfaceTitle(
       return surface.title || webT("mediaGen.panel.title");
     case "artifact":
       return surface.title || webT("artifacts.panel.tab");
+    case "goat-app":
+      return surface.title || surface.appId;
     case "preview": {
       const snapshot = surface.resourceId ? sessions[surface.resourceId] : null;
       if (!snapshot || snapshot.navStatus._tag === "Idle") return webT("settings.skillsMcp.builtin.browser.label");

@@ -129,6 +129,9 @@ function restore(view: ClosedView, hasWorkspace: boolean): boolean {
     case "artifact":
       panels.openArtifact(ref, { artifactId: surface.artifactId, machine: surface.machine, title: surface.title, version: surface.version ?? null });
       return true;
+    case "goat-app":
+      panels.openGoatApp(ref, { appId: surface.appId, title: surface.title, slot: surface.slot });
+      return true;
     default:
       panels.open(ref, surface.kind);
       return true;
