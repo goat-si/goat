@@ -111,7 +111,7 @@ pub fn screen_call_verb(method: &str) -> Option<&'static str> {
         "hover" => "hover",
         "drag" => "drag",
         "scroll" => "scroll",
-        "type_text" => "type",
+        "type_text" | "tab_paste" => "type",
         "press_key" => "press key",
         "set_value" => "set value",
         "bring_to_front" => "focus",

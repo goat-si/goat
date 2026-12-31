@@ -3,6 +3,17 @@ package si.goat.mobile
 import android.os.Looper
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.features.liveview.overlay.Wave11FText
+import si.goat.mobile.features.threads.detail.LocalLiveViewThread
+import si.goat.mobile.features.threads.detail.ThreadPendingRequestSlot
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.LocalGoatNavigator
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.LocalView
@@ -11,10 +22,12 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -62,6 +75,10 @@ import si.goat.mobile.features.inbox.InboxRequestRef
 import si.goat.mobile.features.inbox.InboxSecretKind
 import si.goat.mobile.features.inbox.InboxSecretReply
 import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserHandoff
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserHandoffBar
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserHandoffs
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserStep
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerModelOption
@@ -73,6 +90,7 @@ import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.ToolCallPayload
 import si.goat.mobile.features.threads.ToolCallStatus
+import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.features.threads.detail.ThreadAutomationMessageRow
 import si.goat.mobile.features.threads.detail.ThreadControlCoordinator
 import si.goat.mobile.features.threads.detail.ThreadFeedController
@@ -280,19 +298,8 @@ class Beta17DetailP0WorktreeAutoTest {
 
     @Test
     fun b18_dtl_01_requestOpenedWireParsingAndControllerRpcs() = runTest(UnconfinedTestDispatcher()) {
-        val secretJson = JSONObject()
-            .put("type", "request.opened")
-            .put("requestId", "req-sec-1")
-            .put("kind", "secret")
-            .put("summary", "API key required")
-            .put(
-                "secret",
-                JSONObject()
-                    .put("label", "OpenAI API Key")
-                    .put("reason", "Needed for integration test")
-                    .put("requestKind", "secret")
-                    .put("placeholder", "sk-..."),
-            )
+        val secretJson = JSONObject().put("type", "request.opened").put("requestId", "req-sec-1").put("kind", "secret").put("summary", "API key required").put("secret",
+            JSONObject().put("label", "OpenAI API Key").put("reason", "Needed for integration test").put("requestKind", "secret").put("placeholder", "sk-..."))
         val parsedSecret = ThreadRequestWireParser.parseSecretRequest(secretJson, "env-1", "thr-1", "Mac Studio")
         assertNotNull(parsedSecret)
         assertEquals("req-sec-1", parsedSecret!!.requestId)
@@ -308,31 +315,17 @@ class Beta17DetailP0WorktreeAutoTest {
         assertFalse(isSecretReplyValid(InboxSecretKind.LOGIN, InboxSecretReply.Login("user", "", "")))
         assertTrue(isSecretReplyValid(InboxSecretKind.LOGIN, InboxSecretReply.Login("user", "pass", "")))
 
-        val handoffJson = JSONObject()
-            .put("type", "request.opened")
-            .put("requestId", "req-ho-1")
-            .put("kind", "handoff")
-            .put("summary", "Complete 2FA in browser")
-            .put(
-                "handoff",
-                JSONObject()
-                    .put("title", "Finish a step in GitHub")
-                    .put("location", "The agent's browser tab (GitHub)")
-                    .put("target", JSONObject().put("kind", "browser").put("tabId", "tab-1")),
-            )
+        val handoffJson = JSONObject().put("type", "request.opened").put("requestId", "req-ho-1").put("kind", "handoff").put("summary", "Complete 2FA in browser")
+            .put("handoff", JSONObject().put("title", "Finish a step in GitHub").put("location", "The agent's browser tab (GitHub)").put("need", "two_factor")
+                .put("target", JSONObject().put("kind", "browser").put("tabId", "tab-1")))
         val parsedHandoff = ThreadRequestWireParser.parseHandoffRequest(handoffJson, "env-1", "thr-1")
         assertNotNull(parsedHandoff)
         assertEquals("req-ho-1", parsedHandoff!!.requestId)
         assertEquals("Finish a step in GitHub", parsedHandoff.title)
-        assertEquals("The agent's browser tab (GitHub)", parsedHandoff.location)
+        assertEquals(listOf("The agent's browser tab (GitHub)", "two_factor", "tab-1"), listOf(parsedHandoff.location, parsedHandoff.need, parsedHandoff.tabId))
 
-        val usageJson = JSONObject()
-            .put("type", "request.opened")
-            .put("requestId", "req-ul-1")
-            .put("runId", "run-42")
-            .put("kind", "usage_limit")
-            .put("summary", "Rate limit reached for provider.")
-            .put("resetAt", "2026-12-22T00:00:00Z")
+        val usageJson = JSONObject().put("type", "request.opened").put("requestId", "req-ul-1").put("runId", "run-42").put("kind", "usage_limit")
+            .put("summary", "Rate limit reached for provider.").put("resetAt", "2026-12-22T00:00:00Z")
         val parsedUsage = ThreadRequestWireParser.parseUsageLimitRecovery(usageJson, "env-1", "thr-1")
         assertNotNull(parsedUsage)
         assertEquals("req-ul-1", parsedUsage!!.requestId)
@@ -343,16 +336,8 @@ class Beta17DetailP0WorktreeAutoTest {
         val secretFeedItem = LiveGoatCoreClientItemParser.parseFlatFeedItem(secretJson, 0, "now", "run-1", 1000L)!!
         val handoffFeedItem = LiveGoatCoreClientItemParser.parseFlatFeedItem(handoffJson, 1, "now", "run-1", 1001L)!!
         val usageFeedItem = LiveGoatCoreClientItemParser.parseFlatFeedItem(usageJson, 2, "now", "run-42", 1002L)!!
-        val snap = MutableStateFlow<ThreadDetailSnapshot?>(
-            ThreadDetailSnapshot(
-                threadId = "env-1::thr-1",
-                title = "Test",
-                environmentName = "Mac Studio",
-                modelLabel = "Gemini",
-                isStreaming = false,
-                items = listOf(usageFeedItem, handoffFeedItem, secretFeedItem),
-            ),
-        )
+        val snap = MutableStateFlow<ThreadDetailSnapshot?>(ThreadDetailSnapshot(threadId = "env-1::thr-1", title = "Test", environmentName = "Mac Studio",
+            modelLabel = "Gemini", isStreaming = false, items = listOf(usageFeedItem, handoffFeedItem, secretFeedItem)))
         val client = RecordingRpcClient(threadOverride = snap)
         val controller = ThreadFeedController("env-1::thr-1", client, backgroundScope)
         assertNotNull(controller.uiState.value.secretRequest)
@@ -409,46 +394,67 @@ class Beta17DetailP0WorktreeAutoTest {
 
         val handoffActions = mutableListOf<String>()
         val handoffReq = ThreadPendingHandoffRequest(
-            requestId = "req-ho-ui",
-            threadId = "thr-1",
-            environmentId = "env-1",
-            title = "Finish sign-in",
-            reason = "Browser needs MFA",
-            location = "Agent browser tab",
-            opened = false,
+            requestId = "req-ho-ui", threadId = "thr-1", environmentId = "env-1",
+            title = "Finish sign-in", reason = "Browser needs MFA", location = "Agent browser tab", opened = false, need = "captcha",
         )
-        mounted({
+        for ((label, onSolve) in listOf("Review request" to null, "Solve in Browser" to { handoffActions += "solve"; Unit })) mounted({
             ThreadHumanHandoffCard(
-                request = handoffReq,
-                canOperateThread = true,
-                isOffline = false,
-                responding = false,
-                onReview = { handoffActions += "opened" },
-                onComplete = { handoffActions += "completed" },
-                onDecline = { handoffActions += "declined" },
-                onCancel = { handoffActions += "cancelled" },
+                request = handoffReq, canOperateThread = true, isOffline = false, responding = false,
+                onReview = { handoffActions += "opened" }, onComplete = {}, onDecline = {}, onCancel = {}, onSolve = onSolve,
             )
         }) {
-            assertNotNull(findByText("Review request"))
-            clickText("Review request")
-            assertEquals(listOf("opened"), handoffActions)
+            assertNotNull(findByText("Captcha · Pending"))
+            clickText(label)
+        }
+        assertEquals(listOf("opened", "solve"), handoffActions)
+
+        // The card opens the browser through the hub, and what the computer answers comes back to the browser view.
+        val asked = JSONObject().put("type", "request.opened").put("requestId", "req-1").put("kind", "handoff").put("handoff", JSONObject().put("target", JSONObject().put("kind", "browser")))
+        val snapshot = ThreadDetailSnapshot(threadId = "env-1::thr-1", title = "Test", environmentName = "Mac Studio", modelLabel = "Gemini", isStreaming = false,
+            items = listOf(LiveGoatCoreClientItemParser.parseFlatFeedItem(asked, 0, "now", "run-1", 1000L)!!))
+        val client = RecordingRpcClient(threadOverride = MutableStateFlow(snapshot))
+        val controller = ThreadFeedController("env-1::thr-1", client, CoroutineScope(Dispatchers.Unconfined))
+        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry().apply { register(GoatRouteName.ThreadBrowserPreview) {} })
+        val hub = GoatThreadRef("hub", "goat2-remote:env-1:thr-1")
+        mounted({
+            CompositionLocalProvider(LocalGoatNavigator provides navigator, LocalLiveViewThread provides { hub }) {
+                ThreadPendingRequestSlot(controller.uiState.value, controller, "env-1", PreviewGoatCoreClient(), onStop = {})
+            }
+        }) { clickText("Solve in Browser") }
+        assertEquals(GoatRoute.ThreadBrowserPreview(hub), navigator.topRoute)
+        val solving = checkNotNull(RemoteBrowserHandoffs.take(HostScopedThreadId.format(hub.environmentId, hub.threadId), null))
+        client.rpcHandler = { CoreValueResult.Failure("The machine is busy") }
+        runBlocking { solving.start() }
+        assertEquals(Wave11FText.Raw("The machine is busy") to null, solving.error to controller.uiState.value.errorMessage)
+        client.rpcHandler = { CoreValueResult.Success("{}") }
+        assertEquals(CoreActionResult.Accepted, runBlocking { controller.reviewHandoff("req-1")?.await() })
+        assertEquals(CoreActionResult.Accepted, runBlocking { controller.respondHandoff("req-1", InboxHandoffAction.COMPLETED)?.await() })
+        assertNull("Another device can have answered it", controller.respondHandoff("req-1", InboxHandoffAction.COMPLETED))
+
+        // Under the browser view, for the tab of the step.
+        val bar = RemoteBrowserHandoff(GoatThreadRef("env-1", "thr-1"), "tab-1", MutableStateFlow(RemoteBrowserStep(isOpen = true, canFinish = true)), takeOver = {}) { true }
+        for ((thread, tab) in listOf("env-1::thr-2" to "tab-1", "env-1::thr-1" to null)) {
+            RemoteBrowserHandoffs.offer(bar)
+            assertNull("Another view", RemoteBrowserHandoffs.take(thread, tab))
+            assertNull("Once", RemoteBrowserHandoffs.take("env-1::thr-1", "tab-1"))
+        }
+        bar.error = Wave11FText.Raw("The machine is busy")
+        mounted({ RemoteBrowserHandoffBar(bar, isShort = false, onDone = { handoffActions += "done" }, onLeave = {}) }) {
+            assertNotNull(findByText("The machine is busy"))
+            bar.shows("tab-1")
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(150))
+            clickText("Done, Resume Agent")
+            assertEquals("done", handoffActions.last())
         }
 
         val usageEvents = mutableListOf<String>()
         val recovery = ThreadUsageLimitRecoveryModel(
-            requestId = "req-ul-ui",
-            runId = "run-99",
-            threadId = "thr-1",
-            environmentId = "env-1",
-            summary = "Codex usage limit hit",
-            resetAt = null,
-            resetUnknown = true,
+            requestId = "req-ul-ui", runId = "run-99", threadId = "thr-1", environmentId = "env-1",
+            summary = "Codex usage limit hit", resetAt = null, resetUnknown = true,
         )
         mounted({
             ThreadUsageLimitRecoveryCard(
-                recovery = recovery,
-                canOperateThread = true,
-                responding = false,
+                recovery = recovery, canOperateThread = true, responding = false,
                 onRetry = { usageEvents += "retry:${recovery.runId}" },
                 onDismiss = { usageEvents += "dismiss:${recovery.requestId}" },
             )
@@ -474,10 +480,7 @@ class Beta17DetailP0WorktreeAutoTest {
         assertEquals("docs/plan.md", validateWorkspaceRelativePath("docs/plan.md"))
 
         val parsed = LiveGoatCoreClientItemParser.parseCompletedTurnItem(
-            item = JSONObject()
-                .put("id", "plan-1")
-                .put("type", "proposed_plan")
-                .put("markdown", markdown),
+            item = JSONObject().put("id", "plan-1").put("type", "proposed_plan").put("markdown", markdown),
             seq = 12L,
             index = 0,
             timestampLabel = "now",
@@ -662,10 +665,7 @@ class Beta17DetailP0WorktreeAutoTest {
         assertEquals(older, resolveWorktreeSetupSnapshot("thr-wt", stale, older))
 
         val parsed = parseWorktreeSetupSnapshot(
-            JSONObject()
-                .put("threadId", "thr-wt")
-                .put("phase", "running")
-                .put("sequence", 3)
+            JSONObject().put("threadId", "thr-wt").put("phase", "running").put("sequence", 3)
                 .put(
                     "stages",
                     JSONArray().put(JSONObject().put("id", "checkout").put("status", "running").put("percent", 70)),
@@ -690,13 +690,8 @@ class Beta17DetailP0WorktreeAutoTest {
 
     @Test
     fun jun_automationPromptParsedAndRenderedAsCollapsibleRightAlignedBubble() {
-        val automationItemJson = JSONObject()
-            .put("id", "msg-auto-1")
-            .put("messageId", "msg-auto-1")
-            .put("type", "user_message")
-            .put("createdBy", "automation")
-            .put("scheduledTaskId", "sched-daily-1")
-            .put("text", "Run nightly diagnostics\nCheck all CI buckets and summarize.")
+        val automationItemJson = JSONObject().put("id", "msg-auto-1").put("messageId", "msg-auto-1").put("type", "user_message").put("createdBy", "automation")
+            .put("scheduledTaskId", "sched-daily-1").put("text", "Run nightly diagnostics\nCheck all CI buckets and summarize.")
 
         val parsed = LiveGoatCoreClientItemParser.parseCompletedTurnItem(
             item = automationItemJson,
@@ -714,13 +709,8 @@ class Beta17DetailP0WorktreeAutoTest {
         assertEquals("sched-daily-1", resolveAutomationScheduledTaskId(parsed))
 
         // Agent-attributed non-automation message stays internal delivery (never bare unwrapped text).
-        val agentItemJson = JSONObject()
-            .put("id", "msg-agent-1")
-            .put("messageId", "msg-agent-1")
-            .put("type", "user_message")
-            .put("createdBy", "agent")
-            .put("inputAttribution", "agent")
-            .put("text", "Please verify this build.")
+        val agentItemJson = JSONObject().put("id", "msg-agent-1").put("messageId", "msg-agent-1").put("type", "user_message").put("createdBy", "agent")
+            .put("inputAttribution", "agent").put("text", "Please verify this build.")
         val parsedAgent = LiveGoatCoreClientItemParser.parseCompletedTurnItem(
             item = agentItemJson,
             seq = 51L,
@@ -770,46 +760,21 @@ class Beta17DetailP0WorktreeAutoTest {
     @Test
     fun cgate_p0_1_and_2_noHistoricalResurrectionAndLiveHandoffTakeOverPreservesHumanDetails() =
         runTest(UnconfinedTestDispatcher()) {
-            val secretJson = JSONObject()
-                .put("type", "request.opened")
-                .put("requestId", "req-old-sec")
-                .put("kind", "secret")
+            val secretJson = JSONObject().put("type", "request.opened").put("requestId", "req-old-sec").put("kind", "secret")
                 .put("secret", JSONObject().put("label", "Old Secret"))
-            val handoffJson = JSONObject()
-                .put("type", "request.opened")
-                .put("requestId", "req-old-ho")
-                .put("kind", "handoff")
+            val handoffJson = JSONObject().put("type", "request.opened").put("requestId", "req-old-ho").put("kind", "handoff")
                 .put("handoff", JSONObject().put("title", "Old Handoff"))
-            val usageJson = JSONObject()
-                .put("type", "request.opened")
-                .put("requestId", "req-old-ul")
-                .put("runId", "run-1")
-                .put("kind", "usage_limit")
+            val usageJson = JSONObject().put("type", "request.opened").put("requestId", "req-old-ul").put("runId", "run-1").put("kind", "usage_limit")
                 .put("summary", "Old rate limit")
             val oldSec = LiveGoatCoreClientItemParser.parseFlatFeedItem(secretJson, 0, "now", "run-1", 100L)!!
             val oldHo = LiveGoatCoreClientItemParser.parseFlatFeedItem(handoffJson, 1, "now", "run-1", 101L)!!
             val oldUl = LiveGoatCoreClientItemParser.parseFlatFeedItem(usageJson, 2, "now", "run-1", 102L)!!
-            val newerReply = ThreadFeedItem(
-                id = "asst-newer",
-                kind = ThreadMessageKind.ASSISTANT,
-                authorLabel = "GOAT",
-                body = "Done after previous requests resolved.",
-                timestampLabel = "now",
-                runId = "run-2",
-                isStreaming = false,
-            )
+            val newerReply = ThreadFeedItem(id = "asst-newer", kind = ThreadMessageKind.ASSISTANT, authorLabel = "GOAT", body = "Done after previous requests resolved.",
+                timestampLabel = "now", runId = "run-2", isStreaming = false)
 
             // Items are newest-first: newer settled assistant reply blocks historical resurrection!
-            val snap = MutableStateFlow<ThreadDetailSnapshot?>(
-                ThreadDetailSnapshot(
-                    threadId = "env-1::thr-hist",
-                    title = "History",
-                    environmentName = "Mac Studio",
-                    modelLabel = "Gemini",
-                    isStreaming = false,
-                    items = listOf(newerReply, oldUl, oldHo, oldSec),
-                ),
-            )
+            val snap = MutableStateFlow<ThreadDetailSnapshot?>(ThreadDetailSnapshot(threadId = "env-1::thr-hist", title = "History", environmentName = "Mac Studio",
+                modelLabel = "Gemini", isStreaming = false, items = listOf(newerReply, oldUl, oldHo, oldSec)))
             val rpcClient = RecordingRpcClient(threadOverride = snap)
             val nonInboxController = ThreadFeedController("env-1::thr-hist", rpcClient, backgroundScope)
             assertNull(nonInboxController.uiState.value.secretRequest)
@@ -818,35 +783,14 @@ class Beta17DetailP0WorktreeAutoTest {
 
             // Live InboxQueueClient + LiveViewHostRpc: never falls back to snapshot items AND
             // reviewHandoff() preserves handoffTakeOver.human (while stripping plaintext http://).
-            val inboxItem = InboxQueueItem(
-                id = "ho-live-1",
-                requestId = "req-live-ho",
-                kind = InboxQueueKind.HANDOFF,
-                machineId = "env-1",
-                machineLabel = "Mac Studio",
-                environmentId = "env-1",
-                threadId = "thr-hist",
-                threadTitle = "History",
-                title = "Complete login",
-                handoffLocation = "Agent browser tab",
-            )
+            val inboxItem = InboxQueueItem(id = "ho-live-1", requestId = "req-live-ho", kind = InboxQueueKind.HANDOFF, machineId = "env-1", machineLabel = "Mac Studio",
+                environmentId = "env-1", threadId = "thr-hist", threadTitle = "History", title = "Complete login", handoffLocation = "Agent browser tab")
             val inboxFlow = MutableStateFlow(InboxQueueSnapshot(items = listOf(inboxItem)))
             rpcClient.rpcHandler = { call ->
                 if (call.method == "handoff_take_over") {
-                    CoreValueResult.Success(
-                        JSONObject().put(
-                            "handoffTakeOver",
-                            JSONObject().put(
-                                "human",
-                                JSONObject()
-                                    .put("location", "Agent browser tab")
-                                    .put("url", "https://auth.example.com/verify")
-                                    .put("userCode", "ABCD-1234")
-                                    .put("fingerprint", "SHA256:xyz")
-                                    .put("command", "ssh host"),
-                            ),
-                        ).toString(),
-                    )
+                    CoreValueResult.Success(JSONObject().put("handoffTakeOver", JSONObject().put("human", JSONObject().put("location", "Agent browser tab")
+                        .put("url", "https://auth.example.com/verify").put("userCode", "ABCD-1234").put("fingerprint", "SHA256:xyz").put("command", "ssh host"))
+                        ).toString())
                 } else {
                     CoreValueResult.Success("{}")
                 }
@@ -953,13 +897,8 @@ class Beta17DetailP0WorktreeAutoTest {
 
             // Finding #6: errorCode + resetAt preserved on usage-limit error, auto-resume & snooze wired.
             val usageErr = LiveGoatCoreClientItemParser.parseCompletedTurnItem(
-                item = JSONObject()
-                    .put("id", "err-ul-1")
-                    .put("type", "error")
-                    .put("errorClass", "usage_limit")
-                    .put("errorCode", "chatgpt_workspace_usage_limit")
-                    .put("resetAt", "2099-01-01T00:00:00Z")
-                    .put("message", "ChatGPT workspace limit reached."),
+                item = JSONObject().put("id", "err-ul-1").put("type", "error").put("errorClass", "usage_limit").put("errorCode", "chatgpt_workspace_usage_limit")
+                    .put("resetAt", "2099-01-01T00:00:00Z").put("message", "ChatGPT workspace limit reached."),
                 seq = 10L,
                 index = 0,
                 timestampLabel = "now",
@@ -970,12 +909,7 @@ class Beta17DetailP0WorktreeAutoTest {
             )!!
             // Finding #8: explicit checkpointTurn preserved; truncated history without explicit turn is NOT fabricated.
             val cpExplicit = LiveGoatCoreClientItemParser.parseCompletedTurnItem(
-                item = JSONObject()
-                    .put("id", "cp-7")
-                    .put("type", "checkpoint")
-                    .put("turn", 7)
-                    .put("additions", 3)
-                    .put("deletions", 1),
+                item = JSONObject().put("id", "cp-7").put("type", "checkpoint").put("turn", 7).put("additions", 3).put("deletions", 1),
                 seq = 11L,
                 index = 1,
                 timestampLabel = "now",
@@ -985,10 +919,7 @@ class Beta17DetailP0WorktreeAutoTest {
                 runStartMsById = emptyMap(),
             )!!
             val cpUnnumbered = LiveGoatCoreClientItemParser.parseCompletedTurnItem(
-                item = JSONObject()
-                    .put("id", "cp-old")
-                    .put("type", "checkpoint")
-                    .put("additions", 1),
+                item = JSONObject().put("id", "cp-old").put("type", "checkpoint").put("additions", 1),
                 seq = 9L,
                 index = 2,
                 timestampLabel = "now",
@@ -1036,10 +967,7 @@ class Beta17DetailP0WorktreeAutoTest {
             assertTrue(mixClient.rpcCalls.any { it.method == "snooze_thread" && it.params.optString("snoozedUntil") == "2099-01-01T00:00:00Z" })
 
             // Finding #9: deriveWorktreeSetupFromItems parses canonical JSON in outputPreview.
-            val prepJson = JSONObject()
-                .put("threadId", "thr-wt-json")
-                .put("phase", "running")
-                .put("sequence", 5)
+            val prepJson = JSONObject().put("threadId", "thr-wt-json").put("phase", "running").put("sequence", 5)
                 .put("stages", JSONArray().put(JSONObject().put("id", "fetch").put("status", "done")))
             val derived = deriveWorktreeSetupFromItems(
                 threadId = "thr-wt-json",
@@ -1060,11 +988,7 @@ class Beta17DetailP0WorktreeAutoTest {
 
             // Finding #10: non-human input.accepted preserves agentSenderLabel ("Agent").
             val agentAccepted = LiveGoatCoreClientItemParser.parseFlatFeedItem(
-                obj = JSONObject()
-                    .put("type", "input.accepted")
-                    .put("id", "inp-agent-1")
-                    .put("createdBy", "agent")
-                    .put("text", "Automated handoff note"),
+                obj = JSONObject().put("type", "input.accepted").put("id", "inp-agent-1").put("createdBy", "agent").put("text", "Automated handoff note"),
                 index = 0,
                 timestampLabel = "now",
                 runId = "run-a",

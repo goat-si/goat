@@ -1,0 +1,17 @@
+.goat-app-bridge {
+  border: none;
+  border-block-start: var(--hairline-width) solid var(--border-subtle);
+  margin: 0;
+  min-inline-size: 0;
+  padding: 1em 0 0;
+  overflow-wrap: anywhere;
+}
+.goat-app-bridge > button { align-self: flex-start; }
+.goat-app-bridge textarea { resize: vertical; }
+.goat-app-bridge select { max-inline-size: 100%; }
+.goat-app-sha-row > button { flex: none; white-space: nowrap; }
+.goat-app-bridge .goat-app-input { border-width: var(--hairline-width); }
+.goat-app-bridge .goat-app-label-row,
+.goat-app-panel .goat-app-perm-label-row { flex-wrap: wrap; gap: .5em; }
+.goat-app-switch[aria-checked="mixed"] .goat-app-switch-thumb { transform: translateX(50%); }
+.goat-app-dock-drawer[data-dock-permissions] { max-block-size: 75%; overflow-y: auto; }

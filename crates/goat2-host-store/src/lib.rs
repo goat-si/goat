@@ -9,6 +9,7 @@
 //! `LaneAStore::open_unsynced`) to goat2-host's unit tests.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod apps;
 pub mod artifacts;
 pub mod goat1_import;
 pub mod history_import;

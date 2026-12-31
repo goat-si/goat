@@ -1,5 +1,5 @@
-// Resolve shared destinations through the v1 rail. Handle Artifacts and Terminals
-// here and keep Terminals last by default to preserve existing shortcut slots.
+// Keep the original rail-jump slots stable by appending Apps after Terminals.
+import { appsOffered } from "../goat-apps/deferredApps.ts";
 import {
   DEFAULT_RAIL_PREFERENCES,
   orderRailItems,
@@ -20,6 +20,7 @@ export const GOAT2_RAIL_DESTINATIONS = [
   "artifacts",
   "media",
   "terminals",
+  "apps",
 ] as const;
 
 export type Goat2RailDestinationId = (typeof GOAT2_RAIL_DESTINATIONS)[number];
@@ -85,6 +86,7 @@ export function orderGoat2RailDestinations(order: ReadonlyArray<string>): Goat2R
     if (isGoat2RailDestinationId(id)) ordered.add(id);
   }
   for (const id of GOAT2_RAIL_DESTINATIONS) ordered.add(id);
+  if (!appsOffered()) ordered.delete("apps");
   return [...ordered];
 }
 
@@ -105,7 +107,7 @@ export function resolveGoat2RailDestinations(
       // setRailItemShown keeps an id in only one of shown/hidden: shown unless the person hid it.
       return { id, shown: context?.artifactsAvailable === true && !normalized.hidden.includes(id) };
     }
-    if (id === "terminals") return { id, shown: !normalized.hidden.includes(id) };
+    if (id === "terminals" || id === "apps") return { id, shown: !normalized.hidden.includes(id) };
     const v1Shown = v1Resolved.get(id);
     if (v1Shown !== undefined) {
       return { id, shown: v1Shown };

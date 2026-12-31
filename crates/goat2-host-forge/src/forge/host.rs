@@ -273,6 +273,7 @@ impl ForgeHost {
 }
 
 mod activity_harvest;
+mod archive;
 mod config;
 mod credential_sweep;
 mod discovery;

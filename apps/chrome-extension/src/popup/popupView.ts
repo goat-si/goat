@@ -38,12 +38,13 @@ export function buildPopupView(snapshot: BridgeUiSnapshot | null, browserName: s
   }
   const unsaved = snapshot.agentPauseSaved ? "" : " The pause could not be saved yet and may end by itself. Keep this open while it tries again.";
   const stillPaused = snapshot.agentPaused ? ` GOAT is paused in ${browserName}.${unsaved || " It stays so until you resume."}` : "";
+  const pairing = snapshot.wsPaired ? snapshot.wsFailure : null;
   if (snapshot.status === "connecting") {
     return {
       ...reconnect,
       connection: "waiting",
       title: "Waiting for GOAT",
-      detail: `Open GOAT on this computer. The extension connects by itself.${stillPaused}`,
+      detail: (pairing ?? "Open GOAT on this computer. The extension connects by itself.") + stillPaused,
       needsExtensionId: false,
     };
   }
@@ -53,7 +54,7 @@ export function buildPopupView(snapshot: BridgeUiSnapshot | null, browserName: s
       ...reconnect,
       connection: "disconnected",
       title: "Disconnected",
-      detail: (NEXT_STEP[code] ?? snapshot.lastErrorMessage ?? `${browserName} is not connected to GOAT.`) + stillPaused,
+      detail: (NEXT_STEP[code] ?? pairing ?? snapshot.lastErrorMessage ?? `${browserName} is not connected to GOAT.`) + stillPaused,
       needsExtensionId: code === "not_installed" || code === "host_forbidden",
     };
   }

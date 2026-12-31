@@ -43,7 +43,7 @@ fn ensure_plain_file_or_missing(path: &Path) -> Result<(), ArtifactStoreError> {
 }
 
 /// Restricts the database and its sidecars to the owner (Unix).
-pub(super) fn harden_files(path: &Path) -> Result<(), ArtifactStoreError> {
+pub(crate) fn harden_files(path: &Path) -> Result<(), ArtifactStoreError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -68,7 +68,7 @@ pub(super) fn harden_files(path: &Path) -> Result<(), ArtifactStoreError> {
 
 /// Opens (creating when `create`) the database without changing anything in it yet: the caller
 /// reads `user_version` first so a database from a newer build is refused untouched.
-pub(super) fn open_raw(path: &Path, create: bool) -> Result<Connection, ArtifactStoreError> {
+pub(crate) fn open_raw(path: &Path, create: bool) -> Result<Connection, ArtifactStoreError> {
     ensure_plain_file_or_missing(path)?;
     for suffix in ["-wal", "-shm"] {
         ensure_plain_file_or_missing(&sidecar(path, suffix))?;
@@ -101,7 +101,7 @@ pub(super) fn open_raw(path: &Path, create: bool) -> Result<Connection, Artifact
     Ok(conn)
 }
 
-pub(super) fn user_version(conn: &Connection) -> Result<u32, ArtifactStoreError> {
+pub(crate) fn user_version(conn: &Connection) -> Result<u32, ArtifactStoreError> {
     let v: i64 = conn
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .map_err(sql)?;
@@ -110,7 +110,7 @@ pub(super) fn user_version(conn: &Connection) -> Result<u32, ArtifactStoreError>
 }
 
 /// Connection settings for every connection (after the version check).
-pub(super) fn configure(conn: &Connection) -> Result<(), ArtifactStoreError> {
+pub(crate) fn configure(conn: &Connection) -> Result<(), ArtifactStoreError> {
     let journal = Journal::prepare(conn, "artifacts").map_err(sql)?;
     configure_auto_vacuum(conn)?;
     journal.apply(conn, "FULL").map_err(sql)?;

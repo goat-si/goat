@@ -250,6 +250,10 @@ macro_rules! host_frame_status_core {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_secrets: bool,
+                /// This host answers create_vault_item, change_vault_password, save_vault_login and check_vault_login.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                vault_items: bool,
                 /// This host also routes `fleet_routing` with `machine` to the named Pen peer (Fleet > Routing's
                 /// Remote MCP Connect for another machine). Clients send it only when this is true.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]

@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import NodeVm from "node:vm";
+import { recordingOverlay } from "./recordingOverlay.ts";
 import { captureRedactionPage, type FrameVerification, type FrameDecision } from "./captureRedactionPage.ts";
 
 type FakeAnimation = { playState: string; currentTime: number; pause(): void; play(): void; effect?: { getComputedTiming(): object } };
@@ -127,7 +128,8 @@ function makePage(options: {
   const decision = { show: [], mask: [], maskAllText: false };
   const install = (key: string) => {
     const installer: typeof captureRedactionPage = NodeVm.runInNewContext(`(${captureRedactionPage})`, sandbox);
-    assert.equal(installer("data-s", "data-m", key, mode === "live"), true);
+    const live = mode === "live" && NodeVm.runInNewContext(`({overlay: ${recordingOverlay}, signalPrivate() {}})`, sandbox);
+    assert.equal(installer("data-s", "data-m", key, live), true);
     const helper = sandbox[key] as PageHelper;
     if (mode !== "live") {
       helper.collect(mode === "raf" ? 100_000 : mode === "static" ? 65_536 : 64_000);

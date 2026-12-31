@@ -94,17 +94,15 @@ final class ExpandedScreenUxParityTests: XCTestCase {
         )
     }
 
-    func testWorkspaceTabHeaderFoldsExtraActionsOnlyBelow320ptAndNotWhileSearching() {
+    func testWorkspaceTabHeaderFoldsExtraActionsOnlyBelow320pt() {
         // 280pt iPad portrait sidebar with 2 extra actions (Search + Connect Apps) -> folds into "...".
-        XCTAssertTrue(WorkspaceTabHeaderLayout.foldsExtraActions(containerWidth: 280, extraActionCount: 2, allowFolding: true))
-        // While search is open -> never trap Cancel (xmark) inside "...".
-        XCTAssertFalse(WorkspaceTabHeaderLayout.foldsExtraActions(containerWidth: 280, extraActionCount: 2, allowFolding: false))
+        XCTAssertTrue(WorkspaceTabHeaderLayout.foldsExtraActions(containerWidth: 280, extraActionCount: 2))
         // 390pt iPhone (even with long machine name) -> never folds prematurely.
-        XCTAssertFalse(WorkspaceTabHeaderLayout.foldsExtraActions(containerWidth: 390, extraActionCount: 2, allowFolding: true))
+        XCTAssertFalse(WorkspaceTabHeaderLayout.foldsExtraActions(containerWidth: 390, extraActionCount: 2))
         // 380pt wide iPad landscape sidebar -> stays unfolded.
-        XCTAssertFalse(WorkspaceTabHeaderLayout.foldsExtraActions(containerWidth: 380, extraActionCount: 2, allowFolding: true))
+        XCTAssertFalse(WorkspaceTabHeaderLayout.foldsExtraActions(containerWidth: 380, extraActionCount: 2))
         // Fewer than 2 extra actions -> never folds.
-        XCTAssertFalse(WorkspaceTabHeaderLayout.foldsExtraActions(containerWidth: 280, extraActionCount: 1, allowFolding: true))
+        XCTAssertFalse(WorkspaceTabHeaderLayout.foldsExtraActions(containerWidth: 280, extraActionCount: 1))
     }
 
     func testReviewAuxiliaryPaneRequiresInspectorMinWidth() {

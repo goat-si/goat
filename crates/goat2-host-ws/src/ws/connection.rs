@@ -254,7 +254,9 @@ pub(super) async fn connection(
         };
         hub.map(|sessions| sessions.subscribe_alerts())
     };
+    let mut apps_rx = app_events::subscribe(&*app.host, local_window);
     let has_host_pushes = cua_rx.is_some()
+        || apps_rx.is_some()
         || appearance_rx.is_some()
         || keybindings_rx.is_some()
         || account_rx.is_some()
@@ -271,6 +273,7 @@ pub(super) async fn connection(
             }
             loop {
                 if cua_rx.is_none()
+                    && apps_rx.is_none()
                     && appearance_rx.is_none()
                     && keybindings_rx.is_none()
                     && account_rx.is_none()
@@ -282,6 +285,7 @@ pub(super) async fn connection(
                     break;
                 }
                 tokio::select! {
+                    event = app_events::next(&mut apps_rx), if apps_rx.is_some() => if let Some(event) = event { send(&tx, event) },
                     res = async { cua_rx.as_mut().expect("guarded").changed().await }, if cua_rx.is_some() => {
                         match res {
                             Ok(()) => {

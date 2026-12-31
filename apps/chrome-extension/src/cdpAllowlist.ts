@@ -2,6 +2,7 @@
 // The broker checks the same list of names (crates/goat2-host-screen/src/chrome_bridge/broker_allowlist.rs).
 
 import attachedCdpMethods from "@goat2/browser-core/shared/attachedCdpMethods.json" with { type: "json" };
+import { browserMessage, originOf } from "./browserMessages.ts";
 import type { CommandExecContext } from "./debuggerCommandExec.ts";
 import type { AttachedTabRuntime, TabDebuggerState } from "./debuggerPolicy.ts";
 import { BridgeOperationError, isRecord, type CommandEffect } from "./protocol.ts";
@@ -130,8 +131,16 @@ export function isAllowedCdpMethod(method: string, params?: Record<string, unkno
   }
 }
 
+/** The address of the tab's page is known. What the browser says counts from then on, or from the end of a sensitive page. */
+export function judgePage(runtime: AttachedTabRuntime, url: string, now: number): void {
+  const kind = classifySensitivePageUrl(url);
+  if (kind === null && (runtime.sensitivePage !== null || runtime.messagesSince === Infinity)) runtime.messagesSince = now;
+  runtime.sensitivePage = kind;
+  runtime.pageOrigin = originOf(url);
+}
+
 /** Follows the main frame: its document, and whether live frames of it are held back. */
-export function trackMainFrame(runtime: AttachedTabRuntime, sessionId: string | undefined, method: string, params: Record<string, unknown>, isBlocked: boolean): void {
+export function trackMainFrame(runtime: AttachedTabRuntime, sessionId: string | undefined, method: string, params: Record<string, unknown>, isBlocked: boolean, now: number): void {
   // A page can show another view without loading. A frame that moves to another process sends the last two, and its own
   // navigation may come before anyone listens.
   const isMove = method === "Page.frameNavigated" || method === "Page.navigatedWithinDocument" || method === "Target.attachedToTarget" || (method === "Page.frameDetached" && params["reason"] === "swap");
@@ -143,14 +152,25 @@ export function trackMainFrame(runtime: AttachedTabRuntime, sessionId: string | 
   if (frame) {
     runtime.mainLoaderId = typeof frame["loaderId"] === "string" ? frame["loaderId"] : null;
     runtime.isPageBlocked = isBlocked;
+    runtime.messagesTold.clear();
   }
   const isSamePage = method === "Page.navigatedWithinDocument" && params["frameId"] === runtime.mainFrameId;
   const url = frame ? frame["url"] : isSamePage ? params["url"] : undefined;
-  if (typeof url === "string") runtime.sensitivePage = classifySensitivePageUrl(url);
+  if (typeof url === "string") judgePage(runtime, url, now);
 }
 
-/** A live frame shows whatever the person does, so none leaves once they have the tab. Log entries hold unmasked text. */
-export function mayForwardEvent(method: string, runtime: AttachedTabRuntime | undefined, state: TabDebuggerState): boolean {
-  if (method === "Log.entryAdded") return false;
-  return method !== "Page.screencastFrame" || (runtime !== undefined && state === "attached" && runtime.sensitivePage === null && !runtime.isPageBlocked);
+/**
+ * What the host gets of an event, or undefined. A live frame shows whatever the person does, and a message may tell of
+ * it, so neither leaves once they have the tab, nor from a payment or consent page.
+ */
+export function forwardedParams(
+  method: string,
+  params: Record<string, unknown>,
+  runtime: AttachedTabRuntime | undefined,
+  state: TabDebuggerState,
+): Record<string, unknown> | undefined {
+  if (method !== "Page.screencastFrame" && method !== "Log.entryAdded") return params;
+  const isOpen = state === "attached" && runtime !== undefined && runtime.sensitivePage === null && !runtime.isPageBlocked;
+  if (method === "Log.entryAdded") return runtime && browserMessage(params, runtime, isOpen);
+  return isOpen ? params : undefined;
 }

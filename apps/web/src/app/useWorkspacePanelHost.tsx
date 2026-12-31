@@ -67,12 +67,12 @@ export function useWorkspacePanelHost({ ui, setUi, rows, bot, botPanelThreadId, 
   const installPanelHost = useStableCallback((node: HTMLDivElement | null) =>
     node ? installRightPanelHost({ panelRef, reveal, view, openThread }) : undefined);
   /** The Agents tab of the bot's panel: an agent with a thread opens as a worker does, a native one in thread view. */
-  const botAgentsSurface = (key: string | undefined, revision: number | undefined, sourceThreadId: string | undefined) => {
+  const botAgentsSurface = (key: string | undefined, revision: number | undefined, sourceThreadId: string | undefined, history?: boolean) => {
     const threadId = sourceThreadId ?? botPanelThreadId;
     const openWorker = (id: string) => setUi({ splitThreadId: null, panelThreadId: id, panelOpen: true });
     return threadId === null ? null : (
       <Suspense fallback={null}>
-        <LazyAgentsPanel key={threadId} threadId={threadId} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={openWorker}
+        <LazyAgentsPanel key={threadId} threadId={threadId} client={client} selectedAgentKey={key} selectionRevision={revision} history={history} onOpenThreadKey={openWorker} onOpenThread={openWorker}
           onOpenAgent={(agent) => agent.childThreadId ? openWorker(agent.viewThreadId ?? agent.childThreadId) : setUi({ mode: "threads", threadId, nativeAgent: { parentThreadId: agent.parentThreadId, key: agent.key } })} />
       </Suspense>
     );

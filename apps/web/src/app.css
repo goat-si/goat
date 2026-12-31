@@ -922,6 +922,15 @@ textarea.goat2-input::placeholder { color: var(--goat2-muted); opacity: 1; }
 [data-rail-insert="before"]::after { top: -2px; }
 [data-rail-insert="after"]::after { bottom: -2px; }
 [data-rail-nav-scroll=""]::-webkit-scrollbar { display: none; }
+[data-rail-app]:hover {
+  background: var(--surface-row-hover);
+  color: var(--fg-primary);
+  transition-duration: 0ms;
+}
+[data-rail-app]:focus-visible {
+  outline: 2px solid var(--goat2-focus-ring);
+  outline-offset: 2px;
+}
 [data-rail-threads=""] {
   background-color: transparent;
 }

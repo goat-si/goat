@@ -391,6 +391,26 @@
       "host:show_permission_guide": {
         "web": "na: the macOS permission guide is shown by the packaged desktop app only",
         "hosted": "na: the macOS permission guide is shown by the packaged desktop app only"
+      },
+      "client:create_vault_item": {
+        "desktop": "na: a host with host_status.vaultItems answers this; the lane that adds the screen removes this entry",
+        "web": "na: a host with host_status.vaultItems answers this; the lane that adds the screen removes this entry",
+        "hosted": "na: a host with host_status.vaultItems answers this; the lane that adds the screen removes this entry"
+      },
+      "client:change_vault_password": {
+        "desktop": "na: a host with host_status.vaultItems answers this; the lane that adds the screen removes this entry",
+        "web": "na: a host with host_status.vaultItems answers this; the lane that adds the screen removes this entry",
+        "hosted": "na: a host with host_status.vaultItems answers this; the lane that adds the screen removes this entry"
+      },
+      "client:save_vault_login": {
+        "desktop": "na: a host with host_status.vaultItems answers this; the lane that adds the screen removes this entry",
+        "web": "na: only the window of the host's own computer may send this (PhoneFramePolicy::LocalUiOnly and SealedSender::LocalWindow)",
+        "hosted": "na: only the window of the host's own computer may send this (PhoneFramePolicy::LocalUiOnly and SealedSender::LocalWindow)"
+      },
+      "client:check_vault_login": {
+        "desktop": "na: a host with host_status.vaultItems answers this; the lane that adds the screen removes this entry",
+        "web": "na: only the window of the host's own computer may send this (PhoneFramePolicy::LocalUiOnly and SealedSender::LocalWindow)",
+        "hosted": "na: only the window of the host's own computer may send this (PhoneFramePolicy::LocalUiOnly and SealedSender::LocalWindow)"
       }
     }
   },

@@ -23,8 +23,11 @@ import { ArtifactMachineOffline, isMachineOfflineReason } from "./ArtifactMachin
 import type { ZoomDirection } from "./artifactZoom.ts";
 import { hostedHttp, isHostedWeb, type HostedHttp } from "../hosted/hostedHttp.ts";
 import { webT } from "../i18n/index.ts";
+import { attachAppComposerChip } from "../goat-apps/composerAppChips.ts";
+import { readToolResultMessage, type ToolResultMessage } from "../goat-apps/toolRelay.ts";
+import { sanitizeComposerAppChip, type ComposerAppChip, type KvChangedEvent } from "../goat-apps/types.ts";
 
-const STORAGE_OPS = new Set(["get", "set", "delete", "keys"]);
+const STORAGE_OPS = new Set(["get", "getWithRev", "set", "delete", "keys"]);
 export const ARTIFACT_CROSSFADE_MS = 140;
 
 export interface BridgeMessage {
@@ -32,6 +35,13 @@ export interface BridgeMessage {
   readonly id: number;
   readonly op: string;
   readonly args: Record<string, unknown>;
+}
+
+export interface ComposerBridgeMessage {
+  readonly type: "goat.composer";
+  readonly id: number;
+  readonly op: "attachChip";
+  readonly chip: ComposerAppChip;
 }
 
 /** A frame's storage call as the bootstrap sends it on its port; null for anything else. */
@@ -44,18 +54,46 @@ export function readBridgeMessage(data: unknown): BridgeMessage | null {
   return { type: "goat.storage", id: m.id, op: m.op, args };
 }
 
+/** A frame's composer.attachChip call on its port; null for malformed payloads. */
+export function readComposerBridgeMessage(data: unknown): ComposerBridgeMessage | null {
+  if (!data || typeof data !== "object") return null;
+  const m = data as Record<string, unknown>;
+  if (m.type !== "goat.composer" || typeof m.id !== "number" || !Number.isSafeInteger(m.id)) return null;
+  if (m.op !== "attachChip") return null;
+  const rawArgs = m.args && typeof m.args === "object" ? (m.args as Record<string, unknown>) : {};
+  const chip = sanitizeComposerAppChip(rawArgs.chip ?? rawArgs);
+  if (!chip) return null;
+  return { type: "goat.composer", id: m.id, op: "attachChip", chip };
+}
+
 /** The storage route's body for one call: only the fields the route reads, with the frame's generation. */
 export function storageRequestBody(message: BridgeMessage, frameGeneration: number): Record<string, unknown> {
   const body: Record<string, unknown> = { frameGeneration };
   if (message.op !== "keys" && typeof message.args.key === "string") body.key = message.args.key;
   if (message.op === "set" && typeof message.args.value === "string") body.value = message.args.value;
+  if (
+    (message.op === "set" || message.op === "delete") &&
+    typeof message.args.expectedRev === "number" &&
+    Number.isSafeInteger(message.args.expectedRev)
+  ) {
+    body.expectedRev = message.args.expectedRev;
+  }
+  if (message.op === "set" && typeof message.args.keepConflict === "boolean") {
+    body.keepConflict = message.args.keepConflict;
+  }
+  if (message.op === "keys" && typeof message.args.prefix === "string") {
+    body.prefix = message.args.prefix;
+  }
   return body;
 }
 
 export interface StorageReply {
   readonly ok: boolean;
   readonly value?: unknown;
+  readonly rev?: number;
   readonly code?: string;
+  readonly currentRev?: number;
+  readonly conflictKey?: string;
 }
 
 /** Sends one storage call to the host with the handle; never throws. */
@@ -70,8 +108,25 @@ export async function forwardStorageCall(fetcher: typeof fetch, base: string | n
       cache: "no-store",
     });
     const json = (await response.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!response.ok) return { ok: false, code: typeof json?.code === "string" ? json.code : "storage_failed" };
-    return { ok: true, value: json?.value ?? null };
+    if (!response.ok) {
+      const code = typeof json?.code === "string" ? json.code : response.status === 409 ? "conflict" : "storage_failed";
+      return {
+        ok: false,
+        code,
+        ...(typeof json?.currentRev === "number" ? { currentRev: json.currentRev } : {}),
+        ...(typeof json?.conflictKey === "string" ? { conflictKey: json.conflictKey } : {}),
+      };
+    }
+    const rev = typeof json?.rev === "number" ? json.rev : undefined;
+    if (message.op === "getWithRev") {
+      if (json?.value === null || json?.value === undefined) return { ok: true, value: null };
+      if (typeof json.value === "object") return { ok: true, value: json.value };
+      return { ok: true, value: { value: String(json.value), rev: rev ?? 1 } };
+    }
+    if (message.op === "set" && rev !== undefined) {
+      return { ok: true, value: json?.value ?? { rev }, rev };
+    }
+    return { ok: true, value: json?.value ?? null, ...(rev !== undefined ? { rev } : {}) };
   } catch {
     return { ok: false, code: "storage_failed" };
   }
@@ -135,6 +190,75 @@ export function attachHostedDocument(iframe: HTMLIFrameElement, document: Promis
   };
 }
 
+export interface ArtifactBridgeOptions {
+  /** Subscribes to host/Pen KV changes and pushes `kv_changed` events down the MessageChannel port. */
+  readonly subscribeKvChanged?: ((listener: (ev: KvChangedEvent) => void) => () => void) | undefined;
+  /** Handles `window.goat.composer.attachChip(chip)` messages from the sandboxed frame. */
+  readonly onComposerChip?: ((chip: ComposerAppChip) => void | Promise<void>) | undefined;
+  /** Whether composer chip attachment is granted for this frame (defaults to true when onComposerChip is set). */
+  readonly composerChipAllowed?: boolean | undefined;
+  /** Carries the storage calls of a page whose handle can be renewed (default: with the render's own handle). */
+  readonly forwardStorage?: ((message: BridgeMessage) => Promise<StorageReply>) | undefined;
+  /** Names the app in the events of its writes. */
+  readonly appId?: string | undefined;
+  /** Notified whenever a storage write succeeds through this bridge. */
+  readonly onStorageWrite?: ((ev: KvChangedEvent) => void) | undefined;
+  /** Registers the live MessagePort for M0 Contract 2.3 tool relay (`app_tool_call` -> `goat.tool.call`). */
+  readonly registerToolPort?: ((port: MessagePort) => () => void) | undefined;
+  /** Receives `goat.tool.result` replies sent from the sandboxed app frame. */
+  readonly onToolResult?: ((result: ToolResultMessage) => void) | undefined;
+}
+
+type PortReply = (message: Record<string, unknown>) => void;
+
+/** What a frame's first hello is granted; null when the render carries no capability to serve. */
+function bridgeGrants(render: ArtifactRender, ai: ArtifactAiSession | null, options: ArtifactBridgeOptions | undefined) {
+  const storage = render.capabilities.storage === true;
+  const composerChip = options?.composerChipAllowed ?? options?.onComposerChip !== undefined;
+  const tools = options?.registerToolPort !== undefined || options?.onToolResult !== undefined;
+  if (!render.bridgeHandle && !composerChip && !tools) return null;
+  if (!storage && ai === null && !composerChip && !tools) return null;
+  return { storage, composerChip };
+}
+
+function takeToolResult(data: unknown, options: ArtifactBridgeOptions | undefined): boolean {
+  if (!options?.onToolResult) return false;
+  const result = readToolResultMessage(data);
+  if (!result) return false;
+  options.onToolResult(result);
+  return true;
+}
+
+function takeAiCall(data: unknown, ai: ArtifactAiSession | null, reply: PortReply): boolean {
+  const call = ai?.read(data);
+  if (!ai || !call) return false;
+  void ai.call(call).then((answer) => reply({ id: call.id, ...answer }));
+  return true;
+}
+
+function takeComposerCall(data: unknown, options: ArtifactBridgeOptions | undefined, reply: PortReply): boolean {
+  const call = readComposerBridgeMessage(data);
+  if (!call) return false;
+  const handler = options?.onComposerChip ?? ((chip: ComposerAppChip) => { attachAppComposerChip(chip); });
+  void Promise.resolve(handler(call.chip)).then(
+    () => reply({ id: call.id, ok: true, value: null }),
+    () => reply({ id: call.id, ok: false, code: "composer_chip_failed" }),
+  );
+  return true;
+}
+
+function storageWrite(message: BridgeMessage): { readonly op: "set" | "delete"; readonly key: string } | null {
+  const { op, args } = message;
+  return (op === "set" || op === "delete") && typeof args.key === "string" ? { op, key: args.key } : null;
+}
+
+async function answerStorageCall(message: BridgeMessage, render: ArtifactRender, options: ArtifactBridgeOptions | undefined, pending: Promise<StorageReply>, reply: PortReply): Promise<void> {
+  const answer = await pending;
+  const write = answer.ok ? storageWrite(message) : null;
+  if (write) options?.onStorageWrite?.({ ...write, rev: answer.rev ?? 1, source: options.appId ?? render.artifactId });
+  reply({ id: message.id, ...answer });
+}
+
 /**
  * Wires one iframe to the shell for its lifetime. The frame's bootstrap (P1-C storage_bootstrap) runs before any of the
  * artifact's own script and sends a MessageChannel port it made with its hello, so the port belongs to that document:
@@ -144,12 +268,26 @@ export function attachHostedDocument(iframe: HTMLIFrameElement, document: Promis
  * with the handle and frame generation, and model calls to `ai` (ai/aiSession.ts), which a person allows and stops; the
  * handle never reaches the frame. Returns the cleanup.
  */
-export function attachArtifactBridge(iframe: HTMLIFrameElement, render: ArtifactRender, base: string | null, fetcher: typeof fetch, documentLoads = 1, ai: ArtifactAiSession | null = null): () => void {
+export function attachArtifactBridge(
+  iframe: HTMLIFrameElement,
+  render: ArtifactRender,
+  base: string | null,
+  fetcher: typeof fetch,
+  documentLoads = 1,
+  ai: ArtifactAiSession | null = null,
+  options?: ArtifactBridgeOptions,
+): () => void {
   let port: MessagePort | null = null;
+  let unsubscribeKv: (() => void) | null = null;
+  let unregisterToolPort: (() => void) | null = null;
   let loads = 0;
   let decided = false;
   const close = () => {
     decided = true;
+    unsubscribeKv?.();
+    unsubscribeKv = null;
+    unregisterToolPort?.();
+    unregisterToolPort = null;
     port?.close();
     port = null;
   };
@@ -167,21 +305,31 @@ export function attachArtifactBridge(iframe: HTMLIFrameElement, render: Artifact
     decided = true;
     const own = event.ports[0];
     // The first hello decides: one without a port, or for a render without the capability, gets nothing.
-    const storage = render.capabilities.storage === true;
-    if (!own || !render.bridgeHandle || (!storage && ai === null)) { own?.close(); return; }
-    const handle = render.bridgeHandle;
+    const grants = bridgeGrants(render, ai, options);
+    if (!own || !grants) {
+      own?.close();
+      return;
+    }
+    const forward = options?.forwardStorage ??
+      ((message: BridgeMessage) => forwardStorageCall(fetcher, base, render.bridgeHandle ?? "", render.frameGeneration, message));
     port = own;
-    own.onmessage = (portEvent) => {
-      const call = ai?.read(portEvent.data);
-      if (ai && call) {
-        void ai.call(call).then((reply) => { if (port === own) own.postMessage({ id: call.id, ...reply }); });
-        return;
-      }
-      const message = storage ? readBridgeMessage(portEvent.data) : null;
-      if (!message) return;
-      void forwardStorageCall(fetcher, base, handle, render.frameGeneration, message).then((reply) => {
-        if (port === own) own.postMessage({ id: message.id, ...reply });
+    const reply: PortReply = (message) => { if (port === own) own.postMessage(message); };
+    // The page sends no write with a revision to a window that does not say this, because an older one drops the revision.
+    if (grants.storage) reply({ type: "goat.shell", storage: 2 });
+    if (options?.registerToolPort) {
+      unregisterToolPort = options.registerToolPort(own);
+    }
+    if (grants.storage && options?.subscribeKvChanged) {
+      unsubscribeKv = options.subscribeKvChanged(({ key, rev, op, source }) => {
+        reply({ type: "goat.storage.event", event: "kv_changed", key, rev, op, source });
       });
+    }
+    own.onmessage = ({ data }) => {
+      if (takeToolResult(data, options) || takeAiCall(data, ai, reply)) return;
+      if (grants.composerChip && takeComposerCall(data, options, reply)) return;
+      const message = grants.storage ? readBridgeMessage(data) : null;
+      if (!message) return;
+      void answerStorageCall(message, render, options, forward(message), reply);
     };
   };
   iframe.addEventListener("load", onLoad);

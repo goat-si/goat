@@ -72,6 +72,7 @@ struct LiveDevicePreviewRoute: View {
 /// The ThreadBrowserPreview route screen (Stack.tsx:916-923).
 struct LiveBrowserPreviewRoute: View {
     @State private var model: RemoteBrowserViewModel
+    @State private var handoff: RemoteBrowserHandoff?
     let onClose: () -> Void
 
     init(ref: GoatThreadRef, service: any RemoteBrowserServiceProtocol, focus: LivePreviewFocus?, onClose: @escaping () -> Void) {
@@ -79,19 +80,26 @@ struct LiveBrowserPreviewRoute: View {
         var surface = RemoteBrowserSurface.browser
         var page: String?
         if case .page(let url)? = focus { page = url }
+        if case .step(let step)? = focus {
+            tabId = step.tabID
+            _handoff = State(initialValue: step)
+        }
         if case .browser(let tab, let chosen)? = focus {
             tabId = tab
             surface = chosen
         }
         let scopedService = (service as? any EnvironmentScopingRemoteBrowserService)?.scoped(to: ref.environmentId) ?? service
-        _model = State(initialValue: RemoteBrowserViewModel(
+        let model = RemoteBrowserViewModel(
             service: scopedService, threadId: ref.threadId, surface: surface, initialTabId: tabId, initialPage: page
-        ))
+        )
+        // The list of tabs can be older than the step. Its tab stays until the list names it.
+        if case .step? = focus { model.openedTabId = tabId }
+        _model = State(initialValue: model)
         self.onClose = onClose
     }
 
     var body: some View {
-        RemoteBrowserScreenView(viewModel: model, onClose: onClose)
+        RemoteBrowserScreenView(viewModel: model, onClose: onClose, handoff: handoff)
             .liveSurfaceFullScreenChrome()
     }
 }

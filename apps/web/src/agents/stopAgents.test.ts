@@ -96,6 +96,9 @@ describe('host adapter', () => {
     const port = createStopAgentsPort(client, 'parent')
     expect(await port(requests)).toEqual(requests.map(r => ({ key: r.key, status: 'stopped' })))
     expect(command.mock.calls[0]![0]).toEqual({ type: 'stop_agents', threadId: 'parent', targets: requests.map(r => r.target) })
+    const registry = { kind: 'native' as const, driver: { acpRegistry: { agentId: 'example' } }, expectedRunId: 'r', subagentId: 's' }
+    command.mockResolvedValueOnce(response([{ target: structuredClone(registry), status: 'stopping', runId: 'r' }]))
+    expect(await port([{ key: 'registry', target: registry }])).toEqual([{ key: 'registry', status: 'stopping' }])
     command.mockResolvedValueOnce(response([{ target: requests[0]!.target, status: 'stopping', runId: 'r0' }]))
     command.mockResolvedValueOnce(response([{ target: requests[0]!.target, status: 'stopped', runId: 'r0' }]))
     expect(await port(requests.slice(0, 1))).toEqual([{ key: 'k0', status: 'stopping' }])

@@ -442,13 +442,28 @@ it("waits in an open cloud session too", async () => {
   expect(acted).toEqual([{ kind: "send", text: "use [REDACTED:github-token]" }]);
 });
 
+/** A host whose answer to a save comes when the test wants it. */
+function slowSave() {
+  const created: unknown[] = [];
+  let release = () => {};
+  const { client } = mount();
+  cleanup?.();
+  const command = (body: Record<string, unknown>) => new Promise((resolve) => {
+    created.push(body.name);
+    release = () => resolve({ ok: true, value: { secret: { id: "v", name: body.name, scope: "global", source: "local_vault", createdAt: "2026-12-20T00:00:00.000Z" } } });
+  });
+  return { client: { ...client, command } as unknown as HostClient, created, release: () => release() };
+}
+
 it("waits when an earlier message is edited and sent again", async () => {
   const sent: string[] = [];
   const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);
   cleanup = () => act(() => root.unmount());
+  const { client, created, release } = slowSave();
   const request = { threadId: THREAD, targetRunId: "r1", messageId: "m1", messageText: "Old text", checkpointTurn: null };
-  act(() => root.render(<V1I18n><UserMessageInlineEditor request={request} isWorking={false} busy={false} checkpointPending={null} onCancel={() => {}} onConfirm={async ({ newText }) => { sent.push(newText); }} onRestoreFilesOnly={async () => {}} /></V1I18n>));
+  const render = (isWorking: boolean) => act(() => root.render(<V1I18n><HostProvider value={{ client, now: () => new Date(0), desktop: false, build: null }} offline={null}><UserMessageInlineEditor request={request} isWorking={isWorking} busy={false} checkpointPending={null} onCancel={() => {}} onConfirm={async ({ newText }) => { sent.push(newText); }} onRestoreFilesOnly={async () => {}} /></HostProvider></V1I18n>));
+  render(false);
   const box = container.querySelector("textarea")!;
   const write = (text: string) => act(() => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, text);
@@ -466,6 +481,17 @@ it("waits when an earlier message is edited and sent again", async () => {
   await resend();
   await choose("redact");
   expect([sent, box.value]).toEqual([["use [REDACTED:github-token] now"], "use [REDACTED:github-token] now"]);
+  write("use " + KEY);
+  await resend();
+  await choose("save");
+  await choose("save");
+  // A run starts before the save has an answer. The text waits until it can go out, and nothing is saved twice.
+  render(true);
+  await act(async () => release());
+  expect([sent.length, box.value]).toEqual([1, "use " + KEY]);
+  render(false);
+  await choose("save");
+  expect([sent.at(-1), box.value, created.length]).toEqual(["use vault:GITHUB_TOKEN_MNOP", "use vault:GITHUB_TOKEN_MNOP", 1]);
   write("use " + KEY);
   await resend();
   await choose("as-is");

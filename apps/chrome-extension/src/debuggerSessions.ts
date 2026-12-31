@@ -1,7 +1,7 @@
 // Domain re-arming, OOPIF child session attachment, isolated-world evaluation,
 // onDetach state transitions, and bounded screenshot capture helpers for DebuggerManager.
 
-import { mayForwardEvent, trackMainFrame } from "./cdpAllowlist.ts";
+import { forwardedParams, trackMainFrame } from "./cdpAllowlist.ts";
 import { capConsoleEvent } from "./consoleEventCaps.ts";
 import { ISOLATED_WORLD_NAME } from "./controlBar.ts";
 import { captureInTime, evaluateInFrame, watchAttachedTab, watchFrames, watchNewFrame, watchPage, type WatchedFrame } from "./takeoverGuards.ts";
@@ -451,7 +451,7 @@ export function handleDebuggerEventHelper(
     }
   } else {
     const isBlocked = ctx.callbacks.onCdpNetworkInspect?.(tabId, method, safeParams) === true;
-    trackMainFrame(runtime, source.sessionId, method, safeParams, isBlocked);
+    trackMainFrame(runtime, source.sessionId, method, safeParams, isBlocked, ctx.clock.wallNow());
     if (isBlocked) return;
     if (
       method === "Network.responseReceived" &&
@@ -517,13 +517,14 @@ export function handleDebuggerEventHelper(
     if (dialogSeq !== undefined) safeParams["dialogSeq"] = dialogSeq;
   }
 
-  if (!mayForwardEvent(method, runtime, ctx.getTabState(tabId))) return;
+  const sent = forwardedParams(method, safeParams, runtime, ctx.getTabState(tabId));
+  if (!sent) return;
   ctx.callbacks.emitCdpEvent({
     v: PROTOCOL_VERSION,
     t: "cdp.event",
     tabId,
     ...(source.sessionId !== undefined ? { sessionId: source.sessionId } : {}),
     method,
-    params: capConsoleEvent(method, safeParams),
+    params: capConsoleEvent(method, sent),
   });
 }

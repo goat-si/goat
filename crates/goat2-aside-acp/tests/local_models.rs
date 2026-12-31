@@ -1,16 +1,17 @@
 //! Local Aside models and mid-session option changes over the CLI transport.
 #![cfg(unix)]
 
-use std::os::unix::fs::{PermissionsExt, symlink};
+mod support;
+
+use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
 use goat2_aside_acp::catalog::AsideCatalog;
 use goat2_aside_acp::config::AsideAcpConfig;
 use goat2_aside_acp::local_models::load_local_models;
-use goat2_aside_acp::server::run_server;
 use goat2_aside_acp::usage::AsideUsageSummary;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
+use support::{TestClient, cli_config, write_cli};
 
 const SECRET: &str = "opaque-credential-55443322";
 
@@ -23,16 +24,15 @@ impl Fixture {
     /// A signed-in CLI that logs its arguments and names every new session differently.
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
-        let cli = dir.path().join("fake-aside");
-        std::fs::write(
-            &cli,
-            format!(
+        let cli = write_cli(
+            dir.path(),
+            &format!(
                 r#"#!/bin/sh
 root="{}"
 # One write per call: the bridge runs some calls at the same time.
 printf '%s \n' "$(printf '%s' "$*" | tr '\n' ' ')" >> "$root/argv.log"
-[ "$*" != "usage --help" ] || exec echo "Usage: aside usage"; case "$1" in
-  --version) echo 2.26.1229.110 ;; usage) echo '{{"plan":{{"slug":"free","name":"Free"}},"weekly":{{"remainingPercent":92}}}}' ;;
+case "$1" in
+  usage) echo '{{"plan":{{"slug":"free","name":"Free"}},"weekly":{{"remainingPercent":92}}}}' ;;
   exec)
     case "$*" in *HANG_PLEASE) : > "$root/hanging"; while :; do sleep 0.02; done ;; esac
     echo x >> "$root/execs"
@@ -44,21 +44,11 @@ esac
 "#,
                 dir.path().display()
             ),
-        )
-        .expect("write cli");
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        );
         let config = AsideAcpConfig {
-            aside_bin: cli,
-            api_token: None,
-            api_url: "https://api.aside.com".to_owned(),
-            account: None,
-            profile: None,
-            host: None,
-            caller_agent: "other".to_owned(),
-            state_dir: dir.path().join("state"),
-            models_config_path: dir.path().join("models.toml"),
             aside_home: Some(dir.path().join("aside-home")),
-            local_app: None,
+            models_config_path: dir.path().join("models.toml"),
+            ..cli_config(dir.path(), cli)
         };
         Self { dir, config }
     }
@@ -126,52 +116,20 @@ fn ids(model_option: &Value) -> Vec<String> {
         .collect()
 }
 
-struct Client {
-    writer: DuplexStream,
-    lines: Lines<BufReader<DuplexStream>>,
-    server: tokio::task::JoinHandle<std::io::Result<()>>,
-    next_id: u64,
-}
+struct Client(TestClient);
 
 impl Client {
     fn start(config: &AsideAcpConfig) -> Self {
-        let (writer, server_in) = tokio::io::duplex(64 * 1024);
-        let (server_out, reader) = tokio::io::duplex(64 * 1024);
-        let config = config.clone();
-        let server = tokio::spawn(run_server(config, BufReader::new(server_in), server_out));
-        Self {
-            writer,
-            lines: BufReader::new(reader).lines(),
-            server,
-            next_id: 0,
-        }
+        Self(TestClient::start(config.clone()))
     }
 
     async fn call(&mut self, method: &str, params: Value) -> Value {
-        let id = self.send(method, params).await;
-        self.answer(id).await
-    }
-
-    async fn send(&mut self, method: &str, params: Value) -> u64 {
-        self.next_id += 1;
-        let id = self.next_id;
-        let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        self.writer
-            .write_all(format!("{request}\n").as_bytes())
-            .await
-            .expect("write");
-        id
+        self.0.call(method, params).await.0
     }
 
     async fn answer(&mut self, id: u64) -> Value {
         loop {
-            let line =
-                tokio::time::timeout(std::time::Duration::from_secs(15), self.lines.next_line())
-                    .await
-                    .expect("an answer")
-                    .expect("read")
-                    .expect("a line");
-            let message: Value = serde_json::from_str(&line).expect("json");
+            let message = self.0.read_msg().await;
             if message["id"] == json!(id) {
                 return message;
             }
@@ -183,27 +141,19 @@ impl Client {
     }
 
     async fn set(&mut self, session: &str, option: &str, value: &str) -> Value {
-        let answer = self
-            .call(
-                "session/set_config_option",
-                json!({"sessionId": session, "configId": option, "value": value}),
-            )
-            .await;
+        let change = json!({"sessionId": session, "configId": option, "value": value});
+        let answer = self.call("session/set_config_option", change).await;
         assert!(answer.get("error").is_none(), "{answer}");
         answer["result"].clone()
     }
 
     async fn prompt(&mut self, session: &str, text: &str) -> Value {
-        self.call(
-            "session/prompt",
-            json!({"sessionId": session, "prompt": [{"type": "text", "text": text}]}),
-        )
-        .await
+        let prompt = json!({"sessionId": session, "prompt": [{"type": "text", "text": text}]});
+        self.call("session/prompt", prompt).await
     }
 
     async fn stop(self) {
-        drop(self.writer);
-        self.server.await.expect("join").expect("server");
+        self.0.shutdown().await;
     }
 }
 
@@ -532,7 +482,8 @@ async fn a_change_whose_first_run_is_cancelled_early_does_not_resume_the_old_per
         )
         .await;
     let run = client
-        .send(
+        .0
+        .send_request(
             "session/prompt",
             json!({"sessionId": session, "prompt": [{"type": "text", "text": "HANG_PLEASE"}]}),
         )
@@ -546,7 +497,8 @@ async fn a_change_whose_first_run_is_cancelled_early_does_not_resume_the_old_per
     });
     started.await.expect("the run starts");
     client
-        .send("session/cancel", json!({"sessionId": session}))
+        .0
+        .send_request("session/cancel", json!({"sessionId": session}))
         .await;
     assert_eq!(
         client.answer(run).await["result"]["stopReason"],

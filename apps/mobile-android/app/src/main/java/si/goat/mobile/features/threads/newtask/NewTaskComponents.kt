@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
@@ -57,7 +56,6 @@ import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
 import si.goat.mobile.core.models.NewTaskConnectionPhase
 import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
-import si.goat.mobile.designsystem.components.goatFloatingSurface
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -68,7 +66,6 @@ import si.goat.mobile.features.adaptive.AdaptiveDetailLeadingKind
 import si.goat.mobile.features.adaptive.rememberAdaptiveDetailLeadingKind
 import si.goat.mobile.designsystem.theme.cardAlt
 import si.goat.mobile.designsystem.theme.icon
-import si.goat.mobile.designsystem.theme.iconMuted
 import si.goat.mobile.designsystem.l10n.appCopy
 
 /** RN grouped card radius (24dp, matching Environment, Choose project, and Branch screens). */
@@ -86,64 +83,9 @@ internal fun NewTaskHeaderCircleButton(icon: ImageVector, label: String, onClick
     )
 }
 
-/** Floating capsule holding grouped trailing header icon buttons (e.g. New thread: terminal / files / git). */
-@Composable
-internal fun NewTaskHeaderActionPill(
-    actions: List<NewTaskHeaderPillItem>,
-    modifier: Modifier = Modifier,
-) {
-    val colors = GoatTheme.colors
-    // Match GoatHeaderCircleButton's 15dp right visual inset (10dp row pad + 5dp slot inset) and 48dp touch height.
-    Box(
-        modifier = modifier
-            .padding(end = 5.dp)
-            .height(GoatLayout.MinTouchTarget),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .padding(vertical = 5.dp)
-                .goatFloatingSurface(colors = colors, shape = CircleShape),
-        )
-        Row(
-            modifier = Modifier.padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            actions.forEach { item ->
-                Box(
-                    modifier = Modifier
-                        .sizeIn(minWidth = 44.dp, minHeight = GoatLayout.MinTouchTarget)
-                        .clip(CircleShape)
-                        .semantics(mergeDescendants = true) { contentDescription = item.label }
-                        .clickable(enabled = item.enabled, role = Role.Button, onClick = item.onClick),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = item.icon,
-                        contentDescription = null,
-                        tint = if (item.muted || !item.enabled) colors.iconMuted else colors.icon,
-                        modifier = Modifier
-                            .size(19.dp)
-                            .alpha(if (item.muted || !item.enabled) 0.55f else 1f),
-                    )
-                }
-            }
-        }
-    }
-}
-
-internal data class NewTaskHeaderPillItem(
-    val icon: ImageVector,
-    val label: String,
-    val onClick: () -> Unit,
-    val enabled: Boolean = true,
-    val muted: Boolean = false,
-)
-
 /**
  * RN New Task screen header: floating circular chevron-left back button, left-aligned bold title
- * (and optional subtitle), and optional trailing circular actions or floating action pill.
+ * (and optional subtitle), and optional trailing circular actions.
  */
 @Composable
 internal fun NewTaskScreenHeader(
@@ -151,18 +93,15 @@ internal fun NewTaskScreenHeader(
     onBack: () -> Unit,
     subtitle: String? = null,
     actions: List<NewTaskHeaderAction> = emptyList(),
-    trailing: (@Composable () -> Unit)? = null,
-    containerColor: Color = GoatTheme.colors.screen,
     showDivider: Boolean = false,
-    allowSidebarToggle: Boolean = false,
     below: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val leadingKind = rememberAdaptiveDetailLeadingKind(
-        allowSidebarToggle = allowSidebarToggle,
+        allowSidebarToggle = false,
         hasBack = true,
     )
-    Column(Modifier.fillMaxWidth().background(containerColor).windowInsetsPadding(WindowInsets.statusBars)) {
+    Column(Modifier.fillMaxWidth().background(colors.screen).windowInsetsPadding(WindowInsets.statusBars)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -180,7 +119,7 @@ internal fun NewTaskScreenHeader(
             } else {
                 AdaptiveDetailLeadingButton(
                     onBack = onBack,
-                    allowSidebarToggle = allowSidebarToggle,
+                    allowSidebarToggle = false,
                     backIcon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                 )
             }
@@ -203,9 +142,7 @@ internal fun NewTaskScreenHeader(
                     )
                 }
             }
-            if (trailing != null) {
-                trailing()
-            } else if (actions.isNotEmpty()) {
+            if (actions.isNotEmpty()) {
                 Row(horizontalArrangement = Arrangement.End) {
                     actions.forEach { NewTaskHeaderCircleButton(it.icon, it.label, it.onClick) }
                 }

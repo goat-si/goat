@@ -18,7 +18,7 @@ export function isArtifactFrame(frame: FakeCommandFrame): frame is ArtifactComma
   return frame.type.startsWith("artifact_");
 }
 
-const VAULT_FRAMES = ["update_secret_metadata", "reveal_secret_field", "vault_totp_code", "hold_composer_secret", "list_vault_audit", "lock_vault", "unlock_vault", "scrub_thread_secret"] as const;
+const VAULT_FRAMES = ["update_secret_metadata", "reveal_secret_field", "vault_totp_code", "hold_composer_secret", "list_vault_audit", "lock_vault", "unlock_vault", "scrub_thread_secret", "create_vault_item", "change_vault_password", "save_vault_login", "check_vault_login"] as const;
 
 export type VaultCommandFrame = Extract<FakeCommandFrame, { type: (typeof VAULT_FRAMES)[number] }>;
 

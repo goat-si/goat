@@ -236,6 +236,10 @@ pub const SECRET_CLIENT_FRAME_TYPES: &[&str] = &[
     "hold_composer_secret",
     "scrub_thread_secret",
     "unlock_vault",
+    "create_vault_item",
+    "change_vault_password",
+    "save_vault_login",
+    "check_vault_login",
 ];
 
 /// Whether a client frame that arrived compressed must be refused: its size would tell something about the value.

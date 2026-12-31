@@ -25,6 +25,7 @@ const MACHINES: &str = "it acts on other machines";
 const LATER: &str = "what it starts later could run without it";
 const DESKTOP: &str = "apps and phones are not behind it";
 const NOT_FENCED: &str = "the other thread does not run behind it";
+const APPS: &str = "the programs and servers of apps are not behind it";
 
 fn rule(path: &str) -> Option<Rule> {
     use Rule::{Allow, Refuse, Target};
@@ -73,6 +74,7 @@ fn rule(path: &str) -> Option<Rule> {
         // Names for the threads of an outside client, and their end.
         ("job", "create" | "stop_running") => Allow,
         ("queue", "cancel" | "hold" | "reorder") => Allow,
+        ("goat_apps", _) => Refuse(APPS),
         (
             "appearance" | "artifact" | "attachment" | "board" | "code" | "decision" | "discord"
             | "goal" | "handoff" | "html" | "media" | "memory" | "operation" | "origin"

@@ -49,6 +49,53 @@ macro_rules! client_frame_vault {
                 client_request_id: String,
                 thread_id: ThreadId,
                 value: crate::secret::SecretPlaintext,
+                /// The one site whose pages may get the value. Without it only desktop and phone apps do.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                site_origin: Option<String>,
+            },
+            /// Save a login, a card, an API key or a code generator. Answered with secret.
+            CreateVaultItem {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                item: crate::NewVaultItem,
+            },
+            /// Give a login a new password. The Vault keeps the earlier one. Answered with secret.
+            ChangeVaultPassword {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                id: String,
+                password: crate::secret::SecretPlaintext,
+            },
+            /// Save the login a page just used. Only the window of this computer may ask. Answered with vault login_saved.
+            SaveVaultLogin {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                login: crate::VaultPageLogin,
+                /// The person agreed to replace another password.
+                replace: bool,
+            },
+            /// Whether the Vault has this login. Only the window of this computer may ask. Answered with vault login_state.
+            CheckVaultLogin {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                login: crate::VaultPageLogin,
             },
             /// The history of the Vault, newest first. Answered with vault audit.
             ListVaultAudit {
@@ -108,7 +155,10 @@ impl ClientFrame {
     pub fn is_local_window_vault(&self) -> bool {
         matches!(
             self,
-            Self::RevealSecretField { .. } | Self::UnlockVault { .. }
+            Self::RevealSecretField { .. }
+                | Self::UnlockVault { .. }
+                | Self::SaveVaultLogin { .. }
+                | Self::CheckVaultLogin { .. }
         )
     }
 
@@ -118,6 +168,8 @@ impl ClientFrame {
             || matches!(
                 self,
                 Self::UpdateSecretMetadata { .. }
+                    | Self::CreateVaultItem { .. }
+                    | Self::ChangeVaultPassword { .. }
                     | Self::VaultTotpCode { .. }
                     | Self::HoldComposerSecret { .. }
                     | Self::ListVaultAudit { .. }
@@ -166,6 +218,18 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::HoldComposerSecret {
+                client_request_id, ..
+            }
+            | Self::CreateVaultItem {
+                client_request_id, ..
+            }
+            | Self::ChangeVaultPassword {
+                client_request_id, ..
+            }
+            | Self::SaveVaultLogin {
+                client_request_id, ..
+            }
+            | Self::CheckVaultLogin {
                 client_request_id, ..
             }
             | Self::ListVaultAudit {

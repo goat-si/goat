@@ -22,6 +22,21 @@ tokio::task_local! {
     static SCHEDULE_MACHINE: String;
 }
 
+tokio::task_local! {
+    static OUTSIDE_EDIT: ();
+}
+
+/// Runs `f`, which may edit a queued message, for a caller behind whom somebody other than this machine's
+/// owner may stand. The message keeps the name of whoever sent it, so the log line of the edit says so.
+pub async fn as_outside_edit<F: std::future::Future>(f: F) -> F::Output {
+    OUTSIDE_EDIT.scope((), f).await
+}
+
+/// Whether this task edits for such a caller ([as_outside_edit]).
+pub fn is_in_outside_edit() -> bool {
+    OUTSIDE_EDIT.try_with(|()| ()).is_ok()
+}
+
 /// Runs the calling machine's schedule gate for a write that names `machine` (`host`), so a
 /// person asked to approve it sees which machine the scheduled task is on.
 pub async fn with_schedule_machine<F: std::future::Future>(

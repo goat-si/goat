@@ -209,11 +209,15 @@ class Beta26InboxAnswersTest {
     fun a3_aRelayedHandoffAndSecretAreTakenOverOnTheirComputer() = runTest {
         val handoff = line(5, "request.opened") {
             put("requestId", "hand-1").put("kind", "handoff").put("summary", "Solve the captcha")
-                .put("handoff", JSONObject().put("target", JSONObject().put("kind", "browser").put("tabId", "t1")).put("title", "Solve the captcha").put("location", "Browser tab"))
+                .put("handoff", JSONObject().put("target", JSONObject().put("kind", "browser").put("tabId", "t1")).put("need", "captcha").put("title", "Solve the captcha").put("location", "Browser tab"))
         }
+        // The computer's own list names the request without what to do and where.
+        val here = Beta26Computer.start(this).apply { pages["thr-o"] = page("thr-o", handoff); inbox(own("handoff", "hand-1")); open() }
+        assertEquals("captcha" to "t1", here.item().handoffNeed to here.item().handoffTabId)
+        reset()
         val pc = opened("handoff", "Solve the captcha", handoff)
         assertEquals("hand-1", pc.item().requestId)
-        assertEquals("Browser tab", pc.item().handoffLocation)
+        assertEquals(listOf("Browser tab", "captcha", "t1"), listOf(pc.item().handoffLocation, pc.item().handoffNeed, pc.item().handoffTabId))
         val vm = viewModel(pc)
         vm.handoff(pc.item(), InboxHandoffAction.OPENED)
         pc.pump()

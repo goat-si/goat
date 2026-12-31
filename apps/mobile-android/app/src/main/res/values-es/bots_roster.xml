@@ -183,5 +183,7 @@
     <string name="b35_bot_send_hub_moving">Tus bots se están trasladando a otro ordenador principal, así que este mensaje no se envió. Vuelve a intentarlo cuando termine el traslado.</string>
     <string name="b35_bot_send_hub_unreachable">El ordenador al que estás conectado no llega al ordenador principal, así que este mensaje no se envió. Comprueba la conexión y vuelve a intentarlo.</string>
     <string name="b35_bot_send_hub_locked">El ordenador principal está bloqueado hasta que el ordenador al que estás conectado termine de unirse, así que este mensaje no se envió. Mantén tus ordenadores en línea y vuelve a intentarlo.</string>
+    <string name="bot_preparing_attachment">Preparando archivo adjunto…</string>
+    <string name="bot_attachment_relay_unavailable">El equipo del bot aún no puede recibir archivos. Inténtalo de nuevo o conéctate directamente a ese equipo.</string>
     <string name="b35_bot_send_hub_busy">El ordenador principal no pudo aceptar este mensaje ahora, así que no se envió. Comprueba la conexión y vuelve a intentarlo.</string>
 </resources>

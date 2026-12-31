@@ -13,19 +13,19 @@ const MAX_WINDOW_LOG: u32 = 23;
 /// Decode read size.
 const DECODE_CHUNK: usize = 64 * 1024;
 
-pub(super) fn blobs_dir(root: &Path) -> PathBuf {
+pub(crate) fn blobs_dir(root: &Path) -> PathBuf {
     root.join("blobs")
 }
 
-pub(super) fn tmp_dir(root: &Path) -> PathBuf {
+pub(crate) fn tmp_dir(root: &Path) -> PathBuf {
     blobs_dir(root).join("tmp")
 }
 
-pub(super) fn sha_dir(root: &Path) -> PathBuf {
+pub(crate) fn sha_dir(root: &Path) -> PathBuf {
     blobs_dir(root).join("sha256")
 }
 
-pub(super) fn tmp_path(root: &Path, intent_id: &str) -> PathBuf {
+pub(crate) fn tmp_path(root: &Path, intent_id: &str) -> PathBuf {
     tmp_dir(root).join(format!("{intent_id}.tmp"))
 }
 
@@ -41,7 +41,7 @@ fn shard_dirs(fin: &Path) -> io::Result<(&Path, &Path)> {
     Ok((cd, ab))
 }
 
-pub(super) fn final_path(root: &Path, sha: &str) -> PathBuf {
+pub(crate) fn final_path(root: &Path, sha: &str) -> PathBuf {
     sha_dir(root)
         .join(&sha[0..2])
         .join(&sha[2..4])
@@ -52,17 +52,17 @@ pub(super) fn final_path(root: &Path, sha: &str) -> PathBuf {
 pub(super) use goat2_host_kit::primitives::is_sha256_lower_hex as is_sha256_hex;
 
 /// The hash a final blob file name stands for, when the name is one the store writes.
-pub(super) fn sha_of_file_name(name: &str) -> Option<&str> {
+pub(crate) fn sha_of_file_name(name: &str) -> Option<&str> {
     name.strip_suffix(".zst").filter(|sha| is_sha256_hex(sha))
 }
 
-pub(super) fn compress(raw: &[u8]) -> io::Result<Vec<u8>> {
+pub(crate) fn compress(raw: &[u8]) -> io::Result<Vec<u8>> {
     zstd::bulk::compress(raw, ZSTD_LEVEL)
 }
 
 /// Why a decode failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum DecodeError {
+pub(crate) enum DecodeError {
     /// The output would pass the cap; decoding stopped before the buffer grew past it.
     TooLarge,
     /// Not a valid zstd stream (or it needs a larger window than allowed).
@@ -72,7 +72,7 @@ pub(super) enum DecodeError {
 /// Streams a zstd decode of `compressed` into memory, stopping as soon as the output would pass
 /// `cap` bytes. The buffer starts at `min(hint, cap)` and never grows past `cap`, so a
 /// decompression bomb costs at most `cap` bytes of memory before it is refused.
-pub(super) fn decode_bounded(
+pub(crate) fn decode_bounded(
     compressed: &[u8],
     cap: u64,
     hint: u64,
@@ -111,7 +111,7 @@ pub(super) fn decode_bounded(
 
 /// Creates `path` as a `0o700` directory if it is missing and makes the new entry durable by
 /// syncing its parent. An existing path must be a real directory (no symlink).
-pub(super) fn ensure_dir_durable(path: &Path) -> io::Result<()> {
+pub(crate) fn ensure_dir_durable(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => return Ok(()),
         Ok(_) => {
@@ -156,7 +156,7 @@ pub(super) fn sync_dir(path: &Path) -> io::Result<()> {
 }
 
 /// Writes `bytes` to a new `0o600` file at `path` and flushes it to disk.
-pub(super) fn write_tmp(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_tmp(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -175,7 +175,7 @@ pub(super) fn write_tmp(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// file is removed then. Any other one is a leftover no row describes (an orphan of a crash or of
 /// a restored database, perhaps compressed differently or damaged) and is replaced. Returns
 /// whether this call renamed.
-pub(super) fn publish(
+pub(crate) fn publish(
     root: &Path,
     tmp: &Path,
     sha: &str,
@@ -210,7 +210,7 @@ pub(super) fn publish(
 
 /// The durable handoff (design section 5, step 6): every writer about to reference `sha` syncs
 /// the directory chain itself, so it never depends on another writer having finished.
-pub(super) fn sync_chain(root: &Path, sha: &str) -> io::Result<()> {
+pub(crate) fn sync_chain(root: &Path, sha: &str) -> io::Result<()> {
     let fin = final_path(root, sha);
     let (cd, ab) = shard_dirs(&fin)?;
     sync_dir(cd)?;
@@ -219,7 +219,7 @@ pub(super) fn sync_chain(root: &Path, sha: &str) -> io::Result<()> {
 }
 
 /// Removes a file; a missing file is success.
-pub(super) fn remove_if_exists(path: &Path) -> io::Result<()> {
+pub(crate) fn remove_if_exists(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -229,7 +229,7 @@ pub(super) fn remove_if_exists(path: &Path) -> io::Result<()> {
 
 /// Reads a whole final blob (the caller holds the shared blob gate); the handle is closed before
 /// this returns.
-pub(super) fn read_blob(root: &Path, sha: &str, max_bytes: u64) -> io::Result<Vec<u8>> {
+pub(crate) fn read_blob(root: &Path, sha: &str, max_bytes: u64) -> io::Result<Vec<u8>> {
     let file = File::open(final_path(root, sha))?;
     let mut out = Vec::new();
     file.take(max_bytes.saturating_add(1))

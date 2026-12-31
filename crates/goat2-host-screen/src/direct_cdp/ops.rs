@@ -516,7 +516,10 @@ async fn observe_value_filtered(
             map.insert("frameGenerations".into(), raw["frameGenerations"].take());
         }
         if let Some(generation) = raw["domGeneration"].as_u64() {
-            map.insert("domGeneration".into(), json!(generation));
+            // A clock in one document of the tab covered for what no document shows by itself.
+            let unseen = raw["unseenChanges"].as_u64().unwrap_or(0);
+            let covered = if raw["hasTicked"] == true { unseen } else { 0 };
+            map.insert("domGeneration".into(), json!(generation + covered));
         }
         if let Some(d) = &dialog {
             // While a modal JS dialog pauses the renderer, field_secrets cannot sweep DOM passwords

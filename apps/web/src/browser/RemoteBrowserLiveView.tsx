@@ -6,7 +6,7 @@
 // chrome, and delegates interactive rAF-coalesced input + drag recovery to RemoteBrowserStage.
 import type { ScopedThreadRef } from "@goat2/contracts";
 import { scopedThreadKey } from "@goat2/client/scoped-refs";
-import type { LiveViewInputEvent, PreviewFrameEvent } from "@goat2/contracts-rs";
+import type { LiveViewInputEvent } from "@goat2/contracts-rs";
 import { type FormEvent as ReactFormEvent, useRef, useState } from "react";
 
 import { useOptionalHostClient } from "../host/HostProvider";
@@ -64,8 +64,6 @@ import { latestThreadBrowserEngine } from "./ThreadBrowserEnginePill";
 
 export { useHostBrowserThread, useRemoteBrowserThread, type BrowserLiveThread, type RemoteBrowserThread };
 
-type LiveFrame = Extract<PreviewFrameEvent, { type: "frame" }>;
-
 interface RemoteBrowserLiveViewProps {
   readonly threadRef: ScopedThreadRef;
   /** The tab id on the thread's machine; null watches the thread's active tab there. */
@@ -90,7 +88,8 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
   const t = useWebT();
   const client = useOptionalHostClient();
   const documentVisible = useDocumentVisible();
-  const connected = useHostConnectionEpoch(client).startsWith("1:") && client !== null;
+  const browserEpoch = useHostConnectionEpoch(client);
+  const connected = browserEpoch.startsWith("1:") && client !== null;
   const isRemote = thread.machine !== null;
   const hostRelays = useHostRelaysRemotePreview(client);
   const relays = isRemote ? hostRelays : true;
@@ -109,26 +108,20 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
   const engineInfo = latestBrowserEngineForTab(lines, tabId) ?? latestThreadBrowserEngine(lines);
   const displayDpr = useDevicePixelRatio();
   // Quantized DPR-aware HD frameCap (constant across take/release so subKey never churns or revokes control).
-  const negotiatedCap = negotiateRemoteBrowserFrameCap(
-    frameCap ? { ...frameCap, dpr: frameCap.dpr ?? displayDpr } : { dpr: displayDpr },
-  );
+  const { frameIntervalMs, ...cap } = negotiateRemoteBrowserFrameCap(frameCap, { displayDpr, isRemote });
   const watching = visible && documentVisible && connected && relays === true;
-  const event = useLiveDesktopFrame(
-    client,
-    {
-      threadId: thread.threadId,
-      ...(thread.machine ? { machine: thread.machine } : {}),
-      surface: "browser",
-      ...(tabId ? { tabId } : {}),
-    },
-    watching,
-    {
-      maxWidth: negotiatedCap.maxWidth,
-      frameIntervalMs: negotiatedCap.frameIntervalMs,
-      frameCap: { dpr: negotiatedCap.dpr, maxWidth: negotiatedCap.maxWidth, maxBytes: negotiatedCap.maxBytes },
-      useBinaryMedia: !thread.machine,
-    },
-  );
+  const target = {
+    threadId: thread.threadId,
+    ...(thread.machine ? { machine: thread.machine } : {}),
+    surface: "browser" as const,
+    ...(tabId ? { tabId } : {}),
+  };
+  const event = useLiveDesktopFrame(client, target, watching, {
+    browserEpoch,
+    maxWidth: cap.maxWidth,
+    frameIntervalMs,
+    frameCap: cap,
+  });
   const frame = event?.type === "frame" ? event : null;
   const state: NoPictureState | "live" =
     relays === false
@@ -137,22 +130,14 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
         ? "offline"
         : frame
           ? "live"
-          : event
-            ? remoteBrowserNoPictureState((event as Exclude<PreviewFrameEvent, LiveFrame>).reason)
+          : event?.type === "unavailable"
+            ? remoteBrowserNoPictureState(event.reason)
             : "connecting";
 
   const controlStoreThreadId = thread.machine
     ? threadKey(thread.threadId, thread.machine)
     : thread.threadId;
-  const liveControlTarget =
-    client && connected && relays === true
-      ? {
-          threadId: thread.threadId,
-          ...(thread.machine ? { machine: thread.machine } : {}),
-          surface: "browser" as const,
-          ...(tabId ? { tabId } : {}),
-        }
-      : null;
+  const liveControlTarget = client && connected && relays === true ? target : null;
   const liveControlStoreTarget = liveControlTarget
     ? {
         threadId: controlStoreThreadId,
@@ -203,10 +188,6 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
   };
 
   const displayedAddress = addressDraft ?? storedUrl ?? (label && !openNewTabNext ? label : "");
-  const viewportWidth = frame?.viewportWidth ?? liveControl?.viewportWidth ?? frame?.width ?? 1280;
-  const viewportHeight = frame?.viewportHeight ?? liveControl?.viewportHeight ?? frame?.height ?? 800;
-  const frameWidth = frame?.width ?? viewportWidth;
-  const frameHeight = frame?.height ?? viewportHeight;
 
   const dispatchRawLiveInput = (inputEvent: LiveViewInputEvent) => {
     if (!client || !liveControlTarget || typeof client.liveViewInput !== "function") return;
@@ -215,12 +196,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
       ...liveControlTarget,
       ...(effectiveTabId ? { tabId: effectiveTabId } : {}),
     };
-    void Promise.resolve(
-      client.liveViewInput({
-        ...inputTarget,
-        event: inputEvent,
-      }),
-    )
+    const send = (event: LiveViewInputEvent) => void Promise.resolve(client.liveViewInput({ ...inputTarget, event }))
       .then((res) => {
         if (!res.ok && res.error?.reason === "not_in_control") {
           draggingRef.current = false;
@@ -235,14 +211,21 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
         }
       })
       .catch(() => undefined);
+    const drag = activeDragRef.current;
+    if (drag && inputEvent.type === "mouse" && inputEvent.action === "down") {
+      // Capture can fail before stage cleanup. Only the matching release may outlive the picture.
+      drag.release = (point, modifiers) => send(buildDragRecoveryMouseUp(drag, point, modifiers));
+    }
+    send(inputEvent);
   };
 
   const dispatchCoalescedLiveInput = useStableCallback((inputEvent: LiveViewInputEvent) => {
-    if (!inControl) return;
+    if (!inControl || !frame?.ready()) return;
     dispatchRawLiveInput(inputEvent);
   });
 
-  const sendImmediateLiveInput = (inputEvent: LiveViewInputEvent) => {
+  const sendImmediateLiveInput = (inputEvent: LiveViewInputEvent, streamReady?: boolean) => {
+    if (!(streamReady ?? frame?.ready())) return;
     inputCoalescer.flush(dispatchCoalescedLiveInput);
     dispatchRawLiveInput(inputEvent);
   };
@@ -259,9 +242,10 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
     activeDragRef.current = null;
     if (!wasDragging) return;
     safeReleasePointerCapture(targetNode, prevDrag?.pointerId ?? null);
-    if (canSendCleanup && prevDrag) {
-      inputCoalescer.flush(dispatchCoalescedLiveInput);
-      dispatchCoalescedLiveInput(buildDragRecoveryMouseUp(prevDrag, point, modifiers));
+    if (canSendCleanup && prevDrag?.release) {
+      if (frame?.ready()) inputCoalescer.flush(dispatchCoalescedLiveInput);
+      else inputCoalescer.clear();
+      prevDrag.release(point, modifiers);
     }
   };
 
@@ -304,9 +288,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
       return;
     }
     void handleTakeControl().then((acquired) => {
-      if (acquired) {
-        sendImmediateLiveInput(inputEvent);
-      }
+      if (acquired) sendImmediateLiveInput(inputEvent, frame?.streamReady());
     });
   };
 
@@ -393,10 +375,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
             machineName={machineName}
             controlStoreThreadId={controlStoreThreadId}
             tabId={tabId}
-            frameWidth={frameWidth}
-            frameHeight={frameHeight}
-            viewportWidth={viewportWidth}
-            viewportHeight={viewportHeight}
+            control={liveControl}
             imeGuard={imeGuard}
             inputCoalescer={inputCoalescer}
             stageRef={stageRef}

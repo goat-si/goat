@@ -46,10 +46,10 @@ fun BotsTabHeaderTitle(
  */
 @Composable
 fun BotsTabHeaderTrailing(
-    searchOpen: Boolean = false, onSearch: (() -> Unit)? = null, showReauthDot: Boolean = false, onConnectApps: (() -> Unit)? = null, onClick: () -> Unit,
+    onSearch: (() -> Unit)? = null, showReauthDot: Boolean = false, onConnectApps: (() -> Unit)? = null, onClick: () -> Unit,
 ) {
     val narrowSidebar = LocalAdaptiveDetailState.current?.let { it.usesSplitView && it.listPaneWidth in 1f..315f } == true
-    val foldSecondary = narrowSidebar && !searchOpen && onSearch != null && onConnectApps != null
+    val foldSecondary = narrowSidebar && onSearch != null && onConnectApps != null
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (foldSecondary) {
             var menuOpen by remember { mutableStateOf(false) }
@@ -84,8 +84,8 @@ fun BotsTabHeaderTrailing(
         } else {
             if (onSearch != null) {
                 WorkspaceHeaderIconButton(
-                    imageVector = if (searchOpen) Icons.Rounded.Close else Icons.Rounded.Search,
-                    contentDescription = stringResource(if (searchOpen) R.string.threads_cancel_search else R.string.b25_bots_search), onClick = onSearch,
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = stringResource(R.string.b25_bots_search), onClick = onSearch,
                 )
             }
             if (onConnectApps != null) {

@@ -6,9 +6,9 @@
 use std::collections::BTreeSet;
 
 use goat2_contracts::{
-    CardDetails, HostSecret, MAX_MANAGED_SECRET_VALUE_BYTES, ManagedSecretEntry, SecretPlaintext,
-    SecretRequestAnswer, SecretRequestKind, SecretScope, VaultAgentAccessPolicy, VaultItemKind,
-    VaultItemMetadataSummary, normalize_card_details,
+    CardDetails, HostSecret, MAX_MANAGED_SECRET_VALUE_BYTES, ManagedSecretEntry, NewVaultItem,
+    NewVaultItemContent, SecretPlaintext, SecretRequestAnswer, SecretRequestKind, SecretScope,
+    VaultAgentAccessPolicy, VaultItemKind, VaultItemMetadataSummary, normalize_card_details,
 };
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -19,7 +19,7 @@ use super::{
     Content, ManagedSecretsVault, VaultError, saved_for_origin, saved_site, validate_description,
     validate_domain, validate_name, validate_plaintext,
 };
-use crate::authenticator::AuthenticatorSetup;
+use crate::authenticator::{AuthenticatorSetup, parse_setup_key};
 use crate::migration::managed_record;
 use crate::public_suffix::is_public_suffix;
 use crate::store::to_wiped_json;
@@ -408,6 +408,51 @@ impl Unlocked<'_> {
 }
 
 impl ManagedSecretsVault {
+    /// [Self::create_item] with what a person typed.
+    pub fn create_typed(&self, new: NewVaultItem) -> Result<ManagedSecretEntry, VaultError> {
+        let setup = |key: SecretPlaintext| parse_setup_key(key.as_str()).ok_or(VaultError::Refused);
+        let payload = match new.content {
+            NewVaultItemContent::Login {
+                username,
+                password,
+                authenticator_setup_key,
+            } => VaultPayload::Login(LoginPayload {
+                username,
+                password,
+                totp: authenticator_setup_key.map(setup).transpose()?,
+                previous_passwords: Vec::new(),
+            }),
+            NewVaultItemContent::PaymentCard {
+                number,
+                expiry_month,
+                expiry_year,
+                name,
+            } => {
+                let [number, month, year, name] =
+                    [&number, &expiry_month, &expiry_year, &name].map(SecretPlaintext::as_str);
+                let card = PaymentCardPayload::new(number, month, year, name);
+                VaultPayload::PaymentCard(card.ok_or(VaultError::Refused)?)
+            }
+            NewVaultItemContent::ApiKey {
+                value,
+                allowed_hosts,
+            } => VaultPayload::ApiKey(ApiKeyPayload {
+                value,
+                allowed_hosts,
+            }),
+            NewVaultItemContent::TotpOnly {
+                authenticator_setup_key,
+            } => VaultPayload::TotpOnly(setup(authenticator_setup_key)?),
+        };
+        let item = VaultItem {
+            name: new.name,
+            domain: new.domain,
+            access: new.agent_access.map(Into::into),
+            payload,
+        };
+        self.create_item(SecretScope::Global, new.description.as_deref(), item)
+    }
+
     /// Saves a typed item. The first one ends the use of this vault by an older GOAT.
     pub fn create_item(
         &self,

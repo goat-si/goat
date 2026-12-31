@@ -38,8 +38,8 @@ struct GoatBotComposerEditor: View {
             externalMutationRevision: externalMutationRevision,
             tracksExternalMutations: true,
             acceptsInput: viewModel.chatCanCompose,
-            onPasteImages: { payloads in
-                if takesPaste { viewModel.stagePastedImages(payloads) }
+            beginImagePaste: { count in
+                takesPaste ? viewModel.beginImagePaste(count: count) : nil
             },
             onSubmit: { _ in
                 if viewModel.canSubmit { onSubmit() }

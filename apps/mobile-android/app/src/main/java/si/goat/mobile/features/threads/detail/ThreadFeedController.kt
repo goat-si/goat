@@ -3,6 +3,8 @@ package si.goat.mobile.features.threads.detail
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -92,6 +94,8 @@ class ThreadFeedController(
     private val requestsLock = Any()
     private val forkingRuns: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val requests = ThreadPendingRequestsState()
+    /** Every open hand-off of the thread. The feed state has only the one whose card shows. */
+    internal val openHandoffs = MutableStateFlow<List<ThreadPendingHandoffRequest>>(emptyList())
     private val local = MutableStateFlow(FeedLocalState())
     private val hasLiveInboxClient: Boolean = coreClient is InboxQueueClient
     private val worktreeLock = Any()
@@ -248,6 +252,7 @@ class ThreadFeedController(
             val isOpened = req.opened || req.requestId in state.openedHandoffIds || human != null
             if (isOpened != req.opened || human != req.humanDetails) req.copy(opened = isOpened, humanDetails = human) else req
         }
+        openHandoffs.value = handoffs
         val handoffIndex = state.handoffIndex.coerceIn(0, (handoffs.size - 1).coerceAtLeast(0))
         val handoffRequest = handoffs.getOrNull(handoffIndex)
         val baseUsageLimit = ThreadRequestWireParser.extractUsageLimitRecovery(
@@ -471,10 +476,11 @@ class ThreadFeedController(
 
     fun declineSecret(requestId: String) = submitSecret(requestId, InboxSecretReply.Decline())
 
-    fun reviewHandoff(requestId: String) {
-        val req = uiState.value.handoffRequest?.takeIf { it.requestId == requestId } ?: return
-        if (!req.isNamed || local.value.respondingRequestId != null) return
-        respond(requestId) {
+    /** The result once the computer answered, or null when nothing was sent. */
+    fun reviewHandoff(requestId: String): Deferred<CoreActionResult>? {
+        val req = openHandoffs.value.firstOrNull { it.requestId == requestId } ?: return null
+        if (!req.isNamed || local.value.respondingRequestId != null) return null
+        return respond(requestId) {
             val rpc = coreClient as? LiveViewHostRpc
             val inboxClient = coreClient as? InboxQueueClient
             val ref = req.inboxItem?.requestRef()
@@ -518,10 +524,10 @@ class ThreadFeedController(
         }
     }
 
-    fun respondHandoff(requestId: String, action: InboxHandoffAction) {
-        val req = uiState.value.handoffRequest?.takeIf { it.requestId == requestId } ?: return
-        if (!req.isNamed || local.value.respondingRequestId != null) return
-        respond(requestId, onAccepted = {
+    fun respondHandoff(requestId: String, action: InboxHandoffAction): Deferred<CoreActionResult>? {
+        val req = openHandoffs.value.firstOrNull { it.requestId == requestId } ?: return null
+        if (!req.isNamed || local.value.respondingRequestId != null) return null
+        return respond(requestId, onAccepted = {
             bump { s ->
                 s.copy(
                     closedRequestIds = s.closedRequestIds + requestId,
@@ -665,7 +671,7 @@ class ThreadFeedController(
         state.copy(collapsedQuestionId = if (state.collapsedQuestionId == current) null else current)
     }
 
-    fun dismissError() = bump { it.copy(errorMessage = null) }
+    fun dismissError(only: String? = null) = bump { if (only == null || it.errorMessage == only) it.copy(errorMessage = null) else it }
 
     fun respondToResend(requestId: String, resend: Boolean, onResolved: () -> Unit = {}) {
         if (uiState.value.pendingResend?.requestId != requestId || local.value.respondingRequestId != null || !uiState.value.presentation.confirmsRequests) return
@@ -753,14 +759,14 @@ class ThreadFeedController(
     /** [isWanted] says whether the person still waits at the old end, after several pages without a row to show. */
     fun loadOlderHistory(isWanted: () -> Boolean = { false }) = olderHistory.load(isWanted)
 
-    private fun respond(requestId: String, onAccepted: () -> Unit = {}, call: suspend () -> CoreActionResult) {
+    private fun respond(requestId: String, onAccepted: () -> Unit = {}, call: suspend () -> CoreActionResult): Deferred<CoreActionResult> {
         bump { it.copy(respondingRequestId = requestId, errorMessage = null) }
         val clearIfActive = {
             if (local.value.respondingRequestId == requestId) {
                 bump { s -> if (s.respondingRequestId == requestId) s.copy(respondingRequestId = null) else s }
             }
         }
-        val job = scope.launch {
+        val job = scope.async {
             try {
                 val result = try { call() } catch (c: CancellationException) { throw c } catch (e: Throwable) {
                     CoreActionResult.Rejected("Could not send the response (${e::class.simpleName}).")
@@ -774,9 +780,11 @@ class ThreadFeedController(
                         errorMessage = errorText(result).takeUnless { closed },
                     )
                 }
+                result
             } finally { clearIfActive() }
         }
         job.invokeOnCompletion { cause -> if (cause != null) clearIfActive() }
+        return job
     }
 
     private fun report(result: CoreActionResult) {
@@ -784,7 +792,7 @@ class ThreadFeedController(
     }
 }
 
-private fun errorText(result: CoreActionResult): String? = when (result) {
+internal fun errorText(result: CoreActionResult): String? = when (result) {
     is CoreActionResult.Rejected -> result.message
     is CoreActionResult.Unavailable -> result.reason
     else -> null

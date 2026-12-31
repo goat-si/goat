@@ -1183,7 +1183,7 @@ async fn closed_shadow_controls_take_select_select_text_and_checked() {
         assert!(read_until(&port, &tab, wanted).await, "{wanted}");
     }
     // A ref the last observation did not hand out stays closed.
-    let foreign = json!({"kind": "ref", "elementRef": {"backendNodeId": 1_000_000_001u64}});
+    let foreign = json!({"kind": "ref", "elementRef": {"backendNodeId": 1_999_999_999u64}});
     let refused = json!({"op": "select", "target": foreign, "label": "Beta"});
     assert_refusal(&port, &tab, refused, "field_mismatch").await;
     port.shutdown().await;

@@ -895,6 +895,11 @@ pub trait WsHost: Send + Sync + 'static {
         None
     }
 
+    /// The hub of the installed GOAT apps; none in hosts built without it (test doubles).
+    fn apps(&self) -> OptArc<crate::apps::AppsHub> {
+        None
+    }
+
     /// The host's files service (lane P3-F): folder listings and open-folder watches. Every host
     /// shares the process's one service; it watches nothing until a Files tab asks.
     fn files(&self) -> Arc<crate::files::FilesService> {

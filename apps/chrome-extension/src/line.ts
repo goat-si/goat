@@ -10,6 +10,8 @@ import { MAX_CLIENT_FRAME_BYTES, MAX_HOST_FRAME_BYTES } from "./protocol.ts";
 /** The WebSocket subprotocol, and the CPace channel identifier. */
 export const LINE_PROTOCOL = "goat2-chrome.1";
 const PAIR = 0x10;
+/** A record that holds the host's Pen address as JSON, or null. Frames have 0 and 1. */
+const ROUTE = 2;
 const MAX_PART = MAX_PLAINTEXT - 1;
 const UTF8 = new TextEncoder();
 
@@ -33,6 +35,8 @@ export class Line {
   readonly #keys: SessionKeys;
   #parts: Uint8Array[] = [];
   #size = 0;
+  /** Takes what the host says of its Pen address. */
+  onRoute: (route: unknown) => void = () => {};
 
   constructor(keys: SessionKeys) {
     this.#keys = keys;
@@ -54,6 +58,7 @@ export class Line {
   /** The frame this record completes, or null while more records follow. Skips the kinds a newer host may send. */
   open(record: Uint8Array): Uint8Array | null {
     const plain = this.#keys.recv.open(record);
+    if (plain[0] === ROUTE) this.onRoute(JSON.parse(new TextDecoder().decode(plain.subarray(1))));
     if (plain[0] !== undefined && plain[0] > 1) return null;
     const part = plain.subarray(1);
     this.#size += part.length;

@@ -29,6 +29,7 @@ import { readShowBotConversationsInThreads, useShowBotConversationsInThreads } f
 import { BotCodingFold } from "./BotCodingFold.tsx";
 import { useBotCodingFoldKeys } from "./useBotCodingFoldKeys.ts";
 import { cloudRefOfRow, cloudRowKey } from "../ui-state/rowPlace.ts";
+import { DeferredSidebarApps } from "../goat-apps/deferredApps.ts";
 import { isNewChatOpen, panelKeyOf, type UiState } from "../ui-state/uiState.ts";
 import { CloudBreadcrumbSlot, CloudPageButtonSlot, CloudThreadSlot } from "../cloud-agents/CloudSlots.tsx";
 import { cloudSessionPlace } from "../cloud-agents/openCloudSession.ts";
@@ -52,9 +53,8 @@ import {
 import { runWithThreadConfirmation } from "./threadConfirmations.ts";
 import { useSidebarSyncStatus } from "./sidebarSyncStatus.ts";
 import { askText, NEW_THREAD_COMPOSER, useMainComposer } from "./mainComposer.ts";
-import { useAgentsSelect } from "../agents/useAgents.ts";
+import { usePanelAgents } from "../agents/useAgents.ts";
 import { useWebLocale, webT, useWebT, type WebTranslationKey } from "../i18n/index.ts";
-import { AgentHistoryRecovery } from "../agents/agentHistory.ts";
 import { agentName as agentTitleName } from "../agents/agentTitle.ts";
 import type { AgentEntry } from "../agents/model.ts";
 import { EMPTY_CARDS } from "./thread-mode/constants.ts";
@@ -313,22 +313,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
   const boardHere = boardCapable && selected !== null;
   const boardShown = useThreadBoardShown(ui.threadId);
   const nativePlace = ui.nativeAgent?.parentThreadId === ui.threadId ? ui.nativeAgent : null;
-  // ThreadColumn reads the full agent list. Select only visible fields here to avoid rendering on every child update.
-  const nativeKey = nativePlace?.key ?? null;
-  const panelAgents = useAgentsSelect(client, ui.threadId, (projection) => ({
-    total: projection.counts.total,
-    complete: projection.complete,
-    nativeAgent: nativeKey === null ? undefined : projection.entries.find(entry => entry.key === nativeKey && entry.origin === "provider_native"),
-  }), (a, b) => a.total === b.total && a.complete === b.complete && a.nativeAgent === b.nativeAgent);
-  const nativeAgent = panelAgents.nativeAgent;
-  const [nativeHistoryError, setNativeHistoryError] = useState<string | null>(null);
-  useEffect(() => {
-    if (!nativePlace) return;
-    setNativeHistoryError(null);
-    const recovery = new AgentHistoryRecovery(client, nativePlace.parentThreadId, error => setNativeHistoryError(error.message));
-    recovery.start();
-    return () => recovery.close();
-  }, [client, nativePlace?.parentThreadId]);
+  const { total: agentsCount, complete: historyComplete, nativeAgent } = usePanelAgents(client, ui.threadId, nativePlace?.key ?? null);
   useLayoutEffect(() => {
     if (nativePlace || parentScroll.current?.threadId !== ui.threadId || parentScroll.current.atEnd) return;
     const scroll = parentColumn.current?.querySelector<HTMLElement>(".messages-timeline-scroll");
@@ -514,9 +499,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           quickTerminal={mux.quickTerminalButton}
         />
       </V1Boundary>
-      {/* D5: every bot's running coding work as one collapsed line above the list (BotCodingFold.tsx). */}
       <BotCodingFold activeThreadId={ui.threadId} foldKeys={botFoldKeys} projectNames={projectNames} onOpenThread={open} /></>}
-      list={<>{mux.spacesSection}<V1Boundary data-thread-sidebar-list="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "hidden" }}>
+      list={<>{mux.spacesSection}<DeferredSidebarApps threadId={panelKeyOf(ui)} dismiss={onDismissOverlay} overlay={sidebarOverlay} /><V1Boundary data-thread-sidebar-list="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "hidden" }}>
         <SidebarOrganizeProvider activityActive={effectiveActivityActive} onToggleActivity={effectiveToggleActivity} activityShortcutLabel={effectiveActivityShortcutLabel}>
         {/* Decisions are listed only in the rail Inbox (owner 2026-11-29), so v1's decision row is not drawn here. */}
         <ThreadSidebarCards ui={ui} manualUnread={manualUnread} showBotConversations={showBotConversations} botFoldKeys={botFoldKeys} activeThreadId={cloudRef ? cloudRowKey(cloudRef) : ui.threadId} onOpenCloud={openCloud} providers={providers} projects={sidebarProjects}
@@ -602,15 +586,15 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
       rightPanel={<V1Boundary data-right-panel-column="" style={{ display: "flex", flex: panelInline && rightPanel.maximized ? "1 1 0%" : "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
         <div data-sidebar-state={inlineSidebarOpen ? "expanded" : "collapsed"} style={{ display: "contents" }}>
         <V1ThreadRightPanel threadId={ui.threadId} {...(cloudKey === null ? {} : { panelKey: cloudKey })} {...(jobId === null ? {} : { panelKey: panelKeyOf(ui) ?? undefined, pullRequestSource: (at: { host?: string | undefined; repository: string; number: number }) => jobPullRequestSource(client, jobId, at) })} cwd={effectiveThreadCwd(selected)} container={workspaceRow} onOpenThread={openFromThread} onOpenThreadKey={openThreadKey}
-          agentsCount={panelAgents.total}
+          agentsCount={agentsCount}
           {...(boardHere && selected ? {
             boardSurface: (visible: boolean) => <Suspense fallback={null}><LazyBoard part="panel" key={selectedKey} client={client} threadId={selected.id} machine={selected.machine} visible={visible} onOpenThread={openThreadKey} /></Suspense>,
             boardBadge: (id: string) => <Suspense fallback={null}><LazyBoard part="count" placement="tab" id={id} client={client} threadId={selected.id} machine={selected.machine} /></Suspense>,
             boardChip: <Suspense fallback={null}><LazyBoard part="count" placement="chip" client={client} threadId={selected.id} machine={selected.machine} onOpen={() => openThreadBoard(ui.threadId)} /></Suspense>,
           } : {})}
-          agentsSurface={ui.threadId === null ? undefined : (key, revision, sourceThreadId) => {
+          agentsSurface={ui.threadId === null ? undefined : (key, revision, sourceThreadId, history) => {
             const threadId = sourceThreadId ?? ui.threadId;
-            return threadId === null ? null : <Suspense fallback={null}><LazyAgentsPanel key={threadId} threadId={threadId} client={client} selectedAgentKey={key} selectionRevision={revision} onOpenThread={openFromThread} onOpenAgent={(agent) => openAgent(agent, sourceThreadId)} /></Suspense>;
+            return threadId === null ? null : <Suspense fallback={null}><LazyAgentsPanel key={threadId} threadId={threadId} client={client} selectedAgentKey={key} selectionRevision={revision} history={history} onOpenThreadKey={openThreadKey} onOpenThread={openFromThread} onOpenAgent={(agent) => openAgent(agent, sourceThreadId)} /></Suspense>;
           }}
           onAsk={threadComposer && jobId === null && cloudRef === null ? (page) => threadComposer.insert(askText(page)) : undefined}
           sideChat={sideChatAvailable ? (id: string) => (
@@ -705,7 +689,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
           : canvasKey === null
           ? <NewThreadCanvas key="new"><ThreadColumn card={null} cards={threadCards} onStarted={open} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} /></NewThreadCanvas>
           : <V1StartedThreadCanvas key={canvasKey} threadId={canvasKey} card={selected} cards={threadCards} stamp={stamp}
-              {...(selected ? { agents: <V1AgentsDetailsSection threadId={canvasKey} card={selected} cards={threadCards} onOpenThread={openThreadKey} /> } : {})}>
+              {...(selected ? { agents: <Suspense fallback={null}><V1AgentsDetailsSection threadId={canvasKey} card={selected} cards={threadCards} onOpenThread={openThreadKey} /></Suspense> } : {})}>
             <ThreadColumn card={selected} cards={threadCards} onStarted={openFromThread} onOpenThreadKey={openThreadKey} onDeleteThread={() => deleteThread(canvasKey)} onOpenComputerUseSettings={() => setUi({ mode: "settings", settingsPath: SETTINGS_COMPUTER_USE_PATH, settingsSearch: {} })} hidden={nativePlace !== null} composerAreaRef={setComposerArea}
             {...(boardHere ? { onOpenBoard: () => toggleThreadBoard(ui.threadId) } : {})}
             {...(selected === null ? { pendingThread: { id: threadKeyParts(canvasKey)?.threadId ?? canvasKey, machine: pendingMachine } } : {})}
@@ -719,7 +703,11 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar, side
             }, notice: sideChats.notice === null ? null : { text: sideChats.notice, dismiss: sideChats.dismissNotice } } : {})} />
           </V1StartedThreadCanvas>)}
         </div>
-        {nativePlace && <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column" }}>{nativeAgent ? <PanelThreadContext value={ui.threadId}><LazyNativeAgentView key={nativeAgent.key} initial={nativeAgent} client={client} providers={providers ?? []} onParent={() => setUi({ nativeAgent: null })} /></PanelThreadContext> : <div role="status">{nativeHistoryError ? localizeHostError(nativeHistoryError, modeLocale) : webT(panelAgents.complete ? "thread.agentActivityUnavailable" : "thread.agentActivityLoading", undefined, modeLocale)}</div>}</div>}
+        {nativePlace && <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column" }}><PanelThreadContext value={ui.threadId}>
+          <Suspense fallback={<div role="status">{webT("thread.agentActivityLoading", undefined, modeLocale)}</div>}>
+            <LazyNativeAgentView key={nativePlace.parentThreadId} threadId={nativePlace.parentThreadId} agent={nativeAgent} complete={historyComplete} client={client} providers={providers ?? []} onParent={() => setUi({ nativeAgent: null })} />
+          </Suspense>
+        </PanelThreadContext></div>}
         <V1ThreadTerminal threadId={drawerThread} cwd={effectiveWritableThreadCwd(selected).cwd} composerArea={composerArea} />
       </div>} />
     </V1StartedThreadDetailsProvider>

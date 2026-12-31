@@ -1,0 +1,15 @@
+{
+  "type": "create_vault_item",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "item": {
+    "name": "Shop",
+    "domain": "app.example",
+    "agentAccess": "ask_every_time",
+    "content": {
+      "type": "login",
+      "username": "fixture-user",
+      "password": "fixture-placeholder-not-a-secret"
+    }
+  }
+}

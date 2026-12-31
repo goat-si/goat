@@ -36,11 +36,7 @@ fn pdf_routes() -> Route {
             vec![(":body-base64".to_owned(), encrypted.clone())],
             String::new(),
         ),
-        _ => (
-            "text/html".to_owned(),
-            Vec::new(),
-            "<html><body>Docs home</body></html>".to_owned(),
-        ),
+        _ => html_reply("<html><body>Docs home</body></html>"),
     })
 }
 
@@ -168,11 +164,7 @@ async fn a_wordless_page_behind_a_pdf_segment_is_read_as_its_pdf() {
     let server = Server::start(Arc::new(move |path: &str| {
         // The first request is the navigation, the next one the read's own.
         if shown.lock().unwrap().insert(path.to_owned()) {
-            return (
-                "text/html".to_owned(),
-                Vec::new(),
-                "<body></body>".to_owned(),
-            );
+            return html_reply("<body></body>");
         }
         let body = vec![(":body-base64".to_owned(), report.clone())];
         ("application/pdf".to_owned(), body, String::new())

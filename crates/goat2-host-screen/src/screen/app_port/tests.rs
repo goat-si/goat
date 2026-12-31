@@ -66,6 +66,7 @@ fn methods_match_the_prelude_export_list() {
         "tab_logs",
         "tab_evaluate",
         "tab_dialog",
+        "tab_paste",
         "tab_upload",
         "tab_fill_secret",
         "tab_fill_login",

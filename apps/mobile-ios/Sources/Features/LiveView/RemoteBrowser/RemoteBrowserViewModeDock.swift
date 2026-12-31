@@ -10,9 +10,9 @@ struct RemoteBrowserViewModeDock: View {
     @Environment(\.locale) private var locale
     @Environment(\.openURL) private var openURL
     @Bindable var viewModel: RemoteBrowserViewModel
+    let showsStop: Bool
     let onOpenTabsSheet: () -> Void
     let onRequestCloseTab: () -> Void
-    let onEmergencyStop: () -> Void
 
     @State private var copiedURL = false
     @State private var showsPersonalTabNotice = false
@@ -105,30 +105,7 @@ struct RemoteBrowserViewModeDock: View {
 
     @ViewBuilder
     private var primaryControls: some View {
-        if viewModel.showsStop {
-            let stopTitle = viewModel.surface.stopLabel(locale: language)
-            Button(action: onEmergencyStop) {
-                HStack(spacing: 6) {
-                    if viewModel.isStopping {
-                        ProgressView().controlSize(.small).tint(.white)
-                    } else {
-                        Image(systemName: "stop.fill").font(.system(size: 11, weight: .semibold))
-                    }
-                    Text(viewModel.isStopping ? t(.stopping) : stopTitle)
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
-                }
-                .foregroundStyle(Color.white)
-                .padding(.horizontal, 14)
-                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                .background(palette.stopActionFill.color, in: RoundedRectangle(cornerRadius: controlRadius, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: controlRadius, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .disabled(viewModel.isStopping)
-            .accessibilityLabel(stopTitle)
-            .fixedSize()
-        }
+        if showsStop { RemoteBrowserStopButton(viewModel: viewModel) }
         if viewModel.showsTakeControl {
             let enabled = viewModel.canTakeControl
             Button {
@@ -192,5 +169,38 @@ struct RemoteBrowserViewModeDock: View {
             .accessibilityIdentifier("remote-browser-dock-close-tab")
             .fixedSize()
         }
+    }
+}
+
+/// Ends all agent control on that computer.
+struct RemoteBrowserStopButton: View {
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
+    let viewModel: RemoteBrowserViewModel
+
+    var body: some View {
+        let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let title = viewModel.surface.stopLabel(locale: language)
+        Button { Task { await viewModel.emergencyStop() } } label: {
+            HStack(spacing: 6) {
+                if viewModel.isStopping {
+                    ProgressView().controlSize(.small).tint(.white)
+                } else {
+                    Image(systemName: "stop.fill").font(.system(size: 11, weight: .semibold))
+                }
+                Text(viewModel.isStopping ? RemoteBrowserL10n.string(.stopping, locale: language) : title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(Color.white)
+            .padding(.horizontal, 14)
+            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            .background(palette.stopActionFill.color, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(viewModel.isStopping)
+        .accessibilityLabel(title)
+        .fixedSize()
     }
 }

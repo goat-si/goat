@@ -3,9 +3,11 @@ import { CLOSED_THREADS_KEPT } from '@goat2/client'
 import type { HostClient } from "../host/client.ts";
 import type { HostSnapshot } from "@goat2/client";
 import { emptyState, emptyThread } from '../host/store.ts'
-import { blankCard, item } from '../host/fakeHost.ts'
+import { blankCard, item, line } from '../host/fakeHost.ts'
+import { stopTarget } from './stopAgents.ts'
+import { findAgentEntry } from './workflowAgents.ts'
 import type { NativeAgentRecord } from './model.ts'
-import { getAgentProjectionStore } from './projectionStore.ts'
+import { getAgentProjectionStore, nativeHistoryRange } from './projectionStore.ts'
 
 function fixture() {
   let snapshot = { state: { ...emptyState(), cardsCaughtUp: true, threads: { p: { ...emptyThread('p', 'sub'), caughtUp: true, cursor: { epoch: 'e', seq: 1 } } } }, connection: 'open', fromCache: false, outbox: [], demo: null } as HostSnapshot
@@ -75,14 +77,78 @@ describe('agent projection store', () => {
     expect(store.getSnapshot().complete).toBe(false)
     change({ ...view, nativeAgents: [] })
     expect(store.getSnapshot().entries).toHaveLength(0)
+    const late = { ...agent, firstSeq: 4, lastSeq: 4 }
+    const tail = { ...view, nativeAgents: [late], lines: [{ v: 1 as const, at: agent.lastAt, type: 'run.finished' as const, outcome: 'completed' as const, runId: 'r', seq: 5 }] }
+    change({ ...tail, lines: [{ ...tail.lines[0]!, seq: 4 }, ...tail.lines] })
+    const token = store.getRecoveryGeneration()!
+    store.setRecoveredHistory({ epoch: 'e', entries: new Map(), truncatedCount: 0, complete: true }, token)
+    change(tail)
+    expect(nativeHistoryRange(tail)).toMatchObject({ first: 4, before: 5 })
+    expect(store.getSnapshot().complete).toBe(false)
+    const trimmed = { ...tail, nativeAgentsFrom: 2, nativeAgentsTruncated: 1 }
+    change({ ...trimmed, lines: [line(4, agent.lastAt, { type: 'item.completed', runId: 'r', engineLocator: null, item: live }), ...tail.lines] })
+    store.setRecoveredHistory({ epoch: 'e', entries: new Map(), truncatedCount: 0, complete: true }, store.getRecoveryGeneration()!)
+    expect(store.getSnapshot().complete).toBe(true)
+    change(trimmed)
+    expect(store.getSnapshot().complete).toBe(false)
     off()
+  })
+  it('keeps the registry identity from the first live item to timeline selection and Stop', () => {
+    vi.useFakeTimers()
+    const f = fixture(), state = f.get().state, at = '2026-11-30T00:00:00Z'
+    const driver = { acpRegistry: { agentId: 'example' } }
+    const live = { ...item('p', 'r', 'i', at, { type: 'subagent', origin: 'provider_native', driver: 'acpRegistry', subagentId: 's', providerInstanceId: 'p', childThreadId: null, prompt: 'Review', result: null }), status: 'running' as const }
+    const work = { taskId: 's', itemId: 'i', driver, kind: 'subagent' as const, runId: 'r', status: 'running' as const, startedAt: at, updatedAt: at }
+    const view = { ...state.threads.p!, running: { i: live }, liveWork: { revision: 1, total: 1, items: [work] } }
+    f.change({ ...f.get(), state: { ...state, threads: { p: view } } })
+    const store = getAgentProjectionStore(f.client, 'p'), off = store.subscribe(() => {})
+    const { entries } = store.getSnapshot()
+    expect(entries).toHaveLength(1)
+    expect(findAgentEntry(entries, 'native:p:acpRegistry:s')).toMatchObject({ task: 'Review', driver: JSON.stringify(driver) })
+    expect(stopTarget(entries[0]!)).toEqual({ kind: 'native', driver, expectedRunId: 'r', subagentId: 's' })
+    f.change({ ...f.get(), state: { ...state, threads: { p: { ...view, liveWork: null, endingWork: [work] } } } })
+    vi.advanceTimersByTime(1000)
+    expect(store.getSnapshot().entries).toMatchObject([{ task: 'Review', canStop: false, driver: JSON.stringify(driver) }])
+    const done = line(2, at, { type: 'item.completed', runId: 'r', engineLocator: null, item: { ...live, status: 'completed' } })
+    f.change({ ...f.get(), state: { ...state, threads: { p: { ...view, running: {}, lines: [done] } } } })
+    vi.advanceTimersByTime(1000)
+    expect(findAgentEntry(store.getSnapshot().entries, entries[0]!.key)).toMatchObject({ registryDriver: driver, lifecycle: 'done' })
+    f.change({ ...f.get(), state: { ...state, threads: { p: { ...view, running: {}, liveWork: null, lines: [done] } } } })
+    vi.advanceTimersByTime(1000)
+    expect(findAgentEntry(store.getSnapshot().entries, entries[0]!.key)).toMatchObject({ itemId: 'i', lifecycle: 'done', canStop: false })
+    const stored = { ...record, driver: 'acpRegistry', status: 'completed', lastSeq: 2, runId: 'r' }
+    store.setRecoveredHistory({ epoch: 'e', entries: new Map([['n', stored]]), complete: true, truncatedCount: 0 }, store.getRecoveryGeneration()!)
+    expect(store.getSnapshot().entries.map(e => e.key)).toEqual([entries[0]!.key])
+    f.change({ ...f.get(), state: { ...state, threads: { p: { ...view, running: {}, liveWork: null, lines: [done], resetCount: 1 } } } })
+    expect(findAgentEntry(store.getSnapshot().entries, entries[0]!.key)).toBeUndefined()
+    off()
+  })
+  it('reconciles delegated workers when the fleet first identifies this machine', () => {
+    vi.useFakeTimers()
+    const f = fixture()
+    let publish!: Parameters<typeof f.client.watchFleetSummary>[0]
+    const stop = vi.fn()
+    Object.assign(f.client, { watchFleetSummary(cb: typeof publish) { publish = cb; return stop } })
+    const base = blankCard('p', 'user', 'P', '2026-11-30T00:00:00Z', { botId: null, parent: null, model: 'm', cwd: '/' })
+    const remote = { ...base, id: 'remote', machine: { nodeId: 'peer', name: 'Peer' }, launchedBy: { threadId: 'p', kind: 'launch' as const, via: 'delegate_task' as const, environmentId: 'local', environmentLabel: 'Local', threadTitle: 'P' } }
+    f.change({ ...f.get(), state: { ...f.get().state, cards: { p: base, remote } } })
+    const store = getAgentProjectionStore(f.client, 'p'), off = store.subscribe(() => {})
+    expect(store.getSnapshot().entries).toHaveLength(0)
+    publish({ snapshot: { machines: [{ status: { machine: { nodeId: 'local' } } }] } } as never)
+    vi.advanceTimersByTime(1000)
+    expect(store.getSnapshot().entries[0]?.childThreadId).toBe('remote')
+    off()
+    expect(stop).toHaveBeenCalledOnce()
   })
   it('shares a controller and publishes the latest of 30 changes once per second', () => {
     vi.useFakeTimers(); vi.setSystemTime(0)
     const f = fixture(), store = getAgentProjectionStore(f.client, 'p'), listener = vi.fn()
     expect(getAgentProjectionStore(f.client, 'p')).toBe(store)
     const off = store.subscribe(listener), first = store.getSnapshot()
-    for (let i = 0; i < 30; i++) f.change({ ...f.get(), fromCache: i === 29 })
+    const graph = vi.fn(), stopGraph = store.subscribeGraphCards(graph), before = store.getGraphCards()
+    for (let i = 0; i < 30; i++) f.change({ ...f.get(), fromCache: i === 29, state: { ...f.get().state, cards: {} } })
+    expect(store.getGraphCards()).toBe(before)
+    expect(graph).not.toHaveBeenCalled()
     expect(store.getSnapshot()).toBe(first)
     expect(listener).toHaveBeenCalledTimes(1)
     expect(vi.getTimerCount()).toBe(1)
@@ -90,6 +156,13 @@ describe('agent projection store', () => {
     expect(listener).toHaveBeenCalledTimes(2)
     expect(store.getSnapshot().stale).toBe(true)
     expect(store.getSnapshot().sourceRevision).toBe(first.sourceRevision + 1)
+    expect(store.getGraphCards()).toBe(f.get().state.cards)
+    expect(graph).toHaveBeenCalledOnce()
+    f.change({ ...f.get(), state: { ...f.get().state, cards: {} } })
+    vi.advanceTimersByTime(1000)
+    expect(graph).toHaveBeenCalledTimes(2)
+    expect(listener).toHaveBeenCalledTimes(2)
+    stopGraph()
     f.change({ ...f.get(), fromCache: false })
     off()
     expect(vi.getTimerCount()).toBe(0)

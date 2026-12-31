@@ -335,11 +335,7 @@ async fn the_setting_decides_what_real_captures_hide() {
             "sandbox allow-scripts".to_owned(),
         )];
         match path {
-            "/frame" => (
-                "text/html".to_owned(),
-                Vec::new(),
-                "<html><body style=\"margin:0;background:#0000ff\">framed-90ce31</body></html>".to_owned(),
-            ),
+            "/frame" => html_reply("<html><body style=\"margin:0;background:#0000ff\">framed-90ce31</body></html>"),
             "/same" => (
                 "text/html".to_owned(),
                 Vec::new(),

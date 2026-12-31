@@ -23,6 +23,7 @@
 //!   the group (the job on Windows) is killed and the subprocess reaped. Cancelling
 //!   [`SharedMcpStdioPool::shutdown`] does not stop this, and overlapping calls all wait for it.
 
+mod notify;
 mod secret_env;
 mod spec;
 mod teardown;

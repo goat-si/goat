@@ -41,7 +41,7 @@ fun isKeyboardOverWindow(): Boolean {
 /**
  * Lays [content] full height and floats [dock] over its bottom edge, so lists scroll beneath the
  * dock; [content] receives the bottom padding the dock covers. The dock is removed while the
- * keyboard is up, and [showDock] hides it on screens that have none.
+ * keyboard is up unless that is for a field of the dock ([overKeyboard]), and [showDock] hides it on screens that have none.
  *
  * Mirrors the iOS phone shell (`WorkspaceShellView.swift:153-179`): the dock sits in a bottom
  * safe-area inset with 14pt side and 6pt vertical padding, without a backing, and is not shown while
@@ -59,12 +59,13 @@ fun GoatFloatingDockLayout(
     dock: @Composable () -> Unit,
     modifier: Modifier = Modifier,
     showDock: Boolean = true,
+    overKeyboard: Boolean = false,
     content: @Composable (contentPadding: PaddingValues) -> Unit,
 ) {
     var consumed by remember { mutableStateOf(WindowInsets(0, 0, 0, 0)) }
     val navigationBars = WindowInsets.navigationBars
     val ime = WindowInsets.ime
-    val dockVisible = showDock && !isKeyboardOverWindow()
+    val dockVisible = showDock && (overKeyboard || !isKeyboardOverWindow())
     SubcomposeLayout(modifier = modifier.onConsumedWindowInsetsChanged { consumed = it }) { constraints ->
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
         val dockPlaceables = if (dockVisible) {
@@ -72,7 +73,7 @@ fun GoatFloatingDockLayout(
                 Box(
                     modifier = Modifier
                         // Raw insets: windowInsetsPadding subtracts ancestor consumption itself.
-                        .windowInsetsPadding(navigationBars.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                        .windowInsetsPadding((if (overKeyboard) navigationBars.union(ime) else navigationBars).only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
                         .padding(horizontal = GoatLayout.DockHorizontalInset, vertical = GoatLayout.DockVerticalInset),
                 ) { dock() }
             }.map { it.measure(loose) }

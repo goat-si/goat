@@ -4,7 +4,7 @@
 // this file (entryIsolation.ts), so they ride the threads route chunk, which main.tsx loads before the first render of a
 // threads start (app/workspaceRoutes.tsx): that first frame draws them as before, and a bots start no longer parses them.
 import type * as Api from "./surfaces.types.ts";
-import { V1AgentsDetailsSection as AgentsDetailsSection } from "./agents/V1AgentsDetailsSection.tsx";
+import { lazy } from "react";
 import { V1StartedThreadCanvas as StartedThreadCanvas, V1StartedThreadDetailsProvider as StartedThreadDetailsProvider, V1ThreadDetailsPopover as ThreadDetailsPopover } from "./details/V1ThreadDetailsPopover.tsx";
 import { V1SideChatCloseConfirm as SideChatCloseConfirm, V1SideChatSurface as SideChatSurface, V1SideChatToggle as SideChatToggle } from "./sideChat/V1SideChatSurface.tsx";
 import { prepareThreadShells as prepareShells } from "./sidebar/cardShell.ts";
@@ -26,4 +26,5 @@ export const V1SideChatCloseConfirm: typeof Api.V1SideChatCloseConfirm = SideCha
 export const V1StartedThreadCanvas: typeof Api.V1StartedThreadCanvas = StartedThreadCanvas;
 export const V1StartedThreadDetailsProvider: typeof Api.V1StartedThreadDetailsProvider = StartedThreadDetailsProvider;
 export const V1ThreadDetailsPopover: typeof Api.V1ThreadDetailsPopover = ThreadDetailsPopover;
-export const V1AgentsDetailsSection: typeof Api.V1AgentsDetailsSection = AgentsDetailsSection;
+export const V1AgentsDetailsSection: typeof Api.V1AgentsDetailsSection = lazy(() =>
+  import("./agents/V1AgentsDetailsSection.tsx").then(m => ({ default: m.V1AgentsDetailsSection })));

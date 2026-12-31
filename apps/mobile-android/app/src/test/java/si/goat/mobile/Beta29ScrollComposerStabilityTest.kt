@@ -1,4 +1,5 @@
 package si.goat.mobile
+// discipline-allow: test-bloat-ratio The Android 14 capture session, real image surface and thread rendering share this activity harness across production modules.
 
 import si.goat.mobile.features.threads.detail.LocalThreadProjectionDispatcher
 import si.goat.mobile.features.threads.detail.ThreadOpenStore
@@ -11,9 +12,16 @@ import androidx.compose.runtime.key
 import android.os.Looper
 import android.view.Choreographer
 import android.view.View
+import android.graphics.Bitmap
+import android.graphics.PixelFormat
+import android.graphics.Point
+import android.graphics.Rect
+import android.media.ImageReader
+import android.os.CancellationSignal
+import android.view.ScrollCaptureTarget
+import android.view.ScrollCaptureSession
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
-import androidx.activity.compose.setContent
 import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.layout.Box
@@ -36,6 +44,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
+import androidx.core.view.drawToBitmap
 import androidx.test.platform.app.InstrumentationRegistry
 import java.time.Duration
 import kotlin.random.Random
@@ -45,6 +54,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -54,9 +64,15 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.app.MainActivity
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.features.inbox.InboxQueueClient
+import si.goat.mobile.features.inbox.InboxQueueItem
+import si.goat.mobile.features.inbox.InboxQueueKind
+import si.goat.mobile.features.inbox.InboxQueueSnapshot
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.richcontent.LocalRichContentScope
@@ -65,8 +81,15 @@ import si.goat.mobile.features.threads.ComposerAttachment
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.OutboxMessageItem
 import si.goat.mobile.features.threads.OutboxStatus
+import si.goat.mobile.features.threads.PendingApproval
+import si.goat.mobile.features.threads.ProviderRequestKind
+import si.goat.mobile.features.threads.detail.ThreadPendingApprovalCard
+import si.goat.mobile.features.threads.resolveApprovalPresentation
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadFeedActivity
+import si.goat.mobile.features.threads.ThreadFeedItemKind
+import si.goat.mobile.features.threads.ThreadFeedLifecycle
 import si.goat.mobile.features.threads.ThreadFeedMessage
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ToolCallPayload
@@ -150,7 +173,7 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
 
     // ---- The whole screen ----
 
-    private class RunningClient(thread: ThreadDetailSnapshot, private val base: PreviewGoatCoreClient = PreviewGoatCoreClient()) : GoatCoreClient by base {
+    private open class RunningClient(thread: ThreadDetailSnapshot, private val base: PreviewGoatCoreClient = PreviewGoatCoreClient()) : GoatCoreClient by base {
         val thread = MutableStateFlow<ThreadDetailSnapshot?>(thread)
         val streaming = MutableStateFlow("")
         override fun threadKey(environmentId: String, threadId: String) = HostScopedThreadId.format(environmentId, threadId)
@@ -181,11 +204,152 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
         ThreadDetailScreen(threadId = rawThread, coreClient = client, onNavigateBack = null, draftStore = drafts, threadRef = GoatThreadRef(env, rawThread))
     }, verify)
 
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun onlyFilesForThePersonShowInTheThread() {
+        val summary = "Checked the release branches and their latest builds."
+        val report = "<remote_reports>\nReport 1 from thread \"Build review\" on \"Studio\" [\"review\"]: progress\n> $summary\n</remote_reports>"
+        fun input(seq: Int, source: String, name: String, body: String, mime: String = "application/json") =
+            accepted(seq, name, "", from = source, extra = ""","attachments":[{"id":"$name","name":"$name","mimeType":"$mime","sizeBytes":79872}]""")
+                .let { JSONObject(it).put("text", body).toString() }
+        val page = load(listOf(
+            input(1, "user", "branches.json", "Check these branches and send me the results."), started(2, "review", "branches.json"),
+            input(3, "child", "internal-checks.json", report),
+            """{"seq":4,"type":"item.completed","runId":"review","item":{"id":"answer","type":"assistant_message","text":"Here are the checks for the release.","attachments":[{"id":"results","name":"results.json","mimeType":"application/json","sizeBytes":79872}]}}""",
+        ), "review", streaming = true).copy(threadId = "review", title = "Release review")
+        for (dark in listOf(false, true)) stage({ GoatNativeTheme(darkTheme = dark) {
+            ThreadDetailScreen("review", remember { RunningClient(page) }, onNavigateBack = {}, threadRef = GoatThreadRef(env, "review"))
+        } }) {
+            val theme = if (dark) "dark" else "light"
+            val file = java.io.File("build/outputs/thread-reports").apply { mkdirs() }.resolve("android-headless-$theme.png")
+            file.outputStream().use { check(window.drawToBitmap().compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            assertTrue(has(summary) && has("branches.json") && has("results.json"))
+            assertTrue("Internal report attachments must stay off the timeline", !has("internal-checks.json"))
+        }
+        val pasted = load(listOf(input(1, "user", "pasted.json", report), input(2, "user", "shot.png", "", "image/png")))
+        assertTrue("A photo needs no caption", pasted.items.any { it.kind == ThreadMessageKind.USER && it.attachments.singleOrNull()?.kind == AttachmentKind.IMAGE })
+        screen(RunningClient(pasted)) { assertTrue("A pasted report keeps the person's upload", has("pasted.json")) }
+        val echoed = load(listOf("user", "child").flatMapIndexed { i, source ->
+            val original = input(2 * i + 1, source, "$source.json", report)
+            val echo = JSONObject(original).put("type", "user_message").put("messageId", "$source.json").put("creationSource", "provider")
+            listOf(original, """{"seq":${2 * i + 2},"type":"item.completed","item":$echo}""")
+        })
+        screen(RunningClient(echoed)) { assertTrue(has("user.json") && !has("child.json")) }
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun longScreenshotHandlesFoldingCommandsAndResolvedApprovals() = listOf("during", "before", "approval", "replacement", "sibling", "nested").forEach { scenario ->
+        val early = scenario == "before"
+        val nested = scenario == "nested"
+        val state = LazyListState()
+        val detail = "output\n".repeat(60).trimEnd()
+        val command = ThreadFeedActivity("test", 1, "r1", kind = ThreadFeedItemKind.COMMAND_EXECUTION,
+            lifecycle = ThreadFeedLifecycle.IN_PROGRESS, label = "Running", detail = detail)
+        val client = RunningClient(snapshot(approvals = listOf(PendingApproval("request", ProviderRequestKind.COMMAND, detail = detail))))
+        var expanded by mutableStateOf(true)
+        val capture: Stage.() -> Unit = {
+            val target = captureTarget()
+            val bounds = target.scrollBounds!!
+            val tile = Rect(0, 0, bounds.width(), 80)
+            ImageReader.newInstance(tile.width(), tile.height(), PixelFormat.RGBA_8888, 3).use { reader ->
+                val session = ScrollCaptureSession(reader.surface, bounds, target.positionInWindow)
+                expanded = !early
+                frames(4)
+                target.callback.onScrollCaptureStart(session, CancellationSignal()) {}
+                try {
+                    for (top in listOf(0, tile.height(), -tile.height())) {
+                        expanded = nested || (!early && top == 0)
+                        if (nested && top == tile.height()) state.scrollTo(16)
+                        if (scenario == "approval" && top != 0) client.thread.value = snapshot()
+                        if (scenario == "sibling" && top != 0) client.thread.value = client.thread.value!!.let { it.copy(pendingApprovals = it.pendingApprovals.drop(1)) }
+                        tile.offsetTo(0, top)
+                        frames(4)
+                        if (nested && top != 0) assertTrue("A fresh search selects the nested output", captureTarget().scrollBounds != bounds)
+                        var result: Rect? = null
+                        target.callback.onScrollCaptureImageRequest(session, CancellationSignal(), tile) { result = it }
+                        frames(6)
+                        val visible = !early && (scenario == "during" || top == 0 || scenario == "sibling" || nested)
+                        if (scenario == "replacement" && top != 0) assertEquals(bounds, captureTarget().scrollBounds)
+                        if (scenario == "sibling") assertEquals(bounds, captureTarget().scrollBounds)
+                        assertEquals("$scenario tile at $top", if (visible) tile else Rect(), result)
+                        assertEquals(visible && scenario != "sibling" && (!nested || top != 0), has(detail))
+                    }
+                } finally {
+                    target.callback.onScrollCaptureEnd {}
+                    frames(3)
+                }
+                assertEquals("Only the unchanged output remains", nested, has(detail))
+            }
+        }
+        if (scenario == "replacement") stage({
+            val next = PendingApproval("request-$expanded", ProviderRequestKind.COMMAND, detail = if (expanded) detail else detail.replaceFirst("output", "line"))
+            key(next.requestId) { ThreadPendingApprovalCard(next, resolveApprovalPresentation(next), true, false, false, {}) }
+        }, capture)
+        else if (scenario == "sibling") {
+            client.thread.value = running().copy(pendingApprovals = List(4) { PendingApproval("request-$it", ProviderRequestKind.COMMAND, detail = "Read $it") })
+            screen(client, capture)
+        } else if (scenario == "approval") screen(client, capture)
+        else feed(state, {
+            val work = ThreadFeedRow.WorkRow("work", command, expanded = expanded)
+            if (nested) List(16) { user("old-$it") } + work + List(16) { user("new-$it") } else listOf(work)
+        }, capture)
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun childQuestionsCanDisappearWhileTheOuterSlotWaitsToDraw() {
+        val base = PreviewGoatCoreClient()
+        val worker = ThreadSummary("$env::worker", "Builder", "", "Mac", "now", environmentId = env, parentThreadId = rawThread)
+        val client = object : RunningClient(snapshot(), base), InboxQueueClient by base {
+            override val workspace = MutableStateFlow(base.workspace.value.copy(threads = listOf(worker)))
+        }
+        val questions = InboxQueueSnapshot(List(8) {
+            InboxQueueItem("q$it", InboxQueueKind.QUESTION, env, "Mac", "Builder", "Question $it", env, "req$it", "worker")
+        })
+        base.setPreviewInboxQueue(questions)
+        screen(client) {
+            for (resolve in listOf(true, false)) {
+                val target = captureTarget()
+                val bounds = target.scrollBounds!!
+                assertEquals("The outer slot occupies 30% of the 891dp screen", 267 * 2, bounds.height())
+                assertTrue(bounds.contains(bounds.centerX(), requireNotNull(topOf("Question 0"))))
+                val tile = Rect(0, 0, bounds.width(), 80)
+                ImageReader.newInstance(tile.width(), tile.height(), PixelFormat.RGBA_8888, 2).use { reader ->
+                    val session = ScrollCaptureSession(reader.surface, bounds, target.positionInWindow)
+                    val results = mutableListOf<Rect>()
+                    val main = Thread.currentThread()
+                    val originalHandler = main.uncaughtExceptionHandler
+                    val failures = mutableListOf<Throwable>()
+                    target.callback.onScrollCaptureStart(session, CancellationSignal()) {}
+                    try {
+                        main.uncaughtExceptionHandler = Thread.UncaughtExceptionHandler { _, problem -> failures.add(problem) }
+                        shadowOf(Looper.getMainLooper()).idle()
+                        target.callback.onScrollCaptureImageRequest(session, CancellationSignal(), tile) { results.add(it) }
+                        if (resolve) base.setPreviewInboxQueue(InboxQueueSnapshot())
+                        frames(6)
+                    } finally {
+                        try {
+                            target.callback.onScrollCaptureEnd {}
+                            frames(3)
+                        } finally {
+                            main.uncaughtExceptionHandler = originalHandler
+                        }
+                    }
+                    failures.firstOrNull()?.let { throw it }
+                    assertEquals(!resolve, has("Question 0"))
+                    assertEquals(listOf(if (resolve) Rect() else tile), results)
+                }
+                if (resolve) {
+                    base.setPreviewInboxQueue(questions)
+                    frames(6)
+                }
+            }
+        }
+    }
+
     // ---- 3. The composer during tool calls ----
 
     @Test
     fun fiftyToolCallsLeaveTheComposerAndTheHangulAlone() {
-        val client = RunningClient(running(10))
+        val client = RunningClient(snapshot(streaming = true).copy(items = items(40).mapIndexed { i, row -> row.copy(isStreaming = i == 0) }))
         screen(client) {
             val keys = keyboard()
             listOf("ㅎ", "하", "한").forEach { keys.setComposingText(it, 1); frames(3) }
@@ -200,7 +364,9 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
                 client.streaming.value += "word "
                 ThreadOpenStore.confirmed(key, 1_000L + step)
                 client.thread.value = client.thread.value!!.let { it.copy(items = listOf(tool(step)) + it.items, unreadBelowCount = step) }
+                val before = captureTarget().scrollBounds
                 frames(1)
+                assertEquals(before, captureTarget().scrollBounds)
             }
             frames(6)
             assertEquals("Compositions of the composer section and of the composer", 0 to 0, section to bar)
@@ -295,6 +461,13 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
 
     @OptIn(ExperimentalComposeUiApi::class)
     private class Stage(private val root: RootForTest, private val scope: CoroutineScope) {
+        val window: View get() = (root as View).rootView
+        fun captureTarget() = buildList<ScrollCaptureTarget> {
+            window.dispatchScrollCaptureSearch(Rect(0, 0, window.width, window.height), Point()) { add(it) }
+        }.single().apply {
+            callback.onScrollCaptureSearch(CancellationSignal()) { scrollBounds = requireNotNull(it).also { r -> check(!r.isEmpty) } }
+        }
+
         fun frames(count: Int) { sample(count) {} }
 
         /**

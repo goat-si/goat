@@ -8,6 +8,7 @@ import {
   subscribeVoicePreferences,
   voiceLocale,
   writeVoicePreferences,
+  type VoicePreferences,
 } from "./voicePreferences.ts";
 
 beforeEach(() => localStorage.clear());
@@ -22,11 +23,13 @@ describe("parseVoicePreferences", () => {
 
   it("keeps each valid field and replaces each invalid one with its default", () => {
     expect(parseVoicePreferences(JSON.stringify({ language: "ja", pushToTalkEnabled: true, transcribeAfterStop: false }))).toEqual({
+      ...DEFAULT_VOICE_PREFERENCES,
       language: "ja",
       pushToTalkEnabled: true,
       transcribeAfterStop: false,
     });
     expect(parseVoicePreferences(JSON.stringify({ language: "ko-KR", pushToTalkEnabled: "yes", transcribeAfterStop: 0 }))).toEqual(DEFAULT_VOICE_PREFERENCES);
+    expect(parseVoicePreferences(JSON.stringify({ shortcut: "alt+f4+x", shortcutMode: "tap" }))).toEqual(DEFAULT_VOICE_PREFERENCES);
     expect(parseVoicePreferences(JSON.stringify({ transcribeAfterStop: false }))).toEqual({ ...DEFAULT_VOICE_PREFERENCES, transcribeAfterStop: false });
   });
 });
@@ -34,9 +37,10 @@ describe("parseVoicePreferences", () => {
 describe("voice preference storage", () => {
   it("reads the defaults from empty storage and round-trips a write", () => {
     expect(readVoicePreferences()).toEqual(DEFAULT_VOICE_PREFERENCES);
-    writeVoicePreferences({ language: "zh", pushToTalkEnabled: true, transcribeAfterStop: false });
-    expect(JSON.parse(localStorage.getItem(VOICE_PREFERENCES_STORAGE_KEY)!)).toEqual({ language: "zh", pushToTalkEnabled: true, transcribeAfterStop: false });
-    expect(readVoicePreferences()).toEqual({ language: "zh", pushToTalkEnabled: true, transcribeAfterStop: false });
+    const chosen: VoicePreferences = { language: "zh", pushToTalkEnabled: true, shortcut: "mod+alt+j", shortcutMode: "toggle", transcribeAfterStop: false };
+    writeVoicePreferences(chosen);
+    expect(JSON.parse(localStorage.getItem(VOICE_PREFERENCES_STORAGE_KEY)!)).toEqual(chosen);
+    expect(readVoicePreferences()).toEqual(chosen);
   });
 
   it("tells subscribers about a write in this tab and a change from another tab, and stops after unsubscribe", () => {

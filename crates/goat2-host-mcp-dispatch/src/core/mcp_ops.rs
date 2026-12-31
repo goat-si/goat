@@ -26,6 +26,7 @@ use goat2_contracts::{
 use goat2_host_kit::output_spill::SavedOutput;
 use goat2_host_ports::brain_deadline::BrainDeadline;
 use goat2_host_ports::core::workspace_data::WorkspaceData as _;
+use goat2_host_ports::mcp::aside_answers::AsideAnswer;
 use goat2_host_ports::remote_symmetry::RemoteRepoMapTarget;
 use serde_json::{Value, json};
 
@@ -306,6 +307,14 @@ impl McpHost for McpSurface {
     }
     fn aside_turn_grant(&self, c: &ClientTokenGrant, turn: &str) -> AsideTurnMatch {
         self.named_aside_turn(c, turn)
+    }
+    fn note_aside_answer(&self, turn: &AsideTurnRef, answer: AsideAnswer) {
+        let (mcp, thread) = (self.mcp_state(), answer.thread.clone());
+        mcp.cell_recovery().note_aside_answer(answer);
+        // The turn ends before its run does, which takes the answers away. After that nothing else would.
+        if !mcp.aside_turns().is_running(turn) {
+            mcp.cell_recovery().end_run(&thread, &turn.run_id);
+        }
     }
     fn aside_turn_open_to(&self, c: &ClientTokenGrant) -> bool {
         self.has_aside_turn_for(c)

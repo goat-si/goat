@@ -298,6 +298,14 @@ impl WsBridge {
         Some(code)
     }
 
+    /// Whether a code that still works waits for a browser.
+    pub fn code_waits(&self) -> bool {
+        let armed = lock(&self.code);
+        armed
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() <= CODE_TTL)
+    }
+
     /// Spends the code on one CPace run. `start` is the browser's session id (16 bytes) and share. Answers with this
     /// host's share and Noise key, and the psk that only a browser with the same code can also have.
     pub fn answer_pairing(

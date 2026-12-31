@@ -1,12 +1,12 @@
 //! Unit tests for E1 shared `direct_cdp` abstractions: `CdpTransport`, `TabLifecycleAdapter`,
 //! COOP `Reattaching` vs permanent detach, `-32000` upload mapping, and fixed 8-char AX password masking.
 
+use crate::direct_cdp::test_support::browser_policy;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use goat2_contracts::screen_relay::ScreenBrowserPolicy;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
@@ -783,12 +783,7 @@ async fn review_r1_p1_2_3_4_5a_user_in_control_user_owned_close_oopif_upload_and
     let port = DirectCdpTabPort::from_browser(
         browser.clone(),
         DirectCdpConfig::for_host(None, None),
-        ScreenBrowserPolicy {
-            generation: 1,
-            agent_access: true,
-            blocked_browser_hosts: Vec::new(),
-            capture_redaction: None,
-        },
+        browser_policy(1, &[]),
     )
     .await;
 
@@ -917,12 +912,7 @@ async fn a_screenshot_that_times_out_is_tried_twice_at_most() {
             ExternalTab::review_fixture(true),
         )
         .await;
-        let policy = ScreenBrowserPolicy {
-            generation: 1,
-            agent_access: true,
-            blocked_browser_hosts: Vec::new(),
-            capture_redaction: None,
-        };
+        let policy = browser_policy(1, &[]);
         let config = DirectCdpConfig::for_host(None, None);
         let port = DirectCdpTabPort::from_browser(browser, config, policy).await;
         let request = json!({"op": "screenshot", "tabRef": {"threadId": "thr-r1", "tabId": "tab-ext-r1", "generation": 1}});

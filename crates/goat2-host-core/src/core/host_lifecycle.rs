@@ -21,6 +21,8 @@ impl Host {
             .set_label_resolver(Arc::new(HostMemoryLabels(Arc::downgrade(&self.inner))));
         self.start_worktree_adoption();
         let started = Instant::now();
+        // Before the recovery, which new runs wait for: the first of them mostly finds the result.
+        self.spawn_sandbox_probe();
         // Capture whether this data dir already held persisted threads BEFORE `load_bots` creates
         // the built-in bot thread on a brand-new host, so a fresh host never performs unnecessary
         // terminal-daemon IPC while every restarted host runs startup orphan terminal reaping.
@@ -75,7 +77,6 @@ impl Host {
         self.spawn_pressure_monitor();
         self.spawn_route_monitor();
         self.spawn_fleet_work();
-        self.spawn_sandbox_probe();
         self.spawn_upload_sweep();
         self.spawn_google_purge_resume();
         crate::bot::capabilities::install_vault_policy(self);

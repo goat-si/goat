@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w4c_handoff_solve">Решить в браузере</string>
+    <string name="w4c_handoff_done">Готово, продолжить работу агента</string>
+    <string name="w4c_need_captcha">Капча</string>
+    <string name="w4c_need_sign_in">Вход</string>
+    <string name="w4c_need_two_factor">Код подтверждения</string>
+    <string name="w4c_need_payment">Оплата</string>
+</resources>

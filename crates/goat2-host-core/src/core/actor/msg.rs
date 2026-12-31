@@ -90,6 +90,8 @@ pub enum QueueEdit {
         input_id: InputId,
         text: String,
         expected_queue_revision: Option<u64>,
+        /// The words may not be those of this machine's owner.
+        is_outside: bool,
     },
     Cancel {
         input_id: InputId,

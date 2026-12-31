@@ -7,7 +7,6 @@ import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
 import { RotateCcwIcon } from "../components/solar";
 import { useTextSecretCheck } from "../composer/useTextSecretCheck.tsx";
-import { useStableCallback } from "../lib/useLatest.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { keptPlace, unlessChanged, useKeptText } from "../ui-state/keptText.ts";
 import { previewCheckpointRestore, type CheckpointPreview } from "../state/checkpointPlanRestore.ts";
@@ -64,7 +63,6 @@ export function UserMessageInlineEditor({
   const filesReady = !withFiles || (plan !== null && !plan.restoreBlocked);
   const idle = !isWorking && !busy;
   const canSend = idle && filesReady && text.trim().length > 0;
-  const { bar: keyBar, box, changed, send: sendChecked } = useTextSecretCheck({ text, setText, disabled: !(idle && filesReady), destination: request.threadId });
   const canRestoreOnly = idle && filesReady;
 
   const loadPreview = (isStale: boolean) => {
@@ -95,17 +93,18 @@ export function UserMessageInlineEditor({
     if (outcome && outcome.stale) loadPreview(true);
   };
 
-  const confirm = useStableCallback((newText: string) => {
+  const send = () => {
     if (!canSend) return;
     void onConfirm({
-      newText,
+      newText: text,
       ...(withFiles && turn !== null && plan !== null ? { restoreCheckpointTurn: turn, expectedPlanHash: plan.planHash } : {}),
     }).then((outcome) => {
-      if (outcome && outcome.sent) setText(unlessChanged(newText));
+      if (outcome && outcome.sent) setText(unlessChanged(text));
       afterOutcome(outcome);
     });
-  });
-  const send = () => { if (canSend) sendChecked(confirm); };
+  };
+
+  const { bar, box, write, send: sendChecked } = useTextSecretCheck({ text, setText, canSend: () => canSend, send, destination: request.threadId, focusEnd: true });
 
   const restoreOnly = () => {
     if (!canRestoreOnly) return;
@@ -130,7 +129,7 @@ export function UserMessageInlineEditor({
         cancel();
       }}
     >
-      {keyBar}
+      {bar}
       <textarea
         ref={box}
         aria-label={tr("editFromHere.editorLabel")}
@@ -138,15 +137,12 @@ export function UserMessageInlineEditor({
         rows={2}
         disabled={busy}
         value={text}
-        onChange={(event) => {
-          changed();
-          setText(event.target.value);
-        }}
+        onChange={(event) => write(event.target.value)}
         onKeyDown={(event) => {
           if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
           if (isImeComposingEvent(event.nativeEvent)) return;
           event.preventDefault();
-          send();
+          if (canSend) sendChecked();
         }}
         className="field-sizing-content max-h-72 min-h-12 w-full resize-none bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-60"
       />
@@ -186,7 +182,7 @@ export function UserMessageInlineEditor({
           <Button type="button" size="xs" variant="ghost" className={actionClass} disabled={busy} data-user-message-cancel="" onClick={cancel}>
             {tr("rollback.dialog.cancel")}
           </Button>
-          <Button type="button" size="xs" variant="default" className={actionClass} disabled={!canSend} data-user-message-resend="" onClick={send}>
+          <Button type="button" size="xs" variant="default" className={actionClass} disabled={!canSend} data-user-message-resend="" onClick={() => sendChecked()}>
             {busy ? tr("rollback.branch.sending") : tr(withFiles ? "editFromHere.restoreAndResend" : "editFromHere.resend")}
           </Button>
         </div>

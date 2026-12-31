@@ -87,13 +87,19 @@ impl ManagedSecretsVault {
             match &item {
                 Some(item) => {
                     unlocked.allow_items()?;
-                    unlocked.replace_record(
+                    let was_item = self.core.is_item(&record)?;
+                    let saved = unlocked.replace_record(
                         Format::Item,
                         &record,
                         item.to_plain()?.as_slice(),
                         || self.write_index(&index),
                         || self.put_index_back(&before),
-                    )?;
+                    );
+                    // The first item of an entry stays after some errors.
+                    if saved.is_err() && !was_item && self.core.is_item(&record)? {
+                        self.record_change(VaultAuditAction::Changed, &entry.id);
+                    }
+                    saved?;
                 }
                 None => self.write_index(&index)?,
             }

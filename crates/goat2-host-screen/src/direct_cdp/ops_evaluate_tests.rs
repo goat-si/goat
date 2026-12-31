@@ -11,23 +11,19 @@ async fn evaluate_reports_values_cut_at_the_depth_cap() {
     let tab = open(&port, &server.url("/")).await;
     let deep =
         "(() => { let v = 'leaf'; for (let i = 0; i < 30; i++) v = { next: v }; return v; })()";
-    let (_, value) = ok_parts(
-        send(
-            &port,
-            json!({"op": "evaluate", "tabRef": tab, "expression": deep}),
-        )
-        .await,
-    );
+    let (_, value) = answered(
+        &port,
+        json!({"op": "evaluate", "tabRef": tab, "expression": deep}),
+    )
+    .await;
     let value = value.unwrap();
     assert_eq!(value["truncated"], json!(true), "{value}");
     assert_eq!(value["omittedValues"], json!(1), "{value}");
-    let (_, whole) = ok_parts(
-        send(
-            &port,
-            json!({"op": "evaluate", "tabRef": tab, "expression": "({ a: [1, 2], b: 'x' })"}),
-        )
-        .await,
-    );
+    let (_, whole) = answered(
+        &port,
+        json!({"op": "evaluate", "tabRef": tab, "expression": "({ a: [1, 2], b: 'x' })"}),
+    )
+    .await;
     let whole = whole.unwrap();
     assert_eq!(whole, json!({"result": {"a": [1, 2], "b": "x"}}), "{whole}");
     port.shutdown().await;
@@ -45,22 +41,18 @@ async fn evaluate_runs_in_the_page_and_redacts_secrets() {
     }))
     .await;
     let tab = open(&port, &server.url("/")).await;
-    let (_, value) = ok_parts(
-        send(
-            &port,
-            json!({"op": "evaluate", "tabRef": tab, "expression": "window.answer + 1"}),
-        )
-        .await,
-    );
+    let (_, value) = answered(
+        &port,
+        json!({"op": "evaluate", "tabRef": tab, "expression": "window.answer + 1"}),
+    )
+    .await;
     assert_eq!(value.unwrap()["result"], 43);
     // The page copied an httpOnly cookie value into a global: the result never shows it.
-    let (_, leaked) = ok_parts(
-        send(
-            &port,
-            json!({"op": "evaluate", "tabRef": tab, "expression": "window.leak"}),
-        )
-        .await,
-    );
+    let (_, leaked) = answered(
+        &port,
+        json!({"op": "evaluate", "tabRef": tab, "expression": "window.leak"}),
+    )
+    .await;
     let leaked = leaked.unwrap().to_string();
     assert!(!leaked.contains("Zq81vXw2Lk9pRt5s"), "{leaked}");
     // Reading cookies is refused before anything runs.

@@ -344,11 +344,10 @@ async fn routes_mock_change_abort_and_hold_requests_of_a_real_page() {
     let (_, met) = ok_parts(idle(8_000).await);
     assert_eq!(met.unwrap()["met"], true);
     ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await);
-    let took: f64 = evaluate("String(window.took)".to_owned())
-        .await
-        .parse()
-        .unwrap();
-    assert!(took < 9_000.0, "released early, after {took} ms");
+    // Whole milliseconds: the decimals of a timer can pass for a card number, which is masked.
+    let took = evaluate("String(Math.round(window.took))".to_owned()).await;
+    let took: u64 = took.parse().unwrap();
+    assert!(took < 9_000, "released early, after {took} ms");
     port.shutdown().await;
 }
 

@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use goat2_engine_api::spawn_guard::create_locked;
+use serde_json::{Map, Value};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
@@ -560,11 +561,19 @@ impl StderrLineParser {
         let id = call
             .id
             .unwrap_or_else(|| format!("cli-tool-{}", self.calls));
-        self.batch.call(id.clone(), call.name.clone());
+        let shown = call.fields.as_ref().map(cli_args::shortened);
+        // A change of a file is made from what was written, not from what the row shows.
+        let fields = call.fields.and_then(cli_args::bounded).unwrap_or_default();
+        self.batch.call(id.clone(), call.name.clone(), fields);
+        let printed = match call.name.as_str() {
+            "bash" => call.args.trim().to_owned(),
+            _ => cli_args::without_data(call.args.trim()),
+        };
         CliStreamEvent::ToolStart {
             id,
             name: call.name,
-            args_preview: BoundedText::arguments(call.args.trim()),
+            args_preview: BoundedText::arguments(&printed),
+            fields: shown.and_then(cli_args::bounded),
         }
     }
 
@@ -582,6 +591,7 @@ impl StderrLineParser {
                 name: name.to_owned(),
                 args: args.trim_end().trim_end_matches(')').to_owned(),
                 id: None,
+                fields: None,
             })];
         }
         lines
@@ -609,6 +619,7 @@ struct PrintedCall {
     name: String,
     args: String,
     id: Option<String>,
+    fields: Option<Map<String, Value>>,
 }
 
 /// The call that ends with this text. With "loose", an id is enough where the arguments do not parse.
@@ -618,10 +629,12 @@ fn complete_call(text: &str, loose: bool) -> Option<PrintedCall> {
         Some((args, id)) => (args, Some(id.to_owned())),
         None => (rest.strip_suffix(')')?, None),
     };
-    ((loose && id.is_some()) || cli_args::parse(args).is_some()).then(|| PrintedCall {
+    let fields = cli_args::parse(args);
+    ((loose && id.is_some()) || fields.is_some()).then(|| PrintedCall {
         name: name.to_owned(),
         args: args.to_owned(),
         id,
+        fields,
     })
 }
 
@@ -658,6 +671,8 @@ fn is_name_char(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     /// The events of printed text, in which "|" starts a write and a form feed is a pause before one.
@@ -683,7 +698,7 @@ mod tests {
         for event in feed(text) {
             match event {
                 CliStreamEvent::ToolStart { id, name, .. } => tools.push((id, name, None)),
-                CliStreamEvent::ToolResult { id, output } => {
+                CliStreamEvent::ToolResult { id, output, .. } => {
                     tools.iter_mut().find(|t| t.0 == id).expect("started").2 = Some(output);
                 }
                 _ => {}
@@ -873,10 +888,87 @@ mod tests {
             "       'EOF',\n     edits: [ { old: -1.5, new: null }, ... 2 more items ]) [t_1]\n > ok\n",
         );
         let events = feed(long);
-        assert!(
-            matches!(&events[0], CliStreamEvent::ToolStart { id, args_preview, .. }
-            if id == "t_1" && args_preview.starts_with("title: 'It") && args_preview.ends_with(']'))
+        let update = crate::cli::cli_event_to_acp_update(&events[0]).expect("update");
+        let input = json!({
+            "title": "It's (open", "command": "cat <<'EOF'\na)\nEOF",
+            "edits": [{ "old": -1.5, "new": null }, "… 2 more items"]
+        });
+        assert_eq!(
+            (&update["toolCallId"], &update["kind"]),
+            (&json!("t_1"), &json!("execute"))
         );
+        assert_eq!(update["rawInput"], input);
+        // The row has the title the agent gave.
+        for (call, title) in [
+            ("repl(title: 'Show it', code: '')", "Repl: Show it"),
+            ("bash(title: 'List', command: 'ls')", "bash"),
+            ("search_tools(query: 'files')", "Searched tools: files"),
+            (
+                &format!("edit_file(path: '/{}/a.txt/', edits: [])", "w".repeat(130)),
+                "Edit a.txt",
+            ),
+            ("websearch(query: 'a', queries: [ 'b' ])", "websearch"),
+            ("webfetch(url: 'a', prompt: 'b')", "webfetch"),
+        ] {
+            let events = feed(&format!("\n{call} [t_3]\n"));
+            let update = crate::cli::cli_event_to_acp_update(&events[0]).expect("update");
+            let name = call.split('(').next();
+            assert_eq!(
+                (update["title"].as_str(), update["name"].as_str()),
+                (Some(title), name)
+            );
+            assert!(update["kind"] != "search" && update["kind"] != "fetch");
+        }
+        let url = format!("'data:image/png;base64,{}=='", "A".repeat(66));
+        let short = "'data:image/png;base64,... (49 bytes)'";
+        assert_eq!(cli_args::without_data(&url), short);
+        let other = url.replace("data:", "see ");
+        assert_eq!(cli_args::without_data(&other), other);
+        // A command is never shortened or lost.
+        for (args, command) in [
+            (format!("command: {url}").as_str(), url.trim_matches('\'')),
+            ("command: 'ls', n: NaN", "command: 'ls', n: NaN"),
+            ("cmd: 'ls'", "cmd: 'ls'"),
+        ] {
+            let events = feed(&format!("\nbash({args}) [t_4]\n"));
+            let update = crate::cli::cli_event_to_acp_update(&events[0]).expect("update");
+            assert_eq!(update["rawInput"]["command"], command);
+        }
+        // Only the CLI's own words about this very file make a change of it.
+        let long = "x\\n".repeat(9_000);
+        for row in [
+            "write_file(file_path: '/a', content: 'x\\n\\n') | Successfully wrote '/a' | x\n\n",
+            &format!(
+                "write_file(file_path: '/a', content: {url}) | Successfully wrote '/a' | {}",
+                url.trim_matches('\'')
+            ),
+            "write_file(file_path: '/a', content: 'x') | Successfully wrote '/b' |",
+            "edit_file(path: '/a', edits: [ { oldText: 'o', newText: 'n' } ]) | Successfully replaced 2 block(s) in /a. |",
+            "write_file(file_path: '/a', content: 'x') | EACCES: permission denied, open '/a' |",
+            "write_file(file_path: '/a', content: 'x', tool: 'y') | Successfully wrote '/a' |",
+            &format!("write_file(file_path: '/a', content: '{long}') | Successfully wrote '/a' |"),
+            "edit_file(path: '/a', edits: [ { oldText: 'o', newText: 'n' } ]) | Successfully replaced 1 block(s) in /a. | n\n",
+            "edit_file(path: '/a', edits: [ { oldText: 'a\\n', newText: '' }, { oldText: 'b', newText: 'x' } ]) | Successfully replaced 2 block(s) in /a. | x\n",
+            "edit_file(path: '/a', edits: [ { oldText: 'a', newText: 'b' }, { oldText: 'b', newText: 'a' } ]) | Successfully replaced 2 block(s) in /a. |",
+            "edit_file(path: '/a', edits: [ { oldText: 'a\\n', newText: 'b' } ]) | Successfully replaced 1 block(s) in /a. |",
+            "websearch(query: 'a') | Error: no network |",
+            "webfetch(url: 'a') | Error: a page about errors |",
+            "edit_file(path: '/a', edits: [ { oldText: 'o', newText: 'n' } ]) | Error: edits[0].old_string not found |",
+            "edit_file(path: '/a', edits: [], appendText: 'z') | Successfully appended to /a. | z",
+        ] {
+            let (call, rest) = row.split_once(" | ").expect("result");
+            let (result, new) = rest.split_once(" |").expect("change");
+            let new = new.trim_start_matches(' ');
+            let events = feed(&format!("\n{call} [t_5]\n\n > {result}\n"));
+            let update = crate::cli::cli_event_to_acp_update(&events[1]).expect("update");
+            let changed = update["content"][0]["newText"].as_str();
+            assert_eq!(changed.unwrap_or_default(), new, "{result}");
+            assert_eq!(update["kind"] == "edit", !new.is_empty(), "{result}");
+            let is_error = result.starts_with('E');
+            let has_failed = is_error && !call.starts_with("webfetch");
+            assert_eq!(update["status"] == "failed", has_failed, "{result}");
+            assert_eq!(update["kind"] == "other", is_error, "{result}");
+        }
         assert_eq!(events.len(), 2);
 
         // Prose of a thought and lines that break off are none, and hide nothing that follows.
@@ -902,6 +994,24 @@ mod tests {
                 .iter()
                 .all(|event| format!("{event:?}").len() < 70_000)
         );
+        // Nor does a cut leave a part of a key, which nobody would know as one.
+        let (title, code) = ("- ".repeat(55), " ".repeat(16_380));
+        let key = "AKIA0123456789ABCDEF";
+        let events = feed(&format!(
+            "\nrepl(title: '{title}{key}', code: '{code}{key}') [t_4]\n\n > {}postgres://me:{key}!\n",
+            "x ".repeat(32_760)
+        ));
+        let update = crate::cli::cli_event_to_acp_update(&events[0]).expect("update");
+        let result = crate::cli::cli_event_to_acp_update(&events[1]).expect("result");
+        let output = &result["content"][0]["content"]["text"];
+        for cut in [&update["title"], &update["rawInput"]["code"], output] {
+            assert!(
+                cut.as_str().is_some_and(|cut| cut.contains('…')
+                    && !cut.contains("AKIA")
+                    && !cut.contains("me:")),
+                "{cut}"
+            );
+        }
     }
 
     #[test]
@@ -912,6 +1022,6 @@ mod tests {
         assert!(parser.answer_text().is_empty(), "written before the call");
         parser.pause(true);
         assert!(matches!(&parser.answer_text()[..],
-            [CliStreamEvent::ToolResult { id, output }] if id == "1" && output.is_empty()));
+            [CliStreamEvent::ToolResult { id, output, .. }] if id == "1" && output.is_empty()));
     }
 }

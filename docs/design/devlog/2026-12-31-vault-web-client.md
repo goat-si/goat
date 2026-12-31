@@ -103,7 +103,7 @@ after it. Prompt history kept every sent message in browser storage, also after 
 - A second way to send, such as to the main thread, replaces the first one while the message waits.
 - Sending to the main thread looks at that thread again after the choice. When it takes no message by then, the side chat says why.
 - A private key is replaced from its first line to its END line, whatever stands before the lines, for example in a diff or a comment.
-  Without an END line it goes on as long as the lines have key text. Its time grows with the length of the text only.
+  Without an END line it goes on as long as the lines have key text.
 - A saved key gets a site, prefilled when its shape names one provider. The host stores a host name or an https origin with a port.
 - Names are limited to letters, digits, dots, dashes and underscores, so that `vault:NAME` ends where the name ends.
 - Keys are looked for in the text as it is and without the characters that have no width. Both results are merged at their real places.
@@ -113,11 +113,8 @@ after it. Prompt history kept every sent message in browser storage, also after 
 
 **Known limits.**
 
-- Three plain boxes that reach an agent are not checked yet: a quick steer on a board, the task of a handoff to the cloud, and a typed
-  answer in the Inbox. They can use `useTextSecretCheck.tsx`.
 - The Submit button of a question in the dock is not checked when it is clicked. Enter is.
 - Text inside a collapsed paste, line comments and browser notes that go with a message are not checked again.
-- When a private key has no END line, a last line of fewer than 16 characters can stay.
 - Enter asks about a key also while an upload, a model change or another send is under way. After the choice the text then stays in the
   box and has to be sent again.
 - Hold once keeps a key for the side chat, also when the message then goes to the main thread. No host answers a hold yet.
@@ -130,3 +127,44 @@ joined text, a site that is dropped or not checked, a key in history, a scrub th
 was, an edited message that is not held, a key that goes out because the detector loaded late, and an older attempt that sends as well.
 
 NOT RUN: a live host that saves, holds or scrubs.
+
+## 4. The other text boxes, and private keys in unusual text
+
+2026-12-31, on top of part 3.
+
+**Before.** Three plain boxes sent a key without a question. A private key without an END line kept most of its text in the message when
+something else stood between its lines, and so did one beside a certificate in columns. When a message only mentioned the BEGIN and the END
+line, "Send redacted" also took away the sentences between them.
+
+**Now.**
+
+- A quick steer on a board, the task of a handoff to the cloud and a typed answer to a question or a decision in the Inbox use `useTextSecretCheck.tsx`, as an edited
+  message does. The first line of the task is also the message of a commit that is pushed, so the question comes before the push.
+- The hook asks whether the text can be sent at the click, while the bar waits and right before sending, so the bar never does what the
+  button beside it cannot. The bar goes when anything changes the text.
+- The name of a handoff branch is not made from a text that may hold a key.
+- A board member can run on another machine than the board. A key is saved where the card of that member says it runs. Without a
+  card, with two, or when only a card beside a board of another machine is known, nothing can be saved or held.
+- Without an END line, up to three other lines in a row can stand between the lines of a key. Lines such as `Comment:` do not count.
+- A key ends at the END line of a private key. A certificate beside it does not end it.
+- Words between a mentioned BEGIN and END line stay only when all of them are plain words. A digit, a capital inside a word, or one of
+  `+`, `/` and `=` is enough to replace them, because a key can be written in short groups. In such groups and without an END line a
+  key can stay.
+
+**Known limits.**
+
+- Without an END line, a last line of fewer than 16 characters can stay, and so can key text after more than three other lines or beside
+  a certificate with more text on its line.
+- Without an END line, a long path or hash soon after a mentioned BEGIN line is replaced too.
+- A private key saved from a diff or a comment keeps the marks before its lines, so it does not work as a key.
+- Two private keys of different length side by side: the longer one can keep lines.
+- The shared rule for whole private keys takes very long for a BEGIN line with some thirty short `Comment:` lines and no END line.
+  It is older than this work and belongs to the redaction package.
+- A BEGIN line with unusual spaces is not found. The shared rule looks for ordinary ones.
+- A cloud agent reads no Vault, but the handoff offers Save, as an open cloud session does.
+
+- Other boxes with text that an agent reads later, such as the instructions of a bot or the prompt of a routine, are not checked.
+
+**Proof.** One test for each box through the real component, and the shapes above in the detector suite.
+
+NOT RUN: a real push of a handoff.

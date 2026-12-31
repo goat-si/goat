@@ -24,6 +24,7 @@ const KNOWN: &[&str] = &[
     "agent-downloads",
     "antigravity-tmp",
     "approved-setup-scripts.json",
+    "apps",
     "artifact-ai",
     "artifact-shares",
     "artifacts",
@@ -242,7 +243,19 @@ fn is_known(name: &str) -> bool {
 
 /// Names in [KNOWN] that a person's own folder can have just as well, with what a host keeps in them. Anything else in
 /// them is the person's (private keys, for one).
-const ORDINARY_NAMES: [(&str, &[&str]); 2] = [
+const ORDINARY_NAMES: [(&str, &[&str]); 3] = [
+    (
+        "apps",
+        &[
+            "apps.sqlite",
+            "apps.sqlite-wal",
+            "apps.sqlite-shm",
+            "apps.sqlite-journal",
+            "blobs",
+            "kv",
+            "run",
+        ],
+    ),
     ("keys", &["mcp-lazy.key"]),
     (
         "settings",

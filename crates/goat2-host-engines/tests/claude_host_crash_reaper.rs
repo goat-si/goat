@@ -43,6 +43,7 @@ fn reaper_child() {
             &args[at + 2],
             group,
         );
+        eprintln!("swept");
     }
 }
 
@@ -72,4 +73,13 @@ fn the_reaper_ends_the_claude_command_as_soon_as_its_host_is_sigkilled() {
         std::thread::sleep(Duration::from_millis(25)); // discipline-allow: test-fixed-sleep bounded poll interval inside a deadline loop
     }
     assert_eq!(crash.records_left(), 0, "the swept launch's record stayed");
+    // The reaper has no host to log through, so what it writes to its stderr has to reach a file.
+    let log = crash.data().join("claude-processes/reaper.log");
+    while std::time::Instant::now() < deadline
+        && !std::fs::read_to_string(&log).is_ok_and(|log| log.contains("swept"))
+    {
+        std::thread::sleep(Duration::from_millis(25)); // discipline-allow: test-fixed-sleep bounded poll interval inside a deadline loop
+    }
+    let log = std::fs::read_to_string(&log).unwrap();
+    assert!(log.contains("swept"), "{log}");
 }

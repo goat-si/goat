@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client";
 import type { BotProfile, ProactiveDraft, Project } from "@goat2/contracts-rs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ProactiveDraftModal } from "../bot-home/ProactiveDraftModal.tsx";
+import { NO_CHOICES } from "../cloud-agents/cloudSpawn.ts";
 import { CloudHandoffDialog } from "../cloud-agents/CloudHandoffDialog.tsx";
 import type { HandoffRequest } from "../cloud-agents/cloudHandoffState.ts";
 import { CloudThreadView } from "../cloud-agents/CloudThreadView.tsx";
@@ -194,6 +195,22 @@ it("the task of a handoff to the cloud", async () => {
   await show(null);
   await show(<CloudHandoffDialog client={client} request={request("Another task")} />);
   expect(task()).toBe("Another task");
+});
+
+it("asks about a key in the task of a handoff before anything starts", async () => {
+  const { client, show } = app();
+  const command = vi.spyOn(client, "command");
+  const target = { providerId: "devinCloud", providerInstanceId: "p1", machine: null };
+  const request = { checkout: { cwd: "/repo", machine: null, remoteName: "origin", remoteUrl: null }, target, choices: NO_CHOICES, prompt: "use ghp_abcdefghij1234567890klmnop", title: "T", thread: "t1", without: { remoteUrl: "https://example.com/r.git", branch: "main" }, done: () => {} } as unknown as HandoffRequest;
+  await show(<CloudHandoffDialog client={client} request={request} />);
+  const click = (selector: string) => act(async () => { document.body.querySelector<HTMLButtonElement>(selector)!.click(); await vi.dynamicImportSettled(); });
+  const starts = () => command.mock.calls.map(([body]) => JSON.stringify(body)).filter((body) => body.includes("use "));
+  // The branch is pushed, so its name says nothing of the key.
+  expect(document.body.querySelector("[data-cloud-handoff-branch]")!.textContent).toMatch(/^goat-handoff\/t-\w+$/);
+  await click("[data-cloud-handoff-without]");
+  expect(starts()).toEqual([]);
+  await click('[data-shield-action="redact"]');
+  expect(starts()).toEqual([expect.stringContaining('"use [REDACTED:github-token]"')]);
 });
 
 it("a message to a cloud session", async () => {

@@ -14,7 +14,7 @@ use axum::{Json, Router};
 use goat2_aside_acp::config::AsideAcpConfig;
 use goat2_aside_acp::errors::ERR_AUTH_REQUIRED;
 use serde_json::{Value, json};
-use support::{TestClient, cli_config};
+use support::{TestClient, cli_config, serve};
 use tokio::sync::Mutex;
 
 const TOKEN: &str = "opaque-value-99887766";
@@ -97,21 +97,14 @@ async fn each_upgrade_sends_the_token_in_a_header_and_a_refused_one_asks_for_a_s
             get(upgrade),
         )
         .with_state(Arc::clone(&relay));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
+    let (api_url, server) = serve(app).await;
     let dir = tempfile::tempdir().expect("tempdir");
     let mut client = TestClient::start(AsideAcpConfig {
         api_token: Some(TOKEN.to_owned()),
-        api_url: format!("http://{addr}"),
+        api_url,
         ..cli_config(dir.path(), "nonexistent-aside-cli".into())
     });
-    let (created, _) = client.call("session/new", json!({ "cwd": "" })).await;
-    let session = created["result"]["sessionId"].as_str().expect("session");
+    let session = client.new_session().await;
     let prompt = json!({ "sessionId": session, "prompt": [{ "type": "text", "text": "go" }] });
 
     let (first, _) = client.call("session/prompt", prompt.clone()).await;

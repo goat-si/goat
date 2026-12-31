@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w4c_handoff_solve">Solve in Browser</string>
+    <string name="w4c_handoff_done">Done, Resume Agent</string>
+    <string name="w4c_need_captcha">Captcha</string>
+    <string name="w4c_need_sign_in">Sign-in</string>
+    <string name="w4c_need_two_factor">Verification code</string>
+    <string name="w4c_need_payment">Payment</string>
+</resources>

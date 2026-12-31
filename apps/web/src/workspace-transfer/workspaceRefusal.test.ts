@@ -34,6 +34,10 @@ describe("why the host kept a chat from an AI account", () => {
     expect(kept.question).not.toContain("engine");
     expect(kept.question).toContain("Grok");
     expect(kept.header).toBe("Message not sent");
+    const old = resendUserInput({ ...hold, context: "This AI account cannot receive Google Workspace data. Choose another provider for this chat." }).questions[0]!;
+    expect(old.header).toBe("Message not sent");
+    expect(old.question).toContain("Google Workspace");
+    expect(old.question).not.toContain("engine");
     const failed = resendUserInput({ ...hold, context: "spawn failed" }).questions[0]!;
     expect(failed.question).toBe("The engine could not start. Retry or drop?\n\nspawn failed");
   });

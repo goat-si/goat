@@ -144,22 +144,28 @@ pub(super) async fn handle_thread_side_chat_create(
         .as_deref()
         .map(|k| mcp_command_key(caller, "thread.side_chat.create", k))
         .unwrap_or_else(|| crate::util::new_id("mcp_sidechat"));
-    command_surface(
-        WsHost::command(
-            host,
-            Command::CreateSideChat {
-                machine: None,
-                req_id: crate::util::new_id("mcp"),
-                client_request_id: key,
-                thread_id: card.id,
-                title: args.title,
-                prompt: args.prompt,
-                model_selection: None,
-                context_records: None,
-            },
-        )
-        .await,
-    )
+    let create = Command::CreateSideChat {
+        machine: None,
+        req_id: crate::util::new_id("mcp"),
+        client_request_id: key.clone(),
+        thread_id: card.id,
+        title: args.title,
+        prompt: args.prompt,
+        model_selection: None,
+        context_records: None,
+    };
+    let created = WsHost::command(host, create).await;
+    // The log keeps the prompt as the person's own words. For what only the owner may do it counts when the run that
+    // wrote it is the owner's.
+    if let Ok(created) = &created
+        && let Some(side_chat) = &created.side_chat
+        && crate::cua::desk::is_inside_run(host, &caller.thread_id, &caller.run_id).await
+    {
+        let words = format!("{key}:initial");
+        let screen = host.screen_state();
+        screen.note_owner_words(&side_chat.thread_id, words, true);
+    }
+    command_surface(created)
 }
 
 pub(super) async fn handle_thread_pre_compact_fork(

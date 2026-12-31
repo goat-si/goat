@@ -224,7 +224,7 @@ describe("VoiceSettingsMain", () => {
     });
     expect(pttToggle.getAttribute("aria-checked")).toBe("true");
     expect(host.querySelector("[data-voice-ptt-shortcut]")).not.toBeNull();
-    expect(readVoicePreferences()).toEqual({ language: "ko", pushToTalkEnabled: true, transcribeAfterStop: false });
+    expect(readVoicePreferences()).toEqual({ language: "ko", pushToTalkEnabled: true, shortcut: null, shortcutMode: "hold", transcribeAfterStop: false });
   });
 
   it("follows a preference change made in another tab while the page is open", async () => {

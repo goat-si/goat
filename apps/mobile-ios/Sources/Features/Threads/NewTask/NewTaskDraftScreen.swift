@@ -55,6 +55,8 @@ public struct NewTaskDraftScreen: View {
         return "\(envID)|\(projID)|\(mode)|\(hasBranch)|\(connected)"
     }
 
+    @State private var windowMetrics: ThreadWindowMetrics?
+
     public var body: some View {
         Group {
             if viewModel.isWaitingForInitialContext {
@@ -79,48 +81,16 @@ public struct NewTaskDraftScreen: View {
             }
         }
         .background(ThreadRNFeedStyle.threadCanvas(for: palette).color.ignoresSafeArea())
-        .navigationTitle(GoatL10n.sourceText("New thread"))
+        .navigationTitle(usesCompactHeader ? "" : GoatL10n.sourceText("New thread"))
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        .background { ThreadWindowMetricsReader(metrics: $windowMetrics) }
         #endif
-        .toolbar {
-            ToolbarItemGroup(placement: Self.filesToolbarPlacement) {
-                Button {
-                    showRequiresSavedThreadAlert()
-                } label: {
-                    Image(systemName: "terminal")
-                        .foregroundStyle(palette.iconMuted.color.opacity(0.55))
-                }
-                .disabled(viewModel.isInteractionLocked)
-                .accessibilityLabel(GoatL10n.sourceText("Terminal"))
-                .accessibilityHint(GoatL10n.sourceText("Available after the first message"))
-
-                if viewModel.canOpenFiles {
-                    Button {
-                        openFiles()
-                    } label: {
-                        Label(GoatL10n.sourceText("Files"), systemImage: "folder")
-                    }
-                    .tint(palette.foreground.color)
-                    .disabled(viewModel.isInteractionLocked)
-                    .accessibilityLabel(GoatL10n.sourceText("Open files"))
-                    .accessibilityIdentifier("new-task-files")
-                }
-
-                Button {
-                    showRequiresSavedThreadAlert()
-                } label: {
-                    Image(systemName: "arrow.triangle.branch")
-                        .foregroundStyle(palette.foreground.color)
-                }
-                .disabled(viewModel.isInteractionLocked)
-                .accessibilityLabel(GoatL10n.sourceText("Git"))
-                .accessibilityHint(GoatL10n.sourceText("Available after the first message"))
-            }
-        }
+        .toolbar { headerToolbar }
         .task {
             await viewModel.flow.reloadIfNeeded()
         }
+        .task { await viewModel.takeDockMessage() }
         .task(id: branchLoadKey) {
             await loadBranchesIfNeeded()
         }
@@ -314,6 +284,59 @@ public struct NewTaskDraftScreen: View {
     }
 
     // MARK: - Navigation & loading helpers
+
+    private var usesCompactHeader: Bool {
+        #if os(iOS)
+        if #available(iOS 26.0, *) { return UIDevice.current.userInterfaceIdiom == .phone }
+        #endif
+        return false
+    }
+
+    /// Laid out as the header of an open thread, so nothing moves when the first message makes this one.
+    @ToolbarContentBuilder
+    private var headerToolbar: some ToolbarContent {
+        #if os(iOS)
+        if #available(iOS 26.0, *), usesCompactHeader {
+            ToolbarItem(placement: .topBarLeading) {
+                ThreadCompactTitle(
+                    title: GoatL10n.sourceText("New thread"),
+                    subtitle: viewModel.isScratchDraft ? GoatL10n.sourceText("No project") : viewModel.project?.title,
+                    width: ThreadHeaderLayout.titleWidth(
+                        usableWidth: windowMetrics?.usableWidth ?? ThreadWindowMetrics.launchUsableWidth,
+                        actions: viewModel.canOpenFiles ? 3 : 2
+                    )
+                )
+            }
+            .sharedBackgroundVisibility(.hidden)
+        }
+        #endif
+        ToolbarItem(placement: Self.filesToolbarPlacement) {
+            HStack(spacing: ThreadHeaderCompactBudget.slotSpacing) {
+                headerButton("terminal", label: "Terminal", isMuted: true, action: showRequiresSavedThreadAlert)
+                    .accessibilityHint(GoatL10n.sourceText("Available after the first message"))
+                if viewModel.canOpenFiles {
+                    headerButton("folder", label: "Open files", action: openFiles).accessibilityIdentifier("new-task-files")
+                }
+                headerButton(ThreadHeaderToolbar.symbol(for: .git), label: "Git", action: showRequiresSavedThreadAlert)
+                    .accessibilityHint(GoatL10n.sourceText("Available after the first message"))
+            }
+            .padding(.horizontal, ThreadHeaderCompactBudget.clusterPadding)
+            .fixedSize()
+        }
+    }
+
+    private func headerButton(_ symbol: String, label: GoatL10nSourceText, isMuted: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 15.5, weight: .medium))
+                .foregroundStyle(palette.foreground.color.opacity(isMuted ? 0.35 : 1))
+                .frame(width: ThreadHeaderCompactBudget.slotWidth, height: GoatTokens.Layout.minTouchTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(viewModel.isInteractionLocked)
+        .accessibilityLabel(GoatL10n.sourceText(label))
+    }
 
     private static var filesToolbarPlacement: ToolbarItemPlacement {
         #if os(iOS)

@@ -193,6 +193,16 @@ impl ScreenState {
             .bind(target_thread, client_request_id, input_id, sender_thread);
     }
 
+    /// [crate::cua::desk_log::DispatchedInputRuns::note_owner_words]
+    pub fn note_owner_words(&self, thread: &ThreadId, what: String, are_theirs: bool) {
+        self.dispatched_input_runs
+            .note_owner_words(thread, what, are_theirs);
+    }
+
+    pub fn are_owner_words(&self, thread: &ThreadId, what: &str) -> bool {
+        self.dispatched_input_runs.are_owner_words(thread, what)
+    }
+
     pub(crate) fn lookup_dispatched_input(
         &self,
         target_thread: &ThreadId,

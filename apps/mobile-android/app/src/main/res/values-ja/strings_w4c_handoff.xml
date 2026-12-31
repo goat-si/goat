@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w4c_handoff_solve">ブラウザで対応</string>
+    <string name="w4c_handoff_done">完了してエージェントを再開</string>
+    <string name="w4c_need_captcha">CAPTCHA</string>
+    <string name="w4c_need_sign_in">サインイン</string>
+    <string name="w4c_need_two_factor">認証コード</string>
+    <string name="w4c_need_payment">支払い</string>
+</resources>

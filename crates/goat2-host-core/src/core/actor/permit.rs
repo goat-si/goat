@@ -12,6 +12,25 @@ mod session_start;
 const STALE_INTERRUPT_RESTART: &str =
     "an interrupt sent to the engine was never answered: starting a fresh engine session";
 
+/// Longest wait of a new session for the sandbox test of this host start.
+const MAX_SANDBOX_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Whether this session's tools depend on a sandbox test that still runs. An agent keeps the list and the
+/// instructions it starts with.
+fn needs_sandbox_result(host: &Host, instance: &str) -> bool {
+    use crate::mcp::code_mode::static_native_code_mode;
+    host.inner.screen.sandbox_probe().is_pending()
+        && (host.inner.providers.instance(instance)).is_some_and(|account| {
+            // Codex has a code mode of its own too, unless its settings say otherwise.
+            account.driver != "codex"
+                && static_native_code_mode(&account.driver) != Some(true)
+                && !crate::skills::builtin::code_mode_off(
+                    crate::providers::settings::code_mode_of(&account.config),
+                    &host.inner.settings.get().disabled_built_in_skills,
+                )
+        })
+}
+
 impl Actor {
     #[inline(never)]
     pub(super) fn on_permit(&mut self, permit: RunPermit) -> BoxFuture<'_, ()> {
@@ -453,19 +472,33 @@ impl Actor {
         // The process start waits for a start slot when every one is in use: then the input
         // is waiting, not starting.
         let held_slot = self.host.inner.sched.try_start_slot();
-        let waited_for_slot = held_slot.is_none();
         let slot_inputs = self.pending_batch_ids();
         if held_slot.is_none() {
             self.start_admitted = false;
             self.withdraw_starts();
         }
         self.pending_starts += 1;
+        let (start_wait, withdrawn) = tokio::sync::oneshot::channel::<()>();
+        self.start_wait = Some(start_wait);
         let host = self.host.clone();
         let tx = self.tx.clone();
         let instance = card.engine.provider_instance_id.to_string();
         let plan = self.host.supplied_card_in_plan_mode(&card);
         let modes = Some((card.engine.runtime_mode, plan));
         let task = tokio::spawn(async move {
+            let mut held_slot = held_slot;
+            if needs_sandbox_result(&host, &instance) {
+                // Other sessions start meanwhile.
+                held_slot = None;
+                let ended = async {
+                    tokio::select! {
+                        () = host.inner.screen.sandbox_probe().wait_settled() => {}
+                        _ = withdrawn => {}
+                    }
+                };
+                let _ = tokio::time::timeout(MAX_SANDBOX_WAIT, ended).await;
+            }
+            let waited_for_slot = held_slot.is_none();
             let _slot = match held_slot {
                 Some(slot) => slot,
                 None => host.inner.sched.start_slot().await,

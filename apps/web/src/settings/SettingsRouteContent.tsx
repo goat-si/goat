@@ -12,8 +12,8 @@ import { BotHomeComputerSummary } from "../bot-home/BotHomeOwner.tsx";
 import { TopBarTitle } from "../shell/TopBar.tsx";
 import type { BotRowData } from "../host/store.ts";
 import type { ThreadCard } from "../host/wire.ts";
-import { buildReturnPatch, resetRailPrefs, type SettingsReturnContext, type UiState, type UiStore } from "../ui-state/uiState.ts";
-import { useWebLocale, useWebT, type WebTranslationKey } from "../i18n/index.ts";
+import { resetRailPrefs, type UiState, type UiStore } from "../ui-state/uiState.ts";
+import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { SkillsMcpSettingsScreen, V1Boundary } from "../surfaces.ts";
 import {
   SETTINGS_ACCOUNT_PATH,
@@ -39,7 +39,8 @@ import {
   type MemoryStorageTab,
   type SecuritySystemTab,
 } from "./SettingsMode.tsx";
-import { SettingsNav, settingsSection, settingsSectionDisplayLabel, type SettingsNavReturnProps } from "./SettingsNav.tsx";
+import { SettingsNav, settingsSection, settingsSectionDisplayLabel } from "./SettingsNav.tsx";
+import { resolveReturnControl } from "./settingsReturn.ts";
 import { ControlSettingsHub, controlPathForTab, controlTabForPath } from "./ControlSettingsPage.tsx";
 import type { GeneralSettingsMain as GeneralPage } from "./GeneralSettingsPage.tsx";
 import type { AccountSettingsMain as AccountPage } from "./AccountSettingsPage.tsx";
@@ -142,38 +143,6 @@ function prewarmSettingsSection(path: string): void {
 // gated by allowsSpeculativeLoad so Save-Data / cellular / slow connections never eagerly download 14 chunks.
 if (allowsSpeculativeLoad(navigatorConnection())) {
   preloadWhenIdle(SETTINGS_PAGES);
-}
-
-const MODE_LABEL_KEYS: Readonly<Record<SettingsReturnContext["mode"], WebTranslationKey>> = {
-  bots: "settings.section.bots",
-  threads: "nav.threads",
-  inbox: "nav.inbox",
-  fleet: "nav.fleet",
-  usage: "nav.usage",
-  routines: "nav.routines",
-  pulls: "nav.pulls",
-  media: "mediaGen.nav",
-  artifacts: "artifacts.nav",
-  terminals: "nav.terminals",
-};
-
-function resolveReturnControl(
-  ui: UiState,
-  rows: readonly BotRowData[],
-  setUi: UiStore["set"],
-  webT: (key: WebTranslationKey) => string,
-): SettingsNavReturnProps | null {
-  const ctx: SettingsReturnContext | null =
-    ui.returnContext ?? (ui.returnTo ? { mode: "bots", botId: ui.returnTo.botId } : null);
-  if (!ctx) return null;
-  const matchedBot = ctx.mode === "bots" && ctx.botId ? rows.find((r) => r.botId === ctx.botId) : null;
-  const label = matchedBot?.name ?? webT(MODE_LABEL_KEYS[ctx.mode]);
-  return {
-    label,
-    targetId: ctx.mode === "bots" ? (ctx.botId ?? "main") : ctx.mode,
-    onReturn: () => setUi(buildReturnPatch(ctx)),
-    onDismiss: () => setUi({ returnContext: null, returnTo: null }),
-  };
 }
 
 export function SettingsRouteContent({

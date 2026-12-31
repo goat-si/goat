@@ -15,7 +15,7 @@ const RENDER: ArtifactRender = {
 /** A frame that says hello with its own port (as storage_bootstrap does), sends one set and reports the reply. */
 const FRAME = helloFrame("k");
 function helloFrame(key: string): string {
-  return "<script>var ch=new MessageChannel();ch.port1.onmessage=function(m){parent.postMessage({marker:'reply',data:m.data},'*');};" +
+  return "<script>var ch=new MessageChannel();ch.port1.onmessage=function(m){if(m.data.id)parent.postMessage({marker:'reply',data:m.data},'*');};" +
     "parent.postMessage({type:'goat.bridge.hello',bridges:['storage']},'*',[ch.port2]);" +
     "ch.port1.postMessage({type:'goat.storage',id:1,op:'set',args:{key:'" + key + "',value:'v'}});</script>";
 }
@@ -121,6 +121,37 @@ describe("artifact storage bridge (shell side)", () => {
 });
 
 describe("the host's own bootstrap against the shell", () => {
+  const staleWrite = "<script>window.goat.storage.set('k','mine',{expectedRev:1,keepConflict:true}).then(function(){return 'overwritten';}," +
+    "function(e){return e.message+' '+e.conflictKey;}).then(function(v){parent.postMessage({marker:'reply',data:v},'*');});</script>";
+
+  it.each([
+    [{ code: "conflict", conflictKey: "conflict/k/5" }, "conflict conflict/k/5"],
+    [{ code: "conflict_not_kept" }, "conflict_not_kept undefined"],
+  ])("tells the page whether its refused value was kept", async (refusal, seen) => {
+    const fetcher = (async () => new Response(JSON.stringify(refusal), { status: 409 })) as unknown as typeof fetch;
+    const iframe = sandboxed(hostBootstrap(window.location.origin) + staleWrite);
+    const detach = attachArtifactBridge(iframe, RENDER, "http://127.0.0.1:9", fetcher);
+    const reply = nextReply();
+    document.body.append(iframe);
+    expect(await reply).toBe(seen);
+    detach();
+  });
+
+  it("sends no write with a revision to a window from before revisions, which would drop it", async () => {
+    const sent: unknown[] = [];
+    const old = (event: MessageEvent) => {
+      const port = event.data?.type === "goat.bridge.hello" ? event.ports[0] : undefined;
+      if (port) port.onmessage = ({ data }) => { sent.push(data); port.postMessage({ id: data.id, ok: true, value: null }); };
+    };
+    window.addEventListener("message", old);
+    const iframe = sandboxed(hostBootstrap(window.location.origin).replace("},10000)", "},50)") + staleWrite);
+    const reply = nextReply();
+    document.body.append(iframe);
+    expect(await reply).toBe("revisions_unsupported undefined");
+    expect(sent).toEqual([]);
+    window.removeEventListener("message", old);
+  });
+
   it("window.goat.storage round-trips through the shell with the handle", async () => {
     const calls: Array<{ url: string; body: unknown }> = [];
     const fetcher = (async (url: string, init: RequestInit) => {
