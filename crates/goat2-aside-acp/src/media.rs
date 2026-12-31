@@ -120,12 +120,12 @@ pub(crate) fn tool_content(text: &str, images: &[impl Borrow<Image>]) -> Vec<Val
     if !text.is_empty() || images.is_empty() {
         content.push(json!({ "type": "content", "content": { "type": "text", "text": text } }));
     }
-    content.extend(
-        images
-            .iter()
-            .map(|image| json!({ "type": "content", "content": image.borrow().block() })),
-    );
+    content.extend(tool_images(images));
     content
+}
+
+pub(crate) fn tool_images(images: &[impl Borrow<Image>]) -> impl Iterator<Item = Value> {
+    (images.iter()).map(|image| json!({ "type": "content", "content": image.borrow().block() }))
 }
 
 #[cfg(test)]

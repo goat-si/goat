@@ -50,7 +50,10 @@ case "$1" in
     sub="$2"
     case "$sub" in
       resume)
-        echo "continuing existing session: $3" >&2
+        case "$*" in *GONE) printf '\nError: Session not found\n' >&2; exit 1 ;; esac
+        echo "continuing existing session: $5" >&2
+        case "$*" in *WORKED*) printf 'Some text. '; sleep 0.2; printf '\nError: Session not found\n' >&2; exit 1 ;; esac
+        case "$*" in *GONE*) printf '\nError: Session not found\n' >&2; exit 1 ;; esac
         printf "Resumed reply!"
         exit 0
         ;;
@@ -130,19 +133,7 @@ speeds = ["standard", "fast", "ultrafast"]
 
     let work_dir = dir.path().join("project-alpha");
     std::fs::create_dir_all(&work_dir).expect("mkdir");
-    let new = json!({ "cwd": work_dir.to_string_lossy(), "mcpServers": [] });
-    let (new_resp, _) = client.call("session/new", new).await;
-    let sid = new_resp["result"]["sessionId"]
-        .as_str()
-        .expect("sessionId")
-        .to_owned();
-    let cfg_opts = new_resp["result"]["configOptions"]
-        .as_array()
-        .expect("configOptions");
-    let model_opt = cfg_opts
-        .iter()
-        .find(|o| o["id"] == "model")
-        .expect("model opt");
+    let (sid, model_opt) = client.open_session(&work_dir).await;
     let sources = &model_opt["_meta"]["providerSources"];
     assert_eq!(sources[0]["label"], "Opencodex");
     assert_eq!(sources[1]["label"], "Aside Free");
@@ -194,19 +185,27 @@ speeds = ["standard", "fast", "ultrafast"]
     assert_eq!(post_switch["result"]["stopReason"], "end_turn");
     assert!(of_kind(&switch_updates, "usage_update").is_empty());
 
+    // Not a deleted session when the turn has done something: the error is shown and the session stays.
+    let (worked, _) = client.call("session/prompt", say(&sid, "WORKED")).await;
+    let message = worked["error"]["message"].as_str().expect("error");
+    assert!(message.contains("Session not found"), "{message}");
+
+    // The person deleted the session in Aside: that is said once, and the next message starts a new one.
+    for text in ["GONE", "GONE, but named first"] {
+        let (gone, _) = client.call("session/prompt", say(&sid, text)).await;
+        let message = gone["error"]["message"].as_str().expect("error");
+        assert!(message.contains("no longer exists"), "{message}");
+        let (again, _) = client.call("session/prompt", say(&sid, "Again")).await;
+        assert_eq!(again["result"]["stopReason"], "end_turn");
+    }
+
     // Turn 4: cancellation (wait for started marker file, then send session/cancel).
-    let (new_cancel_resp, _) = client
-        .call("session/new", json!({ "cwd": work_dir.to_string_lossy() }))
-        .await;
-    let cancel_sid = new_cancel_resp["result"]["sessionId"]
-        .as_str()
-        .expect("cancel sid")
-        .to_owned();
+    let (cancel_sid, _) = client.open_session(&work_dir).await;
     let prompt_id = client
         .send_request("session/prompt", say(&cancel_sid, "HANG_PLEASE"))
         .await;
     // Wait until fake child proves startup via marker file (bounded polling, no fixed sleep).
-    for _ in 0..400 {
+    for _ in 0..1000 {
         if started_flag.exists() {
             break;
         }
@@ -243,9 +242,10 @@ speeds = ["standard", "fast", "ultrafast"]
         "session stop --account u0 --json ses_orphan_999",
         "--permission full-access",
         "session resume --account u0 ses_cli_001",
-        "Continuing conversation after model/option change",
         "session delete --account u0 --yes --json ses_cli_001",
     ] {
         assert!(log_text.contains(expected), "{expected} in:\n{log_text}");
     }
+    let told = log_text.matches("[Continuing conversation in a new session]\nUser: Check status");
+    assert_eq!(told.count(), 3, "expected handoff summaries:\n{log_text}");
 }

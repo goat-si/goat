@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::cli_batch::{BoundedText, MAX_ARGUMENT_BYTES};
+use crate::cli_batch::{BoundedText, MAX_ARGUMENT_BYTES, without_broken_word};
 
 const MAX_DEPTH: usize = 32;
 
@@ -167,13 +167,63 @@ pub(crate) fn bounded(fields: Map<String, Value>) -> Option<Map<String, Value>> 
     bounded.collect()
 }
 
+/// The fields as a row shows them, with short data URLs. A command stays as it is.
+pub(crate) fn shortened(fields: &Map<String, Value>) -> Map<String, Value> {
+    let shortened = fields.iter().map(|(key, value)| match value {
+        Value::String(text) if key != "command" => (key.clone(), json!(without_data(text))),
+        value => (key.clone(), value.clone()),
+    });
+    shortened.collect()
+}
+
+/// The text with the long data of each data URL replaced by its size.
+pub(crate) fn without_data(text: &str) -> String {
+    const START: &str = ";base64,";
+    let mut parts = text.split(START);
+    let mut short = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let is_data = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '/');
+        let end = part.find(|c| !is_data(c)).unwrap_or(part.len());
+        // Only the type stands between "data:" and the data.
+        let head = &short[short.ceil_char_boundary(short.len().saturating_sub(128))..];
+        let is_type = |c: char| c.is_ascii_alphanumeric() || "/+-.;=".contains(c);
+        let is_url = head
+            .rsplit_once("data:")
+            .is_some_and(|(_, kind)| kind.chars().all(is_type));
+        short += START;
+        if end < 64 || !is_url {
+            short += part;
+            continue;
+        }
+        short += &format!("... ({} bytes)", end * 3 / 4);
+        short += part[end..].trim_start_matches('=');
+    }
+    short
+}
+
+/// At most 120 characters of a text.
+fn title(text: &str) -> String {
+    let end = text.char_indices().nth(120);
+    end.map_or_else(
+        || text.to_owned(),
+        |(end, _)| format!("{}…", without_broken_word(&text[..end])),
+    )
+}
+
 /// What the row of a call is called: the title the agent gave it, else the name of the tool. A command shows itself.
 pub(crate) fn row_title(name: &str, fields: Option<&Map<String, Value>>) -> String {
     let text = |key: &str| {
         let text = fields?.get(key)?.as_str()?.lines().next()?.trim();
-        (!text.is_empty()).then(|| text.chars().take(120).collect::<String>())
+        (!text.is_empty()).then(|| title(text))
+    };
+    let file = |verb: &str, key: &str| {
+        let mut parts = fields?.get(key)?.as_str()?.rsplit(['/', '\\']);
+        let name = parts.find(|part| !part.trim().is_empty())?;
+        Some(format!("{verb} {}", title(name)))
     };
     match name {
+        "write_file" => file("Write", "file_path").unwrap_or_else(|| name.to_owned()),
+        "edit_file" => file("Edit", "path").unwrap_or_else(|| name.to_owned()),
         // The name of the tool first: the words after it are the agent's.
         "repl" => text("title").map_or_else(|| name.to_owned(), |title| format!("Repl: {title}")),
         "search_tools" => text("query").map_or_else(
@@ -200,11 +250,16 @@ pub(crate) fn tool_input(
         None if printed.is_empty() => json!({}),
         None => json!({ "args": printed }),
     };
+    let is_only = |key: &str| {
+        let only = fields.filter(|fields| fields.len() == 1);
+        only.is_some_and(|fields| fields.get(key).is_some_and(Value::is_string))
+    };
     // A file counts as changed only when the result says so.
     let kind = match name {
         "bash" => "execute",
-        "websearch" => "search",
-        "webfetch" => "fetch",
+        // These rows show nothing but this one text.
+        "websearch" if is_only("query") => "search",
+        "webfetch" if is_only("url") => "fetch",
         _ => "other",
     };
     (kind, input)

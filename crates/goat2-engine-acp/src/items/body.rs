@@ -486,6 +486,25 @@ pub(super) fn append_tool_images(body: &mut TurnItemBody, images: Vec<Value>) {
     tool_media::append_tool_images(body, images);
 }
 
+/// Drops a text that only says that Aside read the image the row shows: "Read image file [image/png]", then
+/// "[image image/png]".
+pub(super) fn drop_read_note(body: &mut TurnItemBody) {
+    let is_note = |line: &str| {
+        ["Read image file [", "[image "].iter().any(|start| {
+            let kind = line
+                .strip_prefix(start)
+                .and_then(|line| line.strip_suffix(']'));
+            kind.is_some_and(|kind| kind.starts_with("image/") && !kind.contains([' ', ']']))
+        })
+    };
+    if let TurnItemBody::DynamicTool { output, .. } = body
+        && let Some(Value::String(text)) = output
+        && text.lines().all(is_note)
+    {
+        *output = None;
+    }
+}
+
 /// Image blocks a finished tool's result holds inline that its row would drop (lane ENG-MEDIA):
 /// an ACP image content block (`{"type": "content", "content": {"type": "image", ...}}`; GOAT 1
 /// showed it as `[ACP image (...)]` text, runtimeModel.ts:358-361) and an MCP image block in

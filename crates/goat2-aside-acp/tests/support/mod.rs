@@ -158,8 +158,18 @@ impl TestClient {
 
     #[allow(dead_code)]
     pub async fn new_session(&mut self) -> String {
-        let (new, _) = self.call("session/new", json!({ "cwd": "" })).await;
-        new["result"]["sessionId"].as_str().expect("id").to_owned()
+        self.open_session("".as_ref()).await.0
+    }
+
+    /// Opens a session. Its id, and its option for the model.
+    #[allow(dead_code)]
+    pub async fn open_session(&mut self, cwd: &Path) -> (String, Value) {
+        let new = json!({ "cwd": cwd, "mcpServers": [] });
+        let opened = self.call("session/new", new).await.0["result"].take();
+        let options = opened["configOptions"].as_array().expect("configOptions");
+        let model = options.iter().find(|option| option["id"] == "model");
+        let id = opened["sessionId"].as_str().expect("sessionId").to_owned();
+        (id, model.expect("model option").clone())
     }
 
     pub async fn shutdown(self) {

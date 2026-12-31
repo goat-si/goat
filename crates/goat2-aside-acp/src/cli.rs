@@ -6,6 +6,7 @@
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use goat2_engine_api::process::scrub_host_runtime_env;
 use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
@@ -69,10 +70,24 @@ pub enum CliStreamEvent {
         output: String,
         /// The change of a file that the CLI says this call made, as an ACP diff.
         change: Option<Value>,
+        images: ResultImages,
+        /// The text starts like an error, so the row must show it. How the call ended.
+        error_status: Option<&'static str>,
     },
     ErrorLine(String),
     /// Text on stderr that belongs to no part of the turn, such as why the CLI did not start one.
     UnknownLine(String),
+}
+
+/// The images a result speaks of. Only a result whose call is certain has any.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum ResultImages {
+    #[default]
+    None,
+    /// The files the CLI says it saved what the REPL displayed to.
+    Displayed(Vec<String>),
+    /// The file a call read as an image, and when it started.
+    Read(String, SystemTime),
 }
 
 /// Completed outcome of one `aside` CLI turn.
@@ -827,16 +842,28 @@ pub fn cli_event_to_acp_update(event: &CliStreamEvent) -> Option<Value> {
             "kind": "edit",
             "content": [diff]
         })),
-        CliStreamEvent::ToolResult { id, output, .. } => Some(json!({
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": id,
-            "status": "completed",
-            "content": if output.is_empty() {
-                json!([])
-            } else {
-                json!([{ "type": "content", "content": { "type": "text", "text": output } }])
+        CliStreamEvent::ToolResult {
+            id,
+            output,
+            error_status,
+            ..
+        } => {
+            let mut update = json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": id,
+                "status": "completed",
+                "content": if output.is_empty() {
+                    json!([])
+                } else {
+                    json!([{ "type": "content", "content": { "type": "text", "text": output } }])
+                }
+            });
+            if let Some(status) = error_status {
+                update["status"] = json!(status);
+                update["kind"] = json!("other");
             }
-        })),
+            Some(update)
+        }
     }
 }
 

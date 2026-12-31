@@ -6,9 +6,11 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, watch};
 
 use crate::catalog::{SessionSelection, TransportMode};
-use crate::cli::{self, CliStreamEvent, CliTurnRequest, cli_event_to_acp_update};
+use crate::cli::{self, CliStreamEvent, CliTurnRequest, ResultImages, cli_event_to_acp_update};
+use crate::cli_batch::{DISPLAYED, is_image_note};
 use crate::errors::AsideError;
-use crate::local_media::ArtifactWatch;
+use crate::local_media::{ArtifactWatch, is_unchanged};
+use crate::media::tool_images;
 use crate::prompt::ExtractedPrompt;
 use crate::remote::{HostLocality, RemoteControlClient, RemoteTurnRequest, SuspensionRequest};
 use crate::server::ServerContext;
@@ -557,7 +559,8 @@ async fn run_cli_turn(
         .as_ref()
         .is_some_and(|prev| prev != &snap.selection);
 
-    let (resume_id, effective_prompt) = if selection_changed {
+    // Without a session, a new one is told what was said before.
+    let (resume_id, effective_prompt) = if selection_changed || snap.aside_session_id.is_none() {
         snap.aside_session_id = None;
         let handoff = build_cli_handoff_prompt(
             &snap.cwd,
@@ -595,6 +598,14 @@ async fn run_cli_turn(
             })?;
     }
 
+    let (config, resumed) = (ctx.config.clone(), resume_id.clone());
+    let artifacts =
+        tokio::task::spawn_blocking(move || ArtifactWatch::start(&config, resumed.as_deref()))
+            .await
+            .ok()
+            .flatten()
+            .map(Arc::new);
+    let shown = artifacts.clone();
     let (events_tx, mut events_rx) = mpsc::unbounded_channel::<CliStreamEvent>();
     let fwd_ctx = Arc::clone(ctx);
     let acp_sid = snap.acp_session_id.clone();
@@ -606,6 +617,7 @@ async fn run_cli_turn(
     let (reached, reachable) = watch::channel(false);
     let forward_task = tokio::spawn(async move {
         let mut recorded_sid: Option<String> = None;
+        let mut has_begun = false;
         while let Some(ev) = events_rx.recv().await {
             if let CliStreamEvent::SessionId(ref sid) = ev {
                 recorded_sid = Some(sid.clone());
@@ -630,19 +642,20 @@ async fn run_cli_turn(
                     .await;
                 reached.send_replace(true);
             }
-            if let Some(update) = cli_event_to_acp_update(&ev) {
+            if let Some(mut update) = cli_event_to_acp_update(&ev) {
+                has_begun = true;
+                if let CliStreamEvent::ToolResult { images, .. } = ev
+                    && fwd_ctx.config.on_this_machine()
+                {
+                    let session = recorded_sid.clone().zip(shown.clone());
+                    update = with_images(update, images, session).await;
+                }
                 fwd_ctx.send_session_update(&acp_sid, update);
             }
         }
-        recorded_sid
+        (recorded_sid, has_begun)
     });
 
-    let (config, resumed) = (ctx.config.clone(), resume_id.clone());
-    let artifacts =
-        tokio::task::spawn_blocking(move || ArtifactWatch::start(&config, resumed.as_deref()))
-            .await
-            .ok()
-            .flatten();
     let cwd_opt = (!snap.cwd.is_empty()).then_some(snap.cwd.as_str());
     let (ready_tx, ready) = mpsc::channel(1);
     let (over_tx, over) = watch::channel(false);
@@ -678,7 +691,22 @@ async fn run_cli_turn(
     };
     let (result, ()) = tokio::join!(turn, feed.run());
 
-    let observed_sid = forward_task.await.ok().flatten();
+    let (observed_sid, has_begun) = forward_task.await.unwrap_or_default();
+    // Some CLIs name the session before they look for it. A turn that has begun may have done some work.
+    if let (Some(gone), Err(error)) = (&resume_id, &result)
+        && !has_begun
+        && observed_sid.as_ref().is_none_or(|sid| sid == gone)
+        && error.to_string() == "Session not found"
+    {
+        if let Some(live) = ctx.sessions.lock().await.get_mut(&snap.acp_session_id) {
+            live.aside_session_id = None;
+        }
+        let _ = ctx.state.clear_active_session(gone);
+        ctx.persist_session(&snap.acp_session_id).await?;
+        return Err(AsideError::internal(
+            "The Aside session of this thread no longer exists. Send the message again to go on in a new one, which is told what was said before.",
+        ));
+    }
     let final_sid = result
         .as_ref()
         .ok()
@@ -707,6 +735,55 @@ async fn run_cli_turn(
     }
 
     result.map(|r| (r.assistant_text, r.stop_reason))
+}
+
+/// Adds the images a result speaks of. A file that was read is named to GOAT as a read image, which shows it
+/// under its own rules for files of the workspace.
+async fn with_images(
+    mut update: Value,
+    images: ResultImages,
+    session: Option<(String, Arc<ArtifactWatch>)>,
+) -> Value {
+    let found = tokio::task::spawn_blocking(move || match (images, session) {
+        (ResultImages::Read(path, started), _) => (Vec::new(), is_unchanged(&path, started)),
+        (ResultImages::Displayed(paths), Some((sid, watch))) => {
+            (watch.displayed(&sid, paths), false)
+        }
+        _ => (Vec::new(), false),
+    });
+    let (displayed, was_read) = found.await.unwrap_or_default();
+    let (paths, images): (Vec<_>, Vec<_>) = displayed.into_iter().unzip();
+    if let Some(content) = update["content"].as_array_mut()
+        && !images.is_empty()
+    {
+        let text = &mut content[0]["content"]["text"];
+        *text = json!(without_shown(text.as_str().unwrap_or_default(), &paths));
+        content.extend(tool_images(&images));
+    }
+    if was_read {
+        update["kind"] = json!("read");
+    }
+    update
+}
+
+/// The text of a result beside the images it speaks of: only their file names are left.
+fn without_shown(text: &str, paths: &[String]) -> String {
+    let (mut kept, mut notes) = (Vec::new(), 0);
+    for line in text.lines() {
+        let path = line.strip_prefix(DISPLAYED).and_then(|rest| {
+            let shown = |path: &&String| rest.starts_with(&format!("{path} ["));
+            paths.iter().find(shown)
+        });
+        if let Some(path) = path {
+            notes += 1;
+            kept.push(path.rsplit('/').next().unwrap_or_default());
+        } else if notes > 0 && is_image_note(line) {
+            notes -= 1;
+        } else {
+            kept.push(line);
+        }
+    }
+    kept.join("\n")
 }
 
 fn format_workspace_context(cwd: &str, working_dirs: &[String]) -> String {
@@ -799,7 +876,7 @@ fn build_cli_handoff_prompt(
     }
     if !recent_summary.is_empty() {
         sections.push(format!(
-            "[Continuing conversation after model/option change]\n{}",
+            "[Continuing conversation in a new session]\n{}",
             recent_summary.join("\n---\n")
         ));
     }
