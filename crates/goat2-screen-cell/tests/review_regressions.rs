@@ -635,7 +635,7 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
             r#"return await (async () => {{
             const target = await screen.{kind}();
             const obs = await target.observe();
-            const known = new Set(('observe click hover type press scroll setValue drag waitFor verify rightClick selectText selectOption findText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator emulate network wsFrames analyze waitForFunction pdf exportHar route unroute getByText getByLabel getByPlaceholder getByTestId annotatedScreenshot setViewport clearStorage batch').split(' '));
+            const known = new Set(('observe click hover type press scroll setValue drag waitFor verify rightClick selectText selectOption findText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator emulate network wsFrames analyze waitForFunction waitForResponse pdf exportHar route unroute getByText getByLabel getByPlaceholder getByTestId annotatedScreenshot setViewport clearStorage batch').split(' '));
             if (Object.keys(target).some((key) => typeof target[key] === 'function' && !known.has(key))) return false;
             for (const bad of [undefined, 0, {{mode:'bogus'}}, {{name:''}}, {{role:undefined}}, {{}}, true, false, [], '', null, Symbol('x'), () => 1, {{...obs.ref(1)}}]) {{
                 for (const call of [() => target.click(bad), () => target.setValue(bad, 'x'),
@@ -673,35 +673,6 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
         );
         assert_eq!(result["value"], true, "{result}");
     }
-}
-
-#[test]
-fn low_level_click_requires_an_element() {
-    let mut p = ChildProcess::new();
-    p.cell("low-input", "const tab = await screen.tab(); try { await screen.click({targetRef: tab.targetRef}); return false } catch (e) { return e.nothingSent === true }");
-    let reference = target_ref("tab", "one");
-    p.reply_to_bind("low-input", &reference);
-    let result = p.next_work();
-    assert_eq!(result["t"], "result", "unexpected input: {result}");
-    assert_eq!(result["value"], true, "{result}");
-}
-
-#[test]
-fn legacy_targetless_scroll_sends_deltas() {
-    let mut p = ChildProcess::new();
-    p.cell(
-        "legacy-scroll",
-        "const tab = await screen.tab(); await tab.scroll({deltaY:120}); return true",
-    );
-    let reference = target_ref("tab", "one");
-    p.reply_to_bind("legacy-scroll", &reference);
-    let input = p.next_work();
-    assert_eq!(input["method"], "scroll", "{input}");
-    assert_eq!(input["args"], json!([{"targetRef":reference,"deltaY":120}]));
-    p.send(
-        json!({"t":"reply","cellId":"legacy-scroll","callId":input["callId"],"result":{"v":{}}}),
-    );
-    assert_eq!(p.next_work()["value"], true);
 }
 
 #[test]
@@ -1023,6 +994,7 @@ fn v1_tab_wait_and_click_calling_forms() {
       await tab.press('Enter', {send:true});
       await tab.press('Enter', '#name', {send:true});
       await tab.waitFor({text:'Saved'},50);
+      await tab.scroll({deltaY:120});
       for (const attempt of [() => tab.click('#submit',{count:4}), () => tab.click({selector:'#submit',count:9})]) {
         try { await attempt(); return false; } catch (e) { if (e.code !== 'invalid_argument' || !e.nothingSent) return false; }
       }
@@ -1045,6 +1017,7 @@ fn v1_tab_wait_and_click_calling_forms() {
         ("click", json!({"selector":"#name"})),
         ("press_key", json!({"key":"Enter"})),
         ("wait_for", json!({"text":"Saved","timeoutMs":50})),
+        ("scroll", json!({"deltaY":120})),
     ] {
         let call = p.next_work();
         assert_eq!(call["method"], method, "{call}");
@@ -1378,45 +1351,69 @@ fn v1_tab_click_done_and_debug_forms() {
 }
 
 #[test]
-fn low_level_typing_retires_bound_tab_screenshot_points() {
-    let mut p = ChildProcess::new();
-    p.cell("low-retire", r#"return await (async () => {
+fn low_level_typing_and_navigation_retire_bound_tab_screenshot_points() {
+    for (method, args) in [
+        ("type_text", "text:'hello'"),
+        ("navigate_tab", "url:'https://example.test/next'"),
+    ] {
+        let mut p = ChildProcess::new();
+        let code = r#"return await (async () => {
       const tab = await screen.tab(); await tab.observe({screenshot:true});
-      await screen.type_text({targetRef:tab.targetRef,text:'hello'});
+      await screen.METHOD({targetRef:tab.targetRef,ARGS});
       try { await tab.click([1,2]); return false; } catch (e) { return e.code === 'stale_reference' && e.nothingSent; }
-    })()"#);
-    let reference = target_ref("tab", "one");
-    p.reply_to_bind("low-retire", &reference);
-    let observation = p.next_work();
-    p.send(json!({"t":"reply","cellId":"low-retire","callId":observation["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[],"image":{"observationId":"obs","regionId":"region"}}}}));
-    let input = p.next_work();
-    assert_eq!(input["method"], "type_text", "{input}");
-    p.send(json!({"t":"reply","cellId":"low-retire","callId":input["callId"],"result":{"v":{}}}));
-    let result = p.next_work();
-    assert_eq!(result["t"], "result", "unexpected input: {result}");
-    assert_eq!(result["value"], true, "{result}");
+    })()"#;
+        p.cell(
+            "low-retire",
+            &code.replace("METHOD", method).replace("ARGS", args),
+        );
+        let reference = target_ref("tab", "one");
+        p.reply_to_bind("low-retire", &reference);
+        let script = json!([
+            ["observe", {}, {"v":{"targetRef":reference,"observationId":"obs","elements":[],"image":{"observationId":"obs","regionId":"region"}}}],
+            [method, {}, {"v":{}}]
+        ]);
+        play(&mut p, "low-retire", &script.to_string());
+        let result = p.next_work();
+        assert_eq!(result["t"], "result", "unexpected input: {result}");
+        assert_eq!(result["value"], true, "{result}");
+    }
 }
 
 #[test]
-fn low_level_navigation_retires_bound_tab_screenshot_points() {
+fn a_response_wait_starts_after_its_cursor_and_skips_open_requests_and_preflights() {
     let mut p = ChildProcess::new();
-    p.cell("low-nav-retire", r#"return await (async () => {
-      const tab = await screen.tab(); await tab.observe({screenshot:true});
-      await screen.navigate_tab({targetRef:tab.targetRef,url:'https://example.test/next'});
-      try { await tab.click([1,2]); return false; } catch (e) { return e.code === 'stale_reference' && e.nothingSent; }
-    })()"#);
-    let reference = target_ref("tab", "one");
-    p.reply_to_bind("low-nav-retire", &reference);
-    let observation = p.next_work();
-    p.send(json!({"t":"reply","cellId":"low-nav-retire","callId":observation["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[],"image":{"observationId":"obs","regionId":"region"}}}}));
-    let input = p.next_work();
-    assert_eq!(input["method"], "navigate_tab", "{input}");
-    p.send(
-        json!({"t":"reply","cellId":"low-nav-retire","callId":input["callId"],"result":{"v":{}}}),
+    p.cell(
+        "net",
+        r#"const tab = await screen.tab();
+      const { cursor } = await tab.network();
+      const first = await tab.waitForResponse({url:'/api', after:cursor});
+      const next = await tab.waitForResponse({after:first.cursor, timeoutMs:0});
+      const cut = await tab.waitForResponse({method:'options', after:20});
+      const slept = await tab.waitForResponse({after:180, timeoutMs:0});
+      let code; try { await tab.waitForResponse({url:'/api'}); } catch (e) { code = e.code; }
+      return [cursor, first, next, [cut.cursor, cut.earlierOmitted], slept, code];"#,
     );
-    let result = p.next_work();
-    assert_eq!(result["t"], "result", "unexpected input: {result}");
-    assert_eq!(result["value"], true, "{result}");
+    p.reply_to_bind("net", &target_ref("tab", "one"));
+    // The request 9 failed after its preflight 10 was answered.
+    play(
+        &mut p,
+        "net",
+        r#"[
+          ["tab_network", {"limit":null}, {"v":{"entries":[{"seq":3,"status":200},{"seq":7,"status":200}]}}],
+          ["tab_network", {"url":"/api","after":null,"limit":200}, {"v":{"entries":[{"seq":7,"status":200},{"seq":8,"method":"OPTIONS","resourceType":"other","failed":"net::ERR"},{"seq":9},{"seq":10,"status":204,"resourceType":"preflight"}]}}],
+          ["tab_network", {"url":"/api"}, {"v":{"entries":[{"seq":7},{"seq":8},{"seq":9,"status":500},{"seq":10,"status":204,"resourceType":"preflight"},{"seq":12,"status":200}],"matched":9}}],
+          ["tab_network", {}, {"v":{"entries":[{"seq":8},{"seq":10,"status":204,"resourceType":"preflight"}]}}],
+          ["tab_network", {"limit":1}, {"v":{"entries":[{"seq":10}]}}],
+          ["tab_network", {"method":"options"}, {"v":{"entries":[{"seq":31,"status":204,"resourceType":"preflight"}],"matched":80}}],
+          ["tab_network", {}, {"v":{"entries":[{"seq":4,"status":200}]}}],
+          ["tab_network", {"limit":1}, {"v":{"entries":[{"seq":4,"status":200}]}}]
+        ]"#,
+    );
+    assert_eq!(
+        p.next_work()["value"],
+        json!([7, {"met":true,"response":{"seq":9,"status":500},"cursor":9}, {"met":false,"reason":"timeout","cursor":9},
+            [31, true], {"met":false,"reason":"record_restarted","cursor":0}, "invalid_argument"])
+    );
 }
 
 #[test]
