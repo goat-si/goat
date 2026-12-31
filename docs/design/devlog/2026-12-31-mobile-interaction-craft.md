@@ -213,3 +213,7 @@ waits for the owner.
   had one only during an attempt), adding a private key, submitting a review and a new project folder. All have it now. Sheets that ask a question, such
   as consent, keep only their answers.
 - The same pass fixed the blue icons in the thread menu and the oval button in Bot Chat.
+- The first version of this entry said that the one header served all Android sheets. It did not. A later scan found twelve sheets on Android and six on
+  iOS with a header of their own or none, and some titled sheets without a close button. All use the shared one now. Two forms on Android had Cancel, and
+  now have the X. They still ask before typed words are thrown away.
+- Kept as they are: the model picker, which is the same on both platforms and has its own first page, and the Android sheet that approves a pairing.

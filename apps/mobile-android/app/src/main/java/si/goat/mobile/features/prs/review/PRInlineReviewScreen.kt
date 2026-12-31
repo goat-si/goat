@@ -1,14 +1,13 @@
 package si.goat.mobile.features.prs.review
 
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,13 +22,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -44,13 +40,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -65,11 +58,8 @@ import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatFormSheetBack
 import si.goat.mobile.designsystem.components.GoatModalSheet
 import si.goat.mobile.designsystem.components.rememberGoatFormSheet
-import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
-import si.goat.mobile.designsystem.theme.GoatType
-import si.goat.mobile.designsystem.theme.icon
 import si.goat.mobile.designsystem.l10n.appCopy
 
 /**
@@ -357,47 +347,10 @@ private fun CommentSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = GoatLayout.MinTouchTarget),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val closeLabel = stringResource(R.string.review_inline_close)
-                Box(
-                    modifier = Modifier
-                        .size(GoatLayout.MinTouchTarget)
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button, onClick = form.close)
-                        .semantics { contentDescription = closeLabel },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(colors.groupedCard),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = null,
-                            tint = colors.icon,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-                Text(
-                    text = stringResource(R.string.review_inline_add_comment),
-                    style = GoatType.HeaderTitle,
-                    color = colors.foreground,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .semantics { heading() },
-                )
-                Spacer(modifier = Modifier.size(GoatLayout.MinTouchTarget))
-            }
+            GoatSheetHeader(
+                stringResource(R.string.review_inline_add_comment), onClose = form.close,
+                closeContentDescription = stringResource(R.string.review_inline_close), parentPadding = 20.dp,
+            )
 
             val target = state.target
             if (target == null) {

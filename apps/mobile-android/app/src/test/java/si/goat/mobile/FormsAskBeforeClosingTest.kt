@@ -166,7 +166,7 @@ class FormsAskBeforeClosingTest {
     fun aNewBotWithANameOfItsOwn() {
         val ui = newBot()
         ui.type("Name", "Lantern keeper")
-        ui.assertAsks("Cancel")
+        ui.assertAsks("Close")
     }
 
     @Test

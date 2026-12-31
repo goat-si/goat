@@ -440,6 +440,6 @@ class Beta33PrelaunchP1Test {
         assertTrue("Back asks too: ${ui.texts()}", ui.has(question))
         assertEquals(0, closed)
         ui.click("Keep editing")
-        assertAsksBeforeClosing(ui, "Cancel") { closed == 1 }
+        assertAsksBeforeClosing(ui, "Close") { closed == 1 }
     }
 }
