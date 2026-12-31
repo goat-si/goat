@@ -99,7 +99,7 @@ async fn probe_reports_missing_bridge_and_missing_cli_cleanly() {
             ..Aside::default()
         }));
         let path = empty_bin_dir.display().to_string();
-        let config = launch_env([("PATH", &path), ("ASIDE_API_TOKEN", "")]);
+        let config = launch_env([("HOME", &path), ("PATH", &path), ("ASIDE_API_TOKEN", "")]);
         let res = check_aside_provider_status(&factory, &config).await;
         assert!(!res.installed);
         assert_eq!(res.status, ServerProviderState::Warning);
