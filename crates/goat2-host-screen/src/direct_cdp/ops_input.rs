@@ -116,16 +116,12 @@ async fn paste(handle: &TabHandle, request: &Map<String, Value>, effect: &mut Ef
     let (Some(text), Some(html), true) = (text, html, known) else {
         return refused("params_not_allowed");
     };
-    let (on, id) = match &target {
-        None => (handle.clone(), None),
-        Some(target) => match resolve_element(handle, target).await {
-            Ok((on, id)) => (on, Some(id)),
+    let (on, id, element) = match &target {
+        None => (handle.clone(), None, None),
+        Some(target) => match actions::admitted_element(handle, target).await {
+            Ok((on, id, element)) => (on, Some(id), Some(element)),
             Err(o) => return o,
         },
-    };
-    let element = match id.map(|id| Element::admitted(&on, id)).transpose() {
-        Ok(element) => element,
-        Err(o) => return o,
     };
     let step = async |phase: &str| {
         let args = json!({
@@ -196,12 +192,8 @@ async fn replace_field(
     else {
         return refused("params_not_allowed");
     };
-    let (on, id) = match resolve_element(handle, &target).await {
+    let (on, id, element) = match actions::admitted_element(handle, &target).await {
         Ok(found) => found,
-        Err(o) => return o,
-    };
-    let element = match Element::admitted(&on, id) {
-        Ok(element) => element,
         Err(o) => return o,
     };
     let step = async |phase: &str| {
@@ -261,6 +253,10 @@ pub(crate) async fn run(
     request: &Map<String, Value>,
     _upload_roots: &[std::path::PathBuf],
 ) -> Value {
+    // An open dialog holds every input back until it is answered.
+    if handle.with_tab(|t| t.dialog.is_some()) == Some(true) {
+        return refused("dialog_open");
+    }
     let mut effect = Effect::default();
     match op {
         "click" => actions::run_click(handle, request, &mut effect).await,

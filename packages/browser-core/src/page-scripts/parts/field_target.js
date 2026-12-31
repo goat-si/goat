@@ -66,5 +66,6 @@
       });
     };
     windows.forEach(function(at) { at.addEventListener("beforeinput", guard, true); });
-    setTimeout(pin.letGo, 5000);
+    // A delete by a person looks like the host's own, so that guard is a short one.
+    setTimeout(pin.letGo, wanted === "" ? 1000 : 5000);
   }

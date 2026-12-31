@@ -733,6 +733,7 @@ async fn assert_outcomes(
         // An unknown outcome holds the tab until it is observed.
         let (_, seen) = ok_parts(run_op(port, tab, json!({"op": "observe"})).await);
         if seen.is_some_and(|seen| !seen["dialog"].is_null()) {
+            assert_refusal(port, tab, click_on("body"), "dialog_open").await;
             ok_parts(run_op(port, tab, json!({"op": "dialog", "accept": true})).await);
         }
     }
@@ -749,7 +750,7 @@ const LISTS: &str = r#"<!doctype html><p id="out">log:</p>
 <select id="reused" onchange="this.options[1].value = 'c'"><option>a</option><option>b</option></select><select id="speaks" onchange="for (const o of this.options) o.label = o.value + '!'"><option>a</option><option>b</option></select>
 <select id="back" onchange="this.value = 'a'"><option>a</option><option>b</option></select><select id="later" onchange="soon(() => this.value = 'a')"><option>a</option><option>b</option></select>
 <iframe srcdoc="<select id='torn' onfocus='frameElement.remove()'><option>a</option><option>b</option></select>"></iframe><select id="shuts" onfocus="this.disabled = true"><option>a</option><option>b</option></select>
-<select id="asks" onfocus="confirm('Sure?')"><option>a</option><option>b</option></select><select id="asksLate" onchange="confirm('Sure?')"><option>a</option><option>b</option></select>
+<select id="asks" onfocus="this.onfocus = null; confirm('Sure?')"><option>a</option><option>b</option></select><select id="asksLate" onchange="confirm('Sure?')"><option>a</option><option>b</option></select>
 <select id="leaves" onchange="location = '/next'"><option>a</option><option>b</option></select>
 <script>
 // discipline-allow: test-fixed-sleep the page reverts within the 50 ms that the read-back waits

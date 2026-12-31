@@ -37,6 +37,9 @@ options silently took the first. A desktop from before this work ignores `replac
 - The helpers that find and judge a field are one file for replace and paste, `parts/field_target.js`.
 - The old Desktop paste path had no caller outside its tests and is gone.
 - The desktop now lists `browser_field_writes`, so `replace`, select by index and paste reach it.
+- An input op answers `dialog_open` at once while a dialog is open. It used to wait for its whole deadline and answer `expired`.
+- Follow-up: when the Chrome extension refuses the first step of a replace or paste, the agent hears `unavailable` and not the
+  extension's own reason. `OpError` in `crates/goat2-host-screen/src/direct_cdp/tab.rs` does not carry it. Nothing is sent then.
 
 ## What changes for an agent
 

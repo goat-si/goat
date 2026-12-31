@@ -459,7 +459,7 @@ export async function serveExtendedTabOp(input: {
       const text = request["text"];
       if (typeof text !== "string") return refused("params_not_allowed");
       const rawTarget = request["target"];
-      const target = rawTarget === undefined ? undefined : parseTarget(rawTarget);
+      const target = parseTarget(rawTarget);
       if (rawTarget !== undefined && !target) return refused("params_not_allowed");
       const editTarget = target?.kind === "ref" ? target.elementRef : undefined;
       const edited = await refuseIfHumanEdited(port, tabRef, editTarget, id); if (edited) return edited;
