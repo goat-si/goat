@@ -1,17 +1,12 @@
-//! Pure contracts, typed arguments, validation, canonical action hashing inputs, fingerprint
-//! formatting, and secret scrubbing for the R4 single-use user-presence guided pairing & VM
-//! attach/detach MCP tools (`pen.*`).
-//!
-//! Every mutating `pen.*` tool is unconditionally `ApprovalRiskClass::R4` (`leasable = false`,
-//! `requires_user_presence = true`, never auto-approved in any `RuntimeMode`, never approvable
-//! by `DeviceKey`, never covered by `ScopedTaskLease`).
+//! Typed arguments, validation, fingerprint formatting, receipts and secret scrubbing for the guided
+//! pairing and VM attach/detach MCP tools (`pen.*`). The write tools pass the control-plane write gate.
 
-use goat2_contracts::human_approval::{
-    ActionApproval, ActionOffer, MAX_AGENT_REASON_CHARS, MAX_APPROVAL_ID_CHARS, check_identifier,
-};
+use goat2_contracts::human_approval::MAX_AGENT_REASON_CHARS;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+
+use crate::api::SurfaceResult;
 
 /// All MCP tool paths under the `pen.*` guided pairing namespace.
 pub const PEN_PAIRING_PATHS: &[&str] = &[
@@ -23,8 +18,8 @@ pub const PEN_PAIRING_PATHS: &[&str] = &[
     "pen.cancel_phone_invite",
 ];
 
-/// Mutating `pen.*` paths that ALWAYS require a single-use R4 `human_approval/1` confirmation.
-pub const PEN_PAIRING_R4_PATHS: &[&str] = &[
+/// The `pen.*` paths that change something.
+const PEN_PAIRING_WRITE_PATHS: &[&str] = &[
     "pen.pair_machine",
     "pen.unpair_machine",
     "pen.create_phone_invite",
@@ -37,17 +32,23 @@ pub fn handles(path: &str) -> bool {
     PEN_PAIRING_PATHS.contains(&path)
 }
 
-/// Returns `true` for mutating `pen.*` paths that are unconditionally R4.
-pub fn is_r4_path(path: &str) -> bool {
-    PEN_PAIRING_R4_PATHS.contains(&path)
+/// Returns `true` for the `pen.*` paths that change something.
+pub fn is_write_path(path: &str) -> bool {
+    PEN_PAIRING_WRITE_PATHS.contains(&path)
 }
 
-/// Single-use R4 `human_approval/1` proof submitted after the human confirms the popup.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct HumanApprovalProof {
-    pub offer: ActionOffer,
-    pub approval: ActionApproval,
+/// The paths whose answer can carry a one-time invite.
+pub fn may_return_invite(path: &str) -> bool {
+    matches!(path, "pen.pair_machine" | "pen.create_phone_invite")
+}
+
+/// What the receipt store keeps of a `pen.*` answer: all of it except the invite.
+pub fn receipt(result: &SurfaceResult) -> SurfaceResult {
+    let mut kept = result.clone();
+    if let SurfaceResult::Ok { value, .. } = &mut kept {
+        crate::api::drop_one_time_invite(value);
+    }
+    kept
 }
 
 /// Read-only arguments for `pen.phone_pairings`.
@@ -55,7 +56,7 @@ pub struct HumanApprovalProof {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PenPhonePairingsArgs {}
 
-/// Arguments for `pen.pair_machine` (R4 single-use confirmation required).
+/// Arguments for `pen.pair_machine`.
 ///
 /// Modes:
 /// - `"enable"`: reattach/enable a disabled bound VM/machine (`target` required).
@@ -75,14 +76,10 @@ pub struct PenPairMachineArgs {
     pub machine_label: Option<String>,
     #[serde(default)]
     pub reason: Option<String>,
-    #[serde(default)]
-    pub lease_id: Option<String>,
-    #[serde(default)]
-    pub human_approval: Option<HumanApprovalProof>,
     pub client_request_id: String,
 }
 
-/// Arguments for `pen.unpair_machine` (R4 single-use confirmation required).
+/// Arguments for `pen.unpair_machine`.
 ///
 /// Modes:
 /// - `"disable"` (default): reversible soft-detach (disables bound machine link; keeps binding).
@@ -95,27 +92,19 @@ pub struct PenUnpairMachineArgs {
     pub mode: Option<String>,
     #[serde(default)]
     pub reason: Option<String>,
-    #[serde(default)]
-    pub lease_id: Option<String>,
-    #[serde(default)]
-    pub human_approval: Option<HumanApprovalProof>,
     pub client_request_id: String,
 }
 
-/// Arguments for `pen.create_phone_invite` (R4 single-use confirmation required).
+/// Arguments for `pen.create_phone_invite`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PenCreatePhoneInviteArgs {
     #[serde(default)]
     pub reason: Option<String>,
-    #[serde(default)]
-    pub lease_id: Option<String>,
-    #[serde(default)]
-    pub human_approval: Option<HumanApprovalProof>,
     pub client_request_id: String,
 }
 
-/// Arguments for `pen.answer_phone_pairing` (R4 single-use confirmation required).
+/// Arguments for `pen.answer_phone_pairing`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PenAnswerPhonePairingArgs {
@@ -123,24 +112,16 @@ pub struct PenAnswerPhonePairingArgs {
     pub accept: bool,
     #[serde(default)]
     pub reason: Option<String>,
-    #[serde(default)]
-    pub lease_id: Option<String>,
-    #[serde(default)]
-    pub human_approval: Option<HumanApprovalProof>,
     pub client_request_id: String,
 }
 
-/// Arguments for `pen.cancel_phone_invite` (R4 single-use confirmation required).
+/// Arguments for `pen.cancel_phone_invite`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PenCancelPhoneInviteArgs {
     pub invite_id: String,
     #[serde(default)]
     pub reason: Option<String>,
-    #[serde(default)]
-    pub lease_id: Option<String>,
-    #[serde(default)]
-    pub human_approval: Option<HumanApprovalProof>,
     pub client_request_id: String,
 }
 
@@ -174,15 +155,6 @@ fn validate_optional_reason(reason: Option<&str>) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn validate_optional_lease_id(lease_id: Option<&str>) -> Result<(), &'static str> {
-    if let Some(id) = lease_id
-        && check_identifier("leaseId", id, MAX_APPROVAL_ID_CHARS).is_err()
-    {
-        return Err("leaseId has invalid format");
-    }
-    Ok(())
-}
-
 fn validate_client_key(key: &str) -> Result<(), &'static str> {
     if key.trim().is_empty()
         || key.encode_utf16().count() > 256
@@ -196,7 +168,6 @@ fn validate_client_key(key: &str) -> Result<(), &'static str> {
 pub fn validate_pair_machine(args: &PenPairMachineArgs) -> Result<(), &'static str> {
     validate_client_key(&args.client_request_id)?;
     validate_optional_reason(args.reason.as_deref())?;
-    validate_optional_lease_id(args.lease_id.as_deref())?;
     match args.mode.as_str() {
         "enable" => {
             let Some(target) = args.target.as_deref() else {
@@ -250,7 +221,6 @@ pub fn validate_pair_machine(args: &PenPairMachineArgs) -> Result<(), &'static s
 pub fn validate_unpair_machine(args: &PenUnpairMachineArgs) -> Result<(), &'static str> {
     validate_client_key(&args.client_request_id)?;
     validate_optional_reason(args.reason.as_deref())?;
-    validate_optional_lease_id(args.lease_id.as_deref())?;
     if !valid_label(&args.target, 256) {
         return Err("target must be 1 to 256 non-control characters");
     }
@@ -265,14 +235,12 @@ pub fn validate_unpair_machine(args: &PenUnpairMachineArgs) -> Result<(), &'stat
 pub fn validate_create_phone_invite(args: &PenCreatePhoneInviteArgs) -> Result<(), &'static str> {
     validate_client_key(&args.client_request_id)?;
     validate_optional_reason(args.reason.as_deref())?;
-    validate_optional_lease_id(args.lease_id.as_deref())?;
     Ok(())
 }
 
 pub fn validate_answer_phone_pairing(args: &PenAnswerPhonePairingArgs) -> Result<(), &'static str> {
     validate_client_key(&args.client_request_id)?;
     validate_optional_reason(args.reason.as_deref())?;
-    validate_optional_lease_id(args.lease_id.as_deref())?;
     if !valid_id26(&args.pairing_id) {
         return Err("pairingId must be 26 lowercase base32 characters (a-z, 2-7)");
     }
@@ -282,16 +250,13 @@ pub fn validate_answer_phone_pairing(args: &PenAnswerPhonePairingArgs) -> Result
 pub fn validate_cancel_phone_invite(args: &PenCancelPhoneInviteArgs) -> Result<(), &'static str> {
     validate_client_key(&args.client_request_id)?;
     validate_optional_reason(args.reason.as_deref())?;
-    validate_optional_lease_id(args.lease_id.as_deref())?;
     if !valid_invite_id(&args.invite_id) {
         return Err("inviteId must be 16 base64url characters");
     }
     Ok(())
 }
 
-/// Canonical JSON arguments hashed into `ActionOffer::canonical_args_hash` for `pen.pair_machine`.
-/// Strips `humanApproval`, `leaseId`, `reason`, and `clientRequestId` so the offer binds strictly
-/// to the exact pairing action and target identity.
+/// The arguments of `pen.pair_machine` that name its action and target.
 pub fn canonical_pair_machine_args(args: &PenPairMachineArgs) -> Value {
     match args.mode.as_str() {
         "enable" => json!({
@@ -311,7 +276,7 @@ pub fn canonical_pair_machine_args(args: &PenPairMachineArgs) -> Value {
     }
 }
 
-/// Canonical JSON arguments hashed into `ActionOffer::canonical_args_hash` for `pen.unpair_machine`.
+/// The arguments of `pen.unpair_machine` that name its action and target.
 pub fn canonical_unpair_machine_args(args: &PenUnpairMachineArgs) -> Value {
     json!({
         "mode": args.mode.as_deref().unwrap_or("disable"),
@@ -319,12 +284,12 @@ pub fn canonical_unpair_machine_args(args: &PenUnpairMachineArgs) -> Value {
     })
 }
 
-/// Canonical JSON arguments hashed into `ActionOffer::canonical_args_hash` for `pen.create_phone_invite`.
+/// The arguments of `pen.create_phone_invite` that name its action and target.
 pub fn canonical_create_phone_invite_args() -> Value {
     json!({ "scope": "local_phone_invite", "ttlSeconds": 120 })
 }
 
-/// Canonical JSON arguments hashed into `ActionOffer::canonical_args_hash` for `pen.answer_phone_pairing`.
+/// The arguments of `pen.answer_phone_pairing` that name its action and target.
 pub fn canonical_answer_phone_pairing_args(args: &PenAnswerPhonePairingArgs) -> Value {
     json!({
         "pairingId": args.pairing_id,
@@ -332,7 +297,7 @@ pub fn canonical_answer_phone_pairing_args(args: &PenAnswerPhonePairingArgs) -> 
     })
 }
 
-/// Canonical JSON arguments hashed into `ActionOffer::canonical_args_hash` for `pen.cancel_phone_invite`.
+/// The arguments of `pen.cancel_phone_invite` that name its action and target.
 pub fn canonical_cancel_phone_invite_args(args: &PenCancelPhoneInviteArgs) -> Value {
     json!({ "inviteId": args.invite_id })
 }
@@ -354,36 +319,12 @@ pub fn format_identity_fingerprint(domain: &str, material: &str) -> String {
 }
 
 /// Scrub Pen invite tokens, QR pairing links, PEM private keys, and general secrets so they never
-/// appear in MCP errors, unapproved responses, or logs.
+/// appear in MCP errors, approval cards, or logs.
 pub fn scrub_pairing_secrets(text: &str) -> String {
-    let mut out = goat2_secret_redaction::redact_text(text);
-    for prefix in [
-        "goat2pen1_",
-        "goat2devpen1_",
-        "goat2://pair",
-        "goat2-dev://pair",
-    ] {
-        out = redact_token_prefix(&out, prefix);
-    }
+    let out = goat2_secret_redaction::redact_text(text);
     if out.contains("BEGIN") && out.contains("PRIVATE KEY") {
         return "[REDACTED PRIVATE KEY]".to_owned();
     }
-    out
-}
-
-fn redact_token_prefix(text: &str, prefix: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(idx) = rest.find(prefix) {
-        out.push_str(&rest[..idx]);
-        out.push_str("[REDACTED]");
-        let tail = &rest[idx + prefix.len()..];
-        let cut = tail
-            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ']' | '}' | ','))
-            .unwrap_or(tail.len());
-        rest = &tail[cut..];
-    }
-    out.push_str(rest);
     out
 }
 

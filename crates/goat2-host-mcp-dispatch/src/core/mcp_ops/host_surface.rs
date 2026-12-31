@@ -168,7 +168,8 @@ impl McpSurface {
                 false,
             ));
         }
-        authorize_project_updater(caller).map_err(|error| *error)
+        crate::bot::capabilities::authorize_local_owner(self, caller, "Updating a project")
+            .map_err(|error| *error)
     }
 
     pub(super) async fn mcp_project_read(

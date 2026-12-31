@@ -325,6 +325,26 @@
       "separator": ""
     },
     {
+      "id": "goat-pen-invite",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_])goat2(?:dev)?pen1_[A-Za-z0-9_-]{8,}",
+      "flags": "",
+      "keep": [
+        1
+      ],
+      "separator": ""
+    },
+    {
+      "id": "goat-pairing-link",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_])goat2(?:-dev)?://pair\\?[^ \\t\\r\\n\"'<>)\\]},]+",
+      "flags": "",
+      "keep": [
+        1
+      ],
+      "separator": ""
+    },
+    {
       "id": "aws-access-key",
       "kind": "regex",
       "pattern": "(^|[^A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}",

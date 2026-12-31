@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::api::{Caller, ErrorCode, SurfaceError, SurfaceResult};
+use crate::bot::capabilities::authorize_local_owner;
 use crate::core::Host;
 use crate::core::commands::worktree_handoff::{git_read, invalid_params};
 use crate::projects::ProjectKey;
@@ -40,9 +41,7 @@ use worktree::{handle_worktree_handoff, handle_worktree_restore, handle_worktree
 mod project_clone;
 use project_clone::handle_project_clone;
 pub(crate) mod project_delete_approval;
-use project_delete_approval::{
-    caller_live_for_approval, ensure_delete_human_approval, ensure_project_delete_human_approval,
-};
+use project_delete_approval::{ensure_delete_human_approval, ensure_project_delete_human_approval};
 mod project_delete;
 use project_delete::{
     check_project_delete_preconditions, handle_project_delete, lookup_project_delete_replay,
@@ -220,8 +219,7 @@ pub(crate) async fn authorize_host(
                     false,
                 )
             })?;
-            require_bot_caller(caller, "bots_only", "Only bots can clone projects.")
-                .map_err(|e| *e)?;
+            authorize_local_owner(host, caller, "Cloning a project").map_err(|e| *e)?;
             require_full_access(host, caller, "Project cloning").map_err(|e| *e)?;
             let projects = host.forge_state().projects().as_ref().map_err(|reason| {
                 SurfaceError::new(
@@ -254,9 +252,7 @@ pub(crate) async fn authorize_host(
                     false,
                 )
             })?;
-            require_bot_caller(caller, "bots_only", "Only bots can delete projects.")
-                .map_err(|e| *e)?;
-            require_full_access(host, caller, "Project deletion").map_err(|e| *e)?;
+            authorize_local_owner(host, caller, "Deleting a project").map_err(|e| *e)?;
             if !decoded.confirm {
                 return Err(SurfaceError::new(
                     ErrorCode::InvalidRequest,
@@ -415,7 +411,7 @@ fn authorize_thread_delete_caller(host: &Host, caller: &Caller) -> Result<(), Bo
         Box::new(SurfaceError::new(
             ErrorCode::PermissionDenied,
             "not_your_child",
-            "Only a bot may delete its own local worker or launched thread.",
+            "A conversation may delete only its own local worker or launched thread.",
             false,
         ))
     };
@@ -424,11 +420,7 @@ fn authorize_thread_delete_caller(host: &Host, caller: &Caller) -> Result<(), Bo
     {
         return Err(denied());
     }
-    let owner = host.store().card(&caller.thread_id).ok_or_else(denied)?;
-    if caller.kind != ThreadKind::Bot || owner.kind != ThreadKind::Bot {
-        return Err(denied());
-    }
-    Ok(())
+    authorize_local_owner(host, caller, "Deleting a thread")
 }
 
 fn authorize_thread_delete(
@@ -441,7 +433,7 @@ fn authorize_thread_delete(
         Box::new(SurfaceError::new(
             ErrorCode::PermissionDenied,
             "not_your_child",
-            "Only a bot may delete its own local worker or launched thread.",
+            "A conversation may delete only its own local worker or launched thread.",
             false,
         ))
     };
@@ -513,7 +505,7 @@ async fn handle_thread_delete(host: &Host, caller: &Caller, args: Value) -> Surf
         ),
         REQUEST_CONTEXT_MAX_CHARS,
     );
-    if let Err(result) = ensure_delete_human_approval(
+    let _fenced = match ensure_delete_human_approval(
         host,
         caller,
         scope,
@@ -524,12 +516,9 @@ async fn handle_thread_delete(host: &Host, caller: &Caller, args: Value) -> Surf
     )
     .await
     {
-        return result;
-    }
-    let _fenced = host.fence_lock(&caller.thread_id).lock_owned().await;
-    if !caller_live_for_approval(host, caller) {
-        return refusal::precondition("no_active_run", "The calling run has ended.");
-    }
+        Ok(fenced) => fenced,
+        Err(result) => return result,
+    };
     if let Err(e) = authorize_thread_delete(host, caller, &args.thread_id) {
         return SurfaceResult::Error { error: *e };
     }
@@ -629,23 +618,6 @@ fn resolve_thread_target(
         )));
     }
     Ok(card)
-}
-
-fn require_bot_caller(
-    caller: &Caller,
-    reason: &str,
-    message: &str,
-) -> Result<(), Box<SurfaceError>> {
-    if caller.kind == ThreadKind::Bot {
-        Ok(())
-    } else {
-        Err(Box::new(SurfaceError::new(
-            ErrorCode::PermissionDenied,
-            reason,
-            message,
-            false,
-        )))
-    }
 }
 
 fn require_full_access(

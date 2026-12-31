@@ -295,6 +295,13 @@ enum Settle {
 /// nothing-ran; owner, gaps row E2-MCPKEYS.) As in v1, a known reason's class code wins over
 /// the code the failure was raised with (lane E read).
 fn settlement(result: &SurfaceResult) -> Settle {
+    // A write gate opened a card, so nothing ran: the same call runs once a person answered.
+    if let SurfaceResult::NeedsHuman { handoff, .. } = result
+        && handoff.kind == "approval"
+        && goat2_host_ports::grants::is_grant_request(&handoff.handoff_id.as_str().into())
+    {
+        return Settle::Release;
+    }
     let SurfaceResult::Error { error } = result else {
         return Settle::Complete;
     };

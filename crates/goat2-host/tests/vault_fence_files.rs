@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use goat2_contracts::{RuntimeMode, RuntimeModeKnown, ThreadId, ThreadKind};
+use goat2_contracts::{RuntimeMode, RuntimeModeKnown, ThreadId};
 use goat2_engine_api::vault_fence::{
     FenceFailure, FenceRequest, FencedCommand, VaultFenceSupport, compile_profile, probe_machine,
 };
@@ -444,15 +444,10 @@ async fn a_fenced_agent_starts_no_work_in_a_data_folder() {
         "link",
         ".goat2-release/none",
     ];
-    // Only bots make projects.
-    let bot = Caller {
-        kind: ThreadKind::Bot,
-        ..scene.me.clone()
-    };
     let fenced = scene.fence(false);
     let cards = scene.host.store().cards().len();
     let args = json!({"title": "Own", "workspaceRoot": at("src"), "clientRequestId": "own"});
-    let own = json(scene.mcp().project_create(&bot, arg(args)).await)["value"]["id"].clone();
+    let own = json(scene.mcp().project_create(&scene.me, arg(args)).await)["value"]["id"].clone();
     assert!(own.is_string(), "{own}");
     for (n, path) in hidden.iter().enumerate() {
         let cwd = at(path);
@@ -479,13 +474,17 @@ async fn a_fenced_agent_starts_no_work_in_a_data_folder() {
         let args = json!({
             "projectId": own, "workspaceRoot": cwd, "clientRequestId": format!("move-{n}"),
         });
-        refused(&json(scene.mcp().project_update(&bot, arg(args)).await));
+        refused(&json(
+            scene.mcp().project_update(&scene.me, arg(args)).await,
+        ));
         for create in [false, true] {
             let args = json!({
                 "title": "Project", "workspaceRoot": cwd, "createWorkspaceRootIfMissing": create,
                 "clientRequestId": format!("project-{n}-{create}"),
             });
-            refused(&json(scene.mcp().project_create(&bot, arg(args)).await));
+            refused(&json(
+                scene.mcp().project_create(&scene.me, arg(args)).await,
+            ));
         }
     }
     assert_eq!(scene.host.store().cards().len(), cards);
@@ -525,7 +524,7 @@ async fn a_fenced_agent_starts_no_work_in_a_data_folder() {
         at("link")
     );
     let args = json!({"title": "Project", "workspaceRoot": at("link"), "clientRequestId": "open"});
-    let made = json(scene.mcp().project_create(&bot, arg(args)).await);
+    let made = json(scene.mcp().project_create(&scene.me, arg(args)).await);
     assert!(made["error"].is_null(), "{made}");
     scene.host.shutdown().await;
 }

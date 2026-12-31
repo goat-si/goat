@@ -291,19 +291,10 @@ async fn remote_provider_remove_logout_and_install_remove_scopes_isolate_instanc
         assert_ne!(req_a, req_b);
     }
 
-    // Full-access default remains preserved for the 3 provider lifecycle gates, while trust-root
-    // `machine.forget` intentionally requires explicit human approval in every runtime mode
-    // (2026-12-29 owner decision, gate.rs).
     let (_full_tid, full_caller) =
         start_thread_with_mode(&host, &codex, "full-default", &cwd, RuntimeMode::FullAccess).await;
-    let forget_req = needs_human_id(
-        authorize_control_write(&host, &full_caller, "machine.forget", Some("machine-a"))
-            .await
-            .expect_err("trust-root machine.forget must still require approval in full-access"),
-        "machine.forget",
-    );
-    assert!(!forget_req.is_empty());
     for (path, target) in [
+        ("machine.forget", Some("machine-a")),
         ("provider.remove", Some("instance:codex")),
         ("provider.logout", Some("instance:codex")),
         ("provider.install", Some("remove:instance:codex")),

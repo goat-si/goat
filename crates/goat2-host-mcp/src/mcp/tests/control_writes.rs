@@ -389,7 +389,7 @@ async fn project_create_checks_authority_before_keys_and_replays() {
         ],
         json!({"title":"one","clientRequestId":"x"}),
         json!({"title":"different","clientRequestId":"x"}),
-        "bots_only",
+        "not_allowed",
     )
     .await;
 }

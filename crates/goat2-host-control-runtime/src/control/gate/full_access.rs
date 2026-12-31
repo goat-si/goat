@@ -8,15 +8,20 @@ use super::{GatePolicy, declined, request_id_for_scope, unavailable};
 use crate::api::{Caller, SurfaceResult};
 use crate::core::Host;
 
-/// The gates `RuntimeMode::FullAccess` lifted on 2026-12-18 skip the approval card only for a run
-/// the person stands behind
-/// ([crate::grants::full_access_person_run]), so a scheduled
+/// The gates `RuntimeMode::FullAccess` lifted on 2026-12-18 and 2026-12-31 skip the approval card only
+/// for a run the person stands behind ([crate::grants::full_access_person_run]), so a scheduled
 /// run, an unattended wake, an untrusted bot or an unverified agent dispatch in full-access still
 /// asks. Gates that already ran directly in full-access keep doing so for every full-access
 /// caller.
 pub(super) fn lifted_for_person(path: &str, target: Option<&str>) -> bool {
-    matches!(path, "bot.create" | "bot.update")
-        || (path == "provider.login" && target.is_some_and(|t| t.starts_with("aside:")))
+    use goat2_host_ports::mcp::{pen_pairing, provider_lifecycle};
+    match path {
+        "bot.create" | "bot.update" | "machine.trust" | "machine.forget" | "storage.clean" => true,
+        "provider.login" => target.is_some_and(|t| t.starts_with("aside:")),
+        "provider.update" => target.is_some_and(provider_lifecycle::is_aside_thread_mcp_target),
+        "workflow.run" => target.is_some_and(provider_lifecycle::workflow_target_has_asks),
+        _ => pen_pairing::is_write_path(path),
+    }
 }
 
 /// Passes a full-access write without a card unless the person declined this tool earlier in the

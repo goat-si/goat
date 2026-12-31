@@ -1505,6 +1505,26 @@
     {
       "inputParts": ["[x](", "otp", "auth://totp/Ex?issuer=Ex), then (", "otp", "auth://totp/b)."],
       "output": "[x]([REDACTED]), then ([REDACTED])."
+    },
+    {
+      "input": "run goat2 join goat2pen1_AbCd-1234_efGH on it",
+      "output": "run goat2 join [REDACTED] on it"
+    },
+    {
+      "input": "{\"command\": \"install.sh | sh -s -- --join goat2devpen1_AbCd1234efGH\"}",
+      "output": "{\"command\": \"install.sh | sh -s -- --join [REDACTED]\"}"
+    },
+    {
+      "input": "{\"qr\": \"goat2://pair?pen=AbC_-123&s=xyz\", \"n\": 1}",
+      "output": "{\"qr\": \"[REDACTED]\", \"n\": 1}"
+    },
+    {
+      "input": "scan goat2-dev://pair?pen=AbC now",
+      "output": "scan [REDACTED] now"
+    },
+    {
+      "input": "open goat2://thread/abc or goat2pen1_",
+      "output": "open goat2://thread/abc or goat2pen1_"
     }
   ],
   "diagnosticTexts": [

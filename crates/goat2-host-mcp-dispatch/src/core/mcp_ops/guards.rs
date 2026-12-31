@@ -125,32 +125,6 @@ pub(super) fn command_surface(reply: crate::api::CommandReply) -> SurfaceResult 
     }
 }
 
-pub(super) fn authorize_project_creator(caller: &Caller) -> Result<(), Box<SurfaceError>> {
-    if caller.kind == ThreadKind::Bot {
-        Ok(())
-    } else {
-        Err(Box::new(SurfaceError::new(
-            ErrorCode::PermissionDenied,
-            "bots_only",
-            "Only bots can create projects",
-            false,
-        )))
-    }
-}
-
-pub(super) fn authorize_project_updater(caller: &Caller) -> Result<(), Box<SurfaceError>> {
-    if caller.kind == ThreadKind::Bot {
-        Ok(())
-    } else {
-        Err(Box::new(SurfaceError::new(
-            ErrorCode::PermissionDenied,
-            "not_allowed",
-            "Only bots can update projects",
-            false,
-        )))
-    }
-}
-
 /// The error inside an ownership refusal (ownership checks only return errors).
 pub(super) fn refusal(result: Box<SurfaceResult>) -> SurfaceError {
     match *result {
