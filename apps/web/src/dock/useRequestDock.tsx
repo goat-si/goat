@@ -60,6 +60,7 @@ import { ShieldIcon } from "../components/solar/index.tsx";
 import {
   buildUnifiedDockQueue,
   DOCK_QUEUE_TYPE_LABEL_KEYS,
+  DockCard,
   DockDeferredCap,
   DockExpandedStack,
   DockQueueHeader,
@@ -637,7 +638,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
       expanded: prev.threadId === threadId ? !prev.expanded : true,
     }));
   const pagerHeader =
-    activeEntry === null ? null : listing && queue.length > 1 ? (
+    activeEntry === null || queue.length <= 1 ? null : listing ? (
       <DockPendingList queue={queue} activeIndex={activeIndex} fresh={arrivals.fresh} onSelect={selectQueueIndex} onDefer={deferCurrent} />
     ) : (
       <DockQueueHeader
@@ -646,7 +647,6 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
         total={queue.length}
         activeTypeLabel={activeTypeLabel}
         expandedAll={expandedAll}
-        showDeferButton={queue.length > 1 || permissionRequest === null}
         canPagePrev={canPagePrev}
         canPageNext={canPageNext}
         prevBtnRef={prevPagerBtnRef}
@@ -796,7 +796,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
                 t={t}
               />
             ) : (
-              body
+              <DockCard kind={activeEntry?.kind ?? "request"} total={queue.length} onDefer={deferCurrent} t={t}>{body}</DockCard>
             )}
           </>
         )}
