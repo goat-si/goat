@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use goat2_contracts::{ClientFrame, PhoneTrustLevel};
+use goat2_contracts::{ClientFrame, HostFrame, PhoneTrustLevel, RequestOutcome};
 use goat2_host_mesh::temp_web_sessions::{TemporaryWebSessionGuard, TemporaryWebSessions};
 use goat2_mesh::pen::ServiceClient;
 use tokio::sync::watch;
@@ -43,7 +43,83 @@ pub(in crate::ws) struct PhoneSession {
     pub(super) _temp_guard: Option<TemporaryWebSessionGuard>,
 }
 
+fn refuse_captcha_done(
+    frame: &ClientFrame,
+    client: Option<&PhoneDeliveryClient>,
+    local_window: bool,
+) -> Option<HostFrame> {
+    let ClientFrame::ResolveRequest {
+        req_id,
+        request_id,
+        outcome: RequestOutcome::Accept,
+        ..
+    } = frame
+    else {
+        return None;
+    };
+    let person = match client {
+        None => local_window,
+        Some(PhoneDeliveryClient::Client(c)) => !c.account_verified,
+        Some(PhoneDeliveryClient::TemporaryWeb(_)) => false,
+    };
+    let card = request_id
+        .as_str()
+        .strip_prefix(crate::screen::handoff_lease::CARD_ID);
+    if person || !card.is_some_and(|rest| rest.starts_with('_')) {
+        return None;
+    }
+    let error = crate::api::command_error(
+        crate::api::Reason::NotAllowed,
+        "Choose Done in GOAT on this computer or on a phone paired with it.",
+    );
+    Some(HostFrame::command_err(req_id.clone(), error))
+}
+
+#[cfg(test)]
+#[test]
+fn only_this_window_and_a_paired_phone_finish_a_captcha_card() {
+    let frame = |id: &str, outcome: &str| -> ClientFrame {
+        serde_json::from_value(serde_json::json!({
+            "type": "resolve_request", "reqId": "r", "clientRequestId": "c",
+            "threadId": "t", "requestId": id, "outcome": outcome,
+        }))
+        .unwrap()
+    };
+    let client = |account_verified| {
+        PhoneDeliveryClient::Client(ServiceClient {
+            id: "p".into(),
+            noise_pub: "k".into(),
+            account_verified,
+        })
+    };
+    let (paired, signed_in) = (client(false), client(true));
+    let card = crate::util::new_id(crate::screen::handoff_lease::CARD_ID);
+    for (client, window, may) in [
+        (None, true, true),
+        (None, false, false),
+        (Some(&paired), false, true),
+        (Some(&signed_in), false, false),
+        (Some(&signed_in), true, false),
+    ] {
+        let refused =
+            |id: &str, outcome| refuse_captcha_done(&frame(id, outcome), client, window).is_some();
+        assert_eq!(refused(&card, "accept"), !may);
+        assert!(!refused(&card, "cancel") && !refused("captchas_1", "accept"));
+    }
+}
+
 impl PhoneSession {
+    /// The answer to Done on a CAPTCHA card from a connection that is not certainly the person's: only the window of
+    /// this computer and a phone paired with this host may say it. A browser that is only signed in to the account has
+    /// a phone's rights too, and one that holds the token may be anywhere. Both can still dismiss the card.
+    pub(in crate::ws) fn captcha_done_refusal(
+        frame: &ClientFrame,
+        phone: Option<&Self>,
+        local_window: bool,
+    ) -> Option<HostFrame> {
+        refuse_captcha_done(frame, phone.map(|p| p.client.as_ref()), local_window)
+    }
+
     /// For the connection, once.
     pub(in crate::ws) fn take_challenge(&mut self) -> Option<sockets::Challenge> {
         self.challenge.take()
