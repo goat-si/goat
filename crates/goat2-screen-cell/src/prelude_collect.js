@@ -65,72 +65,93 @@ const __extractRows = async (tab, call, given) => {
   });
   return { rows: rows.map(({ row }) => row), total, truncated: more, ...__withheldIn(rows) };
 };
-// Reads a list that shows more rows as it scrolls. A row counts once, by its key or by all its fields.
-const __collectRows = async (tab, call, act, given) => {
+const __collectOptions = (tab, given) => {
   const { options, fields } = __rowOptions(tab, 'collect', given, ['key', 'in', 'from', 'maxScrolls', 'waitMs']);
   const { key, in: list, from = { rows: [] }, waitMs = 2000 } = options;
-  const maxRows = __extractLimit('maxRows', options.maxRows ?? 200, 1000);
-  const maxScrolls = __extractLimit('maxScrolls', options.maxScrolls ?? 10, 30);
   if (key !== undefined && !fields.some(({ name }) => name === key)) throw __locatorProblem('key is the name of one of the fields');
   if (list !== undefined && (typeof list !== 'string' || list.trim() === '')) throw __locatorProblem('in is the CSS selector of the element that scrolls');
   if (!Number.isInteger(waitMs) || waitMs < 0 || waitMs > 10000) throw __locatorProblem('waitMs is a whole number from 0 to 10000');
   if (!from || !Array.isArray(from.rows) || from.rows.length > 1000 || !from.rows.every((row) => row && typeof row === 'object'))
     throw __locatorProblem('from is what an earlier collect returned');
+  return {
+    rows: options.rows, fields, key, list, waitMs, known: from.rows,
+    maxRows: __extractLimit('maxRows', options.maxRows ?? 200, 1000), maxScrolls: __extractLimit('maxScrolls', options.maxScrolls ?? 10, 30),
+  };
+};
+// The rows of a list found so far. A row counts once, by its key or by all its fields.
+const __rowList = (call, { rows, fields, key, known, maxRows }) => {
   const whole = (row) => __safeStringify(fields.map(({ name }) => row[name] ?? null));
   const sign = (row) => (key === undefined || (row[key] ?? null) === null ? whole(row) : __safeStringify(row[key]));
-  const found = new Map(from.rows.map((row) => [sign(row), { row, withheld: 0 }]));
+  const list = { found: new Map(known.map((row) => [sign(row), { row, withheld: 0 }])), calls: 0, stuck: false, below: 0, height: 600, inner: false };
   let next = 0;
   let last;
   let reused = false;
-  let calls = 0;
   // Reads the rows after the last known one. A list that reuses its elements has another row there and is read from its start.
-  const read = async () => {
+  list.read = async () => {
     let check = next > 0 && !reused;
     let at = check ? next - 1 : 0;
     for (;;) {
-      calls += 1;
-      const got = await __readRows(call, 'collect', fields, { rows: options.rows, from: at, maxRows: 200, maxChars: 48000 });
+      list.calls += 1;
+      const got = await __readRows(call, 'collect', fields, { rows, from: at, maxRows: 200, maxChars: 48000 });
       if (check && (got.rows.length === 0 || whole(got.rows[0].row) !== last)) { reused = true; check = false; at = 0; continue; }
       check = false;
-      for (const item of got.rows) if (found.size < maxRows && !found.has(sign(item.row))) found.set(sign(item.row), item);
+      for (const item of got.rows) if (list.found.size < maxRows && !list.found.has(sign(item.row))) list.found.set(sign(item.row), item);
       at += got.rows.length;
       next = at;
       if (got.rows.length > 0) last = whole(got.rows[got.rows.length - 1].row);
-      if (!got.more || got.rows.length === 0 || found.size >= maxRows) return { place: got.place, stuck: got.more && got.rows.length === 0 };
+      if (got.more && got.rows.length > 0 && list.found.size < maxRows) continue;
+      const [below, height, inner] = got.place;
+      Object.assign(list, { stuck: got.more && got.rows.length === 0, below: Number(below) || 0, height: Number(height) || 600, inner: inner === true });
+      return;
     }
   };
+  return list;
+};
+const __whyStop = (list, scrolls, { maxRows, maxScrolls, waitMs }) => {
+  if (list.found.size >= maxRows) return 'max_rows';
+  if (list.stuck) return 'row_too_long';
+  if (scrolls >= maxScrolls) return 'max_scrolls';
+  if (__goatBudgetState()[4] < waitMs + 3000) return 'time';
+  // A cell has 64 calls, and the rest of it needs some.
+  return list.calls + scrolls >= 48 ? 'max_calls' : undefined;
+};
+// Waits for rows after a scroll. False when the list neither grew nor moved.
+const __awaitRows = async (list, waitMs) => {
+  const { size } = list.found;
+  const { below } = list;
+  const end = __locatorNow() + waitMs;
+  for (let turn = 0; ; turn += 1) {
+    await __sleep(__LOCATOR_DELAYS_MS[Math.min(turn, __LOCATOR_DELAYS_MS.length - 1)]);
+    await list.read();
+    if (list.found.size > size || list.stuck) return true;
+    if (__locatorNow() >= end) return list.below !== below;
+  }
+};
+// Reads a list that shows more rows as it scrolls.
+const __collectRows = async (tab, call, act, given) => {
+  const options = __collectOptions(tab, given);
+  const list = __rowList(call, options);
   let scrolls = 0;
   let stopped;
   try {
-    let { place, stuck } = await read();
-    while (stopped === undefined) {
-      const [below, height, inner] = [Number(place[0]) || 0, Number(place[1]) || 600, place[2] === true];
-      if (inner && list === undefined) throw __locatorProblem('These rows scroll inside an element of the page; pass its CSS selector as in');
-      if (found.size >= maxRows) stopped = 'max_rows';
-      else if (stuck) stopped = 'row_too_long';
-      else if (scrolls >= maxScrolls) stopped = 'max_scrolls';
-      else if (__goatBudgetState()[4] < waitMs + 3000) stopped = 'time';
-      // A cell has 64 calls, and the rest of it needs some.
-      else if (calls + scrolls >= 48) stopped = 'max_calls';
+    await list.read();
+    if (list.inner && options.list === undefined) throw __locatorProblem('These rows scroll inside an element of the page; pass its CSS selector as in');
+    for (;;) {
+      stopped = __whyStop(list, scrolls, options);
       if (stopped !== undefined) break;
-      const before = found.size;
       // The last row stays in sight, so a list that reuses its elements skips none.
-      const deltaY = Math.min(20000, Math.max(0, below) + Math.max(50, Math.round(height / 2)));
-      await act('scroll', 'scroll', { ...(list === undefined ? {} : { selector: list }), deltaY }, false, true);
+      const deltaY = Math.min(20000, Math.max(0, list.below) + Math.max(50, Math.round(list.height / 2)));
+      await act('scroll', 'scroll', { ...(options.list === undefined ? {} : { selector: options.list }), deltaY }, false, true);
       scrolls += 1;
-      const end = __locatorNow() + waitMs;
-      for (let turn = 0; ; turn += 1) {
-        await __sleep(__LOCATOR_DELAYS_MS[Math.min(turn, __LOCATOR_DELAYS_MS.length - 1)]);
-        ({ place, stuck } = await read());
-        if (found.size > before || stuck || __locatorNow() >= end) break;
-      }
-      if (found.size === before && !stuck && (Number(place[0]) || 0) === below) stopped = 'no_new_rows';
+      if (await __awaitRows(list, options.waitMs)) continue;
+      stopped = 'no_new_rows';
+      break;
     }
   } catch (error) {
     // A person took the tab, or a limit was reached: what was read is kept.
-    if (!(error instanceof ScreenError) || error.code === 'invalid_argument' || found.size === from.rows.length) throw error;
+    if (!(error instanceof ScreenError) || error.code === 'invalid_argument' || list.found.size === options.known.length) throw error;
     stopped = error.code;
   }
-  const kept = Array.from(found.values());
+  const kept = Array.from(list.found.values());
   return { rows: kept.map(({ row }) => row), stopped, scrolls, ...__withheldIn(kept) };
 };

@@ -353,8 +353,7 @@ fn extract_keeps_only_what_the_masked_row_still_shows() {
       const cut = await tab.extract({ rows: 'tr' }).catch((e) => e.code);
       const list = { rows: 'li', fields: { t: {} }, in: '#box', waitMs: 0 };
       const first = await tab.collect({ ...list, maxRows: 3 });
-      const rest = await tab.collect({ ...list, from: first });
-      return { refused, read, cut, first, rest };"##;
+      return { refused, read, cut, first, rest: await tab.collect({ ...list, from: first }) };"##;
     p.cell("extract", code);
     p.reply_to_bind("extract", &target_ref("tab", "one"));
     play(
