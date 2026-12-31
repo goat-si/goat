@@ -130,7 +130,7 @@ public struct AddEnvironmentView: View {
             let closeLabel = GoatL10n.string(.actionClose, locale: effectiveLocale)
             ToolbarItem(placement: .cancellationAction) {
                 Button { if viewModel.penPairingActive { showsLeaveConfirm = true } else { dismiss() } } label: {
-                    Image(systemName: control == .back ? "chevron.backward" : "xmark")
+                    Image(systemName: control == .back ? "chevron.backward" : "xmark").foregroundStyle(palette.icon.color)
                 }
                 .accessibilityLabel(control == .back ? backLabel : closeLabel)
             }
