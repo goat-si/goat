@@ -27,3 +27,20 @@ the agent.
 - After "Take over" on the preview card of the tab, the desktop app keeps the tab with the person, and Done is refused. The desktop app has
   to report the tab as returned.
 - The Inbox moves on when the feed says that the request is closed, not right after Done.
+- "Return to bot" in Bot Chat still answers the first open handoff, also a CAPTCHA. The host looks at the page there too.
+- The picture of a tab can stand beside an older tab of the panel that was registered under the short id and stays empty.
+
+## Proof
+
+On `96edb663e8`, with goat2 `51cca23a12` merged in, which holds the host side:
+
+- `typecheck`, the web build with the entry bundle, `check-discipline`, `check:ratchets`, `lint:oxlint`, `check:i18n`, `check:parity` and
+  `check:frontend` pass.
+- 1,885 of 1,886 unit tests of the dock, inbox, browser, preview, language, request, bot, UI state and chat folders pass.
+  `FinalScreenshotCard.test.tsx` fails, as it did on goat2 `0bcbb62fd1` on this machine.
+- An independent review passed on `5747b97305`, before the merge. The merge changed none of the files of this change, and the host and
+  desktop files behind it landed as they were reviewed. The review ran the desktop code for input and tab ownership with a controlled
+  clock: a click returns the tab after 750 ms and typing after 3 seconds.
+- Two earlier versions failed the review. In the first, Done could never succeed in the desktop app.
+
+NOT RUN: the full web suite, the packaged app, a real CAPTCHA, an attached Chrome, a paired phone, a second machine, a screen reader.
