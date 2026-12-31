@@ -104,6 +104,8 @@ pub struct FakeAccount {
     pub deleting: AtomicBool,
     pub sign_in: Mutex<SignIn>,
     pub denied: Mutex<HashSet<String>>,
+    /// The client ids handed to the phones' push revocation.
+    pub push_revoked: Mutex<Vec<String>>,
     lock: Mutex<()>,
 }
 
@@ -123,6 +125,7 @@ impl FakeAccount {
                 account_id: ACCOUNT.into(),
             }),
             denied: Mutex::new(HashSet::new()),
+            push_revoked: Mutex::default(),
             lock: Mutex::new(()),
         }
     }
@@ -147,6 +150,12 @@ impl AccountPort for FakeAccount {
     }
     fn lock(&self) -> Box<dyn AccountLock + '_> {
         Box::new(self.lock.lock().unwrap())
+    }
+    fn notify_push_revoke(&self, device_ids: &[String]) {
+        self.push_revoked
+            .lock()
+            .unwrap()
+            .extend_from_slice(device_ids);
     }
 }
 
@@ -231,6 +240,9 @@ impl Registrations for RegsHandle {
     }
     fn current(&self, reg: &str) -> bool {
         self.0.live(reg)
+    }
+    fn service(&self, reg: &str) -> Option<String> {
+        self.0.live(reg).then(|| "goat2".into())
     }
     fn listed(&self, reg: &str, noise_pub: &str) -> Option<HolderClient> {
         let st = self.0.st.lock().unwrap();

@@ -75,6 +75,78 @@ async fn a_list_drop_closes_the_phone_before_the_answer() {
     h.node.stop().await;
 }
 
+/// A browser listed by the `goat2-chrome` registration reaches that service alone, by its listing alone: the phones'
+/// list and the browsers' list never admit each other's keys, no credential or invite opens another way in,
+/// every refusal is the plain 4401, and a dropped browser is closed without reaching the phones' push revocation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_browser_reaches_its_own_service_by_its_listing_only() {
+    let h = H2::start(None).await;
+    let chrome = SessionPayload::service("goat2-chrome", true);
+    let phone = PenIdentity::generate().unwrap();
+    let browser = PenIdentity::generate().unwrap();
+    let plain = Some(Refused::Code(4401));
+    let dial = async || h.open(&browser, KIND_SESSION, &chrome, None).await;
+    // Nobody holds the name: plain, where goat2 explains `unregistered`.
+    assert_eq!(dial().await.err(), plain);
+
+    let program = Program::start("goat2-chrome").await;
+    let (mut browsers, _) = Holder::register(&h.node, program.port, "goat2-chrome").await;
+    let entry = [H::entry(&browser)];
+    // No list yet: whether a browser is paired is unknown, so the mesh is not replaced.
+    assert!(h.services.has_solo_blocker(now_ms()) && !h.services.phone_reachable(now_ms()));
+    assert_eq!(browsers.list(1, &entry).await["t"], "clients");
+    // Remote use needs the relays, also with no phone paired.
+    assert!(h.services.phone_reachable(now_ms()) && h.services.has_solo_blocker(now_ms()));
+    assert_eq!(h.services.client_by_id(&entry[0].id), None);
+    let id = encode_b64url(&[7u8; 12]);
+    assert_eq!(browsers.vouch(1).await["t"], "refused");
+    assert_eq!(
+        browsers.invite(&id, &[7; 32], now_ms() + 300_000).await["t"],
+        "refused"
+    );
+
+    let mut phones = h.register().await;
+    phones.list(1, &[H::entry(&phone)]).await;
+    let mut asserted = chrome.clone();
+    asserted.assertion = Some(h.login.assertion(
+        &goat2_pen_proto::tokens::service::decode_key32(&browser.noise_pub_b64()).unwrap(),
+        &browser.sign_pub_b64(),
+    ));
+    let pair = SessionPayload::service_pair(&id, "goat2-chrome");
+    for (who, kind, payload, psk) in [
+        (&phone, KIND_SESSION, &chrome, None),
+        (&browser, KIND_SESSION, &goat2(), None),
+        (&browser, KIND_SESSION, &asserted, None),
+        (&browser, KIND_JOIN, &pair, Some([7; 32])),
+    ] {
+        assert_eq!(
+            h.open(who, kind, payload, psk).await.err(),
+            plain,
+            "{payload:?}"
+        );
+    }
+
+    let s = dial().await.unwrap();
+    let j = program.line(0).await;
+    assert_eq!(j["stream"], "goat2-chrome");
+    assert_eq!(j["client"]["id"], entry[0].id.as_str());
+    s.send_data(b"hello").await.unwrap();
+    assert_eq!(s.recv_data().await.unwrap(), b"hello");
+    assert_eq!(browsers.list(2, &[]).await["t"], "clients");
+    assert_eq!(s.closed().await, close_code::NOT_ADMITTED);
+    assert!(h.account.push_revoked.lock().unwrap().is_empty());
+
+    // An account deletion clears both lists and names the phone alone as a push device.
+    browsers.list(3, &entry).await;
+    let s = dial().await.unwrap();
+    program.line(1).await;
+    let deleted = h.services.revoke_all_service_clients_with_ids().await;
+    assert_eq!(deleted, (2, 1, vec![H::entry(&phone).id]));
+    assert_eq!(s.closed().await, close_code::NOT_ADMITTED);
+    assert_eq!(dial().await.err(), plain);
+    h.node.stop().await;
+}
+
 /// A replaced registration and an ended one close the phones they admitted (4401), and the program's connection
 /// (`endRegistration`, `clients.go:442-480`). Fails without `ClientEvents::registration_ended`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -196,7 +268,10 @@ async fn the_addrs_desk_answers_a_listed_phone_only() {
     let c = Arc::clone(&h.clients);
     until("the slot returned", || c.phone_slots().total() == 0).await;
 
+    // Listed as a browser, which is no phone.
     let stranger = PenIdentity::generate().unwrap();
+    let (mut browsers, _) = Holder::register(&h.node, h.program.port, "goat2-chrome").await;
+    browsers.list(1, &[H::entry(&stranger)]).await;
     assert_eq!(
         h.open(&stranger, KIND_SESSION, &ask, None).await.err(),
         Some(Refused::Code(4401))

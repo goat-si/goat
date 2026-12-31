@@ -52,6 +52,7 @@ impl Drop for Program {
 
 async fn deliver_one(
     c: tokio::net::TcpStream,
+    name: &str,
     lines: Arc<Mutex<Vec<serde_json::Value>>>,
 ) -> Option<()> {
     let mut r = BufReader::new(c);
@@ -59,7 +60,7 @@ async fn deliver_one(
     r.read_exact(&mut line1).await.ok()?;
     let nd = decode_key32(std::str::from_utf8(&line1[9..52]).ok()?)?;
     let ng = [5u8; 32];
-    let a = service_mac(&KEY_BYTES, "goat2-pen-svc/1 goat2", &[&nd, &ng]);
+    let a = service_mac(&KEY_BYTES, &format!("goat2-pen-svc/1 {name}"), &[&nd, &ng]);
     let answer = format!("{} {}\n", encode_b64url(&ng), encode_b64url(&a));
     r.get_mut().write_all(answer.as_bytes()).await.ok()?;
     let mut line3 = String::new();
@@ -78,7 +79,8 @@ async fn deliver_one(
 }
 
 impl Program {
-    pub async fn start() -> Self {
+    /// The program of service `name` (its proof names the service).
+    pub async fn start(name: &'static str) -> Self {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = l.local_addr().unwrap().port();
         let lines = Arc::new(Mutex::new(Vec::new()));
@@ -88,7 +90,7 @@ impl Program {
             while let Ok((c, _)) = l.accept().await {
                 let (rec, done) = (Arc::clone(&rec), Arc::clone(&done));
                 tokio::spawn(async move {
-                    let _ = deliver_one(c, rec).await;
+                    let _ = deliver_one(c, name, rec).await;
                     done.fetch_add(1, Ordering::SeqCst);
                 });
             }
@@ -116,8 +118,8 @@ pub struct Holder {
 }
 
 impl Holder {
-    /// Registers `goat2` on `port`; the holder and its `registered` answer.
-    pub async fn register(node: &Node, port: u16) -> (Holder, serde_json::Value) {
+    /// Registers `name` on `port`; the holder and its `registered` answer.
+    pub async fn register(node: &Node, port: u16, name: &str) -> (Holder, serde_json::Value) {
         let c = tokio::net::UnixStream::connect(node.s.home.path("control.sock"))
             .await
             .unwrap();
@@ -129,8 +131,10 @@ impl Holder {
         h.send(&serde_json::json!({"op": "status", "continue": true}))
             .await;
         assert!(h.json().await.get("impl").is_some());
-        h.send(&serde_json::json!({"op": "service.register", "name": "goat2", "port": port, "key": KEY}))
-            .await;
+        h.send(
+            &serde_json::json!({"op": "service.register", "name": name, "port": port, "key": KEY}),
+        )
+        .await;
         let j = h.json().await;
         (h, j)
     }
@@ -224,7 +228,7 @@ impl H2 {
             .compute_view()
             .mesh_id;
         let (o, log) = p2d::options(&s, PqMode::Prefer);
-        let program = Program::start().await;
+        let program = Program::start("goat2").await;
         let login = Login::new();
         let account = Arc::new(FakeAccount::bound_to(&mesh, &login));
         let sessions = SessionsLane::new();
@@ -260,7 +264,7 @@ impl H2 {
 
     /// Registers `goat2` for [`Self::program`].
     pub async fn register(&self) -> Holder {
-        let (holder, j) = Holder::register(&self.node, self.program.port).await;
+        let (holder, j) = Holder::register(&self.node, self.program.port, "goat2").await;
         assert_eq!(j["t"], "registered", "{j}");
         holder
     }

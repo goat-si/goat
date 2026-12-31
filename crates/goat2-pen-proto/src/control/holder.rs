@@ -24,8 +24,11 @@ pub const CLIENTS_OP: &str = "service.clients";
 pub const INVITE_OP: &str = "service.invite";
 pub const CANCEL_OP: &str = "service.invite.cancel";
 pub const VOUCH_OP: &str = "service.clients.vouch";
-/// The only service whose registration holds clients and invites.
+/// The service whose registration holds clients and invites.
 pub const CLIENTS_SERVICE: &str = "goat2";
+/// The service whose registration holds a client list only: a person's own browsers, kept apart from the phones of
+/// [`CLIENTS_SERVICE`].
+pub const BROWSER_SERVICE: &str = "goat2-chrome";
 pub const REFUSED_NOT_GOAT: &str = "only the goat2 registration holds clients and invites";
 /// Refusal once the registration ended or was replaced.
 pub const REFUSED_REPLACED: &str = "the registration ended";
@@ -165,6 +168,8 @@ pub struct ParsedOp {
 pub struct HolderContext {
     /// The registration's service is goat2.
     pub goat2: bool,
+    /// The registration's service is [`BROWSER_SERVICE`]: of the ops, it has `service.clients` alone.
+    pub browser: bool,
     /// An account deletion is in progress.
     pub account_deleting: bool,
 }
@@ -328,7 +333,7 @@ pub fn parse_op(line: &[u8], context: HolderContext) -> Result<ParsedOp, Vec<u8>
         extra.id = Some(id.clone());
     }
     let refuse = |reason: &str| Err(refusal_line(op, &extra, reason));
-    if !context.goat2 {
+    if !(context.goat2 || context.browser && op == CLIENTS_OP) {
         return refuse(REFUSED_NOT_GOAT);
     }
     let op = match op {

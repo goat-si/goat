@@ -323,18 +323,14 @@ fn holder_ops_as_go() {
 
 fn holder_corpus() {
     let cases = corpus().holder;
-    assert!(
-        cases
-            .iter()
-            .filter(|case| case.hex.len() == 2 * holder::OP_LINE_CAP)
-            .count()
-            >= 6
-    );
+    let cap = 2 * holder::OP_LINE_CAP;
+    assert!(cases.iter().filter(|c| c.hex.len() == cap).count() >= 6);
     for case in cases {
         let line = unhex(&case.hex);
         let context = holder::HolderContext {
             goat2: case.goat2,
             account_deleting: case.deleting,
+            ..Default::default()
         };
         match holder::parse_op(&line, context) {
             Err(refusal) => {
@@ -1651,7 +1647,7 @@ fn debug_never_prints_credentials() {
     );
     let context = holder::HolderContext {
         goat2: true,
-        account_deleting: false,
+        ..Default::default()
     };
     let parsed = holder::parse_op(invite.as_bytes(), context).unwrap();
     assert_eq!(psk_bytes(&parsed.op), psk);
