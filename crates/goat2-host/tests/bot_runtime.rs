@@ -1791,16 +1791,10 @@ async fn the_sessions_own_ack_stops_both_guards() {
 
 #[tokio::test]
 async fn a_message_during_a_bot_turn_is_steered_in_when_the_engine_can() {
-    let t = setup().await;
+    let t = setup_quiet().await;
     let id = launch(&t, "s-1", "start the long thing").await;
     say_default(&t, &id, "s-2", "also, what time is it?").await;
-    eventually("steered", || {
-        t.fake
-            .calls()
-            .iter()
-            .any(|c| matches!(c, FakeCall::Steer { thread_id, .. } if thread_id == &id))
-    })
-    .await;
+    eventually("steered", || !t.fake.steer_inputs(&id).is_empty()).await;
     // The engine is told the message arrived mid-turn; the log keeps the person's words.
     let steered = t
         .fake
@@ -1846,13 +1840,11 @@ async fn a_message_during_a_bot_turn_is_steered_in_when_the_engine_can() {
     let over = send_to_user(&t, &me, NotifyKind::Result, "again").await;
     assert!(matches!(over, SurfaceResult::Error { ref error } if error.reason == "already_sent"));
     t.fake.finish_turn(&id, "It is noon.");
-    eventually("idle", || !running(&t, &id)).await;
-    tokio::time::sleep(Duration::from_millis(1_000)).await;
-    assert_eq!(
-        notified(&t, &id).len(),
-        6,
-        "no host line for answered messages"
-    );
+    eventually("finished", || !finished(&t, &id).is_empty()).await;
+    // The guards run after `run.finished`, under the thread's fence. None is left that could still write a line.
+    drop(t.host.fence_lock(&id).lock().await);
+    assert_eq!(goat2_host::bot::guards::tracked(&t.host), (0, 0));
+    assert_eq!(notified(&t, &id).len(), 6, "an extra host line");
 }
 
 #[tokio::test]
@@ -2162,18 +2154,22 @@ async fn child_report_fallback_waits_for_streaming_grace() {
     // A worker's report woke the bot: its live text is held back, but it is still writing.
     eventually("answer streaming", || t.host.is_streaming(&id)).await;
     assert!(t.host.watch_thread(&id).1.is_empty());
-    tokio::time::sleep(Duration::from_millis(2_200)).await;
-    assert!(
-        !notified(&t, &id)
-            .iter()
-            .any(|n| n.source == Some(goat2_contracts::NotificationSource::Fallback))
-    );
-    eventually("fallback after grace", || {
-        notified(&t, &id)
-            .iter()
-            .any(|n| n.source == Some(goat2_contracts::NotificationSource::Fallback))
-    })
-    .await;
+    let logged = |wanted: fn(&LogEvent) -> bool| {
+        let line = t.lines(&id).into_iter().find(|l| wanted(&l.event))?;
+        chrono::DateTime::parse_from_rfc3339(&line.at).ok()
+    };
+    let fallback = || {
+        logged(|event| {
+            matches!(event, LogEvent::UserNotified(n)
+                if n.source == Some(goat2_contracts::NotificationSource::Fallback))
+        })
+    };
+    eventually("fallback after grace", || fallback().is_some()).await;
+    // By the times in the log, which a slow machine only makes longer: the report is held for 2 s and the grace of
+    // 1 s, then the host's wake has 2 s to be answered. Without the grace the line comes after 4 s.
+    let reported = logged(|event| matches!(event, LogEvent::ChildReported(_))).unwrap();
+    let waited = fallback().unwrap() - reported;
+    assert!(waited >= chrono::Duration::seconds(5), "{waited}");
 }
 
 #[tokio::test]
@@ -2572,9 +2568,12 @@ async fn a_steer_the_engine_cancels_keeps_its_guard_for_the_next_run() {
 #[tokio::test]
 async fn one_host_line_is_the_receipt_of_every_message_of_the_run() {
     let t = setup().await;
+    // A host line waits for this fence, so on a slow machine too the first one finds both messages in the run.
+    let fence = t.host.fence_lock(&bot(&t).1).lock_owned().await;
     let id = launch(&t, "tm-1", "think about it").await;
-    tokio::time::sleep(Duration::from_millis(250)).await;
     say_default(&t, &id, "tm-2", "and this too").await;
+    eventually("steered", || !t.fake.steer_inputs(&id).is_empty()).await;
+    drop(fence);
     // No steps, no reply: the first 55 s line tells the person about both messages.
     let working = || {
         notified(&t, &id)
@@ -2785,6 +2784,12 @@ async fn first_decision_id(t: &T, who: &Caller) -> String {
         // discipline-allow: test-fixed-sleep poll the decision list until the new item appears
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+/// The parent has the wake and the host has noted that, which comes after the wake's line in the log.
+async fn routed(t: &T, item: &str) {
+    let route = || goat2_host::bot::routing::route(&t.host, item);
+    eventually("routed", || route().is_some_and(|r| r.wake.is_some())).await;
 }
 
 fn ask_args(summary: &str, expires_at: Option<String>) -> goat2_host::api::RequestAskArgs {
@@ -3741,6 +3746,7 @@ async fn a_workers_decision_goes_to_its_bot_first_until_the_bots_turn_ends() {
         t.lines(&id).iter().any(|l| matches!(&l.event,
             LogEvent::InputAccepted(i) if i.text.contains("asked you to decide \"Ship today?\"") && i.text.contains("goat_decision_escalate")))
     }).await;
+    routed(&t, &first_decision_id(&t, &me).await).await;
     let items = listed(&t, &me).await;
     assert_eq!(items.len(), 1);
     assert_eq!(items[0]["routedTo"], "parent", "{}", items[0]);
@@ -3830,12 +3836,7 @@ async fn a_parent_whose_mode_drops_below_the_workers_hands_the_item_to_the_perso
         .mcp()
         .request_ask(&wme, decision_args("Ship today?"))
         .await;
-    eventually("routed to the bot", || {
-        t.lines(&id).iter().any(|l| {
-            matches!(&l.event, LogEvent::InputAccepted(i) if i.text.contains("asked you to decide"))
-        })
-    })
-    .await;
+    routed(&t, &first_decision_id(&t, &me).await).await;
     assert_eq!(listed(&t, &me).await[0]["routedTo"], "parent");
     command(&t, serde_json::json!({
         "type": "change_thread", "reqId": "r", "clientRequestId": "md-2", "threadId": id, "runtimeMode": "auto",
@@ -3848,7 +3849,6 @@ async fn a_parent_whose_mode_drops_below_the_workers_hands_the_item_to_the_perso
 /// gets its route at the next start; the wake is the same idempotent input, never a second one.
 #[tokio::test]
 async fn an_open_worker_ask_without_a_route_is_routed_again_at_start() {
-    use goat2_host::bot::routing;
     let t = setup().await;
     let (id, me, worker) = launch_worker(&t, "rr-1", "go", "Do it").await;
     let wme = caller(&t, &worker).await;
@@ -3857,7 +3857,7 @@ async fn an_open_worker_ask_without_a_route_is_routed_again_at_start() {
         .request_ask(&wme, decision_args("Ship today?"))
         .await;
     let item = first_decision_id(&t, &me).await;
-    eventually("routed", || routing::route(&t.host, &item).is_some()).await;
+    routed(&t, &item).await;
     let wakes = |t: &T| {
         t.lines(&id)
             .iter()
@@ -3880,7 +3880,7 @@ async fn an_open_worker_ask_without_a_route_is_routed_again_at_start() {
     .await;
     std::fs::remove_file(&routes).unwrap();
     let t = reopen(t).await;
-    eventually("routed again", || routing::route(&t.host, &item).is_some()).await;
+    routed(&t, &item).await;
     assert_eq!(wakes(&t), 1, "the wake is not sent twice");
 }
 
@@ -6364,7 +6364,7 @@ async fn a_trailing_empty_final_answer_keeps_the_bots_reply() {
     t.emit_message(&id, &turn, "late-1", "");
     t.fake.finish_turn(&id, "");
     eventually("result", || !notified(&t, &id).is_empty()).await;
-    settled(&t, &id).await;
+    wait_for_run_hooks(&t, &id).await;
     assert_eq!(
         sent_lines(&t, &id),
         vec![(
@@ -6420,7 +6420,7 @@ async fn an_ack_and_a_worker_then_no_reply_sends_nothing_more() {
     let worker = start_worker(&t, &me, "Fix the failing tests in /tmp/repo").await;
     eventually("worker running", || running(&t, &worker)).await;
     t.fake.finish_turn(&id, "NO_REPLY");
-    settled(&t, &id).await;
+    wait_for_run_hooks(&t, &id).await;
     assert_eq!(
         sent_lines(&t, &id),
         vec![(
@@ -6662,7 +6662,7 @@ async fn a_combined_result_answers_every_message_the_bot_had_read() {
     let sent = send_to_user(&t, &me, NotifyKind::Result, answer).await;
     assert!(sent.is_ok(), "{sent:?}");
     t.fake.finish_turn(&id, "NO_REPLY");
-    settled(&t, &id).await;
+    wait_for_run_hooks(&t, &id).await;
     assert_eq!(
         sent_lines(&t, &id),
         vec![session_line(NotifyKind::Result, answer)]
@@ -6769,7 +6769,7 @@ async fn a_leaked_directive_is_neither_an_ack_nor_an_answer() {
     t.emit_message(&id, &turn_id, "ld-c", leak);
     t.emit_command(&id, "cmd-1", "true");
     t.fake.finish_turn(&id, &format!("It is free.\n{leak}"));
-    settled(&t, &id).await;
+    wait_for_run_hooks(&t, &id).await;
     assert_eq!(
         sent_lines(&t, &id),
         vec![session_line(NotifyKind::Result, "It is free.")]

@@ -1,4 +1,5 @@
 // discipline-allow: test-bloat-ratio These fixtures exercise the new classifier and pinned Git tree reader.
+import '../../packages/shared/src/testing/gitEnv.setup.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {

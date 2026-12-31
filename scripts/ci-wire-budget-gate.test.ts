@@ -1,4 +1,5 @@
 // Exercise PR Fast Gate and change detection directly from ci.yml with bash and git.
+import "../packages/shared/src/testing/gitEnv.setup.ts";
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChild from "node:child_process";
 import * as NodeFS from "node:fs";

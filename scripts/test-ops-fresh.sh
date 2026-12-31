@@ -13,6 +13,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="${1:-$ROOT/scripts}"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
+# A git hook hands GIT_DIR to what it starts, and the repositories made below would then be that one.
+unset "${!GIT_@}"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.invalid
 FAILS=0

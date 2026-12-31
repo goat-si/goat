@@ -184,59 +184,18 @@ fn is_bot_challenge(url: &Url) -> bool {
 /// Whether this call can only read the tab or leave its page, so it stays allowed on a person-only page. Every
 /// method is listed, so a new one must be placed on a side.
 fn reads_or_leaves(method: TabMethod) -> bool {
+    use TabMethod::*;
     match method {
-        TabMethod::Open
-        | TabMethod::Navigate
-        | TabMethod::Back
-        | TabMethod::Forward
-        | TabMethod::Reload
-        | TabMethod::Close
-        | TabMethod::Observe
-        | TabMethod::Logs
-        | TabMethod::ListTabs
-        | TabMethod::SelectTab
-        | TabMethod::Claim
-        | TabMethod::ClaimExternalTab
-        | TabMethod::Keep
-        | TabMethod::Status
-        | TabMethod::ReadPage
-        | TabMethod::Fetch
-        | TabMethod::Screenshot
-        | TabMethod::Hover
-        | TabMethod::Scroll
-        | TabMethod::SelectText
-        | TabMethod::VerifyState
-        | TabMethod::WaitFor
-        | TabMethod::DomSettle
-        | TabMethod::ReadSiteNote
-        | TabMethod::WriteSiteNote
-        | TabMethod::Emulate
-        | TabMethod::Network
-        | TabMethod::WsFrames
-        | TabMethod::Analyze
-        | TabMethod::Pdf
-        | TabMethod::ExportHar
-        | TabMethod::Unroute
-        // The vault fills return before this check and keep their own live-origin check.
-        | TabMethod::FillSecret
-        | TabMethod::FillLogin
-        | TabMethod::FillCard
-        | TabMethod::FillOneTimeCode => true,
-        TabMethod::Click
-        | TabMethod::RightClick
-        | TabMethod::TypeText
-        | TabMethod::Paste
-        | TabMethod::PressKey
-        | TabMethod::SetValue
-        | TabMethod::Select
-        | TabMethod::Drag
-        | TabMethod::Upload
-        | TabMethod::Dialog
-        | TabMethod::Evaluate
-        | TabMethod::WaitForFunction
-        | TabMethod::Route
-        | TabMethod::ClearStorage
-        | TabMethod::Batch => false,
+        Open | Navigate | Back | Forward | Reload | Close => true,
+        Observe | Logs | ListTabs | SelectTab | Claim | ClaimExternalTab | Keep => true,
+        Status | ReadPage | Fetch | Screenshot | Hover | Scroll | SelectText => true,
+        VerifyState | WaitFor | DomSettle | ReadSiteNote | WriteSiteNote => true,
+        Emulate | Network | WsFrames | Analyze | Pdf | ExportHar | Unroute => true,
+        // Vault fills have their own live-origin check.
+        FillSecret | FillLogin | FillCard | FillOneTimeCode => true,
+        Click | RightClick | TypeText | Paste | PressKey | SetValue => false,
+        Select | Drag | Upload | Dialog | Evaluate | WaitForFunction => false,
+        Route | ClearStorage | Batch => false,
     }
 }
 
@@ -248,33 +207,32 @@ fn reaches_the_page(method: TabMethod) -> bool {
 
 /// Calls after which the page may have moved without the desktop saying where (its replies carry no URL).
 pub(super) fn may_navigate(method: TabMethod) -> bool {
+    use TabMethod::*;
     matches!(
         method,
-        TabMethod::Navigate
-            | TabMethod::Back
-            | TabMethod::Forward
-            | TabMethod::Reload
-            | TabMethod::Click
-            | TabMethod::RightClick
-            | TabMethod::TypeText
-            | TabMethod::Paste
-            | TabMethod::PressKey
-            | TabMethod::SetValue
-            | TabMethod::Drag
-            | TabMethod::Select
-            | TabMethod::Upload
-            | TabMethod::Dialog
-            | TabMethod::Evaluate
-            | TabMethod::WaitForFunction
+        Navigate
+            | Back
+            | Forward
+            | Reload
+            | Click
+            | RightClick
+            | TypeText
+            | Paste
+            | PressKey
+            | SetValue
+            | Drag
+            | Select
+            | Upload
+            | Dialog
+            | Evaluate
+            | WaitForFunction
     )
 }
 
 /// Whether this call must know the tab's current page before it goes out: it could act on the page, or the tab was
 /// last seen on a tier A page.
 pub(super) fn needs_current_page(method: TabMethod, last_url: Option<&str>) -> bool {
-    !reads_or_leaves(method)
-        || reaches_the_page(method)
-        || last_url.is_some_and(super::agent_url::is_tier_a)
+    challenge_blocks(method) || last_url.is_some_and(super::agent_url::is_tier_a)
 }
 
 /// When the tab's URL is stale, asks the browser where the tab is now and records it; None when the stored URL is
@@ -320,6 +278,22 @@ pub(super) async fn current_page_url(
     Ok(Some(url))
 }
 
+pub(super) fn challenge_blocks(method: TabMethod) -> bool {
+    !reads_or_leaves(method) || reaches_the_page(method)
+}
+
+pub(super) fn guard(method: TabMethod, url: Option<&str>, tab: &ScreenTabRef) -> Option<Value> {
+    if challenge_blocks(method)
+        && super::super::handoff_lease::hold(
+            tab,
+            url.and_then(classify) == Some(HumanOnlyPage::BotChallenge),
+        )
+    {
+        return Some(challenge_refusal());
+    }
+    refusal(method, url)
+}
+
 /// The refusal for a call that could act on a tab whose page is person-only, or None.
 pub(super) fn refusal(method: TabMethod, page_url: Option<&str>) -> Option<Value> {
     let page = classify(page_url?)?;
@@ -354,7 +328,10 @@ pub(super) fn annotate(method: TabMethod, value: &mut Value) {
     if method == TabMethod::Fetch {
         return;
     }
-    let shown = value.as_object_mut().and_then(|v| v.remove("challenge"));
+    let shown = value
+        .as_object_mut()
+        .and_then(|v| v.remove("challenge"))
+        .filter(|v| v["vendor"].is_string());
     let by_address = verified_url_of(value).and_then(classify);
     let Some(page) = by_address.or(shown.map(|_| HumanOnlyPage::BotChallenge)) else {
         return;

@@ -20,6 +20,7 @@ import type { SecretsCopy } from "./copy.ts";
 import { ForgetSecretValueOnFailure } from "./forgetOnFailure.ts";
 import { isSingleValue } from "./metadataDraft.ts";
 import { SecretDetails, SecretTitle } from "./SecretDetails.tsx";
+import { SecretValueGenerator, SecretValueInput } from "./SecretValueInput.tsx";
 import { SecretEditDialog } from "./SecretEditDialog.tsx";
 import {
   MASKED_SECRET_DISPLAY,
@@ -105,6 +106,7 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke, onUpdat
     protectedRotate.mask();
     if (rotateInputRef.current) {
       rotateInputRef.current.value = "";
+      rotateInputRef.current.dispatchEvent(new Event("input", { bubbles: true }));
     }
   };
 
@@ -268,7 +270,7 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke, onUpdat
         </button>
       </div>
 
-      <SecretDetails entry={entry} copy={copy} locale={locale} />
+      <SecretDetails entry={entry} copy={copy} locale={locale} isHere={onUpdate !== undefined} />
 
       {editing && onUpdate ? <SecretEditDialog entry={entry} copy={copy} onSave={onUpdate} onClose={() => setEditing(false)} /> : null}
 
@@ -286,37 +288,17 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke, onUpdat
             {copy.rotateInputLabel}
           </label>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <input
-              ref={rotateInputRef}
+            <SecretValueInput
+              inputRef={rotateInputRef}
+              guard={protectedRotate}
+              disabled={rotatePending}
               id={rotateInputId}
               name="rotateSecretValue"
-              type={protectedRotate.revealed ? "text" : "password"}
-              autoComplete="new-password"
-              spellCheck={false}
-              data-secret-rotate-input={entry.id}
-              data-protected-secret={protectedRotate.phase}
-              disabled={rotatePending}
               placeholder={copy.rotateInputPlaceholder}
-              aria-invalid={rotateError !== null}
-              onCopy={(event) => event.preventDefault()}
-              onCut={(event) => event.preventDefault()}
-              onInput={() => {
-                if (rotateError) setRotateError(null);
-              }}
-              style={{ ...INPUT_STYLE, flex: "1 1 240px", minWidth: 0 }}
+              isInvalid={rotateError !== null}
+              rowId={entry.id}
+              onInput={() => setRotateError(null)}
             />
-            <button
-              type="button"
-              data-secret-btn="secondary"
-              data-protected-arming={!protectedRotate.revealed && !protectedRotate.armed ? "true" : undefined}
-              aria-label={protectedRotate.revealed ? webT("secret.action.hideSecretAria") : webT("secret.action.showSecretAria")}
-              aria-pressed={protectedRotate.revealed}
-              disabled={rotatePending || (!protectedRotate.revealed && !protectedRotate.armed)}
-              onClick={protectedRotate.toggleReveal}
-              style={{ ...SECONDARY_BUTTON, ...disabledStyle(rotatePending || (!protectedRotate.revealed && !protectedRotate.armed)) }}
-            >
-              {protectedRotate.revealed ? webT("secret.action.hide") : webT("secret.action.show")}
-            </button>
             <button
               type="submit"
               disabled={rotatePending}
@@ -334,6 +316,7 @@ export function SecretRowCard({ entry, locale, copy, onRotate, onRevoke, onUpdat
               {copy.cancelButton}
             </button>
           </div>
+          <SecretValueGenerator inputRef={rotateInputRef} guard={protectedRotate} disabled={rotatePending} onGenerate={() => setRotateError(null)} />
           {rotateError ? (
             <div role="alert" style={text(12, "var(--goat2-danger, #D83A3A)")}>
               <HostErrorText message={rotateError} />

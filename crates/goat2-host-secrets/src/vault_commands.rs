@@ -6,7 +6,7 @@ use goat2_contracts::{
     AgentSurfaceErrorCode as Code, ClientFrame, CommandError, CommandValue, HostSecret, VaultReply,
 };
 
-use crate::requests::Clock;
+use crate::requests::{Clock, HoldError, SecretRequests};
 use crate::vault::{CreateManagedSecretInput, ManagedSecretsVault, VaultError};
 
 type Reply = Result<CommandValue, CommandError>;
@@ -48,6 +48,45 @@ pub fn vault_command_error(err: VaultError) -> CommandError {
         retryable: err == VaultError::TryLater,
         ..refusal(code, reason, &err.to_string())
     }
+}
+
+fn hold_error(err: HoldError) -> CommandError {
+    let (code, reason) = match err {
+        HoldError::Value | HoldError::Site | HoldError::TooShort => {
+            (Code::InvalidRequest, "invalid_request")
+        }
+        HoldError::Thread => (Code::NotFound, "thread_not_found"),
+        HoldError::Conflict => (Code::Conflict, "conflict"),
+        // The composer reads this reason as four that are waiting.
+        HoldError::TooMany => (Code::ResourceExhausted, "store_failed"),
+        HoldError::Store => (Code::Internal, "internal"),
+    };
+    refusal(code, reason, &err.to_string())
+}
+
+/// Keeps the secret of a hold_composer_secret and answers with the ref that the message carries.
+pub async fn hold_for_message(requests: &SecretRequests, frame: ClientFrame) -> Reply {
+    let ClientFrame::HoldComposerSecret {
+        client_request_id,
+        thread_id,
+        value,
+        site_origin,
+        ..
+    } = frame
+    else {
+        return Err(vault_command_error(VaultError::Refused));
+    };
+    let held = requests.hold_for_message(
+        &thread_id,
+        &client_request_id,
+        value.as_str(),
+        site_origin.as_deref(),
+    );
+    let held = held.await.map_err(hold_error)?;
+    Ok(vault(VaultReply::Held {
+        held_id: held.secret_ref.as_str().to_owned(),
+        expires_at: goat2_engine_api::rfc3339_ms(held.expires_at),
+    }))
 }
 
 /// Shows a field only after the person confirmed on this computer. No host can ask for that yet.

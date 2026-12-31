@@ -12,7 +12,6 @@ const INPUT_OPS: &[&str] = &[
     "hover",
     "type_text",
     "paste",
-    "press_key",
     "set_value",
     "select",
     "select_text",
@@ -45,7 +44,7 @@ pub(crate) fn with_action_witness<'a>(
     // The dispatch future spans all operations. Keep it off the stack of the two witness reads.
     let run = Box::pin(run);
     async move {
-        // A click starts its own witness once the target is uncovered.
+        // A click starts its own witness once the target is uncovered, a key once its field has the focus.
         if !INPUT_OPS.contains(&op) && !NAV_OPS.contains(&op) {
             return run.await;
         }

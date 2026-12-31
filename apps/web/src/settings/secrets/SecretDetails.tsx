@@ -4,6 +4,7 @@ import { useWebT, type WebLocale, type WebTranslationKey } from "../../i18n/inde
 import { FAINT, INK, MUTED, text } from "../../providers/ui.tsx";
 import { MONO_TEXT } from "../projects/styles.tsx";
 import { getScopeLabel, type SecretsCopy } from "./copy.ts";
+import { SecretCode } from "./SecretCode.tsx";
 import { ruleLabel } from "./SecretEditDialog.tsx";
 import { formatSecretTimestamp, type SecretEntry } from "./types.ts";
 
@@ -57,41 +58,49 @@ export function SecretTitle({ entry, copy }: { readonly entry: SecretEntry; read
   );
 }
 
-/** Where an entry may be used, when it changed and what agents may do with it. */
-export function SecretDetails({ entry, copy, locale }: { readonly entry: SecretEntry; readonly copy: SecretsCopy; readonly locale: WebLocale }) {
+/** Where an entry may be used, when it changed and what agents may do with it. `isHere`: the Vault is the one of the connected host. */
+export function SecretDetails({ entry, copy, locale, isHere }: {
+  readonly entry: SecretEntry;
+  readonly copy: SecretsCopy;
+  readonly locale: WebLocale;
+  readonly isHere: boolean;
+}) {
   const webT = useWebT();
   return (
-    <div
-      style={{
-        display: "flex",
-        flexWrap: "wrap",
-        alignItems: "center",
-        gap: "4px 16px",
-        ...TABULAR_META,
-      }}
-    >
-      <span style={{ display: "inline-flex", alignItems: "center", gap: 4, minWidth: 0 }}>
-        <span style={text(12, FAINT, 500)}>{copy.domainMetaLabel}:</span>
-        <span style={{ ...text(12, entry.domain ? INK : MUTED), ...MONO_TEXT, overflowWrap: "anywhere" }}>
-          {[entry.domain, ...(entry.allowedHosts ?? [])].filter(Boolean).join(", ") || webT("settings.secrets.noDomain")}
+    <>
+      <div
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          gap: "4px 16px",
+          ...TABULAR_META,
+        }}
+      >
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 4, minWidth: 0 }}>
+          <span style={text(12, FAINT, 500)}>{copy.domainMetaLabel}:</span>
+          <span style={{ ...text(12, entry.domain ? INK : MUTED), ...MONO_TEXT, overflowWrap: "anywhere" }}>
+            {[entry.domain, ...(entry.allowedHosts ?? [])].filter(Boolean).join(", ") || webT("settings.secrets.noDomain")}
+          </span>
         </span>
-      </span>
-      <span>
-        <span style={text(12, FAINT, 500)}>{copy.createdLabel}: </span>
-        {formatSecretTimestamp(entry.createdAt, locale)}
-      </span>
-      <span>
-        <span style={text(12, FAINT, 500)}>{copy.rotatedLabel}: </span>
-        {entry.rotatedAt
-          ? formatSecretTimestamp(entry.rotatedAt, locale)
-          : copy.notRotatedLabel}
-      </span>
-      {entry.agentAccess ? (
         <span>
-          <span style={text(12, FAINT, 500)}>{webT("settings.secrets.ruleLabel")}: </span>
-          {webT(ruleLabel(entry.agentAccess))}
+          <span style={text(12, FAINT, 500)}>{copy.createdLabel}: </span>
+          {formatSecretTimestamp(entry.createdAt, locale)}
         </span>
-      ) : null}
-    </div>
+        <span>
+          <span style={text(12, FAINT, 500)}>{copy.rotatedLabel}: </span>
+          {entry.rotatedAt
+            ? formatSecretTimestamp(entry.rotatedAt, locale)
+            : copy.notRotatedLabel}
+        </span>
+        {entry.agentAccess ? (
+          <span>
+            <span style={text(12, FAINT, 500)}>{webT("settings.secrets.ruleLabel")}: </span>
+            {webT(ruleLabel(entry.agentAccess))}
+          </span>
+        ) : null}
+      </div>
+      {entry.hasTotp && isHere ? <SecretCode id={entry.id} /> : null}
+    </>
   );
 }

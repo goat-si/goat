@@ -144,12 +144,15 @@ export function SecretLoginFields({
 export function SecretCardFields({
   idPrefix,
   values,
+  savedCardName,
   onField,
   revealed,
   disabled,
 }: {
   readonly idPrefix: string;
   readonly values: SecretCardValues;
+  /** The picked card of the Vault. Only its security code is asked for then. */
+  readonly savedCardName?: string | undefined;
   readonly onField: (field: keyof SecretCardValues, value: string) => void;
   readonly revealed: boolean;
   readonly disabled: boolean;
@@ -157,7 +160,10 @@ export function SecretCardFields({
   const t = useWebT();
   return (
     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-      {CARD_FIELDS.map(([key, labelKey, masked, autoComplete]) => (
+      {savedCardName === undefined ? null : (
+        <p id={idPrefix + "-note"} className="text-xs text-muted-foreground" style={{ gridColumn: "1 / -1" }}>{t("secret.vault.cardNote", { name: savedCardName })}</p>
+      )}
+      {CARD_FIELDS.filter(([key]) => savedCardName === undefined || key === "cvc").map(([key, labelKey, masked, autoComplete]) => (
         <div key={key} style={key === "number" || key === "name" ? { gridColumn: "1 / -1" } : undefined}>
           <label htmlFor={idPrefix + "-" + key} className="mb-1 block text-xs text-muted-foreground">
             {t(labelKey)}
@@ -169,6 +175,7 @@ export function SecretCardFields({
               autoComplete={autoComplete}
               value={values[key]}
               disabled={disabled}
+              aria-describedby={savedCardName === undefined ? undefined : idPrefix + "-note"}
               onValue={(value) => onField(key, value)}
             />
           ) : (

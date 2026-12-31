@@ -10,8 +10,11 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SWEEP="${1:-$ROOT/scripts/sweep-lane.sh}"
-WORK=$(mktemp -d)
+WORK=$(mktemp -d) || exit 1
+WORK=$(cd -- "$WORK" && pwd -P) || exit 1  # resolved: the fake lsof below prints paths, and on macOS /var is a symlink
 trap 'rm -rf "$WORK"' EXIT
+# A git hook hands GIT_DIR to what it starts, and the repositories made below would then be that one.
+unset "${!GIT_@}"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.invalid
 
