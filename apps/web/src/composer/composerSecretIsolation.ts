@@ -1,8 +1,7 @@
-// Pure high-confidence API-key & secret-token isolation classifier for the composer.
-// Reuses @goat2/secret-redaction/text (canonical rules.json engine) — zero ad-hoc regexes.
+// Finds keys in composer text that are certain to be keys, with the shared redaction rules and the paste scanner.
 import { findSecretSpans } from "@goat2/secret-redaction/text";
 import { looksRandom, scanPastedSecrets } from "@goat2/client/secret-paste";
-import { createNameAllocator } from "@goat2/client/secret-pending-keys";
+import { createNameAllocator, isValidPendingKeyName } from "@goat2/client/secret-names";
 import { validateSecretName } from "../settings/secrets/types.ts";
 import type { WebTranslationKey } from "../i18n/index.ts";
 
@@ -149,8 +148,6 @@ const RULE_DESCRIPTORS: Readonly<Record<string, SecretRuleDescriptor>> = {
   },
 };
 
-/** A `NAME=value` line whose value has no known key shape. Its preview shows no part of the value. */
-const ENV_VALUE_RULE_ID = "env-value";
 /** Rules whose matches are public by design inside a `NEXT_PUBLIC_` style variable. */
 const PUBLIC_BY_DESIGN_RULE_IDS: ReadonlySet<string> = new Set(["google-api-key", "jwt"]);
 
@@ -170,7 +167,7 @@ export function formatMaskedSecretPreview(rawValue: string, ruleId: string): str
   if (ruleId === "pem-private-key-block" || ruleId === "pem-private-key-header") {
     return "PEM •••• KEY";
   }
-  if (ruleId === ENV_VALUE_RULE_ID || rawValue.length < 12) {
+  if (rawValue.length < 12) {
     return "••••••••";
   }
   const descriptor = RULE_DESCRIPTORS[ruleId];
@@ -193,34 +190,15 @@ function sanitizeSuffixSegment(rawValue: string, ruleId: string): string {
   return tail.length >= 2 ? tail : "KEY";
 }
 
-function collectExistingPlaceholderNames(text: string | undefined, target: Set<string>): void {
-  if (!text || !text.includes("[secret:")) return;
-  let cursor = 0;
-  while (cursor < text.length) {
-    const start = text.indexOf("[secret:", cursor);
-    if (start === -1) break;
-    const end = text.indexOf("]", start + 8);
-    if (end === -1) break;
-    const name = text.slice(start + 8, end).trim();
-    if (name.length > 0 && name.length <= 128) target.add(name);
-    cursor = end + 1;
-  }
-}
-
-export interface ExtractedComposerSecret {
+/** One key and where it stands in the text. Holds the value, so it never goes into component state. */
+export interface ComposerSecretMatch {
+  readonly start: number;
+  readonly end: number;
   readonly ruleId: string;
   readonly categoryKey: WebTranslationKey;
   readonly suggestedName: string;
-  /** Set when another key here already uses the name this one would have had. */
-  readonly wantedName?: string | undefined;
   readonly maskedPreview: string;
-  readonly placeholder: string;
   readonly rawValue: string;
-}
-
-export interface SecretIsolationResult {
-  readonly redactedText: string;
-  readonly extracted: ReadonlyArray<ExtractedComposerSecret>;
 }
 
 interface IsolationSpan {
@@ -250,13 +228,9 @@ function findIsolationSpans(text: string): ReadonlyArray<IsolationSpan> {
   });
   const covered = new Set(candidates.map((span) => spanKey(span.start, span.end)));
   for (const item of scan.secrets) {
-    if (covered.has(spanKey(item.start, item.end))) continue;
-    candidates.push({
-      start: item.start,
-      end: item.end,
-      ruleId: item.kind === "env" ? ENV_VALUE_RULE_ID : item.kind,
-      name: item.suggestedName,
-    });
+    // A NAME=value line without a known key shape is ordinary text here: guessing turned "d=..." into a secret.
+    if (item.kind === "env" || covered.has(spanKey(item.start, item.end))) continue;
+    candidates.push({ start: item.start, end: item.end, ruleId: item.kind, name: item.suggestedName });
   }
   candidates.sort((a, b) => a.start - b.start || b.end - a.end);
   const spans: IsolationSpan[] = [];
@@ -272,56 +246,29 @@ function findIsolationSpans(text: string): ReadonlyArray<IsolationSpan> {
   return spans;
 }
 
-/**
- * Detects high-confidence API keys / secret tokens in sanitized pasted text, replaces every match
- * with a deterministic non-secret `[secret:<NAME>]` placeholder, and returns the extracted secrets
- * for memory-only isolation.
- */
-export function extractIsolatedSecrets(input: {
-  readonly text: string;
-  readonly existingNames?: ReadonlySet<string> | undefined;
-  readonly existingDraftText?: string | undefined;
-}): SecretIsolationResult {
-  const { text, existingNames, existingDraftText } = input;
-  if (text.length === 0) return { redactedText: text, extracted: [] };
-
-  const spans = findIsolationSpans(text);
-  if (spans.length === 0) return { redactedText: text, extracted: [] };
-
-  const usedNames = new Set<string>(existingNames ?? []);
-  collectExistingPlaceholderNames(existingDraftText, usedNames);
-  collectExistingPlaceholderNames(text, usedNames);
-  const allocateName = createNameAllocator(usedNames);
-
-  const parts: string[] = [];
-  const extracted: ExtractedComposerSecret[] = [];
-  let cursor = 0;
-
-  for (const span of spans) {
+/** The keys in the text, in order. The same value gets one name wherever it stands. */
+export function findComposerSecrets(text: string): ReadonlyArray<ComposerSecretMatch> {
+  const allocateName = createNameAllocator([]);
+  const names = new Map<string, string>();
+  return findIsolationSpans(text).map((span) => {
     const rawValue = text.slice(span.start, span.end);
     const descriptor = RULE_DESCRIPTORS[span.ruleId] ?? FALLBACK_DESCRIPTOR;
-    const baseName = span.name ?? `${descriptor.namePrefix}_${sanitizeSuffixSegment(rawValue, span.ruleId)}`;
-    const suggestedName = allocateName(validateSecretName(baseName) === null ? baseName : "SECRET_TOKEN");
-    const placeholder = `[secret:${suggestedName}]`;
-
-    parts.push(text.slice(cursor, span.start));
-    parts.push(placeholder);
-    cursor = span.end;
-
-    extracted.push({
+    const wanted = span.name ?? descriptor.namePrefix + "_" + sanitizeSuffixSegment(rawValue, span.ruleId);
+    const suggestedName = names.get(rawValue) ?? allocateName(validateSecretName(wanted) === null ? wanted : "SECRET_TOKEN");
+    names.set(rawValue, suggestedName);
+    return {
+      start: span.start,
+      end: span.end,
       ruleId: span.ruleId,
       categoryKey: descriptor.categoryKey,
       suggestedName,
-      ...(suggestedName !== baseName && existingNames?.has(baseName) ? { wantedName: baseName } : {}),
       maskedPreview: formatMaskedSecretPreview(rawValue, span.ruleId),
-      placeholder,
       rawValue,
-    });
-  }
+    };
+  });
+}
 
-  parts.push(text.slice(cursor));
-  return {
-    redactedText: parts.join(""),
-    extracted,
-  };
+/** A name that the agent may read: it is no key, holds none, and is no part of the value that it stands for. */
+export function isSafeSecretName(name: string, values: ReadonlyArray<string>): boolean {
+  return isValidPendingKeyName(name) && findComposerSecrets(name).length === 0 && !values.some((value) => name.includes(value) || (name.length >= 8 && value.includes(name)));
 }

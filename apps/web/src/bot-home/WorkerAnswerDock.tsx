@@ -109,6 +109,7 @@ export function WorkerAnswerDock({ card, threadId, thread, loading, onOpen }: {
               input={
                 <V1ComposerEditor
                   ref={editorRef}
+                  secretDestination={threadId}
                   value={draft}
                   placeholder={dock.placeholder ?? ""}
                   ariaLabel={copy.peekAnswerLabel}

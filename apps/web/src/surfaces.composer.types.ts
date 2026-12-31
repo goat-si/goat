@@ -401,7 +401,7 @@ export declare const V1ComposerEditor: import("react").ForwardRefExoticComponent
     readonly contextRecords?: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>;
     readonly className?: string;
     readonly onChange: (nextValue: string) => void;
-    readonly draftIdentity?: string | null | undefined;
+    readonly draftIdentity?: string | null | undefined; readonly secretDestination?: string | import("@goat2/contracts-rs").MachineRef | null | undefined;
     readonly draftChips?: V1ComposerDraftChips | undefined;
     readonly onDraftChipsChange?: ((chips: V1ComposerDraftChips) => void) | undefined;
     readonly onContextRecordsChange?: (records: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>) => void;

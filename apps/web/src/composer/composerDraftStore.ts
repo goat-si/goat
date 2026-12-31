@@ -2,7 +2,8 @@ import { getActiveHostClient } from "../host/HostProvider.tsx";
 import { hostDraftScope } from "../host/hostIdentity.ts";
 import { joinTyped, registerTypedCarrier } from "../host/ownerHandover.ts";
 import { registerUpdateDraftFlusher, setUpdateDraftBlocker } from "../desktop/updateDraftGuard.ts";
-import { pruneDraftChips, type ComposerDraftChips } from "./composerDraftChips.ts";
+import { areDraftChipsEqual, joinDraftChips, pruneDraftChips, readDraftChips, type ComposerDraftChips } from "./composerDraftChips.ts";
+import { withoutExpiredSecrets } from "./composerSecretRef.ts";
 // composerDraftPersistence.ts handles idle writes, synchronous lifecycle flushes and large drafts.
 import type { ComposerContextRecord, QuotedMessage } from "@goat2/contracts-rs";
 import { sanitizeQuotedMessage, wordsBeside } from "../quote/quotedMessage.ts";
@@ -88,7 +89,8 @@ function sanitizeLargePasteChip(raw: unknown): LargePasteChip | null {
 function sanitizeDraftEntry(raw: unknown): ComposerDraftEntry | null {
   if (typeof raw !== "object" || raw === null) return null;
   const candidate = raw as Record<string, unknown>;
-  const text = typeof candidate.text === "string" ? candidate.text : "";
+  const draftChips = readDraftChips(candidate.draftChips);
+  const text = withoutExpiredSecrets(typeof candidate.text === "string" ? candidate.text : "", draftChips?.secretChips ?? []);
   const rawPastes = Array.isArray(candidate.largePastes) ? candidate.largePastes : [];
   const largePastes = rawPastes
     .map(sanitizeLargePasteChip)
@@ -100,9 +102,6 @@ function sanitizeDraftEntry(raw: unknown): ComposerDraftEntry | null {
     text,
     sanitizeContextRecords(candidate.contextRecords),
   );
-  const rawChips = candidate.draftChips;
-  const draftChips =
-    rawChips && typeof rawChips === "object" ? (rawChips as ComposerDraftChips) : undefined;
   const updatedAt =
     typeof candidate.updatedAt === "number" && Number.isFinite(candidate.updatedAt)
       ? candidate.updatedAt
@@ -110,69 +109,12 @@ function sanitizeDraftEntry(raw: unknown): ComposerDraftEntry | null {
   return {
     text,
     largePastes,
-    ...(draftChips &&
-    Array.isArray(draftChips.pullRequestChips) &&
-    Array.isArray(draftChips.skillChips)
-      ? {
-          draftChips: pruneDraftChips(text, {
-            pullRequestChips: draftChips.pullRequestChips.filter(
-              (c) =>
-                c &&
-                typeof c.source === "string" &&
-                typeof c.tabId === "string" &&
-                typeof c.title === "string" &&
-                typeof c.url === "string" &&
-                c.isPullRequest === true,
-            ),
-            skillChips: draftChips.skillChips.filter(
-              (c) =>
-                c &&
-                typeof c.source === "string" &&
-                typeof c.name === "string" &&
-                typeof c.label === "string",
-            ),
-          }),
-        }
-      : {}),
+    ...(draftChips ? { draftChips: pruneDraftChips(text, draftChips) } : {}),
     ...(contextRecords.length > 0 ? { contextRecords } : {}),
     ...(botTarget ? { botTarget } : {}),
     ...(quotedMessage ? { quotedMessage } : {}),
     updatedAt,
   };
-}
-
-function areDraftChipsEqual(
-  a: ComposerDraftChips | undefined,
-  b: ComposerDraftChips | undefined,
-): boolean {
-  const aPr = a?.pullRequestChips ?? [];
-  const bPr = b?.pullRequestChips ?? [];
-  if (aPr.length !== bPr.length) return false;
-  for (let i = 0; i < aPr.length; i += 1) {
-    const x = aPr[i];
-    const y = bPr[i];
-    if (
-      !x ||
-      !y ||
-      x.tabId !== y.tabId ||
-      x.source !== y.source ||
-      x.title !== y.title ||
-      x.url !== y.url
-    ) {
-      return false;
-    }
-  }
-  const aSkills = a?.skillChips ?? [];
-  const bSkills = b?.skillChips ?? [];
-  if (aSkills.length !== bSkills.length) return false;
-  for (let i = 0; i < aSkills.length; i += 1) {
-    const x = aSkills[i];
-    const y = bSkills[i];
-    if (!x || !y || x.name !== y.name || x.label !== y.label || x.source !== y.source) {
-      return false;
-    }
-  }
-  return true;
 }
 
 function entryCharWeight(entry: ComposerDraftEntry): number {
@@ -523,10 +465,7 @@ registerTypedCarrier((from) => (to) => {
         quotedMessage: earlier.quotedMessage ?? typed.quotedMessage ?? null,
         largePastes: [...earlier.largePastes, ...typed.largePastes.filter((chip) => !earlier.largePastes.some((known) => known.contentHash === chip.contentHash))],
         contextRecords: mergeContextRecords(earlier.contextRecords ?? [], typed.contextRecords ?? []),
-        draftChips: {
-          pullRequestChips: [...(earlier.draftChips?.pullRequestChips ?? []), ...(typed.draftChips?.pullRequestChips ?? [])],
-          skillChips: [...(earlier.draftChips?.skillChips ?? []), ...(typed.draftChips?.skillChips ?? [])],
-        },
+        draftChips: joinDraftChips(earlier.draftChips, typed.draftChips),
         botTarget: typed.botTarget ?? null,
       }), { immediatePersist: true });
       clearComposerDraft(key);

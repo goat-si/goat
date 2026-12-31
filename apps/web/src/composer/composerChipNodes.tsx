@@ -13,7 +13,7 @@ import { useWebT } from "../i18n/index.ts";
 //
 // CRITICAL SERIALIZATION GUARDRAIL: SendInput carries `text: string` only.
 // These chips NEVER serialize opaque `goat-context://v1/...` URIs.
-import { Extension, Node, type AnyExtension } from "@tiptap/core";
+import { Extension, Node, type AnyExtension, type Editor } from "@tiptap/core";
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from "@tiptap/react";
 import { ContextChip, ContextChipLabel } from "../components/ContextChip.tsx";
 import { SKILL_CHIP_ICON_SVG } from "../components/composerInlineChip.ts";
@@ -38,6 +38,7 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { BotIdentityFace } from "../face/BotIdentityFace.tsx";
 import { useBotOfThread, type BotIdentity } from "../host/botIdentity.ts";
 import { escapeReadableLinkLabel, formatTabChipMarkdown } from "./composerChipLinks.ts";
+import { ComposerSecretExtension } from "./composerSecretAtom.ts";
 
 export const COMPOSER_CHIP_NODE_NAMES = [
   "composer-mention",
@@ -48,6 +49,7 @@ export const COMPOSER_CHIP_NODE_NAMES = [
   "composer-bot",
   "composer-app",
   "composer-capability",
+  "composer-secret",
 ] as const;
 
 export type ComposerChipNodeName = (typeof COMPOSER_CHIP_NODE_NAMES)[number];
@@ -857,33 +859,23 @@ export const ComposerCapabilityExtension = Node.create({
   },
 });
 
-/** Deletes an adjacent inline composer chip atom cleanly in a single Backspace / Delete keystroke. */
+/** Deletes the chip next to the caret in one keystroke. */
+function deleteChipBeside(editor: Editor, side: "nodeBefore" | "nodeAfter"): boolean {
+  if (editor.isDestroyed || !editor.state.selection.empty) return false;
+  const { $from } = editor.state.selection;
+  const chip = $from[side];
+  if (!chip || !isComposerChipNodeName(chip.type.name)) return false;
+  const from = side === "nodeBefore" ? $from.pos - chip.nodeSize : $from.pos;
+  editor.view.dispatch(editor.state.tr.delete(from, from + chip.nodeSize));
+  return true;
+}
+
 export const ComposerChipKeymapExtension = Extension.create({
   name: "composer-chip-keymap",
   addKeyboardShortcuts() {
     return {
-      Backspace: ({ editor }) => {
-        if (editor.isDestroyed) return false;
-        const { selection } = editor.state;
-        if (!selection.empty) return false;
-        const { $from } = selection;
-        const before = $from.nodeBefore;
-        if (!before || !isComposerChipNodeName(before.type.name)) return false;
-        const tr = editor.state.tr.delete($from.pos - before.nodeSize, $from.pos);
-        editor.view.dispatch(tr);
-        return true;
-      },
-      Delete: ({ editor }) => {
-        if (editor.isDestroyed) return false;
-        const { selection } = editor.state;
-        if (!selection.empty) return false;
-        const { $from } = selection;
-        const after = $from.nodeAfter;
-        if (!after || !isComposerChipNodeName(after.type.name)) return false;
-        const tr = editor.state.tr.delete($from.pos, $from.pos + after.nodeSize);
-        editor.view.dispatch(tr);
-        return true;
-      },
+      Backspace: ({ editor }) => deleteChipBeside(editor, "nodeBefore"),
+      Delete: ({ editor }) => deleteChipBeside(editor, "nodeAfter"),
     };
   },
 });
@@ -898,5 +890,6 @@ export const COMPOSER_CHIP_EXTENSIONS: ReadonlyArray<AnyExtension> = [
   ComposerBotExtension,
   ComposerAppExtension,
   ComposerCapabilityExtension,
+  ComposerSecretExtension,
   ComposerChipKeymapExtension,
 ];

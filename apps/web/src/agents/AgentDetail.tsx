@@ -510,7 +510,7 @@ function AgentDetailDockedComposer({
       drawer={dock.drawer}
       input={
         <V1ComposerEditor
-          ref={editorRef}
+          ref={editorRef} secretDestination={childThreadTarget}
           value={draft}
           placeholder={dock.placeholder ?? reason ?? tr('agents.detail.messagePlaceholder', { name })}
           ariaLabel={tr('agents.detail.messageAria', { name })}
@@ -782,7 +782,7 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
           statusStrip={composerStatusStrip}
           input={
             <V1ComposerEditor
-              ref={editorRef}
+              ref={editorRef} secretDestination={childThreadTarget}
               value={draft}
               placeholder={reason ?? tr('agents.detail.messagePlaceholder', { name })}
               ariaLabel={tr('agents.detail.messageAria', { name })}

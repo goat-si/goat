@@ -933,7 +933,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
           input={<>{editing === null && dock.active !== "question" ? <ComposerQuote quote={composer.quotedMessage} onRemove={() => { composer.setQuotedMessage(null); inputRef.current?.focusAtEnd(); }} /> : null}
             <V1ComposerEditor
               draftIdentity={`${botDraftKey}:${editing ?? "draft"}`}
-              ref={inputRef}
+              ref={inputRef} secretDestination={chatKey}
               value={activeDraft}
               placeholder={dock.placeholder ?? webTForLocale("agents.detail.messageAria", { name: bot.name }, locale)}
               suggestion={promptSuggestion}

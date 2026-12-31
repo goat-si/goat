@@ -56,12 +56,9 @@ import { isPromptStashShortcut } from "./promptStashStore.ts";
 import { LargePasteStrip } from "./LargePasteStrip.tsx";
 import { ComposerSecretTraySlot } from "./ComposerSecretTraySlot.tsx";
 import { openAddSecretDialog } from "./composerSecretUi.ts";
-import { handleComposerEditorDrop, handleComposerEditorPaste } from "./composerPasteDispatch.ts";
-import {
-  clearIsolatedSecretsForScope,
-  keepSecretsOfEdit,
-  normalizeComposerSecretScope,
-} from "./composerSecretStore.ts";
+import { handleComposerEditorDrop, handleComposerEditorPaste, insertDecidedText } from "./composerPasteDispatch.ts";
+import { normalizeComposerSecretScope, type SecretDestination } from "./composerSecretScope.ts";
+import { dropSecretShield, type ShieldRelease } from "./composerSecretShield.ts";
 import { acceptSuggestion, ComposerSuggestionGhost, type ComposerSuggestion } from "./ComposerSuggestionGhost.tsx";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 
@@ -130,6 +127,8 @@ export interface ComposerPromptEditorProps {
   readonly className?: string;
   readonly onChange: (nextValue: string) => void;
   readonly draftIdentity?: string | null | undefined;
+  /** Who gets the message, when the draft does not name a thread: a thread by its store key, or the machine of a new one. */
+  readonly secretDestination?: SecretDestination;
   readonly draftChips?: ComposerDraftChips | undefined;
   readonly onDraftChipsChange?: ((chips: ComposerDraftChips) => void) | undefined;
   readonly onContextRecordsChange?: (records: ReadonlyArray<ComposerContextRecord>) => void;
@@ -442,17 +441,17 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
 
             return false;
           },
-          handlePaste(view, event) {
+          handlePaste(view, event, slice) {
             return handleComposerEditorPaste(
               view,
               event,
+              slice,
               () => callbacksRef.current,
               pasteAsTextArmRef.current.consume(),
             );
           },
           handleDrop(view, event, slice, moved) {
-            const text = slice.content.textBetween(0, slice.content.size, "\n");
-            return handleComposerEditorDrop(view, event, text, moved, () => callbacksRef.current);
+            return handleComposerEditorDrop(view, event, slice, moved, () => callbacksRef.current);
           },
           handleDOMEvents: {
             keydown(view, event) {
@@ -571,10 +570,8 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       window.addEventListener(DESKTOP_PASTE_AS_TEXT_EVENT, onDesktopPasteAsText);
       return () => {
         window.removeEventListener(DESKTOP_PASTE_AS_TEXT_EVENT, onDesktopPasteAsText);
-        // Scrub per-instance chips on unmount. Keys of an edited message stay with its thread.
-        clearIsolatedSecretsForScope(`instance:${editorInstanceId}`);
-        const activeScope = callbacksRef.current.secretScopeKey;
-        if (activeScope.startsWith("edit:")) keepSecretsOfEdit(activeScope);
+        // A paste that nobody decided about ends with its editor.
+        dropSecretShield(callbacksRef.current.secretScopeKey);
       };
     }, [editorInstanceId]);
 
@@ -584,9 +581,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       const prevIdentity = lastDraftIdentityRef.current;
       const identityChanged = prevIdentity !== draftIdentity;
       lastDraftIdentityRef.current = draftIdentity;
-      if (identityChanged && prevIdentity && !prevIdentity.endsWith(":draft")) {
-        keepSecretsOfEdit(normalizeComposerSecretScope(prevIdentity, editorInstanceId));
-      }
+      if (identityChanged && prevIdentity) dropSecretShield(normalizeComposerSecretScope(prevIdentity, editorInstanceId));
       const prevConfig = lastSyncedConfigRef.current;
       const configChanged =
         prevConfig.editor !== editor ||
@@ -660,6 +655,10 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       editor.view.dispatch(tr);
       editor.view.focus();
     });
+
+    // Stable, so that a save that ends later still reaches the editor of that moment.
+    const insertSecretText: ShieldRelease = useStableCallback((text, chips, asPlainText) =>
+      editor !== null && !editor.isDestroyed && insertDecidedText(editor.view, callbacksRef.current, text, chips, asPlainText));
 
     useImperativeHandle(
       ref,
@@ -878,40 +877,6 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       [editor, insertTextAtCursor],
     );
 
-    const handleReplaceSecretPlaceholder = (placeholder: string, replacement: string) => {
-      const cb = callbacksRef.current;
-      const currentText =
-        editor && !editor.isDestroyed ? serializeComposerDoc(editor.state.doc, cb.richText) : cb.value;
-      if (currentText.includes(placeholder)) {
-        const nextText =
-          replacement === "" && currentText.trim() === placeholder ? "" : currentText.split(placeholder).join(replacement);
-        if (editor && !editor.isDestroyed) {
-          syncingExternalRef.current = true;
-          editor.commands.setContent(
-            parseMarkdownToTiptapContent(nextText, cb.richText, {
-              parseChips: cb.hasChipExtensions,
-              ...pruneDraftChips(nextText, cb.draftChips),
-              ...(cb.contextRecords && cb.contextRecords.length > 0 ? { tabRecords: cb.contextRecords } : {}),
-            }),
-            { emitUpdate: false },
-          );
-          lastSerializedRef.current = nextText;
-          syncingExternalRef.current = false;
-        }
-        cb.onChange(nextText);
-      }
-      // The same key can also be named in collapsed pastes. Each rewrite updates the latest-ref copy at once, so the next
-      // key of a batch save sees the new chip ids before React commits.
-      const replaceLargePaste = cb.onReplaceLargePaste;
-      if (!replaceLargePaste) return;
-      const nextPastes = cb.largePastes.map((paste) => {
-        if (!paste.text.includes(placeholder)) return paste;
-        const nextChip = createLargePasteChip(paste.text.split(placeholder).join(replacement));
-        return replaceLargePaste(paste.id, nextChip) ? nextChip : paste;
-      });
-      callbacksRef.current = { ...callbacksRef.current, largePastes: nextPastes };
-    };
-
     const showPlaceholder = value.length === 0;
     const shownSuggestion = showPlaceholder && !disabled ? suggestion : null;
 
@@ -924,8 +889,8 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
         <ComposerSecretTraySlot
           scopeKey={secretScopeKey}
           disabled={disabled}
-          onReplacePlaceholder={handleReplaceSecretPlaceholder}
-          onInsertText={insertTextAtCursor}
+          destination={props.secretDestination}
+          onInsertText={insertSecretText}
         />
         {(largePastes.length > 0 || value.length >= COMPOSER_DRAFT_NEAR_LIMIT_CHARS) && onRemoveLargePaste ? (
           <LargePasteStrip

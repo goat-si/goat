@@ -27,7 +27,7 @@ import {
   type SecretReceipt as SecretReceiptState,
 } from "@goat2/client/secret-request-presentation";
 import type { SecretRequestDraft } from "@goat2/client/secret-request-drafts";
-import { isValidPendingKeyName } from "@goat2/client/secret-pending-keys";
+import { isValidPendingKeyName } from "@goat2/client/secret-names";
 import { openUrlInPreview } from "../../browser/openFileInPreview.ts";
 import { openEnvironmentUrlExternally } from "../../browser/openEnvironmentUrl.ts";
 import { usePanelThreadRef } from "../../rightPanel/panelThreadContext.ts";
