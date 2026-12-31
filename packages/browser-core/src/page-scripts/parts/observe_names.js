@@ -278,3 +278,8 @@
   function isActing(el, role) {
     return ACTING_ROLES.test(role) || hasAttribute(el, "onclick") || el.tabIndex >= 0;
   }
+  // The title of a whole picture is the name of its row.
+  function isPictureTitle(el) {
+    var up = tagOf(el) === "TITLE" ? parentElementOf(el) : null;
+    return Boolean(up) && !reading && tagOf(up) === "SVG" && isActing(up, computeRole(up));
+  }

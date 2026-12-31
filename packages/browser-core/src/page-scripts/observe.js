@@ -403,11 +403,6 @@
     function addQuiet(el, parentId, words) {
       if (words) push({ frameId: frame.id, backendNodeId: getOrAssignId(el), parentBackendNodeId: parentId, role: "text", text: words, quiet: true });
     }
-    // The title of a whole picture is the name of its row.
-    function isPictureTitle(el) {
-      var up = tagOf(el) === "TITLE" ? parentElementOf(el) : null;
-      return Boolean(up) && !reading && tagOf(up) === "SVG" && isActing(up, computeRole(up));
-    }
     // The picture on a button says what the button's name says.
     function isIcon(el, parentId) {
       if (tagOf(el) !== "SVG") return false;
@@ -417,6 +412,10 @@
     // What the row of an element says. control is the hidden field that a label stands for.
     function describe(entry, current, control, fInfo, ownText) {
       var tag = tagOf(current);
+      if (control) {
+        reg.labels.set(current, control);
+        addQuiet(current, entry.parentBackendNodeId, directText(current));
+      }
       if (fInfo) {
         entry.field = fInfo.field;
         if (fInfo.sensitive) {
@@ -519,10 +518,6 @@
           if (/^H[1-6]$/.test(tag)) entry.level = Number(tag.slice(1));
 
           describe(entry, current, control, fInfo, ownText);
-          if (control) {
-            reg.labels.set(current, control);
-            addQuiet(current, parentBackendNodeId, directText(current));
-          }
 
           if (reading) readField(entry);
           if (push(entry)) {
