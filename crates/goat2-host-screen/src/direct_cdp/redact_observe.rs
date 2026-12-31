@@ -590,7 +590,6 @@ pub(crate) fn finalize_observation(
         let _ =
             redact_cross_frame_fragments(&mut elements, &redactor.secret_values(), "[REDACTED]");
     }
-    unname_masked_cards(raw, &mut elements);
     let total: usize = reasons.values().fold(0usize, |a, b| a.saturating_add(*b));
     let reference = json!({"threadId":clean(raw["ref"]["threadId"].as_str().unwrap_or(""), redactor, false).chars().take(256).collect::<String>(),"tabId":clean(raw["ref"]["tabId"].as_str().unwrap_or(""), redactor, false).chars().take(256).collect::<String>(),"generation":raw["ref"]["generation"].as_u64().unwrap_or(0)});
     let mut result = json!({"version":1,"ref":reference,"surfaceGeneration":raw["surfaceGeneration"].as_u64().unwrap_or(0),"url":url,"title":title,"frames":frames,"elements":elements,"truncated":truncated,"omitted":{"total":total,"byReason":reasons},"limits":limits});
@@ -612,39 +611,6 @@ pub(crate) fn finalize_observation(
         result["truncated"] = json!(truncated);
     }
     (result, truncated)
-}
-
-/// Takes the name off every card that holds a masked text. The name repeats the texts in the card with spaces between them,
-/// where a secret that is split over them, or over the card and what stands beside it, is not found.
-fn unname_masked_cards(raw: &Value, elements: &mut [Value]) {
-    let id = |element: &Value| element["backendNodeId"].as_u64();
-    let all = raw["elements"].as_array().into_iter().flatten();
-    let mut cards: HashSet<u64> = all
-        .filter(|element| element["isCard"] == true)
-        .filter_map(id)
-        .collect();
-    if cards.is_empty() {
-        return;
-    }
-    let up = |element: &Value| Some((id(element)?, element["parentBackendNodeId"].as_u64()?));
-    let parents: HashMap<u64, u64> = elements.iter().filter_map(up).collect();
-    let mut masked = HashSet::new();
-    for element in elements.iter() {
-        let words = [&element["name"], &element["text"]];
-        let mut words = words.into_iter().filter_map(Value::as_str);
-        if words.any(|words| words.contains("[REDACTED]")) {
-            let mut at = id(element);
-            while let Some(node) = at.filter(|node| masked.insert(*node)) {
-                at = parents.get(&node).copied();
-            }
-        }
-    }
-    cards.retain(|card| masked.contains(card));
-    for element in elements {
-        if id(element).is_some_and(|id| cards.contains(&id)) {
-            element["name"] = json!("[REDACTED]");
-        }
-    }
 }
 
 fn field_kind(v: &Value) -> &str {

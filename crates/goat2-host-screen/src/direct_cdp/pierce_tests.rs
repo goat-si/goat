@@ -140,8 +140,11 @@ fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
         assert!(res.secrets.contains(&secret.to_owned()), "{secret}");
     }
     let hidden = [45, 46].map(|id| json!(CLOSED_SHADOW_ID_OFFSET + id));
-    let mut ids = res.elements.iter().map(|e| &e["backendNodeId"]);
-    assert!(!ids.any(|id| hidden.contains(id)));
+    assert!(
+        !res.elements
+            .iter()
+            .any(|e| hidden.contains(&e["backendNodeId"]))
+    );
     assert!(!res.elements.iter().any(|e| e["name"] == "IframeSecretBtn"));
     let admitted = |id| res.admitted_backend_ids.contains(&id);
     assert!(admitted(41) && !admitted(93));

@@ -214,13 +214,10 @@ async fn a_query_never_tells_whether_a_masked_value_holds_the_guess() {
 <script>host.attachShadow({mode: "closed"}).innerHTML =
 '<p>your code is hunter2secret</p><button aria-label="use hunter2secret">x</button><button aria-label="Closed save">y</button>'</script>"#;
     let Some(page) = page(body).await else { return };
-    for (id, value, met) in [
-        ("#p", "PIN zq5", false),
-        ("#o", "zq5", false),
-        ("summary", "x", true),
-    ] {
-        assert_eq!(page.is(id, "value", value).await, met, "{id}");
+    for (id, value) in [("#p", "PIN zq5"), ("#o", "zq5")] {
+        assert!(!page.is(id, "value", value).await, "{id}");
     }
+    assert!(page.is("summary", "value", "x").await);
     for guess in ["hunter2", "hunter2secret", "zebra", "zq5", "zq6"] {
         for key in ["text", "name"] {
             let found = page.query(json!({key: guess})).await;
@@ -337,19 +334,6 @@ async fn a_viewport_read_reaches_past_the_rows_above_the_view() {
     page.port.shutdown().await;
 }
 
-/// The parts of an editor that cannot be edited are still what a secret editor holds.
-#[tokio::test]
-async fn no_label_is_read_out_of_a_sensitive_editor() {
-    let body = r#"<div contenteditable aria-label=password><span contenteditable=false id=a>sword</span><span>fish</span>
-<label contenteditable=false for=f><b>sword</b></label></div>
-<button aria-labelledby=a>Go</button><input id=f>
-<div contenteditable aria-label=Notes><span contenteditable=false><b id=t>Table tools</b><button aria-labelledby=t>x</button></span></div>"#;
-    let Some(seen) = seen(body).await else { return };
-    assert_absent(&seen, "sword");
-    named(&seen, "Go");
-    assert_eq!(named(&seen, "Table tools")["role"], "button");
-}
-
 #[tokio::test]
 async fn a_query_reads_the_whole_page_before_the_callers_limits_cut() {
     let body = "<a href=/x>filler words</a>".repeat(60)
@@ -440,16 +424,8 @@ async fn a_closed_shadow_element_cut_by_the_edge_keeps_its_center() {
 #[tokio::test]
 async fn a_page_has_these_rows() {
     let row = |e: &Value| {
-        let (field, omitted) = (&e["field"], &e["omitted"]);
-        let words = [
-            &e["role"],
-            &e["name"],
-            &e["text"],
-            &field["kind"],
-            &field["selected"][0],
-            omitted,
-        ];
-        let mut words: Vec<&str> = words.into_iter().filter_map(Value::as_str).collect();
+        let words = "/role|/name|/text|/field/kind|/field/selected/0|/omitted".split('|');
+        let mut words: Vec<&str> = words.filter_map(|at| e.pointer(at)?.as_str()).collect();
         let states = e["states"].as_array().into_iter().flatten();
         words.extend(states.filter_map(Value::as_str));
         words.join(" ")
@@ -476,7 +452,7 @@ async fn a_page_has_these_rows() {
 <label>Upload<input type=file hidden></label><label for=c><b>Accept</b></label><input type=checkbox id=c style=display:none>
 <label>Two <input type=checkbox hidden><button>In</button></label><div contenteditable role=generic aria-label=Msg>Draft</div>
 <input type=submit value=Send><input type=submit><input type=reset><input type=image alt=Go src=x>"##,
-        "generic Card Text in pointer|heading Card|paragraph Text|generic in|option One|menuitemcheckbox Mark|img Chart|button Close|generic Tip|button Upload file|checkbox Accept checkbox|generic Two|button In|textbox Msg contenteditable|button Send|button Submit|button Reset|button Go pointer",
+        "heading Card pointer|paragraph Text pointer|generic in pointer|option One|menuitemcheckbox Mark|img Chart|button Close|generic Tip|button Upload file|checkbox Accept checkbox|generic Two|button In|textbox Msg contenteditable|button Send|button Submit|button Reset|button Go pointer",
         r#"<button>Save<style>.x{color:red}</style><script>var y = 1</script><template>tpl</template><span style="display:none">gone</span><span style="visibility:hidden">unseen<i style="visibility:visible"> now</i></span><span hidden>attr</span></button>
 <h2>Plan <select><option>Free</option><option>Pro</option></select><span contenteditable>typed</span></h2>
 <label>Amount<select><option>EUR</option></select></label>
@@ -497,43 +473,69 @@ async fn a_page_has_these_rows() {
         "generic One shown expanded|generic First expanded|generic Two not yet collapsed|generic Second collapsed",
         "<button>Behind</button><dialog id=d><button>Inside</button></dialog><script>d.showModal()</script>",
         "button Behind occluded|dialog|button Inside focused",
+        r#"<div contenteditable aria-label=password><span contenteditable=false id=a>sword</span><span>fish</span>
+<label contenteditable=false for=f><b>sword</b></label></div>
+<button aria-labelledby=a>Go</button><input id=f>
+<div contenteditable aria-label=Notes><span contenteditable=false><b id=t>Table tools</b><button aria-labelledby=t>x</button></span></div>"#,
+        "textbox contenteditable sensitive|button Go|textbox text|textbox Notes contenteditable|generic Table tools|button Table tools x",
     ];
     for page in pages.chunks(2) {
         let (body, expected) = (page[0], page[1]);
         let Some(seen) = seen(body).await else { return };
         let rows: Vec<String> = elements(&seen).iter().map(row).collect();
         assert_eq!(rows.join("|"), expected);
-        let ids: Vec<&Value> = elements(&seen)
-            .iter()
-            .map(|e| &e["backendNodeId"])
-            .collect();
-        let mut parents = elements(&seen).iter().map(|e| &e["parentBackendNodeId"]);
-        assert!(
-            parents.all(|up| up.is_null() || ids.contains(&up)),
-            "{seen}"
-        );
+        let all =
+            |key: &str| -> Vec<Value> { elements(&seen).iter().map(|e| e[key].clone()).collect() };
+        let (ids, mut parents) = (all("backendNodeId"), all("parentBackendNodeId").into_iter());
+        assert!(parents.all(|up| up.is_null() || ids.contains(&up)));
+    }
+}
+
+/// A name repeats words, so it holds nothing that a row hides, and never stands between the halves of a secret.
+#[tokio::test]
+async fn names_never_give_away_what_rows_hide() {
+    let hand = "<div style=cursor:pointer>";
+    let digits = "<i role=textbox aria-label=OTP>zq</i><i role=textbox aria-label=OTP>7</i>";
+    let pin = "<x-p>zq7pin</x-p><script>for (const h of document.querySelectorAll('x-p')) h.attachShadow({mode: 'open'}).innerHTML = '****'</script>";
+    let split = [
+        format!("<i>zebra</i>{hand}<i>fish</i><i>copy</i></div>"),
+        format!("<i>ze</i>{hand}<i>bra</i><i>fi</i></div><i>sh</i>"),
+        "<b>zebra</b><input type=submit><b>fish</b>".into(),
+        "<b title=x tabindex=0>zebra</b><b>fish</b>".into(),
+        "<b>zebra</b><div role=option><i>fish</i> <i>x</i></div>".into(),
+        "<div role=option><i>Go</i> <i>zebra</i></div><b>fish</b>".into(),
+    ];
+    let split = split.map(|body| format!("<input type=password value=zebrafish>{body}"));
+    let hidden = ["div role=option", "button", "div style=cursor:pointer", "label"].map(|tag| {
+        // What stands after the name of an end tag does not count.
+        format!("<{tag}><p>Code</p>{digits}<input type=checkbox hidden></{tag}><{tag}>Code <i style=opacity:0>zq7clear</i>{pin}</{tag}>")
+    });
+    for body in split.into_iter().chain(hidden) {
+        let Some(seen) = seen(body).await else { return };
+        assert_absent(&seen, "zebra|fish|\"bra|\"sh\"|zq7|zq 7");
     }
 }
 
 /// Where not everything fits, what can be used in view comes first. The rows keep the order of the page.
 #[tokio::test]
 async fn what_is_left_of_a_long_page_is_what_can_be_used() {
-    let body = "<label>Above<input type=checkbox hidden></label><p>Words</p><button>Here</button><p style='margin-top:2000px'>End</p><script>scrollTo(0, 30)</script>";
+    let body = "<label>Above<input type=checkbox hidden></label><h2>Words</h2><button>Here</button><p style='margin-top:2000px'>End</p><script>scrollTo(0, 30)</script>";
     let Some(page) = page(body).await else { return };
-    let few = |count: u64| page.observe_with(json!({"limits": {"elements": count}}));
-    for (count, expected) in [(1, "Here"), (2, "Words Here"), (3, "Above Words Here")] {
-        let seen = few(count).await;
-        let words = elements(&seen)
-            .iter()
-            .map(|e| e["name"].as_str().or(e["text"].as_str()).unwrap());
-        assert_eq!(words.collect::<Vec<_>>().join(" "), expected);
+    let names = ["Above", "Words", "Here"];
+    for count in 1..4 {
+        let limits = json!({"limits": {"elements": count}});
+        let seen = page.observe_with(limits).await;
+        let kept: Vec<&Value> = elements(&seen).iter().map(|e| &e["name"]).collect();
+        assert_eq!(kept, names[3 - count..]);
         assert!(seen["truncated"] == true && seen["scrolled"]["y"] == 30);
     }
     // A label stands for the control the page hides.
     let label = json!({"kind": "selector", "selector": "label"});
-    page.op(json!({"op": "click", "target": label, "checked": true}))
-        .await;
+    let click = json!({"op": "click", "target": label, "checked": true});
+    page.op(click).await;
     assert!(has_state(named(&page.observe().await, "Above"), "checked"));
+    let wait = json!({"op": "wait_for", "condition": {"target": label, "checked": true}});
+    assert_eq!(page.op(wait).await["met"], true);
     page.port.shutdown().await;
 }
 
@@ -610,15 +612,18 @@ c.attachShadow({mode:"closed"}).innerHTML="<p style='-webkit-text-security:circl
 if (top !== self) { s.textContent = 'zq6framed'; n.textContent = 'zq7framed' } else { const f = document.createElement("iframe"); f.src = "http://localhost:" + location.port; f.height = 500; document.body.append(f) }</script>"#;
     let Some(page) = page(body).await else { return };
     // No answer tells whether a guess is right, before or after an observation.
-    let [part, whole, wrong, plain] =
-        ["Code zq", "zq6xs", "Code zx", "Shown"].map(|text| json!({"text": text}));
     let no = Some("text_not_found");
-    let conditions = [(plain, None), (part, no), (whole, no), (wrong, no)];
-    for (condition, reason) in conditions.iter().cycle().take(8) {
-        let wait = json!({"op": "wait_for", "condition": condition, "timeoutMs": 600});
+    let texts = [
+        ("Shown", None),
+        ("Code zq", no),
+        ("zq6xs", no),
+        ("Code zx", no),
+    ];
+    for (text, reason) in texts.iter().cycle().take(8) {
+        let wait = json!({"op": "wait_for", "condition": {"text": text}, "timeoutMs": 600});
         let said = page.op(wait).await;
-        assert_eq!(said["met"], reason.is_none(), "{condition}");
-        assert_eq!(said["reason"].as_str(), *reason, "{condition}");
+        assert_eq!(said["met"], reason.is_none(), "{text}");
+        assert_eq!(said["reason"].as_str(), *reason, "{text}");
         page.observe().await;
     }
     assert!(!page.is("#s", "value", "zq6xs").await && !page.is("#t", "value", "Pinzq7").await);
@@ -835,67 +840,59 @@ async fn elements_wholly_covered_by_a_painted_layer_are_occluded() {
     assert_eq!(names, ["Under sheet", "Framed"], "{seen}");
     assert!(has_state(named(&seen, "Far below"), "offscreen"));
     // The waits read these states.
-    let under = "role=button[name=\"Under sheet\"]";
-    let beside = "role=button[name=\"Beside sheet\"]";
-    assert!(page.is(under, "state", "hidden").await && !page.is(under, "state", "visible").await);
-    assert!(page.is(beside, "state", "visible").await && !page.is(beside, "state", "hidden").await);
+    for (name, covered) in [("Under sheet", true), ("Beside sheet", false)] {
+        let at = format!("role=button[name=\"{name}\"]");
+        assert_eq!(page.is(&at, "state", "hidden").await, covered);
+        assert_eq!(page.is(&at, "state", "visible").await, !covered);
+    }
     page.port.shutdown().await;
 }
 
 const VIEWER: &str = "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/index.html";
 
+/// By the type its document was recorded with, else by the browser's frames, which are only asked then.
 #[tokio::test]
 async fn a_tab_that_shows_a_pdf_says_so() {
     const URL: &str = "https://papers.example/pdf/2401.01234v2?download=1";
     let frame = |url: &str, mime: &str| json!({"frame": {"id": "f", "url": url, "mimeType": mime}});
-    let with = |mut top: Value, child: Value| {
-        top["childFrames"] = json!([child]);
-        top
-    };
+    let with = |top: Value, child| json!({"frame": top["frame"], "childFrames": [child]});
     let words = json!([{"frameId": "main", "backendNodeId": 1, "role": "paragraph", "text": "Read it below"}]);
     let html = || frame(URL, "text/html");
-    let viewer = || frame(VIEWER, "text/html");
-    let framed = with(html(), with(html(), viewer()));
-    for (what, tree, elements, is_pdf) in [
-        ("its type", frame(URL, "application/pdf"), json!([]), true),
-        ("the viewer", with(html(), viewer()), json!([]), true),
-        ("no PDF", html(), json!([]), false),
-        ("a PDF in a frame", framed, json!([]), false),
-        ("a page with words", with(html(), viewer()), words, false),
+    let viewer = || with(html(), frame(VIEWER, "text/html"));
+    let (pdf, no) = ("application/pdf", json!([]));
+    for (what, recorded, tree, elements, is_pdf, asked) in [
+        ("its type", "", frame(URL, pdf), &no, true, 1),
+        ("the viewer", "", viewer(), &no, true, 1),
+        ("no PDF", "", html(), &no, false, 1),
+        ("a framed PDF", "", with(html(), viewer()), &no, false, 1),
+        ("a page with words", "", viewer(), &words, false, 0),
+        ("recorded as a PDF", pdf, html(), &no, true, 0),
+        ("recorded as a page", "text/html", html(), &no, false, 1),
     ] {
+        let elements = elements.clone();
         let fixture = scripted(URL, move |method, params| match method {
             "Page.getFrameTree" => Some(Ok(json!({"frameTree": tree}))),
             _ => page_answer(method, params, URL, &elements),
         })
         .await;
-        let expected = json!(is_pdf.then_some("application/pdf"));
-        assert_eq!(observed(&fixture).await["contentType"], expected, "{what}");
-    }
-}
-
-#[tokio::test]
-async fn the_recorded_type_of_the_page_tells_a_pdf() {
-    const URL: &str = "https://papers.example/files/77?key=1";
-    for (mime, asked) in [("application/pdf", 0), ("text/html", 1)] {
-        let empty = |method: &str, params: &Value| page_answer(method, params, URL, &json!([]));
-        let fixture = scripted(URL, empty).await;
         let request = json!({"requestId": "1", "loaderId": "1", "frameId": "main-frame-1", "type": "Document", "documentURL": URL, "request": {"method": "GET", "url": URL}});
-        let response = json!({"requestId": "1", "type": "Document", "response": {"url": URL, "status": 200, "mimeType": mime}});
-        for (method, params) in [
+        let response = json!({"requestId": "1", "type": "Document", "response": {"url": URL, "status": 200, "mimeType": recorded}});
+        let events = [
             ("Network.requestWillBeSent", request),
             ("Network.responseReceived", response),
-        ] {
+        ];
+        for (method, params) in events.into_iter().filter(|_| !recorded.is_empty()) {
+            let (target, method) = (CdpTarget::session("sess-1"), method.to_owned());
             let event = TransportEvent::Cdp {
-                target: CdpTarget::session("sess-1"),
-                method: method.to_owned(),
+                target,
+                method,
                 params,
             };
             super::super::events::handle_transport_event(&fixture.browser, event);
         }
-        let says_pdf = observed(&fixture).await["contentType"] == "application/pdf";
-        assert_eq!(says_pdf, mime == "application/pdf", "{mime}");
-        // The frame tree is only asked when the record does not know.
-        assert_eq!(fixture.transport.sent("Page.getFrameTree"), asked, "{mime}");
+        let expected = json!(is_pdf.then_some(pdf));
+        assert_eq!(observed(&fixture).await["contentType"], expected, "{what}");
+        assert_eq!(fixture.transport.sent("Page.getFrameTree"), asked, "{what}");
     }
 }
 
@@ -925,12 +922,12 @@ async fn a_challenge_is_named_and_nothing_that_could_act_on_the_page_is_sent() {
     }))
     .await;
     let press = json!({"op": "click", "target": {"kind": "selector", "selector": "#b"}});
-    let look = json!({"op": "observe"});
     let sent = async |tab: &Value, request: &Value| {
         let mut request = request.clone();
         request["tabRef"] = tab.clone();
         send(&port, request).await
     };
+    let look = json!({"op": "observe"});
     let named = async |tab: &Value| ok_parts(sent(tab, &look).await).1.unwrap()["challenge"].take();
     let tab = open(&port, &server.url("/wall")).await;
     let shown = json!({"vendor": "perimeterx", "kind": "widget"});
@@ -958,9 +955,8 @@ async fn a_challenge_is_named_and_nothing_that_could_act_on_the_page_is_sent() {
     assert!(named(&tab).await.is_null());
     ok_parts(sent(&tab, &press).await);
     // A click that did not take is not tried again once it brought up a challenge.
-    let mut tick = press.clone();
-    tick["target"]["selector"] = json!("#c");
-    tick["checked"] = json!(true);
+    let tick =
+        json!({"op": "click", "target": {"kind": "selector", "selector": "#c"}, "checked": true});
     let (_, tried) = ok_parts(sent(&tab, &tick).await);
     assert_eq!(tried.unwrap()["checked"], false);
     assert_eq!(refusal(sent(&tab, &press).await), "bot_challenge");

@@ -233,7 +233,6 @@ pub(super) fn build_element_entry(ctx: &EmitElementContext<'_>) -> Option<Value>
             .attrs
             .get("aria-label")
             .or_else(|| ctx.attrs.get("alt"))
-            .or_else(|| ctx.attrs.get("value").filter(|_| is_button_input))
             .or_else(|| ctx.attrs.get("title"))
             .copied()
             .filter(|s| !s.trim().is_empty())

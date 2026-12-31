@@ -3,7 +3,7 @@
 
 use super::dynamic_secrets::word_boundaries;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Snapshot redaction placeholder for persistently tracked sensitive form values.
 pub const SNAPSHOT_REDACTED: &str = "[redacted]";
@@ -120,7 +120,7 @@ pub(crate) fn redact_normalized_secrets_with_flags(
     if secrets.is_empty() || text.is_empty() {
         return text.to_owned();
     }
-    let mut unique: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+    let mut unique: HashMap<String, bool> = HashMap::new();
     for (raw, caller_wb) in secrets {
         let norm = normalize_for_secret_match(raw).trim().to_owned();
         if norm.is_empty() {
@@ -276,11 +276,14 @@ pub(crate) fn redact_cross_frame_fragments(
 
     let mut flagged: HashSet<(usize, FieldSlot)> = HashSet::new();
     let is_label = |slot: &FieldSlot| matches!(slot, FieldSlot::Selected(_) | FieldSlot::Option(_));
-    // The labels of a list stand between the texts around it, which can hold the two halves of a secret.
-    for (sep, labels) in [("", true), (" ", true), ("", false), (" ", false)] {
-        let segments = segments
-            .iter()
-            .filter(|(_, slot, _)| labels || !is_label(slot));
+    // The labels of a list and the names of elements stand between the texts around them, which can hold the two halves of
+    // a secret.
+    let all: fn(&FieldSlot) -> bool = |_| true;
+    let no_labels = |slot: &FieldSlot| !is_label(slot);
+    let texts = |slot: &FieldSlot| matches!(slot, FieldSlot::Text | FieldSlot::FieldValue);
+    let kinds: [&dyn Fn(&FieldSlot) -> bool; 3] = [&all, &no_labels, &texts];
+    for (sep, is_read) in kinds.iter().flat_map(|kind| [("", kind), (" ", kind)]) {
+        let segments = segments.iter().filter(|(_, slot, _)| is_read(slot));
         let mut joined = String::new();
         let mut ranges: Vec<(usize, usize, usize, FieldSlot)> = Vec::new();
         for (seg_i, (elem_idx, slot, text)) in segments.enumerate() {
@@ -346,6 +349,28 @@ pub(crate) fn redact_cross_frame_fragments(
     if flagged.is_empty() {
         return false;
     }
+    // The name of a button or an option repeats the texts in it.
+    let ids = elements.iter().enumerate();
+    let ids = ids.filter_map(|(at, el)| Some((el["backendNodeId"].as_u64()?, at)));
+    let places: HashMap<u64, usize> = ids.collect();
+    let mut around = Vec::new();
+    for (idx, slot, text) in &segments {
+        if *slot != FieldSlot::Text || !flagged.contains(&(*idx, *slot)) {
+            continue;
+        }
+        let up = |at: &usize| {
+            places
+                .get(&elements[*at]["parentBackendNodeId"].as_u64()?)
+                .copied()
+        };
+        for at in std::iter::successors(up(idx), up).take(128) {
+            let name = elements[at]["name"].as_str().unwrap_or_default();
+            if normalize_for_secret_match(name).contains(text.as_str()) {
+                around.push((at, FieldSlot::Name));
+            }
+        }
+    }
+    flagged.extend(around);
 
     for (elem_idx, slot) in flagged {
         if let Some(el) = elements.get_mut(elem_idx) {

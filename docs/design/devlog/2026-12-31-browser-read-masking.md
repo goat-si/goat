@@ -46,7 +46,9 @@ Chrome needs about 30 seconds to list a code block of 80,000 lines on Desktop, w
 
 - Every button, option, menu item and titled picture has a name now. A submit button without words is named as the browser draws it.
 - A page often hides its upload field, checkbox or radio button and shows only the label. The label is now the row of that control when it holds nothing else to use. A checked click on it reads the control.
-- The hand cursor is inherited, so each text in a card looked clickable. Only the outermost element says so. A small card has one row with its words. When any text in the card is masked, the name of the card is hidden, because it repeats the texts with spaces between them.
+- The hand cursor is inherited, so each text in a button looked clickable. What is in a button, a link or an option no longer says so. In a card each text still does, because the card itself has no row.
+- A first version gave a card one row with its words. A review found that this row stood between the halves of a secret and stopped the masking, repeated digits of code fields, and showed text that is never drawn. The row is gone.
+- A name is made of what is drawn: no transparent text, no custom text boxes, and the shadow content of a component in place of its hidden children. The search for split secrets also joins the texts without the names between them, and hides the name of a button or option around a half.
 - When not all rows fit, what can be used in view stays first, then what else is in view. The choice is made after masking.
 - The direct engine gives the scroll position as scrolled. The key scroll means the offset that element boxes include, and its boxes count from the viewport.
 

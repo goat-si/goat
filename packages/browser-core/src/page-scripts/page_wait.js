@@ -29,8 +29,13 @@
     return true;
   }
   function attr(el, name) { return typeof el.getAttribute === "function" ? el.getAttribute(name) : null; }
-  function isEnabled(el) { return !(el.disabled === true || attr(el, "aria-disabled") === "true"); }
-  function isChecked(el) { return el.checked === true || attr(el, "aria-checked") === "true"; }
+  // A label stands for the control that the page hides, as in observe().
+  function used(el) {
+    var control = el.tagName === "LABEL" ? el.control : null;
+    return control && !control.checkVisibility({ visibilityProperty: true }) ? control : el;
+  }
+  function isEnabled(label) { var el = used(label); return !(el.disabled === true || attr(el, "aria-disabled") === "true"); }
+  function isChecked(label) { var el = used(label); return el.checked === true || attr(el, "aria-checked") === "true"; }
   function isSelected(el) { return el.selected === true || attr(el, "aria-selected") === "true"; }
   function hasState(el, name) {
     if (name === "enabled") return isEnabled(el);

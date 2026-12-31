@@ -80,9 +80,19 @@
     }
     return false;
   }
+  var assignedTo = method(HTMLSlotElement.prototype, "assignedNodes");
+  // What is drawn in a node: the open shadow tree of a host, and what a slot is given.
+  function drawnIn(node) {
+    var shadow = nodeTypeOf(node) === 1 ? shadowRootOf(node) : null;
+    var given = nodeTypeOf(node) === 1 && tagOf(node) === "SLOT" ? assignedTo(node, { flatten: true }) : [];
+    return given.length > 0 ? given : childNodesOf(shadow || node);
+  }
+  function isField(el) {
+    return Boolean(FIELD_TAGS[tagOf(el)]) || el.isContentEditable === true || /^\s*textbox\b/i.test(attributeOf(el, "role") || "");
+  }
   // The text a person sees in root, without what its fields hold. A label that is hidden as a whole still names what
   // points at it, so everything in a hidden root counts.
-  function visibleText(root, between) {
+  function visibleText(root) {
     var ofElement = nodeTypeOf(root) === 1;
     if (ofElement && (FIELD_TAGS[tagOf(root)] || root.isContentEditable === true)) return "";
     var rootStyle = ofElement ? frame.win.getComputedStyle(root) : null;
@@ -90,7 +100,9 @@
     var pieces = [];
     var room = MAX_NAME_TEXT;
     function add(node, shown, depth) {
-      for (var child = firstChildOf(node); child && room > 0; child = nextSiblingOf(child)) {
+      var children = drawnIn(node);
+      for (var i = 0; i < children.length && room > 0; i += 1) {
+        var child = children[i];
         if (nodeTypeOf(child) === 3) {
           var piece = shown ? marked(shownWords(child)) : "";
           pieces.push(piece);
@@ -98,15 +110,14 @@
           continue;
         }
         if (nodeTypeOf(child) !== 1 || depth > 256) continue;
-        var tag = tagOf(child);
-        if (TEXTLESS_TAGS[tag] || FIELD_TAGS[tag] || child.isContentEditable === true) continue;
+        if (TEXTLESS_TAGS[tagOf(child)] || isField(child)) continue;
         var style = frame.win.getComputedStyle(child);
-        if (!rootHidden && !isDisplayed(child, style)) continue;
+        if (!rootHidden && (!isDisplayed(child, style) || isTransparent(style))) continue;
         add(child, rootHidden || !isHiddenSelf(style), depth + 1);
       }
     }
     add(root, true, 0);
-    return squash(pieces.join(between || ""));
+    return squash(pieces.join(""));
   }
 
   function directText(el) {
@@ -183,9 +194,9 @@
     if (!name && tag === "INPUT") name = buttonWords(el);
     if (!name && tag === "SVG") name = titleOf(el);
     if (!name && NAMED_BY_WORDS.test(role)) {
-      name = visibleText(el) || (shadowRootOf(el) ? visibleText(shadowRootOf(el)) : "");
+      name = visibleText(el);
     }
-    return name || (attributeOf(el, "title") || "").trim();
+    return name || (isActing(el, role) ? attributeOf(el, "title") || "" : "").trim();
   }
   var NAMED_BY_WORDS = /^(?:button|link|heading|option|tab|menuitem(?:checkbox|radio)?|switch|checkbox|radio)$/;
   // What a button made of an input says. The browser fills in the usual words.
@@ -203,14 +214,15 @@
     return "";
   }
 
-  // Reading a page for hidden controls and cards may take this long in all.
-  var searchUntil = Date.now() + 500;
+  // The search for hidden controls may take 500 ms from its start.
+  var searchUntil = 0;
   var ACTS = /^(?:button|link|checkbox|radio|switch|tab|menuitem(?:checkbox|radio)?|option|combobox|listbox|slider|spinbutton|textbox|searchbox)$/;
   function acts(el) {
     return Boolean(FIELD_TAGS[tagOf(el)]) || ACTS.test(computeRole(el)) || hasAttribute(el, "onclick") || el.tabIndex >= 0;
   }
   // Whether a label holds something to use besides its own control, or too much to tell.
   function othersIn(label, control) {
+    searchUntil = searchUntil || Date.now() + 500;
     var all = label.ownerDocument.createTreeWalker(label, NodeFilter.SHOW_ELEMENT);
     for (var count = 0, el = all.nextNode(); el; count += 1, el = all.nextNode()) {
       if (count >= 400 || Date.now() > searchUntil || (el !== control && acts(el))) return true;
@@ -224,13 +236,6 @@
     if (!control || tagOf(control) !== "INPUT") return null;
     if (!/^(?:file|checkbox|radio)$/.test((attributeOf(control, "type") || "").toLowerCase())) return null;
     return control.checkVisibility({ visibilityProperty: true }) || othersIn(label, control) ? null : control;
-  }
-  // The words of a small box that a person can click as a whole, such as a card. They stand in blocks of their own, so a
-  // space goes between them.
-  function cardWords(el) {
-    if (tagOf(el) === "BODY" || Date.now() > searchUntil) return "";
-    var words = visibleText(el, " ");
-    return unmarked(words).length <= 100 ? words : "";
   }
 
   var TAG_ROLES = {

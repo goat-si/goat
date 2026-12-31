@@ -189,7 +189,7 @@
   var parentIds = new WeakMap();
   // The name each delivered element has, by its id.
   var namesById = new Map();
-  // Elements that show a hand, from the outermost one that is delivered on.
+  // Buttons and links that show a hand, and what is in them.
   var pointerElements = new WeakSet();
   var frames = [{ frameId: rootFrameId, parentFrameId: null, url: location.href }];
   var frameIndex = 1;
@@ -306,14 +306,17 @@
       return { entry: frameEntry, inner: inner };
     }
 
-    var UNREAD_TAGS = Object.assign({ TITLE: true, DESC: true }, TEXTLESS_TAGS);
-    // The hand over a card shows over everything in it. Only the outermost element says so, with the words of a small one.
-    function handOver(el, style, isInteractive) {
-      if (style.cursor !== "pointer") return null;
+    // The hand over an element shows over everything in it. What a button or a link says holds the words of all that.
+    function showsHand(el, style, role) {
+      if (style.cursor !== "pointer") return false;
       var isOuter = !pointerElements.has(flatParent(el));
-      var card = isOuter && !isInteractive ? cardWords(el) : "";
-      if (!isOuter || isInteractive || card) pointerElements.add(el);
-      return isOuter ? { card: card } : null;
+      if (!isOuter || NAMED_BY_WORDS.test(role)) pointerElements.add(el);
+      return isOuter;
+    }
+    // The title of a whole picture is the name of its row.
+    function isPictureTitle(el) {
+      var up = tagOf(el) === "TITLE" ? parentElementOf(el) : null;
+      return Boolean(up) && tagOf(up) === "SVG";
     }
     // The picture on a button says what the button's name says.
     function isIcon(el, parentId) {
@@ -322,24 +325,20 @@
     }
 
     // What the row of an element says. control is the hidden field that a label stands for.
-    function describe(entry, current, control, fInfo, ownText, card) {
+    function describe(entry, current, control, fInfo, ownText) {
       var tag = tagOf(current);
       if (fInfo) {
         entry.field = fInfo.field;
         if (fInfo.sensitive) {
           entry.sensitive = true;
         } else {
-          var fieldLabel = labelForInput(control || current);
+          var fieldLabel = (control && labelText(current)) || labelForInput(control || current);
           if (!fieldLabel && fInfo.field.kind === "file") fieldLabel = "Choose File";
           if (fieldLabel) entry.name = fieldLabel;
           listOptions(current, entry.field);
         }
       } else {
         var name = nameOf(current, tag, entry.role);
-        if (!name && card && unmarked(card) !== ownText) {
-          name = card;
-          entry.isCard = true;
-        }
         if (name) entry.name = name;
         if (ownText && ownText !== unmarked(name)) entry.text = ownText;
         if (tag === "A" && current.href) entry.href = String(current.href).slice(0, MAX_ADDRESS);
@@ -363,7 +362,7 @@
       if (nodeTypeOf(node) !== 1) return;
       var current = node;
       var tag = tagOf(current);
-      if (UNREAD_TAGS[tag]) return;
+      if (TEXTLESS_TAGS[tag] || isPictureTitle(current)) return;
 
       var style = frame.win.getComputedStyle(current);
       if (!isDisplayed(current, style)) return;
@@ -400,10 +399,9 @@
       var repeatsParent =
         !isInteractive && role === "generic" && ownText !== "" && namesById.get(composedParentId(current, parentId)) === ownText;
 
-      var hand = reading || inField ? null : handOver(current, style, isInteractive);
-      var card = hand ? hand.card : "";
+      var hand = !reading && !inField && showsHand(current, style, role);
 
-      if (!reading && !inField && !hiddenSelf && !repeatsParent && !isIcon(current, parentId) && (isInteractive || ownText || card) || reading && fInfo && !hiddenSelf) {
+      if (!reading && !inField && !hiddenSelf && !repeatsParent && !isIcon(current, parentId) && (isInteractive || ownText) || reading && fInfo && !hiddenSelf) {
         if (elements.length >= maxElements) {
           omittedCap += 1;
         } else {
@@ -426,7 +424,7 @@
           if (states.length > 0) entry.states = states;
           if (/^H[1-6]$/.test(tag)) entry.level = Number(tag.slice(1));
 
-          describe(entry, current, control, fInfo, ownText, card);
+          describe(entry, current, control, fInfo, ownText);
 
           if (reading) readField(entry);
           if (push(entry)) {
