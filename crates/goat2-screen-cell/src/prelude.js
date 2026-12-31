@@ -1858,12 +1858,11 @@ const __target = (binding, note, owner, extraProps = {}) => {
         ...(!tab && deliveryMode === 'foreground' ? { delivery_mode: 'foreground' } : {}),
         ...settle,
       }, actualOpts.verify === true, actualOpts.throwOnRefusal === true);
-      const run = sendPress;
       if (actualTarget !== undefined && needsImplicitObserve(actualTarget)) {
         preflight({ ...parsedKey, ...actualOpts });
-        return ensureObserved().then(run);
+        return ensureObserved().then(sendPress);
       }
-      return run();
+      return sendPress();
     },
     scroll: (target, direction, amount = 3) => {
       if (typeof direction !== 'string') {
