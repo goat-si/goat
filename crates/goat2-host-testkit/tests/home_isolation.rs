@@ -46,7 +46,8 @@ fn a_test_program_never_has_the_home_of_the_person_who_runs_it() {
                 .map(|name| std::env::var(name).unwrap_or_default())
                 .join("|")
         );
-        return;
+        // As a program with a failed test ends.
+        std::process::exit(0);
     }
     // Not in a folder of tempfile, which a test may have chosen.
     let person = format!("person-{}", std::process::id());

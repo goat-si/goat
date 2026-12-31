@@ -81,6 +81,7 @@ struct OwnHome {
 }
 static OWN: std::sync::OnceLock<OwnHome> = std::sync::OnceLock::new();
 
+#[cfg(unix)]
 unsafe extern "C" {
     fn atexit(callback: extern "C" fn()) -> std::ffi::c_int;
 }
@@ -92,6 +93,26 @@ extern "C" fn remove_own_home() {
     }
 }
 
+/// Windows calls the functions of this table whenever a process ends. Its `atexit` misses `std::process::exit`, with
+/// which every test program ends that has a failed test.
+#[cfg(windows)]
+#[used]
+#[unsafe(link_section = ".CRT$XLC")]
+static AT_PROCESS_END: extern "system" fn(*mut std::ffi::c_void, u32, *mut std::ffi::c_void) =
+    at_process_end;
+
+#[cfg(windows)]
+extern "system" fn at_process_end(
+    _module: *mut std::ffi::c_void,
+    reason: u32,
+    _reserved: *mut std::ffi::c_void,
+) {
+    const DLL_PROCESS_DETACH: u32 = 0;
+    if reason == DLL_PROCESS_DETACH {
+        remove_own_home();
+    }
+}
+
 /// The home folder this program was started with. Only for a test that compares it with what the system itself says.
 pub fn home_before_isolation() -> Option<std::path::PathBuf> {
     let own = OWN.get();
@@ -100,10 +121,10 @@ pub fn home_before_isolation() -> Option<std::path::PathBuf> {
 }
 
 /// Gives this process, and every program it starts, an empty home folder of its own, and removes inherited names of a
-/// person's folders (XDG_*_HOME, GOAT2_DATA_DIR, GOAT2_HOME). The folder goes when the process ends. A program that a
-/// test started keeps the home it was given: it finds the variable of that test, or a home in a folder of `tempfile`.
-/// Any other home may be a person's. If the folder cannot be made, no test runs. Whoever wants a test to run in a home
-/// they prepared names it in GOAT2_TESTKIT_HOME as well.
+/// person's folders (XDG_*_HOME, GOAT2_DATA_DIR, GOAT2_HOME). The folder goes when the process ends, unless it is
+/// killed. A program that a test started keeps the home it was given: it finds the variable of that test, or a home in
+/// a folder of `tempfile`. Any other home may be a person's. If the folder cannot be made, no test runs. Whoever wants
+/// a test to run in a home they prepared names it in GOAT2_TESTKIT_HOME as well.
 ///
 /// Why: tests held the update and install locks of whoever ran them, and on Linux a launcher switch in a temp folder
 /// asked that person's running hosts to end their fenced agent sessions (2027-01-01).
@@ -143,6 +164,7 @@ pub fn isolate_home() {
                 made_by,
                 before,
             });
+            #[cfg(unix)]
             atexit(remove_own_home);
         }
     });
