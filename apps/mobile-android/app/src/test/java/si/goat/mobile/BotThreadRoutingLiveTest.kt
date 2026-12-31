@@ -203,9 +203,10 @@ class BotThreadRoutingLiveTest {
         val main = JSONObject().put("nodeId", "other").put("botId", "goat")
         val status = JSONObject().put("type", "host_status").put("contractsVersion", 2).put("poolMain", main)
         emit(status.toString())
+        val chat = client.goatBotFull("ops", ENV)
+        assertTrue(chat.sendMessage("Before its profile") is M4CResult.Failure)
         emit("""{"type":"bot_changed","subId":"sub-cards","bot":{"botId":"ops","role":"member","name":"Ops","sessionThreadId":"thr-ops"}}""")
         emit("""{"type":"cards_caught_up","subId":"sub-cards"}""")
-        val chat = client.goatBotFull("ops", ENV)
         assertTrue(chat.loadSnapshot().shown().isOnline)
         chat.sendMessage("Check the rollout").shown()
         val sent = bridge.sentRpcs.single { it.method == "send_input" }
@@ -214,6 +215,13 @@ class BotThreadRoutingLiveTest {
         assertEquals("thr-ops", params.getString("threadId"))
         assertFalse(params.has("machine"))
         assertFalse(params.has("expectedPoolOwner"))
+
+        // A bot link can name the pairing's node instead of the environment that has the socket.
+        for (requested in listOf(null, "goat", "unknown")) {
+            val link = client.goatBotFull(requested, "node-$ENV")
+            assertTrue("A main or unknown link cannot send as Ops", link.sendMessage("Wrong chat") is M4CResult.Failure)
+        }
+        assertTrue(bridge.sentRpcs.none { it.method == "start_thread" })
 
         emit(status.put("poolOwner", JSONObject.NULL).toString())
         assertTrue(chat.sendMessage("Null owner") is M4CResult.Failure)

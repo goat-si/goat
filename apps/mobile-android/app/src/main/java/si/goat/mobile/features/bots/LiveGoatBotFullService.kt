@@ -123,7 +123,7 @@ internal class LiveGoatBotFullService(
         val socket = route.transportEnvId?.let { runtime.attachedSockets[it] }
         val currentStatus = socket != null && route.hostStatus?.sourceSocketId == socket.socketId
         if (currentStatus) lastPoolRoute = route.takeIf { it.isRemoteHub || it.hostStatus?.poolOwner != null }
-        return LiveGoatBotRouting.withConfirmedOwner(route, lastPoolRoute, socket != null, currentStatus, runtime)
+        return LiveGoatBotRouting.withConfirmedOwner(route, botId, lastPoolRoute, socket != null, currentStatus, runtime)
     }
 
     private fun directProfile(route: BotTargetRoute): LiveBotProfile? {
@@ -781,7 +781,9 @@ internal class LiveGoatBotFullService(
 
     override fun observeLink(): Flow<GoatBotLink> =
         // A new socket may be up before its status confirms the computer that carries this chat.
-        combine(runtime.fastRecovery.isForeground, runtime.fastRecovery.connections, runtime.frames.fleetVersion) { isForeground, connections, _ ->
+        combine(
+            runtime.fastRecovery.isForeground, runtime.fastRecovery.connections, runtime.frames.fleetVersion, runtime.frames.botRoster.machines,
+        ) { isForeground, connections, _, _ ->
             GoatBotLink(isForeground, resolveRoute().transportEnvId?.let(connections::get) ?: 0L)
         }.distinctUntilChanged()
 
