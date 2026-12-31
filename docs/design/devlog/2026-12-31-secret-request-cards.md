@@ -35,7 +35,7 @@ The card in a thread that asks for a password, a code or a payment card.
 
 ## Proof
 
-On `ead0c94c8b`, based on goat2 `24641117d7`:
+For picking a saved card, on `ead0c94c8b`, based on goat2 `24641117d7`:
 
 - `typecheck`, the web build with the entry bundle, `check-discipline`, `check:ratchets`, `lint:oxlint`, `check:i18n`, `check:parity`,
   `check:frontend` and the React Compiler check pass.
@@ -44,4 +44,12 @@ On `ead0c94c8b`, based on goat2 `24641117d7`:
 - An independent review passed. It took the fixes out one at a time, and the test failed for each, except for the link between the note
   and the code field.
 
-NOT RUN: the full web suite, the packaged app, a live host with a saved card, a paired phone, a screen reader.
+For saving a login or a card, on `5f4f2d0f6e`, stacked on `5daaa466b5`:
+
+- The 1,451 unit tests of the same folders, `typecheck`, `check-discipline`, `check:ratchets` and `lint:oxlint` pass.
+- `check:i18n`, `check:parity`, `check:frontend`, the React Compiler check and the web build with the entry bundle passed on `6bde91a4d5`. Only a
+  test and this file changed after it.
+- The tests fail when the short password check, one of the reasons for a refused save, or the rule for a locked Vault is taken out.
+- An independent review of `5f4f2d0f6e` passed.
+
+NOT RUN: the full web suite, the packaged app, a live host with a Vault, a paired phone, a screen reader.
