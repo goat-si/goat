@@ -26,7 +26,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import si.goat.mobile.testsupport.foregroundApplication
-import si.goat.mobile.testsupport.LinkedSecretStore
+import si.goat.mobile.testsupport.pairedHostStore
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -47,11 +47,9 @@ import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.media.HostCallResult
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.bots.chat.*
-import si.goat.mobile.features.library.projects.ApprovalCodec
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.threads.detail.ThreadPendingJumps
 import si.goat.mobile.navigation.GoatDestinationRegistry
@@ -199,6 +197,33 @@ class BotThreadRoutingLiveTest {
     }
 
     @Test
+    fun aRemoteMainDoesNotTakeOverALocalMemberChat() = appTest {
+        attach()
+        val main = JSONObject().put("nodeId", "other").put("botId", "goat")
+        val status = JSONObject().put("type", "host_status").put("contractsVersion", 2).put("poolMain", main)
+        emit(status.toString())
+        emit("""{"type":"bot_changed","subId":"sub-cards","bot":{"botId":"ops","role":"member","name":"Ops","sessionThreadId":"thr-ops"}}""")
+        emit("""{"type":"cards_caught_up","subId":"sub-cards"}""")
+        val chat = client.goatBotFull("ops", ENV)
+        assertTrue(chat.loadSnapshot().shown().isOnline)
+        chat.sendMessage("Check the rollout").shown()
+        val sent = bridge.sentRpcs.single { it.method == "send_input" }
+        assertEquals(ENV, sent.environmentId)
+        val params = JSONObject(sent.paramsJson)
+        assertEquals("thr-ops", params.getString("threadId"))
+        assertTrue(!params.has("machine") && !params.has("expectedPoolOwner"))
+
+        val owner = JSONObject().put("nodeId", "other").put("clusterId", "cls-1").put("phase", "ready")
+        emit(status.put("poolOwner", owner).toString())
+        assertTrue(chat.sendMessage("Incomplete owner") is M4CResult.Failure)
+        owner.put("generation", "2").put("rosterRevision", "4").put("roster", JSONObject().put("goat", "goat"))
+        emit(status.toString())
+        assertTrue(chat.sendMessage("Outside the roster") is M4CResult.Failure)
+        assertEquals(1, bridge.sentRpcs.count { it.method == "send_input" })
+        assertTrue(bridge.outbox.isEmpty())
+    }
+
+    @Test
     fun aMessageGoesToTheChatOnScreen() = appTest {
         attach()
         val chat = client.goatBotFull("goat", ENV)
@@ -309,18 +334,9 @@ class BotThreadRoutingLiveTest {
     }
 
     private fun TestScope.attach(http: (JSONObject) -> JSONObject = { JSONObject().put("status", 404).put("body", "{}").put("bytesWritten", 2L) }) {
-        val store = LinkedSecretStore()
-        store.putString(
-            LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,
-            JSONArray().put(
-                JSONObject().put("environmentId", ENV).put("label", "Mac Studio").put("nodeId", "node-$ENV")
-                    .put("remoteNoisePubB64", ApprovalCodec.encode(ByteArray(32) { 0x11 })).put("deviceId", "phone-dev-1")
-                    .put("relays", JSONArray().put("wss://relay.example")).put("direct", JSONArray()),
-            ).toString(),
-        )
         bridge.rpcResponder = { rpc -> true to (answers[rpc.method]?.invoke(JSONObject(rpc.paramsJson)) ?: "{}") }
         client = LiveGoatCoreClient(
-            penChannel = PenChannel.DEV, bridge = bridge, secretStore = store,
+            penChannel = PenChannel.DEV, bridge = bridge, secretStore = pairedHostStore(ENV),
             ioDispatcher = UnconfinedTestDispatcher(testScheduler), applicationContext = foregroundApplication(),
             penHttpExecute = { request, _ -> http(request) },
         )

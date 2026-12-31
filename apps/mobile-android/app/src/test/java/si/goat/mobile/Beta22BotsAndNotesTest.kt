@@ -105,6 +105,7 @@ import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.testsupport.pairedHostStore
 
 /** Beta .22 lane A2: bot Home, bot chat, relayed Hub bots and notes. Tests drive the shipped screens over the live client. */
 @OptIn(ExperimentalComposeUiApi::class)
@@ -114,6 +115,8 @@ class Beta22BotsAndNotesTest {
     private val previousLocale: Locale = Locale.getDefault()
     private val bridge = FakeNativeClientBridge()
     private val native = DispatchedAckBridge(bridge)
+    private val pairing = pairedHostStore("env-1")
+    private lateinit var socketId: String
     private val lines = JSONArray()
     private val workRows = JSONArray()
     private var answers: (FakeNativeClientBridge.SentRpc) -> Pair<Boolean, String>? = { null }
@@ -206,7 +209,7 @@ class Beta22BotsAndNotesTest {
     }
 
     private fun emit(frame: JSONObject) {
-        bridge.emitInboundFrame("env-1", "sock-1", frame.toString())
+        bridge.emitInboundFrame("env-1", socketId, frame.toString())
         idle()
     }
 
@@ -214,7 +217,8 @@ class Beta22BotsAndNotesTest {
 
     private fun connect() {
         bridge.rpcResponder = ::answer
-        client = LiveGoatCoreClient(PenChannel.DEV, native, ioDispatcher = Dispatchers.Main.immediate)
+        client = LiveGoatCoreClient(PenChannel.DEV, native, pairing, Dispatchers.Main.immediate)
+        socketId = bridge.openedManagedSockets.last().second.socketId
         emit(JSONObject().put("type", "phone_hello").put("environmentId", "env-1"))
         emit(
             JSONObject().put("type", "bot_changed").put("subId", "cards-1").put(
@@ -673,7 +677,7 @@ class Beta22BotsAndNotesTest {
     private fun disconnect() {
         bridge.emitChange(
             NativeClientChange(
-                kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = "env-1", socketId = "sock-1",
+                kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = "env-1", socketId = socketId,
                 connected = false, attachmentEpoch = 1L, closeCode = 1006, revision = 2L,
             ),
         )
@@ -682,11 +686,7 @@ class Beta22BotsAndNotesTest {
 
     @Test
     fun ts06_aMessageWrittenOfflineSurvivesAnAppKillAndGoesOutOnce() {
-        openChat()
-        disconnect()
-        type("Do this when you are back")
-        viewModel.send()
-        idle(20)
+        writeOffline("Do this when you are back")
         val kept = bridge.outbox.single()
         assertEquals("Do this when you are back", JSONObject(kept.payloadJson).getString("text"))
         assertEquals("", viewModel.uiState.value.composerText)
@@ -757,20 +757,22 @@ class Beta22BotsAndNotesTest {
     }
 
     private fun writeOffline(vararg messages: String) {
+        openChat()
         disconnect()
+        assertTrue(viewModel.uiState.value.snapshot!!.canQueueOffline)
         for (message in messages) {
             type(message)
             viewModel.send()
-            idle(10)
+            idle(20)
         }
-        assertEquals(messages.size, bridge.outbox.size)
+        assertTrue(sentTexts().isEmpty())
+        assertEquals(messages.toList(), bridge.outbox.map { JSONObject(it.payloadJson).getString("text") })
     }
 
     private fun sentTexts() = sent("send_input").map { it.getString("text") }
 
     @Test
     fun ts06_everyMessageWrittenOfflineGoesOutInOrderWithoutOpeningTheChat() {
-        openChat()
         writeOffline("One", "Two", "Three")
         controller!!.pause().stop().destroy()
         controller = null
@@ -843,11 +845,7 @@ class Beta22BotsAndNotesTest {
 
     @Test
     fun ts06_anUnsentMessageCanBeTakenBack() {
-        openChat()
-        disconnect()
-        type("Never mind")
-        viewModel.send()
-        idle(20)
+        writeOffline("Never mind")
         viewModel.discardMessage(bridge.outbox.single().entryId)
         idle(20)
         assertTrue("A cancelled message must not go out later", bridge.outbox.isEmpty())
