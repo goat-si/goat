@@ -23,6 +23,7 @@ import {
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { useOptionalHostClient } from "../host/HostProvider";
 import { threadKeyParts } from "../host/threadIdentity.ts";
+import { sidebarNavigation } from "../ui-state/sidebarJump.ts";
 import { openThreadFindOnQuery, type PendingThreadFind } from "../components/chat/threadFindStore";
 import { FolderIcon } from "../components/solar";
 import { SidebarProjectScope } from "../components/sidebar/SidebarProjectScope";
@@ -298,6 +299,12 @@ export function ThreadSidebarHeader(props: {
   const active = activeResultIndex(search);
   const unavailable = props.projectsUnavailable ?? null;
   const clear = () => clearThreadSidebarSearch();
+  const openResult = (index: number) => {
+    const threadId = state.results[index];
+    if (!threadId) return false;
+    openSidebarSearchResult(threadId, props.onOpenThread);
+    return true;
+  };
   // v1 handleThreadSearchKeyDown (Sidebar.tsx:1234-1258). Reads the live module store so rapid
   // ArrowDown+Enter keystrokes in the same frame always target the latest highlight/results.
   const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -321,8 +328,7 @@ export function ThreadSidebarHeader(props: {
     }
     if (event.key === "Enter") {
       event.preventDefault();
-      const threadId = current.results[currentActive];
-      if (threadId) openSidebarSearchResult(threadId, props.onOpenThread);
+      openResult(currentActive);
     }
   };
   const projectScope = unavailable !== null ? (
@@ -358,7 +364,12 @@ export function ThreadSidebarHeader(props: {
   return (
     // v1 renders the header inside its SidebarProvider (its icon buttons are SidebarMenuButtons); GOAT 2's frame owns the
     // sidebar's open state, so this provider only answers those buttons. Stacked and full width as in v1's SidebarGroup.
-    <SidebarProvider className="min-h-0 flex-col">
+    <SidebarProvider className="min-h-0 flex-col" ref={node => {
+      if (!node) return;
+      const doc = node.ownerDocument;
+      sidebarNavigation.set(doc, { search: isSearching ? openResult : null, open: props.onOpenThread });
+      return () => { sidebarNavigation.delete(doc); };
+    }}>
       <div {...palettePrewarm.containerProps} {...palettePrewarm.propsFor("thread-sidebar-palette")}
         onFocusCapture={(event) => {
           if (event.target === inputRef.current) void DeferredSidebarSearchResults.preload().catch(() => undefined);

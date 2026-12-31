@@ -34,12 +34,12 @@ export type LaunchGroupsWithShowMore<T> = Pick<LaunchGroups<T>, "isExpanded" | "
 /** page: a group with its own page size also lists that many first (an external job). */
 type GroupSummary = { readonly attention: number; readonly page?: number };
 
-function launchPages<T extends LaunchFoldThread>(
+export function launchPages<T extends LaunchFoldThread>(
   fold: Pick<LaunchFold<T>, "childrenByParentKey">,
-  groups: LaunchGroups<T>,
-  pages: ReadonlyMap<string, number>,
-  summaries: ReadonlyMap<string, GroupSummary>,
+  groups: Pick<LaunchGroups<T>, "ancestorKeys" | "shownChildren" | "isExpanded">,
   routeThreadKey: string | null,
+  summaries: ReadonlyMap<string, GroupSummary>,
+  pages: ReadonlyMap<string, number> = pagesShown,
 ) {
   // Subscription hints, the virtual model and the plain renderer share one
   // page per expanded family. Never scan a collapsed group's children.
@@ -72,7 +72,7 @@ export function useLaunchGroupShowMore<T extends LaunchFoldThread>(
 ): LaunchGroupsWithShowMore<T> {
   const groups = useLaunchGroups(fold, routeThreadKey);
   const pages = useSyncExternalStore(subscribe, read, read);
-  const shownChildren = launchPages(fold, groups, pages, summaries, routeThreadKey);
+  const shownChildren = launchPages(fold, groups, routeThreadKey, summaries, pages);
   return {
     isExpanded: groups.isExpanded,
     toggle: (parentKey) => {
