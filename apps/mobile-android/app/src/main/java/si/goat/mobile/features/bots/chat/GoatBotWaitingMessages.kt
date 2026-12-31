@@ -65,7 +65,7 @@ internal class GoatBotWaitingMessages(
         if (target.isHeldByComputer && queueCalls != null) {
             // Its quote shows beside the text and stays with the message on the computer.
             update {
-                it.copy(
+                it.withoutFind().copy(
                     composerText = ComposerContextDisplay.forDraft(target.text),
                     composerTarget = null,
                     editingQueuedId = target.id,

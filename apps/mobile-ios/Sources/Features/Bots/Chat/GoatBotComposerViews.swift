@@ -35,6 +35,8 @@ struct GoatBotComposerBar: View {
     let staticLayout: Bool
     /// Takes a typed "yes" or "no" for the approval card on screen; nil sends every draft as a message.
     var chatApproval: GoatBotChatApprovalController? = nil
+    /// True while Find has its place. A recording then moves to the edge pill.
+    var isHidden = false
 
     @State private var showsPhotos = false
     @State private var photoSelection: [PhotosPickerItem] = []
@@ -123,7 +125,7 @@ struct GoatBotComposerBar: View {
             composerID: voiceComposerID,
             ownerKey: viewModel.dictationOwnerKey,
             draft: viewModel.dictationEndpoint { [dictationStore] in dictationStore.isShown($0) },
-            isShown: !staticLayout
+            isShown: !staticLayout && !isHidden
         ))
     }
 

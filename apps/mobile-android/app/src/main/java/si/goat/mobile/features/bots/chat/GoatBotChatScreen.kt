@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.features.adaptive.composerSlotHidden
 import si.goat.mobile.designsystem.components.dismissKeyboardOnChatTouch
 import si.goat.mobile.designsystem.components.hideKeyboardOnTap
 import si.goat.mobile.designsystem.components.ownsKeyboard
@@ -502,9 +503,10 @@ private fun GoatBotChatScreenContent(
             state = state,
             botName = botName,
             viewModel = viewModel,
+            modifier = Modifier.composerSlotHidden(state.findOpen),
             voiceTranscriber = voiceTranscriber,
             onStartLiveVoice = liveVoiceEntry?.let { entry -> entry::open },
-            isFocused = !state.homeSheetOpen && !liveVoiceOpen,
+            isFocused = !state.homeSheetOpen && !liveVoiceOpen && !state.findOpen,
             approvalAuthorizer = approvalAuthorizer,
         )
     }

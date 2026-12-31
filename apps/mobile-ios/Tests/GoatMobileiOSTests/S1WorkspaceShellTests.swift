@@ -186,6 +186,22 @@ final class S1WorkspaceShellTests: XCTestCase {
         XCTAssertNil(workspace.activePairingViewModel, "New thread never opens the pairing sheet")
     }
 
+    func testTheDockKeepsItsWordsUntilAScreenTakesThem() async throws {
+        let suite = "dock-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let dock = WorkspaceDockDraft(defaults: defaults)
+        dock[.threads] = " fix the build "
+        dock.hand(.threads, sends: true)
+        dock.keep()
+        XCTAssertNil(dock.take(for: .threads), "The person came back from the list of projects")
+        XCTAssertEqual(WorkspaceDockDraft(defaults: defaults)[.threads], " fix the build ", "Kept through a restart")
+        dock.hand(.threads, sends: true)
+        XCTAssertNil(dock.take(for: .bots))
+        XCTAssertEqual(dock.take(for: .threads), .init(tab: .threads, text: "fix the build", sends: true))
+        XCTAssertEqual(dock[.threads], "")
+    }
+
     func testTerminalsFilterSwapsThePillToNewTerminalOnlyWithALauncher() async {
         let (workspace, _) = await loadedWorkspace()
         workspace.newTerminalAction = nil

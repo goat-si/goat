@@ -145,6 +145,8 @@ public final class ThreadDetailViewModel {
     /// One-shot focus + caret request observed by the composer editor (Hook 1, RN `ThreadDetailScreen.tsx:1372-1381`).
     public internal(set) var composerFocusRequest: ComposerFocusRequest?
     var composerFocusSequence: UInt64 = 0
+    /// True while Find has the composer's place. The screen keeps it in step with its find bar.
+    var isFindOpen = false
     var isStartingSideChat = false
     /// Set by the composer bar when it can open a started side chat; /side and /btw stay dormant without it.
     public var canOpenSideChat = false

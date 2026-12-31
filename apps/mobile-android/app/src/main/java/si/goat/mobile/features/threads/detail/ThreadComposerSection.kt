@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
+import kotlinx.coroutines.flow.drop
+import si.goat.mobile.features.adaptive.composerSlotHidden
 import si.goat.mobile.features.threads.composer.MentionPicksStore
 import androidx.compose.runtime.LaunchedEffect
 import si.goat.mobile.features.threads.ComposerAttachHostCalls
@@ -156,6 +158,12 @@ internal fun ThreadComposerSection(
 
     val picksContext = LocalContext.current
     remember(picksContext) { MentionPicksStore.attach(picksContext) }
+    // A quote, a template or an edited message goes on in the composer, so Find gives its place back.
+    LaunchedEffect(viewModel, wave11f) {
+        viewModel.uiState.map { it.draftText to it.quote }.distinctUntilChanged().drop(1).collect { (text, quote) ->
+            if (text.isNotEmpty() || quote != null) wave11f.closeFind()
+        }
+    }
     LaunchedEffect(viewModel, wave11f) { wave11f.browserTabs.collect(viewModel::updateBrowserTabs) }
     val secrets = rememberThreadComposerSecrets(ref.environmentId, ref.threadId)
     val popover = state.popoverState
@@ -332,7 +340,7 @@ internal fun ThreadComposerSection(
         LocalComposerSecretPaste provides takeKeysOut,
         LocalGoatComposerSendChoice provides rememberComposerSendChoice(state.sendPresentation, onSend = send, onAlternateSend = sendAlternate),
     ) {
-        ThreadComposerBar(
+        Box(Modifier.composerSlotHidden(wave11f.isFindOpen)) { ThreadComposerBar(
             state = composerState, onDraftChange = viewModel::updateDraftText, onSend = send, onAlternateSend = sendAlternate,
             onPasteImageUris = pasteController::paste,
             onSelectionChange = viewModel::updateComposerCursor,
@@ -370,6 +378,6 @@ internal fun ThreadComposerSection(
             placeholder = if (feedSlice.isCheckingApproval) ComposerPlaceholder.ASK_ANYTHING else null,
             onStartLiveVoice = liveVoice?.let { entry -> entry::open },
             liveVoiceActive = rememberLiveVoiceCallRunning(),
-        )
+        ) }
     }
 }

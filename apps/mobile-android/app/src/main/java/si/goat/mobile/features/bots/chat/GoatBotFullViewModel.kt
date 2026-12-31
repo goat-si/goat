@@ -573,7 +573,7 @@ class GoatBotFullViewModel(
     fun discardMessage(entryId: String) = waitingMessages.discard(entryId)
 
     /** Puts a quote on the message that is being written, or takes it off. A queued message that is being changed keeps its own. */
-    fun setQuote(quote: QuotedMessage?) = edit { if (quote != null && it.editingQueuedId != null) it else it.copy(composerQuote = quote) }
+    fun setQuote(quote: QuotedMessage?) = edit { if (quote != null && it.editingQueuedId != null) it else (if (quote == null) it else it.withoutFind()).copy(composerQuote = quote) }
 
     fun showStatusFeedback(message: String) { if (message.isNotBlank()) edit { it.copy(statusBannerMessage = message) } }
 
@@ -603,9 +603,7 @@ class GoatBotFullViewModel(
         if (_uiState.value.snapshot?.canFindInChat == true) edit { it.copy(findOpen = true, findOpenId = it.findOpenId + 1) }
     }
 
-    fun closeFind() = edit {
-        it.copy(findOpen = false, findQuery = "", findMatchEntryIds = emptyList(), findMatches = emptyList(), findSelectedIndex = -1, focusedFindMatch = null)
-    }
+    fun closeFind() = edit { it.withoutFind() }
 
     fun updateFindQuery(query: String) = edit { state ->
         val matches = GoatBotFindMatches.findMatches(GoatBotCleanView.filterEntries(state.snapshot), query)
@@ -631,7 +629,7 @@ class GoatBotFullViewModel(
             return false
         }
         // The draft is for this chat's bot, so it takes no recipient picked before.
-        edit { it.copy(composerText = draft, composerTarget = null, draftOccupiedAlertVisible = false) }
+        edit { it.withoutFind().copy(composerText = draft, composerTarget = null, draftOccupiedAlertVisible = false) }
         return true
     }
 
@@ -784,3 +782,7 @@ class GoatBotFullViewModel(
         const val MAX_AUTO_RECOVERY_RELOADS: Int = 4
     }
 }
+
+/** Also when the person goes on in the composer, which Find covers. */
+internal fun GoatBotFullUiState.withoutFind() =
+    copy(findOpen = false, findQuery = "", findMatchEntryIds = emptyList(), findMatches = emptyList(), findSelectedIndex = -1, focusedFindMatch = null)

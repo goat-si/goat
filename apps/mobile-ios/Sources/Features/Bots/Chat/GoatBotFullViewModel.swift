@@ -26,6 +26,8 @@ public final class GoatBotFullViewModel {
     public internal(set) var chats: [GoatBotChat] = []
     public internal(set) var chatID: String?
     public internal(set) var loadPhase: LoadPhase = .idle
+    /// How often the person or a link chose a chat here, so a message typed for the first one does not follow.
+    @ObservationIgnored private(set) var chatPicks = 0
     public internal(set) var rows: [GoatBotChatRow] = []
     public internal(set) var feedItems: [GoatBotFeedItem] = []
     /// Full chat list items including the `"New"` unread divider item (RN `GoatBotChatItem`).
@@ -482,6 +484,7 @@ public final class GoatBotFullViewModel {
     /// RN MobileBotChatSwitcher tab select.
     public func selectChat(_ id: String) {
         guard id != chatID, chats.contains(where: { $0.id == id }) else { return }
+        chatPicks += 1
         switchChat(to: id, clearRows: true)
     }
 

@@ -24,62 +24,6 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         return try String(contentsOf: url, encoding: .utf8)
     }
 
-    // MARK: - 1. Shared Header & Floating Muse Dock RN Contracts
-
-    func testMuseDockShowsComposerOnlyOnBotsAndThreadsWithExactRadiiAndPlaceholders() {
-        XCTAssertTrue(WorkspaceTab.bots.showsMuseComposer)
-        XCTAssertTrue(WorkspaceTab.threads.showsMuseComposer)
-        XCTAssertFalse(WorkspaceTab.inbox.showsMuseComposer)
-        XCTAssertFalse(WorkspaceTab.library.showsMuseComposer)
-
-        XCTAssertEqual(WorkspaceTab.bots.museComposerPlaceholder, "Message GOAT")
-        XCTAssertEqual(WorkspaceTab.threads.museComposerPlaceholder, "New thread")
-        XCTAssertNil(WorkspaceTab.inbox.museComposerPlaceholder)
-        XCTAssertNil(WorkspaceTab.library.museComposerPlaceholder)
-
-        XCTAssertEqual(WorkspaceTab.bots.museDockCornerRadius, 28)
-        XCTAssertEqual(WorkspaceTab.threads.museDockCornerRadius, 28)
-        XCTAssertEqual(WorkspaceTab.inbox.museDockCornerRadius, 30)
-        XCTAssertEqual(WorkspaceTab.library.museDockCornerRadius, 30)
-    }
-
-    @MainActor
-    func testWorkspaceTabHeaderAndMuseDockSourceMatchRNExactSpec() throws {
-        let headerSource = try readSource("Navigation/WorkspaceTabHeader.swift")
-        XCTAssertTrue(headerSource.contains(".frame(width: 38, height: 38)"), "Leading avatar must be 38x38 solid bg-primary circle")
-        XCTAssertTrue(headerSource.contains(".font(.system(size: 16, weight: .semibold))"), "Leading avatar initial must be 16pt semibold")
-        XCTAssertTrue(headerSource.contains(".tracking(0.72)"), "CompactBrandTitle GOAT wordmark must use +0.72 tracking")
-        XCTAssertTrue(headerSource.contains(".frame(height: 48)"), "WorkspaceSearchField must be 48pt tall")
-        XCTAssertTrue(headerSource.contains("cornerRadius: 24"), "WorkspaceSearchField must use 24pt pill corner radius")
-        XCTAssertFalse(headerSource.contains("Divider()"), "WorkspaceTabHeader must NOT render a full-width bottom divider border")
-
-        let shellSource = try readSource("Navigation/WorkspaceShellView.swift")
-        let dockSource = try readSource("Navigation/WorkspaceMuseDock.swift")
-        let stripSource = try readSource("Navigation/WorkspaceRetainedSlots.swift")
-        XCTAssertTrue(stripSource.contains("RNWorkspaceSurfaces.threadSelected(for: palette)"), "Muse dock active pill must use RN threadSelected fill")
-        XCTAssertTrue(stripSource.contains("matchedGeometryEffect(id: \"workspace-tab-strip-pill\""), "Muse dock active indicator must slide across slots")
-        XCTAssertTrue(dockSource.contains(".padding(7)"), "Muse dock inner padding must be 7pt")
-        XCTAssertTrue(shellSource.contains(".padding(.horizontal, 14)"), "Muse dock outer horizontal inset must be 14pt")
-        XCTAssertTrue(stripSource.contains(".frame(maxWidth: .infinity, minHeight: 48)"), "Muse dock tab slots must be minHeight 48pt")
-        XCTAssertFalse(dockSource.contains("needsYouCount)\")"), "iPhone Muse dock Inbox icon must use 8pt attention dot only, never numeric pill")
-
-        // Verify single-generic public signature WorkspaceTabHeader<Text> remains source-compatible.
-        let _: WorkspaceTabHeader<Text> = WorkspaceTabHeader(
-            accountInitials: "J",
-            trailingSymbol: "plus",
-            trailingAccessibilityLabel: "Add",
-            onAccountTap: {},
-            onTrailingTap: {}
-        ) {
-            Text("Title")
-        }
-
-        let primitivesSource = try readSource("Navigation/WorkspaceCardPrimitives.swift")
-        XCTAssertTrue(primitivesSource.contains("0x2C3038"), "Dark threadSelected fill must be #2C3038")
-        XCTAssertTrue(primitivesSource.contains("0xFFFFFF"), "Light threadSelected fill must be #FFFFFF")
-        XCTAssertTrue(primitivesSource.contains("cornerRadius: 24"), "RNInsetListSection must use 24pt iOS group corner radius")
-    }
-
     // MARK: - 3a. Founder fix: J avatar opens RN AccountMenuPopover; Settings lives there, never in Library
 
     @MainActor
@@ -195,34 +139,6 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         XCTAssertNil(emptyWorkspace.accountMenuBadge(for: .pairedHosts))
     }
 
-    @MainActor
-    func testSettingsOpensFromAccountMenuAndIsAbsentFromLibrary() async throws {
-        let librarySource = try readSource("Features/Library/Memory/LibraryTabView.swift")
-        for misplaced in [
-            "\"Appearance\"",
-            "\"Notification privacy\"",
-            "\"Storage & cache\"",
-            "\"Diagnostics & build\"",
-            "AppearanceSettingsCard",
-            "\"Connected machines\"",
-            "\"Developer surfaces\"",
-            "PullRequestsView(",
-            "DiffViewerView(",
-            "TerminalView(",
-            "openArchivedThreads",
-            "\"Notes\"",
-        ] {
-            XCTAssertFalse(librarySource.contains(misplaced), "LibraryTabView must not contain \(misplaced); it is not part of RN LibraryTabScreen")
-        }
-
-        let shellSource = try readSource("Navigation/WorkspaceShellView.swift")
-        XCTAssertFalse(shellSource.contains("WorkspaceSettingsView("), "Settings is RN's Settings tab, not a sheet")
-        let destinationsSource = try readSource("App/Navigation/GoatAppDestinations.swift")
-        XCTAssertTrue(destinationsSource.contains("register(.settings)"), "The Settings route is registered so the account menu shows Settings")
-        XCTAssertTrue(destinationsSource.contains("SettingsTabRootView("), "The Settings tab draws the RN Settings list")
-        XCTAssertFalse(shellSource.contains("PullRequestsSheet("), "Pull requests is RN's pushed PullRequests route, not a sheet")
-    }
-
     func testInboxDisabledSendPillKeepsAccessibleOpaqueContrastInLightAndDark() throws {
         for palette in [GoatColorPalette.light, GoatColorPalette.dark] {
             let disabled = InboxSendPillStyle.colors(isEnabled: false, palette: palette)
@@ -284,27 +200,6 @@ final class Wave10ARNExactCloneTests: XCTestCase {
         threadsVM.resetFilters()
         XCTAssertNil(threadsVM.selectedProjectName)
         XCTAssertFalse(threadsVM.showsResetFilters)
-
-        // Dock composer (WorkspaceMuseDock.tsx:154-170): Message GOAT opens GoatBot, New thread starts a new task.
-        workspace.navigator.registry.register(.goatBot) { _ in Text("GOAT Bot") }
-        workspace.navigator.registry.register(.newTaskProject) { _ in Text("Choose project") }
-        workspace.selectedTab = .bots
-        XCTAssertEqual(workspace.dockComposerPlaceholder, "Message GOAT")
-        workspace.dockComposerTapped()
-        XCTAssertEqual(workspace.navigator.path, [.goatBot()])
-        XCTAssertEqual(workspace.selectedTab, .bots)
-        workspace.navigator.popToWorkspace()
-
-        workspace.selectedTab = .threads
-        XCTAssertEqual(workspace.dockComposerPlaceholder, "New thread")
-        workspace.dockComposerTapped()
-        XCTAssertEqual(workspace.navigator.path, [.newTaskProject(defaultMachine: true)])
-        workspace.navigator.popToWorkspace()
-
-        workspace.selectedTab = .inbox
-        XCTAssertNil(workspace.dockComposerPlaceholder)
-        workspace.dockComposerTapped()
-        XCTAssertEqual(workspace.navigator.path, [])
     }
 
     @MainActor

@@ -99,7 +99,7 @@ import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.detail.DurableAttachmentCopies
 import si.goat.mobile.features.threads.detail.ShareIntentIntake
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
-import si.goat.mobile.features.threads.list.ThreadsInlineSearchRow
+import si.goat.mobile.features.threads.list.WorkspaceSearchHeader
 import si.goat.mobile.features.threads.newtask.NewTaskFlowHolder
 import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
 import si.goat.mobile.features.threads.newtask.NewTaskProjectScreen
@@ -551,7 +551,7 @@ class Beta23NewTaskPushTerminalChromeTest {
         // The list's state arrives late, as it does from a flow that is busy with a large list.
         var shown by mutableStateOf("")
         val typed = mutableListOf<String>()
-        val activity = render { ThreadsInlineSearchRow(query = shown, onQueryChange = { typed += it }, onClear = {}, onCancelSearch = {}) }
+        val activity = render { WorkspaceSearchHeader(query = shown, onQueryChange = { typed += it }, onClear = {}, onCancelSearch = {}) }
         val keyboard = openKeyboard(activity)
         fun compose(text: String) { keyboard.setComposingText(text, 1); idle(20) }
         compose("ㅎ")

@@ -1,5 +1,14 @@
+// discipline-allow: test-bloat-ratio Lost words and wrong-chat sends of the dock, whose production file is in navigation/.
 package si.goat.mobile
 
+import si.goat.mobile.navigation.DockMessageEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import si.goat.mobile.navigation.WorkspaceTab
+import si.goat.mobile.navigation.LocalGoatNavigator
+import androidx.compose.runtime.CompositionLocalProvider
+import si.goat.mobile.core.ffi.QuotedMessage
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipDescription
@@ -48,8 +57,10 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.bots.chat.GoatBotChatScreen
+import si.goat.mobile.features.bots.chat.GoatBotEntry
 import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
 import si.goat.mobile.features.bots.chat.GoatBotWorkSection
+import si.goat.mobile.features.bots.chat.goatBotQueueCalls
 import si.goat.mobile.features.bots.chat.goatBotRichContentScope
 import si.goat.mobile.features.bots.work.BotChatApprovalCodec
 import si.goat.mobile.features.bots.work.BotStallNotice
@@ -64,8 +75,10 @@ import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import java.io.ByteArrayInputStream
+import java.time.Duration
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import org.robolectric.shadows.ShadowSystemClock
 
 /** Beta .21 lane B21-E: every test drives the shipped bot chat screen over the real live client. */
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalCoroutinesApi::class)
@@ -82,6 +95,8 @@ class Beta21BotsWiringTest {
     private lateinit var client: LiveGoatCoreClient
     private lateinit var viewModel: GoatBotFullViewModel
     private var controller: ActivityController<ComponentActivity>? = null
+    private val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry(), onUnregisteredRoute = {})
+    private val dock get() = navigator.state.dockDraft
 
     @Before
     fun setUp() {
@@ -108,7 +123,7 @@ class Beta21BotsWiringTest {
         }
         walk(controller!!.get().window.decorView)
         ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }.forEach(::walk)
-        return roots.flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
+        return roots.onEach { it.measureAndLayoutForTest() }.flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
     }
 
     private fun texts(): List<String> = nodes().flatMap { node ->
@@ -197,22 +212,24 @@ class Beta21BotsWiringTest {
 
     private fun emit(frame: JSONObject) = bridge.emitInboundFrame("env-1", "sock-1", frame.toString())
 
-    private fun openChat(authorizer: M4CBiometricAuthorizer? = null) {
+    /** [before] runs on the kept view model before its screen is back. */
+    private fun openChat(tabs: List<String> = emptyList(), before: () -> Unit = {}, authorizer: M4CBiometricAuthorizer? = null) {
         bridge.rpcResponder = ::answer
         client = LiveGoatCoreClient(PenChannel.DEV, bridge, ioDispatcher = Dispatchers.Main.immediate)
         emit(JSONObject().put("type", "phone_hello").put("environmentId", "env-1"))
         emit(
             JSONObject().put("type", "bot_changed").put("subId", "cards-1").put(
                 "bot",
-                JSONObject().put("botId", "goat").put("role", "main").put("name", "GOAT Bot").put("sessionThreadId", "thr-bot"),
+                JSONObject().put("botId", "goat").put("role", "main").put("name", "GOAT Bot").put("sessionThreadId", "thr-bot")
+                    .put("chatTabs", JSONArray(tabs.map { JSONObject().put("threadId", it) })),
             ),
         )
         emit(JSONObject().put("type", "cards_caught_up").put("subId", "cards-1"))
-        viewModel = GoatBotFullViewModel(service = client.goatBotFull("goat", "env-1"))
+        viewModel = GoatBotFullViewModel(service = client.goatBotFull("goat", "env-1"), queueCalls = goatBotQueueCalls(client))
+        before()
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().also { controller = it }.get()
-        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry(), onUnregisteredRoute = {})
         activity.setContent {
-            GoatNativeTheme {
+            GoatNativeTheme { CompositionLocalProvider(LocalGoatNavigator provides navigator) {
                 GoatBotChatScreen(
                     viewModel = viewModel,
                     onBack = {},
@@ -221,8 +238,9 @@ class Beta21BotsWiringTest {
                     onOpenThread = { _, _ -> },
                     richContentScope = goatBotRichContentScope(client, null, navigator, viewModel),
                     approvalAuthorizer = authorizer,
+                    useAmbientNavigator = true,
                 )
-            }
+            } }
         }
         idle(20)
     }
@@ -426,6 +444,119 @@ class Beta21BotsWiringTest {
         val content = InputContentInfoCompat(imageUri(), ClipDescription("shot", arrayOf("image/png")), null)
         assertTrue(InputConnectionCompat.commitContent(connection!!, info, content, 0, null))
         awaitAttachment()
+    }
+
+    private fun handOver(text: String) {
+        dock[WorkspaceTab.BOTS] = text
+        dock.hand(WorkspaceTab.BOTS, sends = true)
+    }
+
+    @Test
+    fun theDocksMessageIsSentOnceByTheChatItOpens() {
+        handOver("ship it")
+        dock.keep()
+        assertEquals("Coming back loses nothing", "ship it", dock[WorkspaceTab.BOTS])
+        handOver("ship it")
+        openChat()
+        assertEquals(1, bridge.sentRpcs.count { "ship it" in it.paramsJson })
+        assertEquals("", viewModel.uiState.value.composerText)
+        assertEquals("", dock[WorkspaceTab.BOTS])
+    }
+
+    @Test
+    fun theDocksWordsWaitInTheComposerWhenTheChatOpensTooLate() {
+        handOver("ship it")
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(11))
+        openChat()
+        assertEquals("ship it", viewModel.uiState.value.composerText)
+        assertFalse(bridge.sentRpcs.any { "ship it" in it.paramsJson })
+    }
+
+    /** Back keeps the view model, so the chat can come back in the middle of an edit. */
+    private fun openChatDuringAnEdit() {
+        lines.put(JSONObject("""{"seq":2,"type":"run.started","runId":"run-1","at":"2026-12-23T08:00:00Z"}"""))
+            .put(JSONObject("""{"seq":3,"type":"input.accepted","inputId":"inp-1","text":"Later please","mode":"followup","at":"2026-12-23T08:00:01Z"}"""))
+        handOver("ship it")
+        openChat(tabs = listOf("thr-two"), before = {
+            viewModel.load()
+            idle(20)
+            viewModel.editFailedMessage(viewModel.uiState.value.snapshot!!.entries.last { it is GoatBotEntry.User }.id)
+        })
+        assertEquals("Later please" to "ship it", viewModel.uiState.value.composerText to dock[WorkspaceTab.BOTS])
+    }
+
+    private fun shipItWasSentTo() = bridge.sentRpcs.filter { "ship it" in it.paramsJson }.map { JSONObject(it.paramsJson).getString("threadId") }
+
+    @Test
+    fun theDocksWordsNeverFollowToATabPickedDuringAnEdit() {
+        openChatDuringAnEdit()
+        val other = viewModel.uiState.value.snapshot!!.chatTabs.single { it.threadId == "thr-two" }
+        viewModel.selectChatTab(other.tabId, other.threadId)
+        idle(20)
+        assertEquals("thr-two", viewModel.uiState.value.snapshot!!.activeThreadId)
+        assertEquals("" to "ship it", viewModel.uiState.value.composerText to dock[WorkspaceTab.BOTS])
+        assertEquals(emptyList<String>(), shipItWasSentTo())
+    }
+
+    @Test
+    fun theDocksWordsGoToTheirChatOnceItsEditEnds() {
+        openChatDuringAnEdit()
+        viewModel.cancelQueuedEdit()
+        idle(20)
+        assertEquals("", dock[WorkspaceTab.BOTS])
+        assertEquals(listOf("thr-bot"), shipItWasSentTo())
+    }
+
+    @Test
+    fun theDocksWordsNeverAnswerAnApproval() {
+        lines.put(approvalItem()).put(approvalLine())
+        handOver("yes")
+        openChat()
+        assertEquals("yes", viewModel.uiState.value.composerText)
+        assertFalse(bridge.sentRpcs.any { it.method == "send_chat_approval" || "yes" in it.paramsJson })
+    }
+
+    @Test
+    fun aMessageOfTheDockWaitsForThePersonOnceTheyChangeItsModel() {
+        handOver("ship it")
+        var text by mutableStateOf("")
+        var model by mutableStateOf("a")
+        var canSend by mutableStateOf(false)
+        var sent = 0
+        val ui = Beta25TestScreen { DockMessageEffect(dock, WorkspaceTab.BOTS, "chat", true, text, true, listOf(model), canSend, { text = it }) { sent += 1 } }
+        model = "b"
+        ui.settle()
+        canSend = true
+        ui.settle()
+        ui.close()
+        assertEquals("ship it" to 0, text to sent)
+    }
+
+    /** Its page is still drawn while the next one slides in, and the same words can be sent twice. */
+    @Test
+    fun aScreenThatIsLeavingNeverTakesTheNextMessageOfTheDock() {
+        handOver("go on")
+        var ready by mutableStateOf(false)
+        var text by mutableStateOf("")
+        val ui = Beta25TestScreen { DockMessageEffect(dock, WorkspaceTab.BOTS, "old chat", ready, text, true, emptyList(), true, { text = it }) { text = "sent" } }
+        handOver("go on")
+        ready = true
+        ui.settle()
+        ui.close()
+        assertEquals("" to "go on", text to dock.pending?.text)
+    }
+
+    @Test
+    fun findTakesTheComposersPlaceUntilAQuoteGoesOnThere() {
+        openChat()
+        fun composerIsThere() = run { idle(); nodes().any { "Send message" in it.labels() && it.layoutInfo.isPlaced } }
+        typeInComposer("half a thought")
+        assertTrue(composerIsThere())
+        tap("Find in chat")
+        assertFalse(composerIsThere())
+        assertEquals("half a thought", viewModel.uiState.value.composerText)
+        viewModel.setQuote(QuotedMessage(excerpt = "the answer"))
+        assertTrue(composerIsThere())
     }
 
     // ---- A-24: typed chat approval ----
