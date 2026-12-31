@@ -92,17 +92,18 @@ application order, using its numeric PR number and full lowercase 40-character h
 [{"pr":123,"sha":"0123456789abcdef0123456789abcdef01234567"},{"pr":124,"sha":"89abcdef0123456789abcdef0123456789abcdef"}]
 ```
 
-Each member must be ready against the train base with a successful latest CI run, `PR Fast Gate` and
-`Repo Ratchets & Bloat Gate` on the pinned head. Retarget stacked children after their parent lands.
-Missing or stale entries fail verification. Check the combined diff against the manifest. All discipline
-checks and repository ratchets still apply.
+Each member must be ready with a successful latest CI run against its own base, `PR Fast Gate` and
+`Repo Ratchets & Bloat Gate` on the pinned head. A train cannot be a member of another train. Missing or stale
+entries fail verification. The combined tree must equal the tree of the declared members. Once that is proven, the
+100-line total for added tests is not applied again to the sum of the members, because each one passed it on its
+own. All other discipline checks and repository ratchets still apply to the combined diff.
 
 **Land a stack.** One train can carry a parent and its children. A member may target the branch of an
 **earlier** member instead of `goat2`, as long as both branches are in this repository, the child's pinned head
 contains the parent's pinned head, and the first member of the chain targets `goat2`. Keep children on their
-parent's branch while they wait. Every layer passes its own checks against its own parent, and a CI run from
-before the last base change does not count. A missing, later, fork or outdated parent fails verification. Leave
-out a parent and you must leave out its children.
+parent's branch while they wait. Every layer passes its own checks against its own parent. A CI run from before
+the last retarget or force push of the base does not count. A missing, later, fork or outdated parent fails
+verification. Leave out a parent and you must leave out its children.
 
 `git merge --squash` conflicts on a child whose parent is already squashed. Apply the child from its parent's
 pinned head, then commit it as one member.
