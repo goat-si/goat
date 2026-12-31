@@ -404,6 +404,7 @@ async fn uploads_without_file_access_go_in_parts() {
                         }
                         json!({"object": {"objectId": "input"}})
                     }
+                    "Runtime.callFunctionOn" if params["functionDeclaration"] == super::scripts::SETTLE_TARGET_FN => json!({"result": {"value": "still"}}),
                     "Runtime.callFunctionOn" if params["functionDeclaration"] == super::scripts::FILE_INPUT_BY_ID_FN => {
                         if event == "taken before" {
                             take();

@@ -1447,8 +1447,7 @@ async fn a_moving_target_is_clicked_where_it_stops_or_not_at_all() {
 /// Rows under a layer that leaves after a moment. The page behind ?next has none.
 const COVERED_ROWS: &str = r#"<!doctype html><body><div><b>Ann</b> <button id="ann">Drop</button></div>
 <div><b>Bob</b> <button>Drop</button></div><p id="out">log:</p>
-<div id="cover" style="position:fixed;inset:0;background:#ccc"></div><script>
-if (location.search) cover.remove();
+<div id="cover" style="position:fixed;inset:0;background:#ccc"></div><script>if (location.search) cover.remove();
 onclick = (e) => { out.textContent += ' ' + e.target.previousElementSibling.textContent; };
 const then = (change) => { cover.animate([], 300).onfinish = change; };
 </script></body>"#;
