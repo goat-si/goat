@@ -151,7 +151,9 @@ extension LiveGoatCoreClientProjections {
             canCancel: canCancel,
             canRespond: (entry["canRespond"] as? Bool) ?? true,
             expiresAt: expiresAt,
-            targetPath: targetPath
+            targetPath: targetPath,
+            need: (handoffObj?["need"] as? String)?.parityTrimmedNonEmpty,
+            tabID: ((handoffObj?["target"] as? [String: Any])?["tabId"] as? String)?.parityTrimmedNonEmpty
         )
     }
 
@@ -688,7 +690,9 @@ extension LiveGoatCoreClientProjections {
                 canCancel: card.canCancel,
                 canRespond: card.canRespond,
                 expiresAt: card.expiresAt ?? existing?.expiresAt,
-                targetPath: card.targetPath ?? existing?.targetPath
+                targetPath: card.targetPath ?? existing?.targetPath,
+                need: card.need ?? existing?.need,
+                tabID: card.tabID ?? existing?.tabID
             )
             messages[idx] = messages[idx].replacing(humanHandoff: merged)
             return

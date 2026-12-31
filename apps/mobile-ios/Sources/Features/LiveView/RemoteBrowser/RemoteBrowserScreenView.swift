@@ -15,30 +15,48 @@ public struct RemoteBrowserScreenView: View {
     @Bindable private var viewModel: RemoteBrowserViewModel
     private let onClose: (() -> Void)?
     private let managesLifecycle: Bool
+    private let handoff: RemoteBrowserHandoff?
     /// Closing a tab ends it on the computer, so the control asks first; this dialog does it.
     @State private var confirmsCloseTab = false
     @State private var showsTabsSheet = false
+    @State private var height = CGFloat.infinity
+    @State private var pictureHeight: CGFloat = 0
 
-    public init(viewModel: RemoteBrowserViewModel, onClose: (() -> Void)? = nil, managesLifecycle: Bool = true) {
+    public init(viewModel: RemoteBrowserViewModel, onClose: (() -> Void)? = nil, managesLifecycle: Bool = true, handoff: RemoteBrowserHandoff? = nil) {
         self.viewModel = viewModel
         self.onClose = onClose
         self.managesLifecycle = managesLifecycle
+        self.handoff = handoff
     }
 
     public var body: some View {
+        let isShort = height < 620
+        // While a whole row of the scrolling controls still fits under Stop. What went wrong with a step takes 44 points.
+        let pinsStop = isShort && height - (handoff?.errorMessage == nil ? 0 : 44) >= 314
         VStack(spacing: 0) {
             header
-            content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(stageBackground)
-            if viewModel.showsDock {
-                RemoteBrowserControlDock(
-                    viewModel: viewModel,
-                    onOpenTabsSheet: { showsTabsSheet = true },
-                    onRequestCloseTab: { confirmsCloseTab = true }
-                )
+            RemoteBrowserBodyLayout {
+                content
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(stageBackground)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pictureHeight = $0 }
+                VStack(spacing: 0) {
+                    if viewModel.showsDock {
+                        RemoteBrowserControlDock(
+                            viewModel: viewModel,
+                            pinsStop: pinsStop,
+                            onOpenTabsSheet: { showsTabsSheet = true },
+                            onRequestCloseTab: { confirmsCloseTab = true }
+                        )
+                    }
+                }
+                VStack(spacing: 0) {
+                    if isShort, handoff != nil { Divider().padding(.bottom, 8) }
+                    if let handoff { RemoteBrowserHandoffBar(handoff: handoff, viewModel: viewModel, isShort: isShort, hasRoom: pictureHeight > 0) { onClose?() } }
+                }
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         .background(palette.sheet.color.ignoresSafeArea(edges: .bottom))
         .ownsKeyboard()
         .task {
@@ -255,5 +273,28 @@ public struct RemoteBrowserScreenView: View {
             }
         }
         .padding(.horizontal, 24)
+    }
+}
+
+/// The picture, the controls and the step's button, in this order. The picture gets what the other two leave, and never less
+/// than 88 pt while there is room. The controls scroll then.
+struct RemoteBrowserBodyLayout: Layout {
+    static func heights(in height: CGFloat, controls: CGFloat, footer: CGFloat) -> [CGFloat] {
+        let room = max(0, height - footer)
+        let dock = min(controls, room - min(88, room / 2))
+        return [room - dock, dock, min(footer, height)]
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions(by: CGSize(width: 390, height: 600))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let ideal = subviews.map { $0.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil)).height }
+        var y = bounds.minY
+        for (subview, height) in zip(subviews, Self.heights(in: bounds.height, controls: ideal[1], footer: ideal[2])) {
+            subview.place(at: CGPoint(x: bounds.minX, y: y), proposal: ProposedViewSize(width: bounds.width, height: height))
+            y += height
+        }
     }
 }

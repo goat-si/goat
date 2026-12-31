@@ -8,14 +8,8 @@ import XCTest
 /// Wave11AParityAddressGestureTests (written independently from the RN source on origin/goat2).
 @MainActor
 final class Wave11ARemoteBrowserTests: XCTestCase {
-    private func makeViewModel(
-        service: PreviewRemoteBrowserService = PreviewRemoteBrowserService()
-    ) -> (RemoteBrowserViewModel, PreviewRemoteBrowserService) {
-        let viewModel = RemoteBrowserViewModel(
-            service: service,
-            threadId: "thr-remote-browser",
-            sleep: { _ in await Task.yield() }
-        )
+    private func makeViewModel(service: PreviewRemoteBrowserService = PreviewRemoteBrowserService()) -> (RemoteBrowserViewModel, PreviewRemoteBrowserService) {
+        let viewModel = RemoteBrowserViewModel(service: service, threadId: "thr-remote-browser", sleep: { _ in await Task.yield() })
         return (viewModel, service)
     }
 
@@ -26,11 +20,7 @@ final class Wave11ARemoteBrowserTests: XCTestCase {
         await waitUntilPolled(message, condition)
     }
 
-    private func waitForFixture(
-        _ message: String,
-        service: PreviewRemoteBrowserService,
-        _ condition: @escaping @MainActor () async -> Bool
-    ) async throws {
+    private func waitForFixture(_ message: String, service: PreviewRemoteBrowserService, _ condition: @escaping @MainActor () async -> Bool) async throws {
         let events = await service.testEvents()
         var matched = false
         let waiter = Task { @MainActor in
@@ -49,6 +39,11 @@ final class Wave11ARemoteBrowserTests: XCTestCase {
     }
 
     private let container = CGSize(width: 390, height: 300)
+
+    func testThePictureAndTheStepStayOnAShortScreen() {
+        XCTAssertEqual(RemoteBrowserBodyLayout.heights(in: 308, controls: 292, footer: 58), [88, 162, 58])
+        XCTAssertEqual(RemoteBrowserBodyLayout.heights(in: 700, controls: 292, footer: 58), [350, 292, 58])
+    }
 
     // MARK: Load, tabs, frames
 
@@ -103,14 +98,8 @@ final class Wave11ARemoteBrowserTests: XCTestCase {
         XCTAssertTrue(granted)
         XCTAssertTrue(viewModel.hasControlLease)
         let frame = try XCTUnwrap(viewModel.frame)
-        let rect = try XCTUnwrap(RemoteBrowserCoordinateMapper.contentRect(
-            containerWidth: container.width, containerHeight: container.height,
-            mediaWidth: Double(frame.width), mediaHeight: Double(frame.height)
-        ))
-        XCTAssertTrue(viewModel.handle(
-            .click(x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, clickCount: 1),
-            containerSize: container
-        ))
+        let rect = try XCTUnwrap(RemoteBrowserCoordinateMapper.contentRect(containerWidth: container.width, containerHeight: container.height, mediaWidth: Double(frame.width), mediaHeight: Double(frame.height)))
+        XCTAssertTrue(viewModel.handle(.click(x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, clickCount: 1), containerSize: container))
         try await waitForFixture("two inputs", service: service) { await service.recordedInputs().count == 2 }
         let viewportWidth = viewModel.control?.viewportWidth ?? frame.viewportWidth ?? frame.width
         let viewportHeight = viewModel.control?.viewportHeight ?? frame.viewportHeight ?? frame.height
@@ -259,12 +248,20 @@ final class Wave11ARemoteBrowserTests: XCTestCase {
         try await loadLive(viewModel)
         _ = await viewModel.takeControl()
         await service.setReleaseFailures(1)
-        let released = await viewModel.releaseControl()
-        XCTAssertFalse(released)
+        let handoff = RemoteBrowserHandoff(tabID: nil) { RemoteBrowserStep(isOpen: true, canFinish: true) } complete: { _ in true }
+        await handoff.finish(in: viewModel)
+        XCTAssertFalse(handoff.isDone, "The agent cannot go on while this phone holds the tab")
         XCTAssertEqual(viewModel.errorMessage, "Could not release control.")
         try await waitUntil("background reconcile") { viewModel.pendingReleaseCount == 0 }
         let retaken = await viewModel.takeControl()
         XCTAssertTrue(retaken)
+        await service.setReleaseFailures(3)
+        viewModel.selectTab(viewModel.tabs[1].id)
+        await handoff.finish(in: viewModel)
+        XCTAssertFalse(handoff.isDone, "Nor while the release of the tab before is not confirmed")
+        try await waitUntil("second reconcile") { viewModel.pendingReleaseCount == 0 }
+        await handoff.finish(in: viewModel)
+        XCTAssertTrue(handoff.isDone)
     }
 
     // MARK: Navigation

@@ -135,6 +135,10 @@ public struct ThreadHumanHandoffCard: Sendable, Equatable, Hashable {
     public let expiresAt: String?
     /// GOAT handoff target path (`handoff.target.path`), e.g. `computer_use.grant`.
     public let targetPath: String?
+    /// Why only a person can do it, in the word of the host.
+    public let need: String?
+    /// The agent's browser tab that waits for the person.
+    public let tabID: String?
 
     /// RN `COMPUTER_USE_GRANT_HANDOFF_PATH` (`packages/contracts/src/handoff.ts:98`).
     public static let computerUseGrantPath = "computer_use.grant"
@@ -150,7 +154,9 @@ public struct ThreadHumanHandoffCard: Sendable, Equatable, Hashable {
         canCancel: Bool = true,
         canRespond: Bool = true,
         expiresAt: String? = nil,
-        targetPath: String? = nil
+        targetPath: String? = nil,
+        need: String? = nil,
+        tabID: String? = nil
     ) {
         self.decisionID = decisionID
         self.title = title
@@ -163,9 +169,21 @@ public struct ThreadHumanHandoffCard: Sendable, Equatable, Hashable {
         self.canRespond = canRespond
         self.expiresAt = expiresAt
         self.targetPath = targetPath
+        self.need = need
+        self.tabID = tabID
     }
 
     public var isPending: Bool { state.isPending }
+
+    private func needLabel(_ locale: Locale) -> String? {
+        switch need {
+        case "captcha": RemoteBrowserL10n.string(.needCaptcha, locale: locale)
+        case "auth_wall", "oauth": GoatL10n.sourceText("Sign-in", locale: locale)
+        case "two_factor": GoatL10n.sourceText("Verification code", locale: locale)
+        case "payment": RemoteBrowserL10n.string(.needPayment, locale: locale)
+        default: nil
+        }
+    }
 
     /// When an approved computer use grant ends, while it still lasts; else nil.
     public func computerUseGrantLiveUntil(now: Date) -> Date? {
@@ -183,7 +201,7 @@ public struct ThreadHumanHandoffCard: Sendable, Equatable, Hashable {
         case .phone: GoatL10n.sourceText("Phone", locale: locale)
         case .other: InboxWireWords.localized(kindLabel, locale)
         }
-        return "\(place) · \(InboxWireWords.localized(state.displayLabel, locale))"
+        return "\(needLabel(locale) ?? place) · \(InboxWireWords.localized(state.displayLabel, locale))"
     }
 
     public func withState(_ next: ThreadHumanHandoffState) -> ThreadHumanHandoffCard {
@@ -198,7 +216,9 @@ public struct ThreadHumanHandoffCard: Sendable, Equatable, Hashable {
             canCancel: canCancel,
             canRespond: canRespond,
             expiresAt: expiresAt,
-            targetPath: targetPath
+            targetPath: targetPath,
+            need: need,
+            tabID: tabID
         )
     }
 }

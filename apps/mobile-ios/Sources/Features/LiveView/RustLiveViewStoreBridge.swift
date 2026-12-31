@@ -126,7 +126,7 @@ public final class RustLiveViewStoreBridge: @unchecked Sendable {
             curtainEngaged: curtainEngaged,
             curtainReason: curtainReason.map(Self.toFfiCurtain)
         )
-        guard let t = try? handle.ingestFrameTelemetry(sessionId: sessionID, frame: input) else { return nil }
+        guard let t = try? handle.ingestFrameTelemetry(sessionId: sessionID, frame: input), t.lastFrameSeq == seq else { return nil }
         return RustLiveViewTelemetry(
             lastFrameSeq: t.lastFrameSeq,
             framesReceived: t.framesReceived,
