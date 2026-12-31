@@ -881,7 +881,7 @@ fn new_tab_entry(new: NewTab<'_>) -> TabEntry {
         downloads: Default::default(),
         uploads: Default::default(),
         popup: new.popup,
-        seen_secrets: Vec::new(),
+        seen_secrets: Default::default(),
         seen_overflow: false,
         sweep: (false, false),
         needs_fresh_observe: false,

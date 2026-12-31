@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::task::Poll;
 use tokio::sync::Notify;
 use tokio::time::Instant;
+use zeroize::Zeroizing;
 
 #[path = "tab_dialog.rs"]
 mod dialog;
@@ -119,7 +120,7 @@ pub(crate) struct TabEntry {
     pub(crate) popup: Option<PopupOf>,
     /// Every sensitive field value seen on this tab while it lived (ops.rs field_secrets), so log
     /// text recorded while a value was present stays masked after the page clears it.
-    pub(crate) seen_secrets: Vec<String>,
+    pub(crate) seen_secrets: Zeroizing<Vec<String>>,
     /// More distinct values than are kept were seen: reads that depend on the set refuse.
     pub(crate) seen_overflow: bool,
     /// A background sweep runs (ops_logs.rs), and whether another was asked for meanwhile.

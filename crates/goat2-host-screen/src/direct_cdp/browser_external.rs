@@ -108,7 +108,7 @@ impl Browser {
                 downloads: Default::default(),
                 uploads: Default::default(),
                 popup: None,
-                seen_secrets: Vec::new(),
+                seen_secrets: Default::default(),
                 seen_overflow: false,
                 sweep: (false, false),
                 needs_fresh_observe: false,

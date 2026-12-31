@@ -110,10 +110,23 @@ describe("credential fills in frames", () => {
       assert.equal(await helpers.fillSecretField("t", node, "pw", origin, "secret", frameId), "ok");
       const typed = calls.filter((c) => JSON.stringify(c.params).includes('"pw"'));
       assert.deepEqual(typed.map((c) => [c.target, c.params["executionContextId"]]), [[target, 1]]);
-      assert.deepEqual(typed[0]?.params["arguments"], [{ value: { kind: "secret", origin, value: "pw" } }, ...(object ? [{ objectId: object }] : [])]);
+      assert.deepEqual(typed[0]?.params["arguments"], [{ value: { kind: "secret", origin, value: "pw", ...(target === "leaf" ? { ancestors: [] } : {}) } }, ...(object ? [{ objectId: object }] : [])]);
     }
     const { helpers } = nestedFrames({}, answering(filled));
     assert.equal(await helpers.fillLoginFields("t", undefined, { password: "pw" }, origin, "leaf"), "field_mismatch", "a frame without a node");
+  });
+
+  it("sends no secret into a frame unless https pages of its own site are all around it", async () => {
+    for (const [field, around, answer] of [
+      [origin, ["https://example.test"], "ok"], [origin, ["https://www.example.test:8443", "https://example.test"], "ok"], [origin, ["http://example.test"], "top_origin_mismatch"],
+      [origin, ["https://evil.test"], "top_origin_mismatch"], [origin, ["https://evil.test", "https://example.test"], "top_origin_mismatch"], [origin, ["null"], "top_origin_mismatch"],
+      ["https://a.github.io", ["https://b.github.io"], "top_origin_mismatch"], ["https://192.0.2.1", ["https://198.51.2.1"], "top_origin_mismatch"],
+    ] as const) {
+      const { calls, helpers } = nestedFrames({}, ({ method, params }) => method !== "Runtime.callFunctionOn" ? undefined
+        : JSON.stringify(params["arguments"]).includes('"pw"') ? filled() : { result: { value: { error: "top_origin_mismatch", ancestors: around } } });
+      assert.equal(await helpers.fillSecretField("t", 7, "pw", field, "secret", "leaf"), answer, around.join());
+      assert.equal(JSON.stringify(calls).includes('"pw"'), answer === "ok");
+    }
   });
 
   it("never reports a fill that may have typed as one that typed nothing", async () => {

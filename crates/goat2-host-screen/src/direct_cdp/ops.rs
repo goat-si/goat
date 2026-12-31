@@ -876,7 +876,7 @@ pub(crate) fn remember_secrets(tab: &mut super::tab::TabEntry, values: &[String]
 /// Every sensitive value seen on the tab while it lived; None when more were seen than are kept.
 pub(crate) fn seen_secrets(handle: &TabHandle) -> Option<Vec<String>> {
     handle
-        .with_tab(|t| (!t.seen_overflow).then(|| t.seen_secrets.clone()))
+        .with_tab(|t| (!t.seen_overflow).then(|| t.seen_secrets.to_vec()))
         .flatten()
 }
 

@@ -847,7 +847,7 @@ async fn a_child_frames_session_cookie_is_masked_and_its_preferences_are_not() {
     .await;
     assert!(read);
     assert_eq!(
-        browser.with_tab(TAB, |t| t.seen_secrets.clone()),
+        browser.with_tab(TAB, |t| t.seen_secrets.to_vec()),
         Some(vec![
             "w1dget-pass".to_owned(),
             "s3ss10n-widget-77".to_owned()

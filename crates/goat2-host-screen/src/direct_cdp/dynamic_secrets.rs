@@ -1,5 +1,6 @@
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// Secret values one page holds now (no Debug: it would print them).
 #[derive(Clone, Default)]
@@ -7,6 +8,13 @@ pub(crate) struct DynamicSecrets {
     pub cookies: Vec<(String, String)>,
     pub sensitive_values: Vec<String>,
 }
+impl Drop for DynamicSecrets {
+    fn drop(&mut self) {
+        self.cookies.zeroize();
+        self.sensitive_values.zeroize();
+    }
+}
+impl ZeroizeOnDrop for DynamicSecrets {}
 impl DynamicSecrets {
     /// Every value that counts as a secret: the sensitive field values and the cookie values the
     /// cookie rule ([cookie_boundary]) does not spare.
@@ -332,10 +340,21 @@ pub(crate) struct DynamicSecretRedactor {
     /// The searched forms by first byte (a match always starts with that exact byte), longest first.
     needles: Needles,
     raw_secrets: Vec<(String, bool)>,
-    numbers: HashSet<u64>,
+    /// Sorted.
+    numbers: Vec<u64>,
     /// The forms of values with 13 or more digits, which a card rule could cut before they match.
     digit_forms: Needles,
 }
+impl Drop for DynamicSecretRedactor {
+    fn drop(&mut self) {
+        self.raw_secrets.zeroize();
+        self.numbers.zeroize();
+        for needles in [&mut self.needles, &mut self.digit_forms] {
+            needles.values_mut().for_each(Zeroize::zeroize);
+        }
+    }
+}
+impl ZeroizeOnDrop for DynamicSecretRedactor {}
 impl DynamicSecretRedactor {
     pub(crate) fn new(snapshot: &DynamicSecrets) -> Option<Self> {
         Self::build(snapshot, false)
@@ -349,7 +368,7 @@ impl DynamicSecretRedactor {
         let bounded = |s: &str| s.len() < 4 || (!strict && short_digits(s));
         let mut needles: HashMap<String, bool> = HashMap::new();
         let mut raw_secrets: Vec<(String, bool)> = Vec::new();
-        let mut numbers = HashSet::new();
+        let mut numbers = Vec::new();
         let mut add = |s: String, w: bool| {
             needles.entry(s).and_modify(|old| *old &= w).or_insert(w);
         };
@@ -385,6 +404,7 @@ impl DynamicSecretRedactor {
                 }
             }
         }
+        numbers.sort_unstable();
         if needles.is_empty() && numbers.is_empty() {
             return None;
         }
@@ -443,7 +463,7 @@ impl DynamicSecretRedactor {
             Value::String(s) => *s = self.redact_text(s),
             Value::Number(n)
                 if n.as_f64()
-                    .is_some_and(|v| self.numbers.contains(&v.to_bits())) =>
+                    .is_some_and(|v| self.numbers.binary_search(&v.to_bits()).is_ok()) =>
             {
                 *value = Value::String(goat2_host_secrets::redact::replacement().into());
             }

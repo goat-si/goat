@@ -54,7 +54,7 @@ pub mod process_hardening;
 pub mod project_env;
 /// The 1Password accounts that a person edits in Settings.
 pub mod provider_accounts;
-mod public_suffix;
+pub mod public_suffix;
 /// Reads with options (budget, profile, account, vault) and value-free reasons.
 pub mod read_options;
 /// The single redaction ruleset (crates/goat2-secret-redaction over packages/secret-redaction).

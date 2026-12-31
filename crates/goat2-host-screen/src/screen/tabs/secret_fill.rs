@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 #[path = "secret_fill_frame.rs"]
 mod frame;
-use frame::{FieldFrame, address_refusal, field_frame, frame_origin_mismatch};
+use frame::{FieldFrame, address_refusal, field_frame, frame_origin_mismatch, top_origin_mismatch};
 #[path = "secret_fill_otp.rs"]
 mod otp;
 pub(super) use otp::HostTabSnapshot;
@@ -89,6 +89,7 @@ const REFUSED_BEFORE_TYPING: &[&str] = &[
     "lease_lost",
     "stale_generation",
     "origin_mismatch",
+    "top_origin_mismatch",
     "expired",
     "redaction_refused",
     "redaction_history_lost",
@@ -404,6 +405,14 @@ pub(super) async fn handle_secret_fill(
             ),
             false,
         );
+    }
+    if origin != page_origin
+        && !crate::secrets::public_suffix::is_same_secure_site(&origin, &page_origin)
+    {
+        let rejection = SubmissionRejectionReason::ChildFrameOrigin;
+        diag.record_rejection(SubmissionPhase::Settled, rejection, None);
+        let body = top_origin_mismatch(&origin, &page_origin);
+        return (attach_error_diagnostics(body, None, &diag.build()), false);
     }
     let Some(origin_url) = ScreenRelayUrl::new(&origin) else {
         diag.record_rejection(

@@ -70,7 +70,7 @@ const urlOf = (shown: ReturnType<typeof state> | undefined): string =>
 function assertRefused(
   outcome: Awaited<ReturnType<typeof serveRequest>>,
   reason: string,
-  terminalRejection: "request_origin" | null,
+  terminalRejection: "request_origin" | "child_frame_origin" | null,
   message?: string,
 ): void {
   const { submission_diagnostics: diagnostics, ...rest } = outcome;
@@ -148,11 +148,13 @@ describe("secret fence: a field in a frame of another origin", () => {
     assert.equal(await h.evaluate(tab), "ok");
   });
 
-  it("refuses a frame whose document is not of the credential's origin, and fences nothing", async () => {
-    using h = browser({ fillLoginFields: async () => "origin_mismatch" });
-    const tab = await h.open(`${PAGE}/login`);
-    assertRefused(await h.fill(tab, { origin: FRAME, target: IN_FRAME }), "origin_mismatch", "request_origin");
-    assert.equal(await h.evaluate(tab), "ok");
+  it("refuses a frame of another origin or inside another site, and fences nothing", async () => {
+    for (const [reason, rejection] of [["origin_mismatch", "request_origin"], ["top_origin_mismatch", "child_frame_origin"]] as const) {
+      using h = browser({ fillLoginFields: async () => reason, fillSecretField: async () => reason });
+      const tab = await h.open(`${PAGE}/login`);
+      for (const kind of [{}, { op: "fill_secret", kind: "secret", value: "pw-canary-1" }]) assertRefused(await h.fill(tab, { ...kind, origin: FRAME, target: IN_FRAME }), reason, rejection);
+      assert.equal(await h.evaluate(tab), "ok");
+    }
   });
 
   it("refuses the fill once a script ran in the page around the frame or on the frame's origin", async () => {

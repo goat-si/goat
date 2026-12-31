@@ -259,7 +259,7 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
     assert.deepEqual(await helpers.fillLoginFields(TAB, await nodeId("pw"), login, origin), { delivery: "complete", filledFields: ["username", "password"] });
   });
 
-  it("fills a frame only when its real origin matches, whatever the frame's scripts claim", async () => {
+  it("fills no frame of another site, whatever origin the frame's scripts claim", async () => {
     const frameId = await openFrame();
     const target = await nodeId("pw", frameId);
     // The hostile frame answers the in-page origin check with the origin the secret is bound to.
@@ -268,8 +268,8 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
     assert.equal(await helpers.fillSecretField(TAB, target, "stolen", origin, "secret", "UNKNOWN-FRAME"), "target_gone");
     assert.equal(await evaluate("pw.value", frameId), "");
     const honest = await openFrame();
-    assert.equal(await helpers.fillSecretField(TAB, await nodeId("pw", honest), "pw-1", cross, "secret", honest), "ok");
-    assert.equal(await evaluate("pw.value", honest), "pw-1");
+    assert.equal(await helpers.fillSecretField(TAB, await nodeId("pw", honest), "pw-1", cross, "secret", honest), "top_origin_mismatch");
+    assert.equal(await evaluate("pw.value", honest), "");
   });
 
   it("keeps a secret out of a hostile page that a pending navigation brings in", async () => {

@@ -9,6 +9,7 @@ export const PAGE_SCRIPT_FILES: Readonly<Record<string, readonly string[]>> = {
   dom_settle: ["dom_settle.js"],
   file_input_by_id: ["file_input_by_id.js"],
   fill_fields: ["fill_fields.js"],
+  fill_frame_proof: ["fill_frame_proof.js"],
   match_value_by_id: ["match_value_by_id.js"],
   observe: ["parts/observe_fields.js", "parts/observe_names.js", "parts/observe_read.js", "observe.js"],
   page_wait: ["page_wait.js"],
