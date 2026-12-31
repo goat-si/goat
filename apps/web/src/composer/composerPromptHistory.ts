@@ -34,6 +34,8 @@ interface PersistedHistoryPayload {
   readonly global: string[];
   readonly byThread: Record<string, string[]>;
   readonly threadOrder: string[];
+  /** The last secret.scrubbed line that this history already followed, by the thread that has it. */
+  readonly scrubbed?: Record<string, number>;
 }
 
 function pushBoundedUnique(list: ReadonlyArray<string>, value: string, limit: number): string[] {
@@ -93,17 +95,22 @@ function readStoredHistory(owner: Owner): PersistedHistoryPayload {
       const evicted = rawOrder.shift();
       if (evicted) delete byThread[evicted];
     }
-    return { version: 1, global, byThread, threadOrder: rawOrder };
+    const scrubbed = typeof obj.scrubbed === "object" && obj.scrubbed !== null ? Object.fromEntries(Object.entries(obj.scrubbed).filter((entry): entry is [string, number] => typeof entry[1] === "number")) : {};
+    return { version: 1, global, byThread, threadOrder: rawOrder, scrubbed };
   } catch {
     return emptyPayload();
   }
 }
 
 let cachedHistory: PersistedHistoryPayload | null = null;
+/** Set while storage refuses a write. Then only memory has the latest history. */
+let storageRefused = false;
 
 const ownedHistory = new WeakMap<HostClient, PersistedHistoryPayload>();
 
+/** From storage each time: another window may have recorded or forgotten prompts since. */
 function getHistoryState(owner: Owner): PersistedHistoryPayload {
+  if (!storageRefused && historyStore(owner)) return readStoredHistory(owner);
   if (owner?.storageScope) {
     const saved = ownedHistory.get(owner);
     if (saved) return saved;
@@ -122,7 +129,9 @@ function persistHistory(payload: PersistedHistoryPayload, owner: Owner): void {
   if (!storage) return;
   try {
     storage.setItem(historyKey(owner), JSON.stringify(payload));
+    storageRefused = false;
   } catch {
+    storageRefused = true;
     // QuotaExceededError — keep in-memory history without crashing
   }
 }
@@ -136,25 +145,49 @@ export function recordSentPrompt(threadKey: string | null, rawPrompt: string, ow
       ? trimmed.slice(0, MAX_HISTORY_ENTRY_CHARS)
       : trimmed;
   const state = getHistoryState(owner);
-  const nextGlobal = pushBoundedUnique(state.global, entry, MAX_GLOBAL_HISTORY_ENTRIES);
+  // What a thread's own list lets go leaves the global list too. A later scrub of the thread could not find it there.
+  const gone = new Set<string>();
   const nextByThread: Record<string, string[]> = { ...state.byThread };
   let nextOrder = [...state.threadOrder];
 
   if (threadKey) {
-    nextByThread[threadKey] = pushBoundedUnique(
-      nextByThread[threadKey] ?? [],
-      entry,
-      MAX_HISTORY_ENTRIES_PER_THREAD,
-    );
+    const earlier = nextByThread[threadKey] ?? [];
+    const kept = pushBoundedUnique(earlier, entry, MAX_HISTORY_ENTRIES_PER_THREAD);
+    for (const prompt of earlier) if (!kept.includes(prompt)) gone.add(prompt);
+    nextByThread[threadKey] = kept;
     nextOrder = nextOrder.filter((id) => id !== threadKey);
     nextOrder.push(threadKey);
     while (nextOrder.length > MAX_HISTORY_THREADS) {
       const evicted = nextOrder.shift();
+      for (const prompt of (evicted && nextByThread[evicted]) || []) gone.add(prompt);
       if (evicted) delete nextByThread[evicted];
     }
   }
+  gone.delete(entry);
+  const nextGlobal = pushBoundedUnique(state.global.filter((prompt) => !gone.has(prompt)), entry, MAX_GLOBAL_HISTORY_ENTRIES);
 
-  persistHistory({ version: 1, global: nextGlobal, byThread: nextByThread, threadOrder: nextOrder }, owner);
+  persistHistory({ ...state, global: nextGlobal, byThread: nextByThread, threadOrder: nextOrder }, owner);
+}
+
+/** The line of the thread's log where the host last took a secret out of it. */
+export function lastScrub(lines: ReadonlyArray<{ readonly type: string; readonly seq: number }> | undefined): number | undefined {
+  return lines?.findLast((line) => line.type === "secret.scrubbed")?.seq;
+}
+
+/**
+ * The host took a secret out of the thread at this line of its log. It does not say from which message, so every prompt
+ * recorded for the thread goes, also from the global list. The thread itself still offers its messages, without the secret.
+ */
+/** logKey names the thread of that log. A bot keeps one history over several threads. */
+export function forgetScrubbedPrompts(threadKey: string | null, scrubbedAt: number | undefined, owner: Owner = null, logKey: string | null = threadKey): void {
+  if (threadKey === null || logKey === null || scrubbedAt === undefined) return;
+  const state = getHistoryState(owner);
+  if ((state.scrubbed?.[logKey] ?? -1) >= scrubbedAt) return;
+  const { [threadKey]: forgotten = [], ...byThread } = state.byThread;
+  const gone = new Set(forgotten);
+  const { [logKey]: _earlier, ...others } = state.scrubbed ?? {};
+  const scrubbed = Object.fromEntries([...Object.entries(others).slice(1 - MAX_HISTORY_THREADS), [logKey, scrubbedAt]]);
+  persistHistory({ ...state, global: state.global.filter((entry) => !gone.has(entry)), byThread, threadOrder: state.threadOrder.filter((key) => key !== threadKey), scrubbed }, owner);
 }
 
 /** Returns recorded sent prompts (oldest -> newest) for the given thread, or global history for a new thread. */

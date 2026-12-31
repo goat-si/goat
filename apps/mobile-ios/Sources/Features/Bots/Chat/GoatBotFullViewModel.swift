@@ -238,6 +238,8 @@ public final class GoatBotFullViewModel {
     @ObservationIgnored let taskBox = GoatBotViewModelTaskBox()
     /// Bumped on every bot or chat switch; async work started under an older value never writes.
     var generation = 0
+    /// Computer and bot of every new chat that is being opened. Two computers can list the same bot ID.
+    @ObservationIgnored var openingChats: Set<[String?]> = []
     /// Bumped on every subscribe, so events from a replaced stream are dropped.
     var streamEpoch = 0
     var resyncCount = 0

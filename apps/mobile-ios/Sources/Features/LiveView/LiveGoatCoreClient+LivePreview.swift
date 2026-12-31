@@ -56,7 +56,8 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
         environmentID: String?,
         surface: RemoteBrowserSurface,
         threadID: String,
-        tabID: String?
+        tabID: String?,
+        maxFps: Int?
     ) -> AsyncStream<RemoteBrowserFrameEvent> {
         guard let target = try? resolveLivePreviewTarget(explicitEnvironmentID: environmentID, threadID: threadID) else {
             return AsyncStream { $0.yield(.unavailable(reason: "disconnected")); $0.finish() }
@@ -84,7 +85,8 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
             func attachedGeneration() -> UInt64? { lock.withLock { generation } }
         }
 
-        return AsyncStream(bufferingPolicy: .bufferingNewest(8)) { continuation in
+        // A fast stream keeps only the newest picture, so a slow phone skips pictures and stays on time.
+        return AsyncStream(bufferingPolicy: .bufferingNewest(maxFps == nil ? 8 : 1)) { continuation in
             let subBox = ActivePreviewSubBox()
             let tearDownCurrent: @Sendable () -> Void = { [weak self] in
                 let (prevSub, prevSocket) = subBox.take()
@@ -120,6 +122,7 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
                 ]
                 if let remoteMachine { frame["machine"] = remoteMachine.wireObject }
                 if surface == .browser, let activeTab { frame["tabId"] = activeTab }
+                if let maxFps { frame["frameCap"] = ["maxFps": maxFps] }
                 do {
                     try self.bridge.sendRawText(socketID: socketID, text: LiveGoatCoreClientProjections.encodeJSON(frame))
                     subBox.set(subID: subID, socketID: socketID, generation: expectedGen ?? self.frames.livePreview.currentSessionGeneration(for: envID))

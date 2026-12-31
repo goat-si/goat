@@ -247,6 +247,28 @@ final class MediaStudioParityTests: XCTestCase {
     }
 
     @MainActor
+    func testADoubleTapGeneratesOnce() async {
+        let clock = MediaParityClock()
+        let vm = MediaStudioViewModel(client: ControllableMediaClient(), nowProvider: { clock.now() })
+        await vm.loadInitial()
+        vm.draft.prompt = "Basalt cliff at sunrise"
+        vm.submitGeneration()
+        clock.advance(by: 300)
+        vm.submitGeneration()
+        XCTAssertEqual(vm.pendingJobs.count, 1)
+        vm.draft.prompt = "Paper boat"
+        vm.submitGeneration()
+        XCTAssertEqual(vm.pendingJobs.count, 2, "another prompt is another picture")
+        clock.advance(by: 5_000)
+        vm.submitGeneration()
+        XCTAssertEqual(vm.pendingJobs.count, 3, "the same prompt again, on purpose")
+        clock.advance(by: -60_000)
+        vm.submitGeneration()
+        XCTAssertEqual(vm.pendingJobs.count, 4, "the phone's clock was set back")
+        await vm.awaitPendingGenerations()
+    }
+
+    @MainActor
     func testGenerationFailureRetryPreservesClientRequestIdAndOptimisticFavoriteRollsBack() async {
         let clock = MediaParityClock()
         let seqClock = MediaParityClock(startMs: 0)

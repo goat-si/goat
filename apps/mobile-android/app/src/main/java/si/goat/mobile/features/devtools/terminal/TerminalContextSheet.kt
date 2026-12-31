@@ -1,5 +1,7 @@
 package si.goat.mobile.features.devtools.terminal
 
+import si.goat.mobile.designsystem.components.GoatFormSheetBack
+import si.goat.mobile.designsystem.components.rememberGoatFormSheet
 import si.goat.mobile.designsystem.components.clearFocusOnOutsideTouch
 import si.goat.mobile.R
 import androidx.compose.ui.res.stringResource
@@ -199,9 +201,9 @@ fun TerminalComposeSheet(
     val closeLabel = stringResource(R.string.b25_a4_compose_close)
     val inputLabel = stringResource(R.string.b25_a4_compose_input)
     val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var text by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
+    val form = rememberGoatFormSheet(isDirty = text.isNotBlank(), isBusy = sending, onClose = onDismiss)
     var errorMessage by remember { mutableStateOf<String?>(null) }
     val canSend = text.isNotEmpty() && !sending
 
@@ -228,13 +230,15 @@ fun TerminalComposeSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = { if (!sending) onDismiss() },
-        sheetState = sheetState,
+        onDismissRequest = onDismiss,
+        sheetState = form.state,
+        properties = form.properties,
         containerColor = colors.card,
         contentColor = colors.foreground,
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
         modifier = modifier.clearFocusOnOutsideTouch(),
     ) {
+        GoatFormSheetBack(form)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -259,7 +263,7 @@ fun TerminalComposeSheet(
                     modifier = Modifier
                         .size(GoatTokens.MinTouchTarget)
                         .clip(CircleShape)
-                        .clickable(enabled = !sending, role = Role.Button, onClick = onDismiss)
+                        .clickable(enabled = !sending, role = Role.Button, onClick = form.close)
                         .semantics { contentDescription = closeLabel },
                     contentAlignment = Alignment.Center,
                 ) {

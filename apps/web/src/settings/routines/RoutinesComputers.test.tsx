@@ -10,6 +10,7 @@ import { HostClient } from "../../host/client.ts";
 import { HostProvider } from "../../host/HostProvider.tsx";
 import { memoryStorage } from "../../host/outbox.ts";
 import type { ConnectionState, Transport } from "../../host/transport.ts";
+import { V1I18n } from "../../i18n.tsx";
 import { RoutinesMode } from "./RoutinesMode.tsx";
 import { routineDraftThread } from "./botOptions.ts";
 import { COMPUTER_ANSWER_MS, createComputersRoutinesStore } from "./computerRoutines.ts";
@@ -105,7 +106,9 @@ function makeHost(world: World) {
         case "list_bots": return world.botsNeverAnswer ? undefined : ok({ bots: node === B.nodeId ? world.bots ?? [] : [] });
         case "update_scheduled_task": {
           if (!found) return fail("scheduled_task_not_found", "not found on " + node);
-          Object.assign(found, { enabled: (frame as { enabled?: boolean }).enabled ?? found.enabled });
+          for (const key of ["enabled", "title", "prompt", "schedule", "boundThreadId", "notificationPolicy"] as const) {
+            if (frame[key] !== undefined) Object.assign(found, { [key]: frame[key] });
+          }
           return ok({ scheduledTask: found });
         }
         case "run_scheduled_task":
@@ -123,7 +126,8 @@ function makeHost(world: World) {
       }
     },
   };
-  return { client: new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" }), transport, sent, setB, setReach };
+  const reconnect = () => { for (const cb of stateCbs) cb("open"); };
+  return { client: new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: "test" }), transport, sent, setB, setReach, reconnect };
 }
 
 const mounted: Array<() => Promise<void>> = [];
@@ -140,13 +144,13 @@ async function open(world: World, selected: string | null = null) {
   const render = () => act(async () => {
     root.render(
       <HostProvider value={{ client: host.client, now: () => new Date("2026-12-08T00:00:00.000Z"), send: (f: ClientFrame) => host.transport.send(f), transport: host.transport, rawTransport: host.transport } as never}>
-        <RoutinesMode
+        <V1I18n><RoutinesMode
           top={null}
           rail={null}
           selectedMachineId={machine}
           onSelectMachine={(next: string | null) => { machine = next; void render(); }}
           onOpenThread={(id) => opened.push(id)}
-        />
+        /></V1I18n>
       </HostProvider>,
     );
   });
@@ -160,7 +164,12 @@ async function open(world: World, selected: string | null = null) {
     await act(async () => { target!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
     await settle();
   };
-  return { ...host, container, q, main, click, opened, selected: () => machine };
+  const edit = async () => {
+    await click([...main().querySelectorAll("button")].find((b) => b.textContent === "Edit"));
+    return document.querySelector<HTMLFormElement>('[role="dialog"] form')!;
+  };
+  const updates = () => host.sent.filter((frame) => frame.type === "update_scheduled_task");
+  return { ...host, container, q, main, click, edit, updates, opened, selected: () => machine };
 }
 
 const lists = (sent: readonly Sent[], nodeId: string | null) =>
@@ -215,6 +224,90 @@ describe("Routines computer picker", () => {
 });
 
 describe("Changes go to the computer that owns the routine", () => {
+  it("edits a paused routine in place and re-lists the new schedule without losing its runs", async () => {
+    const tasks = computerTasks([morning()], [nightly("t1", {
+      enabled: false, runCount: 7, lastRunStatus: "succeeded", lastRun: { threadId: "last" },
+      boundThreadId: "bot", notificationPolicy: "important_updates",
+    })]);
+    const page = await open({ tasks });
+    await page.click(page.q('[data-routine-filter="paused"]'));
+    let form = await page.edit();
+    expect(Object.fromEntries(new FormData(form))).toMatchObject({
+      routineTitle: "Nightly build", routinePrompt: "Check Nightly build", intervalMinutes: "60", routineBot: "bot",
+    });
+    await fill(form, { routineTitle: "Discard" });
+    await page.click([...form.querySelectorAll("button")].find((b) => b.textContent === "Cancel"));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    await page.click(page.q('[data-routine-sidebar-item="node-b/t1"]'));
+    form = await page.edit();
+    expect(new FormData(form).get("routineTitle")).toBe("Nightly build");
+    await fill(form, { routineTitle: "Release health", routinePrompt: "  ", intervalMinutes: "0" });
+    await submit(form);
+    expect(form.querySelectorAll('[aria-invalid="true"]')).toHaveLength(2);
+    expect(page.updates()).toHaveLength(0);
+    await fill(form, { routinePrompt: "List build failures", intervalMinutes: "45" });
+    await submit(form);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    const fields = { title: "Release health", prompt: "List build failures", schedule: { type: "interval", everyMs: 2_700_000 } };
+    expect(page.updates()).toEqual([{
+      type: "update_scheduled_task", scheduledTaskId: "t1", machine: B, reqId: expect.any(String),
+      clientRequestId: expect.any(String), ...fields,
+    }]);
+    expect(page.main().textContent).toContain(fields.prompt);
+    const again = await open({ tasks }, B.nodeId);
+    await again.click(again.q('[data-routine-filter="paused"]'));
+    expect(again.main().textContent).toContain(fields.title);
+    expect(again.main().textContent).toContain("45");
+    expect(tasks[B.nodeId]).toMatchObject([{ ...fields, runCount: 7, lastRun: { threadId: "last" }, enabled: false }]);
+    expect(tasks[A.nodeId]).toEqual([morning()]);
+  });
+
+  it("clears the last webhook filter without resending credentials or changing the signature", async () => {
+    const signature = { header: "X-Build", prefix: "HMAC ", encoding: "hex", secretSet: true, scheme: "hmac" };
+    const schedule = { type: "webhook", signature, filters: [{ path: "body.branch", op: "equals", value: "main" }] };
+    const page = await open({ tasks: computerTasks([task("hook", "Build notices", { webhookAuth: "hmac", webhookSignature: "set", schedule })]) });
+    const form = await page.edit();
+    expect(form.querySelector("input[type=password]")).toBeNull();
+    expect(new FormData(form).get("webhookFilterValue-0")).toBe("main");
+    await page.click(form.querySelector<HTMLButtonElement>("[data-webhook-remove-filter]"));
+    await submit(form);
+    expect(page.updates()[0]?.schedule).toEqual({ type: "webhook", signature, filters: [] });
+  });
+
+  it("keeps a draft through a fleet change and preserves typed filters on save", async () => {
+    const fixed = [{ path: "body.retry", op: "equals", value: false }, { path: "body.count", op: "notEquals", value: 4 },
+      { path: "body.label", op: "in", value: ["a,b"] }, { path: "body.release stage", op: "equals", value: "beta" }];
+    const branch = { path: "body.branch", op: "equals", value: "main" };
+    const schedule = { type: "webhook", filters: [...fixed, branch] };
+    const page = await open({ tasks: computerTasks([task("hook", "Deploys", { schedule })]) });
+    const form = await page.edit();
+    await fill(form, { "webhookFilterValue-0": "release" });
+    page.setB(B, "offline");
+    await settle();
+    expect(form.isConnected).toBe(true);
+    await submit(form);
+    expect(page.updates()[0]?.schedule).toEqual({ type: "webhook", filters: [...fixed, { ...branch, value: "release" }] });
+  });
+
+  it("preserves a remote webhook on a text-only edit and keeps refused edits open", async () => {
+    const tasks = computerTasks([], [nightly("hook", { schedule: { type: "webhook" } })]);
+    const page = await open({ tasks });
+    const form = await page.edit();
+    expect(form.querySelector('[name="intervalMinutes"]')).toBeNull();
+    await fill(form, { routinePrompt: "Inspect event" });
+    await act(async () => page.transport.close());
+    expect(form.isConnected).toBe(true);
+    await submit(form);
+    expect(page.updates()).toHaveLength(0);
+    await act(async () => page.reconnect());
+    tasks[B.nodeId] = [];
+    await submit(form);
+    expect(form.querySelector('[role="alert"]')?.textContent).toContain("not found on node-b");
+    expect(new FormData(form).get("routinePrompt")).toBe("Inspect event");
+    expect(page.updates()[0]).toMatchObject({ scheduledTaskId: "hook", prompt: "Inspect event", machine: B });
+    expect(page.updates()[0]).not.toHaveProperty("schedule");
+  });
+
   it("pauses by the routine's own id, although both computers use the same id", async () => {
     const page = await open({ tasks: both("t1") });
     const row = page.q('[data-routines-computer="node-b"] [data-routine-row]');

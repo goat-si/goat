@@ -554,7 +554,7 @@ Full motion choreography lives in [docs/MOTION.md](docs/MOTION.md). Binding rule
   - **Fixed-top, composite, banner, error, denied, or fallback screens:** wrap once in `NativeHeaderTopInset` (which reads the settled column/provider top inset synchronously and zeroes `top` in downstream `SafeAreaInsetsContext`, `HeaderHeightContext`, and `NativeColumnLayoutMetricsContext` so no child can double-pad), with inner scroll/web/source views set to `contentInsetAdjustmentBehavior="never"` / `headerInsetTop={0}` / `topInsetHandled`.
   - **Overlap-aware feeds (`Thread`, `GoatBot`, `Home`):** gate top clearance on actual iOS sibling-header overlap (`Platform.OS === "ios"`), **never** on `NATIVE_LIQUID_GLASS_SUPPORTED`, preserving scroll anchors, end-follow, and keyboard inset math across iOS versions. Enforced permanently across all 103 registered routes (`95` `Stack.tsx` + `8` `goat-settings-screens.ts`) by `apps/mobile/src/navigation/nativeHeaderTopInset.test.ts`.
 
-#### 10.2.1 Mobile Interaction Craft (`MOB-CRAFT-01`..`MOB-CRAFT-09`)
+#### 10.2.1 Mobile Interaction Craft (`MOB-CRAFT-01`..`MOB-CRAFT-10`)
 
 Binding for `apps/mobile-ios` and `apps/mobile-android`, with the same behavior on both.
 
@@ -567,6 +567,7 @@ Binding for `apps/mobile-ios` and `apps/mobile-android`, with the same behavior 
 - **`MOB-CRAFT-07` Two Trailing Actions at Most:** A header shows at most two trailing controls, the `...` menu included. Everything else goes into that menu. This is GOAT's own rule and stricter than either platform's guidance.
 - **`MOB-CRAFT-08` Ask Once:** A consent question names the real recipient and appears once for each computer and provider. Late names and loading states never ask again. A recipient that is really new always asks, and an agreement about an unknown provider never covers a named one.
 - **`MOB-CRAFT-09` New Chat Is the Chat:** A new chat and an open one share the header, the composer and the canvas. The first send moves nothing.
+- **`MOB-CRAFT-10` Act Once:** A double tap does what one tap does. An action that sends, creates or costs something ignores a repeat while the first one runs, and a page that is already on top is not opened again. Doing it again on purpose stays possible.
 
 ---
 

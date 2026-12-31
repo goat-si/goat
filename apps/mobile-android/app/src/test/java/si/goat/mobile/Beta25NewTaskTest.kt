@@ -385,6 +385,17 @@ class Beta25NewTaskTest {
     }
 
     @Test
+    fun aDoubleTapAddsOneProject() {
+        val phone = Phone()
+        newProject(phone) {
+            type("My App", "Project title")
+            doubleClick("Add project")
+            assertTrue("${texts()}", settleUntil { phone.sent("create_project").isNotEmpty() })
+        }
+        assertEquals(1, phone.sent("create_project").size)
+    }
+
+    @Test
     fun rp09_aFailedPublishSaysSoAndKeepsTheProject() {
         val phone = Phone().apply { publishAnswer = refuse("") }
         newProject(phone) {

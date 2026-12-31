@@ -11,7 +11,9 @@ use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use goat2_thread_store::{Store, StoreOptions};
 
 pub(super) fn channel(id: &ThreadId) -> bool {
-    goat2_host_channels::unified_runtime::is_unified_channel_thread(id.as_str())
+    // A v1 receiver would restore queued automation as a regular bot chat.
+    !id.as_str().starts_with(AUTOMATION_THREAD_PREFIX)
+        && goat2_host_channels::unified_runtime::is_unified_channel_thread(id.as_str())
 }
 
 #[derive(Serialize, Deserialize)]

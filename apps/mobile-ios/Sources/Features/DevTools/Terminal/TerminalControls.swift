@@ -149,6 +149,7 @@ struct TerminalComposeView: View {
     @State private var text = ""
     /// RN disables both buttons while a send is in flight (TerminalComposeSheet.tsx:25-34,77-93).
     @State private var sending = false
+    @State private var asksToDiscard = false
 
     private var canSend: Bool { !text.isEmpty && !sending }
 
@@ -218,7 +219,7 @@ struct TerminalComposeView: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: {
+                    Button { if text.isBlank { dismiss() } else { asksToDiscard = true } } label: {
                         Image(systemName: "xmark")
                             .foregroundStyle(palette.icon.color)
                     }
@@ -227,6 +228,7 @@ struct TerminalComposeView: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .goatKeepsUnsavedText(!text.isBlank, asksToDiscard: $asksToDiscard) { dismiss() }
     }
 
     private func send(_ enter: Bool) {

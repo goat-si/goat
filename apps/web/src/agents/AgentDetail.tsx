@@ -8,7 +8,7 @@ import { INITIAL_COMPUTER_USE_STATE } from '@goat2/client'
 import { threadKey, threadKeyParts } from '../host/threadIdentity.ts'
 import { useDesktopAgentCursor } from '../host/useDesktopAgentCursor.ts'
 import { useComposerDock } from '../requests/useDock.tsx'
-import { useWebLocale, useWebT, webT } from '../i18n/index.ts'
+import { useWebLocale, useWebT, webT } from '../i18n/index.ts'; import { sendUnlessHeld } from '../composer/composerSendCheck.ts'
 import { useV1Navigate } from '../surfaces.ts'
 import { ModelChip, useThreadModelChange, type Selection } from '../providers/ModelChip.tsx'
 import { useProviderEntries } from '../providers/context.tsx'
@@ -432,7 +432,7 @@ function AgentDetailDockedComposer({
       canSend={canSend && !dock.inputDisabled}
       nativeDisabled
       sendAriaLabel={tr('agents.detail.send')}
-      onSend={() => void submitWithDock()}
+      onSend={() => sendUnlessHeld(editorRef, undefined, () => void submitWithDock())}
       stop={effectiveStopButton}
       stopDataAttrs={{ 'data-stop': '' }}
       liveMode={liveAction.liveMode}
@@ -518,7 +518,7 @@ function AgentDetailDockedComposer({
           isRunning={childRunning && dock.active !== 'question'}
           enableInlineChips={false}
           onChange={dock.onInput}
-          onSubmit={() => void submitWithDock()}
+          onSubmit={() => sendUnlessHeld(editorRef, undefined, () => void submitWithDock())}
         />
       }
       picker={pickerNode}
@@ -605,7 +605,7 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
     sendingRef.current = false
     setSending(false)
   }
-  const submit = () => submitText()
+  const submit = () => sendUnlessHeld(editorRef, undefined, () => void submitText())
   const showStepper = (agentCount === undefined || agentCount > 1) && (onPreviousAgent !== undefined || onNextAgent !== undefined)
   const canSend = !reason && !sending && draft.trim().length > 0
   const hydratedModel = (state.kind === 'available' ? state.model : null) ?? agent.model
@@ -644,7 +644,7 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
       canSend={canSend}
       nativeDisabled
       sendAriaLabel={tr('agents.detail.send')}
-      onSend={() => void submit()}
+      onSend={submit}
       liveMode={fallbackLiveAction.liveMode}
       liveAriaLabel={fallbackLiveAction.liveAriaLabel}
       liveTitle={fallbackLiveAction.liveTitle}
@@ -790,7 +790,7 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
               isRunning={agent.lifecycle === 'running'}
               enableInlineChips={false}
               onChange={setDraft}
-              onSubmit={() => void submit()}
+              onSubmit={submit}
             />
           }
           picker={modelMeta ? <span data-agent-composer-model="" className="min-w-0 truncate text-xs text-muted-foreground">{modelMeta}</span> : null}

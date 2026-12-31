@@ -344,8 +344,8 @@ export const MAX_WEBHOOK_FILTER_ROWS = 16;
 
 export const EVENT_TYPE_FILTER_PATH = "body.event_type";
 
-const FILTER_PATH_PATTERN = /^(body|headers|query)(\.|$)/;
-const FILTER_LIST_ITEM_PATTERN = /^[^,\s](?:[^,]*[^,\s])?$/;
+export const FILTER_PATH_PATTERN = /^(body|headers|query)(\.|$)/;
+export const FILTER_LIST_ITEM_PATTERN = /^[^,\s](?:[^,]*[^,\s])?$/;
 
 type WebhookFilterFailureReason = "limit" | "path" | "value" | "in_values";
 

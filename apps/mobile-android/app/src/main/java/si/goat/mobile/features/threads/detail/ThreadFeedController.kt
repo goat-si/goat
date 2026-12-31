@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -89,6 +90,7 @@ class ThreadFeedController(
     internal val extras = ThreadFeedExtrasController(threadId, coreClient, scope, dispatch = { method, params -> dispatchLiveRpcAction(method, params) }, onError = ::report)
     internal val workLocally = ThreadWorkLocally(threadId, coreClient, scope, onProblem = ::report)
     private val requestsLock = Any()
+    private val forkingRuns: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val requests = ThreadPendingRequestsState()
     private val local = MutableStateFlow(FeedLocalState())
     private val hasLiveInboxClient: Boolean = coreClient is InboxQueueClient
@@ -741,10 +743,11 @@ class ThreadFeedController(
     }
 
     fun fork(runId: String, onForked: (String) -> Unit) {
+        if (!forkingRuns.add(runId)) return
         scope.launch {
             val (result, newThreadId) = coreClient.forkThreadFromMessage(extras.threadKeyOfRun(runId), runId)
             if (result == CoreActionResult.Accepted && newThreadId != null) onForked(newThreadId) else report(result)
-        }
+        }.invokeOnCompletion { forkingRuns.remove(runId) }
     }
 
     /** [isWanted] says whether the person still waits at the old end, after several pages without a row to show. */

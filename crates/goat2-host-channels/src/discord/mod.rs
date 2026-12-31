@@ -3,6 +3,7 @@
 //! `DiscordChannelManager` supporting both 1-Click OAuth Managed and BYOB Bot Token modes.
 
 mod auth_store;
+mod bot_mentions;
 pub mod config_store;
 pub mod format;
 pub mod gateway;
@@ -33,6 +34,7 @@ use goat2_control::lease_client::{
 use regex::Regex;
 use zeroize::Zeroizing;
 
+pub use self::bot_mentions::AUTOMATION_THREAD_PREFIX;
 pub use self::config_store::{
     DISCORD_DEDUP_TTL_MS, DISCORD_LINK_CODE_TTL_MS, DISCORD_LINK_LOCKOUT_MS,
     DISCORD_LINK_MAX_ATTEMPTS, DiscordConversation, DiscordDedupKeyKind,

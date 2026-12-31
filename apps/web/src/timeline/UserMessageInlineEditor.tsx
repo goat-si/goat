@@ -6,6 +6,8 @@ import { useWebT } from "../i18n/index.ts";
 import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
 import { RotateCcwIcon } from "../components/solar";
+import { useTextSecretCheck } from "../composer/useTextSecretCheck.tsx";
+import { useStableCallback } from "../lib/useLatest.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { keptPlace, unlessChanged, useKeptText } from "../ui-state/keptText.ts";
 import { previewCheckpointRestore, type CheckpointPreview } from "../state/checkpointPlanRestore.ts";
@@ -38,7 +40,6 @@ export function UserMessageInlineEditor({
   const tr = useWebT();
   const client = useOptionalHostClient();
   const previewSeqRef = useRef(0);
-  const focusedRef = useRef(false);
   // The Edit button that opened the editor gets focus back on Cancel or Escape.
   const [returnFocus] = useState(() => (typeof document !== "undefined" && document.activeElement instanceof HTMLElement ? document.activeElement : null));
   // Another thread, another page or a row scrolled far away ends this editor: Edit on the same message goes on with its text.
@@ -63,6 +64,7 @@ export function UserMessageInlineEditor({
   const filesReady = !withFiles || (plan !== null && !plan.restoreBlocked);
   const idle = !isWorking && !busy;
   const canSend = idle && filesReady && text.trim().length > 0;
+  const { bar: keyBar, box, changed, send: sendChecked } = useTextSecretCheck({ text, setText, disabled: !(idle && filesReady), destination: request.threadId });
   const canRestoreOnly = idle && filesReady;
 
   const loadPreview = (isStale: boolean) => {
@@ -93,16 +95,17 @@ export function UserMessageInlineEditor({
     if (outcome && outcome.stale) loadPreview(true);
   };
 
-  const send = () => {
+  const confirm = useStableCallback((newText: string) => {
     if (!canSend) return;
     void onConfirm({
-      newText: text,
+      newText,
       ...(withFiles && turn !== null && plan !== null ? { restoreCheckpointTurn: turn, expectedPlanHash: plan.planHash } : {}),
     }).then((outcome) => {
-      if (outcome && outcome.sent) setText(unlessChanged(text));
+      if (outcome && outcome.sent) setText(unlessChanged(newText));
       afterOutcome(outcome);
     });
-  };
+  });
+  const send = () => { if (canSend) sendChecked(confirm); };
 
   const restoreOnly = () => {
     if (!canRestoreOnly) return;
@@ -127,19 +130,18 @@ export function UserMessageInlineEditor({
         cancel();
       }}
     >
+      {keyBar}
       <textarea
-        ref={(element) => {
-          if (!element || focusedRef.current) return;
-          focusedRef.current = true;
-          element.focus();
-          element.setSelectionRange(element.value.length, element.value.length);
-        }}
+        ref={box}
         aria-label={tr("editFromHere.editorLabel")}
         placeholder={tr("rollback.branch.promptPlaceholder")}
         rows={2}
         disabled={busy}
         value={text}
-        onChange={(event) => setText(event.target.value)}
+        onChange={(event) => {
+          changed();
+          setText(event.target.value);
+        }}
         onKeyDown={(event) => {
           if (event.key !== "Enter" || !(event.metaKey || event.ctrlKey)) return;
           if (isImeComposingEvent(event.nativeEvent)) return;

@@ -3,7 +3,7 @@ import "../../i18n/groups/botFace.ts";
 import "../../i18n/groups/bot.ts";
 import "../../i18n/groups/botChatTools.ts";
 import { lazy, Suspense, useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
-import type { InspectorTab, TaskRowMenu } from "../../feature-sdk/slots.ts";
+import type { InspectorTab, TaskRowMenu, ThreadSidePanelSlotProps } from "../../feature-sdk/slots.ts";
 import { useClient, useHostContext, useHostSelector, useThread } from "../../host/HostProvider.tsx";
 import { useHostCapability } from "../../host/hostCapabilityHook.ts";
 import { cardsSettled, workerThreads, type BotRowData } from "../../host/store.ts";
@@ -33,7 +33,7 @@ import { HostBotOverviewComputers } from "./BotOverviewComputers.tsx";
 const LazyHostPoolPrimaryCard = lazy(() => import("./PoolPrimaryCard.tsx"));
 const LazyProactiveInspectorSection = lazy(() => import("./ProactiveInspectorSection.tsx"));
 const LazyHostActiveWaitsPanel = lazy(() => import("./ActiveWaitsPanel.tsx"));
-import { HostBotOverviewRoutines } from "./BotOverviewRoutines.tsx";
+const LazyHostBotOverviewRoutines = lazy(() => import("./BotOverviewRoutines.tsx"));
 import { BotOverviewTasks } from "./BotOverviewTasks.tsx";
 import { useBoardHandoffs } from "./boardHandoffs.ts";
 import { suggestions, type SuggestionId } from "./botSuggestions.ts";
@@ -55,7 +55,7 @@ import { useStableCallback } from "../../hooks/useStableCallback.ts";
 
 const TAB_ORDER: readonly InspectorTab[] = ["activity", "library", "settings"];
 
-export interface BotInspectorProps {
+export interface BotInspectorProps extends Pick<ThreadSidePanelSlotProps, "RoutineEdit" | "onOpenRoutines"> {
   readonly bot: BotRowData;
   readonly scene: string | null;
   readonly hiddenSuggestions: readonly string[];
@@ -71,7 +71,6 @@ export interface BotInspectorProps {
   readonly onExportChat?: (() => void) | null | undefined;
   readonly onOpenMemory: () => void;
   readonly onOpenMachines: () => void;
-  readonly onOpenRoutines: () => void;
   readonly onOpenChannels: () => void;
   readonly onOpenMediaStudio?: (() => void) | undefined;
   readonly appConnections?: ReactNode | undefined;
@@ -156,7 +155,7 @@ export function BotInspector({
   onExportChat,
   onOpenMemory,
   onOpenMachines,
-  onOpenRoutines,
+  RoutineEdit, onOpenRoutines,
   onOpenChannels,
   onOpenMediaStudio,
   appConnections,
@@ -250,7 +249,6 @@ export function BotInspector({
   );
   // A bot on another machine: this host's work rows and views of the same bot id are not its (every main is `goat`).
   const remoteMachine = bot.card?.machine;
-  const remoteRoutines = useHostCapability(client, "remoteRoutines") === true;
   const handoffs = useBoardHandoffs(client, remoteMachine ? null : bot.threadId);
   const ledgerWork = useHostSelector((s) => (remoteMachine ? undefined : s.state.botWork?.[bot.botId]), Object.is);
   // A worker archived here leaves the Tasks list even while the host still holds its row (#5893).
@@ -486,9 +484,9 @@ export function BotInspector({
                   <BotOverviewTasks key={bot.botId + ":slack"} allDone={bucket === "done"} tasks={activity.channels} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} heading={webT("botHome.activity.channelsTitle")} headingIcon={<SlackLogo size={12} />} />
                 </div>
               ) : null}
-              {!remoteMachine || remoteRoutines ? (
-                <HostBotOverviewRoutines machine={remoteMachine ?? null} botThreadId={bot.threadId} onOpenRoutines={onOpenRoutines} onRoutineCount={setRoutineCount} />
-              ) : null}
+              <Suspense fallback={null}>
+                <LazyHostBotOverviewRoutines RoutineEdit={RoutineEdit} machine={remoteMachine ?? null} botThreadId={bot.threadId} onOpenRoutines={onOpenRoutines} onRoutineCount={setRoutineCount} />
+              </Suspense>
               {!remoteMachine ? (
                 <Suspense fallback={null}>
                   <LazyHostActiveWaitsPanel botId={bot.botId} onOpenThread={onOpenTask} />

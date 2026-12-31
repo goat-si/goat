@@ -484,6 +484,8 @@ async fn channel_receipts_stay_scoped_and_inert_across_moves() {
     let (src, a) = desk().await;
     let (_dst, b) = desk().await;
     let (_, created) = channel_source(&a);
+    let local = ThreadId::new(format!("{AUTOMATION_THREAD_PREFIX}22"));
+    assert!(!history::channel(&local));
     let thread = ThreadId::new("thr_telegram_bound");
     a.store().create(&thread, *created).unwrap();
     let folder = src.path().join("channels/telegram");
@@ -501,26 +503,23 @@ async fn channel_receipts_stay_scoped_and_inert_across_moves() {
             ('2','conn','reply:thr_telegram_other:1#0','ambiguous',456,1,'123','private-body',1,2,0,5,6);").unwrap();
     }
     let bytes = export(&a, &roster()).await.unwrap();
-    assert!(
-        !std::str::from_utf8(&bytes)
-            .unwrap()
-            .contains("thr_telegram_other")
-    );
-    assert!(
-        !std::str::from_utf8(&bytes)
-            .unwrap()
-            .contains("private-body")
-    );
+    let payload = std::str::from_utf8(&bytes).unwrap();
+    assert!(!payload.contains("thr_telegram_other"));
+    assert!(!payload.contains("private-body"));
+    let mut unsafe_copy = decode(&bytes).unwrap();
+    let member = unsafe_copy.bots.get_mut("A/goat").unwrap();
+    let binding = member.channels.get_mut(&thread).unwrap();
+    binding.receipts.clear();
+    binding.source_thread = local;
+    assert!(unsafe_copy.mapping("legacy").is_err());
     let map = stage(&b, "channel-b", &bytes).await.unwrap();
     activate(&b, "channel-b").await.unwrap();
     let bindings = channels::references(&b, &BotId::new(&map["A/goat"])).unwrap();
     assert_eq!(bindings.len(), 1);
     let (key, reference) = bindings.first_key_value().unwrap();
     assert!(!history::channel(key));
-    let session = b
-        .bot(&BotId::new(&map["A/goat"]))
-        .unwrap()
-        .session_thread_id;
+    let bot = b.bot(&BotId::new(&map["A/goat"])).unwrap();
+    let session = bot.session_thread_id;
     assert_eq!(
         b.store().card(key).unwrap().parent.map(|p| p.thread_id),
         Some(session)

@@ -155,6 +155,16 @@ async fn delete_partial_remote_failure_returns_502_pending_then_retry_succeeds_a
     std::fs::write(&acct_state_path, r#"{"cached":true}"#).unwrap();
     let hold_path = tmp.path().join("pen").join("account-deleted.hold");
     std::fs::create_dir_all(hold_path.parent().unwrap()).unwrap();
+    let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE";
+    let paired = json!({
+        "enabled": true, "hostKey": key,
+        "browsers": [{ "id": "b", "extensionId": "e", "noisePub": key, "instanceId": "i", "pairedAtMs": 1 }],
+    });
+    let folder = tmp.path().join("chrome-bridge");
+    goat2_host_screen::chrome_bridge::ipc::ensure_secure_run_dir(&folder).unwrap();
+    let settings = folder.join("ws.json");
+    goat2_host_kit::durable_fs::write_json_atomic_private(&settings, &paired, false).unwrap();
+    let bridge = crate::chrome_bridge_ws::shared_bridge(tmp.path()).unwrap();
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Phase {
@@ -257,6 +267,7 @@ async fn delete_partial_remote_failure_returns_502_pending_then_retry_succeeds_a
     assert_eq!(body["status"]["pendingDeletionAccountId"], "acct_99");
     assert_eq!(body["status"]["pendingDeletionEmail"], "jun@trygoat.ai");
     assert!(acct_state_path.exists());
+    assert_eq!(bridge.browsers().len(), 1, "nothing was deleted yet");
 
     // 2. While deleting==true, login, redeem, logout, and unbind MUST all return 409 account_deleting.
     for (path, payload) in [
@@ -298,6 +309,12 @@ async fn delete_partial_remote_failure_returns_502_pending_then_retry_succeeds_a
     assert_eq!(done["deletionPending"], false);
     assert_eq!(done["status"]["deletionPending"], false);
     assert_eq!(done["status"]["deletionHold"], true);
+    assert!(bridge.browsers().is_empty());
+    let kept: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    assert_eq!(
+        (&kept["browsers"], &kept["hostKey"]),
+        (&json!([]), &json!(key))
+    );
     assert!(!acct_state_path.exists());
     handle.abort();
 }
@@ -574,4 +591,86 @@ async fn remote_logout_and_unbind_are_blocked_before_pen() {
         "pen was called for a remote logout or unbind"
     );
     handle.abort();
+}
+
+/// Answers once it was told to, without blocking the caller, so the caller can be cancelled meanwhile.
+struct SlowPenClient {
+    working: tokio::sync::Notify,
+    finish: tokio::sync::Notify,
+    deleted: AtomicBool,
+    /// Finishes only after the caller stopped waiting.
+    late: bool,
+}
+
+#[async_trait]
+impl PenAccountClient for SlowPenClient {
+    async fn call(&self, request: Value, _timeout: Duration) -> Result<Value, PenAccountError> {
+        if request["op"] == "account.delete" {
+            self.working.notify_one();
+            self.finish.notified().await;
+            self.deleted.store(true, Ordering::SeqCst);
+            if self.late {
+                return Err(PenAccountError::Unavailable("timed out".into()));
+            }
+            let steps = json!([{ "step": "delete_remote_account", "status": "ok" }]);
+            return Ok(json!({ "completed": true, "steps": steps }));
+        }
+        let here = !self.deleted.load(Ordering::SeqCst);
+        let who = json!([{ "provider": "google", "email": "a@example.com", "displayName": "A" }]);
+        Ok(
+            json!({ "bound": here, "signedIn": here, "deleting": false, "accountId": "a", "provider": "google", "account_identities": who }),
+        )
+    }
+}
+
+/// As when a phone deletes the account: Pen closes that phone's connection before the deletion is done.
+#[tokio::test]
+async fn a_deletion_finishes_after_the_one_who_asked_is_gone() {
+    for late in [false, true] {
+        delete_and_leave(late).await;
+    }
+}
+
+async fn delete_and_leave(late: bool) {
+    let tmp = tempfile::tempdir().unwrap();
+    let cached = tmp.path().join("account").join("state.json");
+    std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
+    std::fs::write(&cached, "{}").unwrap();
+    let pen = Arc::new(SlowPenClient {
+        working: Default::default(),
+        finish: Default::default(),
+        deleted: Default::default(),
+        late,
+    });
+    let mut app = router_with_client_and_host(
+        pen.clone(),
+        Some(tmp.path().to_path_buf()),
+        None,
+        AccountHttpEnv::for_test(false, false, DEFAULT_LOGIN_URL),
+        "tok".to_owned(),
+        HttpGuard::for_server(1),
+    );
+    let body =
+        r#"{"confirm":true,"confirmPhrase":"DELETE ACCOUNT","confirmEmail":"a@example.com"}"#;
+    let request = axum::http::Request::post("/api/account/delete")
+        .header("host", "127.0.0.1:1")
+        .header("authorization", "Bearer tok")
+        .header("content-type", "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    {
+        let asked = tower_service::Service::call(&mut app, request);
+        tokio::select! {
+            _ = asked => panic!("Pen has not answered"),
+            () = pen.working.notified() => {}
+        }
+    }
+    pen.finish.notify_one();
+    let cleaned = async {
+        while cached.exists() {
+            tokio::task::yield_now().await;
+        }
+    };
+    let cleaned = tokio::time::timeout(Duration::from_secs(20), cleaned).await;
+    cleaned.expect("the deletion was cut off");
 }

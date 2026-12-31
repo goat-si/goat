@@ -73,11 +73,11 @@ class GoatNavigator(
         return true
     }
 
-    /** RN `StackActions.push`: always a new entry, so Back returns to a same-name route below it. */
+    /** RN `StackActions.push`: a new entry, so Back returns to a same-name route below it. The page already on top stays, as in a double tap. */
     fun push(route: GoatRoute): Boolean {
         botChatFor(route)?.let { return showBotChat(it, route.linkedPrompt) }
         if (!ensureDrawable(route)) return false
-        state.setStack(stack + state.entry(route))
+        if (topRoute != route) state.setStack(stack + state.entry(route))
         return true
     }
 

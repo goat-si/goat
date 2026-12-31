@@ -23,9 +23,9 @@ import {
 } from "./composerEditorPerf.ts";
 import { evaluateLargePaste } from "./largePaste.ts";
 import type { SecretChipAttrs } from "./composerSecretRef.ts";
-import type { ComposerSecretMatch } from "./composerSecretIsolation.ts";
-import { beginShieldCheck, raiseSecretShield } from "./composerSecretShield.ts";
-import { mayContainPastedSecret } from "@goat2/client/secret-paste";
+import { loadedSecretFinder, loadSecretFinder, mightContainSecret, type SecretFinder } from "./composerSecretDetector.ts";
+import { beginShieldCheck, raiseSecretShield, type ShieldDecision } from "./composerSecretShield.ts";
+import { replaceInMessage } from "./composerSendCheck.ts";
 
 export interface ComposerPasteCallbacks {
   readonly disabled: boolean;
@@ -35,74 +35,6 @@ export interface ComposerPasteCallbacks {
   readonly onLargePaste?: ((pastedText: string) => void) | undefined;
   readonly onPasteFiles?: ((files: ReadonlyArray<File>) => void) | undefined;
   readonly onPasteFolders?: ((folders: ReadonlyArray<File>) => void) | undefined;
-}
-
-type SecretFinder = (text: string) => ReadonlyArray<ComposerSecretMatch>;
-
-// Literal prefixes for every rule in COMPOSER_SECRET_RULE_IDS (zero regexes, O(n) scan). mayContainPastedSecret adds
-// the paste scanner's own prefixes and `.env` lines.
-const SECRET_LITERAL_PREFIXES: ReadonlyArray<string> = [
-  "-----BEGIN ",
-  "sk-",
-  "ghp_",
-  "gho_",
-  "ghu_",
-  "ghs_",
-  "ghr_",
-  "github_pat_",
-  "glpat-",
-  "gldt-",
-  "glrt-",
-  "glcbt-",
-  "gloas-",
-  "glptt-",
-  "xai-",
-  "AIza",
-  "ya29.",
-  "xox",
-  "xapp-",
-  "goat_mcp_",
-  "g2s1.",
-  "AKIA",
-  "ASIA",
-  "sk_live_",
-  "rk_live_",
-  "hf_",
-  "npm_",
-  "pypi-",
-  "gsk_",
-  "pplx-",
-  "lin_api_",
-  "eyJ",
-];
-
-function mightContainHighConfidenceSecret(text: string): boolean {
-  for (const prefix of SECRET_LITERAL_PREFIXES) {
-    if (text.includes(prefix)) return true;
-  }
-  if (mayContainPastedSecret(text)) return true;
-  const lower = text.toLowerCase();
-  return lower.includes("bearer ") || lower.includes("bearer\t");
-}
-
-let cachedFinder: SecretFinder | null = null;
-let finderPromise: Promise<SecretFinder> | null = null;
-
-function loadSecretFinder(): Promise<SecretFinder> {
-  if (cachedFinder) return Promise.resolve(cachedFinder);
-  if (!finderPromise) {
-    finderPromise = import("./composerSecretIsolation.ts").then(
-      (mod) => {
-        cachedFinder = mod.findComposerSecrets;
-        return mod.findComposerSecrets;
-      },
-      (error: unknown) => {
-        finderPromise = null;
-        throw error;
-      },
-    );
-  }
-  return finderPromise;
 }
 
 interface PlainTextPaste {
@@ -138,9 +70,15 @@ function finalizePlainTextPaste({ view, cb, text, classification, pasteAsPlainTe
   return false;
 }
 
-/** Puts text that waited in the secret shield at the cursor. False while the composer takes no text. */
-export function insertDecidedText(view: EditorView, cb: ComposerPasteCallbacks, text: string, chips: ReadonlyArray<SecretChipAttrs>, pasteAsPlainText: boolean): boolean {
+/** Puts text that waited in the secret shield at the cursor, or changes it where it stands. False while the composer takes no text. */
+export function insertDecidedText(view: EditorView, cb: ComposerPasteCallbacks, decision: ShieldDecision): boolean {
   if (view.isDestroyed || cb.disabled) return false;
+  const { text, chips, asPlainText: pasteAsPlainText } = decision;
+  if (text === "") {
+    view.focus();
+    return true;
+  }
+  if (decision.inMessage) return replaceInMessage(view, decision, cb.hasChipExtensions ? chips : []);
   finalizePlainTextPaste({ view, cb, text, classification: classifyPaste(view, cb, text, pasteAsPlainText), pasteAsPlainText, forceDispatch: true, chips });
   view.focus();
   return true;
@@ -151,14 +89,7 @@ function textOfSlice(slice: Slice): string {
   return slice.content.textBetween(0, slice.content.size, "\n", (leaf) => String(leaf.attrs.source ?? "\n"));
 }
 
-// Characters without a width that split a key. Between other letters they have a meaning and stay.
-const SPLIT_KEY = /(?<=[\w.+/= -])(?:\u00AD|\u034F|\u180E|[\u200B-\u200F\u2060-\u2064]|\uFE0F|\uFEFF)+(?=[\w.+/=-])/g;
-
-/** The texts to look for keys in. A character without a width can split a key, or stand between a word and a key. */
-function textsToCheck(...texts: ReadonlyArray<string>): ReadonlyArray<string> {
-  const clean = texts.map((text) => evaluateLargePaste({ text, canAttach: false }).sanitizedText);
-  return [...new Set(clean.flatMap((text) => [text.replace(SPLIT_KEY, ""), text]))].filter(mightContainHighConfidenceSecret);
-}
+const withoutHiddenChars = (text: string) => evaluateLargePaste({ text, canAttach: false }).sanitizedText;
 
 function classifyPaste(view: EditorView, cb: ComposerPasteCallbacks, text: string, pasteAsPlainText: boolean): ComposerPasteClassification {
   return evaluateLargePaste({
@@ -239,7 +170,7 @@ export function handleComposerEditorDrop(
   if (moved || !transfer || transfer.files.length > 0 || getCallbacks().disabled) return false;
   const droppedText = textOfSlice(slice);
   const text = transfer.getData("text/plain") || droppedText;
-  if (textsToCheck(text, droppedText).length === 0) return false;
+  if (![text, droppedText].some((candidate) => mightContainSecret(withoutHiddenChars(candidate)))) return false;
   const position = view.posAtCoords({ left: event.clientX, top: event.clientY });
   if (position) {
     view.dispatch(view.state.tr.setSelection(TextSelection.near(view.state.doc.resolve(position.pos))));
@@ -274,9 +205,10 @@ function insertExternalText(
     });
   }
   const text = classification.sanitizedText;
-  const suspects = textsToCheck(plainText, formattedText);
+  const finder = loadedSecretFinder();
+  const suspects = [text, withoutHiddenChars(formattedText)].filter(mightContainSecret);
   // Once the detector is here, text without a key keeps the editor's own paste and its formatting.
-  if (suspects.some((suspect) => cachedFinder?.(suspect).length !== 0)) {
+  if (suspects.some((suspect) => finder?.(suspect).length !== 0)) {
     // The paste stops here, also while the detector's chunk still loads.
     event.preventDefault();
     const { secretScopeKey } = cb;
@@ -285,11 +217,11 @@ function insertExternalText(
     const decide = (find: SecretFinder) => {
       // The person may have moved to another thread meanwhile, and the text belongs to this one.
       if (!stillOpen() || getCallbacks().secretScopeKey !== secretScopeKey) return;
-      const [found] = suspects.map((suspect) => ({ text: suspect, matches: find(suspect) })).sort((a, b) => b.matches.length - a.matches.length);
-      if (found && found.matches.length > 0) raiseSecretShield(secretScopeKey, "paste", { ...found, asPlainText: pasteAsPlainText });
-      else if (!insertDecidedText(view, getCallbacks(), text || formattedText, [], pasteAsPlainText)) couldNotPaste();
+      const found = suspects.map((suspect) => ({ text: suspect, matches: find(suspect) })).find((suspect) => suspect.matches.length > 0);
+      if (found) raiseSecretShield(secretScopeKey, "paste", { ...found, asPlainText: pasteAsPlainText });
+      else if (!insertDecidedText(view, getCallbacks(), { text: text || formattedText, chips: [], asPlainText: pasteAsPlainText })) couldNotPaste();
     };
-    if (cachedFinder) decide(cachedFinder);
+    if (finder) decide(finder);
     // Text that could hold a key is not pasted unchecked, and the person is told why nothing appeared.
     else void loadSecretFinder().then(decide, () => { if (stillOpen()) couldNotPaste(); });
     return true;

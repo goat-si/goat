@@ -90,6 +90,8 @@ public protocol RemoteBrowserServiceProtocol: Sendable {
     /// Stays open across a reconnect, like the RN frames atom (switchMap over the session): it reports
     /// unavailable("disconnected") while the session is gone and resumes frames when it returns.
     func frames(surface: RemoteBrowserSurface, threadId: String, tabId: String?) -> AsyncStream<RemoteBrowserFrameEvent>
+    /// The same at the highest rate the host has, for the full view. Small cards use `frames`.
+    func fullViewFrames(surface: RemoteBrowserSurface, threadId: String, tabId: String?) -> AsyncStream<RemoteBrowserFrameEvent>
     /// nil means the session closed and the host dropped every lease on it.
     func controlUpdates(surface: RemoteBrowserSurface, threadId: String, tabId: String?) -> AsyncStream<RemoteBrowserControlState?>
     func takeControl(surface: RemoteBrowserSurface, threadId: String, tabId: String?) async throws -> RemoteBrowserControlState?
@@ -118,6 +120,10 @@ public protocol RemoteBrowserServiceProtocol: Sendable {
 
 public extension RemoteBrowserServiceProtocol {
     func agentActivity(threadId: String) -> AsyncStream<RemoteBrowserAgentActivity> { AsyncStream { $0.finish() } }
+
+    func fullViewFrames(surface: RemoteBrowserSurface, threadId: String, tabId: String?) -> AsyncStream<RemoteBrowserFrameEvent> {
+        frames(surface: surface, threadId: threadId, tabId: tabId)
+    }
 
     func stopBrowserControl(surface: RemoteBrowserSurface, threadId: String, reason: String) async throws {
         _ = threadId

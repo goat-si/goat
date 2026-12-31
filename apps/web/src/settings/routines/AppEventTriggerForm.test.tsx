@@ -2,6 +2,10 @@
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { V1I18n } from "../../i18n.tsx";
+import type { HostClient } from "../../host/client.ts";
+import { RoutineCreatePanel } from "./RoutineCreatePanel.tsx";
+import type { RoutineAppEventSchedule, RoutineEntry } from "./types.ts";
 import type { AppEventCatalogItem, AppEventProvider } from "@goat2/contracts-rs";
 import "../../i18n/groups/settings.ts";
 import {
@@ -69,6 +73,29 @@ describe("buildAppEventSchedule", () => {
     });
   });
 
+  it("keeps the saved account and payload filters on an edit of the same event source", () => {
+    const saved: RoutineAppEventSchedule = {
+      type: "app_event", provider: "discord", connectionId: "discord-1", accountId: "team",
+      eventType: "message", config: {}, sameConversation: false, filters: [{ path: "body.kind", op: "exists" }] };
+    const source = connection("discord");
+    delete source.accountId;
+    const edit = valueFor("discord", { connection: source, eventType: "message", coalesceWindowSeconds: 30 });
+    expect(buildAppEventSchedule(edit, saved)).toEqual({ ok: true, schedule: { ...saved, coalesceWindowSeconds: 30 } });
+    const switched = valueFor("github");
+    expect(buildAppEventSchedule(switched, saved)).toEqual({ ok: false, errorKey: "chooseFilters" });
+    expect(buildAppEventSchedule({ ...switched, filterChoice: "keep" }, saved)).toMatchObject({ schedule: { filters: saved.filters } });
+    const removed = buildAppEventSchedule({ ...switched, filterChoice: "remove" }, saved);
+    expect(removed).toMatchObject({ ok: true, schedule: { provider: "github" } });
+    if (removed.ok) expect(removed.schedule).not.toHaveProperty("filters");
+    for (const provider of ["sidecar", "connector"] as const) {
+      const config = { channelIds: ["inbox"], keywords: ["review, please"] };
+      const prior = { ...saved, provider, connectionId: provider + "-1", config };
+      expect(buildAppEventSchedule(valueFor(provider, { config }), prior)).toMatchObject({ ok: true, schedule: { config } });
+      const appended = valueFor(provider, { config, listText: { keywords: "review, please\nship" } });
+      expect(buildAppEventSchedule(appended, prior)).toMatchObject({ schedule: { config: { keywords: ["review, please", "ship"] } } });
+    }
+  });
+
   it("builds provider-specific chat and GitHub filters", () => {
     const slack = buildAppEventSchedule(valueFor("slack", {
       listText: { channelIds: " C1, C2 ", keywords: "build, release", emoji: "tada, eyes" },
@@ -88,6 +115,15 @@ describe("buildAppEventSchedule", () => {
 
   it("requires a connection and email senders", () => {
     expect(buildAppEventSchedule(valueFor("email", { connection: null }))).toEqual({ ok: false, errorKey: "connectionRequired" });
+    const fileRule = valueFor("email", { config: {}, coalesceWindowSeconds: 45 });
+    const saved: RoutineAppEventSchedule = { type: "app_event", provider: "email", connectionId: "email-1", eventType: "*", sameConversation: false, config: {} };
+    expect(buildAppEventSchedule(fileRule, saved)).toEqual({ ok: true, schedule: { ...saved, coalesceWindowSeconds: 45 } });
+    for (const config of [{ subjectContains: "release" }, { requireVerifiedAuth: true }]) {
+      expect(buildAppEventSchedule({ ...fileRule, config }, saved)).toEqual({ ok: false, errorKey: "sendersRequired" });
+      const replacement = { ...fileRule, config, listText: { allowedSenders: "@example.com" } };
+      expect(buildAppEventSchedule(replacement, saved)).toMatchObject({ ok: true, schedule: { config: { ...config, allowedSenders: ["@example.com"] } } });
+    }
+    expect(buildAppEventSchedule(fileRule, { ...saved, config: { allowedSenders: ["alice@example.com"] } })).toMatchObject({ ok: false, errorKey: "sendersRequired" });
     expect(buildAppEventSchedule(valueFor("email", { listText: { allowedSenders: " , " } }))).toEqual({ ok: false, errorKey: "sendersRequired" });
   });
 
@@ -148,6 +184,35 @@ describe("AppEventTriggerForm", () => {
       />,
     ));
     expect(mount.querySelector("[data-app-event-connection]")?.textContent).toContain("Sign in required");
+  });
+
+  it("waits for the original connection before accepting trigger edits", async () => {
+    const catalog = Promise.withResolvers<unknown>();
+    const hostClient = { getSnapshot: () => ({ connection: "open" }), command: () => catalog.promise } as unknown as HostClient;
+    const schedule: RoutineAppEventSchedule = { type: "app_event", provider: "discord", connectionId: "discord-1", eventType: "message.direct", sameConversation: false, config: {} };
+    const editing = { id: "task", title: "Direct", prompt: "Review", schedule, boundThreadId: null, notificationPolicy: "all_runs" } as RoutineEntry;
+    await act(async () => root.render(<V1I18n><RoutineCreatePanel editing={editing} locale="en" hostClient={hostClient}
+      bots={[]} onCancel={() => {}} onUpdate={async () => { throw new Error("Unexpected save"); }} /></V1I18n>));
+    const wait = document.querySelector<HTMLInputElement>("[data-app-event-coalesce]")!;
+    expect(wait.matches(":disabled")).toBe(true);
+    await act(async () => catalog.resolve({ ok: true, value: { appEventCatalog: [connection("discord")] } }));
+    expect(wait.matches(":disabled")).toBe(false);
+    expect(document.querySelector<HTMLSelectElement>("[data-app-event-connection]")?.value).toBe("discord-1");
+    expect(document.querySelector<HTMLSelectElement>("[data-app-event-type]")?.value).toBe("message.direct");
+  });
+
+  it("keeps a comma inside a saved keyword when another is added", async () => {
+    const source = connection("sidecar");
+    let draft = valueFor("sidecar", { connection: source, config: { keywords: ["review, please"] } });
+    await act(async () => root.render(<AppEventTriggerForm value={draft} catalog={[source]} locale="en"
+      copy={getRoutinesCopy("en")} onChange={(value) => { draft = value; }} />));
+    const field = mount.querySelector<HTMLTextAreaElement>('[data-app-event-list="keywords"]')!;
+    expect(field.value).toBe("review, please");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, field.value + "\nship");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(buildAppEventSchedule(draft)).toMatchObject({ schedule: { config: { keywords: ["review, please", "ship"] } } });
   });
 
   it("preserves raw comma and space editing and splits only while building", async () => {

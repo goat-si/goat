@@ -80,7 +80,7 @@ export interface RoutinesController {
   readonly retry: () => void;
   readonly setStatusNotice: (next: string | null) => void;
   readonly handleCreateRoutine: (input: CreateRoutineInput) => Promise<RoutinesMutationResult<RoutineEntry>>;
-  readonly handleChangeBot: (id: string, input: UpdateRoutineInput) => Promise<RoutinesMutationResult<RoutineEntry>>;
+  readonly handleUpdateRoutine: (id: string, input: UpdateRoutineInput) => Promise<RoutinesMutationResult<RoutineEntry>>;
   readonly handleToggleEnabled: (id: string, enabled: boolean) => Promise<RoutinesMutationResult<RoutineEntry>>;
   readonly handleRunNow: (id: string) => Promise<RoutinesMutationResult<RoutineEntry>>;
   readonly handleDelete: (id: string) => Promise<RoutinesMutationResult>;
@@ -495,7 +495,7 @@ export function useRoutinesController({
     return result;
   };
 
-  const handleChangeBot = async (
+  const handleUpdateRoutine = async (
     id: string,
     input: UpdateRoutineInput,
   ): Promise<RoutinesMutationResult<RoutineEntry>> => {
@@ -517,6 +517,10 @@ export function useRoutinesController({
     if (result.ok) {
       const rotationAdvanced =
         startedDuringRotation || (rotationGenerationRef.current.get(id) ?? 0) !== startRotateGen;
+      if (input.schedule && (overlapped || rotationAdvanced || !result.routine)) {
+        setReloadNonce((n) => n + 1);
+        return result;
+      }
       const reconciled =
         !overlapped && !rotationAdvanced && result.routine
           ? reconcileRoutineCredentials(result.routine)
@@ -527,23 +531,15 @@ export function useRoutinesController({
           ...prev,
           routines: prev.routines.map((item) => {
             if (item.id !== id) return item;
-            return (
-              reconciled ?? {
-                ...item,
-                ...(input.boundThreadId !== undefined
-                  ? { boundThreadId: result.routine?.boundThreadId ?? input.boundThreadId }
-                  : {}),
-                ...(input.notificationPolicy
-                  ? { notificationPolicy: result.routine?.notificationPolicy ?? input.notificationPolicy }
-                  : {}),
-                ...(input.gateScript !== undefined
-                  ? { gateScript: result.routine?.gateScript ?? input.gateScript }
-                  : {}),
-                ...(input.gateTimeoutMs !== undefined
-                  ? { gateTimeoutMs: result.routine?.gateTimeoutMs ?? input.gateTimeoutMs }
-                  : {}),
+            if (reconciled) return reconciled;
+            // An overlapping reply may carry an old toggle or credentials. Take only the changed fields.
+            const patch = { ...input };
+            if (result.routine) {
+              for (const key of Object.keys(input) as (keyof UpdateRoutineInput)[]) {
+                if (key in result.routine) Object.assign(patch, { [key]: result.routine[key] });
               }
-            );
+            }
+            return { ...item, ...patch };
           }),
         };
       });
@@ -771,7 +767,7 @@ export function useRoutinesController({
     retry,
     setStatusNotice,
     handleCreateRoutine,
-    handleChangeBot,
+    handleUpdateRoutine,
     handleToggleEnabled,
     handleRunNow,
     handleDelete,

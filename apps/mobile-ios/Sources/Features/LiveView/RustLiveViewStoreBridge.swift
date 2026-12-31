@@ -7,7 +7,7 @@ public enum RustLiveViewTargetKind: Sendable, Equatable { case browserTab, deskt
 public enum RustLiveViewAccessMode: Sendable, Equatable { case off, viewOnly, control }
 public enum RustLiveViewSessionStatus: Sendable, Equatable { case connecting, streaming, paused, stopped, error }
 public enum RustLiveViewCurtainReason: Sendable, Equatable {
-    case awaitingVerification, secureField, screenLocked, privateWindow, appNotApproved, permissionMissing, accessOff, unknown
+    case awaitingVerification, secureField, screenLocked, privateWindow, appNotApproved, permissionMissing, accessOff, authWall, captcha, unknown
 }
 public enum RustLiveViewLeaseHolder: Sendable, Equatable { case none, agent, localOperator, remoteViewer }
 
@@ -234,6 +234,7 @@ public final class RustLiveViewStoreBridge: @unchecked Sendable {
         case .screenLocked: return .screenLocked; case .privateWindow: return .privateWindow
         case .appNotApproved: return .appNotApproved; case .permissionMissing: return .permissionMissing
         case .accessOff: return .accessOff; case .unknown: return .unknown
+        case .authWall: return .authWall; case .captcha: return .captcha
         }
     }
     private static func toFfiHolder(_ h: RustLiveViewLeaseHolder) -> GoatClientCore.FfiControlLeaseHolder {

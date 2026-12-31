@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use goat2_contracts::{BotId, InputSource, LogEvent, RuntimeMode, ThreadId, ThreadKind};
+use goat2_host_channels::discord::AUTOMATION_THREAD_PREFIX;
 use goat2_host_channels::unified_runtime::{
     ChannelRoute, HubConnector, UnifiedInboundMessage, extract_reply_texts,
 };
@@ -106,6 +107,10 @@ struct Route {
 }
 
 fn route(machine: &str, id: &ThreadId, c: &ChannelRoute) -> Result<Route> {
+    // A moved thread cannot prove the local Gateway grant or the sender's external identity.
+    if id.as_str().starts_with(AUTOMATION_THREAD_PREFIX) {
+        return Err(OFFLINE.into());
+    }
     let bytes = serde_json::to_vec(&(
         "goat/hub/channel/v1",
         machine,
@@ -664,6 +669,8 @@ mod tests {
             slack_address: None,
             notified_seq: 0,
         };
+        let automation = ThreadId::new(format!("{AUTOMATION_THREAD_PREFIX}22"));
+        assert!(route("origin", &automation, &c).is_err());
         let r = route("origin", &source, &c).unwrap();
         c.notified_seq = 41;
         assert!(r == route("origin", &source, &c).unwrap());

@@ -262,6 +262,23 @@ pub(super) async fn handle_bridge_frame(
             Ok(())
         }
         BridgeInboundFrame::DiscordInteraction(v) => {
+            if [
+                "/authorIsBot",
+                "/senderIsBot",
+                "/userIsBot",
+                "/isBot",
+                "/author_is_bot",
+                "/author/bot",
+                "/user/bot",
+                "/member/user/bot",
+            ]
+            .iter()
+            .any(|key| v.pointer(key).is_some_and(|bot| bot != false))
+                || v.get("webhookId").is_some()
+                || v.get("webhook_id").is_some()
+            {
+                return Ok(());
+            }
             let raw_scope = jstr(&v, "externalScopeId");
             let explicit_dm = v.get("isDirectMessage").and_then(Value::as_bool);
             let is_dm = explicit_dm.unwrap_or_else(|| {
@@ -360,8 +377,16 @@ pub(super) async fn handle_bridge_frame(
                 has_attachments,
                 requested_runtime_mode: None,
             };
-            process_discord_inbound(deps, sink, lease_seq, ev, attachments, pending_inter, true)
-                .await
+            process_discord_inbound(
+                deps,
+                sink,
+                lease_seq,
+                ev,
+                attachments,
+                pending_inter,
+                super::runtime_discord::DiscordOrigin::Managed,
+            )
+            .await
         }
         BridgeInboundFrame::TelegramUpdate(v) => {
             let chat_id = id_str(&v, "externalScopeId")

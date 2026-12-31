@@ -46,14 +46,7 @@ const SHORTCUT_ROW: CSSProperties = {
 
 const FILTER_ROW_GRID: CSSProperties = {
   display: "grid",
-  gridTemplateColumns: "minmax(140px, 1.2fr) minmax(130px, 0.9fr) minmax(140px, 1.1fr) auto",
-  gap: 8,
-  alignItems: "end",
-};
-
-const FILTER_ROW_NO_VALUE_GRID: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "minmax(160px, 1.4fr) minmax(140px, 1fr) auto",
+  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr))",
   gap: 8,
   alignItems: "end",
 };
@@ -190,7 +183,7 @@ export function WebhookFilterBuilder({
               <div
                 key={row.id}
                 data-webhook-filter-row={index}
-                style={showValue ? FILTER_ROW_GRID : FILTER_ROW_NO_VALUE_GRID}
+                style={FILTER_ROW_GRID}
               >
                 <div style={FIELD_STYLE}>
                   <label htmlFor={pathId} style={text(12, FAINT, 500)}>
