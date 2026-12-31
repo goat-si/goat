@@ -331,26 +331,32 @@ pub(super) async fn execute_code_run(
         turn_task_count: service.host.turn_code_task_count(caller),
     };
 
-    let outcome = supervisor
-        .run(
-            ticket,
-            CellRequest {
-                run_id: caller.run_id.as_str(),
-                turn_id: &turn_id,
-                cell_id: &cell_id,
-                code: &request.code,
-                reset: request.reset.unwrap_or(false),
-                limits,
-                wall_ms: u64::from(wall_ms),
-                mode: CellMode::Code,
-                code_ctx: Some(code_ctx),
-                binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-                upload_roots: &[],
-                // Each goat.call of the cell goes through the router's brain fence on its own.
-                brain_deadline: None,
-            },
-        )
-        .await;
+    let binding_hints = &crate::screen::ScreenBindingHints::EMPTY;
+    let run = supervisor.run(
+        ticket,
+        CellRequest {
+            run_id: caller.run_id.as_str(),
+            turn_id: &turn_id,
+            cell_id: &cell_id,
+            code: &request.code,
+            reset: request.reset.unwrap_or(false),
+            limits,
+            wall_ms: u64::from(wall_ms),
+            mode: CellMode::Code,
+            code_ctx: Some(code_ctx),
+            binding_hints,
+            upload_roots: &[],
+            // Each goat.call of the cell goes through the router's brain fence on its own.
+            brain_deadline: None,
+        },
+    );
+    let outcome = match service.host.engine_router() {
+        Some(router) => {
+            let run_id = caller.run_id.as_str();
+            crate::screen::handoff_lease::code_scope(&router, &caller.thread_id, run_id, run).await
+        }
+        None => run.await,
+    };
 
     // Before anything else waits: the thread's next cell may run now and see this one's globals.
     drop(private_reads);

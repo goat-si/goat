@@ -57,7 +57,7 @@ struct Entry {
 #[derive(Default)]
 pub struct Handoffs(Mutex<Vec<Entry>>);
 
-tokio::task_local! { static CELL: (Arc<RoutingTabPort>, ThreadId); }
+tokio::task_local! { static CELL: (Arc<RoutingTabPort>, ThreadId, Option<String>); }
 
 /// The refusal may be caught in JavaScript. Keep it with the cell until its row is written.
 pub async fn scope<F: Future>(
@@ -65,11 +65,25 @@ pub async fn scope<F: Future>(
     thread: &ThreadId,
     cell: F,
 ) -> F::Output {
-    CELL.scope((router.clone(), thread.clone()), cell).await
+    CELL.scope((router.clone(), thread.clone(), None), cell)
+        .await
+}
+
+/// For a code cell. It may not borrow a tab of the person, so it has no [super::claim_run] that names its run.
+pub async fn code_scope<F: Future>(
+    router: &Arc<RoutingTabPort>,
+    thread: &ThreadId,
+    run_id: &str,
+    cell: F,
+) -> F::Output {
+    let run = Some(run_id.to_owned());
+    CELL.scope((router.clone(), thread.clone(), run), cell)
+        .await
 }
 
 pub(crate) fn hold(tab: &ScreenTabRef, challenge: bool) -> bool {
-    CELL.try_with(|(router, thread)| {
+    CELL.try_with(|(router, thread, run)| {
+        let run = run.clone().or_else(super::claim_run::current);
         let Some(route) = router.handoff_route(thread, tab) else {
             return false;
         };
@@ -83,7 +97,7 @@ pub(crate) fn hold(tab: &ScreenTabRef, challenge: bool) -> bool {
                 .chrome_context(thread, None, ChromeAction::UseClaimedTab)
                 .is_some_and(|ctx| {
                     ctx.provenance == ChromeInputProvenance::Owner
-                        && super::claim_run::current().as_deref() == Some(ctx.run_id.as_str())
+                        && run.as_deref() == Some(ctx.run_id.as_str())
                 });
         let mut entries = router.handoffs.entries();
         if let Some(i) = entries
