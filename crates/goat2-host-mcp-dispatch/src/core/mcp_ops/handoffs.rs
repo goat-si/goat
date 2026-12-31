@@ -715,26 +715,17 @@ async fn captcha_cell(cell: &str, from: InputSource, end: &'static str) {
         let service = goat2_host_mcp::Service::for_test(crate::surface::McpDispatch.tools(host));
         let breaker =
             goat2_host_mcp::circuit_breaker::McpCircuitBreaker::new(Default::default()).unwrap();
-        let grant = McpGrant {
-            thread_id: thread.clone(),
-            process_generation: 1,
-            host_generation: 1,
-            model_id: None,
-            screen_capable: true,
-            driver_kind: Some("claudeAgent".into()),
-            provider_instance_id: None,
-            code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
-            agent_tool_listing: goat2_contracts::AgentToolListing::Core,
-            client: None,
-            aside_turn: None,
-        };
+        let grant = mcp_grant(thread, 1, "claudeAgent");
         let args = json!({"code":code});
         let ran = service.call(&breaker, grant, "code.run", args).await;
         assert!(ran.is_ok(), "{ran:?}");
     } else {
         let args = serde_json::from_value(json!({"code":code})).unwrap();
         let ran = McpSurface::of(host).screen_run(&caller, args, true).await;
-        assert!(matches!(ran, SurfaceResult::NeedsHuman { .. }), "{ran:?}");
+        let card = &host.store().fold(thread).unwrap().open_requests[0].request_id;
+        assert!(
+            matches!(&ran, SurfaceResult::NeedsHuman { handoff, .. } if handoff.handoff_id == card.as_str())
+        );
     }
     let open = host.store().fold(thread).unwrap().open_requests;
     if end == "ended before its row" {

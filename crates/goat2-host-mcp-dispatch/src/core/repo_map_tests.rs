@@ -8,8 +8,8 @@ use std::sync::Arc;
 use goat2_contracts::RuntimeMode;
 use serde_json::{Value, json};
 
-use crate::api::{McpGrant, SurfaceResult};
-use crate::mcp::extra_dispatch::test_support::{make_host, start_thread_with_mode};
+use crate::api::SurfaceResult;
+use crate::mcp::extra_dispatch::test_support::{make_host, mcp_grant, start_thread_with_mode};
 
 fn test_tempdir() -> tempfile::TempDir {
     #[cfg(unix)]
@@ -121,19 +121,7 @@ async fn repo_map_is_described_on_demand_and_maps_the_callers_workspace() {
         goat2_host_mcp::circuit_breaker::CircuitBreakerConfig::default(),
     )
     .unwrap();
-    let grant = McpGrant {
-        thread_id,
-        process_generation: caller.process_generation,
-        host_generation: 1,
-        model_id: None,
-        screen_capable: true,
-        driver_kind: Some("codex".into()),
-        provider_instance_id: Some("codex".into()),
-        code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
-        agent_tool_listing: goat2_contracts::AgentToolListing::Core,
-        client: None,
-        aside_turn: None,
-    };
+    let grant = mcp_grant(&thread_id, caller.process_generation, "codex");
     let call = |path: &'static str, args: Value| {
         let (service, breaker, grant) = (&service, &breaker, grant.clone());
         async move { service.call(breaker, grant, path, args).await }
@@ -317,18 +305,8 @@ async fn repo_map_outside_cwd_enforces_mode_project_and_worker_boundaries() {
         goat2_host_mcp::circuit_breaker::CircuitBreakerConfig::default(),
     )
     .unwrap();
-    let grant_for = |thread_id, process_gen| McpGrant {
-        thread_id,
-        process_generation: process_gen,
-        host_generation: 1,
-        model_id: None,
-        screen_capable: true,
-        driver_kind: Some("codex".into()),
-        provider_instance_id: Some("codex".into()),
-        code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
-        agent_tool_listing: goat2_contracts::AgentToolListing::Core,
-        client: None,
-        aside_turn: None,
+    let grant_for = |thread_id: goat2_contracts::ThreadId, generation| {
+        mcp_grant(&thread_id, generation, "codex")
     };
 
     // 1. ApprovalRequired User thread: CAN map registered project (by projectId or abs path),

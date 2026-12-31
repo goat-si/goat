@@ -400,6 +400,27 @@ pub(crate) fn open_fake_host(opts: HostOptions, fake: Arc<FakeEngine>) -> Host {
 }
 
 #[cfg(test)]
+/// The grant of a session of a built-in provider, whose instance has the driver's name.
+pub(crate) fn mcp_grant(
+    thread: &ThreadId,
+    process_generation: u64,
+    driver: &str,
+) -> crate::api::McpGrant {
+    crate::api::McpGrant {
+        thread_id: thread.clone(),
+        process_generation,
+        host_generation: 1,
+        model_id: None,
+        screen_capable: true,
+        driver_kind: Some(driver.into()),
+        provider_instance_id: Some(driver.into()),
+        code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
+        agent_tool_listing: goat2_contracts::AgentToolListing::Core,
+        client: None,
+        aside_turn: None,
+    }
+}
+
 pub(crate) fn thread_spec(
     title: &str,
     engine: goat2_contracts::EngineConfig,
