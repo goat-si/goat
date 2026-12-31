@@ -22,8 +22,7 @@ struct ThreadMarkdownImage: Equatable {
         var images: [ThreadMarkdownImage] = []
         var rest = ""
         var cursor = 0
-        var counter = MarkdownScanCounter()
-        for match in imageMatches(in: paragraph, counter: &counter) {
+        for match in RustRichMarkdownBridge.findImages(in: paragraph) {
             rest += text.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
             images.append(ThreadMarkdownImage(alt: match.alt, source: match.source))
             cursor = match.range.location + match.range.length
@@ -31,44 +30,6 @@ struct ThreadMarkdownImage: Equatable {
         rest += text.substring(from: cursor)
         guard !images.isEmpty, rest.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         return images
-    }
-
-    /// The matches of the old pattern `!\[([^\]\n]*)\]\(([^)\s]+)\)` (leftmost, non-overlapping, in UTF-16 units), found in
-    /// one pass. The regex retried from every '!' and was quadratic on a long line of '![' (iOS parity pass 19 P19G-02).
-    /// A failed attempt cannot succeed from any start before the point where it failed, so the scan resumes there; a
-    /// destination run that ended without ')' fails every later attempt whose destination starts inside it.
-    /// `\s` is ICU's: the Unicode White_Space property (U+0085 and U+000B included). Every White_Space scalar is one UTF-16 unit.
-    static func imageMatches(in text: String, counter: inout MarkdownScanCounter) -> [(range: NSRange, alt: String, source: String)] {
-        let units = Array(text.utf16)
-        func isSpace(_ unit: UInt16) -> Bool {
-            Unicode.Scalar(unit)?.properties.isWhitespace ?? false
-        }
-        var matches: [(range: NSRange, alt: String, source: String)] = []
-        var deadDestinationEnd = -1
-        var index = 0
-        while index + 1 < units.count {
-            counter.steps += 1
-            guard units[index] == 0x21, units[index + 1] == 0x5B else { index += 1; continue }
-            var close = index + 2
-            while close < units.count, units[close] != 0x5D, units[close] != 0x0A { close += 1; counter.steps += 1 }
-            guard close < units.count, units[close] == 0x5D else { index = max(close, index + 1); continue }
-            // Every start between here and the ']' reaches the same ']' and fails the same way, so a miss resumes after it.
-            guard close + 1 < units.count, units[close + 1] == 0x28 else { index = close + 1; continue }
-            let destinationStart = close + 2
-            guard destinationStart >= deadDestinationEnd else { index = close + 1; continue }
-            var end = destinationStart
-            while end < units.count, units[end] != 0x29, !isSpace(units[end]) { end += 1; counter.steps += 1 }
-            guard end < units.count, units[end] == 0x29, end > destinationStart else {
-                if end >= units.count || isSpace(units[end]) { deadDestinationEnd = end }
-                index = close + 1
-                continue
-            }
-            let alt = String(decoding: units[(index + 2)..<close], as: UTF16.self)
-            let source = String(decoding: units[destinationStart..<end], as: UTF16.self)
-            matches.append((NSRange(location: index, length: end + 1 - index), alt, source))
-            index = end + 1
-        }
-        return matches
     }
 
     /// A web image the preview can load.
@@ -90,7 +51,6 @@ struct ThreadMarkdownImage: Equatable {
         var images: [ThreadMarkdownImage] = []
         var seen = Set<String>()
         var fence: (marker: Character, length: Int, depth: Int)?
-        var counter = MarkdownScanCounter()
         for line in markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
             let quoted = FenceOpenerScan.quotedLine(line)
             if let open = fence, open.depth > quoted.depth { fence = nil }
@@ -106,7 +66,7 @@ struct ThreadMarkdownImage: Equatable {
                 }
             }
             guard fence == nil, line.contains("![") else { continue }
-            for match in imageMatches(in: line, counter: &counter) {
+            for match in RustRichMarkdownBridge.findImages(in: line) {
                 let image = ThreadMarkdownImage(alt: match.alt, source: match.source)
                 guard seen.insert(image.contentID).inserted else { continue }
                 images.append(image)

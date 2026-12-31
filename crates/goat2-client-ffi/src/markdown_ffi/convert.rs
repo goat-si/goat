@@ -328,7 +328,7 @@ impl From<&MathRange> for FfiRichMarkdownMathRange {
     }
 }
 
-fn convert_rich_inline_text(rich: &RichInlineText) -> FfiRichMarkdownText {
+pub(crate) fn convert_rich_inline_text(rich: &RichInlineText) -> FfiRichMarkdownText {
     FfiRichMarkdownText {
         text: rich.text.clone(),
         runs: rich

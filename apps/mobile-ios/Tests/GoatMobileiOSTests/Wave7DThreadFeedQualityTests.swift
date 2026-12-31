@@ -921,8 +921,8 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
         // 1. Nested ordered list & escaped pipe \| in GFM table
         let md = """
         1. Outer one
-          1. Inner one
-          2. Inner two
+           1. Inner one
+           2. Inner two
 
         | Expr | Meaning |
         | --- | --- |

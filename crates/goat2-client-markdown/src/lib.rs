@@ -9,6 +9,7 @@ mod block;
 mod codex_directives;
 mod details;
 mod entities;
+mod extract;
 mod frontmatter;
 mod html;
 mod inline;
@@ -31,6 +32,9 @@ pub use codex_directives::{
 };
 pub use details::MAX_DETAILS_NESTING;
 pub use entities::decode_html_entity;
+pub use extract::{
+    DetailsFold, DetailsPart, ImageMatch, find_images, parse_inline_text, split_details_parts,
+};
 pub use frontmatter::{Frontmatter, find_frontmatter, mask_frontmatter, toggle_task_checkbox};
 pub use insights::{
     AssistantInsights, InsightLine, markdown_with_assistant_insights, rewrite_assistant_insights,

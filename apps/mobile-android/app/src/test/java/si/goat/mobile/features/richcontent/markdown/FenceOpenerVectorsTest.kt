@@ -47,9 +47,10 @@ class FenceOpenerVectorsTest {
                 assertEquals(label, expand(expected.getValue("fence")), match?.groupValues?.get(1))
                 assertEquals(label, expand(expected.getValue("info")), match?.groupValues?.get(2))
             }
-            assertEquals(label, if (opener == GenUiJsonValue.Null) null else "body", openFenceCode("$line\nbody"))
-            // The live parser strips CR from CRLF. A genui opener is itself the card.
             val opens = (fields.getValue("opens") as GenUiJsonValue.Bool).value
+            val crlf = line.endsWith("\r")
+            assertEquals("$label: a CRLF line end is no part of the opener", if (opens || crlf) "body" else null, openFenceCode("$line\nbody"))
+            // The live parser strips CR from CRLF. A genui opener is itself the card.
             val markdown = "$line\n```genui\n{}\n```"
             val expectedOffsets = when {
                 line == "```genui\r" || match?.groupValues?.get(2)?.trim() == "genui" -> listOf(0)
@@ -59,7 +60,9 @@ class FenceOpenerVectorsTest {
             val cards = splitLiveVisualBlocks(markdown).filterIsInstance<LiveVisualBlockSegment.GenUi>()
             val fences = parseRichBlocks(markdown).filterIsInstance<RichBlock.Fence>()
             assertEquals(label, expectedOffsets, cards.map { it.sourceOffset })
-            assertEquals(label, expectedOffsets, fences.filter { it.budgetedGenUi }.map { it.sourceOffset })
+            // A lone CR ends the line for the core, so the card is code in the block of the opener.
+            val loneCr = '\r' in line.dropLast(1)
+            assertEquals(label, if (loneCr) emptyList() else expectedOffsets, fences.filter { it.budgetedGenUi }.map { it.sourceOffset })
             assertEquals(label, expectedOffsets.toSet(), budgetedGenUiFenceOffsets(markdown))
         }
     }
@@ -72,7 +75,6 @@ class FenceOpenerVectorsTest {
             assertNull(openFenceCode("$marker\nbody\n$marker\uFEFF"))
             for (separator in "\r\n\u2028\u2029") {
                 val line = "${marker}a${separator}b"
-                assertNull(MARKDOWN_FENCE_LINE.matchEntire(line))
                 // RN splits the document at LF before testing each opener line.
                 assertEquals(if (separator == '\n') "b\nbody" else null, openFenceCode("$line\nbody"))
             }

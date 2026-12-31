@@ -436,7 +436,10 @@ public final class ThreadStreamingTailStore {
             let consumedSpace = rest.hasPrefix(" ")
             let rawPayload = consumedSpace ? String(rest.dropFirst()) : String(rest)
             let prefix: String
-            if let lastNewline = fullText.lastIndex(of: "\n") {
+            if rawPayload.allSatisfy(\.isWhitespace), !fullText.isEmpty {
+                // The parsed quote ends before a line with nothing but its marker.
+                prefix = fullText + "\n"
+            } else if let lastNewline = fullText.lastIndex(of: "\n") {
                 prefix = String(fullText[...lastNewline])
             } else {
                 prefix = ""

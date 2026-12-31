@@ -11,6 +11,7 @@
 //! Android.
 
 mod convert;
+mod extract;
 mod math;
 mod security;
 mod session;
@@ -26,6 +27,10 @@ pub use goat2_client_markdown::{
     MAX_NESTING as MARKDOWN_MAX_NESTING,
 };
 
+pub use extract::{
+    FfiMarkdownDetailsFold, FfiMarkdownDetailsPart, FfiMarkdownImage, find_markdown_images,
+    parse_markdown_inline, split_markdown_details,
+};
 pub use session::StreamingMarkdownSession;
 pub use types::{
     FFI_STYLE_CODE, FFI_STYLE_EMPHASIS, FFI_STYLE_STRIKETHROUGH, FFI_STYLE_STRONG,

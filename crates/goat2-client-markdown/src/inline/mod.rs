@@ -3,6 +3,7 @@
 //! Only the nearest bracket can match. The link watermark prevents nested links
 //! without restricting images.
 
+use crate::links::is_artifact_link;
 use crate::model::{
     LinkKind, RichText, RunKind, STYLE_EMPHASIS, STYLE_STRIKETHROUGH, STYLE_STRONG,
 };
@@ -714,6 +715,19 @@ impl Parser<'_> {
             return;
         };
         self.nodes[opener.node].kind = Nk::Removed;
+        let href = decode_text(&self.t[dest.0..dest.1]);
+        // The apps name an artifact themselves, so a link to one shows without words of its own.
+        if !opener.image
+            && is_artifact_link(&href)
+            && self.nodes[opener.node + 1..]
+                .iter()
+                .all(|node| node.text.trim().is_empty())
+        {
+            for blank in &mut self.nodes[opener.node + 1..] {
+                blank.kind = Nk::Removed;
+            }
+            self.push_node(Nk::Text, href.clone(), dest.0, dest.1, true);
+        }
         let close = self.push_node(Nk::Removed, String::new(), at, end, true);
         let link = self.links.len();
         self.links.push(LinkDraft {
@@ -722,7 +736,7 @@ impl Parser<'_> {
             } else {
                 LinkKind::Inline
             },
-            href: decode_text(&self.t[dest.0..dest.1]),
+            href,
             title: title.map(|(s, e)| decode_text(&self.t[s..e])),
             c_start: opener.c_start,
             c_end: end,

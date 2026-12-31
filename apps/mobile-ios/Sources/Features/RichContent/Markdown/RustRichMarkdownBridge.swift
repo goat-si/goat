@@ -130,6 +130,7 @@ public enum RustRichMarkdownBridge {
         if let ffiDoc = try? GoatClientCore.parseRichMarkdownWithOptions(text: InlineMarkScanner.guardingEscapes(markdown), options: options) {
             return project(document: mapFFIDocument(ffiDoc, sourceMarkdown: markdown), preserveSoftBreaks: preserveSoftBreaks)
         }
+        #endif
         return RustRichMarkdownParsedDocument(
             blocks: [.paragraph(id: 0, text: markdown)],
             tableAlignmentsByBlockID: [:],
@@ -141,26 +142,6 @@ public enum RustRichMarkdownBridge {
             blockquoteAlertByBlockID: [:],
             trailingFenceOpen: ThreadRichFenceRoute.endsInsideOpenFence(markdown)
         )
-        #else
-        let withAlignments = MarkdownBlockParser.parseWithTableAlignments(
-            markdown,
-            preserveSoftBreaks: preserveSoftBreaks
-        )
-        let blocks = rendersMath ? withAlignments.blocks : withAlignments.blocks.map { block in
-            if case .mathBlock(let id, let tex) = block { .paragraph(id: id, text: mathSource(tex)) } else { block }
-        }
-        return RustRichMarkdownParsedDocument(
-            blocks: blocks,
-            tableAlignmentsByBlockID: withAlignments.alignmentsByBlockID,
-            inlineSpansByBlockID: [:],
-            listItemSpansByBlockID: [:],
-            listItemMarkersByBlockID: [:],
-            tableCellSpansByBlockID: [:],
-            detailsChildBlocksByBlockID: [:],
-            blockquoteAlertByBlockID: [:],
-            trailingFenceOpen: ThreadRichFenceRoute.endsInsideOpenFence(markdown)
-        )
-        #endif
     }
 
     private static func parseInlineSpansUncached(
@@ -201,24 +182,12 @@ public enum RustRichMarkdownBridge {
         }
         return flattened.isEmpty ? InlineMarkSpans.applied(to: [.text(InlineMarkScanner.guardingEscapes(source))]) : flattened
         #else
-        let spans = InlineMarkdownParser.parseCached(InlineMarkScanner.guardingEscapes(source))
-        let shown: [MarkdownInlineSpan] = rendersMath ? spans : spans.reduce(into: []) { result, span in
-            if case .inlineMath(let tex) = span { appendMathSource("$\(tex)$", to: &result) }
-            else if case .text(let text) = span { appendMathSource(text, to: &result) }
-            else { result.append(span) }
-        }
-        return InlineMarkSpans.applied(to: shown.map { RichMarkdownSpan(span: $0) })
+        return InlineMarkSpans.applied(to: [.text(InlineMarkScanner.guardingEscapes(source))])
         #endif
     }
 
     /// A display formula as written. The streaming session always parses math, so its formulas are turned back here.
     static func mathSource(_ tex: String) -> String { "$$\n\(tex)\n$$" }
-
-    /// Appends plain text, joined to the text before it.
-    private static func appendMathSource(_ text: String, to spans: inout [MarkdownInlineSpan]) {
-        if case .text(let previous)? = spans.last { spans[spans.count - 1] = .text(previous + text) }
-        else { spans.append(.text(text)) }
-    }
 
     // MARK: - Pure DTO -> Swift AST Projection (Shared by iOS & macOS Tests)
 
@@ -361,8 +330,8 @@ public enum RustRichMarkdownBridge {
         case .blocked:
             return nil
         case .thread(let threadID):
-            let urlString = link.href.lowercased().hasPrefix("goat-thread://") ? link.href : threadReferenceURL(threadID)
-            return .threadReference(label: label, urlString: urlString)
+            guard link.href.lowercased().hasPrefix("goat-thread://") else { return .threadReference(label: label, urlString: threadReferenceURL(threadID)) }
+            return .threadReference(label: label == link.href ? threadID : label, urlString: link.href)
         case .web(let url):
             return makeLink(url)
         case .email(let address):

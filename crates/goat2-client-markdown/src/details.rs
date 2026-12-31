@@ -626,7 +626,9 @@ mod tests {
     #[test]
     fn open_attribute_ignores_quoted_values() {
         assert!(!has_open_attribute(b"<details data-state=\"open\">"));
-        assert!(!has_open_attribute(b"<details data-open=\"true\">"));
+        assert!(!has_open_attribute(
+            b"<details data-open=\"true\" title=\"is open\">"
+        ));
         assert!(has_open_attribute(b"<details open>"));
         assert!(has_open_attribute(b"<details class=\"x\" OPEN>"));
     }

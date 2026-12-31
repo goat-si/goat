@@ -3,9 +3,7 @@ package si.goat.mobile.features.richcontent.code
 import si.goat.mobile.features.richcontent.RustWave2RichContentAdapter
 import si.goat.mobile.features.richcontent.Wave2RichDocumentSegment
 import si.goat.mobile.features.richcontent.livehtml.fencedCodeBlock
-import si.goat.mobile.features.richcontent.markdown.MARKDOWN_FENCE_LINE
 import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownBridge
-import si.goat.mobile.features.richcontent.markdown.isEcmaScriptWhitespace
 
 /**
  * Fences RN's enriched-markdown colours natively (`cpp/highlight/CodeBlockLanguages.cpp` entries
@@ -51,7 +49,6 @@ const val MAX_CHAT_HIGHLIGHT_CHARACTERS: Int = 16_000
  */
 const val MAX_HIGHLIGHTED_LINE_LENGTH: Int = 1_000
 
-private val FENCE_LINE = MARKDOWN_FENCE_LINE
 
 /**
  * Header display names matching RN's `CodeBlockLanguages.cpp` (`kLanguageNames`) and
@@ -112,7 +109,7 @@ fun fencedCodeMarkdown(code: String, language: String): String =
 /**
  * Returns the code body of a fence left unclosed at the end of [markdown] (while streaming),
  * or null if every fence in [markdown] is closed. Delegates to Rust Wave-2 `rich_extract_segments_json`
- * and `parseRichMarkdownWithOptions` (`LANE-RS-7`) when available, falling back to the linear scanner.
+ * and `parseRichMarkdownWithOptions`. Without the library no fence counts as open.
  */
 fun openFenceCode(markdown: String): String? {
     RustWave2RichContentAdapter.extractSegmentsOrNull(markdown)?.let { extracted ->
@@ -129,28 +126,7 @@ fun openFenceCode(markdown: String): String? {
             enableGithubAlerts = false,
         ),
     )
-    if (rustDoc != null) {
-        return RustRichMarkdownBridge.extractOpenFenceCode(rustDoc)
-    }
-    var openMarker: String? = null
-    var openStart = 0
-    val lines = markdown.split("\n")
-    for ((index, line) in lines.withIndex()) {
-        val match = FENCE_LINE.matchEntire(line) ?: continue
-        val marker = match.groupValues[1]
-        val rest = match.groupValues[2]
-        if (openMarker == null) {
-            openMarker = marker
-            openStart = index + 1
-        } else if (
-            marker[0] == openMarker[0] &&
-            marker.length >= openMarker.length &&
-            rest.all(::isEcmaScriptWhitespace)
-        ) {
-            openMarker = null
-        }
-    }
-    return if (openMarker == null) null else lines.subList(openStart, lines.size).joinToString("\n")
+    return rustDoc?.let(RustRichMarkdownBridge::extractOpenFenceCode)
 }
 
 /**

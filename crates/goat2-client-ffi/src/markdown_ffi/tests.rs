@@ -224,6 +224,19 @@ fn security_gate_passes_links_into_the_app_and_nothing_that_grants_access() {
 
 #[test]
 fn security_gate_validates_web_urls_and_restricts_images_to_web() {
+    let images = find_markdown_images(
+        "![a](javascript:x) ![b](data:image/png;base64,AA) ![c](file:///etc/x.png) ![d](docs/x.png) ![e](https://a.b/x.png)".to_owned(),
+    );
+    assert_eq!(images.len(), 5);
+    let (last, refused) = images.split_last().unwrap();
+    assert!(
+        refused
+            .iter()
+            .all(|i| matches!(i.target, FfiMarkdownLinkTarget::Blocked { .. }))
+    );
+    assert!(
+        matches!(&last.target, FfiMarkdownLinkTarget::Web { url } if url == "https://a.b/x.png")
+    );
     for bad_web in [
         "https:",
         "https://",

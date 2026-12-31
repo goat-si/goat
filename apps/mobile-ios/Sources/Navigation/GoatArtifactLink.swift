@@ -56,7 +56,8 @@ struct GoatArtifactLink: Sendable, Equatable {
     static func chipLabel(_ label: String, href: String) -> String {
         guard let link = GoatArtifactLink(href) else { return label }
         let known = KnownArtifacts.shared[link.artifactID]
-        return [known?.title ?? label, known.map { ArtifactsModel.kindLabel($0.kind) }, link.version.map { "v\($0)" }]
+        let words = label == href ? GoatL10n.sourceText("Artifact") : label
+        return [known?.title ?? words, known.map { ArtifactsModel.kindLabel($0.kind) }, link.version.map { "v\($0)" }]
             .compactMap { $0 }.joined(separator: " · ")
     }
 

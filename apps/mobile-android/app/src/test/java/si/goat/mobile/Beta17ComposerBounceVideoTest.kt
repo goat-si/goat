@@ -329,6 +329,16 @@ class Beta17ComposerBounceVideoTest {
     }
 
     @Test
+    fun aVideoPlaysOnlyFromAPathOrTheWeb() {
+        for (refused in listOf(
+            "[x](javascript:alert(1)/a.mp4)", "[x](file:///a.mp4)", "[x](file%3A///a.mp4)", "![x](file:///a.mp4)", "![x](data:video/mp4;base64,AA\u200BAA)",
+        )) assertEquals(listOf(MarkdownParagraphSegment.Text(refused)), splitMarkdownParagraphMedia(refused))
+        for (played in listOf("[x](clips/a.mp4)", "[x](https://a.b/c.mp4)", "![x](data:video/mp4;base64,AAAA)")) {
+            assertTrue(played, splitMarkdownParagraphMedia(played).single() is MarkdownParagraphSegment.Video)
+        }
+    }
+
+    @Test
     fun collectMarkdownImagesExcludesVideoEmbedsFromLightboxGallery() {
         val blocks = listOf(
             RichBlock.Paragraph(

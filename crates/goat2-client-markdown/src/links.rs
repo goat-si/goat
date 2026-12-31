@@ -191,7 +191,7 @@ fn codex_thread_target(rest: &str) -> LinkTarget {
 
 /// `packages/shared/src/artifactLinks.ts` `parseArtifactLinkHref`: `version` and `host` at most once each, and
 /// nothing else (vectors in `artifactLinks.vectors.json`). Read from the text as written, never cleaned up first.
-fn is_artifact_link(href: &str) -> bool {
+pub(crate) fn is_artifact_link(href: &str) -> bool {
     let Some(rest) = href.strip_prefix("goat-artifact://v1/") else {
         return false;
     };

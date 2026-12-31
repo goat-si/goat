@@ -578,6 +578,7 @@ final class LiveTF5iOSPerfOptTests: XCTestCase {
         BotStatusLinePlainLineCache.clear()
 
         _ = ThreadInlineMarkdownRenderer.attributedString(for: "**bold** `code`", palette: .light)
+        _ = InlineMarkdownParser.parseCached("**bold**")
         _ = MarkdownBlockParser.parseCached("# Heading\n\nParagraph")
         _ = goatBotPlainLine("**Plain** line `excerpt`")
         XCTAssertGreaterThan(ThreadInlineMarkdownRenderer.attributedCacheStats().count, 0)

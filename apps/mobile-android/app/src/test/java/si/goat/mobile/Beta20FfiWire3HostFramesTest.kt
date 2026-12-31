@@ -44,8 +44,8 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientItemParser
 import si.goat.mobile.core.rpc.PromptSuggestionFrameStore
 import si.goat.mobile.features.git.GitLiveSubscriptionStore
 import si.goat.mobile.features.prs.data.PullRequestLiveSubscriptionStore
-import si.goat.mobile.features.richcontent.markdown.openRustStreamingMarkdownSessionOrNull
-import si.goat.mobile.features.richcontent.markdown.parseRichMarkdownViaRustOrNull
+import si.goat.mobile.features.richcontent.media.MarkdownParagraphSegment
+import si.goat.mobile.features.richcontent.media.splitMarkdownParagraphMedia
 import si.goat.mobile.features.settings.SettingsLiveSubscriptionStore
 import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadFeedItem
@@ -424,8 +424,11 @@ class Beta20FfiWire3HostFramesTest {
 
         // 3. Markdown Rust seam preserves headless `uniffiStub` parity
         if (!DirectRichMarkdownUniFfi.IS_DIRECT_COMPILED) {
-            assertNull(parseRichMarkdownViaRustOrNull("# Hello"))
-            assertNull(openRustStreamingMarkdownSessionOrNull())
+            assertNull(DirectRichMarkdownUniFfi.parseRichMarkdownOrNull("# Hello"))
+            assertNull(DirectRichMarkdownUniFfi.openStreamingSessionOrNull())
+            for (media in listOf("a ![x](https://a.b/x.png)", "[x](https://a.b/c.mp4)")) {
+                assertEquals(listOf(MarkdownParagraphSegment.Text(media)), splitMarkdownParagraphMedia(media))
+            }
         }
     }
 

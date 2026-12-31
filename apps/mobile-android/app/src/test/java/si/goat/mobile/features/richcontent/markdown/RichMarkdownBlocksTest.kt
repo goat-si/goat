@@ -63,11 +63,6 @@ class RichMarkdownBlocksTest {
         assertEquals(listOf("A", "B"), table.header)
         assertEquals(listOf(listOf("1", "2")), table.rows)
     }
-
-    @Test
-    fun tableCellsHonourEscapedPipes() {
-        assertEquals(listOf("a|b", "c"), tableCells("| a\\|b | c |"))
-    }
 }
 
 class RichMarkdownInlineTest {

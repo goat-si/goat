@@ -1,24 +1,8 @@
 package si.goat.mobile.features.richcontent.markdown
 
-import si.goat.mobile.core.ffi.DirectRichMarkdownUniFfi
-
-/**
- * Linear-time markdown line and inline scanners plus direct Rust `markdown_ffi` entry seams
- * (`DirectRichMarkdownUniFfi`) with 100% deterministic headless `uniffiStub` parity.
- */
-
-internal fun parseRichMarkdownViaRustOrNull(
-    markdown: String,
-    options: RustRichMarkdownOptions = RustRichMarkdownOptions(),
-): RustRichMarkdownDocument? = DirectRichMarkdownUniFfi.parseRichMarkdownOrNull(markdown, options)
-
-internal fun openRustStreamingMarkdownSessionOrNull(): RustStreamingMarkdownSession? =
-    DirectRichMarkdownUniFfi.openStreamingSessionOrNull()
+/** Linear-time scans of single lines and names. Markdown itself is parsed by the Rust core. */
 
 internal val MARKDOWN_FENCE_OPEN = Regex("^ {0,3}+(\u0060{3,}+|~{3,}+)([^\\r\\n]*+)$")
-internal val MARKDOWN_FENCE_LINE = Regex("^ {0,3}+(\u0060{3,}+|~{3,}+)([^\\r\\n\u2028\u2029]*+)$")
-internal val MARKDOWN_BULLET = Regex("^ {0,3}+([-*+])[ \\t]++(.*+)$")
-internal val MARKDOWN_ORDERED = Regex("^ {0,3}+(\\d{1,9}+)[.)][ \\t]++(.*+)$")
 internal val MARKDOWN_TABLE_DIVIDER =
     Regex("^ {0,3}+\\|?+[ \\t]*+:?+-++:?+[ \\t]*+(?:\\|[ \\t]*+:?+-++:?+[ \\t]*+)*+\\|?+[ \\t]*+$")
 
@@ -98,131 +82,7 @@ private fun findSubsequence(text: CharSequence, target: String, from: Int): Int 
     return -1
 }
 
-private fun isAsciiLetter(c: Char) = c in 'a'..'z' || c in 'A'..'Z'
-
-internal class HtmlTagOrCommentScanner(private val text: CharSequence) {
-    private val n = text.length
-    private val tagEnd = IntArray(n + 1)
-    private val commentClose = NextIndexOf(text, "-->")
-    private val doubleQuote = NextIndexOf(text, "\"")
-    private val singleQuote = NextIndexOf(text, "'")
-
-    fun find(from: Int): IntRange? {
-        var i = maxOf(from, 0)
-        while (i < n) {
-            if (text[i] == '<') matchAt(i)?.let { return i..it }
-            i++
-        }
-        return null
-    }
-
-    private fun matchAt(i: Int): Int? {
-        if (i + 3 < n && text[i + 1] == '!' && text[i + 2] == '-' && text[i + 3] == '-') {
-            val close = commentClose.from(i + 4)
-            if (close >= 0) return close + 2
-        }
-        var j = i + 1
-        if (j < n && text[j] == '/') j++
-        if (j >= n || !isAsciiLetter(text[j])) return null
-        return scanTagFrom(j + 1).takeIf { it >= 0 }
-    }
-
-    private fun scanTagFrom(start: Int): Int {
-        val visited = ArrayList<Int>()
-        var q = start
-        var result: Int
-        while (true) {
-            if (q >= n) { result = -1; break }
-            val known = tagEnd[q]
-            if (known != 0) { result = if (known < 0) -1 else known - 1; break }
-            visited += q
-            when (text[q]) {
-                '>' -> { result = q; break }
-                '"', '\'' -> {
-                    val close = (if (text[q] == '"') doubleQuote else singleQuote).from(q + 1)
-                    if (close < 0) { result = -1; break }
-                    q = close + 1
-                }
-                else -> q++
-            }
-        }
-        val mark = if (result < 0) -1 else result + 1
-        for (v in visited) tagEnd[v] = mark
-        return result
-    }
-}
-
-internal fun stripHtmlTags(text: CharSequence): String {
-    val out = StringBuilder(text.length)
-    var i = 0
-    val n = text.length
-    while (i < n) {
-        if (text[i] == '<') {
-            var close = i + 1
-            while (close < n && text[close] != '>') close++
-            if (close >= n) { out.append(text, i, n); return out.toString() }
-            i = close + 1
-        } else { out.append(text[i]); i++ }
-    }
-    return out.toString()
-}
-
-internal class MarkdownImageSpan(val range: IntRange, val alt: String, val url: String, val title: String)
-
 private fun isRegexSpace(c: Char) = c == ' ' || c == '\t' || c == '\n' || c == '\u000B' || c == '\u000C' || c == '\r'
-
-internal fun findMarkdownImageSpans(text: CharSequence): List<MarkdownImageSpan> {
-    val n = text.length
-    if ((0 until n - 1).none { text[it] == '!' && text[it + 1] == '[' }) return emptyList()
-    val nextBracket = IntArray(n + 1).apply { this[n] = -1 }
-    val nextAngle = IntArray(n + 1).apply { this[n] = -1 }
-    val nextQuote = IntArray(n + 1).apply { this[n] = -1 }
-    val nextNonSpace = IntArray(n + 1).apply { this[n] = n }
-    val nextStop = IntArray(n + 1).apply { this[n] = n }
-    for (k in n - 1 downTo 0) {
-        val c = text[k]
-        nextBracket[k] = if (c == ']') k else nextBracket[k + 1]
-        nextAngle[k] = if (c == '>') k else nextAngle[k + 1]
-        nextQuote[k] = if (c == '"') k else nextQuote[k + 1]
-        nextNonSpace[k] = if (!isRegexSpace(c)) k else nextNonSpace[k + 1]
-        nextStop[k] = if (c == ')' || isRegexSpace(c)) k else nextStop[k + 1]
-    }
-    fun closeAfterUrl(q: Int): Pair<Int, String>? {
-        if (q < n && isRegexSpace(text[q])) {
-            val q1 = nextNonSpace[q]
-            if (q1 < n && text[q1] == '"') {
-                val c = nextQuote[q1 + 1]
-                if (c >= 0) {
-                    val q3 = nextNonSpace[c + 1]
-                    if (q3 < n && text[q3] == ')') return q3 to text.subSequence(q1 + 1, c).toString()
-                }
-            }
-        }
-        val q4 = nextNonSpace[q]
-        return if (q4 < n && text[q4] == ')') q4 to "" else null
-    }
-    val spans = ArrayList<MarkdownImageSpan>()
-    var i = 0
-    while (i < n - 1) {
-        if (text[i] != '!' || text[i + 1] != '[') { i++; continue }
-        val bracket = nextBracket[i + 2]
-        if (bracket < 0) break
-        if (bracket + 1 >= n || text[bracket + 1] != '(') { i++; continue }
-        val p2 = nextNonSpace[bracket + 2]
-        var found: MarkdownImageSpan? = null
-        if (p2 < n && text[p2] == '<') {
-            val g = nextAngle[p2 + 1]
-            if (g >= 0) closeAfterUrl(g + 1)?.let { (end, title) -> found = MarkdownImageSpan(i..end, text.subSequence(i + 2, bracket).toString(), text.subSequence(p2, g + 1).toString(), title) }
-        }
-        if (found == null && p2 < n && text[p2] != ')' && !isRegexSpace(text[p2])) {
-            val r = nextStop[p2]
-            closeAfterUrl(r)?.let { (end, title) -> found = MarkdownImageSpan(i..end, text.subSequence(i + 2, bracket).toString(), text.subSequence(p2, r).toString(), title) }
-        }
-        val match = found
-        if (match != null) { spans += match; i = match.range.last + 1 } else i++
-    }
-    return spans
-}
 
 internal fun findSvgOpenTagAttributes(text: CharSequence): String? {
     val n = text.length
@@ -289,43 +149,6 @@ internal fun removeTrailingDotsAndSpaces(text: String): String {
     var start = end
     while (start > 0 && (text[start - 1] == '.' || text[start - 1] == ' ')) start--
     return if (start == end) text else text.substring(0, start) + text.substring(end)
-}
-
-internal fun isThematicBreakLine(line: CharSequence): Boolean {
-    val n = line.length
-    var i = 0
-    while (i < n && i < 3 && line[i] == ' ') i++
-    if (i >= n) return false
-    val mark = line[i]
-    if (mark != '*' && mark != '-' && mark != '_') return false
-    var count = 0
-    for (k in i until n) if (line[k] == mark) count++ else if (!isSpaceOrTab(line[k])) return false
-    return count >= 3
-}
-
-internal val DETAILS_OPEN_PREFIX = Regex("""<details\b""", RegexOption.IGNORE_CASE)
-
-internal fun openDetailsTagEnd(text: CharSequence, allowIndent: Boolean): Int {
-    val n = text.length
-    var i = 0
-    if (allowIndent) while (i < n && i < 3 && text[i] == ' ') i++
-    if (i >= n || text[i] != '<') return -1
-    val prefix = DETAILS_OPEN_PREFIX.matchAt(text, i) ?: return -1
-    var q = prefix.range.last + 1
-    while (q < n) {
-        when (text[q]) {
-            '>' -> return q + 1
-            '"', '\'' -> {
-                val quote = text[q]
-                var close = q + 1
-                while (close < n && text[close] != quote) close++
-                if (close >= n) return -1
-                q = close + 1
-            }
-            else -> q++
-        }
-    }
-    return -1
 }
 
 private fun isLetterMarkOrNumber(cp: Int): Boolean = when (Character.getType(cp)) {

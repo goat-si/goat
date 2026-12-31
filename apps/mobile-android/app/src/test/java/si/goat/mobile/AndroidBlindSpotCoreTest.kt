@@ -30,8 +30,6 @@ import si.goat.mobile.features.richcontent.markdown.RichBlock
 import si.goat.mobile.features.richcontent.markdown.TableColumnAlignment
 import si.goat.mobile.features.richcontent.markdown.inlineMarkdown
 import si.goat.mobile.features.richcontent.markdown.parseRichBlocks
-import si.goat.mobile.features.richcontent.markdown.parseTableAlignments
-import si.goat.mobile.features.richcontent.markdown.tableCells
 import si.goat.mobile.app.GoatAndroidLifecycleDriver
 import si.goat.mobile.app.GoatLifecycleParticipant
 import si.goat.mobile.app.ProcessAppState
@@ -275,22 +273,6 @@ class AndroidBlindSpotCoreTest {
     // -------------------------------------------------------------------------
 
     @Test
-    fun markdownTableCellsPreserveBacktickPipesAndBackslashesAndAlignments() {
-        assertEquals(
-            listOf("`string | number`", "C:\\Users\\me", "a|b"),
-            tableCells("| `string | number` | C:\\Users\\me | a\\|b |"),
-        )
-        // Unclosed / escaped backticks and even backslash runs before '|' must not swallow columns.
-        assertEquals(listOf("`", "a", "b"), tableCells("| ` | a | b |"))
-        assertEquals(listOf("\\`", "a", "b"), tableCells("| \\` | a | b |"))
-        assertEquals(listOf("C:\\\\", "next"), tableCells("|C:\\\\|next|"))
-        assertEquals(
-            listOf(TableColumnAlignment.START, TableColumnAlignment.CENTER, TableColumnAlignment.END, TableColumnAlignment.START),
-            parseTableAlignments("|:---|:---:|---:|---|"),
-        )
-    }
-
-    @Test
     fun markdownParagraphImmediatelyFollowedByTableParsesTableWithAlignments() {
         val md = "요약입니다:\n| 항목 | 값 |\n|:---|---:|\n| 상태 | 완료 |"
         val blocks = parseRichBlocks(md)
@@ -323,7 +305,7 @@ class AndroidBlindSpotCoreTest {
         // **A****B**
         val dbl = inlineMarkdown("**A****B**", colors)
         assertEquals("AB", dbl.text)
-        assertEquals(2, dbl.spanStyles.count { it.item.fontWeight == FontWeight.SemiBold })
+        assertEquals(listOf(0, 1), dbl.text.indices.filter { i -> dbl.spanStyles.any { it.item.fontWeight == FontWeight.SemiBold && i in it.start until it.end } })
 
         // ***강조***가 (genuine bold+italic followed by Korean particle)
         val tri = inlineMarkdown("***강조***가 필요하다", colors)

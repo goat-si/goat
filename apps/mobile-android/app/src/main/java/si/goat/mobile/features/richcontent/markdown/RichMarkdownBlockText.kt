@@ -2,8 +2,6 @@ package si.goat.mobile.features.richcontent.markdown
 
 import androidx.compose.runtime.Immutable
 
-private val ALERT_MARKER = Regex("""^\[!([A-Za-z]+)][ \t]*$""")
-
 /** GitHub alert of a quote (`[!NOTE]` and its siblings). GitHub shows these titles in English in every language. */
 enum class MarkdownAlertKind(val title: String) {
     NOTE("Note"),
@@ -15,9 +13,6 @@ enum class MarkdownAlertKind(val title: String) {
 
     companion object {
         fun fromName(name: String?): MarkdownAlertKind? = entries.firstOrNull { it.name.equals(name?.trim(), ignoreCase = true) }
-
-        /** The alert a quote's first line opens, or null for a line of ordinary text. */
-        fun fromMarkerLine(line: String): MarkdownAlertKind? = ALERT_MARKER.matchEntire(line.trim())?.let { fromName(it.groupValues[1]) }
     }
 }
 

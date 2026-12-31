@@ -471,14 +471,14 @@ class Beta23MarkdownMathMermaidTest {
     @Test
     fun jvmParserNestsBlocksAtTheirOwnSourceOffsets() {
         val source = "1. one\n\n   ```kt\n   a\n\n   b\n   ```\n2. two\n   more\n  lazy\nafter"
-        val blocks = parseRichBlocks(source)
-        val list = blocks[0] as RichBlock.ListBlock
+        val list = parseRichBlocks(source).single() as RichBlock.ListBlock
         assertEquals(2, list.items.size)
-        val fence = list.items[0].blocks[1] as RichBlock.Fence
+        val (one, code) = list.items[0].blocks.also { assertEquals(2, it.size) }
+        assertEquals("one", (one as RichBlock.Paragraph).text)
+        val fence = code as RichBlock.Fence
         assertEquals("a\n\nb", fence.code)
         assertEquals(source.indexOf("```kt"), fence.sourceOffset)
-        assertEquals("two\nmore\nlazy", (list.items[1].blocks.single() as RichBlock.Paragraph).text)
-        assertEquals("after", (blocks[1] as RichBlock.Paragraph).text)
+        assertEquals("two\nmore\nlazy\nafter", (list.items[1].blocks.single() as RichBlock.Paragraph).text)
         assertEquals(listOf(true, false, null), (parseRichBlocks("- [x] a\n- [ ] b\n- c").single() as RichBlock.ListBlock).items.map { it.checked })
     }
 
@@ -605,6 +605,11 @@ class Beta23MarkdownRenderTest {
     @Test
     fun rm17_aReferenceLinkIsDrawnAsItsText() {
         assertEquals(listOf("문서"), draw("[문서][1]\n\n[1]: https://goat.si/docs").texts.map { it.text })
+    }
+
+    @Test
+    fun aFoldWithoutASummaryIsCalledDetails() {
+        for (fold in listOf("<details>\n\nBody text\n</details>", "<details><summary>   </summary>Body</details>")) draw(fold).text("Details")
     }
 
     @Test

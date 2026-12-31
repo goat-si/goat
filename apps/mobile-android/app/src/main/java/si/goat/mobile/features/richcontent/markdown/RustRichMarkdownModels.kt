@@ -122,6 +122,14 @@ internal data class RustRichMarkdownDocument(
     val blocks: List<RustRichMarkdownBlock>,
 )
 
+/** An image as written. [source] is not checked for safety. */
+internal data class RustMarkdownImage(val source: String, val alt: String, val title: String?, val span: RustMarkdownSpan)
+
+/** A stretch of text, or one top-level fold. */
+internal data class RustMarkdownDetailsPart(val span: RustMarkdownSpan, val fold: RustMarkdownDetailsFold?)
+
+internal data class RustMarkdownDetailsFold(val summary: String?, val open: Boolean, val body: RustMarkdownSpan)
+
 /** Abstraction over Rust `StreamingMarkdownSession` (`LANE-RS-7`) for streaming assistant feeds. */
 internal interface RustStreamingMarkdownSession {
     fun appendDelta(chunk: String)

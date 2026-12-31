@@ -59,8 +59,13 @@ enum ThreadMarkdownStandaloneVideoParser {
     /// Parses a paragraph consisting solely of a single playable video link (`[label](clip.mp4)`)
     /// or bare/angle-bracketed video URL (`https://.../clip.mp4` / `<https://.../clip.mp4>`).
     /// Links carrying a `#L<n>` line anchor stay file links, matching RN `markdownMedia.ts:57`.
+    /// Nil without the Rust core, which reads links.
     static func video(in paragraph: String) -> ThreadMarkdownImage? {
-        MarkdownQuickLook.mayBeLoneLink(paragraph) ? uncheckedVideo(in: paragraph) : nil
+        #if canImport(GoatClientCore)
+        return MarkdownQuickLook.mayBeLoneLink(paragraph) ? uncheckedVideo(in: paragraph) : nil
+        #else
+        return nil
+        #endif
     }
 
     /// Without the quick look, for the test that it refuses nothing.
@@ -107,6 +112,7 @@ enum ThreadMarkdownStandaloneVideoParser {
     }
 
     private static func isPlayableVideoDestination(_ destination: String) -> Bool {
+        if case .blocked = RustRichMarkdownBridge.classifyMarkdownLink(destination) { return false }
         if let url = URL(string: destination),
            let scheme = url.scheme?.lowercased(),
            (scheme == "https" || scheme == "http"),

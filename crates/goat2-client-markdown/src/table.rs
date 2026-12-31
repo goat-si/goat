@@ -164,6 +164,16 @@ mod tests {
         assert_eq!(split_row(b"a|b").len(), 2);
         assert_eq!(split_row(b"| a |").len(), 1);
         assert_eq!(split_row(b"| a | |").len(), 2);
+        let cells_of = |row: &str| -> Vec<String> {
+            split_row(row.as_bytes())
+                .into_iter()
+                .map(|(s, e)| row[s..e].to_string())
+                .collect()
+        };
+        assert_eq!(cells_of("| \x60 | a | b |"), ["\x60", "a", "b"]);
+        assert_eq!(cells_of("| \\\x60 | a | b |"), ["\\\x60", "a", "b"]);
+        assert_eq!(cells_of("|C:\\\\|next|"), ["C:\\\\", "next"]);
+        assert_eq!(cells_of("| C:\\Users\\me | a |"), ["C:\\Users\\me", "a"]);
         assert_eq!(
             delimiter_row(b"|:--|:-:|--:|---|", false),
             Some(vec![

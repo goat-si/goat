@@ -217,13 +217,14 @@ final class Build18InlineLinkFileIconsTests: XCTestCase {
 
     func testFileLinksProduceInlineFileIconAttachmentsAndPreserveLinkMenus() throws {
         let markdown = """
-        Inspect [foo.swift](file:///repo/Sources/foo.swift#L10), \
+        Inspect [foo.swift](Sources/foo.swift#L10), \
         [bar.ts](apps/mobile/src/bar.ts:10), \
         [main.rs](crates/host/src/main.rs), \
         [AGENTS.md](AGENTS.md), \
         [Dockerfile](Dockerfile), \
         and [foo.kt](foo.kt:42).
         """
+        XCTAssertEqual(InlineMarkdownParser.parse("[x](file:///repo/foo.swift)"), [.text("x")])
         let entries = proseEntries(for: markdown)
         let built = ThreadMarkdownProseGroupBuilder.buildProseResult(
             entries: entries,
@@ -241,7 +242,7 @@ final class Build18InlineLinkFileIconsTests: XCTestCase {
         guard attachments.count == 6 else { return }
 
         let expectedHrefs = [
-            "file:///repo/Sources/foo.swift#L10",
+            "Sources/foo.swift#L10",
             "apps/mobile/src/bar.ts:10",
             "crates/host/src/main.rs",
             "AGENTS.md",
@@ -261,7 +262,7 @@ final class Build18InlineLinkFileIconsTests: XCTestCase {
         let swiftLoc = NSRange(swiftRange, in: text).location
         XCTAssertEqual(
             (built.attributedString.attribute(.link, at: swiftLoc, effectiveRange: nil) as? URL)?.absoluteString,
-            "file:///repo/Sources/foo.swift#L10"
+            "Sources/foo.swift#L10"
         )
         XCTAssertNil(
             built.attributedString.attribute(.underlineStyle, at: swiftLoc, effectiveRange: nil),

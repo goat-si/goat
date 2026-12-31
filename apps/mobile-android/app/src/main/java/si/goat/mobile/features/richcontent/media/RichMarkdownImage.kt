@@ -80,7 +80,7 @@ fun RichMarkdownImage(
     gallery: List<MarkdownImageRef> = listOf(image),
 ) {
     val scope = LocalRichContentScope.current
-    if (isMarkdownVideoSource(image.source)) {
+    if (isMarkdownVideoSource(image.source) && isAllowedMarkdownVideoHref(image.source)) {
         ThreadInlineMarkdownVideoCard(
             source = image.source,
             label = image.alt.trim().ifEmpty {

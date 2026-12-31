@@ -414,6 +414,9 @@ final class Build18ComposerBounceVideoTests: XCTestCase {
         } else {
             XCTFail("Expected standalone video paragraph to split into .images video segment")
         }
+        for address in ["file:///etc/clip.mp4", "file%3A///etc/clip.mp4", "javascript:alert/clip.mp4"] {
+            XCTAssertNil(ThreadMarkdownStandaloneVideoParser.video(in: "[demo](\(address))"), address)
+        }
     }
 
     func testVideoAttachmentCapabilitiesStagingAndMimeNormalization() throws {

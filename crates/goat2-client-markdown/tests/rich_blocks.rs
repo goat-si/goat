@@ -348,6 +348,38 @@ fn rich_parser_stays_linear_on_adversarial_inputs() {
         max_depth <= 17,
         "details depth must stay capped: {max_depth}"
     );
+
+    for hostile in ["<", "<a", "<!--", "<a \"", "<a '\""] {
+        let filler = hostile.repeat(200_000 / hostile.len());
+        for doc in [
+            format!("<details>{filler}"),
+            format!("<details><summary>{filler}</summary>x</details>"),
+        ] {
+            assert!(!parse_rich(&doc).blocks.is_empty());
+        }
+    }
+    assert!(
+        !parse_rich(&format!("<details {}", "\"a\" ".repeat(50_000)))
+            .blocks
+            .is_empty()
+    );
+    let quoted = parse_rich("<details title=\"a > b\">x</details>");
+    assert_eq!(quoted.blocks.len(), 1);
+    assert!(matches!(
+        quoted.blocks[0].nodes[0].kind,
+        RichNodeKind::Details { .. }
+    ));
+
+    let escaped = parse_rich("$$\na\n\\$$");
+    assert_eq!(escaped.blocks.len(), 1);
+    assert!(matches!(
+        escaped.blocks[0].nodes[0].kind,
+        RichNodeKind::Paragraph { .. }
+    ));
+    let closed = parse_rich("$$\na\n\\$$\nb\n$$");
+    assert!(
+        matches!(&closed.blocks[0].nodes[0].kind, RichNodeKind::MathBlock { tex, .. } if tex == "a\n\\$$\nb")
+    );
 }
 
 #[test]

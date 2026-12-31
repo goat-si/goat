@@ -1085,25 +1085,21 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         val boldWithCode = inlineMarkdown("**bold `code ** inside` still bold**", colors)
         assertEquals("bold code ** inside still bold", boldWithCode.text)
         val boldSpans = boldWithCode.spanStyles.filter { it.item.fontWeight == FontWeight.SemiBold }
-        assertTrue("Outer **bold** must wrap the entire span across backtick code", boldSpans.any {
-            boldWithCode.text.substring(it.start, it.end) == "bold code ** inside still bold"
-        })
+        assertEquals("Outer **bold** must wrap the entire span across backtick code", boldWithCode.text.indices.toList(),
+            boldWithCode.text.indices.filter { i -> boldSpans.any { i in it.start until it.end } })
         val codeSpans = boldWithCode.spanStyles.filter { it.item.fontFamily == FontFamily.Monospace }
         assertEquals("code ** inside", codeSpans.single().let { boldWithCode.text.substring(it.start, it.end) })
 
         val emWithCode = inlineMarkdown("*em `a*b` end*", colors)
         assertEquals("em a*b end", emWithCode.text)
         val emSpans = emWithCode.spanStyles.filter { it.item.fontStyle == FontStyle.Italic }
-        assertTrue("Outer *em* must wrap across `a*b`", emSpans.any {
-            emWithCode.text.substring(it.start, it.end) == "em a*b end"
-        })
+        assertEquals("Outer *em* must wrap across `a*b`", emWithCode.text.indices.toList(),
+            emWithCode.text.indices.filter { i -> emSpans.any { i in it.start until it.end } })
 
         val strikeWithCode = inlineMarkdown("~~old `a~~b` text~~", colors)
         assertEquals("old a~~b text", strikeWithCode.text)
-        assertTrue(strikeWithCode.spanStyles.any {
-            it.item.textDecoration == TextDecoration.LineThrough &&
-                strikeWithCode.text.substring(it.start, it.end) == "old a~~b text"
-        })
+        val strikeSpans = strikeWithCode.spanStyles.filter { it.item.textDecoration == TextDecoration.LineThrough }
+        assertEquals(strikeWithCode.text.indices.toList(), strikeWithCode.text.indices.filter { i -> strikeSpans.any { i in it.start until it.end } })
 
         val doubleBacktick = inlineMarkdown("Use ``code with ` tick`` here", colors)
         assertEquals("Use code with ` tick here", doubleBacktick.text)

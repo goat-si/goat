@@ -73,6 +73,10 @@ final class ArtifactLinkTests: XCTestCase {
         let other = "art_" + String(repeating: "ab", count: 16)
         let link = "goat-artifact://v1/" + other
         XCTAssertEqual(GoatArtifactLink.chipLabel("an old title", href: link), "an old title")
+        XCTAssertEqual(
+            RustRichMarkdownBridge.parseInlineSpansCached("See [](\(link))."),
+            [.text("See "), .threadReference(label: GoatL10n.sourceText("Artifact"), urlString: link), .text(".")]
+        )
         XCTAssertEqual(GoatArtifactLink.chipSymbol(href: link), "doc.text")
         KnownArtifacts.shared.remember([ArtifactRecord(
             artifactId: other, title: "Release plan", kind: "html", latestVersion: 2, latestVersionId: "v2", updatedAt: .now, createdAt: .now

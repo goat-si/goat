@@ -1567,7 +1567,7 @@ class Beta25BotsConnectorsInboxTest {
         }
         live.client = LiveGoatCoreClient(
             penChannel = PenChannel.DEV, bridge = live.bridge, secretStore = store,
-            ioDispatcher = UnconfinedTestDispatcher(testScheduler), applicationContext = context,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler), applicationContext = oneVaultContext(),
             penHttpExecute = { request, bytes ->
                 val (status, body) = live.answer(request.optString("method", "GET"), request.optString("path"), bytes?.toString(Charsets.UTF_8))
                 request.optString("sinkPath").takeIf { it.isNotBlank() }?.let { File(it).writeText(body) }

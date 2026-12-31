@@ -17,8 +17,7 @@ class ThreadFenceTest {
     }
 
     @Test fun invalidOpenersRemainProse() {
-        for (line in listOf("    ```js", "\t```js", "``` a`b", "  ~~")) {
-            assertTrue(line, parseMarkdownBlocks(line).single() is MarkdownBlock.Paragraph)
-        }
+        for (line in listOf("``` a`b", "  ~~")) assertTrue(line, parseMarkdownBlocks(line).single() is MarkdownBlock.Paragraph)
+        for (line in listOf("    ```js", "\t```js")) assertEquals(line, listOf(MarkdownBlock.CodeBlock(null, "```js")), parseMarkdownBlocks(line))
     }
 }

@@ -51,14 +51,14 @@ class ThreadViewModelAndParserTest {
         """.trimIndent()
 
         val blocks = parseMarkdownBlocks(raw)
-        assertEquals(4, blocks.size)
-        assertTrue(blocks[0] is MarkdownBlock.Heading)
-        assertEquals("Summary", (blocks[0] as MarkdownBlock.Heading).text)
-        assertTrue(blocks[1] is MarkdownBlock.Bullet)
-        assertTrue(blocks[2] is MarkdownBlock.Paragraph)
-        val code = blocks[3] as MarkdownBlock.CodeBlock
-        assertEquals("kotlin", code.language)
-        assertEquals("val ok = true", code.code)
+        assertEquals(
+            listOf(
+                MarkdownBlock.Heading("Summary", 2),
+                MarkdownBlock.Bullet("Checked `GoatTokens.kt`\nVisit https://github.com/goat-si/goat"),
+                MarkdownBlock.CodeBlock("kotlin", "val ok = true"),
+            ),
+            blocks,
+        )
 
         // Unclosed streaming code fence parses without throwing
         val streamingBlocks = parseMarkdownBlocks("```bash\n./gradlew check")

@@ -18,9 +18,6 @@ import si.goat.mobile.navigation.GoatDeepLink
 
 private val TASK_CHECKBOX_PREFIX = Regex("""^\[[ xX]\][ \t]*""")
 private val SETEXT_UNDERLINE = Regex("""^ {0,3}(?:=+|-+)[ \t]*$""")
-private val DETAILS_SUMMARY_BLOCK = Regex("""^\s*<summary\b[^>]*>[\s\S]*?</summary\s*>""", RegexOption.IGNORE_CASE)
-private val DETAILS_CLOSE_SUFFIX = Regex("""</details\s*>\s*$""", RegexOption.IGNORE_CASE)
-
 /**
  * Canonical bridge to Rust `markdown_ffi` (`LANE-RS-7`: `parse_rich_markdown_with_options`,
  * `default_rich_markdown_options`, and `StreamingMarkdownSession`).
@@ -93,15 +90,28 @@ internal object RustRichMarkdownBridge {
         return null
     }
 
-    fun parseInlineToAnnotatedStringOrNull(
+    /** [text] as styled inline text. Without the Rust core it is plain, without links. */
+    fun parseInlineToAnnotatedString(
         text: String,
         colors: InlineMarkdownColors,
         allowFileLinks: Boolean,
         canOpenAppLink: (GoatDeepLink) -> Boolean,
         canOpenThreadLink: (String) -> Boolean,
         mathEnabled: Boolean,
-    ): AnnotatedString? {
-        val doc = parseRichMarkdownOrNull(
+    ): AnnotatedString {
+        val builder = AnnotatedString.Builder()
+        val paragraphs = inlineParagraphs(text, mathEnabled)
+        if (paragraphs == null) builder.append(InlineMarkScanner.guardingEscapes(text))
+        paragraphs?.forEachIndexed { index, paragraph ->
+            if (index > 0) builder.append("\n\n")
+            appendRustRichText(builder, paragraph, colors, allowFileLinks, canOpenAppLink, canOpenThreadLink, mathEnabled)
+        }
+        return builder.toAnnotatedString().withInlineMarks(colors.markLook)
+    }
+
+    /** The paragraphs of [text]. A text that reads as another block (`1. a` in a table cell) is one paragraph, as written. */
+    private fun inlineParagraphs(text: String, mathEnabled: Boolean): List<RustRichMarkdownText>? {
+        val document = parseRichMarkdownOrNull(
             markdown = text,
             options = RustRichMarkdownOptions(
                 maskFrontmatter = false,
@@ -110,15 +120,13 @@ internal object RustRichMarkdownBridge {
                 enableGithubAlerts = false,
             ),
         ) ?: return null
-        if (doc.blocks.isEmpty()) return AnnotatedString("")
-        val builder = AnnotatedString.Builder()
-        for ((idx, block) in doc.blocks.withIndex()) {
-            if (block.nodes.size != 1) return null
-            val kind = block.nodes[0].kind as? RustRichMarkdownNodeKind.Paragraph ?: return null
-            if (idx > 0) builder.append("\n\n")
-            appendRustRichText(builder, kind.text, colors, allowFileLinks, canOpenAppLink, canOpenThreadLink, mathEnabled)
-        }
-        return builder.toAnnotatedString().withInlineMarks(colors.markLook)
+        val paragraphs = document.blocks.map { (it.nodes.singleOrNull()?.kind as? RustRichMarkdownNodeKind.Paragraph)?.text }
+        if (null !in paragraphs) return paragraphs.filterNotNull()
+        val inline = DirectRichMarkdownUniFfi.parseInlineOrNull(InlineMarkScanner.guardingEscapes(text), mathEnabled) ?: return null
+        val span = RustMarkdownSpan()
+        val node = RustRichMarkdownBlockNode(null, 0, span, RustRichMarkdownNodeKind.Paragraph(inline))
+        val restored = RustRichMarkdownDocument(listOf(RustRichMarkdownBlock(0, span, listOf(node)))).restoringEscapesInCode()
+        return listOf((restored.blocks[0].nodes[0].kind as RustRichMarkdownNodeKind.Paragraph).text)
     }
 
     /** [richText] of the document parse as styled text, with the same links, chips and formulas as [inlineMarkdown]. */
@@ -286,14 +294,8 @@ internal object RustRichMarkdownBridge {
         return if (sliced.isBlank()) richText.text else sliced.trimEnd('\r', '\n')
     }
 
-    private fun extractDetailsInnerBody(fullSlice: String): String {
-        if (fullSlice.isEmpty()) return ""
-        val openEnd = openDetailsTagEnd(fullSlice, allowIndent = true)
-        if (openEnd < 0) return fullSlice
-        var body = fullSlice.substring(openEnd)
-        DETAILS_SUMMARY_BLOCK.find(body)?.let { body = body.substring(it.value.length) }
-        return body.replaceFirst(DETAILS_CLOSE_SUFFIX, "")
-    }
+    private fun extractDetailsInnerBody(fullSlice: String): String =
+        (splitMarkdownDetails(fullSlice).firstOrNull() as? MarkdownDetailsSegment.Details)?.body ?: fullSlice
 
     private fun lineStartOffset(source: String, offset: Int): Int {
         if (source.isEmpty()) return 0

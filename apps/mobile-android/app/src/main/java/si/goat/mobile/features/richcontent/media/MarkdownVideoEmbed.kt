@@ -37,6 +37,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
 import java.util.Locale
+import si.goat.mobile.core.ffi.DirectRichMarkdownUniFfi
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.threads.attach.inferVideoMimeType
@@ -124,6 +125,9 @@ internal fun isAllowedMarkdownVideoHref(source: String, explicitMimeType: String
     if (trimmed.isEmpty()) return false
     if (trimmed.any { it.code < 0x20 || it.code == 0x7F }) return false
     if ('\\' in trimmed) return false
+    val isVideoData = trimmed.startsWith("data:video/", ignoreCase = true)
+    val isRefused = if (isVideoData) trimmed.any { it.code > 0x7E } else DirectRichMarkdownUniFfi.isDangerousAddress(trimmed)
+    if (isRefused) return false
 
     val hasExplicitVideoMime = explicitMimeType?.trim()?.lowercase(Locale.US)
         ?.let { it.startsWith("video/") && it != "video/mp2t" && it != "video/vnd.dlna.mpeg-tts" } == true
@@ -136,7 +140,7 @@ internal fun isAllowedMarkdownVideoHref(source: String, explicitMimeType: String
     val colonIdx = trimmed.indexOf(':')
     val slashIdx = trimmed.indexOf('/')
     if (colonIdx >= 0 && (slashIdx < 0 || colonIdx < slashIdx)) {
-        return trimmed.startsWith("data:video/", ignoreCase = true)
+        return isVideoData
     }
 
     val cleanPath = trimmed.substringBefore('?').substringBefore('#')
@@ -152,15 +156,19 @@ internal fun isAllowedMarkdownVideoHref(source: String, explicitMimeType: String
  * - Standalone `[label](clip.mp4)` or standalone bare `https://.../clip.mp4` -> [MarkdownParagraphSegment.Video]
  * - Inline `[label](clip.mp4)` mixed with prose stays [MarkdownParagraphSegment.Text] (clickable link)
  * - Inline backtick code spans are skipped so literal examples are never promoted to players.
+ * - Without the Rust core everything is text, so nothing loads.
  */
 fun splitMarkdownParagraphMedia(paragraph: String): List<MarkdownParagraphSegment> {
     if (paragraph.isEmpty()) return emptyList()
+    if (!DirectRichMarkdownUniFfi.isAvailable) return listOf(MarkdownParagraphSegment.Text(paragraph))
     val matches = mutableListOf<ParagraphMediaMatch>()
 
     // 1. Collect Markdown `![alt](src)` matches (already skips escaped chars and backtick code spans).
     for (img in parseMarkdownImageMatches(paragraph)) {
         val src = unwrapAngleSource(img.ref.source)
-        val segment = if (isMarkdownVideoSource(src)) {
+        val isVideo = isMarkdownVideoSource(src)
+        if (isVideo && !isAllowedMarkdownVideoHref(src)) continue
+        val segment = if (isVideo) {
             MarkdownParagraphSegment.Video(
                 source = src,
                 label = img.ref.alt.trim().ifEmpty {
@@ -233,7 +241,7 @@ private fun tryParseStandaloneVideoLink(trimmed: String): MarkdownParagraphSegme
     // Case A: Bare standalone direct video URL (`https://.../clip.mp4` or `<https://.../clip.mp4>`).
     if (!trimmed.any { it.isWhitespace() }) {
         val candidate = unwrapAngleSource(trimmed)
-        if (isDirectRemoteVideoUrl(candidate) && isMarkdownVideoSource(candidate)) {
+        if (isDirectRemoteVideoUrl(candidate) && isAllowedMarkdownVideoHref(candidate)) {
             return MarkdownParagraphSegment.Video(
                 source = candidate,
                 label = videoFileNameFromSource(candidate),
@@ -252,7 +260,7 @@ private fun tryParseStandaloneVideoLink(trimmed: String): MarkdownParagraphSegme
     if (parsedLink.closeParenIndex != trimmed.lastIndex) return null
     val label = trimmed.substring(1, closeBracket).trim()
     val href = parsedLink.href
-    if (!isMarkdownVideoSource(href)) return null
+    if (!isMarkdownVideoSource(href) || !isAllowedMarkdownVideoHref(href)) return null
     return MarkdownParagraphSegment.Video(
         source = href,
         label = label.ifEmpty { videoFileNameFromSource(href) },

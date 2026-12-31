@@ -1,6 +1,7 @@
 package si.goat.mobile.core.ffi
 
 import expo.modules.goatpenrs.core.FfiMarkdownAlignment
+import expo.modules.goatpenrs.core.FfiMarkdownBlockedReason
 import expo.modules.goatpenrs.core.FfiMarkdownLink
 import expo.modules.goatpenrs.core.FfiMarkdownLinkKind
 import expo.modules.goatpenrs.core.FfiMarkdownLinkTarget
@@ -16,7 +17,14 @@ import expo.modules.goatpenrs.core.FfiRichMarkdownRunKind
 import expo.modules.goatpenrs.core.FfiRichMarkdownTableCell
 import expo.modules.goatpenrs.core.FfiRichMarkdownText
 import expo.modules.goatpenrs.core.StreamingMarkdownSession
+import expo.modules.goatpenrs.core.ffiClassifyMarkdownLink
+import expo.modules.goatpenrs.core.findMarkdownImages
+import expo.modules.goatpenrs.core.parseMarkdownInline
 import expo.modules.goatpenrs.core.parseRichMarkdownWithOptions
+import expo.modules.goatpenrs.core.splitMarkdownDetails
+import si.goat.mobile.features.richcontent.markdown.RustMarkdownDetailsFold
+import si.goat.mobile.features.richcontent.markdown.RustMarkdownDetailsPart
+import si.goat.mobile.features.richcontent.markdown.RustMarkdownImage
 import si.goat.mobile.features.richcontent.markdown.RustMarkdownLink
 import si.goat.mobile.features.richcontent.markdown.RustMarkdownLinkKind
 import si.goat.mobile.features.richcontent.markdown.RustMarkdownSpan
@@ -40,6 +48,9 @@ import si.goat.mobile.features.richcontent.markdown.TableColumnAlignment
 internal object DirectRichMarkdownUniFfi {
     const val IS_DIRECT_COMPILED: Boolean = true
 
+    /** Whether the library loads and has the Markdown exports. */
+    val isAvailable: Boolean by lazy { findImagesOrNull("") != null }
+
     fun parseRichMarkdownOrNull(
         markdown: String,
         options: RustRichMarkdownOptions = RustRichMarkdownOptions(),
@@ -52,6 +63,31 @@ internal object DirectRichMarkdownUniFfi {
         } catch (_: Throwable) {
             null
         }
+
+    fun parseInlineOrNull(text: String, mathEnabled: Boolean): RustRichMarkdownText? =
+        orNull { mapRichText(parseMarkdownInline(text, mathEnabled)) }
+
+    fun findImagesOrNull(text: String): List<RustMarkdownImage>? = orNull {
+        findMarkdownImages(text).map { RustMarkdownImage(it.source, it.alt, it.title, mapSpan(it.span)) }
+    }
+
+    fun splitDetailsOrNull(text: String): List<RustMarkdownDetailsPart>? = orNull {
+        splitMarkdownDetails(text).map { part ->
+            RustMarkdownDetailsPart(mapSpan(part.span), part.fold?.let { RustMarkdownDetailsFold(it.summary, it.open, mapSpan(it.body)) })
+        }
+    }
+
+    /** True for `javascript:`, `file:`, `data:` and hidden characters, also when they are encoded. */
+    fun isDangerousAddress(address: String): Boolean {
+        val target = orNull { ffiClassifyMarkdownLink(address) } ?: return true
+        return (target as? FfiMarkdownLinkTarget.Blocked)?.reason == FfiMarkdownBlockedReason.DANGEROUS_SCHEME
+    }
+
+    private inline fun <T> orNull(read: () -> T): T? = try {
+        read()
+    } catch (_: Throwable) {
+        null
+    }
 
     fun openStreamingSessionOrNull(): RustStreamingMarkdownSession? =
         try {

@@ -26,14 +26,8 @@ class MarkdownLinearScannersTest {
 
     private val bt = "\u0060"
     private val oldFence = Regex("^ {0,3}(" + bt + "{3,}|~{3,})([^\\r\\n]*)$")
-    private val oldFenceLine = Regex("^ {0,3}(" + bt + "{3,}|~{3,})(.*)$")
     private val oldHeading = Regex("^ {0,3}(#{1,6})(?:[ \\t]+(.*?))?[ \\t]*#*[ \\t]*$")
-    private val oldBullet = Regex("^ {0,3}([-*+])[ \\t]+(.*)$")
-    private val oldOrdered = Regex("^ {0,3}(\\d{1,9})[.)][ \\t]+(.*)$")
     private val oldDivider = Regex("^ {0,3}\\|?[ \\t]*:?-{1,}:?[ \\t]*(\\|[ \\t]*:?-{1,}:?[ \\t]*)*\\|?[ \\t]*$")
-    private val oldTagOrComment = Regex("<!--[\\s\\S]*?-->|<\\/?[a-z](?:[^>\"']|\"[^\"]*\"|'[^']*')*>", RegexOption.IGNORE_CASE)
-    private val oldAnyTag = Regex("<[^>]*>")
-    private val oldImage = Regex("!\\[([^\\]]*)]\\(\\s*(<[^>]*>|[^)\\s]+)(?:\\s+\"([^\"]*)\")?\\s*\\)")
     private val oldSvgOpen = Regex("<svg\\b([^>]*)>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val oldSvgAttr = Regex("\\b(width|height|viewBox)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')", RegexOption.IGNORE_CASE)
     private val oldTrailing = Regex("[. ]+$")
@@ -51,9 +45,6 @@ class MarkdownLinearScannersTest {
             val line = randomText(random, alphabet, 14)
             assertEquals(line, oldFence.matchEntire(line)?.groupValues, MARKDOWN_FENCE_OPEN.matchEntire(line)?.groupValues)
             assertEquals(line, oldFence.matches(line), MARKDOWN_FENCE_OPEN.matches(line))
-            assertEquals(line, oldFenceLine.matchEntire(line)?.groupValues, MARKDOWN_FENCE_LINE.matchEntire(line)?.groupValues)
-            assertEquals(line, oldBullet.matchEntire(line)?.groupValues, MARKDOWN_BULLET.matchEntire(line)?.groupValues)
-            assertEquals(line, oldOrdered.matchEntire(line)?.groupValues, MARKDOWN_ORDERED.matchEntire(line)?.groupValues)
             assertEquals(line, oldDivider.matches(line), MARKDOWN_TABLE_DIVIDER.matches(line))
             val old = oldHeading.matchEntire(line)
             val new = matchAtxHeading(line)
@@ -65,23 +56,8 @@ class MarkdownLinearScannersTest {
     @Test
     fun inlineScannersMatchTheOldRegexesOnRandomText() {
         val random = Random(42)
-        val htmlAlphabet = "<>!-/aZ\"' =x\n"
-        val imageAlphabet = "![]()<>\" a\tx"
         val svgAlphabet = "<svgSVGwidthheightviewBox=\"' 1x>_"
         repeat(30_000) {
-            val html = randomText(random, htmlAlphabet, 16)
-            val oldMatches = generateSequence(oldTagOrComment.find(html, 0)) { m -> if (m.range.last + 1 > html.length) null else oldTagOrComment.find(html, m.range.last + 1) }
-                .map { it.range }.toList()
-            val scanner = HtmlTagOrCommentScanner(html)
-            val newMatches = generateSequence(scanner.find(0)) { r -> scanner.find(r.last + 1) }.toList()
-            assertEquals(html, oldMatches, newMatches)
-            assertEquals(html, oldAnyTag.replace(html, ""), stripHtmlTags(html))
-
-            val image = randomText(random, imageAlphabet, 16)
-            val oldImages = oldImage.findAll(image).map { listOf(it.range.toString()) + it.groupValues.drop(1) }.toList()
-            val newImages = findMarkdownImageSpans(image).map { listOf(it.range.toString(), it.alt, it.url, it.title) }
-            assertEquals(image, oldImages, newImages)
-
             val svg = randomText(random, svgAlphabet, 18)
             assertEquals(svg, oldSvgOpen.find(svg)?.groupValues?.get(1), findSvgOpenTagAttributes(svg))
             val oldAttrs = oldSvgAttr.findAll(svg).map { it.groupValues[1] to it.groupValues[2].ifEmpty { it.groupValues[3] } }.toList()
@@ -121,30 +97,16 @@ class MarkdownLinearScannersTest {
     fun adversarialLinesStayLinear() {
         val ticks = bt.repeat(n) + "\rx"
         bounded(ticks) { MARKDOWN_FENCE_OPEN.matches(it); MARKDOWN_FENCE_OPEN.find(it) }
-        bounded(ticks) { MARKDOWN_FENCE_LINE.matches(it); MARKDOWN_FENCE_LINE.find(it) }
         bounded("~".repeat(n) + "\rx") { MARKDOWN_FENCE_OPEN.matches(it) }
         bounded("# " + " ".repeat(n) + "\rx") { matchAtxHeading(it) }
         bounded("# a" + " ".repeat(n) + "b") { matchAtxHeading(it) }
         bounded("#" + " #".repeat(n / 2) + "x") { matchAtxHeading(it) }
-        bounded("- " + " ".repeat(n) + "\rx") { MARKDOWN_BULLET.matches(it) }
-        bounded("1." + " ".repeat(n) + "\rx") { MARKDOWN_ORDERED.matches(it) }
         bounded("-" + " ".repeat(n) + "\rx") { MARKDOWN_TABLE_DIVIDER.matches(it) }
         bounded("|" + "-| ".repeat(n / 3) + "x") { MARKDOWN_TABLE_DIVIDER.matches(it) }
     }
 
     @Test
     fun adversarialInlineTextStaysLinear() {
-        for (input in listOf("<".repeat(n), "<a".repeat(n / 2), "<!--".repeat(n / 4), "<a \"".repeat(n / 4), "<a '\"".repeat(n / 5))) {
-            bounded(input) { text ->
-                val scanner = HtmlTagOrCommentScanner(text)
-                var r = scanner.find(0)
-                while (r != null) r = scanner.find(r.last + 1)
-            }
-            bounded(input) { stripHtmlTags(it) }
-        }
-        for (input in listOf("![a](".repeat(n / 5), "![a](x".repeat(n / 6), "![".repeat(n / 2) + "a](" + " ".repeat(n), "![a](<".repeat(n / 6), "![a](x \"".repeat(n / 8))) {
-            bounded(input, perChar = 40) { findMarkdownImageSpans(it) }
-        }
         for (input in listOf("<svg ".repeat(n / 5), "<svgx".repeat(n / 5), "width=\"".repeat(n / 7), "width ='".repeat(n / 8) + "\"")) {
             bounded(input) { findSvgOpenTagAttributes(it) }
             bounded(input) { findSvgSizeAttributes(it) }

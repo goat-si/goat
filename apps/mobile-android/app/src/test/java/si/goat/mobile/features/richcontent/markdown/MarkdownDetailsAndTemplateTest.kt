@@ -10,7 +10,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.R
+import si.goat.mobile.features.richcontent.math.parseMathTex
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -66,25 +66,6 @@ class MarkdownDetailsAndTemplateTest {
         assertEquals("Inner", inner.summary)
         assertFalse(inner.open)
         assertEquals("x", (inner.children.single() as RichBlock.Paragraph).text)
-    }
-
-    @Test
-    fun defaultsMissingOrBlankSummaryToDetails() {
-        val defaultSummary = ApplicationProvider.getApplicationContext<Context>()
-            .getString(R.string.rich_details_default_summary)
-        val noSummary = splitMarkdownDetails("<details>\n\nBody text\n</details>", defaultSummary)
-            .single() as MarkdownDetailsSegment.Details
-        assertEquals("Details", noSummary.summary)
-
-        val blankSummary = splitMarkdownDetails("<details><summary>   </summary>Body</details>", defaultSummary)
-            .single() as MarkdownDetailsSegment.Details
-        assertEquals("Details", blankSummary.summary)
-    }
-
-    @Test
-    fun readsOpenOnlyAsAttributeName() {
-        val fold = splitMarkdownDetails("<details title=\"is open\">\n<summary>Plan</summary>\n</details>").single() as MarkdownDetailsSegment.Details
-        assertFalse(fold.open)
     }
 
     @Test
@@ -261,7 +242,8 @@ class MarkdownDetailsAndTemplateTest {
         val multi = parseRichBlocks("Intro\n\n$$\n\\frac{1}{2}\n\n+ 1\n$$\n\nOutro")
         assertEquals(3, multi.size)
         val math = multi[1] as RichBlock.MathDisplay
-        assertEquals("\\frac{1}{2}\n+ 1", math.tex)
+        assertEquals("\\frac{1}{2}\n\n+ 1", math.tex)
+        assertEquals(parseMathTex("\\frac{1}{2}\n+ 1", true), parseMathTex(math.tex, true))
 
         val single = parseRichBlocks("\$\$a^2 + b^2 = c^2\$\$").single() as RichBlock.MathDisplay
         assertEquals("a^2 + b^2 = c^2", single.tex)
