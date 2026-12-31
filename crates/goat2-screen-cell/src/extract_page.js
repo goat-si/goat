@@ -29,57 +29,97 @@
     inside.selectNodeContents(el);
     return el.getClientRects().length > 0 || inside.getClientRects().length > 0;
   };
-  // How far the last row ends below what is shown of its list, and how high that part is.
-  const placeOf = (el) => {
-    const inside = document.createRange();
-    inside.selectNodeContents(el);
-    const { bottom } = (el.getClientRects().length > 0 ? el : inside).getBoundingClientRect();
-    let list = el.parentElement;
-    while (list && list !== document.body && !(list.scrollHeight > list.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(list).overflowY))) list = list.parentElement;
-    const inner = Boolean(list) && list !== document.body && list !== document.documentElement;
-    const box = inner ? list.getBoundingClientRect() : { top: 0, bottom: innerHeight };
-    return [Math.round(bottom - Math.min(innerHeight, box.bottom)), Math.round(Math.min(innerHeight, box.bottom) - Math.max(0, box.top)), inner];
-  };
-  let found;
+  const shownRows = () => Array.from(document.querySelectorAll(spec.rows)).filter(isShown);
   try {
-    found = Array.from(document.querySelectorAll(spec.rows));
+    document.querySelector(spec.rows);
     for (const { selector } of spec.fields) if (selector) document.querySelector(selector);
   } catch (_) { return ['invalid_selector']; }
-  const shown = found.filter(isShown);
-  const rows = [];
-  const bytes = new TextEncoder();
-  let left = spec.maxChars;
-  // Desktop refuses an answer over 64,000 bytes, and masks can make it longer.
-  let room = 48000;
-  for (const row of shown.slice(spec.from, spec.from + spec.maxRows)) {
-    const values = spec.fields.map(({ selector, get }) => {
-      const el = selector ? row.querySelector(selector) : row;
-      return el ? read(el, get) : null;
-    });
-    const texts = values.map((value, index) => (spec.fields[index].get === 'text' && value ? flat(value) : ''));
-    // Desktop cuts a text over 4096 characters. Pieces overlap, so what stands up to 800 characters before or after a value is
-    // in a piece with it. Other secrets show only on one line, so the text goes a second time without breaks.
-    const text = raw(row.innerText);
-    let pieces = [];
-    for (const form of new Set([text, flat(text)]))
-      for (let at = 0; at === 0 || at + 2800 < form.length; at += 800) {
-        const piece = part(form, at, 3600);
-        const line = flat(piece);
-        const held = texts.map((value) => value !== '' && line.includes(value));
-        if (held.includes(true)) pieces.push([piece, held]);
+  const readFrom = (shown, from) => {
+    const rows = [];
+    const bytes = new TextEncoder();
+    let left = spec.maxChars;
+    // Desktop refuses an answer over 64,000 bytes, and masks can make it longer.
+    let room = 48000;
+    for (const row of shown.slice(from, from + spec.maxRows)) {
+      const values = spec.fields.map(({ selector, get }) => {
+        const el = selector ? row.querySelector(selector) : row;
+        return el ? read(el, get) : null;
+      });
+      const texts = values.map((value, index) => (spec.fields[index].get === 'text' && value ? flat(value) : ''));
+      // Desktop cuts a text over 4096 characters. Pieces overlap, so what stands up to 800 characters before or after a value is
+      // in a piece with it. Other secrets show only on one line, so the text goes a second time without breaks.
+      const text = raw(row.innerText);
+      let pieces = [];
+      for (const form of new Set([text, flat(text)]))
+        for (let at = 0; at === 0 || at + 2800 < form.length; at += 800) {
+          const piece = part(form, at, 3600);
+          const line = flat(piece);
+          const held = texts.map((value) => value !== '' && line.includes(value));
+          if (held.includes(true)) pieces.push([piece, held]);
+        }
+      // For each field how many pieces have its value, as single letters: masks take digits or a word for part of a secret.
+      const marks = texts.map((_, index) => String.fromCharCode(97 + Math.min(25, pieces.filter(([, held]) => held[index]).length))).join(' ');
+      pieces = pieces.map(([piece]) => piece);
+      let answer = [pieces, values, marks];
+      // A row that no answer has room for keeps its place, without its texts.
+      if (bytes.encode(JSON.stringify(answer)).length > 48000)
+        answer = [[], values.map((value, index) => (spec.fields[index].get === 'text' && value ? false : value)), marks];
+      left -= answer[1].reduce((sum, value) => sum + (value || '').length, 0);
+      room -= bytes.encode(JSON.stringify(answer)).length;
+      // Half a row is worse than none.
+      if (left < 0 || room < 0) break;
+      rows.push(answer);
+    }
+    return ['ok', shown.length > from + rows.length, shown.length, rows];
+  };
+  if (!spec.list) return readFrom(shownRows(), 0);
+  // A list that scrolls. Its rows can change at any time, so the text and links of all rows before a place make a print.
+  const { known, print, before, waitMs } = spec.list;
+  const printOf = (rows) => {
+    let [a, b] = [5381, 52711];
+    for (const row of rows) {
+      const links = Array.from(row.querySelectorAll('a[href], img'), (el) => (el.href ?? el.currentSrc) + el.getAttribute('alt'));
+      for (const char of [row.textContent, ...links, '\n'].join('\n')) [a, b] = [(a * 33 ^ char.codePointAt(0)) | 0, (b * 31 + char.codePointAt(0)) | 0];
+    }
+    // Letters, because masks take digits for a part of a secret.
+    return [a, b].map((n) => (n >>> 0).toString(26).replace(/\d/g, (digit) => 'qrstuvwxyz'[digit])).join(' ');
+  };
+  const scrolls = (el) => el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(el).overflowY);
+  const root = document.scrollingElement ?? document.documentElement;
+  const placeOf = (shown) => {
+    // A spacer row holds the room of rows that are not there.
+    const last = shown.findLast((row) => row.textContent.trim() !== '' || row.querySelector('img, svg, video, canvas, input')) ?? shown.at(-1);
+    let list = last?.parentElement;
+    while (list && list !== document.body && !scrolls(list)) list = list.parentElement;
+    const inner = Boolean(list) && list !== document.body && list !== document.documentElement;
+    const scroller = inner ? list : document.body.scrollTop > 0 ? document.body : root;
+    const bottom = inner ? list.getBoundingClientRect().top + list.clientTop + list.clientHeight : innerHeight;
+    const inside = document.createRange();
+    if (last) inside.selectNodeContents(last);
+    const box = (last?.getClientRects().length > 0 ? last : inside).getBoundingClientRect();
+    const top = scroller.scrollTop;
+    return { below: last ? Math.round(box.bottom - bottom) : 0, height: inner ? list.clientHeight : innerHeight, inner, top: Math.round(top),
+      room: scroller.scrollHeight - scroller.clientHeight - top > 1 };
+  };
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 60));
+  return (async () => {
+    const end = performance.now() + waitMs;
+    let was;
+    for (;;) {
+      const shown = shownRows();
+      const place = placeOf(shown);
+      const same = shown.length >= known && printOf(shown.slice(0, known)) === print;
+      const changed = !same || shown.length > known;
+      // Rows below the edge are read already. Without them, rows may still come.
+      const moved = before !== null && place.top !== before && place.below > 0;
+      if (performance.now() >= end || (place.top === was && (changed || moved))) {
+        const from = same ? known : 0;
+        const read = readFrom(shown, from);
+        const { below, height, inner, top, room } = place;
+        return [...read, [below, height, inner, top, room], from, printOf(shown.slice(0, from + read[3].length))];
       }
-    // For each field how many pieces have its value, as single letters: masks take digits or a word for part of a secret.
-    const marks = texts.map((_, index) => String.fromCharCode(97 + Math.min(25, pieces.filter(([, held]) => held[index]).length))).join(' ');
-    pieces = pieces.map(([piece]) => piece);
-    let answer = [pieces, values, marks];
-    // A row that no answer has room for keeps its place, without its texts.
-    if (bytes.encode(JSON.stringify(answer)).length > 48000)
-      answer = [[], values.map((value, index) => (spec.fields[index].get === 'text' && value ? false : value)), marks];
-    left -= answer[1].reduce((sum, value) => sum + (value || '').length, 0);
-    room -= bytes.encode(JSON.stringify(answer)).length;
-    // Half a row is worse than none.
-    if (left < 0 || room < 0) break;
-    rows.push(answer);
-  }
-  return ['ok', shown.length > spec.from + rows.length, shown.length, rows, shown.length > 0 ? placeOf(shown[shown.length - 1]) : []];
+      was = place.top;
+      await pause();
+    }
+  })();
 })

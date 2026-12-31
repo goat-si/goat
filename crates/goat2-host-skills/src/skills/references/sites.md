@@ -67,13 +67,17 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
 - It runs a read-only script in the page. GOAT refuses to fill a secret there until the page loads a new document, so fill first.
   After a secret fill, `extract` is refused in the same way.
 - For a list that shows more rows as you scroll, use `await tab.collect({ rows: ".item", fields: { title: "h3" }, maxRows: 200 })`. It reads,
-  scrolls and reads again, and returns `{ rows, stopped, scrolls }` in the order found. It takes the `rows` and `fields` of `extract`.
-  - A row counts once. Two rows with the same fields are one row, so add a field that tells them apart, or name one with `key: "link"`.
+  scrolls and reads again, and returns `{ rows, stopped, scrolls }`. It takes the `rows` and `fields` of `extract`.
+  - Rows come in the order of the page's document. A list that reuses its elements can have them in another order than you see.
+  - A row counts once. Two rows with the same fields are one row, so add a field that tells them apart. With `key: "link"` the named field
+    decides, and a row that was still loading is replaced when it is read again. Without a key its placeholder stays as a row of its own.
   - When the list scrolls inside a box, pass the box as `in: "#results"`.
   - It stops at `maxRows` (default 200, at most 1000) or `maxScrolls` (default 10, at most 30), or when nothing new shows within `waitMs`
-    (default 2000) after a scroll. `stopped` is `max_rows`, `max_scrolls`, `no_new_rows`, `time`, `max_calls`, `row_too_long` or the code
-    of the error that ended it, such as a person taking the tab. The rows read until then are returned.
-  - To go on, also in a later cell, pass the result back with a higher `maxRows`: `tab.collect({ ..., maxRows: 400, from: earlier })`.
+    (default 2000, at most 4000) after a scroll. `stopped` names the reason. After `max_rows`, `max_scrolls`, `time` or `max_calls` there can be more.
+    `no_new_rows` is the end of the list. `not_scrolled` means that the page did not move although it could, because something else took the scroll.
+    `row_too_long` is a row over the limits of `extract`. Any other value is the code of an error, such as a person taking the tab.
+    The rows read until then are returned.
+  - To go on, also in a later cell, pass the result back with higher limits: `tab.collect({ ..., maxRows: 400, from: earlier })`.
   - It does not click "Load more" or "Next".
 
 ## File uploads
