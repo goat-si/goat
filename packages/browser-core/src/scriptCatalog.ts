@@ -5,6 +5,7 @@
 export const PAGE_SCRIPT_FILES: Readonly<Record<string, readonly string[]>> = {
   card_frame: ["card_frame.js"],
   center_by_id: ["center_by_id.js"],
+  challenge_probe: ["challenge_probe.js"],
   clear_session_storage: ["clear_session_storage.js"],
   collect_redaction: ["collect_redaction.js"],
   dom_settle: ["dom_settle.js"],

@@ -115,6 +115,9 @@ pub(super) fn unwrap_tab_outcome(
                 Some((base, le)) => (base, Some(le)),
                 None => (raw_reason, None),
             };
+            if reason == "bot_challenge" {
+                return Err((auth_wall::challenge_refusal(), false));
+            }
             // The desktop scrolled the target into view and then found it still clipped or covered: no click went
             // out, but the scroll did, so the agent hears both (never "nothing was sent").
             if let Some(blocked) = reason

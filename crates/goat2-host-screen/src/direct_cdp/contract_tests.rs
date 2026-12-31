@@ -67,6 +67,9 @@ impl CdpTransport for Scripted {
         Ok(match method {
             "Storage.getCookies" => json!({"cookies": []}),
             "Page.createIsolatedWorld" => json!({"executionContextId": 9}),
+            "Runtime.callFunctionOn" if params.to_string().contains("px-captcha") => {
+                json!({"result": {"value": null}})
+            }
             "Runtime.callFunctionOn" => {
                 json!({"result": {"value": {"values": [], "complete": true}}})
             }
@@ -213,6 +216,20 @@ async fn evaluate_names_a_failed_expression_and_says_whether_it_ran() {
     let outcome = lost.op("evaluate", json!({"expression": "go()"})).await;
     assert_eq!(outcome["reason"], "lost_channel");
     assert!(is_unknown(&outcome));
+}
+
+/// Whether a CAPTCHA shows is not known then, so nothing that could act on the page goes out.
+#[tokio::test]
+async fn a_page_that_cannot_be_looked_at_gets_no_input() {
+    let fixture = Fixture::new(&[], |method, _| {
+        (method == "Runtime.callFunctionOn").then_some(Err(CdpError::Timeout))
+    })
+    .await;
+    for op in ["click", "press_key", "evaluate"] {
+        assert_eq!(fixture.op(op, json!({})).await, refusal("expired"), "{op}");
+    }
+    assert_eq!(fixture.transport.inputs(), 0);
+    assert!(fixture.transport.sent("Runtime.evaluate").is_empty());
 }
 
 /// A screenshot pixel without a screenshot of the current page is refused before any input is sent.

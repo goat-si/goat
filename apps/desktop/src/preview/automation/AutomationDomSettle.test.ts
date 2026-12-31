@@ -4,6 +4,7 @@ import { createNetworkIdleTracker, NETWORK_QUIET_MS } from "./AutomationNetworkI
 import type { ActionContext } from "./AutomationActions.ts";
 import type { AgentTabRef } from "./AutomationPort.ts";
 import { createWitnessActions } from "./AutomationWitnessActions.ts";
+import { heldBack } from "../../screen/ScreenTabChallenge.ts";
 
 const REF: AgentTabRef = { threadId: "env:thread", tabId: "tab-1", generation: 1 };
 const never = () => new Promise<never>(() => undefined);
@@ -31,6 +32,17 @@ test("an open dialog is refused before anything runs, and one that opens mid-wai
   assert.partialDeepStrictEqual(result, { reason: "unavailable" });
   assert.ok(performance.now() - started < 1_000);
   assert.equal(cancel.mock.callCount(), 1);
+});
+
+test("a page that cannot be looked at for a CAPTCHA says why, and is never taken for one without", async () => {
+  for (const [tabs, found] of [
+    [{ hasOpenDialog: () => true, runInPage: never }, "dialog_open"], [{ runInPage: async () => "devtools_open" }, "devtools_open"],
+    [{ runInPage: async () => null }, "unavailable"], [{ runInPage: async () => ({ value: {} }) }, "unavailable"], [{ runInPage: async () => ({ value: null }) }, null],
+  ] as const) {
+    const port = createWitnessActions({ tabs, live: () => ({ tab: {}, state: {} }) } as unknown as ActionContext);
+    assert.equal(await heldBack(port, { op: "click" }, REF, Infinity, () => 0), found);
+    assert.equal(await heldBack(port, { op: "emulate", emulation: { reset: true } }, REF, Infinity, () => 0), null);
+  }
 });
 
 test("a page that answers nothing ends as timeout, and a replaced document is watched again", async () => {

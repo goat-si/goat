@@ -1,5 +1,6 @@
 // A page can cancel a toggle, so verify the checked state even after a successful click.
 import type { AgentTabRef, AutomationPort } from "../preview/automation/AutomationPort.ts";
+import { heldBack } from "./ScreenTabChallenge.ts";
 import { raceWithTimeout } from "./ScreenTabInput.ts";
 import {
   attachVerification,
@@ -97,6 +98,8 @@ export async function settleCheckedClick(input: {
   if (dialogOpened === LATE) return suspectedNoopChecked(outcome, firstRead);
   if (dialogOpened) return withChecked(outcome, firstRead);
 
+  // The first click may have brought up a challenge, and only a person clicks then.
+  if (await within(heldBack(port, { op: "click" }, tabRef, until, now))) return suspectedNoopChecked(outcome, firstRead);
   const retry = input.retry(until);
   const retried = await within(retry.done);
   if (retried === LATE) {

@@ -1,12 +1,12 @@
 //! click({ checked }): what state the target is in, and whether the click left it in the wanted one
 //! (the desktop's ScreenTabCheckedClick.ts). Nothing here waits on the call's deadline.
 
-use super::super::ops::{ActionabilityRetry, race_with_dialog};
+use super::super::ops::{ActionabilityRetry, challenge, race_with_dialog};
 use super::super::outcome::{dispatched_ok, refused};
 use super::super::tab::{Controller, OpError, TabHandle};
 use super::landing::Element;
 use super::{Click, Effect, Target, resolve_element};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -148,11 +148,18 @@ impl Checkable {
         let first_by = (Instant::now() + SETTLE).min(until);
         let mut state = self.read_until(handle, target, want, first_by).await;
         let unchanged = state == Some(json!(!want));
-        if unchanged && self.may_click_again(handle) && Instant::now() < until {
-            let bounded = TabHandle {
-                deadline: until,
-                ..handle.clone()
-            };
+        let bounded = TabHandle {
+            deadline: until,
+            ..handle.clone()
+        };
+        // The first click may have brought up a challenge, and only a person clicks then.
+        if unchanged
+            && Instant::now() < until
+            && challenge::refusal(&bounded, "click", &Map::new())
+                .await
+                .is_none()
+            && self.may_click_again(handle)
+        {
             let mut effect = Effect::default();
             match click
                 .press(&bounded, target, &mut effect, Some((&self, want)))
