@@ -30,10 +30,10 @@ impl SecretFetchVault for FakeVault {
     fn read_secret_value(
         &self,
         name: &str,
-    ) -> Result<Option<(String, SecretPlaintext)>, SecretFetchError> {
+    ) -> Result<Option<(SecretBinding, SecretPlaintext)>, SecretFetchError> {
         self.reads.fetch_add(1, Ordering::SeqCst);
-        let site = self.find_binding(name)?.map(|binding| binding.domain);
-        Ok(site.zip(self.value.map(SecretPlaintext::from)))
+        let binding = self.find_binding(name)?;
+        Ok(binding.zip(self.value.map(SecretPlaintext::from)))
     }
 }
 
@@ -64,8 +64,7 @@ fn vault(domain: &str, value: &'static str) -> FakeVault {
     FakeVault {
         binding: Some(SecretBinding {
             domain: domain.into(),
-            methods: None,
-            path_prefix: None,
+            ..Default::default()
         }),
         value: Some(value),
         reads: Arc::new(AtomicUsize::new(0)),
@@ -117,8 +116,7 @@ async fn request_checks_happen_before_secret_read() {
     let v = FakeVault {
         binding: Some(SecretBinding {
             domain: "api.example".into(),
-            methods: None,
-            path_prefix: None,
+            ..Default::default()
         }),
         value: Some("marker-secret"),
         reads: reads.clone(),
@@ -138,73 +136,69 @@ async fn request_checks_happen_before_secret_read() {
 
 #[test]
 fn binding_requires_exact_host_and_https_443_or_exact_origin() {
-    let url = Url::parse("https://api.example/v1").unwrap();
-    assert!(
-        validate_binding(
-            &url,
-            &SecretBinding {
-                domain: "api.example".into(),
-                methods: None,
-                path_prefix: None
-            },
-            "GET"
-        )
-        .is_ok()
-    );
-    assert!(
-        validate_binding(
-            &Url::parse("https://sub.api.example/v1").unwrap(),
-            &SecretBinding {
-                domain: "api.example".into(),
-                methods: None,
-                path_prefix: None
-            },
-            "GET"
-        )
-        .is_err()
-    );
-    assert!(
-        validate_binding(
-            &Url::parse("https://api.example:8443/v1").unwrap(),
-            &SecretBinding {
-                domain: "api.example".into(),
-                methods: None,
-                path_prefix: None
-            },
-            "GET"
-        )
-        .is_err()
-    );
-    assert!(
-        validate_binding(
-            &Url::parse("https://api.example:8443/v1").unwrap(),
-            &SecretBinding {
-                domain: "https://api.example:8443".into(),
-                methods: None,
-                path_prefix: None
-            },
-            "GET"
-        )
-        .is_ok()
-    );
-    assert!(
-        validate_binding(
-            &url,
-            &SecretBinding {
-                domain: String::new(),
-                methods: None,
-                path_prefix: None
-            },
-            "GET"
-        )
-        .is_err()
-    );
+    let port = "https://api.example:8443/v1";
+    for (url, domain, hosts, allowed) in [
+        ("https://api.example/v1", "api.example", &[][..], true),
+        ("https://sub.api.example/v1", "api.example", &[], false),
+        (port, "api.example", &[], false),
+        (port, "https://api.example:8443", &[], true),
+        ("https://api.example/v1", "", &[], false),
+        (
+            "https://files.example/v1",
+            "api.example",
+            &["files.example"],
+            true,
+        ),
+        (
+            "https://api.example/v1",
+            "api.example",
+            &["files.example"],
+            true,
+        ),
+        (
+            "https://sub.files.example/v1",
+            "api.example",
+            &["files.example"],
+            false,
+        ),
+        (
+            "https://files.example:8443/v1",
+            "api.example",
+            &["files.example"],
+            false,
+        ),
+        (
+            "http://files.example/v1",
+            "api.example",
+            &["files.example"],
+            false,
+        ),
+        (
+            "https://other.github.io/v1",
+            "api.example",
+            &["me.github.io"],
+            false,
+        ),
+    ] {
+        let binding = SecretBinding {
+            domain: domain.into(),
+            allowed_hosts: hosts.iter().map(|host| (*host).to_owned()).collect(),
+            ..Default::default()
+        };
+        let checked = validate_binding(&Url::parse(url).unwrap(), &binding, "GET");
+        assert_eq!(
+            checked.is_ok(),
+            allowed,
+            "{url} for {domain:?} and {hosts:?}"
+        );
+    }
 }
 
 #[test]
 fn method_and_path_constraints_are_enforced() {
     let binding = SecretBinding {
         domain: "api.example".into(),
+        allowed_hosts: Vec::new(),
         methods: Some(vec!["POST".into()]),
         path_prefix: Some("/v1".into()),
     };
@@ -324,7 +318,6 @@ async fn mixed_answers_are_refused_as_one_dns_decision() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
-#[allow(deprecated)]
 async fn tls_server(
     response: &'static [u8],
 ) -> (
@@ -332,9 +325,23 @@ async fn tls_server(
     reqwest::Certificate,
     tokio::task::JoinHandle<Option<String>>,
 ) {
+    tls_server_for(vec![response]).await
+}
+
+/// One connection for each response, in this order.
+#[allow(deprecated)]
+async fn tls_server_for(
+    responses: Vec<&'static [u8]>,
+) -> (
+    SocketAddr,
+    reqwest::Certificate,
+    tokio::task::JoinHandle<Option<String>>,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let key = rcgen::generate_simple_self_signed(vec!["api.example".to_owned()]).unwrap();
+    let key =
+        rcgen::generate_simple_self_signed(["api.example", "files.example"].map(str::to_owned))
+            .unwrap();
     let root = reqwest::Certificate::from_der(key.cert.der()).unwrap();
     let certs = vec![rustls_pki_types::CertificateDer::from(
         key.cert.der().to_vec(),
@@ -354,22 +361,27 @@ async fn tls_server(
     let seen_sni = Arc::new(Mutex::new(None));
     let task_sni = seen_sni.clone();
     let task = tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut stream = acceptor.accept(socket).await.ok()?;
-        *task_sni.lock().await = stream.get_ref().1.server_name().map(str::to_owned);
-        let mut request = vec![0u8; 4096];
-        let _ = stream.read(&mut request).await.unwrap();
-        stream.write_all(response).await.unwrap();
-        stream.shutdown().await.unwrap();
+        for response in responses {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut stream = acceptor.accept(socket).await.ok()?;
+            *task_sni.lock().await = stream.get_ref().1.server_name().map(str::to_owned);
+            let mut request = vec![0u8; 4096];
+            let read = stream.read(&mut request).await.unwrap();
+            let request = String::from_utf8_lossy(&request[..read]).into_owned();
+            assert!(
+                request.contains("Bearer marker-secret"),
+                "every hop sends the key"
+            );
+            stream.write_all(response).await.unwrap();
+            stream.shutdown().await.unwrap();
+        }
         seen_sni.lock().await.clone()
     });
     (address, root, task)
 }
 
-fn trust(
-    root: reqwest::Certificate,
-) -> impl FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder {
-    |client| client.add_root_certificate(root)
+fn trust(root: reqwest::Certificate) -> impl Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    move |client| client.add_root_certificate(root.clone())
 }
 
 fn local_request(address: SocketAddr, path: &str) -> (FakeVault, FakeResolver, SecretFetchRequest) {
@@ -456,6 +468,113 @@ async fn redirect_gzip_226_and_nul_guards_fail_closed() {
         SecretFetchError::InvalidBody
     );
     let _ = server.await;
+}
+
+const TO_SELF: &[u8] = b"HTTP/1.1 302 Found\r\nLocation: /next#part\r\nContent-Length: 0\r\n\r\n";
+const DONE: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 13\r\n\r\nmarker-secret";
+
+#[tokio::test]
+async fn a_redirect_is_followed_only_to_a_place_the_secret_may_go() {
+    let to_listed =
+        b"HTTP/1.1 307 Moved\r\nLocation: https://files.example/a\r\nContent-Length: 0\r\n\r\n";
+    let to_other =
+        b"HTTP/1.1 302 Found\r\nLocation: https://other.example/a\r\nContent-Length: 0\r\n\r\n";
+    let to_http =
+        b"HTTP/1.1 302 Found\r\nLocation: http://files.example/a\r\nContent-Length: 0\r\n\r\n";
+    let to_user =
+        b"HTTP/1.1 302 Found\r\nLocation: https://u@files.example/a\r\nContent-Length: 0\r\n\r\n";
+    let nowhere = b"HTTP/1.1 304 Not Modified\r\nLocation: /next\r\n\r\n";
+    // How often a name is looked up, and whether the last hop answers. Everything else is refused.
+    for (case, responses, lookups, answered) in [
+        ("same site", vec![TO_SELF, DONE], 2, true),
+        ("listed host", vec![to_listed, DONE], 2, true),
+        (
+            "five times",
+            [vec![TO_SELF; 5], vec![DONE]].concat(),
+            6,
+            true,
+        ),
+        ("six times", vec![TO_SELF; 6], 6, false),
+        ("private address", vec![to_listed], 2, false),
+        ("other host", vec![to_other], 1, false),
+        ("no https", vec![to_http], 1, false),
+        ("user name", vec![to_user], 1, false),
+        ("not a redirect to follow", vec![nowhere], 1, false),
+        ("changes something", vec![TO_SELF], 1, false),
+        ("with a body", vec![TO_SELF], 1, false),
+        ("no allowed hosts", vec![TO_SELF], 1, false),
+    ] {
+        let (address, root, server) = tls_server_for(responses).await;
+        let (mut vault, resolver, mut request) = local_request(address, "/v1");
+        let method = match case {
+            "five times" => "HEAD",
+            "changes something" => "POST",
+            _ => "GET",
+        };
+        request.method = Some(method.into());
+        request.body = (case == "with a body").then(|| "text".into());
+        if case != "no allowed hosts" {
+            vault.binding.as_mut().unwrap().allowed_hosts = vec!["files.example".into()];
+        }
+        let calls = resolver.calls.clone();
+        let public = |_| case != "private address" || calls.load(Ordering::SeqCst) == 1;
+        let result = fetch_with_policy(&vault, &resolver, request, &public, trust(root)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), lookups, "{case}");
+        let end = if case == "listed host" {
+            "https://files.example/a"
+        } else {
+            "/next"
+        };
+        match result {
+            Ok(response) => {
+                assert!(answered && response.status == 200, "{case}");
+                assert!(response.final_url.ends_with(end), "{case}");
+                assert!(!response.body.contains("marker"), "{case}");
+            }
+            // Never an error that says nothing was sent.
+            Err(error) => assert_eq!(
+                (error, answered),
+                (SecretFetchError::RedirectRefused, false),
+                "{case}"
+            ),
+        }
+        server.abort();
+    }
+}
+
+/// Another value, or another place, from the second read on.
+struct ChangedVault(FakeVault, FakeVault);
+
+impl SecretFetchVault for ChangedVault {
+    fn find_binding(&self, name: &str) -> Result<Option<SecretBinding>, SecretFetchError> {
+        self.0.find_binding(name)
+    }
+    fn read_secret_value(
+        &self,
+        name: &str,
+    ) -> Result<Option<(SecretBinding, SecretPlaintext)>, SecretFetchError> {
+        let first = self.0.reads.load(Ordering::SeqCst) == 0;
+        if first { &self.0 } else { &self.1 }.read_secret_value(name)
+    }
+}
+
+#[tokio::test]
+async fn a_secret_changed_between_two_hops_is_not_sent_again() {
+    for (value, moved) in [("another-secret", false), ("marker-secret", true)] {
+        let (address, root, server) = tls_server_for(vec![TO_SELF, DONE]).await;
+        let (mut first, resolver, request) = local_request(address, "/v1");
+        first.binding.as_mut().unwrap().allowed_hosts = vec!["files.example".into()];
+        let mut second = first.clone();
+        second.value = Some(value);
+        if moved {
+            second.binding.as_mut().unwrap().domain = "new.example".into();
+        }
+        let vault = ChangedVault(first, second);
+        let result = fetch_with_policy(&vault, &resolver, request, |_| true, trust(root)).await;
+        // Not host_not_allowed: that says nothing was sent, and the first site has the key.
+        assert_eq!(result.unwrap_err(), SecretFetchError::RedirectRefused);
+        server.abort();
+    }
 }
 
 #[tokio::test]
@@ -581,7 +700,7 @@ impl SecretFetchVault for ReplacedVault {
     fn read_secret_value(
         &self,
         name: &str,
-    ) -> Result<Option<(String, SecretPlaintext)>, SecretFetchError> {
+    ) -> Result<Option<(SecretBinding, SecretPlaintext)>, SecretFetchError> {
         vault("new.example", "value-for-the-new-site").read_secret_value(name)
     }
 }

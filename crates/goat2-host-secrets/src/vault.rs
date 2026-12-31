@@ -21,7 +21,7 @@ use goat2_contracts::{
     HostSecret, KeychainTier, MAX_MANAGED_SECRET_DESCRIPTION_UTF16,
     MAX_MANAGED_SECRET_DOMAIN_CHARS, MAX_MANAGED_SECRET_NAME_UTF16, MAX_MANAGED_SECRET_VALUE_BYTES,
     ManagedSecretEntry, SecretPlaintext, SecretScope, SecretSourceKind, VaultAgentAccessPolicy,
-    VaultBackendKind,
+    VaultBackendKind, VaultItemKind,
 };
 use serde::{Deserialize, Serialize};
 
@@ -187,6 +187,13 @@ enum Content {
     Item(VaultItem),
 }
 
+/// A value with the places it may go, all from the one record that was opened.
+pub(crate) struct NamedSecret {
+    pub domain: Option<String>,
+    pub allowed_hosts: Vec<String>,
+    pub value: SecretPlaintext,
+}
+
 /// Owner-only host-managed secrets vault separating metadata from raw values.
 pub struct ManagedSecretsVault {
     dir: PathBuf,
@@ -276,23 +283,20 @@ impl ManagedSecretsVault {
         &self,
         name: &str,
     ) -> Result<Option<SecretPlaintext>, VaultError> {
-        Ok(self.read_named(name)?.map(|(_, value)| value))
+        Ok(self.read_named(name)?.map(|named| named.value))
     }
 
-    /// The value under this name and the site saved with it, both from the record that was opened: a site looked up apart
-    /// from the value may belong to another state of the files. An item counts only when its sealed name agrees with the
+    /// The value under this name and where it may go, all from the record that was opened: a site looked up apart from the
+    /// value may belong to another state of the files. An item counts only when its sealed name agrees with the
     /// list and its owner shares it. Logins, cards and code generators are never found this way.
-    pub(crate) fn read_named(
-        &self,
-        name: &str,
-    ) -> Result<Option<(Option<String>, SecretPlaintext)>, VaultError> {
+    pub(crate) fn read_named(&self, name: &str) -> Result<Option<NamedSecret>, VaultError> {
         let name = validate_name(name)?;
         let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
         let index = self.read_index()?;
         let named = |e: &&ManagedSecretEntry| e.name.eq_ignore_ascii_case(&name);
         for entry in index.entries.iter().filter(named) {
             let record = managed_record(entry);
-            let (domain, value) = if self.core.is_item(&record)? {
+            let named = if self.core.is_item(&record)? {
                 let item = match self.read_item(entry) {
                     Err(_) if !is_listed_by_name(entry) => continue,
                     item => item?,
@@ -303,24 +307,29 @@ impl ManagedSecretsVault {
                 let Some(value) = item.single_value().filter(|_| shared) else {
                     continue;
                 };
-                (
-                    item.domain.clone(),
-                    SecretPlaintext::new(value.as_str().trim()),
-                )
+                NamedSecret {
+                    domain: item.domain.clone(),
+                    allowed_hosts: item.allowed_hosts().to_vec(),
+                    value: SecretPlaintext::new(value.as_str().trim()),
+                }
             } else {
                 let Some(value) = self.core.open_record(&record)? else {
                     return Ok(None);
                 };
                 let value = std::str::from_utf8(value.expose()).map_err(|_| VaultError::Storage)?;
-                (entry.domain.clone(), SecretPlaintext::new(value.trim()))
+                NamedSecret {
+                    domain: entry.domain.clone(),
+                    allowed_hosts: Vec::new(),
+                    value: SecretPlaintext::new(value.trim()),
+                }
             };
-            return Ok((!value.as_str().is_empty()).then_some((domain, value)));
+            return Ok((!named.value.as_str().is_empty()).then_some(named));
         }
         Ok(None)
     }
 
     /// The value of secret `id` for a request from `canonical_origin` ([normalize_secret_origin]'s
-    /// output), only when the secret is saved for exactly that site: a domain that is an origin
+    /// output), only when the secret is saved for exactly that site or an API key allows its host: a domain that is an origin
     /// must equal it, a bare host matches https on its default port, and a secret without a domain
     /// matches nothing. The value stays in the host and never goes to a client.
     pub fn resolve_for_origin(
@@ -338,7 +347,10 @@ impl ManagedSecretsVault {
             .ok_or(VaultError::NotFound)?;
         if self.core.is_item(&managed_record(entry))? {
             let item = self.read_item(entry)?;
-            if !saved_for_origin(item.domain.as_deref(), canonical_origin) {
+            let mut hosts = item.allowed_hosts().iter();
+            if !saved_for_origin(item.domain.as_deref(), canonical_origin)
+                && !hosts.any(|host| saved_for_origin(Some(host), canonical_origin))
+            {
                 return Err(ResolveSecretError::OriginMismatch);
             }
             return match item.single_value() {
@@ -509,11 +521,30 @@ impl ManagedSecretsVault {
         })
     }
 
-    /// Replaces the raw value of an existing secret and updates its `rotatedAt` timestamp.
+    /// Replaces the value of an existing secret and updates its `rotatedAt` timestamp. Refuses a login, so a key that is
+    /// set by its name never becomes the password of a login with the same name.
     pub fn rotate(
         &self,
         id: &str,
         value: SecretPlaintext,
+    ) -> Result<ManagedSecretEntry, VaultError> {
+        self.replace_value(id, value, false)
+    }
+
+    /// Gives a login a new password and keeps the earlier ones in the item.
+    pub fn change_password(
+        &self,
+        id: &str,
+        password: SecretPlaintext,
+    ) -> Result<ManagedSecretEntry, VaultError> {
+        self.replace_value(id, password, true)
+    }
+
+    fn replace_value(
+        &self,
+        id: &str,
+        value: SecretPlaintext,
+        of_login: bool,
     ) -> Result<ManagedSecretEntry, VaultError> {
         let id = validate_id(id)?;
         validate_plaintext(&value)?;
@@ -530,18 +561,30 @@ impl ManagedSecretsVault {
                 .ok_or(VaultError::NotFound)?;
             let unlocked = self.core.unlock_to_write(&held)?;
             let record = managed_record(entry);
-            if self.core.is_item(&record)? {
+            let plain;
+            let (format, bytes) = if self.core.is_item(&record)? {
+                let mut item = unlocked.open_item(&record)?;
+                if (item.kind() == VaultItemKind::Login) != of_login {
+                    return Err(VaultError::Refused);
+                }
+                item.replace_value(value)?;
+                entry.vault = Some(item.summary());
+                plain = item.to_plain()?;
+                (Format::Item, plain.as_slice())
+            } else if of_login {
                 return Err(VaultError::Refused);
-            }
-            // The new value is sealed for the listed site, which only the old record proves.
-            let old = unlocked.open_sealed_record(Format::Value, &record)?;
-            old.ok_or(VaultError::Storage)?;
+            } else {
+                // The new value is sealed for the listed site, which only the old record proves.
+                let old = unlocked.open_sealed_record(Format::Value, &record)?;
+                old.ok_or(VaultError::Storage)?;
+                (Format::Value, value.as_str().as_bytes())
+            };
             entry.rotated_at = Some(goat2_engine_api::rfc3339_ms((self.clock)()));
             let updated = entry.clone();
             unlocked.replace_record(
-                Format::Value,
+                format,
                 &record,
-                value.as_str().as_bytes(),
+                bytes,
                 || self.write_index(&index),
                 || self.put_index_back(&before),
             )?;

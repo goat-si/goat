@@ -3,6 +3,8 @@
 //! Everything that decides about a use is sealed together with the value: the name, the site, the kind and what an agent may
 //! do. The list on disk repeats a summary for display, so a list that was edited or written by an older GOAT loosens nothing.
 
+use std::collections::BTreeSet;
+
 use goat2_contracts::{
     CardDetails, HostSecret, MAX_MANAGED_SECRET_VALUE_BYTES, ManagedSecretEntry, SecretPlaintext,
     SecretScope, VaultAgentAccessPolicy, VaultItemKind, VaultItemMetadataSummary,
@@ -19,7 +21,12 @@ use super::{
 };
 use crate::authenticator::AuthenticatorSetup;
 use crate::migration::managed_record;
+use crate::public_suffix::is_public_suffix;
 use crate::store::to_wiped_json;
+
+/// How many earlier passwords a login keeps.
+const MAX_PREVIOUS_PASSWORDS: usize = 5;
+const MAX_ALLOWED_HOSTS: usize = 20;
 
 /// A field this build does not know makes the item unreadable, so nothing is dropped when it is written again.
 #[derive(Debug, Serialize, Deserialize)]
@@ -49,6 +56,9 @@ pub struct LoginPayload {
     pub password: SecretPlaintext,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub totp: Option<AuthenticatorSetup>,
+    /// The latest first. Nothing fills them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous_passwords: Vec<SecretPlaintext>,
 }
 
 /// A card without its security code, which is never stored: there is no field for it, and an item that has one does not open.
@@ -65,6 +75,19 @@ pub struct PaymentCardPayload {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ApiKeyPayload {
     pub value: SecretPlaintext,
+    /// Where the key may go besides the item's site ([canonical_allowed_host]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_hosts: Vec<String>,
+}
+
+/// The exact host name an allowed host stands for, reached with https on port 443. `None` for an address, for anything
+/// besides a name, and for a name under which anybody can register, like `github.io`.
+fn canonical_allowed_host(host: &str) -> Option<String> {
+    let host = host.trim();
+    let bare = !host.contains([':', '/', '@', '?', '#', '\\', '*', '%']);
+    let url = bare.then(|| url::Url::parse(&format!("https://{host}")).ok())??;
+    let name = url.domain()?.trim_end_matches('.');
+    (name.contains('.') && !is_public_suffix(name)).then(|| name.to_owned())
 }
 
 impl PaymentCardPayload {
@@ -107,8 +130,8 @@ impl VaultItem {
         VaultItemMetadataSummary {
             item_kind: Some(self.kind()),
             agent_access: Some(self.access.clone()),
-            allowed_hosts: Vec::new(),
-            has_previous_password: false,
+            allowed_hosts: self.allowed_hosts().to_vec(),
+            has_previous_password: login.is_some_and(|l| !l.previous_passwords.is_empty()),
             has_totp: totp_only || login.is_some_and(|login| login.totp.is_some()),
             last_used_at: None,
         }
@@ -124,6 +147,31 @@ impl VaultItem {
         }
     }
 
+    pub(super) fn allowed_hosts(&self) -> &[String] {
+        match &self.payload {
+            VaultPayload::ApiKey(key) => &key.allowed_hosts,
+            _ => &[],
+        }
+    }
+
+    /// Puts a new value in the place of [Self::single_value]. A login keeps the passwords it had.
+    pub(super) fn replace_value(&mut self, value: SecretPlaintext) -> Result<(), VaultError> {
+        match &mut self.payload {
+            VaultPayload::Login(login) if login.password == value => {}
+            VaultPayload::Login(login) => {
+                let old = std::mem::replace(&mut login.password, value);
+                login.previous_passwords.insert(0, old);
+                login.previous_passwords.truncate(MAX_PREVIOUS_PASSWORDS);
+            }
+            VaultPayload::ApiKey(key) => key.value = value,
+            VaultPayload::Secret(secret) => *secret = value,
+            VaultPayload::PaymentCard(_) | VaultPayload::TotpOnly(_) => {
+                return Err(VaultError::Refused);
+            }
+        }
+        Ok(())
+    }
+
     /// The item with its texts in the form that is stored.
     fn checked(mut self) -> Result<Self, VaultError> {
         self.name = validate_name(&self.name)?;
@@ -134,10 +182,23 @@ impl VaultItem {
         if let Some(value) = self.single_value() {
             validate_plaintext(value)?;
         }
-        if let VaultPayload::Login(login) = &self.payload
-            && login.username.as_str().len() > MAX_MANAGED_SECRET_VALUE_BYTES
-        {
-            return Err(VaultError::ValueTooLarge);
+        match &mut self.payload {
+            VaultPayload::Login(login) => {
+                if login.username.as_str().len() > MAX_MANAGED_SECRET_VALUE_BYTES {
+                    return Err(VaultError::ValueTooLarge);
+                }
+                login.previous_passwords.truncate(MAX_PREVIOUS_PASSWORDS);
+            }
+            VaultPayload::ApiKey(key) => {
+                let hosts = key.allowed_hosts.iter();
+                let hosts: Option<BTreeSet<_>> = hosts.map(|h| canonical_allowed_host(h)).collect();
+                key.allowed_hosts = hosts
+                    .filter(|hosts| hosts.len() <= MAX_ALLOWED_HOSTS)
+                    .ok_or(VaultError::InvalidDomain)?
+                    .into_iter()
+                    .collect();
+            }
+            _ => {}
         }
         Ok(self)
     }

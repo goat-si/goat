@@ -543,14 +543,17 @@ fn login(name: &str, domain: Option<&str>, username: &str) -> VaultItem {
         username: username.into(),
         password: CANARY_INITIAL.into(),
         totp: None,
+        previous_passwords: Vec::new(),
     };
     item(name, domain, VaultPayload::Login(payload))
 }
 
 fn api_key(name: &str, domain: &str) -> VaultItem {
-    let value = CANARY_ROTATED.into();
-    let payload = VaultPayload::ApiKey(ApiKeyPayload { value });
-    item(name, Some(domain), payload)
+    let payload = ApiKeyPayload {
+        value: CANARY_ROTATED.into(),
+        allowed_hosts: Vec::new(),
+    };
+    item(name, Some(domain), VaultPayload::ApiKey(payload))
 }
 
 fn card(name: &str) -> VaultItem {
@@ -666,9 +669,8 @@ fn edited_files_neither_loosen_nor_move_a_secret() {
         .unwrap();
     let adapter = ManagedSecretsVaultAdapter::new(&place.vault);
     let read = |name: &str| {
-        adapter
-            .read_secret_value(name)
-            .map(|read| read.map(|r| r.0))
+        let read = adapter.read_secret_value(name)?;
+        Ok(read.map(|(binding, _)| binding.domain))
     };
     let on_site = place.vault.items_for_origin("https://api.example").unwrap();
     assert!(on_site.len() == 3 && on_site.iter().all(|e| e.id != never.id));
@@ -847,16 +849,23 @@ fn an_item_keeps_its_stored_form_and_refuses_a_field_it_does_not_know() {
         unreachable!()
     };
     payload.totp = Some(totp(setup));
+    payload.previous_passwords = vec!["0ld-one".into()];
+    let mut with_hosts = api_key("Shop", "shop.example");
+    let VaultPayload::ApiKey(payload) = &mut with_hosts.payload else {
+        unreachable!()
+    };
+    payload.allowed_hosts = vec!["files.example".into()];
     // These texts are on people's disks.
     for (item, payload) in [
-        (with_code, format!(r#"{{"login":{{"username":"ann","password":"{CANARY_INITIAL}","totp":{setup}}}}}"#)),
+        (with_code, format!(r#"{{"login":{{"username":"ann","password":"{CANARY_INITIAL}","totp":{setup},"previousPasswords":["0ld-one"]}}}}"#)),
         (card("Shop"), r#"{"payment_card":{"number":"4242424242424242","expiryMonth":"7","expiryYear":"2031","name":"A Person"}}"#.into()),
         (api_key("Shop", "shop.example"), format!(r#"{{"api_key":{{"value":"{CANARY_ROTATED}"}}}}"#)),
+        (with_hosts, format!(r#"{{"api_key":{{"value":"{CANARY_ROTATED}","allowedHosts":["files.example"]}}}}"#)),
         (item("Shop", Some("shop.example"), VaultPayload::TotpOnly(totp(setup))), format!(r#"{{"totp_only":{setup}}}"#)),
         (item("Shop", Some("shop.example"), VaultPayload::Secret("s3cret".into())), r#"{"secret":"s3cret"}"#.into()),
     ] {
         let shown = format!("{item:?}");
-        for value in [CANARY_INITIAL, CANARY_ROTATED, "4242", "JBSWY3DP", "s3cret", "ann"] {
+        for value in [CANARY_INITIAL, CANARY_ROTATED, "4242", "JBSWY3DP", "s3cret", "ann", "0ld-one"] {
             assert!(!shown.contains(value), "{shown}");
         }
         let text = serde_json::to_string(&item).unwrap();
@@ -890,4 +899,163 @@ fn accounts_share_a_site_but_nothing_that_is_read_by_name_shares_a_name() {
     place.save(api_key("API", "api.example")).unwrap();
     let plain = place.vault.create(secret("api", None));
     assert_eq!(plain.unwrap_err(), VaultError::AlreadyExists);
+}
+
+#[test]
+fn a_login_keeps_its_last_five_passwords_and_no_one_reads_them_by_accident() {
+    let place = Place::new();
+    let shop = place
+        .save(login("Shop", Some("shop.example"), "ann"))
+        .unwrap();
+    let rotate = |value: &str| place.vault.change_password(&shop.id, value.into()).unwrap();
+    let kept = || {
+        let VaultPayload::Login(login) = place.vault.read_item(&shop).unwrap().payload else {
+            panic!("a login")
+        };
+        let earlier = login
+            .previous_passwords
+            .iter()
+            .map(|p| p.as_str().to_owned());
+        (
+            login.password.as_str().to_owned(),
+            earlier.collect::<Vec<_>>(),
+        )
+    };
+    // The same password again is not an earlier one.
+    let listed = rotate(CANARY_INITIAL);
+    assert!(!listed.vault.unwrap().has_previous_password && kept().1.is_empty());
+    for n in 1..=7 {
+        let listed = rotate(&format!("canary-password-{n}"));
+        assert!(listed.vault.unwrap().has_previous_password && listed.rotated_at.is_some());
+    }
+    let earlier = [6, 5, 4, 3, 2].map(|n| format!("canary-password-{n}"));
+    assert_eq!(kept(), ("canary-password-7".into(), earlier.to_vec()));
+    let filled = place
+        .vault
+        .resolve_for_origin(&shop.id, "https://shop.example")
+        .unwrap();
+    assert_eq!(filled.expose().as_slice(), b"canary-password-7");
+    no_file_holds(place.dir.path(), "canary-password");
+
+    // A key that is set by its name does not become the password of a login.
+    let set = place.vault.rotate(&shop.id, "a-provider-key".into());
+    assert_eq!(set.unwrap_err(), VaultError::Refused);
+    assert_eq!(kept().0, "canary-password-7");
+
+    // A new login keeps no more of them than an old one.
+    let mut other = login("Other", Some("shop.example"), "bob");
+    let VaultPayload::Login(payload) = &mut other.payload else {
+        unreachable!()
+    };
+    payload.previous_passwords = vec!["earlier".into(); 7];
+    let other = place.save(other).unwrap();
+    let VaultPayload::Login(other) = place.vault.read_item(&other).unwrap().payload else {
+        panic!("a login")
+    };
+    assert_eq!(other.previous_passwords.len(), 5);
+
+    // A key gets its new value and keeps the rest. A card has no one value.
+    let mut key = api_key("API", "api.example");
+    let VaultPayload::ApiKey(payload) = &mut key.payload else {
+        unreachable!()
+    };
+    payload.allowed_hosts = vec!["files.example".into()];
+    let key = place.save(key).unwrap();
+    let raw = place.vault.create(secret("RAW", None)).unwrap();
+    for id in [&key.id, &raw.id] {
+        let set = place.vault.change_password(id, "a-password".into());
+        assert_eq!(set.unwrap_err(), VaultError::Refused);
+    }
+    let listed = place.vault.rotate(&key.id, "new-key-value".into()).unwrap();
+    assert_eq!(listed.vault.unwrap().allowed_hosts, ["files.example"]);
+    let named = place.vault.read_named("API").unwrap().unwrap();
+    assert_eq!(
+        (named.value.as_str(), named.allowed_hosts.as_slice()),
+        ("new-key-value", &["files.example".to_owned()][..])
+    );
+}
+
+#[test]
+fn an_allowed_host_is_one_exact_name() {
+    use crate::secret_fetch::SecretFetchVault as _;
+    let place = Place::new();
+    let with_hosts = |name: &str, hosts: &[&str]| {
+        let mut key = api_key(name, "api.example");
+        let VaultPayload::ApiKey(payload) = &mut key.payload else {
+            unreachable!()
+        };
+        payload.allowed_hosts = hosts.iter().map(|host| (*host).to_owned()).collect();
+        key
+    };
+    let hosts = [
+        " Files.Example. ",
+        "files.example",
+        "me.github.io",
+        "bücher.example",
+    ];
+    let key = place.save(with_hosts("API", &hosts)).unwrap();
+    let stored = ["files.example", "me.github.io", "xn--bcher-kva.example"];
+    assert_eq!(key.vault.as_ref().unwrap().allowed_hosts, stored);
+    for (origin, allowed) in [
+        ("https://api.example", true),
+        ("https://me.github.io", true),
+        ("https://other.github.io", false),
+        ("https://files.example:8443", false),
+        ("http://files.example", false),
+    ] {
+        let resolved = place.vault.resolve_for_origin(&key.id, origin);
+        assert_eq!(resolved.is_ok(), allowed, "{origin}");
+    }
+    let adapter = crate::secret_fetch::ManagedSecretsVaultAdapter::new(&place.vault);
+    assert_eq!(
+        adapter.find_binding("API").unwrap().unwrap().allowed_hosts,
+        stored
+    );
+    let (binding, _) = adapter.read_secret_value("API").unwrap().unwrap();
+    assert_eq!(
+        (binding.domain.as_str(), &binding.allowed_hosts[..]),
+        ("api.example", &stored.map(str::to_owned)[..])
+    );
+    // The sealed hosts decide, whatever the list says.
+    place.edit_list(|list| {
+        list["entries"][0]["vault"]["allowedHosts"] = serde_json::json!(["evil.example"])
+    });
+    let refused = place
+        .vault
+        .resolve_for_origin(&key.id, "https://evil.example");
+    assert_eq!(refused.unwrap_err(), ResolveSecretError::OriginMismatch);
+    assert_eq!(
+        place
+            .vault
+            .read_named("API")
+            .unwrap()
+            .unwrap()
+            .allowed_hosts,
+        stored
+    );
+
+    for host in [
+        "github.io",
+        "co.uk",
+        "example",
+        "localhost",
+        "",
+        "*.example.com",
+        "files.example:443",
+        "https://files.example",
+        "files.example/a",
+        "u@files.example",
+        "files.example\\a",
+        "8.8.8.8",
+        "0x7f.1",
+        "[::1]",
+        "files%2eexample.com",
+    ] {
+        let saved = place.save(with_hosts("Bad", &[host]));
+        assert_eq!(saved.unwrap_err(), VaultError::InvalidDomain, "{host}");
+    }
+    let many: Vec<_> = (0..21).map(|n| format!("h{n}.example")).collect();
+    let many: Vec<_> = many.iter().map(String::as_str).collect();
+    assert!(place.save(with_hosts("Many", &many)).is_err());
+    assert!(place.save(with_hosts("Many", &many[1..])).is_ok());
 }

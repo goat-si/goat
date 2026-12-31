@@ -30,10 +30,13 @@ const MAX_TIMEOUT: Duration = Duration::from_secs(60);
 const MIN_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_USERNAME_BYTES: usize = 256;
+const MAX_REDIRECTS: usize = 5;
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct SecretBinding {
     pub domain: String,
+    /// Exact host names, https on port 443 only.
+    pub allowed_hosts: Vec<String>,
     pub methods: Option<Vec<String>>,
     pub path_prefix: Option<String>,
 }
@@ -42,6 +45,7 @@ impl fmt::Debug for SecretBinding {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SecretBinding")
             .field("domain", &self.domain)
+            .field("allowed_hosts", &self.allowed_hosts)
             .field("methods", &self.methods)
             .field("path_prefix", &self.path_prefix)
             .finish()
@@ -93,11 +97,11 @@ impl Default for SecretFetchRequest {
 pub trait SecretFetchVault: Send + Sync {
     /// Where the secret may go, by the list alone. Only [Self::read_secret_value] proves it.
     fn find_binding(&self, name: &str) -> Result<Option<SecretBinding>, SecretFetchError>;
-    /// The site the secret was saved for and its value, from one read.
+    /// The value and where it was saved for, from one read.
     fn read_secret_value(
         &self,
         name: &str,
-    ) -> Result<Option<(String, SecretPlaintext)>, SecretFetchError>;
+    ) -> Result<Option<(SecretBinding, SecretPlaintext)>, SecretFetchError>;
 }
 
 #[async_trait]
@@ -145,19 +149,26 @@ impl SecretFetchVault for ManagedSecretsVaultAdapter<'_> {
             .find(|entry| entry.name == name && is_listed_by_name(entry))
             .map(|entry| SecretBinding {
                 domain: entry.domain.unwrap_or_default(),
-                methods: None,
-                path_prefix: None,
+                allowed_hosts: entry.vault.map(|v| v.allowed_hosts).unwrap_or_default(),
+                ..Default::default()
             }))
     }
 
     fn read_secret_value(
         &self,
         name: &str,
-    ) -> Result<Option<(String, SecretPlaintext)>, SecretFetchError> {
+    ) -> Result<Option<(SecretBinding, SecretPlaintext)>, SecretFetchError> {
         let named = self.vault.read_named(name);
         Ok(named
             .map_err(|_| SecretFetchError::VaultUnavailable)?
-            .map(|(domain, value)| (domain.unwrap_or_default(), value)))
+            .map(|named| {
+                let binding = SecretBinding {
+                    domain: named.domain.unwrap_or_default(),
+                    allowed_hosts: named.allowed_hosts,
+                    ..Default::default()
+                };
+                (binding, named.value)
+            }))
     }
 }
 
@@ -277,7 +288,7 @@ where
     V: SecretFetchVault,
     R: HostResolver,
     P: Fn(SocketAddr) -> bool + Copy,
-    C: FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
+    C: Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
 {
     execute(vault, resolver, request, address_policy, configure).await
 }
@@ -293,7 +304,7 @@ where
     V: SecretFetchVault,
     R: HostResolver,
     P: Fn(SocketAddr) -> bool + Copy,
-    C: FnOnce(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
+    C: Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
 {
     let timeout = validate_request(&request)?;
     let url = Url::parse(&request.url).map_err(|_| SecretFetchError::InvalidUrl)?;
@@ -303,67 +314,49 @@ where
     validate_binding(&url, &binding, method_name(request.method.as_deref()))?;
     let method = parse_method(request.method.as_deref())?;
     let header_templates = validate_header_templates(&request.headers)?;
-    let host = url
-        .host_str()
-        .ok_or(SecretFetchError::InvalidUrl)?
-        .to_owned();
-    let port = url
-        .port_or_known_default()
-        .ok_or(SecretFetchError::InvalidUrl)?;
 
     let operation = async {
-        let addresses = resolver.resolve(&host, port).await?;
-        if addresses.is_empty() || addresses.iter().any(|addr| !address_policy(*addr)) {
-            return Err(SecretFetchError::PrivateAddress);
-        }
-        let (saved, secret) = vault
-            .read_secret_value(&request.secret)?
-            .ok_or(SecretFetchError::SecretUnavailable)?;
-        // The person can replace the secret while the name resolves, and the list can be edited. The value only goes to the
-        // site it was saved for.
-        if saved != binding.domain {
-            return Err(SecretFetchError::HostNotAllowed);
-        }
-        let secret_bytes = SecretBytes::new(secret.as_str().as_bytes());
-        drop(secret);
-        if secret_bytes.0.len() < MIN_SECRET_BYTES {
-            return Err(SecretFetchError::SecretTooShort);
-        }
-        let rendered = render_headers(
-            &header_templates,
-            &secret_bytes,
-            request.username.as_deref(),
-        )?;
-        let mut headers = HeaderMap::new();
-        for (name, value) in rendered {
-            let name = HeaderName::from_bytes(name.as_bytes())
-                .map_err(|_| SecretFetchError::HeaderRefused)?;
-            let mut value =
-                HeaderValue::from_bytes(&value.0).map_err(|_| SecretFetchError::HeaderRefused)?;
-            value.set_sensitive(true);
-            headers.insert(name, value);
-        }
-        headers.insert(
-            HeaderName::from_static("accept-encoding"),
-            HeaderValue::from_static("identity"),
-        );
-        let client_builder = reqwest::Client::builder()
-            .https_only(true)
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .resolve_to_addrs(&host, &addresses);
-        // Tests add the certificate of their local server here. The real call changes nothing.
-        let client = configure(client_builder)
-            .build()
-            .map_err(|_| SecretFetchError::RequestFailed)?;
-        let mut builder = client.request(method, url.clone()).headers(headers);
-        if let Some(body) = request.body.as_deref() {
-            builder = builder.body(body.to_owned());
-        }
-        let response = builder.send().await.map_err(map_reqwest_error)?;
-        if response.status().is_redirection() {
-            return Err(SecretFetchError::RedirectRefused);
-        }
+        let hop = Hop {
+            request: &request,
+            method: &method,
+            header_templates: &header_templates,
+        };
+        let mut url = url;
+        let mut sent: Option<SecretBytes> = None;
+        let mut redirects = 0;
+        let (response, secret_bytes) = loop {
+            // The person can replace the secret while the name resolves, and the list can be edited. The value only goes
+            // where the record it came from allows, and one value covers every hop, because one is scrubbed.
+            let ready = async {
+                let addresses = public_addresses(resolver, &url, address_policy).await?;
+                let (saved, secret) = vault
+                    .read_secret_value(&request.secret)?
+                    .ok_or(SecretFetchError::SecretUnavailable)?;
+                validate_binding(&url, &saved, method.as_str())?;
+                let secret = SecretBytes::new(secret.as_str().as_bytes());
+                let same = |sent: &SecretBytes| sent.as_slice() == secret.as_slice();
+                if !sent.as_ref().is_none_or(same) {
+                    return Err(SecretFetchError::HostNotAllowed);
+                }
+                Ok((addresses, saved, secret))
+            };
+            // After the first hop a site has the value. The error must not say that nothing was sent, because then the
+            // same approval would allow the call again.
+            let (addresses, saved, secret) = ready.await.map_err(|error| match redirects {
+                0 => error,
+                _ => SecretFetchError::RedirectRefused,
+            })?;
+            let response = hop.send(&url, &addresses, &secret, &configure).await?;
+            if !response.status().is_redirection() {
+                break (response, secret);
+            }
+            if redirects == MAX_REDIRECTS {
+                return Err(SecretFetchError::RedirectRefused);
+            }
+            redirects += 1;
+            url = hop.redirect_target(&response, &url, &saved)?;
+            sent = Some(secret);
+        };
         if matches!(response.status().as_u16(), 206 | 226) {
             return Err(SecretFetchError::UnsupportedResponse);
         }
@@ -437,6 +430,99 @@ where
         .map_err(|_| SecretFetchError::Timeout)?
 }
 
+/// Every address of the host, once each of them passed `address_policy`.
+async fn public_addresses<R: HostResolver>(
+    resolver: &R,
+    url: &Url,
+    address_policy: impl Fn(SocketAddr) -> bool,
+) -> Result<Vec<SocketAddr>, SecretFetchError> {
+    let host = url.host_str().ok_or(SecretFetchError::InvalidUrl)?;
+    let port = url
+        .port_or_known_default()
+        .ok_or(SecretFetchError::InvalidUrl)?;
+    let addresses = resolver.resolve(host, port).await?;
+    if addresses.is_empty() || addresses.iter().any(|addr| !address_policy(*addr)) {
+        return Err(SecretFetchError::PrivateAddress);
+    }
+    Ok(addresses)
+}
+
+/// What stays the same for every hop of one request.
+struct Hop<'a> {
+    request: &'a SecretFetchRequest,
+    method: &'a reqwest::Method,
+    header_templates: &'a [(String, String)],
+}
+
+impl Hop<'_> {
+    async fn send(
+        &self,
+        url: &Url,
+        addresses: &[SocketAddr],
+        secret: &SecretBytes,
+        configure: impl Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
+    ) -> Result<reqwest::Response, SecretFetchError> {
+        if secret.0.len() < MIN_SECRET_BYTES {
+            return Err(SecretFetchError::SecretTooShort);
+        }
+        let username = self.request.username.as_deref();
+        let mut headers = HeaderMap::new();
+        for (name, value) in render_headers(self.header_templates, secret, username)? {
+            let name = HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| SecretFetchError::HeaderRefused)?;
+            let mut value =
+                HeaderValue::from_bytes(&value.0).map_err(|_| SecretFetchError::HeaderRefused)?;
+            value.set_sensitive(true);
+            headers.insert(name, value);
+        }
+        headers.insert(
+            HeaderName::from_static("accept-encoding"),
+            HeaderValue::from_static("identity"),
+        );
+        let client_builder = reqwest::Client::builder()
+            .https_only(true)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve_to_addrs(url.host_str().unwrap_or_default(), addresses);
+        // Tests add the certificate of their local server here. The real call changes nothing.
+        let client = configure(client_builder)
+            .build()
+            .map_err(|_| SecretFetchError::RequestFailed)?;
+        let mut builder = client
+            .request(self.method.clone(), url.clone())
+            .headers(headers);
+        if let Some(body) = self.request.body.as_deref() {
+            builder = builder.body(body.to_owned());
+        }
+        builder.send().await.map_err(map_reqwest_error)
+    }
+
+    /// Where a redirect leads, only for a secret with allowed hosts, a request that changes nothing, and a place that the
+    /// secret may go to.
+    fn redirect_target(
+        &self,
+        response: &reqwest::Response,
+        from: &Url,
+        saved: &SecretBinding,
+    ) -> Result<Url, SecretFetchError> {
+        let followed = !saved.allowed_hosts.is_empty()
+            && self.request.body.is_none()
+            && matches!(self.method.as_str(), "GET" | "HEAD")
+            && matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308);
+        let mut url = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .filter(|_| followed)
+            .and_then(|location| from.join(location.to_str().ok()?).ok())
+            .ok_or(SecretFetchError::RedirectRefused)?;
+        url.set_fragment(None);
+        validate_url(&url)
+            .and_then(|()| validate_binding(&url, saved, self.method.as_str()))
+            .map_err(|_| SecretFetchError::RedirectRefused)?;
+        Ok(url)
+    }
+}
+
 fn validate_request(request: &SecretFetchRequest) -> Result<Duration, SecretFetchError> {
     let has_placeholder = |text: &str| text.contains("{{");
     if has_placeholder(&request.url) || request.body.as_deref().is_some_and(has_placeholder) {
@@ -456,7 +542,11 @@ fn validate_request(request: &SecretFetchRequest) -> Result<Duration, SecretFetc
     {
         return Err(SecretFetchError::HeaderRefused);
     }
-    let url = Url::parse(&request.url).map_err(|_| SecretFetchError::InvalidUrl)?;
+    validate_url(&Url::parse(&request.url).map_err(|_| SecretFetchError::InvalidUrl)?)?;
+    Ok(request.timeout)
+}
+
+fn validate_url(url: &Url) -> Result<(), SecretFetchError> {
     if url.scheme() != "https"
         || !url.username().is_empty()
         || url.password().is_some()
@@ -468,7 +558,7 @@ fn validate_request(request: &SecretFetchRequest) -> Result<Duration, SecretFetc
     {
         return Err(SecretFetchError::InvalidUrl);
     }
-    Ok(request.timeout)
+    Ok(())
 }
 
 fn validate_binding(
@@ -476,9 +566,6 @@ fn validate_binding(
     binding: &SecretBinding,
     method: &str,
 ) -> Result<(), SecretFetchError> {
-    if binding.domain.trim().is_empty() {
-        return Err(SecretFetchError::HostNotAllowed);
-    }
     if let Some(prefix) = &binding.path_prefix {
         validate_path_prefix(url.path(), prefix)?;
     }
@@ -488,6 +575,14 @@ fn validate_binding(
             .any(|allowed| allowed.eq_ignore_ascii_case(method))
     {
         return Err(SecretFetchError::MethodNotAllowed);
+    }
+    let host = url.host_str().unwrap_or_default();
+    let default_port = url.scheme() == "https" && url.port().is_none();
+    if default_port && binding.allowed_hosts.iter().any(|allowed| allowed == host) {
+        return Ok(());
+    }
+    if binding.domain.trim().is_empty() {
+        return Err(SecretFetchError::HostNotAllowed);
     }
     if let Some(origin) = binding.domain.strip_prefix("https://") {
         let bound = Url::parse(&format!("https://{origin}"))

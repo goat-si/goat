@@ -1,10 +1,12 @@
 use super::*;
 use crate::secrets::blocked_hosts::{BlockedHostCategory, NEEDS_HUMAN_STATUS};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[test]
 fn rp_and_origin_psl_policy() {
     for (rp, origin) in [
         ("com", "https://com"),
+        ("com", "https://example.com"),
         ("co.uk", "https://app.co.uk"),
         ("org.uk", "https://org.uk"),
         ("github.io", "https://user.github.io"),
@@ -15,10 +17,15 @@ fn rp_and_origin_psl_policy() {
         ("192.168.1.5", "https://192.168.1.5"),
         ("app.localhost", "http://app.localhost:3000"),
     ] {
-        assert!(
-            matches!(validate_rp_id(rp), Err(PasskeyError::InvalidRequest { .. })),
-            "{rp} {origin}"
-        );
+        let assertion = validate_assertion_request(&assertion_request_for(rp, origin));
+        let registration = validate_registration_request(&registration_request_for(rp, origin));
+        for (check, result) in [
+            ("rp_id", validate_rp_id(rp)),
+            ("assertion request", assertion),
+            ("registration request", registration),
+        ] {
+            assert_invalid_request(&format!("{check} {rp} {origin}"), result);
+        }
     }
     for (rp, origin) in [
         ("www.ck", "https://www.ck"),
@@ -33,6 +40,8 @@ fn rp_and_origin_psl_policy() {
             validate_origin_and_policy(origin, rp).is_ok(),
             "{rp} {origin}"
         );
+        let assertion = validate_assertion_request(&assertion_request_for(rp, origin));
+        assert!(assertion.is_ok(), "assertion request {rp} {origin}");
     }
     for (rp, origin) in [
         ("example.com", "https://evil-example.com"),
@@ -40,13 +49,12 @@ fn rp_and_origin_psl_policy() {
         ("sub.example.com", "https://example.com"),
         ("localhost", "https://example.com"),
     ] {
-        assert!(
-            matches!(
-                validate_origin_and_policy(origin, rp),
-                Err(PasskeyError::OriginRpIdMismatch)
-            ),
-            "{rp} {origin}"
-        );
+        let policy = validate_origin_and_policy(origin, rp);
+        let assertion = validate_assertion_request(&assertion_request_for(rp, origin));
+        for (check, result) in [("origin", policy), ("assertion request", assertion)] {
+            let mismatch = Err(PasskeyError::OriginRpIdMismatch);
+            assert_eq!(result, mismatch, "{check} {rp} {origin}");
+        }
     }
     for origin in [
         "https://app.localhost",
@@ -56,58 +64,70 @@ fn rp_and_origin_psl_policy() {
         "https://[::1]",
         "https://192.168.1.5",
     ] {
-        assert!(
-            matches!(
-                validate_origin_and_policy(origin, "localhost"),
-                Err(PasskeyError::InvalidRequest { .. })
-            ),
-            "{origin}"
-        );
+        assert_invalid_request(origin, validate_origin_and_policy(origin, "localhost"));
     }
-
-    // End-to-end request validation must refuse public suffixes and accept localhost/normal cases.
-    let mut psl_assert = sample_assertion_request();
-    psl_assert.rp_id = "co.uk".to_owned();
-    psl_assert.origin = "https://app.co.uk".to_owned();
-    assert!(matches!(
-        validate_assertion_request(&psl_assert),
-        Err(PasskeyError::InvalidRequest { .. })
-    ));
-    let mut priv_reg = sample_registration_request();
-    priv_reg.rp_id = "github.io".to_owned();
-    priv_reg.origin = "https://user.github.io".to_owned();
-    assert!(matches!(
-        validate_registration_request(&priv_reg),
-        Err(PasskeyError::InvalidRequest { .. })
-    ));
-    let mut local_assert = sample_assertion_request();
-    local_assert.rp_id = "localhost".to_owned();
-    local_assert.origin = "http://localhost:3000".to_owned();
-    assert!(validate_assertion_request(&local_assert).is_ok());
 }
 
-fn sample_challenge() -> String {
-    URL_SAFE_NO_PAD.encode([0x42u8; 32])
+#[track_caller]
+fn assert_invalid_request(case: &str, result: Result<(), PasskeyError>) {
+    assert!(
+        matches!(result, Err(PasskeyError::InvalidRequest { .. })),
+        "{case}: {result:?}"
+    );
 }
 
-fn sample_assertion_request() -> PasskeyAssertionRequest {
+#[track_caller]
+fn assert_bridge_unavailable<T: fmt::Debug>(case: &str, result: Result<T, PasskeyError>) {
+    assert!(
+        matches!(result, Err(PasskeyError::BridgeUnavailable { .. })),
+        "{case}: {result:?}"
+    );
+}
+
+/// Marked value for a field that must never be rendered. The marker makes any leak detectable.
+fn canary(field: &str) -> String {
+    format!("CANARY {field}")
+}
+
+#[track_caller]
+fn assert_no_canary_leaks(rendered_outputs: &[String]) {
+    for rendered in rendered_outputs {
+        assert!(!rendered.contains("CANARY"), "canary leaked: {rendered}");
+    }
+}
+
+#[track_caller]
+fn assert_protocol_mismatch(case: &str, result: Result<(), PasskeyError>) {
+    let code = "bridge_protocol_mismatch";
+    assert_eq!(result, Err(PasskeyError::Internal { code }), "{case}");
+}
+
+fn b64_fill(byte: u8, len: usize) -> String {
+    URL_SAFE_NO_PAD.encode(vec![byte; len])
+}
+
+fn assertion_request_for(rp_id: &str, origin: &str) -> PasskeyAssertionRequest {
     PasskeyAssertionRequest {
-        rp_id: "example.com".to_owned(),
-        origin: "https://app.example.com".to_owned(),
-        challenge_b64url: sample_challenge(),
-        allow_credential_ids_b64url: vec![URL_SAFE_NO_PAD.encode([0x11u8; 16])],
+        rp_id: rp_id.to_owned(),
+        origin: origin.to_owned(),
+        challenge_b64url: b64_fill(0x42, 32),
+        allow_credential_ids_b64url: vec![b64_fill(0x11, 16)],
         user_verification: UserVerificationRequirement::Required,
         timeout_ms: 30_000,
     }
 }
 
-fn sample_registration_request() -> PasskeyRegistrationRequest {
+fn sample_assertion_request() -> PasskeyAssertionRequest {
+    assertion_request_for("example.com", "https://app.example.com")
+}
+
+fn registration_request_for(rp_id: &str, origin: &str) -> PasskeyRegistrationRequest {
     PasskeyRegistrationRequest {
-        rp_id: "example.com".to_owned(),
+        rp_id: rp_id.to_owned(),
         rp_name: "Example Corp".to_owned(),
-        origin: "https://app.example.com".to_owned(),
-        challenge_b64url: sample_challenge(),
-        user_id_b64url: URL_SAFE_NO_PAD.encode([0x77u8; 16]),
+        origin: origin.to_owned(),
+        challenge_b64url: b64_fill(0x42, 32),
+        user_id_b64url: b64_fill(0x77, 16),
         user_name: "alice@example.com".to_owned(),
         user_display_name: "Alice Example".to_owned(),
         resident_key: ResidentKeyRequirement::Preferred,
@@ -117,109 +137,125 @@ fn sample_registration_request() -> PasskeyRegistrationRequest {
     }
 }
 
-enum MockBehavior {
+fn sample_registration_request() -> PasskeyRegistrationRequest {
+    registration_request_for("example.com", "https://app.example.com")
+}
+
+fn sample_assertion_response() -> PasskeyAssertionResponse {
+    PasskeyAssertionResponse {
+        credential_id_b64url: b64_fill(0x10, 16),
+        client_data_json_b64url: URL_SAFE_NO_PAD.encode(br#"{"type":"webauthn.get"}"#),
+        authenticator_data_b64url: b64_fill(0x20, 37),
+        signature_b64url: b64_fill(0x30, 64),
+        user_handle_b64url: Some(b64_fill(0x40, 16)),
+    }
+}
+
+fn sample_registration_response() -> PasskeyRegistrationResponse {
+    PasskeyRegistrationResponse {
+        credential_id_b64url: b64_fill(0x50, 16),
+        client_data_json_b64url: URL_SAFE_NO_PAD.encode(br#"{"type":"webauthn.create"}"#),
+        attestation_object_b64url: b64_fill(0x60, 48),
+        transports: vec!["internal".to_owned(), "hybrid".to_owned()],
+    }
+}
+
+fn assertion_reply(response: PasskeyAssertionResponse) -> MacPasskeyBridgeResponse {
+    MacPasskeyBridgeResponse::Assertion {
+        version: MAC_PASSKEY_BRIDGE_VERSION,
+        response,
+    }
+}
+
+fn registration_reply(response: PasskeyRegistrationResponse) -> MacPasskeyBridgeResponse {
+    MacPasskeyBridgeResponse::Registration {
+        version: MAC_PASSKEY_BRIDGE_VERSION,
+        response,
+    }
+}
+
+fn successful_reply(request: &MacPasskeyBridgeRequest) -> MacPasskeyBridgeResponse {
+    match request {
+        MacPasskeyBridgeRequest::Assert { .. } => assertion_reply(sample_assertion_response()),
+        MacPasskeyBridgeRequest::Register { .. } => {
+            registration_reply(sample_registration_response())
+        }
+    }
+}
+
+enum MockMacBridge {
     Success,
     UserCancelled,
-    SlowTimeout,
+    /// Reports `TimedOut` after `delay`, recording that the backend waited for the reply.
+    TimesOutAfter {
+        delay: Duration,
+        replied: Arc<AtomicBool>,
+    },
     MismatchedVariant,
     MismatchedVersion,
     NotReady,
 }
 
-struct MockMacBridge {
-    behavior: MockBehavior,
-}
-
 #[async_trait]
 impl MacPasskeyBridge for MockMacBridge {
     fn is_ready(&self) -> bool {
-        !matches!(self.behavior, MockBehavior::NotReady)
+        !matches!(self, Self::NotReady)
     }
 
     async fn invoke(
         &self,
         request: MacPasskeyBridgeRequest,
     ) -> Result<MacPasskeyBridgeResponse, PasskeyError> {
-        match self.behavior {
-            MockBehavior::NotReady => Err(PasskeyError::BridgeUnavailable {
+        match self {
+            Self::NotReady => Err(PasskeyError::BridgeUnavailable {
                 detail: "not ready".to_owned(),
             }),
-            MockBehavior::UserCancelled => Err(PasskeyError::UserCancelled),
-            MockBehavior::SlowTimeout => {
-                tokio::time::sleep(Duration::from_secs(120)).await;
-                unreachable!("timeout should cancel slow bridge call")
+            Self::UserCancelled => Err(PasskeyError::UserCancelled),
+            Self::TimesOutAfter { delay, replied } => {
+                // discipline-allow: test-fixed-sleep every test with this bridge runs on a paused clock
+                tokio::time::sleep(*delay).await;
+                replied.store(true, Ordering::SeqCst);
+                Err(PasskeyError::TimedOut)
             }
-            MockBehavior::MismatchedVariant => match request {
+            Self::MismatchedVariant => Ok(match request {
                 MacPasskeyBridgeRequest::Assert { .. } => {
-                    Ok(MacPasskeyBridgeResponse::Registration {
-                        version: MAC_PASSKEY_BRIDGE_VERSION,
-                        response: PasskeyRegistrationResponse {
-                            credential_id_b64url: URL_SAFE_NO_PAD.encode([1u8; 16]),
-                            client_data_json_b64url: URL_SAFE_NO_PAD.encode(b"{}"),
-                            attestation_object_b64url: URL_SAFE_NO_PAD.encode([2u8; 16]),
-                            transports: vec!["internal".to_owned()],
-                        },
-                    })
+                    registration_reply(sample_registration_response())
                 }
                 MacPasskeyBridgeRequest::Register { .. } => {
-                    Ok(MacPasskeyBridgeResponse::Assertion {
-                        version: MAC_PASSKEY_BRIDGE_VERSION,
-                        response: PasskeyAssertionResponse {
-                            credential_id_b64url: URL_SAFE_NO_PAD.encode([1u8; 16]),
-                            client_data_json_b64url: URL_SAFE_NO_PAD.encode(b"{}"),
-                            authenticator_data_b64url: URL_SAFE_NO_PAD.encode([2u8; 37]),
-                            signature_b64url: URL_SAFE_NO_PAD.encode([3u8; 64]),
-                            user_handle_b64url: None,
-                        },
-                    })
+                    assertion_reply(sample_assertion_response())
                 }
-            },
-            MockBehavior::MismatchedVersion => Ok(MacPasskeyBridgeResponse::Assertion {
-                version: MAC_PASSKEY_BRIDGE_VERSION + 1,
-                response: PasskeyAssertionResponse {
-                    credential_id_b64url: URL_SAFE_NO_PAD.encode([1u8; 16]),
-                    client_data_json_b64url: URL_SAFE_NO_PAD.encode(b"{}"),
-                    authenticator_data_b64url: URL_SAFE_NO_PAD.encode([2u8; 37]),
-                    signature_b64url: URL_SAFE_NO_PAD.encode([3u8; 64]),
-                    user_handle_b64url: None,
-                },
             }),
-            MockBehavior::Success => match request {
-                MacPasskeyBridgeRequest::Assert { version, .. } => {
-                    assert_eq!(version, MAC_PASSKEY_BRIDGE_VERSION);
-                    Ok(MacPasskeyBridgeResponse::Assertion {
-                        version: MAC_PASSKEY_BRIDGE_VERSION,
-                        response: PasskeyAssertionResponse {
-                            credential_id_b64url: URL_SAFE_NO_PAD.encode([0xAAu8; 16]),
-                            client_data_json_b64url: URL_SAFE_NO_PAD.encode(b"{\"ok\":true}"),
-                            authenticator_data_b64url: URL_SAFE_NO_PAD.encode([0xBBu8; 37]),
-                            signature_b64url: URL_SAFE_NO_PAD.encode([0xCCu8; 64]),
-                            user_handle_b64url: Some(URL_SAFE_NO_PAD.encode([0xDDu8; 16])),
-                        },
-                    })
-                }
-                MacPasskeyBridgeRequest::Register { version, .. } => {
-                    assert_eq!(version, MAC_PASSKEY_BRIDGE_VERSION);
-                    Ok(MacPasskeyBridgeResponse::Registration {
-                        version: MAC_PASSKEY_BRIDGE_VERSION,
-                        response: PasskeyRegistrationResponse {
-                            credential_id_b64url: URL_SAFE_NO_PAD.encode([0xEEu8; 16]),
-                            client_data_json_b64url: URL_SAFE_NO_PAD.encode(b"{\"reg\":true}"),
-                            attestation_object_b64url: URL_SAFE_NO_PAD.encode([0xFFu8; 48]),
-                            transports: vec!["internal".to_owned(), "hybrid".to_owned()],
-                        },
-                    })
-                }
-            },
+            Self::MismatchedVersion => Ok(MacPasskeyBridgeResponse::Assertion {
+                version: MAC_PASSKEY_BRIDGE_VERSION + 1,
+                response: sample_assertion_response(),
+            }),
+            Self::Success => {
+                let (MacPasskeyBridgeRequest::Assert { version, .. }
+                | MacPasskeyBridgeRequest::Register { version, .. }) = &request;
+                assert_eq!(*version, MAC_PASSKEY_BRIDGE_VERSION);
+                Ok(successful_reply(&request))
+            }
         }
     }
 }
 
+fn mock_backend(bridge: MockMacBridge) -> PasskeyBackendMac {
+    PasskeyBackendMac::with_bridge(Arc::new(bridge))
+}
+
+/// Run a valid assertion and a valid registration, keeping only how each one ended.
+async fn run_both(backend: &dyn PasskeyBackend) -> [(&'static str, Result<(), PasskeyError>); 2] {
+    let assertion = backend.assert(sample_assertion_request()).await;
+    let registration = backend.register(sample_registration_request()).await;
+    [
+        ("assert", assertion.map(drop)),
+        ("register", registration.map(drop)),
+    ]
+}
+
 #[tokio::test]
 async fn mac_backend_succeeds_for_assertion_and_registration() {
-    let backend = PasskeyBackendMac::with_bridge(Arc::new(MockMacBridge {
-        behavior: MockBehavior::Success,
-    }));
+    let backend = mock_backend(MockMacBridge::Success);
     let status = backend.status();
     assert!(status.available);
     assert_eq!(status.platform, PasskeyPlatform::MacOs);
@@ -243,10 +279,7 @@ async fn mac_backend_succeeds_for_assertion_and_registration() {
 
 #[tokio::test]
 async fn mac_backend_handles_user_cancellation_unconfigured_and_protocol_mismatch() {
-    let cancelled = PasskeyBackendMac::with_bridge(Arc::new(MockMacBridge {
-        behavior: MockBehavior::UserCancelled,
-    }));
-    let err = cancelled
+    let err = mock_backend(MockMacBridge::UserCancelled)
         .assert(sample_assertion_request())
         .await
         .unwrap_err();
@@ -254,175 +287,84 @@ async fn mac_backend_handles_user_cancellation_unconfigured_and_protocol_mismatc
     assert!(err.needs_human());
     assert_eq!(err.code(), "user_cancelled");
 
-    let unconfigured = PasskeyBackendMac::unconfigured();
-    assert!(!unconfigured.status().available);
-    let err = unconfigured
-        .assert(sample_assertion_request())
-        .await
-        .unwrap_err();
-    assert!(matches!(err, PasskeyError::BridgeUnavailable { .. }));
-    assert_eq!(err.code(), "bridge_unavailable");
-
-    let not_ready = PasskeyBackendMac::with_bridge(Arc::new(MockMacBridge {
-        behavior: MockBehavior::NotReady,
-    }));
-    assert!(!not_ready.status().available);
-    let err = not_ready
-        .register(sample_registration_request())
-        .await
-        .unwrap_err();
-    assert!(matches!(err, PasskeyError::BridgeUnavailable { .. }));
-
-    let mismatch_variant = PasskeyBackendMac::with_bridge(Arc::new(MockMacBridge {
-        behavior: MockBehavior::MismatchedVariant,
-    }));
-    let err = mismatch_variant
-        .assert(sample_assertion_request())
-        .await
-        .unwrap_err();
-    assert_eq!(
-        err,
-        PasskeyError::Internal {
-            code: "bridge_protocol_mismatch"
+    for (case, backend) in [
+        ("unconfigured", PasskeyBackendMac::unconfigured()),
+        ("not ready", mock_backend(MockMacBridge::NotReady)),
+    ] {
+        assert!(!backend.status().available, "{case}");
+        for (operation, result) in run_both(&backend).await {
+            let code = result.as_ref().map_err(PasskeyError::code);
+            assert_eq!(code, Err("bridge_unavailable"), "{case} {operation}");
+            assert_bridge_unavailable(&format!("{case} {operation}"), result);
         }
-    );
+    }
 
-    let mismatch_reg = mismatch_variant
-        .register(sample_registration_request())
-        .await
-        .unwrap_err();
-    assert_eq!(
-        mismatch_reg,
-        PasskeyError::Internal {
-            code: "bridge_protocol_mismatch"
-        }
-    );
+    let variant = mock_backend(MockMacBridge::MismatchedVariant);
+    for (operation, result) in run_both(&variant).await {
+        assert_protocol_mismatch(&format!("wrong reply kind to {operation}"), result);
+    }
+    let version = mock_backend(MockMacBridge::MismatchedVersion);
+    let result = version.assert(sample_assertion_request()).await;
+    assert_protocol_mismatch("newer reply version", result.map(drop));
+}
 
-    let mismatch_ver = PasskeyBackendMac::with_bridge(Arc::new(MockMacBridge {
-        behavior: MockBehavior::MismatchedVersion,
-    }));
-    let err = mismatch_ver
-        .assert(sample_assertion_request())
-        .await
-        .unwrap_err();
-    assert_eq!(
-        err,
-        PasskeyError::Internal {
-            code: "bridge_protocol_mismatch"
-        }
-    );
+/// Let a minimum-timeout assertion time out on a bridge that takes `delay` to report the timeout
+/// itself, and return whether the backend waited for that report.
+async fn waits_for_timeout_report_after(delay: Duration) -> bool {
+    let replied = Arc::new(AtomicBool::new(false));
+    let backend = mock_backend(MockMacBridge::TimesOutAfter {
+        delay,
+        replied: Arc::clone(&replied),
+    });
+    let mut req = sample_assertion_request();
+    req.timeout_ms = MIN_TIMEOUT_MS;
+    let err = backend.assert(req).await.unwrap_err();
+    assert_eq!(err, PasskeyError::TimedOut, "{delay:?}");
+    assert!(err.needs_human(), "{delay:?}");
+    assert_eq!(err.code(), "timed_out", "{delay:?}");
+    replied.load(Ordering::SeqCst)
 }
 
 #[tokio::test(start_paused = true)]
 async fn mac_backend_enforces_request_timeout() {
-    let backend = PasskeyBackendMac::with_bridge(Arc::new(MockMacBridge {
-        behavior: MockBehavior::SlowTimeout,
-    }));
-    let mut req = sample_assertion_request();
-    req.timeout_ms = MIN_TIMEOUT_MS;
-    let err = backend.assert(req).await.unwrap_err();
-    assert_eq!(err, PasskeyError::TimedOut);
-    assert!(err.needs_human());
-    assert_eq!(err.code(), "timed_out");
+    assert!(
+        !waits_for_timeout_report_after(Duration::from_secs(120)).await,
+        "timeout should cancel slow bridge call"
+    );
 }
 
 #[test]
-fn request_validation_rejects_invalid_and_blocked_inputs() {
-    // Non-HTTPS origin
-    let mut req = sample_assertion_request();
-    req.origin = "http://app.example.com".to_owned();
-    assert!(matches!(
-        validate_assertion_request(&req),
-        Err(PasskeyError::InvalidRequest { .. })
-    ));
+fn request_validation_rejects_invalid_inputs() {
+    type Change = fn(&mut PasskeyAssertionRequest);
+    let changes: [(&str, Change); 5] = [
+        ("non-HTTPS origin", |req| {
+            req.origin = "http://app.example.com".to_owned();
+        }),
+        ("short challenge (< 16 bytes)", |req| {
+            req.challenge_b64url = b64_fill(0x01, 15);
+        }),
+        ("padded standard-alphabet challenge", |req| {
+            req.challenge_b64url = "not+valid/base64url====".to_owned();
+        }),
+        ("timeout below minimum", |req| {
+            req.timeout_ms = MIN_TIMEOUT_MS - 1;
+        }),
+        ("timeout above maximum", |req| {
+            req.timeout_ms = MAX_TIMEOUT_MS + 1;
+        }),
+    ];
+    for (case, change) in changes {
+        let mut req = sample_assertion_request();
+        change(&mut req);
+        assert_invalid_request(case, validate_assertion_request(&req));
+    }
 
-    // Origin / RP ID mismatch (lookalike host)
-    let mut req = sample_assertion_request();
-    req.origin = "https://evil-example.com".to_owned();
-    assert_eq!(
-        validate_assertion_request(&req),
-        Err(PasskeyError::OriginRpIdMismatch)
+    let mut req = sample_registration_request();
+    req.user_id_b64url = b64_fill(0x55, 65);
+    assert_invalid_request(
+        "oversized user_id (> 64 bytes)",
+        validate_registration_request(&req),
     );
-
-    // Single-label RP ID
-    let mut req = sample_assertion_request();
-    req.rp_id = "com".to_owned();
-    req.origin = "https://example.com".to_owned();
-    assert!(matches!(
-        validate_assertion_request(&req),
-        Err(PasskeyError::InvalidRequest { .. })
-    ));
-
-    // IP literal RP ID
-    let mut req = sample_assertion_request();
-    req.rp_id = "127.0.0.1".to_owned();
-    req.origin = "https://127.0.0.1".to_owned();
-    assert!(matches!(
-        validate_assertion_request(&req),
-        Err(PasskeyError::InvalidRequest { .. })
-    ));
-
-    // Short challenge (< 16 bytes)
-    let mut req = sample_assertion_request();
-    req.challenge_b64url = URL_SAFE_NO_PAD.encode([0x01u8; 15]);
-    assert!(matches!(
-        validate_assertion_request(&req),
-        Err(PasskeyError::InvalidRequest { .. })
-    ));
-
-    // Invalid base64url (padding or standard alphabet)
-    let mut req = sample_assertion_request();
-    req.challenge_b64url = "not+valid/base64url====".to_owned();
-    assert!(matches!(
-        validate_assertion_request(&req),
-        Err(PasskeyError::InvalidRequest { .. })
-    ));
-
-    // Out-of-range timeout
-    let mut req = sample_assertion_request();
-    req.timeout_ms = MIN_TIMEOUT_MS - 1;
-    assert!(matches!(
-        validate_assertion_request(&req),
-        Err(PasskeyError::InvalidRequest { .. })
-    ));
-    req.timeout_ms = MAX_TIMEOUT_MS + 1;
-    assert!(matches!(
-        validate_assertion_request(&req),
-        Err(PasskeyError::InvalidRequest { .. })
-    ));
-
-    // Blocked IdP origin
-    let mut req = sample_assertion_request();
-    req.rp_id = "accounts.google.com".to_owned();
-    req.origin = "https://accounts.google.com".to_owned();
-    let err = validate_assertion_request(&req).unwrap_err();
-    assert!(err.needs_human());
-    assert_eq!(err.code(), BLOCKED_HOST_CODE);
-    let PasskeyError::BlockedOrigin { signal } = err else {
-        panic!("expected BlockedOrigin");
-    };
-    assert_eq!(signal.status, NEEDS_HUMAN_STATUS);
-    assert_eq!(signal.category, BlockedHostCategory::IdentityProvider);
-
-    // Blocked payment origin
-    let mut req = sample_assertion_request();
-    req.rp_id = "stripe.com".to_owned();
-    req.origin = "https://checkout.stripe.com".to_owned();
-    let err = validate_assertion_request(&req).unwrap_err();
-    assert!(err.needs_human());
-    let PasskeyError::BlockedOrigin { signal } = err else {
-        panic!("expected BlockedOrigin");
-    };
-    assert_eq!(signal.status, NEEDS_HUMAN_STATUS);
-    assert_eq!(signal.category, BlockedHostCategory::PaymentCheckout);
-
-    // Oversized user_id (> 64 bytes) on registration
-    let mut reg = sample_registration_request();
-    reg.user_id_b64url = URL_SAFE_NO_PAD.encode([0x55u8; 65]);
-    assert!(matches!(
-        validate_registration_request(&reg),
-        Err(PasskeyError::InvalidRequest { .. })
-    ));
 }
 
 #[tokio::test]
@@ -435,72 +377,43 @@ async fn unsupported_backend_fails_closed() {
     assert!(status.requires_user_presence);
     assert!(status.unavailable_reason.is_some());
 
-    let assert_err = backend
-        .assert(sample_assertion_request())
-        .await
-        .unwrap_err();
-    assert!(matches!(
-        assert_err,
-        PasskeyError::UnsupportedPlatform { .. }
-    ));
-    assert_eq!(assert_err.code(), "unsupported_platform");
+    for (operation, result) in run_both(&backend).await {
+        let err = result.expect_err(operation);
+        assert_eq!(err.code(), "unsupported_platform", "{operation}");
+        assert!(
+            matches!(err, PasskeyError::UnsupportedPlatform { .. }),
+            "{operation}: {err:?}"
+        );
+    }
 
-    let reg_err = backend
-        .register(sample_registration_request())
-        .await
-        .unwrap_err();
-    assert!(matches!(reg_err, PasskeyError::UnsupportedPlatform { .. }));
-
-    let default_backend = default_passkey_backend();
-    assert!(!default_backend.status().available);
+    assert!(!default_passkey_backend().status().available);
 }
 
 #[test]
 fn debug_redaction_never_exposes_sensitive_passkey_canaries() {
-    let challenge_canary = "CHALLENGE_CANARY_TOKEN_987654321";
-    let allow_cred_canary = "ALLOW_CRED_CANARY_TOKEN_11111111";
-    let user_id_canary = "USER_ID_CANARY_TOKEN_22222222222";
-    let user_name_canary = "secret-user-canary@example.com";
-    let user_display_canary = "Secret Display Canary";
-    let cred_id_canary = "CRED_ID_CANARY_TOKEN_33333333333";
-    let client_data_canary = "CLIENT_DATA_CANARY_TOKEN_4444444";
-    let auth_data_canary = "AUTH_DATA_CANARY_TOKEN_555555555";
-    let signature_canary = "SIGNATURE_CANARY_TOKEN_666666666";
-    let user_handle_canary = "USER_HANDLE_CANARY_TOKEN_7777777";
-    let attestation_canary = "ATTESTATION_CANARY_TOKEN_8888888";
-
     let assert_req = PasskeyAssertionRequest {
-        rp_id: "example.com".to_owned(),
-        origin: "https://app.example.com".to_owned(),
-        challenge_b64url: challenge_canary.to_owned(),
-        allow_credential_ids_b64url: vec![allow_cred_canary.to_owned()],
-        user_verification: UserVerificationRequirement::Required,
-        timeout_ms: 30_000,
+        challenge_b64url: canary("challenge"),
+        allow_credential_ids_b64url: vec![canary("allowed credential")],
+        ..sample_assertion_request()
     };
     let reg_req = PasskeyRegistrationRequest {
-        rp_id: "example.com".to_owned(),
-        rp_name: "Example".to_owned(),
-        origin: "https://app.example.com".to_owned(),
-        challenge_b64url: challenge_canary.to_owned(),
-        user_id_b64url: user_id_canary.to_owned(),
-        user_name: user_name_canary.to_owned(),
-        user_display_name: user_display_canary.to_owned(),
-        resident_key: ResidentKeyRequirement::Required,
-        user_verification: UserVerificationRequirement::Required,
-        attestation: AttestationConveyance::None,
-        timeout_ms: 30_000,
+        challenge_b64url: canary("challenge"),
+        user_id_b64url: canary("user id"),
+        user_name: canary("user name"),
+        user_display_name: canary("user display name"),
+        ..sample_registration_request()
     };
     let assert_res = PasskeyAssertionResponse {
-        credential_id_b64url: cred_id_canary.to_owned(),
-        client_data_json_b64url: client_data_canary.to_owned(),
-        authenticator_data_b64url: auth_data_canary.to_owned(),
-        signature_b64url: signature_canary.to_owned(),
-        user_handle_b64url: Some(user_handle_canary.to_owned()),
+        credential_id_b64url: canary("credential id"),
+        client_data_json_b64url: canary("client data"),
+        authenticator_data_b64url: canary("authenticator data"),
+        signature_b64url: canary("signature"),
+        user_handle_b64url: Some(canary("user handle")),
     };
     let reg_res = PasskeyRegistrationResponse {
-        credential_id_b64url: cred_id_canary.to_owned(),
-        client_data_json_b64url: client_data_canary.to_owned(),
-        attestation_object_b64url: attestation_canary.to_owned(),
+        credential_id_b64url: canary("credential id"),
+        client_data_json_b64url: canary("client data"),
+        attestation_object_b64url: canary("attestation"),
         transports: vec!["internal".to_owned()],
     };
 
@@ -512,81 +425,51 @@ fn debug_redaction_never_exposes_sensitive_passkey_canaries() {
         version: MAC_PASSKEY_BRIDGE_VERSION,
         request: reg_req.clone(),
     };
-    let bridge_res_assert = MacPasskeyBridgeResponse::Assertion {
-        version: MAC_PASSKEY_BRIDGE_VERSION,
-        response: assert_res.clone(),
-    };
-    let bridge_res_reg = MacPasskeyBridgeResponse::Registration {
-        version: MAC_PASSKEY_BRIDGE_VERSION,
-        response: reg_res.clone(),
-    };
-    let mut invalid_req = assert_req.clone();
-    invalid_req.challenge_b64url = format!("!{challenge_canary}!");
-    let validation_err = validate_assertion_request(&invalid_req).unwrap_err();
-
-    let rendered_outputs = [
+    let validation_err = validate_assertion_request(&assert_req).unwrap_err();
+    assert_no_canary_leaks(&[
         format!("{assert_req:?}"),
         format!("{reg_req:?}"),
         format!("{assert_res:?}"),
         format!("{reg_res:?}"),
         format!("{bridge_req_assert:?}"),
         format!("{bridge_req_reg:?}"),
-        format!("{bridge_res_assert:?}"),
-        format!("{bridge_res_reg:?}"),
+        format!("{:?}", assertion_reply(assert_res)),
+        format!("{:?}", registration_reply(reg_res)),
         format!("{validation_err:?}"),
         format!("{validation_err}"),
-    ];
-
-    let all_canaries = [
-        challenge_canary,
-        allow_cred_canary,
-        user_id_canary,
-        user_name_canary,
-        user_display_canary,
-        cred_id_canary,
-        client_data_canary,
-        auth_data_canary,
-        signature_canary,
-        user_handle_canary,
-        attestation_canary,
-    ];
-
-    for rendered in &rendered_outputs {
-        for canary in &all_canaries {
-            assert!(
-                !rendered.contains(canary),
-                "canary {canary} leaked in output: {rendered}"
-            );
-        }
-    }
+    ]);
 }
 
 #[test]
-fn parent_domain_rp_id_cannot_bypass_idp_or_payment_blocklist() {
-    for (rp_id, origin) in [
-        ("google.com", "https://www.google.com"),
-        ("apple.com", "https://www.apple.com"),
-        ("microsoft.com", "https://www.microsoft.com"),
-        ("amazon.com", "https://www.amazon.com"),
-        ("shopify.com", "https://shop.shopify.com"),
+fn idp_and_payment_sites_are_blocked_including_through_a_parent_domain_rp_id() {
+    let identity = BlockedHostCategory::IdentityProvider;
+    let payment = BlockedHostCategory::PaymentCheckout;
+    for (rp_id, origin, category) in [
+        (
+            "accounts.google.com",
+            "https://accounts.google.com",
+            identity,
+        ),
+        ("google.com", "https://www.google.com", identity),
+        ("apple.com", "https://www.apple.com", identity),
+        ("microsoft.com", "https://www.microsoft.com", identity),
+        ("stripe.com", "https://checkout.stripe.com", payment),
+        ("amazon.com", "https://www.amazon.com", identity),
+        ("shopify.com", "https://shop.shopify.com", identity),
     ] {
-        let mut req = sample_assertion_request();
-        req.rp_id = rp_id.to_owned();
-        req.origin = origin.to_owned();
-
-        let err = validate_assertion_request(&req).unwrap_err();
-        assert!(
-            matches!(err, PasskeyError::BlockedOrigin { .. }),
-            "expected BlockedOrigin for rp_id={rp_id} origin={origin}, got {err:?}"
-        );
-        assert!(err.needs_human());
-
-        let mut reg = sample_registration_request();
-        reg.rp_id = rp_id.to_owned();
-        reg.origin = origin.to_owned();
-        let reg_err = validate_registration_request(&reg).unwrap_err();
-        assert!(matches!(reg_err, PasskeyError::BlockedOrigin { .. }));
-        assert!(reg_err.needs_human());
+        let assertion = validate_assertion_request(&assertion_request_for(rp_id, origin));
+        let registration = validate_registration_request(&registration_request_for(rp_id, origin));
+        for (operation, result) in [("assert", assertion), ("register", registration)] {
+            let case = format!("{operation} rp_id={rp_id} origin={origin}");
+            let err = result.expect_err(&case);
+            assert!(err.needs_human(), "{case}");
+            assert_eq!(err.code(), BLOCKED_HOST_CODE, "{case}");
+            let PasskeyError::BlockedOrigin { signal } = err else {
+                panic!("expected BlockedOrigin for {case}, got {err:?}");
+            };
+            assert_eq!(signal.status, NEEDS_HUMAN_STATUS, "{case}");
+            assert_eq!(signal.category, category, "{case}");
+        }
     }
 }
 
@@ -649,16 +532,12 @@ mod unix_socket_bridge_tests {
         set_owner_only_permissions(path);
     }
 
-    async fn spawn_bridge_server<F, Fut>(
-        socket_path: PathBuf,
-        handler: F,
-    ) -> tokio::task::JoinHandle<()>
-    where
-        F: Fn(MacPasskeyBridgeWireRequest) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = Option<String>> + Send,
-    {
-        let listener = UnixListener::bind(&socket_path).expect("bind unix listener");
-        set_owner_only_permissions(&socket_path);
+    fn spawn_bridge_server(
+        socket_path: &Path,
+        handler: impl Fn(MacPasskeyBridgeWireRequest) -> Option<String> + Send + Sync + 'static,
+    ) -> tokio::task::JoinHandle<()> {
+        let listener = UnixListener::bind(socket_path).expect("bind unix listener");
+        set_owner_only_permissions(socket_path);
         let handler = Arc::new(handler);
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
@@ -673,7 +552,7 @@ mod unix_socket_bridge_tests {
                     }
                     let wire_req: MacPasskeyBridgeWireRequest =
                         serde_json::from_str(&line).expect("valid wire request JSON");
-                    if let Some(reply_line) = handler(wire_req).await {
+                    if let Some(reply_line) = handler(wire_req) {
                         let _ = writer_half.write_all(reply_line.as_bytes()).await;
                         let _ = writer_half.flush().await;
                         let _ = writer_half.shutdown().await;
@@ -685,52 +564,47 @@ mod unix_socket_bridge_tests {
         })
     }
 
+    fn reply_line(response: &MacPasskeyBridgeWireResponse) -> Option<String> {
+        let json = serde_json::to_string(response).expect("serialize wire response");
+        Some(format!("{json}\n"))
+    }
+
+    fn ok_line(request_id: String, payload: MacPasskeyBridgeResponse) -> Option<String> {
+        reply_line(&MacPasskeyBridgeWireResponse::Ok {
+            version: MAC_PASSKEY_BRIDGE_VERSION,
+            request_id,
+            payload,
+        })
+    }
+
+    /// Run one assertion through `bridge` against a server that answers with `handler`.
+    async fn assert_against_server(
+        bridge: UnixSocketMacPasskeyBridge,
+        handler: impl Fn(MacPasskeyBridgeWireRequest) -> Option<String> + Send + Sync + 'static,
+    ) -> Result<PasskeyAssertionResponse, PasskeyError> {
+        let server = spawn_bridge_server(bridge.socket_path().expect("socket path"), handler);
+        let backend = PasskeyBackendMac::with_bridge(Arc::new(bridge));
+        let result = backend.assert(sample_assertion_request()).await;
+        server.abort();
+        result
+    }
+
+    async fn assert_not_ready(case: &str, bridge: &UnixSocketMacPasskeyBridge) {
+        assert!(!bridge.is_ready(), "{case}");
+        assert!(!bridge.is_ready_async().await, "{case}");
+    }
+
     #[tokio::test]
     async fn unix_socket_bridge_assertion_and_registration_round_trip() {
         let dir = short_tempdir();
         let sock = dir.path().join("pk.sock");
         let expected_token = "session-token-abc123";
 
-        let server = spawn_bridge_server(sock.clone(), move |wire_req| async move {
+        let server = spawn_bridge_server(&sock, move |wire_req| {
             assert_eq!(wire_req.version, MAC_PASSKEY_BRIDGE_VERSION);
             assert_eq!(wire_req.auth_token.as_deref(), Some(expected_token));
-            let resp = match wire_req.payload {
-                MacPasskeyBridgeRequest::Assert { .. } => MacPasskeyBridgeWireResponse::Ok {
-                    version: MAC_PASSKEY_BRIDGE_VERSION,
-                    request_id: wire_req.request_id,
-                    payload: MacPasskeyBridgeResponse::Assertion {
-                        version: MAC_PASSKEY_BRIDGE_VERSION,
-                        response: PasskeyAssertionResponse {
-                            credential_id_b64url: URL_SAFE_NO_PAD.encode([0x10u8; 16]),
-                            client_data_json_b64url: URL_SAFE_NO_PAD
-                                .encode(br#"{"type":"webauthn.get"}"#),
-                            authenticator_data_b64url: URL_SAFE_NO_PAD.encode([0x20u8; 37]),
-                            signature_b64url: URL_SAFE_NO_PAD.encode([0x30u8; 64]),
-                            user_handle_b64url: Some(URL_SAFE_NO_PAD.encode([0x40u8; 16])),
-                        },
-                    },
-                },
-                MacPasskeyBridgeRequest::Register { .. } => MacPasskeyBridgeWireResponse::Ok {
-                    version: MAC_PASSKEY_BRIDGE_VERSION,
-                    request_id: wire_req.request_id,
-                    payload: MacPasskeyBridgeResponse::Registration {
-                        version: MAC_PASSKEY_BRIDGE_VERSION,
-                        response: PasskeyRegistrationResponse {
-                            credential_id_b64url: URL_SAFE_NO_PAD.encode([0x50u8; 16]),
-                            client_data_json_b64url: URL_SAFE_NO_PAD
-                                .encode(br#"{"type":"webauthn.create"}"#),
-                            attestation_object_b64url: URL_SAFE_NO_PAD.encode([0x60u8; 48]),
-                            transports: vec!["internal".to_owned()],
-                        },
-                    },
-                },
-            };
-            Some(format!(
-                "{}\n",
-                serde_json::to_string(&resp).expect("serialize wire response")
-            ))
-        })
-        .await;
+            ok_line(wire_req.request_id, successful_reply(&wire_req.payload))
+        });
 
         let bridge = UnixSocketMacPasskeyBridge::new(sock.clone(), Some(expected_token.to_owned()));
         assert!(bridge.is_ready());
@@ -745,279 +619,159 @@ mod unix_socket_bridge_tests {
             .assert(sample_assertion_request())
             .await
             .expect("assertion over unix socket");
-        assert_eq!(
-            assert_res.credential_id_b64url,
-            URL_SAFE_NO_PAD.encode([0x10u8; 16])
-        );
+        assert_eq!(assert_res.credential_id_b64url, b64_fill(0x10, 16));
 
         let reg_res = backend
             .register(sample_registration_request())
             .await
             .expect("registration over unix socket");
-        assert_eq!(reg_res.transports, vec!["internal"]);
+        assert_eq!(reg_res.transports, vec!["internal", "hybrid"]);
 
         server.abort();
     }
 
     #[tokio::test]
     async fn unix_socket_bridge_maps_auth_and_ceremony_errors_cleanly() {
+        use PasskeyError::*;
+
         type ErrorMatcher = fn(&PasskeyError) -> bool;
         let cases: &[(&str, ErrorMatcher)] = &[
-            ("user_cancelled", |e| {
-                *e == PasskeyError::UserCancelled && e.needs_human()
-            }),
-            ("timed_out", |e| {
-                *e == PasskeyError::TimedOut && e.needs_human()
-            }),
+            ("user_cancelled", |e| *e == UserCancelled && e.needs_human()),
+            ("timed_out", |e| *e == TimedOut && e.needs_human()),
             ("human_presence_required", |e| {
-                *e == PasskeyError::HumanPresenceRequired && e.needs_human()
+                *e == HumanPresenceRequired && e.needs_human()
             }),
             ("credential_not_found", |e| {
-                *e == PasskeyError::CredentialNotFound && !e.needs_human()
+                *e == CredentialNotFound && !e.needs_human()
             }),
-            ("origin_rp_id_mismatch", |e| {
-                *e == PasskeyError::OriginRpIdMismatch
-            }),
-            ("invalid_request", |e| {
-                matches!(e, PasskeyError::InvalidRequest { .. })
-            }),
+            ("origin_rp_id_mismatch", |e| *e == OriginRpIdMismatch),
+            ("invalid_request", |e| matches!(e, InvalidRequest { .. })),
             ("blocked_origin", |e| {
-                matches!(e, PasskeyError::BlockedOrigin { .. }) && e.needs_human()
+                matches!(e, BlockedOrigin { .. }) && e.needs_human()
             }),
-            ("unauthorized", |e| {
-                matches!(e, PasskeyError::BridgeUnavailable { .. })
-            }),
+            ("unauthorized", |e| matches!(e, BridgeUnavailable { .. })),
             ("bridge_unavailable", |e| {
-                matches!(e, PasskeyError::BridgeUnavailable { .. })
+                matches!(e, BridgeUnavailable { .. })
             }),
             ("unsupported_platform", |e| {
-                matches!(e, PasskeyError::UnsupportedPlatform { .. })
+                matches!(e, UnsupportedPlatform { .. })
             }),
             ("protocol_mismatch", |e| {
-                *e == PasskeyError::Internal {
-                    code: "bridge_protocol_mismatch",
-                }
+                let code = "bridge_protocol_mismatch";
+                *e == Internal { code }
             }),
         ];
 
+        let dir = short_tempdir();
         for (idx, (code, predicate)) in cases.iter().enumerate() {
-            let dir = short_tempdir();
             let sock = dir.path().join(format!("err-{idx}.sock"));
-            let error_code = (*code).to_owned();
-            let server = spawn_bridge_server(sock.clone(), move |wire_req| {
-                let error_code = error_code.clone();
-                async move {
-                    let resp = MacPasskeyBridgeWireResponse::Error {
-                        version: MAC_PASSKEY_BRIDGE_VERSION,
-                        request_id: Some(wire_req.request_id),
-                        error: MacPasskeyBridgeWireError {
-                            code: error_code,
-                            detail: Some("bridge detail".to_owned()),
-                        },
-                    };
-                    Some(format!(
-                        "{}\n",
-                        serde_json::to_string(&resp).expect("serialize")
-                    ))
-                }
-            })
-            .await;
-
-            let backend = PasskeyBackendMac::with_bridge(Arc::new(
-                UnixSocketMacPasskeyBridge::new(sock.clone(), Some("tok".to_owned())),
-            ));
-            let err = backend
-                .assert(sample_assertion_request())
-                .await
-                .expect_err("expected mapped error");
-            assert!(
-                predicate(&err),
-                "code={code} mapped to unexpected error: {err:?}"
-            );
-            server.abort();
+            let bridge = UnixSocketMacPasskeyBridge::new(sock, Some("tok".to_owned()));
+            let result = assert_against_server(bridge, |wire_req| {
+                reply_line(&MacPasskeyBridgeWireResponse::Error {
+                    version: MAC_PASSKEY_BRIDGE_VERSION,
+                    request_id: Some(wire_req.request_id),
+                    error: MacPasskeyBridgeWireError {
+                        code: (*code).to_owned(),
+                        detail: Some("bridge detail".to_owned()),
+                    },
+                })
+            });
+            let err = result.await.expect_err(code);
+            assert!(predicate(&err), "code={code} mapped to {err:?}");
         }
     }
 
     #[tokio::test]
     async fn unix_socket_bridge_rejects_malformed_oversized_and_mismatched_responses() {
-        // 1. Malformed JSON response
+        type Handler = fn(MacPasskeyBridgeWireRequest) -> Option<String>;
         let dir = short_tempdir();
-        let sock_json = dir.path().join("bad-json.sock");
-        let s1 = spawn_bridge_server(sock_json.clone(), |_| async {
-            Some("{not valid json\n".to_owned())
-        })
-        .await;
-        let b1 = PasskeyBackendMac::with_bridge(Arc::new(UnixSocketMacPasskeyBridge::new(
-            sock_json, None,
-        )));
-        assert_eq!(
-            b1.assert(sample_assertion_request()).await.unwrap_err(),
-            PasskeyError::Internal {
-                code: "bridge_invalid_response"
-            }
-        );
-        s1.abort();
-
-        // 2. Non-base64url signature in assertion response
-        let sock_b64 = dir.path().join("bad-b64.sock");
-        let s2 = spawn_bridge_server(sock_b64.clone(), |wire_req| async move {
-            let resp = MacPasskeyBridgeWireResponse::Ok {
-                version: MAC_PASSKEY_BRIDGE_VERSION,
-                request_id: wire_req.request_id,
-                payload: MacPasskeyBridgeResponse::Assertion {
-                    version: MAC_PASSKEY_BRIDGE_VERSION,
-                    response: PasskeyAssertionResponse {
-                        credential_id_b64url: URL_SAFE_NO_PAD.encode([1u8; 16]),
-                        client_data_json_b64url: URL_SAFE_NO_PAD.encode(b"{}"),
-                        authenticator_data_b64url: URL_SAFE_NO_PAD.encode([2u8; 37]),
-                        signature_b64url: "not+valid/base64===".to_owned(),
-                        user_handle_b64url: None,
-                    },
+        let bridge_at = |name| UnixSocketMacPasskeyBridge::new(dir.path().join(name), None);
+        let cases: [(&str, UnixSocketMacPasskeyBridge, Handler, &str); 4] = [
+            (
+                "malformed JSON response",
+                bridge_at("bad-json.sock"),
+                |_| Some("{not valid json\n".to_owned()),
+                "bridge_invalid_response",
+            ),
+            (
+                "non-base64url signature in assertion response",
+                bridge_at("bad-b64.sock"),
+                |wire_req| {
+                    let mut response = sample_assertion_response();
+                    response.signature_b64url = "not+valid/base64===".to_owned();
+                    ok_line(wire_req.request_id, assertion_reply(response))
                 },
-            };
-            Some(format!("{}\n", serde_json::to_string(&resp).unwrap()))
-        })
-        .await;
-        let b2 = PasskeyBackendMac::with_bridge(Arc::new(UnixSocketMacPasskeyBridge::new(
-            sock_b64, None,
-        )));
-        assert_eq!(
-            b2.assert(sample_assertion_request()).await.unwrap_err(),
-            PasskeyError::Internal {
-                code: "bridge_invalid_response"
-            }
-        );
-        s2.abort();
-
-        // 3. Oversized response frame
-        let sock_big = dir.path().join("big.sock");
-        let s3 = spawn_bridge_server(sock_big.clone(), |_| async {
-            Some(format!("{}\n", "a".repeat(2048)))
-        })
-        .await;
-        let b3 = PasskeyBackendMac::with_bridge(Arc::new(
-            UnixSocketMacPasskeyBridge::new(sock_big, None).with_max_response_bytes(256),
-        ));
-        assert_eq!(
-            b3.assert(sample_assertion_request()).await.unwrap_err(),
-            PasskeyError::Internal {
-                code: "bridge_response_too_large"
-            }
-        );
-        s3.abort();
-
-        // 4. Protocol version / request_id mismatch
-        let sock_ver = dir.path().join("ver.sock");
-        let s4 = spawn_bridge_server(sock_ver.clone(), |_| async {
-            let resp = MacPasskeyBridgeWireResponse::Ok {
-                version: MAC_PASSKEY_BRIDGE_VERSION,
-                request_id: "wrong-request-id".to_owned(),
-                payload: MacPasskeyBridgeResponse::Assertion {
-                    version: MAC_PASSKEY_BRIDGE_VERSION,
-                    response: PasskeyAssertionResponse {
-                        credential_id_b64url: URL_SAFE_NO_PAD.encode([1u8; 16]),
-                        client_data_json_b64url: URL_SAFE_NO_PAD.encode(b"{}"),
-                        authenticator_data_b64url: URL_SAFE_NO_PAD.encode([2u8; 37]),
-                        signature_b64url: URL_SAFE_NO_PAD.encode([3u8; 64]),
-                        user_handle_b64url: None,
-                    },
+                "bridge_invalid_response",
+            ),
+            (
+                "oversized response frame",
+                bridge_at("big.sock").with_max_response_bytes(256),
+                |_| Some(format!("{}\n", "a".repeat(2048))),
+                "bridge_response_too_large",
+            ),
+            (
+                "request_id mismatch",
+                bridge_at("ver.sock"),
+                |_| {
+                    let mut response = sample_assertion_response();
+                    response.user_handle_b64url = None;
+                    let payload = assertion_reply(response);
+                    ok_line("wrong-request-id".to_owned(), payload)
                 },
-            };
-            Some(format!("{}\n", serde_json::to_string(&resp).unwrap()))
-        })
-        .await;
-        let b4 = PasskeyBackendMac::with_bridge(Arc::new(UnixSocketMacPasskeyBridge::new(
-            sock_ver, None,
-        )));
-        assert_eq!(
-            b4.assert(sample_assertion_request()).await.unwrap_err(),
-            PasskeyError::Internal {
-                code: "bridge_protocol_mismatch"
-            }
-        );
-        s4.abort();
+                "bridge_protocol_mismatch",
+            ),
+        ];
+        for (case, bridge, handler, code) in cases {
+            let result = assert_against_server(bridge, handler).await;
+            assert_eq!(result, Err(PasskeyError::Internal { code }), "{case}");
+        }
 
-        // 5. Immediate EOF (bridge crashes mid-ceremony)
-        let sock_eof = dir.path().join("eof.sock");
-        let s5 = spawn_bridge_server(sock_eof.clone(), |_| async { None }).await;
-        let b5 = PasskeyBackendMac::with_bridge(Arc::new(UnixSocketMacPasskeyBridge::new(
-            sock_eof, None,
-        )));
-        assert!(matches!(
-            b5.assert(sample_assertion_request()).await.unwrap_err(),
-            PasskeyError::BridgeUnavailable { .. }
-        ));
-        s5.abort();
+        let result = assert_against_server(bridge_at("eof.sock"), |_| None).await;
+        assert_bridge_unavailable("immediate EOF (bridge crashes mid-ceremony)", result);
     }
 
     #[tokio::test]
     async fn unix_socket_bridge_fails_closed_for_missing_stale_and_unsafe_sockets() {
         let dir = short_tempdir();
-
-        // Missing socket
-        let missing_bridge = UnixSocketMacPasskeyBridge::new(dir.path().join("nope.sock"), None);
-        assert!(!missing_bridge.is_ready());
-        assert!(!missing_bridge.is_ready_async().await);
-        let missing_backend = PasskeyBackendMac::with_bridge(Arc::new(missing_bridge));
-        assert!(!missing_backend.status().available);
-        assert!(matches!(
-            missing_backend
-                .assert(sample_assertion_request())
-                .await
-                .unwrap_err(),
-            PasskeyError::BridgeUnavailable { .. }
-        ));
+        let missing_path = dir.path().join("nope.sock");
 
         // Stale socket (the file remains on disk, nothing listens behind it)
         let stale_path = dir.path().join("stale.sock");
         make_stale_socket(&stale_path);
-        let stale_bridge = UnixSocketMacPasskeyBridge::new(stale_path.clone(), None);
-        assert!(!stale_bridge.is_ready());
-        assert!(!stale_bridge.is_ready_async().await);
-        assert!(matches!(
-            stale_bridge
-                .invoke(MacPasskeyBridgeRequest::Assert {
-                    version: MAC_PASSKEY_BRIDGE_VERSION,
-                    request: sample_assertion_request(),
-                })
-                .await
-                .unwrap_err(),
-            PasskeyError::BridgeUnavailable { .. }
-        ));
 
-        // Group/world-writable socket rejected
         let unsafe_path = dir.path().join("unsafe.sock");
         let _unsafe_listener = UnixListener::bind(&unsafe_path).expect("bind unsafe");
         std::fs::set_permissions(&unsafe_path, std::fs::Permissions::from_mode(0o660))
             .expect("chmod 0660");
-        let unsafe_bridge = UnixSocketMacPasskeyBridge::new(unsafe_path, None);
-        assert!(!unsafe_bridge.is_ready());
-        assert!(!unsafe_bridge.is_ready_async().await);
-        assert!(matches!(
-            unsafe_bridge
-                .invoke(MacPasskeyBridgeRequest::Assert {
-                    version: MAC_PASSKEY_BRIDGE_VERSION,
-                    request: sample_assertion_request(),
-                })
-                .await
-                .unwrap_err(),
-            PasskeyError::BridgeUnavailable { .. }
-        ));
 
-        // Regular file instead of socket rejected
         let regular_file = dir.path().join("regular.txt");
         std::fs::write(&regular_file, b"not a socket").expect("write regular file");
-        std::fs::set_permissions(&regular_file, std::fs::Permissions::from_mode(0o600))
-            .expect("chmod 0600");
-        let file_bridge = UnixSocketMacPasskeyBridge::new(regular_file, None);
-        assert!(!file_bridge.is_ready());
-        assert!(!file_bridge.is_ready_async().await);
+        set_owner_only_permissions(&regular_file);
+
+        for (case, path) in [
+            ("missing socket", missing_path),
+            ("stale socket", stale_path),
+            ("group/world-writable socket", unsafe_path),
+            ("regular file instead of socket", regular_file),
+        ] {
+            let bridge = Arc::new(UnixSocketMacPasskeyBridge::new(path, None));
+            assert_not_ready(case, &bridge).await;
+            // The backend stops at readiness, so the transport is also called directly.
+            let request = MacPasskeyBridgeRequest::Assert {
+                version: MAC_PASSKEY_BRIDGE_VERSION,
+                request: sample_assertion_request(),
+            };
+            assert_bridge_unavailable(case, bridge.invoke(request).await);
+            let backend = PasskeyBackendMac::with_bridge(bridge);
+            assert!(!backend.status().available, "{case}");
+            let result = backend.assert(sample_assertion_request()).await;
+            assert_bridge_unavailable(case, result);
+        }
 
         // Env lookup parser trims empty values and loads configured values cleanly
         let env_empty = UnixSocketMacPasskeyBridge::from_env_lookup(|_| Some("   ".to_owned()));
         assert!(env_empty.socket_path().is_none());
-        assert!(!env_empty.is_ready());
-        assert!(!env_empty.is_ready_async().await);
+        assert_not_ready("blank env values", &env_empty).await;
 
         let env_set = UnixSocketMacPasskeyBridge::from_env_lookup(|key| match key {
             PASSKEY_BRIDGE_SOCKET_ENV => Some("/tmp/example-passkey.sock".to_owned()),
@@ -1054,79 +808,50 @@ mod unix_socket_bridge_tests {
         // Overlong socket paths (>= sun_path) and NUL-containing paths fail closed cleanly.
         let overlong = PathBuf::from(format!("/tmp/{}.sock", "a".repeat(200)));
         let overlong_bridge = UnixSocketMacPasskeyBridge::new(overlong, None);
-        assert!(!overlong_bridge.is_ready());
-        assert!(!overlong_bridge.is_ready_async().await);
+        assert_not_ready("overlong path", &overlong_bridge).await;
     }
 
     #[test]
     fn unix_socket_bridge_and_wire_envelopes_redact_auth_token_and_canaries() {
-        let auth_token_canary = "BRIDGE_AUTH_TOKEN_CANARY_5544332211";
-        let detail_canary = "BRIDGE_DETAIL_CANARY_9988776655";
-        let challenge_canary = "WIRE_CHALLENGE_CANARY_1122334455";
-        let signature_canary = "WIRE_SIGNATURE_CANARY_6677889900";
-
         let bridge = UnixSocketMacPasskeyBridge::new(
             PathBuf::from("/tmp/redaction-test.sock"),
-            Some(auth_token_canary.to_owned()),
+            Some(canary("auth token")),
         );
         let wire_req = MacPasskeyBridgeWireRequest {
             version: MAC_PASSKEY_BRIDGE_VERSION,
             request_id: "req-1".to_owned(),
-            auth_token: Some(auth_token_canary.to_owned()),
+            auth_token: Some(canary("auth token")),
             payload: MacPasskeyBridgeRequest::Assert {
                 version: MAC_PASSKEY_BRIDGE_VERSION,
                 request: PasskeyAssertionRequest {
-                    rp_id: "example.com".to_owned(),
-                    origin: "https://app.example.com".to_owned(),
-                    challenge_b64url: challenge_canary.to_owned(),
+                    challenge_b64url: canary("challenge"),
                     allow_credential_ids_b64url: vec![],
-                    user_verification: UserVerificationRequirement::Required,
-                    timeout_ms: 30_000,
+                    ..sample_assertion_request()
                 },
             },
         };
         let wire_ok = MacPasskeyBridgeWireResponse::Ok {
             version: MAC_PASSKEY_BRIDGE_VERSION,
             request_id: "req-1".to_owned(),
-            payload: MacPasskeyBridgeResponse::Assertion {
-                version: MAC_PASSKEY_BRIDGE_VERSION,
-                response: PasskeyAssertionResponse {
-                    credential_id_b64url: "cred".to_owned(),
-                    client_data_json_b64url: "client".to_owned(),
-                    authenticator_data_b64url: "auth".to_owned(),
-                    signature_b64url: signature_canary.to_owned(),
-                    user_handle_b64url: None,
-                },
-            },
+            payload: assertion_reply(PasskeyAssertionResponse {
+                signature_b64url: canary("signature"),
+                ..sample_assertion_response()
+            }),
         };
         let wire_err = MacPasskeyBridgeWireResponse::Error {
             version: MAC_PASSKEY_BRIDGE_VERSION,
             request_id: Some("req-1".to_owned()),
             error: MacPasskeyBridgeWireError {
                 code: "bridge_unavailable".to_owned(),
-                detail: Some(detail_canary.to_owned()),
+                detail: Some(canary("detail")),
             },
         };
-
-        let outputs = [
+        assert_no_canary_leaks(&[
             format!("{bridge:?}"),
             format!("{wire_req:?}"),
             format!("{wire_ok:?}"),
             format!("{wire_err:?}"),
-        ];
-        for rendered in &outputs {
-            for canary in [
-                auth_token_canary,
-                detail_canary,
-                challenge_canary,
-                signature_canary,
-            ] {
-                assert!(
-                    !rendered.contains(canary),
-                    "canary {canary} leaked in Debug output: {rendered}"
-                );
-            }
-        }
+        ]);
     }
 
     #[tokio::test]
@@ -1147,23 +872,16 @@ mod unix_socket_bridge_tests {
 
         // Every place is taken by a stalled check: the peer stays unverified, and the call ends.
         let taken = PeerChecks::new(0, Duration::from_millis(20));
-        let refused = [
-            Bridge::verify_peer(&taken, &stream).await,
-            Bridge::verify_socket_security_async(&taken, path).await,
-        ];
-        for result in refused {
-            assert!(matches!(
-                result,
-                Err(PasskeyError::BridgeUnavailable { .. })
-            ));
-        }
+        let peer = Bridge::verify_peer(&taken, &stream).await;
+        assert_bridge_unavailable("peer check without a free place", peer);
+        let socket = Bridge::verify_socket_security_async(&taken, path).await;
+        assert_bridge_unavailable("socket check without a free place", socket);
     }
 
     #[test]
     fn verify_peer_uid_fails_closed_on_mismatched_owner() {
         assert!(verify_peer_uid(501, 501).is_ok());
-        let err = verify_peer_uid(502, 501).expect_err("mismatched UID must fail closed");
-        assert!(matches!(err, PasskeyError::BridgeUnavailable { .. }));
+        assert_bridge_unavailable("mismatched UID", verify_peer_uid(502, 501));
     }
 
     #[test]
@@ -1214,34 +932,33 @@ mod unix_socket_bridge_tests {
     }
 
     #[test]
-    fn sanitize_bridge_detail_strips_ansi_and_html_markup() {
-        let styled = "\u{1b}[31m<b>macOS</b>\u{1b}[0m rejected <i>entitlement</i>\r\n";
-        let cleaned = sanitize_bridge_detail(Some(styled), "fallback");
-        assert_eq!(cleaned, "macOS rejected entitlement");
-        let empty_after_strip =
-            sanitize_bridge_detail(Some("\u{1b}[31m<b></b>\u{1b}[0m"), "fallback");
-        assert_eq!(empty_after_strip, "fallback");
-        assert_eq!(
-            sanitize_bridge_detail(Some(" clean detail "), "fallback"),
-            "clean detail"
-        );
-    }
-
-    #[test]
-    fn sanitize_bridge_detail_redacts_secrets_split_by_formatting() {
-        for detail in [
-            "sk-\u{1b}[31mABCDEFGHIJKLMNOP1234",
-            "sk-\u{9b}31mABCDEFGHIJKLMNOP1234",
-            "sk-\u{9d}0;title\u{07}ABCDEFGHIJKLMNOP1234",
-            "ghp_<b>ABCDEFGHIJKLMNOP1234</b>",
-            "sk-ABCD<scr<b>ipt></scr<b>ipt>EFGHIJKLMNOP1234",
-            "sk-ABCDEFGH\u{0}IJKL\u{85}MNOP1234",
-            "sk-ABCDEFGH\u{200b}IJKL\u{feff}MNOP1234",
+    fn sanitize_bridge_detail_strips_markup_and_redacts_split_secrets() {
+        // Deeply nested or unclosed angle-bracket markup must fail closed to fallback.
+        let (open, close) = ("<".repeat(12), ">".repeat(12));
+        let deep = format!("{open}b{close}sk-ABCDEFGHIJKLMNOP1234");
+        for (detail, expected) in [
+            (
+                "\u{1b}[31m<b>macOS</b>\u{1b}[0m rejected <i>entitlement</i>\r\n",
+                "macOS rejected entitlement",
+            ),
+            ("\u{1b}[31m<b></b>\u{1b}[0m", "fallback"),
+            (" clean detail ", "clean detail"),
+            ("<scr<b>ipt>clean</scr<b>ipt>", "clean"),
+            (deep.as_str(), "fallback"),
+            ("<unclosed sk-ABCDEFGHIJKLMNOP1234", "fallback"),
+            ("sk-\u{1b}[31mABCDEFGHIJKLMNOP1234", "[REDACTED]"),
+            ("sk-\u{9b}31mABCDEFGHIJKLMNOP1234", "[REDACTED]"),
+            ("sk-\u{9d}0;title\u{07}ABCDEFGHIJKLMNOP1234", "[REDACTED]"),
+            ("ghp_<b>ABCDEFGHIJKLMNOP1234</b>", "[REDACTED]"),
+            (
+                "sk-ABCD<scr<b>ipt></scr<b>ipt>EFGHIJKLMNOP1234",
+                "[REDACTED]",
+            ),
+            ("sk-ABCDEFGH\u{0}IJKL\u{85}MNOP1234", "[REDACTED]"),
+            ("sk-ABCDEFGH\u{200b}IJKL\u{feff}MNOP1234", "[REDACTED]"),
         ] {
-            assert_eq!(
-                sanitize_bridge_detail(Some(detail), "fallback"),
-                "[REDACTED]"
-            );
+            let cleaned = sanitize_bridge_detail(Some(detail), "fallback");
+            assert_eq!(cleaned, expected, "{detail:?}");
         }
         let diag = sanitize_bridge_detail(
             Some("bridge error token=deadbeef0123456789abcdef01234567"),
@@ -1249,76 +966,22 @@ mod unix_socket_bridge_tests {
         );
         assert!(diag.contains("[REDACTED]"), "got: {diag}");
         assert!(!diag.contains("deadbeef"), "got: {diag}");
-        let nested = sanitize_bridge_detail(Some("<scr<b>ipt>clean</scr<b>ipt>"), "fallback");
-        assert_eq!(nested, "clean");
-        // Deeply nested or unclosed angle-bracket markup must fail closed to fallback.
-        let deep = format!(
-            "{}b{}sk-ABCDEFGHIJKLMNOP1234",
-            "<".repeat(12),
-            ">".repeat(12)
-        );
-        assert_eq!(sanitize_bridge_detail(Some(&deep), "fallback"), "fallback");
-        assert_eq!(
-            sanitize_bridge_detail(Some("<unclosed sk-ABCDEFGHIJKLMNOP1234"), "fallback"),
-            "fallback"
-        );
     }
 
     #[tokio::test(start_paused = true)]
     async fn mac_backend_gives_bridge_slack_before_dropping_socket_on_timeout() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        struct BoundaryBridge {
-            delay_ms: u64,
-            replied: Arc<AtomicBool>,
-        }
-        #[async_trait]
-        impl MacPasskeyBridge for BoundaryBridge {
-            fn is_ready(&self) -> bool {
-                true
-            }
-
-            async fn invoke(
-                &self,
-                _request: MacPasskeyBridgeRequest,
-            ) -> Result<MacPasskeyBridgeResponse, PasskeyError> {
-                // Simulate bridge expiring at request.timeout_ms plus Electron's 3.5 s SIGTERM+SIGKILL cleanup window.
-                tokio::time::sleep(Duration::from_millis(self.delay_ms)).await;
-                self.replied.store(true, Ordering::SeqCst);
-                Err(PasskeyError::TimedOut)
-            }
-        }
-
-        let replied = Arc::new(AtomicBool::new(false));
-        let backend = PasskeyBackendMac::with_bridge(Arc::new(BoundaryBridge {
-            delay_ms: u64::from(MIN_TIMEOUT_MS) + 3_500,
-            replied: Arc::clone(&replied),
-        }));
-        let mut req = sample_assertion_request();
-        req.timeout_ms = MIN_TIMEOUT_MS;
-        assert_eq!(
-            backend.assert(req).await.unwrap_err(),
-            PasskeyError::TimedOut
-        );
+        let request_timeout = Duration::from_millis(MIN_TIMEOUT_MS.into());
+        // Simulate bridge expiring at request.timeout_ms plus Electron's 3.5 s SIGTERM+SIGKILL cleanup window.
+        let cleanup_window = Duration::from_millis(3_500);
         assert!(
-            replied.load(Ordering::SeqCst),
+            waits_for_timeout_report_after(request_timeout + cleanup_window).await,
             "host must wait for bridge structured timed_out reply across the 3.5 s termination window"
         );
 
         // A truly hung bridge past timeout_ms + BRIDGE_TIMEOUT_SLACK_MS must still time out on the host.
-        let hung_replied = Arc::new(AtomicBool::new(false));
-        let hung_backend = PasskeyBackendMac::with_bridge(Arc::new(BoundaryBridge {
-            delay_ms: u64::from(MIN_TIMEOUT_MS) + BRIDGE_TIMEOUT_SLACK_MS + 1_000,
-            replied: Arc::clone(&hung_replied),
-        }));
-        let mut hung_req = sample_assertion_request();
-        hung_req.timeout_ms = MIN_TIMEOUT_MS;
-        assert_eq!(
-            hung_backend.assert(hung_req).await.unwrap_err(),
-            PasskeyError::TimedOut
-        );
+        let past_slack = Duration::from_millis(BRIDGE_TIMEOUT_SLACK_MS + 1_000);
         assert!(
-            !hung_replied.load(Ordering::SeqCst),
+            !waits_for_timeout_report_after(request_timeout + past_slack).await,
             "host watchdog must cancel a hung bridge past the slack window"
         );
     }
