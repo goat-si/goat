@@ -94,10 +94,8 @@ fn each_part_is_one_flag_value_argument() {
     );
     assert_eq!(aws_cli_args(&parsed, None).len(), 5);
     assert_eq!(AWS_READ_TIMEOUT, Duration::from_millis(3_500));
-    assert_eq!(
-        AwsSecretsManagerReader::new(HashMap::new()).timeout(),
-        AWS_READ_TIMEOUT
-    );
+    let got = AwsSecretsManagerReader::new(HashMap::new()).timeout();
+    assert_eq!(got, AWS_READ_TIMEOUT);
 }
 
 #[test]
@@ -262,10 +260,8 @@ mod cli {
             AwsSecretsManagerReader::with_program(HashMap::new(), "/nonexistent/goat2-aws");
         let failure = read(&missing, DB, None).await.unwrap_err();
         assert_eq!(failure.code, ReadFailureCode::CliMissing);
-        assert_eq!(
-            failure.message,
-            "The AWS CLI (aws) is not installed on this machine."
-        );
+        let got = failure.message;
+        assert_eq!(got, "The AWS CLI (aws) is not installed on this machine.");
 
         let dir = tempfile::tempdir().unwrap();
         let reader = reader(dir.path(), "printf x");
@@ -366,10 +362,8 @@ mod cli {
             .finish_capturing(AWS_READ_TIMEOUT, MAX_OUTPUT_BYTES)
             .await;
         let took = started.elapsed();
-        assert_eq!(
-            ended.unwrap_err(),
-            crate::one_password::RunFailure::TimedOut
-        );
+        let got = ended.unwrap_err();
+        assert_eq!(got, crate::one_password::RunFailure::TimedOut);
         assert!(took >= AWS_READ_TIMEOUT, "ended after {took:?}");
         assert!(
             took < AWS_READ_TIMEOUT + Duration::from_secs(3),
@@ -386,9 +380,7 @@ mod cli {
         let reader = reader(dir.path(), "exec sleep 30");
         let failure = read(&reader, DB, None).await.unwrap_err();
         assert_eq!(failure.code, ReadFailureCode::TimedOut);
-        assert_eq!(
-            failure.message,
-            "The AWS CLI (aws) did not answer within 3.5 s."
-        );
+        let got = failure.message;
+        assert_eq!(got, "The AWS CLI (aws) did not answer within 3.5 s.");
     }
 }

@@ -218,6 +218,7 @@ command_parts! {
         // The connection sends the Vault commands to WsHost::vault_command or sealed_secret_command.
         UpdateSecretMetadata, RevealSecretField, VaultTotpCode, HoldComposerSecret,
         ListVaultAudit, LockVault, UnlockVault, ScrubThreadSecret,
+        CreateVaultItem, ChangeVaultPassword, SaveVaultLogin, CheckVaultLogin,
         ProactiveAction, McpAppRequest, SubscribeCards,
         // The connection answers MarkGroupRead without executing a command.
         MarkGroupRead, SetPush, SubscribeThread, Unsubscribe, ReadPage, PushSealKey,

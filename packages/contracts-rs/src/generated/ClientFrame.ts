@@ -91,6 +91,7 @@ import type { MemoryScope } from "./MemoryScope.ts";
 import type { ModelFavoriteChange } from "./ModelFavoriteChange.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
 import type { NativeAppIconRef } from "./NativeAppIconRef.ts";
+import type { NewVaultItem } from "./NewVaultItem.ts";
 import type { OrchestrationRequest } from "./OrchestrationRequest.ts";
 import type { PermissionGuideOutcome } from "./PermissionGuideOutcome.ts";
 import type { PersistenceControlAction } from "./PersistenceControlAction.ts";
@@ -192,6 +193,7 @@ import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadKindKnown } from "./ThreadKindKnown.ts";
 import type { ThreadSearchRole } from "./ThreadSearchRole.ts";
 import type { ThreadSearchScope } from "./ThreadSearchScope.ts";
+import type { VaultPageLogin } from "./VaultPageLogin.ts";
 import type { VaultSecretField } from "./VaultSecretField.ts";
 import type { VcsRefKind } from "./VcsRefKind.ts";
 import type { WorkspaceFileRange } from "./WorkspaceFileRange.ts";
@@ -770,7 +772,15 @@ machine?: MachineRef, requestId: RequestId, action: RemoteVaultAction, } | { "ty
 /**
  * Another Pen-linked machine whose accounts are meant.
  */
-machine?: MachineRef, request: SecretProvidersRequest, } | { "type": "update_secret_metadata", reqId: string, clientRequestId: string, id: string, patch: SecretMetadataPatch, } | { "type": "reveal_secret_field", reqId: string, clientRequestId: string, id: string, field: VaultSecretField, } | { "type": "vault_totp_code", reqId: string, clientRequestId: string, id: string, } | { "type": "hold_composer_secret", reqId: string, clientRequestId: string, threadId: ThreadId, value: SecretPlaintext, } | { "type": "list_vault_audit", reqId: string, clientRequestId: string,
+machine?: MachineRef, request: SecretProvidersRequest, } | { "type": "update_secret_metadata", reqId: string, clientRequestId: string, id: string, patch: SecretMetadataPatch, } | { "type": "reveal_secret_field", reqId: string, clientRequestId: string, id: string, field: VaultSecretField, } | { "type": "vault_totp_code", reqId: string, clientRequestId: string, id: string, } | { "type": "hold_composer_secret", reqId: string, clientRequestId: string, threadId: ThreadId, value: SecretPlaintext,
+/**
+ * The one site whose pages may get the value. Without it only desktop and phone apps do.
+ */
+siteOrigin?: string, } | { "type": "create_vault_item", reqId: string, clientRequestId: string, item: NewVaultItem, } | { "type": "change_vault_password", reqId: string, clientRequestId: string, id: string, password: SecretPlaintext, } | { "type": "save_vault_login", reqId: string, clientRequestId: string, login: VaultPageLogin,
+/**
+ * The person agreed to replace another password.
+ */
+replace: boolean, } | { "type": "check_vault_login", reqId: string, clientRequestId: string, login: VaultPageLogin, } | { "type": "list_vault_audit", reqId: string, clientRequestId: string,
 /**
  * Only this item.
  */

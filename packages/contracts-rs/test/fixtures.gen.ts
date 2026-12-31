@@ -2303,6 +2303,25 @@ export const client_frame__change_thread_workspace = {
   }
 } satisfies ClientFrame;
 
+export const client_frame__change_vault_password = {
+  "clientRequestId": "c",
+  "id": "sec_1",
+  "password": "fixture-placeholder-not-a-secret",
+  "reqId": "r",
+  "type": "change_vault_password"
+} satisfies ClientFrame;
+
+export const client_frame__check_vault_login = {
+  "clientRequestId": "c",
+  "login": {
+    "origin": "https://app.example",
+    "password": "fixture-placeholder-not-a-secret",
+    "username": "fixture-user"
+  },
+  "reqId": "r",
+  "type": "check_vault_login"
+} satisfies ClientFrame;
+
 export const client_frame__checkpoint_redo = {
   "redoId": "2222222222222222222222222222222222222222",
   "reqId": "example",
@@ -2575,6 +2594,22 @@ export const client_frame__create_side_chat = {
   "threadId": "example",
   "title": "Architecture side chat",
   "type": "create_side_chat"
+} satisfies ClientFrame;
+
+export const client_frame__create_vault_item = {
+  "clientRequestId": "c",
+  "item": {
+    "agentAccess": "ask_every_time",
+    "content": {
+      "password": "fixture-placeholder-not-a-secret",
+      "type": "login",
+      "username": "fixture-user"
+    },
+    "domain": "app.example",
+    "name": "Shop"
+  },
+  "reqId": "r",
+  "type": "create_vault_item"
 } satisfies ClientFrame;
 
 export const client_frame__delete_attachment_upload = {
@@ -4889,6 +4924,18 @@ export const client_frame__run_scheduled_task = {
   "reqId": "req-sched-run-1",
   "scheduledTaskId": "sched_1",
   "type": "run_scheduled_task"
+} satisfies ClientFrame;
+
+export const client_frame__save_vault_login = {
+  "clientRequestId": "c",
+  "login": {
+    "origin": "https://app.example",
+    "password": "fixture-placeholder-not-a-secret",
+    "username": "fixture-user"
+  },
+  "replace": false,
+  "reqId": "r",
+  "type": "save_vault_login"
 } satisfies ClientFrame;
 
 export const client_frame__screen_tab_event = {

@@ -40,6 +40,8 @@ pub(super) const STRICTLY_LOCAL_UI_ONLY_METHODS: &[&str] = &[
     "revoke_secret",
     "reveal_secret_field",
     "unlock_vault",
+    "save_vault_login",
+    "check_vault_login",
     "provider_install_start",
     "provider_install_cancel",
     "provider_auth_start",

@@ -46488,6 +46488,27 @@
       },
       "type": "object"
     },
+    "VaultLoginSaved": {
+      "description": "What saving a login did. After exists nothing changed: the login has another password, and nobody agreed to replace it.",
+      "enum": [
+        "created",
+        "updated",
+        "unchanged",
+        "exists",
+        "locked"
+      ],
+      "type": "string"
+    },
+    "VaultLoginState": {
+      "description": "Whether the Vault has a login. Changed means with another password.",
+      "enum": [
+        "new",
+        "changed",
+        "same",
+        "locked"
+      ],
+      "type": "string"
+    },
     "VaultReply": {
       "description": "Result of a Vault command. Only revealed and totp_code carry a value, and Debug never prints it.",
       "oneOf": [
@@ -46606,6 +46627,38 @@
           "required": [
             "type",
             "replacements"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "outcome": {
+              "$ref": "#/$defs/VaultLoginSaved"
+            },
+            "type": {
+              "const": "login_saved",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "outcome"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "state": {
+              "$ref": "#/$defs/VaultLoginState"
+            },
+            "type": {
+              "const": "login_state",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "state"
           ],
           "type": "object"
         }
@@ -49512,6 +49565,10 @@
         "vaultFence": {
           "$ref": "#/$defs/VaultFenceHostStatus",
           "description": "The Vault fence of this host, for its own windows. Absent from a host that cannot turn it on."
+        },
+        "vaultItems": {
+          "description": "This host answers create_vault_item, change_vault_password, save_vault_login and check_vault_login.",
+          "type": "boolean"
         },
         "vcsLiveStatus": {
           "description": "True when this host serves live VCS status/branch subscriptions (`subscribe_vcs_status`,\n`subscribe_vcs_branch`) and explicit isolated upstream refresh (`vcs_refresh_upstream`).\nOmitted when false.",

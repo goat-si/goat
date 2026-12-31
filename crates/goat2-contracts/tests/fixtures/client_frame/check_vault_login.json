@@ -1,0 +1,10 @@
+{
+  "type": "check_vault_login",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "login": {
+    "origin": "https://app.example",
+    "username": "fixture-user",
+    "password": "fixture-placeholder-not-a-secret"
+  }
+}
