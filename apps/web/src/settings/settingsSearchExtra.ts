@@ -1,5 +1,4 @@
 // Unified extra Settings row search entries (shared by SettingsNav `/` search and Command Palette).
-import { type WebTranslationKey } from "../i18n/index.ts";
 import {
   SETTINGS_ACCOUNT_PATH,
   SETTINGS_APPEARANCE_PATH,
@@ -21,22 +20,11 @@ import {
 } from "./SettingsMode.tsx";
 import {
   defineSettingsSearchEntry,
-  type SettingsPagePath,
   type SettingsSearchEntry,
+  type SettingsSearchEntrySpec,
 } from "./settingsSearch.ts";
 
-interface ExtraEntrySpec {
-  readonly id: string;
-  readonly titleKey: WebTranslationKey;
-  readonly descriptionKey: WebTranslationKey;
-  readonly sectionKey: WebTranslationKey;
-  readonly path: SettingsPagePath;
-  readonly pageLabelKey: WebTranslationKey;
-  readonly targetId?: string;
-  readonly keywords: ReadonlyArray<string>;
-  readonly macOnly?: boolean;
-  readonly certTrustOnly?: boolean;
-}
+type ExtraEntrySpec = Omit<SettingsSearchEntrySpec, "scope">;
 
 function defineExtraEntry(spec: ExtraEntrySpec): SettingsSearchEntry {
   return defineSettingsSearchEntry({
@@ -523,6 +511,12 @@ export const EXTRA_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry> =
       titleKey: "settings.appearance.chatWidth.title",
       descriptionKey: "settings.appearance.chatWidth.description",
       keywords: ["chat width", "column", "transcript", "wide", "읽기 너비", "채팅 너비", "너비"],
+    },
+    {
+      targetId: "message-minimap",
+      titleKey: "settings.appearance.minimap.title",
+      descriptionKey: "settings.appearance.minimap.description",
+      keywords: ["minimap", "mini map", "jump to message", "timeline", "미니맵", "메시지 이동"],
     },
     {
       targetId: "bot-fold-long-answers",

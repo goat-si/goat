@@ -63,6 +63,8 @@
   "settings.appearance.import.toggleOpen": "导入 JSON",
   "settings.appearance.import.uploadButton": "选择 JSON 文件",
   "settings.appearance.interfaceSection": "界面",
+  "settings.appearance.minimap.description": "始终显示聊天左侧的标记，方便你快速跳转到自己发送的消息。",
+  "settings.appearance.minimap.title": "始终显示消息小地图",
   "settings.appearance.mode.ariaLabel": "主题模式",
   "settings.appearance.mode.dark": "深色",
   "settings.appearance.mode.darkDescription": "低眩光的深色画布",
