@@ -291,23 +291,20 @@ async fn a_secret_is_recognised_across_the_edge_of_what_is_read() {
         assert_eq!(seen["truncated"] == true, count == 4096, "{request}");
         page.port.shutdown().await;
     }
-    // Nothing can be picked from what is only read to recognise a secret: its own edge has nothing behind it.
-    let rows = "<i>x</i>".repeat(4350);
-    let body = format!("{rows}{field}<div id=s>zebra</div><p>fish</p>");
-    let Some(edge) = page(body).await else { return };
-    assert!(edge.query(json!({"text": "zebra"})).await.is_empty());
-    let scoped = edge.observe_with(json!({"scope": "#s"})).await;
-    assert!(elements(&scoped).is_empty(), "{scoped}");
-    assert_eq!(scoped["truncated"], true);
-    edge.port.shutdown().await;
-    // The same edge, deeper: a viewport read goes further into the page.
-    let rows = "<i>x</i>".repeat(16_638);
-    let body = format!("{rows}{field}<b>zebra</b><p>fish</p>");
-    let Some(deep) = page(body).await else { return };
-    let viewed = deep.observe_with(json!({"fullPage": false})).await;
-    assert!(!mentions(&viewed, "zebra"), "{:.300}", viewed.to_string());
-    assert_eq!(viewed["truncated"], true);
-    deep.port.shutdown().await;
+    // Nothing can be picked from what is only read to recognise a secret: its own edge has nothing behind it. A viewport
+    // read has the same edge, deeper in the page.
+    let (scope, view) = (json!({"scope": "#s"}), json!({"fullPage": false}));
+    for (count, request) in [(4350, scope), (16_638, view)] {
+        let rows = "<i>x</i>".repeat(count);
+        let body = format!("{rows}{field}<b id=s>zebra</b><p>fish</p>");
+        let Some(edge) = page(body).await else { return };
+        assert!(edge.query(json!({"text": "zebra"})).await.is_empty());
+        let seen = edge.observe_with(request).await;
+        assert!(!mentions(&seen, "zebra"), "{count}");
+        assert_eq!(elements(&seen).is_empty(), count == 4350);
+        assert_eq!(seen["truncated"], true);
+        edge.port.shutdown().await;
+    }
 }
 
 /// What is in view is delivered however many elements the page has above it.
@@ -494,10 +491,10 @@ async fn text_that_only_repeats_its_parent_comes_once() {
     assert_eq!(texts, ["Buy", "now", "Echo", "Echo"], "{seen}");
     let base = page.server.url("");
     let expected = format!(
-        "Save\n[Read more]({base}/a)\nBuy now\n## [First post]({base}/post)\n### [Second post]({base}/two)\n[Photo]({base}/p)[Photo]({base}/q)\nEcho\nEcho"
+        "Save\n[Read more]({base}/a)\nBuy now\n## [First post]({base}/post)\n### [Second post]({base}/two)\n[Photo]({base}/p) [Photo]({base}/q)\nEcho\nEcho"
     );
     assert_eq!(page.read("markdown").await, expected);
-    let plain = "Save\nRead more\nBuy now\nFirst post\nSecond post\nPhotoPhoto\nEcho\nEcho";
+    let plain = "Save\nRead more\nBuy now\nFirst post\nSecond post\nPhoto Photo\nEcho\nEcho";
     assert_eq!(page.read("text").await, plain);
     page.port.shutdown().await;
 }
@@ -531,8 +528,21 @@ async fn a_page_reads_as_the_document_it_shows() {
 /// Reading puts the pieces of a text back together, so what only the pieces give away together is masked in all of them.
 #[tokio::test]
 async fn a_read_never_joins_the_pieces_of_a_secret() {
+    let blank = " ".repeat(249_985);
+    let cut = format!(
+        "<input type=password value=zebrafish><p>ze<a href=/a>bra</a><a href=/a>bra</a>fish, <b>zebra</b><i role=navigation>x </i><b>fish</b></p>x{blank}sk-proj-ABCDEFGHIJKLMNOPQRSTUVWX1234"
+    );
+    let Some(cut) = page(cut).await else { return };
+    let text = cut.read("text").await;
+    assert_eq!(text, "zebra fish, zebra fish\nx [REDACTED]");
+    cut.port.shutdown().await;
     let filler = "word ".repeat(5000);
     let key = "AbCdEfGh1234".repeat(200);
+    let lines = [
+        "line<br>\n".repeat(12),
+        format!("<b>Bearer</b><br>\n<b>opaque</b><i>{key} </i><br><i>TokenValue12345678</i>, "),
+    ];
+    let (lines, far) = (lines.concat().repeat(2), " ".repeat(100));
     let body = format!(
         "<input type=password value=zebrafish><nav>{filler}<pre id=long>{filler}-----BEGIN PRIVATE KEY-----\n{key}\n-----END PRIVATE KEY-----</pre><p>zebra</p></nav><main><p>fish</p>
 <p>ze<a href=/a>bra</a>fish</p><p>Card 4111 1111<a href=/b> 1111 1111</a> due</p><p>Card 4111 1111<br>1111 1111 due</p>
@@ -548,16 +558,17 @@ async fn a_read_never_joins_the_pieces_of_a_secret() {
 <p>Key<code><i>sk-ABCDEFGHIJ</i><i>KLMNOP1234</i></code></p><p>Send <code>Cookie: <span>sid=abc123def</span></code></p>
 <pre>git clone https://deploy:<span>hunter2pass</span>@git.example.com/r.git</pre><p>https://app.example/cb#access_token=<b>2YotnFZFEjr1</b></p>
 <div style='white-space:pre-wrap'>GET / HTTP/1.1\nCookie: sid=abc123def</div><p>Send <code>Cookie:\n<span>sid=abc123def</span></code> (<b>Cookie</b>:\nsid=abc123<wbr>def)</p><p>Auth<b>Bearer\nopaque</b><i>TokenValue12345</i></p>
-<p><b>Token</b><i>eyJhbGciOiJSUzI1NiJ9</i>.<i id=jwt></i>.<i>c2lnbmF0dXJlMTIzNDU2</i></p><pre>cd https://example.com\nmake\ntoken=hunter2222\n./run</pre><p>data:<b>sk-ABCDEFGHIJ</b><i>KLMNOP1234</i></p><p>Auth<b>Bearer <i id=one></i><i id=two></i></b></p><p>Key<code>A3-ABCDEF<i>-GHIJKL-MNOPQ-RSTUV-WXYZ2-34567</i></code><a href=/c>Copy</a></p><p id=nodes></p><p id=count></p><p>Safe <a href=/c>https://example.com</a>. End</p></main><script>one.textContent = 'A1b2'.repeat(75); two.textContent = 'A1b2'.repeat(175); jwt.textContent = 'eyJ' + 'A1b2'.repeat(600); nodes.append('4111 1111', ' ', '1111 1111'); for (let i = 1; i < 32; i++) count.append(i, ' ')</script>"
+<p><b>Token</b><i>eyJhbGciOiJSUzI1NiJ9</i>.<i id=jwt></i>.<i>c2lnbmF0dXJlMTIzNDU2</i></p><pre>cd https://example.com\nmake\ntoken=hunter2222\n./run</pre><p>data:<b>sk-ABCDEFGHIJ</b><i>KLMNOP1234</i></p><p>Auth<b>Bearer <i id=one></i><i id=two></i></b></p><p>Key<code>A3-ABCDEF<i>-GHIJKL-MNOPQ-RSTUV-WXYZ2-34567</i></code><a href=/c>Copy</a></p><p>token = <b>0001234567890</b></p><p><b>Bearer</b> opaqueTok<br>\nenValue12345678</p><p><b>Bearer</b> <i>opaque</i> <br><i>TokenValue12345678</i></p><p><b>Bearer</b> opaqueTok <br>enValue12345678</p><p>Bearer <br>opaque <br>TokenValue12345678</p>
+<p>Token<b>g2s1.{key}</b><i>.TokenValue12345678</i></p><p>Basic<br>dXNlcjpw<br>YXNzd29yZA</p><p>Basic<br>zebra<br>fish</p><p><b>\"</b><i>se</i><b>cret=\"Zk9qWx7r</b><i>Zk9qWx7r</i></p><p>Key A3-ABCDEF<b>-GHIJKL-MNOPQ-RSTUV-WXYZ2-34567</b><a href=/c>Copy</a></p><p>1<b id=dot></b><i>.A1b2A1b2A1b2</i></p><p>Bearer<br>{far}op<br>{far}aq<br>{far}ue<br>TokenValue12345678</p>
+<p><i style='display:inline-block;margin-right:9px'>Bearer</i>AbCdEfGh1234AbCd<br>QrStUvWx5678QrSt</p><p><i style='display:inline-block'>Bearer</i><i style='display:inline-block'>opaque</i><i style='display:inline-block'>TokenValue12345678</i></p>
+<p>{lines}<b>Bearer</b><br>\n<span style='display:inline-block'>opaque</span><span style='display:inline-block'>TokenValue12345678</span></p><p>https://h.io/<b>sk-ABCDEFGH</b><i>IJKLMNOP1234</i>/../x</p><p id=nodes></p><p id=count></p><p>Safe <a href=/c>https://example.com</a>. End</p></main><script>dot.textContent = 'password=' + 'A1b2'.repeat(125) + 'A1'; one.textContent = 'A1b2'.repeat(75); two.textContent = 'A1b2'.repeat(175); jwt.textContent = 'eyJ' + 'A1b2'.repeat(600); nodes.append('4111 1111', ' ', '1111 1111'); for (let i = 1; i < 32; i++) count.append(i, ' ')</script>"
     );
-    let Some(page) = page(&body).await else {
-        return;
-    };
-    let request = json!({"op": "read_page", "maxChars": 2000});
+    let Some(page) = page(body).await else { return };
+    let request = json!({"op": "read_page", "maxChars": 4000});
     let read = page.op(request).await;
     let text = read["text"].as_str().unwrap();
     for gone in
-        "zebra|bra|fish|111|opaque|queTok|zq81|hunter2|sk-proj|ABCDE|KLMN|abc123|A1b2|c2ln|TokenV|2Yotn|word word"
+        "zebra|bra|fish|111|opaque|queTok|zq81|hunter2|sk-proj|ABCDE|KLMN|abc123|A1b2|c2ln|TokenV|AbCd|YXNz|Zk9q|QrSt|2Yotn|0123|enVal|IJKL|word word"
             .split('|')
     {
         assert!(!text.contains(gone), "{gone}: {text}");
@@ -574,11 +585,30 @@ async fn a_read_never_joins_the_pieces_of_a_secret() {
     let long = page.op(json!({"op": "read_page", "scope": "#long"})).await;
     let long = long["text"].as_str().unwrap();
     assert!(long.contains("word [REDACTED]") && !long.contains("AbCd"));
-    assert_eq!(
-        (&read["truncated"], &read["part"]),
-        (&json!(false), &json!("main"))
-    );
+    assert_eq!(read["truncated"], false);
+    assert_eq!(read["part"], "main");
     page.port.shutdown().await;
+}
+
+/// The browser connection ends at 64 MiB, and all tabs with it. So a page that repeats a long text is read in part.
+#[tokio::test]
+async fn an_answer_is_never_larger_than_the_connection_takes() {
+    let texts = "<b>x</b>".repeat(4352);
+    let link = format!("<a href='/?q={}'>{texts}</a>", "a".repeat(8000));
+    let button = "<button aria-labelledby=l></button>".repeat(4352);
+    let label = format!("<i id=l>{}</i>{button}", "가".repeat(8000));
+    let rows = format!("<p>{}</p>", "word ".repeat(3200)).repeat(250);
+    let lines = "word<br>\n".repeat(2500);
+    let (data, seen) = ("A".repeat(3_000_000), "n".repeat(2100));
+    let data = format!("<p>{seen}</p><a href='data:text/csv,{data}'>x</a>");
+    let pages = [link, label, rows, lines, data].into_iter();
+    for (body, letter) in pages.zip("x가wwn".chars()) {
+        let Some(page) = page(body).await else { return };
+        let count = page.read("markdown").await.matches(letter).count();
+        assert!(count > 2000, "{letter}: {count}");
+        assert!(!elements(&page.observe().await).is_empty(), "{letter}");
+        page.port.shutdown().await;
+    }
 }
 
 /// Names stand in where a page shows no words, what speaks to the person stays, and a frame keeps its texts to itself.
@@ -586,13 +616,23 @@ async fn a_read_never_joins_the_pieces_of_a_secret() {
 async fn a_read_keeps_what_has_no_words_of_its_own() {
     let body = r#"<main><h1 aria-label=GoatHub><svg></svg></h1><button aria-label=Dismiss><span style="display:none">x</span></button>
 <div role=tab aria-label=Files></div><a href=/z aria-label=Zoom><input aria-label=Level></a><p style="opacity:0" tabindex=0 aria-label=Ghost></p>
-<form><input name=childNodes aria-label=First><p>In a form</p></form>
+<form><input name=childNodes aria-label=First><input name=shadowRoot aria-label=Next><input name=parentNode aria-label=Last><p>In a form</p><input type=hidden name=nodeType><input type=hidden name=tagName><input type=hidden name=getAttribute></form>
+<div role=button tabindex=0>Go<input type=hidden name=nextSibling form=f><form id=f></form></div>
+<p>Basic<br>Professional<br>FAQ ●●●</p><input type=password value='BlueRiver stone'><p><b>Basic</b> Blue<br><b>River </b>stone</p><input type=password value='My Basic SunFlower!9x'><p><b>My</b> Basic Sun<br><b>Flower</b>!9x</p>
+<p id=rows></p><script>for (let i = 0; i < 40; i++) rows.append('Office ' + i + ': Basic Standard', document.createElement('br'), 'Premium plans. ')</script>
 <p>before <iframe srcdoc="<body style='display:inline'>inside"></iframe> after</p></main>
 <div role=alert>Payment failed</div><dialog open>Sure?</dialog><aside>Aside</aside>"#;
     let Some(page) = page(body).await else { return };
-    let wanted =
-        "GoatHub|Dismiss|Files|Level|First|In a form|before|inside|after|Payment failed|Sure?";
+    let row = |i| format!("Office {i}: Basic Standard|Premium plans. ");
+    let rows = (0..40).map(row).collect::<String>();
+    let wanted = format!(
+        "GoatHub|Dismiss|Files|Level|First Next Last|In a form|Go|Basic|Professional|FAQ ••••••••|Basic [REDACTED]|[REDACTED][REDACTED]|My Basic [REDACTED]|[REDACTED]!9x|{}|before|inside|after|Payment failed|Sure?",
+        rows.trim_end()
+    );
     assert_eq!(page.read("text").await.replace('\n', "|"), wanted);
+    assert_eq!(named(&page.observe().await, "Go")["role"], "button");
+    let form = json!({"op": "read_page", "scope": "form"});
+    assert_eq!(page.op(form).await["text"], "First Next Last\nIn a form");
     page.port.shutdown().await;
 }
 
