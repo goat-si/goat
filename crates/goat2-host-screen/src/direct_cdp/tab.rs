@@ -157,6 +157,11 @@ impl TabEntry {
         json!({"threadId": self.thread_key, "tabId": self.tab_id, "generation": self.generation})
     }
 
+    /// The page the tab shows now. The ref stays the same when another one loads.
+    pub(crate) fn page(&self) -> (u64, u64) {
+        (self.doc_generation, self.surface_generation)
+    }
+
     /// The main frame shows another document: everything tied to the old one is void.
     pub(crate) fn invalidate_document(&mut self) {
         self.doc_generation = self.doc_generation.saturating_add(1);

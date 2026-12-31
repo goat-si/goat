@@ -85,10 +85,28 @@ impl TabPort for RoutingTabPort {
                 .open_in_engine(thread, &thread_key, request, deadline, upload_roots)
                 .await;
         }
-        if matches!(request, ScreenTabRequest::ClaimExternalTab { .. }) {
-            return self
+        if let ScreenTabRequest::ClaimExternalTab {
+            engine,
+            tab_id,
+            profile,
+            ..
+        } = &request
+        {
+            if self.handoffs.claim_blocked(
+                engine,
+                tab_id.as_str(),
+                profile.as_ref().map(|p| p.as_str()),
+            ) {
+                return refused(ScreenTabRefusalReason::UserInControl);
+            }
+            let builtin = *engine == BrowserEngine::Builtin;
+            let sent = self
                 .claim_external_tab(thread, &thread_key, request, deadline)
                 .await;
+            if builtin {
+                self.note_claim(&sent);
+            }
+            return sent;
         }
         if let ScreenTabRequest::ListEngineTabs {
             ref engine,
@@ -117,28 +135,27 @@ impl TabPort for RoutingTabPort {
         if matches!(request, ScreenTabRequest::ListTabs {}) {
             return self.list_all(thread, &thread_key, deadline).await;
         }
-        let target = crate::screen::headless_browser::request_tab_owned(&request)
-            .map(|tab| {
-                (
-                    tab.thread_id.as_str().to_owned(),
-                    tab.tab_id.as_str().to_owned(),
-                )
-            })
-            .or_else(|| match &request {
-                ScreenTabRequest::SelectTab {
-                    tab_id: Some(id), ..
-                } => Some((thread_key.as_str().to_owned(), id.as_str().to_owned())),
-                _ => None,
-            });
-        let own_tab = target
+        let tab = crate::screen::headless_browser::request_tab_owned(&request);
+        let own = tab
             .as_ref()
-            .filter(|(tab_thread, _)| tab_thread == thread_key.as_str());
+            .filter(|t| t.thread_id.as_str() == thread_key.as_str());
+        if own.is_some_and(|t| self.handoffs.blocks(t)) {
+            return refused(ScreenTabRefusalReason::Unknown("bot_challenge".into()));
+        }
+        let (selected, mentioned) = match &request {
+            ScreenTabRequest::SelectTab {
+                tab_id, mention_id, ..
+            } => (tab_id.as_ref(), mention_id.is_some()),
+            _ => (own.map(|t| &t.tab_id), false),
+        };
+        let key = selected.map(|id| (thread_key.as_str().to_owned(), id.as_str().to_owned()));
+        let own_tab = key.as_ref();
         let route = own_tab.and_then(|key| self.lock().tabs.get(key).cloned());
         let is_close = matches!(request, ScreenTabRequest::Close { .. });
         let engine = route
             .as_ref()
             .map_or(BrowserEngine::Builtin, |r| r.engine.clone());
-        if engine != BrowserEngine::Builtin {
+        let sent = if engine != BrowserEngine::Builtin {
             // A tab the CLI of Aside opened by name carries the consent it was opened with.
             if engine == BrowserEngine::Chrome
                 || route.as_ref().is_some_and(|r| r.chrome_auth.is_some())
@@ -167,36 +184,39 @@ impl TabPort for RoutingTabPort {
                 self.lock()
                     .record_thread(thread_key.as_str(), route.choice.clone());
             }
-            let sent = external
+            external
                 .send_with_upload_roots(&thread_key, request, deadline, upload_roots)
+                .await
+        } else {
+            if let Some((_, tab_id)) = own_tab {
+                let mut choice = route.map_or_else(|| self.builtin_tab_choice(), |r| r.choice);
+                choice.backend = self.builtin.backend_of(thread, Some(tab_id));
+                self.lock().record_thread(thread_key.as_str(), choice);
+            }
+            let sent = self
+                .builtin
+                .send_with_upload_roots(thread, request, deadline, upload_roots)
                 .await;
-            let gone = is_close && is_ok(&sent)
-                || matches!(
-                    sent,
-                    TabSend::Answered(ScreenTabOutcome::Refused {
-                        reason: ScreenTabRefusalReason::TabClosed,
-                        ..
-                    })
-                );
-            if gone && let Some(key) = own_tab {
+            if mentioned {
+                self.note_claim(&sent);
+            }
+            sent
+        };
+        let closed = is_close && is_ok(&sent)
+            || matches!(
+                sent,
+                TabSend::Answered(ScreenTabOutcome::Refused {
+                    reason: ScreenTabRefusalReason::TabClosed,
+                    ..
+                })
+            );
+        if closed && let Some(key) = own_tab {
+            if let Some(tab) = tab {
+                self.handoffs.closed(&tab);
+            }
+            if engine != BrowserEngine::Builtin || is_close && is_ok(&sent) {
                 self.lock().tabs.remove(key);
             }
-            return sent;
-        }
-        if let Some((_, tab_id)) = own_tab {
-            let mut choice = route.map_or_else(|| self.builtin_tab_choice(), |r| r.choice);
-            choice.backend = self.builtin.backend_of(thread, Some(tab_id));
-            self.lock().record_thread(thread_key.as_str(), choice);
-        }
-        let sent = self
-            .builtin
-            .send_with_upload_roots(thread, request, deadline, upload_roots)
-            .await;
-        if is_close
-            && is_ok(&sent)
-            && let Some(key) = own_tab
-        {
-            self.lock().tabs.remove(key);
         }
         sent
     }

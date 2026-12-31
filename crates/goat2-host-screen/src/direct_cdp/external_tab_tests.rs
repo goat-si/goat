@@ -63,7 +63,14 @@ impl CdpTransport for ScriptedTransport {
                     {"name": "session", "value": "s3ss10n-widget-77"}
                 ]})
             }
-            "Runtime.callFunctionOn" if fields.is_some() => json!({"result": {"value": fields}}),
+            "Runtime.callFunctionOn" => match params["functionDeclaration"].as_str() {
+                Some(super::scripts::CHALLENGE_PROBE_FN) => json!({"result":{"value":false}}),
+                _ if fields.is_some() => json!({"result":{"value":fields}}),
+                Some(f) if f.contains("getEntriesByType('paint')") => {
+                    json!({"result":{"value":self.probe.lock().expect("probe").clone()}})
+                }
+                _ => json!({}),
+            },
             "Page.getFrameTree" => {
                 json!({"frameTree": {"frame": {"id": "REAL-MAIN", "url": "https://shop.test/"}}})
             }
@@ -75,13 +82,6 @@ impl CdpTransport for ScriptedTransport {
                     code: -32602,
                     message: "No frame for given id found".to_owned(),
                 });
-            }
-            "Runtime.callFunctionOn"
-                if params["functionDeclaration"]
-                    .as_str()
-                    .is_some_and(|f| f.contains("getEntriesByType('paint')")) =>
-            {
-                json!({"result": {"value": self.probe.lock().expect("probe").clone()}})
             }
             "Page.getLayoutMetrics" => {
                 json!({"cssLayoutViewport": {"clientWidth": 1280, "clientHeight": 720}})

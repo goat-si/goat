@@ -1,3 +1,4 @@
+import '../packages/shared/src/testing/gitEnv.setup.ts';
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { execFileSync, spawnSync } from 'node:child_process';

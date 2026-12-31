@@ -5,11 +5,16 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import pathlib
 import subprocess
 import sys
 import tempfile
 import unittest
+
+# A git hook hands GIT_DIR to what it starts, and the repositories made below would then be that one.
+for name in [name for name in os.environ if name.startswith("GIT_")]:
+    del os.environ[name]
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 FP_SCRIPT = REPO_ROOT / "scripts" / "ci-slice-fingerprint.py"

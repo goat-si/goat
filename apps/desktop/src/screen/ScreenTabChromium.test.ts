@@ -291,7 +291,7 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
     // The person answered it. Chrome may still give the button's place from before the page moved up, so the click may retry.
     await page("");
     assert.equal((await serve("click", { target, timeoutMs: 5_000 })).kind, "ok");
-    assert.equal((await serve("observe")).value?.challenge, undefined);
+    assert.equal((await serve("observe")).value?.challenge, false);
     // A click that did not take is not tried again once it brought up a challenge.
     await page('<input type="checkbox" id="brings" onclick="event.preventDefault(); this.nextSibling.id = \'px-captcha\'"><div style="height:100px"></div>');
     assert.equal((await serve("click", { target: { kind: "selector", selector: "#brings" }, checked: true, timeoutMs: 5_000 })).kind, "ok");
