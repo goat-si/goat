@@ -795,30 +795,20 @@ fn a_person_changes_the_rule_of_an_entry_and_its_value_stays() {
     let rule = paid.vault.as_ref().unwrap().agent_access.clone();
     assert_eq!(rule, Some(AskEveryTime));
     let both = vault.create(secret("BOTH", None)).unwrap();
-    change(
-        &both.id,
-        r#"{"itemKind": "api_key", "allowedHosts": ["cdn.example"]}"#,
-    )
-    .unwrap();
+    let hosts = r#"{"itemKind": "api_key", "allowedHosts": ["cdn.example"]}"#;
+    change(&both.id, hosts).unwrap();
     let shop = place.save(login("Shop", None, "ann")).unwrap();
     let other = vault.create(secret("OTHER", None)).unwrap();
     let list = vault.list().unwrap();
+    use VaultError::{InvalidDomain, Refused};
     for (id, patch, error) in [
-        (
-            &paid.id,
-            r#"{"agentAccess": "auto_use"}"#,
-            VaultError::Refused,
-        ),
-        (&paid.id, r#"{"itemKind": "secret"}"#, VaultError::Refused),
-        (&shop.id, r#"{"itemKind": "api_key"}"#, VaultError::Refused),
-        (&raw.id, r#"{"itemKind": "secret"}"#, VaultError::Refused),
+        (&paid.id, r#"{"agentAccess": "auto_use"}"#, Refused),
+        (&paid.id, r#"{"itemKind": "secret"}"#, Refused),
+        (&shop.id, r#"{"itemKind": "api_key"}"#, Refused),
+        (&raw.id, r#"{"itemKind": "secret"}"#, Refused),
         (&raw.id, r#"{"name": " "}"#, VaultError::InvalidName),
         (&raw.id, r#"{"name": "other"}"#, VaultError::AlreadyExists),
-        (
-            &raw.id,
-            r#"{"allowedHosts": ["*.example"]}"#,
-            VaultError::InvalidDomain,
-        ),
+        (&raw.id, r#"{"allowedHosts": ["*.example"]}"#, InvalidDomain),
     ] {
         assert_eq!(change(id, patch), Err(error), "{patch}");
     }

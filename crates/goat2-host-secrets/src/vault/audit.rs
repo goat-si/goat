@@ -234,10 +234,13 @@ impl ManagedSecretsVault {
             let record = managed_record(entry);
             // Only a value that opens has no rule. An item whose header was changed does not.
             let format = self.core.format_of(&record)?.ok_or(VaultError::NotFound)?;
-            let sealed = self.core.open_record_held(&held, format, &record)?;
-            let sealed = sealed.ok_or(VaultError::NotFound)?;
-            let item = (format == Format::Item).then(|| VaultItem::from_sealed(&sealed));
-            let item = item.transpose()?;
+            let item = if format == Format::Item {
+                Some(self.core.open_item_held(&held, &record)?)
+            } else {
+                let sealed = self.core.open_record_held(&held, format, &record)?;
+                sealed.ok_or(VaultError::NotFound)?;
+                None
+            };
             let taken = take(item)?;
             entry.last_used_at = Some(at);
             append(&self.dir, line).map_err(|error| {

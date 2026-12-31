@@ -23,6 +23,7 @@ use zeroize::Zeroizing;
 
 use super::VaultError;
 use super::envelope::{self, Binding, Format};
+use super::items::VaultItem;
 use crate::keyring::{
     KeySlot, KeyStoreUnavailable, StagedKey, VaultKeys, VaultMasterKey, blocking, is_plain_id,
 };
@@ -31,6 +32,8 @@ use crate::migration;
 use crate::store::{read_value, write_verified};
 
 mod generation;
+
+use generation::{ItemMark, strictness};
 
 pub(crate) const STATE_FILE: &str = "vault-state.json";
 const LOCK_FILE: &str = "vault.lock";
@@ -346,8 +349,8 @@ impl VaultCore {
         }
         let mut unlocked = match self.read_state()? {
             Some(state) => {
-                let unlocked = Unlocked::existing(self, state)?;
-                unlocked.check_generation()?;
+                let mut unlocked = Unlocked::existing(self, state)?;
+                unlocked.items = unlocked.check_generation()?;
                 unlocked
             }
             None => {
@@ -433,6 +436,16 @@ impl VaultCore {
         };
         self.refuse_plaintext_beside(record)?;
         unlocked.open_sealed_record(format, record)
+    }
+
+    pub(crate) fn open_item_held(
+        &self,
+        _held: &Held<'_>,
+        record: &RecordRef,
+    ) -> Result<VaultItem, VaultError> {
+        let unlocked = self.unlock(false)?.ok_or(VaultError::NotFound)?;
+        self.refuse_plaintext_beside(record)?;
+        unlocked.open_item(record)
     }
 
     /// Whether the record says it is a typed item. Needs no key.
@@ -591,6 +604,8 @@ pub(crate) struct Unlocked<'a> {
     pub state: VaultState,
     active: Arc<VaultMasterKey>,
     retiring: Option<Arc<VaultMasterKey>>,
+    /// The typed items and their rules, by the generation file.
+    items: Vec<ItemMark>,
 }
 
 impl<'a> Unlocked<'a> {
@@ -622,6 +637,7 @@ impl<'a> Unlocked<'a> {
             state,
             active,
             retiring,
+            items: Vec::new(),
         })
     }
 
@@ -650,6 +666,7 @@ impl<'a> Unlocked<'a> {
             },
             active,
             retiring: None,
+            items: Vec::new(),
         };
         unlocked.write_state()?;
         migration::crash_point("state-created")?;
@@ -739,6 +756,14 @@ impl<'a> Unlocked<'a> {
         undo: impl FnOnce(),
     ) -> Result<(), VaultError> {
         let previous = self.sealed_bytes(&record.name)?;
+        let rule = match format {
+            Format::Value => None,
+            Format::Item => {
+                let item: VaultItem =
+                    serde_json::from_slice(plain).map_err(|_| VaultError::Storage)?;
+                Some((record.name.as_str(), strictness(item.access.as_ref())))
+            }
+        };
         let mut described = false;
         let result = self
             .seal_record(format, record, plain)
@@ -748,8 +773,17 @@ impl<'a> Unlocked<'a> {
                 described = true;
                 then()
             })
-            .and_then(|()| self.commit_generation());
+            .and_then(|()| self.commit_change(rule));
         if result.is_err() {
+            // The new generation already says that the raw value is an item now, so the raw one would never open again.
+            // Everything is on disk and only the counter is behind, as after a crash.
+            let was_raw = previous
+                .as_deref()
+                .is_some_and(|sealed| Format::of(sealed) == Ok(Format::Value));
+            if format == Format::Item && was_raw && self.is_marked(&record.name) {
+                tracing::warn!("a secret changed, but the vault's counter could not follow yet");
+                return Ok(());
+            }
             if described {
                 undo();
             }
@@ -773,6 +807,14 @@ impl<'a> Unlocked<'a> {
         format: Format,
         record: &RecordRef,
     ) -> Result<Option<HostSecret<Vec<u8>>>, VaultError> {
+        // A raw value has no rule. Only somebody who put an older copy back can make one of an item again.
+        if format == Format::Value && self.rule_mark(&record.name).is_some() {
+            tracing::warn!(
+                record = record.name,
+                "an older copy of a Vault item is refused"
+            );
+            return Err(VaultError::Storage);
+        }
         self.sealed_bytes(&record.name)?
             .map(|sealed| self.open_sealed_bytes(format, record, &sealed))
             .transpose()

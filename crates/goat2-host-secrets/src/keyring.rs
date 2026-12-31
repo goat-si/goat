@@ -24,6 +24,7 @@ use zeroize::{ZeroizeOnDrop, Zeroizing};
 use crate::keyring_wrapped::WrappedKeyStore;
 use crate::process_hardening::{LockedKey, harden_process};
 
+mod backoff;
 mod notes;
 pub(crate) use notes::{Note, NoteKeychain, StagedKey, is_plain_id};
 
@@ -574,6 +575,7 @@ pub(crate) struct VaultKeys {
     quiet_staging: Mutex<HashMap<String, String>>,
     /// A person locked the Vault ([crate::vault::ManagedSecretsVault::lock]).
     pub(crate) person_lock: crate::vault::PersonLock,
+    backoff: backoff::Backoff,
 }
 
 impl VaultKeys {
@@ -585,6 +587,7 @@ impl VaultKeys {
             generations: Mutex::default(),
             quiet_staging: Mutex::default(),
             person_lock: Default::default(),
+            backoff: Default::default(),
         }
     }
 
@@ -600,14 +603,8 @@ impl VaultKeys {
         &self,
         result: Result<T, KeyStoreUnavailable>,
     ) -> Result<T, KeyStoreUnavailable> {
-        match &result {
-            Ok(_) => {
-                *self.last_failure.lock().unwrap_or_else(|p| p.into_inner()) = None;
-            }
-            Err(err) => {
-                *self.last_failure.lock().unwrap_or_else(|p| p.into_inner()) = Some(err.failure);
-            }
-        }
+        let failure = result.as_ref().err().map(|error| error.failure);
+        *self.last_failure.lock().unwrap_or_else(|p| p.into_inner()) = failure;
         result
     }
 
@@ -624,8 +621,11 @@ impl VaultKeys {
             *self.last_failure.lock().unwrap_or_else(|p| p.into_inner()) = None;
             return Ok(Some(key.clone()));
         }
+        self.backoff.check(Instant::now())?;
         harden_process();
-        let Some(key) = self.record_result(self.store.load(slot, tier))? else {
+        let answer = self.store.load(slot, tier);
+        self.backoff.note(&answer, Instant::now());
+        let Some(key) = self.record_result(answer)? else {
             return Ok(None);
         };
         if let Some(tier) = tier {
