@@ -37,13 +37,13 @@ export function AsideGoatToolsSection({ instanceId, config }: { readonly instanc
   const machineId = useAsideMachineId();
   const { state, address, canShow, made, step, key } = useAsideGoatTools(instanceId, machineId, [...config].sort().join(","));
   const problem = state ? PROBLEMS[state] : undefined;
-  if (!problem && !made && step !== "done") return null;
+  if (!problem && !made && step !== "done" && step !== "used") return null;
   const say = (words: string) => <span role="status" style={text(13, INK)}>{words}</span>;
   const name = state === "other_goat" ? "goat-2" : "goat";
   return (
     <Section title={tr("providers.aside.goatTools")}>
       {step === "done" ? say(tr("providers.aside.goatTools.done")) : problem ? say(tr(problem, { address: address ?? "" })) : null}
-      {step === "closed" || step === "failed" ? say(tr(`providers.aside.goatTools.${step}`)) : null}
+      {step === "closed" || step === "failed" || step === "used" ? say(tr(`providers.aside.goatTools.${step}`)) : null}
       {made ? (
         <>
           <span style={text(13, INK)}>{tr("providers.aside.goatTools.steps", ASIDE)}</span>

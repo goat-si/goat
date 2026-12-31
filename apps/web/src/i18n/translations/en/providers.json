@@ -75,6 +75,7 @@
   "providers.aside.goatTools.secret": "The last line is a key for Aside on this computer. Treat it like a password. It ends after 10 minutes if Aside does not use it.",
   "providers.aside.goatTools.show": "Show Aside",
   "providers.aside.goatTools.steps": "In Aside, open {path} and select {add}. Enter the name, choose {transport} and enter the address. Then choose {headers}, paste the last line and select {done}.",
+  "providers.aside.goatTools.used": "Aside already uses this key, so it stays.",
   "providers.aside.goatTools.wrongAddress": "GOAT's entry in Aside has an address that cannot work. Change it to {address} in the MCP settings of Aside.",
   "providers.aside.host": "Host",
   "providers.aside.profile": "Profile",

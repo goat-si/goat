@@ -413,12 +413,13 @@ export interface AsideGoatTools {
   readonly canShow: boolean;
   /** The key made by the last press, until Aside has the entry or the person cancels. */
   readonly made: { readonly id: string; readonly header: string; readonly at: number } | null;
-  readonly step: "making" | "closed" | "failed" | "done" | null;
+  readonly step: "making" | "closed" | "failed" | "done" | "used" | null;
 }
 
 const GOAT_TOOLS_UNKNOWN: AsideGoatTools = { state: null, address: null, canShow: false, made: null, step: null };
 const goatToolsStore = createScopedStore<AsideGoatTools, { readonly instanceId: string; readonly remoteMachineId: string | null }>({ initialSnapshot: GOAT_TOOLS_UNKNOWN });
 type GoatToolsEntry = ReturnType<typeof goatToolsStore.getOrCreateEntry>;
+const goatToolsLookers = new WeakMap<GoatToolsEntry, object>();
 /** While a key waits for its first use. */
 const LOOK_EVERY_MS = 3_000;
 /** The host ends an unused key then. */
@@ -467,13 +468,17 @@ export function useAsideGoatTools(instanceId: string, remoteMachineId: string | 
   const key = asideDiagnosticsKey(instanceId, remoteMachineId, configSignature);
   const subscribe = goatToolsStore.getStableSubscribe(key, { instanceId, remoteMachineId }, (entry) => {
     if (!entry.controller) entry.controller = new AbortController();
-    void loadGoatTools(entry);
+    // One part of the page looks for all of them.
+    const me = {};
+    if (entry.listeners.size === 1) void loadGoatTools(entry);
     const stopLooking = visibleInterval(() => {
-      if (entry.snapshot.made) void loadGoatTools(entry);
+      if (!goatToolsLookers.has(entry)) goatToolsLookers.set(entry, me);
+      if (entry.snapshot.made && goatToolsLookers.get(entry) === me) void loadGoatTools(entry);
     }, LOOK_EVERY_MS);
     const stop = subscribeDesktopHostEndpoint(() => void loadGoatTools(entry));
     return () => {
       stopLooking();
+      if (goatToolsLookers.get(entry) === me) goatToolsLookers.delete(entry);
       stop();
     };
   });
@@ -506,7 +511,9 @@ export async function cancelAsideGoatTools(key: string): Promise<void> {
   if (!entry || !made) return;
   goatToolsStore.emit(entry, { ...entry.snapshot, made: null, step: null });
   void forgetCopied(made.header);
-  await askGoatTools(entry, "goat-tools/key", "DELETE", made.id);
+  const res = await askGoatTools(entry, "goat-tools/key", "DELETE", made.id);
+  const { used } = res?.ok ? ((await res.json().catch(() => ({}))) as { used?: boolean }) : {};
+  if (used && !entry.snapshot.made) goatToolsStore.emit(entry, { ...entry.snapshot, step: "used" });
 }
 
 export async function showAside(key: string): Promise<void> {

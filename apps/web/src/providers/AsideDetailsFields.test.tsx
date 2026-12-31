@@ -428,7 +428,7 @@ describe("Aside diagnostics & folder grants panel", () => {
   });
 
   it("shows token guidance without an apiToken, and connects GOAT's tools without showing the key", async () => {
-    const goatTools = { state: "missing", id: "k1", key: "goat_mcp_secret", address: "http://127.0.0.1:4242/mcp", canShow: true };
+    const goatTools = { state: "missing", id: "k1", key: "goat_mcp_secret", address: "http://127.0.0.1:4242/mcp", canShow: true, used: true };
     serveAside(
       () => report({ grantsAvailable: false }, { hasApiToken: false, onThisMachine: true, preferredTransport: "cli_fallback" }),
       goatTools,
@@ -457,6 +457,10 @@ describe("Aside diagnostics & folder grants panel", () => {
     expect(container.textContent).not.toContain(goatTools.key);
     await press("Copy: HTTP headers");
     expect(clipboard.text).toBe("Authorization=Bearer goat_mcp_secret");
+    await press("Cancel");
+    expect(section()?.textContent).toContain("Aside already uses this key");
+    expect(section()?.querySelector("code")).toBeNull();
+    await press("Connect GOAT tools");
     goatTools.state = "connected";
     await act(async () => vi.advanceTimersByTime(3_000));
     await act(async () => window.dispatchEvent(new Event("focus")));

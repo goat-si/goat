@@ -415,6 +415,7 @@ async fn post_goat_tools_key(
     ))
 }
 
+/// Ends a key nobody used yet. No other key can be named here.
 async fn delete_goat_tools_key(
     State(state): State<AsideHttpState>,
     RawQuery(raw_query): RawQuery,
@@ -423,15 +424,12 @@ async fn delete_goat_tools_key(
     check_bearer_auth(&state, &headers)?;
     let query = raw_query.unwrap_or_default();
     let id = url::form_urlencoded::parse(query.as_bytes()).find(|(name, _)| name == "id");
-    let revoked = state.host.client_tokens().is_some_and(|tokens| {
-        // No other key can be named here.
-        let mut keys = tokens.aside_keys().into_iter();
-        keys.any(|key| {
-            id.as_ref().is_some_and(|(_, id)| *id == key.id)
-                && tokens.revoke(&key.id).unwrap_or(false)
-        })
-    });
-    let body = json!({ "revoked": revoked });
+    let (mut is_ended, mut is_used) = (false, false);
+    if let (Some(tokens), Some((_, id))) = (state.host.client_tokens(), id) {
+        is_ended = tokens.cancel_aside_key(&id).unwrap_or(false);
+        is_used = !is_ended && tokens.aside_keys().iter().any(|key| key.id == id);
+    }
+    let body = json!({ "revoked": is_ended, "used": is_used });
     Ok(finish_no_store(
         &state,
         &headers,

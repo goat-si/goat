@@ -10,6 +10,12 @@ use super::*;
 
 const ASIDE: Option<ClientTokenMode> = Some(ClientTokenMode::AsideConnection);
 
+fn open() -> (tempfile::TempDir, ClientTokenStore) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ClientTokenStore::new(dir.path());
+    (dir, store)
+}
+
 /// A token without scopes of its own.
 fn create(
     store: &ClientTokenStore,
@@ -44,9 +50,7 @@ fn change_last(store: &ClientTokenStore, change: impl FnOnce(&mut StoredClientTo
 
 #[test]
 fn create_verify_and_defaults() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = ClientTokenStore::new(dir.path());
-
+    let (_dir, store) = open();
     let created = create(&store, "  Claude Desktop  ", None, None);
 
     assert!(created.token.starts_with(CLIENT_TOKEN_PREFIX));
@@ -81,20 +85,15 @@ fn create_verify_and_defaults() {
     assert!(store.is_active(&created.summary.id));
 
     // Unknown / malformed tokens fail closed.
-    assert!(store.verify("not-a-goat-token").is_none());
-    assert!(store.verify("goat_mcp_wrongtokenvalue").is_none());
-    assert!(
-        store
-            .verify(&format!("{CLIENT_TOKEN_PREFIX}{}", "a".repeat(300)))
-            .is_none()
-    );
+    let long = format!("{CLIENT_TOKEN_PREFIX}{}", "a".repeat(300));
+    for wrong in ["not-a-goat-token", "goat_mcp_wrongtokenvalue", &long] {
+        assert!(store.verify(wrong).is_none());
+    }
 }
 
 #[test]
 fn list_never_exposes_token_salt_or_hash() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = ClientTokenStore::new(dir.path());
-
+    let (_dir, store) = open();
     let created = create(
         &store,
         "Audit Client",
@@ -109,27 +108,23 @@ fn list_never_exposes_token_salt_or_hash() {
     let stored_hash = disk_val["tokens"][0]["tokenHash"].as_str().unwrap();
 
     let listed = store.list().unwrap();
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].id, created.summary.id);
-    assert_eq!(listed[0].label, "Audit Client");
-    assert_eq!(listed[0].mode, ClientTokenMode::ReadOnly);
-    assert_eq!(listed[0].created_at, created.summary.created_at);
-    assert_eq!(listed[0].expires_at, created.summary.expires_at);
+    assert_eq!(listed, [created.summary]);
     assert_eq!(listed[0].last_used_at, None);
-
     let listed_json = serde_json::to_string(&listed).unwrap();
-    assert!(!listed_json.contains(&created.token));
-    assert!(!listed_json.contains(stored_salt));
-    assert!(!listed_json.contains(stored_hash));
-    assert!(!listed_json.contains("tokenHash"));
-    assert!(!listed_json.contains("salt"));
+    for secret in [
+        &created.token,
+        stored_salt,
+        stored_hash,
+        "tokenHash",
+        "salt",
+    ] {
+        assert!(!listed_json.contains(secret));
+    }
 }
 
 #[test]
 fn revoke_invalidates_token_and_is_idempotent() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = ClientTokenStore::new(dir.path());
-
+    let (_dir, store) = open();
     let created = create(&store, "Revocable", None, None);
 
     assert!(store.verify(&created.token).is_some());
@@ -146,9 +141,7 @@ fn revoke_invalidates_token_and_is_idempotent() {
 
 #[test]
 fn expired_token_fails_verify_and_disappears_from_list() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = ClientTokenStore::new(dir.path());
-
+    let (_dir, store) = open();
     let created = create(&store, "Expiring", None, Some(60));
 
     let past = "2020-01-01T00:00:00.000Z".to_owned();
@@ -189,20 +182,48 @@ fn restart_persistence_across_new_store_instances() {
     );
     // The next key ends an unused one, and Aside is told apart from others when it comes with an old key.
     let next = create(&store2, "Aside", ASIDE, None);
-    store2.note_aside_sign_in("goat_mcp_unknown", None);
-    assert!(store2.verify(&aside.token).is_none() && !store2.is_aside_key_refused());
-    store2.note_aside_sign_in(&aside.token, None);
-    assert!(store2.is_aside_key_refused());
-    store2.note_aside_sign_in(&next.token, store2.verify(&next.token).as_ref());
-    assert!(!store2.is_aside_key_refused());
+    assert!(store2.sign_in("goat_mcp_unknown").is_none() && !store2.is_aside_key_refused());
+    assert!(store2.sign_in(&aside.token).is_none() && store2.is_aside_key_refused());
+    assert!(store2.sign_in(&next.token).is_some() && !store2.is_aside_key_refused());
+    // An older entry that comes again and again beside it asks for nothing.
+    assert!(store2.sign_in(&aside.token).is_none() && !store2.is_aside_key_refused());
+    // Cancel ends no key in use, and one of the two comes first when both come at once.
+    assert!(!store2.cancel_aside_key(&next.summary.id).unwrap() && signs_in(&store2, &next));
+    assert!(!store2.cancel_aside_key(&active.summary.id).unwrap());
+    for _ in 0..40 {
+        let key = create(&store2, "Aside", ASIDE, None);
+        let start = std::sync::Barrier::new(2);
+        let (let_in, is_cancelled) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                start.wait();
+                store2.sign_in(&key.token).is_some()
+            });
+            start.wait();
+            let is_cancelled = store2.cancel_aside_key(&key.summary.id).unwrap();
+            (first.join().unwrap(), is_cancelled)
+        });
+        assert!(let_in != is_cancelled && signs_in(&store2, &key) == let_in);
+    }
+    let next = create(&store2, "Aside", ASIDE, None);
     // Unused for ten minutes it ends by itself, and once used it stays.
-    for (is_used, stays) in [(true, true), (false, false)] {
+    for (is_used, age, stays) in [
+        (true, 11, true),
+        (false, 11, false),
+        (false, 9, true),
+        (false, -5, false),
+    ] {
         change_last(&store2, |last| {
-            last.created_at = (Utc::now() - chrono::Duration::minutes(11)).to_rfc3339();
+            last.created_at = (Utc::now() - chrono::Duration::minutes(age)).to_rfc3339();
             last.last_used_at = is_used.then(|| last.created_at.clone());
         });
         assert_eq!(signs_in(&store2, &next), stays);
-        assert_eq!(store2.aside_keys().len(), usize::from(stays));
+        assert_eq!(
+            store2
+                .aside_keys()
+                .iter()
+                .any(|key| key.id == next.summary.id),
+            stays
+        );
     }
     write_tokens_file_atomic(store2.tokens_path(), &serde_json::from_str(&saved).unwrap()).unwrap();
     // A kind of a newer GOAT signs in nowhere, can be revoked, and is still there after another token was made.
@@ -245,9 +266,7 @@ fn cross_instance_live_reload_without_restart() {
 fn unix_permissions_and_symlink_fail_closed() {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
-    let dir = tempfile::tempdir().unwrap();
-    let store = ClientTokenStore::new(dir.path());
-
+    let (dir, store) = open();
     let created = create(&store, "Perm Check", None, None);
 
     let file = fs::symlink_metadata(store.tokens_path()).unwrap();
@@ -271,9 +290,7 @@ fn unix_permissions_and_symlink_fail_closed() {
 
 #[test]
 fn mark_used_sets_timestamp_and_throttles_within_interval() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = ClientTokenStore::new(dir.path());
-
+    let (_dir, store) = open();
     let created = create(&store, "Usage Tracking", None, None);
     assert!(store.list().unwrap()[0].last_used_at.is_none());
 
@@ -310,89 +327,72 @@ fn mark_used_sets_timestamp_and_throttles_within_interval() {
 
 #[test]
 fn mode_and_scope_validation_rules() {
+    use ClientTokenMode::{ApprovalRequired, Auto, FullAccess, ReadOnly};
+    const READ: &str = SCOPE_ORCHESTRATION_READ;
+    const OPERATE: &str = SCOPE_ORCHESTRATION_OPERATE;
+    const APPROVE: &str = SCOPE_ORCHESTRATION_APPROVE;
     let resolve = |mode, scopes: &[&str]| {
         let scopes: Vec<_> = scopes.iter().map(|scope| (*scope).to_owned()).collect();
         resolve_mode_and_scopes(mode, Some(&scopes))
     };
-    // Default mode & scopes.
     let (mode, scopes) = resolve_mode_and_scopes(None, None).unwrap();
-    assert_eq!(mode, ClientTokenMode::ApprovalRequired);
     assert_eq!(
-        scopes,
-        [SCOPE_ORCHESTRATION_READ, SCOPE_ORCHESTRATION_OPERATE,]
+        (mode, scopes),
+        (ApprovalRequired, vec![READ.to_owned(), OPERATE.to_owned()])
     );
 
     // FullAccess defaults to all 18 AUTH_STANDARD_CLIENT_SCOPES.
-    let (mode, scopes) = resolve_mode_and_scopes(Some(ClientTokenMode::FullAccess), None).unwrap();
-    assert_eq!(mode, ClientTokenMode::FullAccess);
-    assert_eq!(scopes.len(), 18);
+    let (mode, scopes) = resolve_mode_and_scopes(Some(FullAccess), None).unwrap();
+    assert_eq!((mode, scopes.len()), (FullAccess, 18));
     assert_eq!(scopes.len(), AUTH_STANDARD_CLIENT_SCOPES.len());
-    assert!(!scopes.iter().any(|s| s == SCOPE_ORCHESTRATION_APPROVE));
+    assert!(!scopes.iter().any(|s| s == APPROVE));
 
-    // orchestration:approve without orchestration:operate is rejected with exact v1 message.
-    let err = resolve(
-        None,
-        &[SCOPE_ORCHESTRATION_READ, SCOPE_ORCHESTRATION_APPROVE],
-    )
-    .unwrap_err();
+    // Without a mode, orchestration:operate decides whether it is read-only.
+    for (mode, asked, expected_mode, expected) in [
+        (
+            None,
+            &[OPERATE, APPROVE, OPERATE][..],
+            ApprovalRequired,
+            &[OPERATE, APPROVE][..],
+        ),
+        (
+            Some(ReadOnly),
+            &[READ, SCOPE_DIAGNOSTICS_READ],
+            ReadOnly,
+            &[READ, SCOPE_DIAGNOSTICS_READ],
+        ),
+        (None, &[READ], ReadOnly, &[READ]),
+    ] {
+        let (mode, scopes) = resolve(mode, asked).unwrap();
+        assert_eq!(mode, expected_mode);
+        assert_eq!(scopes, expected);
+    }
+
+    // The exact v1 message.
+    let err = resolve(None, &[READ, APPROVE]).unwrap_err().to_string();
     assert!(
-        err.to_string()
-            .contains("orchestration:approve needs orchestration:operate."),
+        err.contains("orchestration:approve needs orchestration:operate."),
         "unexpected error: {err}"
     );
-
-    // orchestration:approve WITH orchestration:operate succeeds.
-    let (mode, scopes) = resolve(
-        None,
-        &[
-            SCOPE_ORCHESTRATION_OPERATE,
-            SCOPE_ORCHESTRATION_APPROVE,
-            SCOPE_ORCHESTRATION_OPERATE,
-        ],
-    )
-    .unwrap();
-    assert_eq!(mode, ClientTokenMode::ApprovalRequired);
-    assert_eq!(
-        scopes,
-        [SCOPE_ORCHESTRATION_OPERATE, SCOPE_ORCHESTRATION_APPROVE,]
-    );
-
-    // ReadOnly with write scopes is rejected.
-    let err = resolve(
-        Some(ClientTokenMode::ReadOnly),
-        &[SCOPE_ORCHESTRATION_READ, SCOPE_FILESYSTEM_WRITE],
-    )
-    .unwrap_err();
-    assert!(matches!(err, ClientTokenError::InvalidMode(_)));
-
-    // ReadOnly with read scopes succeeds.
-    let (mode, scopes) = resolve(
-        Some(ClientTokenMode::ReadOnly),
-        &[SCOPE_ORCHESTRATION_READ, SCOPE_DIAGNOSTICS_READ],
-    )
-    .unwrap();
-    assert_eq!(mode, ClientTokenMode::ReadOnly);
-    assert_eq!(scopes, [SCOPE_ORCHESTRATION_READ, SCOPE_DIAGNOSTICS_READ,]);
-
-    // Explicit scopes without mode and without orchestration:operate resolve to ReadOnly.
-    let (mode, scopes) = resolve(None, &[SCOPE_ORCHESTRATION_READ]).unwrap();
-    assert_eq!(mode, ClientTokenMode::ReadOnly);
-    assert_eq!(scopes, [SCOPE_ORCHESTRATION_READ]);
-
-    // Non-read-only explicit mode without orchestration:operate is rejected.
-    let err = resolve(Some(ClientTokenMode::Auto), &[SCOPE_ORCHESTRATION_READ]).unwrap_err();
-    assert!(matches!(err, ClientTokenError::InvalidMode(_)));
-
-    // Unknown scope is rejected.
-    let err = resolve(None, &["admin:root"]).unwrap_err();
-    assert!(matches!(err, ClientTokenError::InvalidScope(_)));
+    // Write scopes with ReadOnly, and another mode without orchestration:operate.
+    for (mode, scopes) in [
+        (ReadOnly, &[READ, SCOPE_FILESYSTEM_WRITE][..]),
+        (Auto, &[READ]),
+    ] {
+        assert!(matches!(
+            resolve(Some(mode), scopes),
+            Err(ClientTokenError::InvalidMode(_))
+        ));
+    }
+    assert!(matches!(
+        resolve(None, &["admin:root"]),
+        Err(ClientTokenError::InvalidScope(_))
+    ));
 }
 
 #[test]
 fn label_and_ttl_validation() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = ClientTokenStore::new(dir.path());
-
+    let (_dir, store) = open();
     let long = "a".repeat(MAX_LABEL_CHARS + 1);
     let huge = Some(MAX_CLIENT_TOKEN_TTL_SECS + 1);
     let refused = |label: &str, ttl_secs| {

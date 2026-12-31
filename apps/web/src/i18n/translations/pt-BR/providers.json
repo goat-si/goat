@@ -75,6 +75,7 @@
   "providers.aside.goatTools.secret": "A última linha é uma chave para o Aside neste computador. Trate-a como uma senha. Ela expira em 10 minutos se o Aside não a usar.",
   "providers.aside.goatTools.show": "Mostrar o Aside",
   "providers.aside.goatTools.steps": "No Aside, abra {path} e escolha {add}. Digite o nome, escolha {transport} e digite o endereço. Depois escolha {headers}, cole a última linha e escolha {done}.",
+  "providers.aside.goatTools.used": "O Aside já usa esta chave, então ela continua valendo.",
   "providers.aside.goatTools.wrongAddress": "A entrada do GOAT no Aside tem um endereço que não pode funcionar. Troque-o por {address} nas configurações de MCP do Aside.",
   "providers.aside.host": "Host",
   "providers.aside.profile": "Perfil",

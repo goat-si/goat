@@ -206,6 +206,15 @@ impl ClientTokenStore {
         };
 
         let now = Utc::now();
+        let is_aside = mode == ClientTokenMode::AsideConnection;
+        if is_aside {
+            // At most one waits for its first use.
+            for record in &mut store_file.tokens {
+                if record.is_unused_aside() && record.revoked_at.is_none() {
+                    record.revoked_at = Some(format_rfc3339(now));
+                }
+            }
+        }
         let active_count = store_file
             .tokens
             .iter()
@@ -229,15 +238,6 @@ impl ClientTokenStore {
             now + chrono::Duration::seconds(ttl_secs_i64),
         ));
 
-        let is_aside = mode == ClientTokenMode::AsideConnection;
-        if is_aside {
-            // At most one waits for its first use.
-            for record in &mut store_file.tokens {
-                if record.is_unused_aside() && record.revoked_at.is_none() {
-                    record.revoked_at = Some(format_rfc3339(now));
-                }
-            }
-        }
         let record = StoredClientToken {
             id: uuid::Uuid::new_v4().to_string(),
             label,
@@ -315,8 +315,22 @@ impl ClientTokenStore {
         keys
     }
 
+    /// Verifies a token of a program that signs in and saves the use.
+    pub fn sign_in(&self, raw_token: &str) -> Option<ClientTokenGrant> {
+        let mut grant = self.verify(raw_token);
+        if let Some(found) = &grant {
+            self.mark_used(&found.token_id);
+            // The person may have cancelled a new key just before its first use.
+            if found.is_aside_connection() && !self.is_active(&found.token_id) {
+                grant = None;
+            }
+        }
+        self.note_aside_sign_in(raw_token, grant.as_ref());
+        grant
+    }
+
     /// Notes that raw_token was let in or refused. Only a key that was made for Aside counts.
-    pub fn note_aside_sign_in(&self, raw_token: &str, grant: Option<&ClientTokenGrant>) {
+    fn note_aside_sign_in(&self, raw_token: &str, grant: Option<&ClientTokenGrant>) {
         let refused = match grant {
             Some(grant) if grant.is_aside_connection() => None,
             Some(_) => return,
@@ -328,6 +342,16 @@ impl ClientTokenStore {
                 let Some(known) = aside.find(|record| record.is_for(raw_token)) else {
                     return;
                 };
+                // An older entry, or a task that still runs in Aside, may bring the key from before again and again.
+                let now = Utc::now();
+                if tokens.iter().any(|key| {
+                    key.is_aside()
+                        && key.last_used_at.is_some()
+                        && is_record_active(key, now)
+                        && key.created_at > known.created_at
+                }) {
+                    return;
+                }
                 tracing::info!(token_id = %known.id, "a key of Aside that no longer counts was refused");
                 Some(known.id.clone())
             }
@@ -448,6 +472,20 @@ impl ClientTokenStore {
     /// Revoke an active client token by `id`. Returns `Ok(true)` if an active token was revoked,
     /// or `Ok(false)` if the store file is absent or no active token matches `id`.
     pub fn revoke(&self, id: &str) -> Result<bool, ClientTokenError> {
+        self.revoke_when(id, |_| true)
+    }
+
+    /// Revokes a key made for Aside only when nobody signed in with it yet. [Self::sign_in] saves that first use under the same
+    /// locks, so one of the two comes first.
+    pub fn cancel_aside_key(&self, id: &str) -> Result<bool, ClientTokenError> {
+        self.revoke_when(id, StoredClientToken::is_unused_aside)
+    }
+
+    fn revoke_when(
+        &self,
+        id: &str,
+        may: impl Fn(&StoredClientToken) -> bool,
+    ) -> Result<bool, ClientTokenError> {
         let _write_guard = self
             .inner
             .write_mutex
@@ -469,7 +507,7 @@ impl ClientTokenStore {
         let Some(record) = store_file
             .tokens
             .iter_mut()
-            .find(|r| r.id == id && is_record_active(r, now))
+            .find(|r| r.id == id && is_record_active(r, now) && may(r))
         else {
             return Ok(false);
         };
@@ -583,7 +621,10 @@ fn is_record_active(record: &StoredClientToken, now: DateTime<Utc>) -> bool {
     // The person never added it to Aside.
     if record.is_unused_aside() {
         let made = DateTime::parse_from_rfc3339(&record.created_at);
-        if made.is_ok_and(|made| made.with_timezone(&Utc) + UNUSED_ASIDE_KEY_TTL <= now) {
+        let age = made.map(|made| now - made.with_timezone(&Utc));
+        // A clock that was set back must not keep it longer. A small step back is normal.
+        let counts = chrono::Duration::minutes(-1)..UNUSED_ASIDE_KEY_TTL;
+        if !age.is_ok_and(|age| counts.contains(&age)) {
             return false;
         }
     }
