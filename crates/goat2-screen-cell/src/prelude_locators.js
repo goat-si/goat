@@ -148,6 +148,15 @@ const __ambiguous = (steps, count, candidates) => {
 };
 const __missing = (steps, waitMs) =>
   new ScreenError('target_missing', 'Nothing matches ' + __describeSteps(steps) + (waitMs > 0 ? ' within ' + waitMs + ' ms' : '') + '; nothing was sent.', true);
+// One text from its masked forms (the page's own, then the one on a single line): a line stays only where both still have it.
+const __textOfForms = (forms) => {
+  const [own, line] = Array.isArray(forms) ? forms.map(String) : [];
+  if (own === undefined || line === undefined) return __normNfc(own);
+  const flat = __normNfc(line);
+  // Desktop marks where it cut a text.
+  const kept = (part) => flat.includes(__normNfc(part.replace(/…\[truncated\]$/, '')));
+  return __normNfc(own.split(/[\r\n]+/).map((part) => (kept(part) ? part : '[REDACTED]')).join(' '));
+};
 // Asks the page itself, read-only. Answers undefined when nothing matches yet.
 const __askPage = async (page, steps, mode) => {
   const spec = __safeStringify({ steps, mode });
@@ -157,10 +166,12 @@ const __askPage = async (page, steps, mode) => {
   const found = answer ? answer.result : undefined;
   if (!found || typeof found !== 'object') throw new ScreenError('unknown_outcome', 'Locator evaluation returned an unexpected result.', false);
   if (found.status === 'invalid_selector') throw __locatorProblem('Invalid CSS selector in locator');
-  if (found.status === 'ambiguous') throw __ambiguous(steps, found.count, Array.isArray(found.candidates) ? found.candidates : []);
+  if (found.status === 'ambiguous')
+    throw __ambiguous(steps, found.count, (Array.isArray(found.candidates) ? found.candidates : []).map((item) => ({ ...item, name: __textOfForms(item.name) })));
   if (found.status === 'unreachable')
     throw new ScreenError('target_missing', __describeSteps(steps) + ' matches an element inside a frame or shadow root; use its number from observe(). Nothing was sent.', true);
-  return found.status === 'missing' ? undefined : found[mode];
+  if (found.status === 'missing') return undefined;
+  return mode === 'text' ? __textOfForms(found.text) : found[mode];
 };
 const __askObservation = async (page, steps, mode, plan, again) => {
   const read = () => page.observe({ diff: false, ...(plan.scope !== undefined ? { scope: plan.scope } : {}) });

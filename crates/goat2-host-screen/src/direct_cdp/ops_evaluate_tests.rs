@@ -1,6 +1,13 @@
+use crate::direct_cdp::port::DirectCdpTabPort;
 use crate::direct_cdp::test_support::*;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::sync::Arc;
+
+/// The value of an evaluate that ran.
+async fn value_of(port: &DirectCdpTabPort, tab: &Value, expression: &str) -> Value {
+    let read = json!({"op": "evaluate", "tabRef": tab, "expression": expression});
+    ok_parts(send(port, read).await).1.unwrap()
+}
 
 /// A result nested past the depth cap comes back cut, and says so with how many values were replaced; a whole
 /// result carries no truncation fields.
@@ -8,23 +15,13 @@ use std::sync::Arc;
 async fn evaluate_reports_values_cut_at_the_depth_cap() {
     let Some(port) = port_or_skip() else { return };
     let server = Server::start(html("<html><body>deep</body></html>")).await;
-    let tab = open(&port, &server.url("/")).await;
+    let tab = json!(open(&port, &server.url("/")).await);
     let deep =
         "(() => { let v = 'leaf'; for (let i = 0; i < 30; i++) v = { next: v }; return v; })()";
-    let (_, value) = answered(
-        &port,
-        json!({"op": "evaluate", "tabRef": tab, "expression": deep}),
-    )
-    .await;
-    let value = value.unwrap();
+    let value = value_of(&port, &tab, deep).await;
     assert_eq!(value["truncated"], json!(true), "{value}");
     assert_eq!(value["omittedValues"], json!(1), "{value}");
-    let (_, whole) = answered(
-        &port,
-        json!({"op": "evaluate", "tabRef": tab, "expression": "({ a: [1, 2], b: 'x' })"}),
-    )
-    .await;
-    let whole = whole.unwrap();
+    let whole = value_of(&port, &tab, "({ a: [1, 2], b: 'x' })").await;
     assert_eq!(whole, json!({"result": {"a": [1, 2], "b": "x"}}), "{whole}");
     port.shutdown().await;
 }
@@ -41,26 +38,36 @@ async fn evaluate_runs_in_the_page_and_redacts_secrets() {
     }))
     .await;
     let tab = open(&port, &server.url("/")).await;
-    let (_, value) = answered(
-        &port,
-        json!({"op": "evaluate", "tabRef": tab, "expression": "window.answer + 1"}),
-    )
-    .await;
-    assert_eq!(value.unwrap()["result"], 43);
+    let tab = json!(tab);
+    let result = async |expression: &str| value_of(&port, &tab, expression).await["result"].take();
+    assert_eq!(result("window.answer + 1").await, 43);
     // The page copied an httpOnly cookie value into a global: the result never shows it.
-    let (_, leaked) = answered(
-        &port,
-        json!({"op": "evaluate", "tabRef": tab, "expression": "window.leak"}),
-    )
-    .await;
-    let leaked = leaked.unwrap().to_string();
+    let leaked = result("window.leak").await.to_string();
     assert!(!leaked.contains("Zq81vXw2Lk9pRt5s"), "{leaked}");
+    let page_fn = |script: &'static str| &script[script.find("(function").unwrap()..];
+    // A locator's text and the names of several matches are masked as the page has them.
+    let locate = page_fn(include_str!(
+        "../../../goat2-screen-cell/src/locator_page.js"
+    ));
+    let steps = |index: usize| json!({"mode": "text", "steps": [{"kind": "css", "selector": "li"}, {"kind": "nth", "index": index}]});
+    let text = &result(&format!("{locate}({}, null)", steps(1))).await["text"][0];
+    assert!(
+        text.as_str().unwrap().contains("\nCookie: [REDACTED]\n"),
+        "{text}"
+    );
+    let several = json!({"mode": "text", "steps": [{"kind": "css", "selector": "li"}]});
+    let several = result(&format!("{locate}({several}, null)")).await;
+    assert_eq!(
+        several["candidates"][2]["name"][0], "[REDACTED]",
+        "{several}"
+    );
     // The rows of tab.extract come with the masked text around them, a row without a box included.
-    let script = include_str!("../../../goat2-screen-cell/src/extract_page.js");
+    let extract = page_fn(include_str!(
+        "../../../goat2-screen-cell/src/extract_page.js"
+    ));
     let spec = json!({"rows": "li", "maxRows": 9, "maxChars": 9000, "fields": [{"get": "text"}, {"selector": "b + b", "get": "text"}]});
-    let read = json!({"op": "evaluate", "tabRef": tab, "expression": format!("{}({spec})", &script[script.find("(function").unwrap()..])});
-    let (_, rows) = ok_parts(send(&port, read).await);
-    let (rows, token) = (&rows.unwrap()["result"][3], "opaqueTokenValue12345678");
+    let rows = result(&format!("{extract}({spec})")).await;
+    let (rows, token) = (&rows[3], "opaqueTokenValue12345678");
     assert_eq!(rows[0][0], json!(["Bearer [REDACTED]"]), "{rows}");
     assert_eq!(rows[0][1][1], token, "{rows}");
     let long = rows[1][0].as_array().unwrap();

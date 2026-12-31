@@ -8,7 +8,10 @@
     const nfc = typeof raw.normalize === 'function' ? raw.normalize('NFC') : raw;
     return nfc.replace(/\s+/g, ' ').trim();
   };
-  const textOf = (el) => norm(el.innerText ?? el.textContent ?? '');
+  const rawText = (el) => String(el.innerText ?? el.textContent ?? '');
+  const textOf = (el) => norm(rawText(el));
+  // What leaves the page goes as the page has it and once more on one line: the host finds some secrets only in one of the two.
+  const formsOf = (text) => Array.from(new Set([text.toWellFormed(), norm(text.toWellFormed())]));
   const isRegex = (v) => v !== null && typeof v === 'object' && v.__goatRegex === true && typeof v.source === 'string';
   const regexCache = new Map();
   const matchVal = (candidate, wanted, exact) => {
@@ -282,13 +285,18 @@
     const boxes = '[role="textbox"], [role="searchbox"]';
     const nameOf = (el) => {
       const name = el.isContentEditable || el.matches(boxes) || el.querySelector('input, textarea, [contenteditable], ' + boxes) ? '' : accessibleName(el);
-      return name.length > 80 ? '' : name;
+      if (name === '' || name.length > 80) return [];
+      const ids = (el.getAttribute('aria-labelledby') || '').trim().split(/\s+/);
+      const sources = [el, ...(el.labels || []), ...ids.map((id) => lookupById(el, id)), ...el.querySelectorAll(':scope > legend, :scope > caption, :scope > figcaption')]
+        .filter(Boolean).map(rawText).concat(['aria-label', 'alt', 'title', 'placeholder', 'value'].map((key) => el.getAttribute(key) || ''));
+      const own = sources.find((source) => norm(source) === name);
+      return own === undefined ? [] : formsOf(own);
     };
     const candidates = nodes.slice(0, 5).map((el) => ({ role: implicitRole(el) || el.tagName.toLowerCase(), name: nameOf(el) }));
     return { status: 'ambiguous', count: nodes.length, candidates };
   }
   const [only] = nodes;
-  if (spec.mode === 'text') return { status: 'ok', text: textOf(only) };
+  if (spec.mode === 'text') return { status: 'ok', text: formsOf(rawText(only)) };
   const sel = uniqueSelector(only);
   return sel ? { status: 'ok', selector: sel } : { status: 'unreachable' };
 })
