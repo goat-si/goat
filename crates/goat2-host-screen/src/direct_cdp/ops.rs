@@ -17,10 +17,12 @@ use super::outcome::{fits_value_budget, ok_value, refused};
 use super::redact;
 use super::scripts;
 use super::tab::{OpError, TabHandle, attach_dialog_location};
+use crate::screen::handoff_lease::READING;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -149,16 +151,17 @@ pub(crate) async fn dispatch(
             "field_mismatch"
         });
     }
-    if let Some(document) = document {
-        if let Err(refusal) = super::paint_guard::verify_tab_painted(handle).await {
-            return refusal;
-        }
-        if handle.with_tab(|t| t.doc_generation) != Some(document) {
-            return refused(super::paint_guard::UNPAINTED_TAB_CODE);
-        }
+    if document.is_some()
+        && let Err(refusal) = super::paint_guard::verify_tab_painted(handle).await
+    {
+        return refusal;
     }
     if let Some(refusal) = challenge::refusal(handle, op, request).await {
         return refusal;
+    }
+    // Last, as another document may take over during each wait above.
+    if document.is_some() && handle.with_tab(|t| t.doc_generation) != document {
+        return refused(super::paint_guard::UNPAINTED_TAB_CODE);
     }
     let script = match super::ops_fill::admit(handle, op, request).await {
         Ok(script) => script,
@@ -732,7 +735,9 @@ async fn verify_scope_exists(handle: &TabHandle, scope: Option<&str>) -> Result<
 }
 
 async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
-    let Some((thread, tab_url)) = handle.with_tab(|t| (t.thread_key.clone(), t.url.clone())) else {
+    let Some((thread, tab_url, page)) =
+        handle.with_tab(|t| (t.thread_key.clone(), t.url.clone(), t.page()))
+    else {
         return refused("tab_closed");
     };
     let grant_session = handle.browser.grant_session_for(&thread);
@@ -786,8 +791,8 @@ async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     };
     match observed {
         Ok((mut observation, truncated)) => {
-            if let Ok(Some(shown)) = challenge::visible(handle).await {
-                observation["challenge"] = shown;
+            if let Ok(shown) = challenge::visible(handle).await {
+                observation["challenge"] = shown.unwrap_or(Value::Bool(false));
             }
             if let Some(final_url) = observation.get("url").and_then(Value::as_str)
                 && let Err(err) = handle
@@ -797,10 +802,16 @@ async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
             {
                 return refused(err.wire_code());
             }
-            handle.with_tab(|t| {
-                t.needs_fresh_observe = false;
-                t.unknown_effect = false;
+            let read = READING.try_with(|check| {
+                let _ = check.seen.set((Arc::downgrade(&handle.browser), page));
             });
+            // The read of a person's Done is not the look the agent still owes.
+            if read.is_err() {
+                handle.with_tab(|t| {
+                    t.needs_fresh_observe = false;
+                    t.unknown_effect = false;
+                });
+            }
             if !fits_value_budget(&observation) {
                 return refused("unavailable");
             }

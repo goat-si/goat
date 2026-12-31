@@ -94,21 +94,22 @@ fn classifies_sign_in_challenge_and_payment_pages() {
 
 #[test]
 fn refuses_calls_that_act_on_the_page_and_annotates_replies() {
+    use TabMethod::*;
     let idp = Some("https://accounts.google.com/v3/signin/identifier");
     for method in [
-        TabMethod::Click,
-        TabMethod::RightClick,
-        TabMethod::TypeText,
-        TabMethod::PressKey,
-        TabMethod::SetValue,
-        TabMethod::Select,
-        TabMethod::Drag,
-        TabMethod::Upload,
-        TabMethod::Dialog,
-        TabMethod::Evaluate,
-        TabMethod::WaitForFunction,
-        TabMethod::Route,
-        TabMethod::ClearStorage,
+        Click,
+        RightClick,
+        TypeText,
+        PressKey,
+        SetValue,
+        Select,
+        Drag,
+        Upload,
+        Dialog,
+        Evaluate,
+        WaitForFunction,
+        Route,
+        ClearStorage,
     ] {
         let refusal = refusal(method, idp).expect("acting on a sign-in page is refused");
         assert_eq!(refusal["error"]["code"], "auth_wall", "{method:?}");
@@ -119,7 +120,6 @@ fn refuses_calls_that_act_on_the_page_and_annotates_replies() {
             "{method:?} checks the current page first"
         );
     }
-    use TabMethod::*;
     for method in [
         Observe, Screenshot, Status, Navigate, Back, Close, WaitFor, ReadPage,
     ] {
@@ -145,8 +145,9 @@ fn refuses_calls_that_act_on_the_page_and_annotates_replies() {
     assert_eq!(payment["error"]["code"], "read_only_origin");
 
     let note = |method, url: &str| {
-        let mut reply = json!({"url": url});
+        let mut reply = json!({"url": url, "challenge": false});
         annotate(method, &mut reply);
+        assert!(method == TabMethod::Fetch || reply.get("challenge").is_none());
         reply["authWall"].take()
     };
     let wall = note(Observe, captcha);

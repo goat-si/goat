@@ -839,6 +839,11 @@ impl TabPort for TabRelay {
             request,
             ScreenTabRequest::Paste(_)
                 | ScreenTabRequest::Select { index: Some(_), .. }
+                // An older desktop could press the key wherever the focus is.
+                | ScreenTabRequest::PressKey {
+                    target: Some(_),
+                    ..
+                }
                 | ScreenTabRequest::TypeText {
                     replace: Some(true),
                     ..

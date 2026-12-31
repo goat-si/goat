@@ -17,7 +17,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use goat2_contracts::{HostSecret, KeychainTier, VaultBackendKind};
+use goat2_contracts::{HostSecret, KeychainTier, VaultBackendKind, VaultLockStatus};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -255,12 +255,18 @@ impl VaultCore {
         self.person_locks && self.keys.person_lock.is_locked()
     }
 
-    /// Only a vault with a passphrase, because nothing could open another one again.
+    /// Only a vault with a passphrase can be locked, because nothing could open another one again.
+    pub(crate) fn lock_status(&self) -> Option<VaultLockStatus> {
+        let has_passphrase = self.kind() == VaultBackendKind::PassphraseKdf;
+        let locked = self.is_locked();
+        // Also locked when its state cannot be read.
+        let locks = has_passphrase && (locked || self.read_state().ok()?.is_some());
+        locks.then_some(VaultLockStatus { locked })
+    }
+
     pub(crate) fn lock(&self) -> Result<(), VaultError> {
         let _held = self.hold()?;
-        if self.kind() != VaultBackendKind::PassphraseKdf || self.read_state()?.is_none() {
-            return Err(VaultError::Unavailable);
-        }
+        self.lock_status().ok_or(VaultError::Unavailable)?;
         self.keys.person_lock.lock();
         Ok(())
     }
