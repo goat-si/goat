@@ -1,6 +1,9 @@
 //! Command parts 4 and 5 of `execute_part`, with escalation requests.
 
 use super::*;
+use crate::core::phone_wait_auth as phone;
+use crate::screen::handoff_lease::is_captcha;
+use goat2_contracts::RequestOutcome;
 
 #[inline(never)]
 pub(super) async fn retire_stale_escalation(
@@ -16,9 +19,9 @@ pub(super) async fn retire_stale_escalation(
     let resolution = Resolution {
         request_id: request_id.clone(),
         outcome: if expired {
-            goat2_contracts::RequestOutcome::Expired
+            RequestOutcome::Expired
         } else {
-            goat2_contracts::RequestOutcome::Cancel
+            RequestOutcome::Cancel
         },
         option_id: None,
         text: Some("The message policy changed or the approval expired.".into()),
@@ -58,9 +61,7 @@ pub(super) async fn resolve_escalation_request(
     }
     if !matches!(
         resolution.outcome,
-        goat2_contracts::RequestOutcome::Accept
-            | goat2_contracts::RequestOutcome::Decline
-            | goat2_contracts::RequestOutcome::Cancel
+        RequestOutcome::Accept | RequestOutcome::Decline | RequestOutcome::Cancel
     ) {
         return Err(command_error(
             Reason::InvalidRequest,
@@ -78,7 +79,7 @@ pub(super) async fn resolve_escalation_request(
     if !open {
         return Err(command_error(Reason::NotAllowed, "this approval is no longer open").into());
     }
-    if resolution.outcome == goat2_contracts::RequestOutcome::Accept {
+    if resolution.outcome == RequestOutcome::Accept {
         if !crate::bot::escalation::valid_now(host, &pending) {
             Box::pin(retire_stale_escalation(host, &thread_id, &request_id)).await?;
             return Err(command_error(
@@ -88,23 +89,14 @@ pub(super) async fn resolve_escalation_request(
             .into());
         }
         let input = crate::core::actor::NewInput {
-            caller_run: None,
-            from: goat2_contracts::InputSource::System,
             created_by: Some(goat2_contracts::Actor::Agent),
             sender_thread_id: Some(pending.sender.clone()),
             creation_source: Some(goat2_contracts::CreationSource::Mcp),
-            text: pending.text.clone(),
-            attachments: Vec::new(),
-            context_records: Vec::new(),
             mode: crate::core::actor::agent_send_mode(pending.mode.clone()),
-            client_request_id: format!("approved-escalation:{}", pending.digest),
-            kind: None,
-            source: None,
-            request_hash: None,
-            target_boundary: None,
-            model_override: None,
-            quoted_message: None,
-            trigger: None,
+            ..NewInput::system(
+                pending.text.clone(),
+                format!("approved-escalation:{}", pending.digest),
+            )
         };
         let grant = crate::bot::escalation::grant(&pending.digest);
         let admitted = ask(host, &pending.recipient, |tx| {
@@ -140,6 +132,12 @@ pub(super) async fn resolve_escalation_request(
         request_id: Some(request_id),
         ..thread_value(&thread_id)
     })
+}
+
+pub(super) fn waits_for_answer(host: &Host, frame: &Command) -> bool {
+    bot_writes::waits_for_actor(host, frame)
+        || matches!(frame, Command::ResolveRequest { thread_id, request_id, outcome: RequestOutcome::Accept, .. }
+        if host.inner.store.fold(thread_id).is_some_and(|f| f.open_requests.iter().any(|r| &r.request_id == request_id && is_captcha(r))))
 }
 
 #[allow(unused_variables)]
@@ -181,24 +179,7 @@ pub(super) async fn execute_4(
             option_id,
             ..
         } => {
-            if crate::bot::escalation::is_request(&request_id) {
-                let resolution = Resolution {
-                    request_id,
-                    outcome,
-                    option_id,
-                    text,
-                    answers,
-                    answered_by: None,
-                };
-                return Box::pin(resolve_escalation_request(
-                    host,
-                    thread_id,
-                    resolution,
-                    local_person,
-                ))
-                .await;
-            }
-            let resolution = Resolution {
+            let mut resolution = Resolution {
                 request_id: request_id.clone(),
                 outcome,
                 option_id,
@@ -206,37 +187,51 @@ pub(super) async fn execute_4(
                 answers,
                 answered_by: None,
             };
-            // A phone authentication wait answered here acts on the phone as the Device panel does.
-            // Resume acts first and refuses while it cannot apply, so the request stays visible.
-            let phone = store.fold(&thread_id).and_then(|fold| {
-                fold.open_requests
-                    .iter()
-                    .find(|r| r.request_id == request_id)
-                    .and_then(crate::core::phone_wait_auth::phone_device)
-                    .map(str::to_owned)
-            });
+            if crate::bot::escalation::is_request(&request_id) {
+                let resolve = resolve_escalation_request(host, thread_id, resolution, local_person);
+                return Box::pin(resolve).await;
+            }
+            let fold = store.fold(&thread_id).unwrap_or_default();
+            let request = fold
+                .open_requests
+                .iter()
+                .find(|r| r.request_id == request_id);
+            let screen = &host.inner.screen;
+            let check;
+            if resolution.outcome == RequestOutcome::Accept
+                && let Some(r) = request.filter(|r| is_captcha(r))
+            {
+                check = screen
+                    .engine_router()
+                    .verify_accept(
+                        &thread_id,
+                        r,
+                        local_person || phone_person,
+                        screen.screen_relay(),
+                        screen.browser_preview_frames(),
+                    )
+                    .await
+                    .map_err(|why| Refused::passing(Reason::NotAllowed, why))?;
+                resolution.answered_by = Some(check.proof());
+            }
+            let phone = request.and_then(phone::phone_device);
             let answered = resolution.outcome.clone();
-            if let Some(device_id) = &phone {
-                crate::core::phone_wait_auth::before_person_resolves(
-                    host, &thread_id, device_id, &answered,
-                )
-                .await
-                .map_err(|message| command_error(Reason::NotAllowed, message))?;
+            if let Some(device_id) = phone {
+                phone::before_person_resolves(host, &thread_id, device_id, &answered)
+                    .await
+                    .map_err(|message| command_error(Reason::NotAllowed, message))?;
             }
             match ask(host, &thread_id, |tx| Msg::Resolve(resolution, tx)).await {
                 Ok(()) => {}
                 // The resume just ended the wait and the host closed the request first: done.
                 Err(refusal)
                     if phone.is_some()
-                        && answered == goat2_contracts::RequestOutcome::Accept
+                        && answered == RequestOutcome::Accept
                         && refusal.code == Reason::RequestNotFound => {}
                 Err(refusal) => return Err(refusal.into()),
             }
             if let Some(device_id) = phone {
-                crate::core::phone_wait_auth::after_person_resolved(
-                    host, &thread_id, &device_id, &answered,
-                )
-                .await;
+                phone::after_person_resolved(host, &thread_id, device_id, &answered).await;
             }
             Ok(CommandValue {
                 request_id: Some(request_id),

@@ -36,7 +36,7 @@ async fn evaluate_runs_in_the_page_and_redacts_secrets() {
         (
             "text/html".to_owned(),
             vec![("Set-Cookie".to_owned(), "session=Zq81vXw2Lk9pRt5s; Path=/; HttpOnly".to_owned())],
-            "<html><body><script>window.answer = 42; window.leak = 'token Zq81vXw2Lk9pRt5s here';</script></body></html>".to_owned(),
+            "<html><body><script>window.answer = 42; window.leak = 'token Zq81vXw2Lk9pRt5s here';</script><li style='display:contents'><b>Bearer</b> <b>opaqueTokenValue12345678</b></li><li><script>document.write('word '.repeat(1100) + '<br>Cookie: a=b<br>Bearer <b></b><b>opaqueTokenValue12345678</b> ' + 'word '.repeat(500))</script></li><input type=password value='cafe&#x301; horse battery'><li>cafe&#x301; horse battery</li></body></html>".to_owned(),
         )
     }))
     .await;
@@ -55,27 +55,24 @@ async fn evaluate_runs_in_the_page_and_redacts_secrets() {
     .await;
     let leaked = leaked.unwrap().to_string();
     assert!(!leaked.contains("Zq81vXw2Lk9pRt5s"), "{leaked}");
+    // The rows of tab.extract come with the masked text around them, a row without a box included.
+    let script = include_str!("../../../goat2-screen-cell/src/extract_page.js");
+    let spec = json!({"rows": "li", "maxRows": 9, "maxChars": 9000, "fields": [{"get": "text"}, {"selector": "b + b", "get": "text"}]});
+    let read = json!({"op": "evaluate", "tabRef": tab, "expression": format!("{}({spec})", &script[script.find("(function").unwrap()..])});
+    let (_, rows) = ok_parts(send(&port, read).await);
+    let (rows, token) = (&rows.unwrap()["result"][3], "opaqueTokenValue12345678");
+    assert_eq!(rows[0][0], json!(["Bearer [REDACTED]"]), "{rows}");
+    assert_eq!(rows[0][1][1], token, "{rows}");
+    let long = rows[1][0].as_array().unwrap();
+    let has = |text: &str| long.iter().any(|piece| piece.to_string().contains(text));
+    assert!(!has(token) && has("Cookie: [REDACTED]"), "{rows}");
+    // A known secret is hidden as the page writes it.
+    assert_eq!(rows[2][1][0], "[REDACTED]", "{rows}");
     // Reading cookies is refused before anything runs.
-    assert_eq!(
-        refusal(
-            send(
-                &port,
-                json!({"op": "evaluate", "tabRef": tab, "expression": "document.cookie"})
-            )
-            .await
-        ),
-        "redaction_refused"
-    );
-    assert_eq!(
-        refusal(
-            send(
-                &port,
-                json!({"op": "evaluate", "tabRef": tab, "expression": "window['cookieStore']"})
-            )
-            .await
-        ),
-        "redaction_refused"
-    );
+    for cookies in ["document.cookie", "window['cookieStore']"] {
+        let read = json!({"op": "evaluate", "tabRef": tab, "expression": cookies});
+        assert_eq!(refusal(send(&port, read).await), "redaction_refused");
+    }
     port.shutdown().await;
 }
 

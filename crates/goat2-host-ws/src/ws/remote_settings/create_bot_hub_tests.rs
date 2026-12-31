@@ -91,6 +91,7 @@ fn status_with(pool_owner: Option<PoolOwner>, pool_main: Option<PoolMainBot>) ->
         pool_main,
         pool_brain: None,
         vault_fence: None,
+        vault_lock: None,
     }
 }
 

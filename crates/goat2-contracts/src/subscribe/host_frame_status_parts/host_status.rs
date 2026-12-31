@@ -764,6 +764,16 @@ macro_rules! host_frame_status_core {
                 #[ts(optional)]
                 #[schemars(with = "crate::VaultFenceHostStatus")]
                 vault_fence: Option<crate::VaultFenceHostStatus>,
+                /// Sent when lock_vault works here: the Vault has a passphrase and something in it. Sent again when a person
+                /// locks or unlocks it.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::VaultLockStatus")]
+                vault_lock: Option<crate::VaultLockStatus>,
                 /// PR wire commands served by this host; omitted when forge is disabled.
                 #[serde(default, skip_serializing_if = "Vec::is_empty")]
                 #[ts(optional, as = "Option<Vec<String>>")]

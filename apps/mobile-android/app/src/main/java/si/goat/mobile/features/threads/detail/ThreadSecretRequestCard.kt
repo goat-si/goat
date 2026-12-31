@@ -36,6 +36,9 @@ fun isSecretReplyValid(kind: InboxSecretKind, reply: InboxSecretReply): Boolean 
         !reply.fields["expiryYear"].isNullOrBlank() &&
         !reply.fields["cvc"].isNullOrBlank() &&
         !reply.fields["name"].isNullOrBlank()
+    "use_saved_card" -> kind == InboxSecretKind.CARD &&
+        !reply.fields["vaultItemId"].isNullOrBlank() &&
+        !reply.fields["cvc"].isNullOrBlank()
     else -> false
 }
 
@@ -59,6 +62,10 @@ fun encodeSecretAnswerJson(reply: InboxSecretReply): JSONObject = when (reply.ki
         .put("expiryYear", reply.fields["expiryYear"].orEmpty())
         .put("cvc", reply.fields["cvc"].orEmpty())
         .put("name", reply.fields["name"].orEmpty())
+    "use_saved_card" -> JSONObject()
+        .put("type", "use_saved_card")
+        .put("vaultItemId", reply.fields["vaultItemId"].orEmpty())
+        .put("cvc", reply.fields["cvc"].orEmpty())
     "reference" -> JSONObject()
         .put("type", "reference")
         .put(

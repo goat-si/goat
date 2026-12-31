@@ -8,12 +8,15 @@ import { cn } from "../lib/utils";
 export function SecretVaultChoices({
   choices,
   suggestedId,
+  pickedId,
   disabled,
   onUse,
 }: {
   readonly choices: ReadonlyArray<SecretVaultChoice>;
   /** The one item that matches the page exactly. It is marked, and still waits for a press. */
   readonly suggestedId: string | null;
+  /** For a card, which is picked first and sent with its security code. Null while none is picked. */
+  readonly pickedId?: string | null | undefined;
   readonly disabled: boolean;
   readonly onUse: (choice: SecretVaultChoice) => void;
 }) {
@@ -32,6 +35,8 @@ export function SecretVaultChoices({
             className={cn(QUIET_CARD_BUTTON, "h-auto min-h-7 max-w-full flex-wrap justify-start gap-x-1.5 py-1 text-start")}
             data-secret-vault-choice={choice.id}
             data-suggested={choice.id === suggestedId ? "true" : undefined}
+            aria-pressed={pickedId === undefined ? undefined : choice.id === pickedId}
+            data-pressed={choice.id === pickedId ? "" : undefined}
             disabled={disabled}
             onClick={() => onUse(choice)}
           >

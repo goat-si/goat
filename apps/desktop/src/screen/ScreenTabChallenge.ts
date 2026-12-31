@@ -19,13 +19,16 @@ export async function heldBack(port: Port, request: Record<string, unknown>, ref
   }
   // A reset only takes back what the agent changed. The host sends one after every cell that emulated.
   const emulation = request["emulation"] as { readonly reset?: unknown } | undefined;
-  const shown = COULD_ACT.has(op) && emulation?.reset !== true ? await port.visibleChallenge?.(ref) : null;
-  if (!shown) return null;
+  if (!COULD_ACT.has(op) || (op === "emulate" && emulation?.reset === true)) return null;
+  const shown = await port.visibleChallenge?.(ref);
+  if (shown === undefined || shown === false) return null;
   return typeof shown === "string" ? shown : "bot_challenge";
 }
 
 /** The observation, with the challenge the page shows. */
 export async function withChallenge(port: Port, ref: AgentTabRef, value: Record<string, unknown>): Promise<Record<string, unknown>> {
   const challenge = await port.visibleChallenge?.(ref);
-  return typeof challenge === "object" && challenge ? { ...value, challenge } : value;
+  return challenge === false || (typeof challenge === "object" && challenge !== null)
+    ? { ...value, challenge }
+    : value;
 }

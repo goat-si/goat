@@ -456,8 +456,11 @@ pub(super) fn emit_tab_action_cursor(
                     ));
                 }
             }
-            ScreenTabRequest::PressKey { .. } => {
-                if let Some(pt) = resolve_target_cursor_point(None, stored.as_deref(), true) {
+            ScreenTabRequest::PressKey { target, .. } => {
+                let bounds = resolve_target_cursor_bounds(target.as_ref(), stored.as_deref());
+                if let Some(pt) =
+                    resolve_target_cursor_point(target.as_ref(), stored.as_deref(), true)
+                {
                     if let Some(s) = stored {
                         s.last_point = Some(pt);
                     }
@@ -466,7 +469,7 @@ pub(super) fn emit_tab_action_cursor(
                         true,
                         CursorPointMeta {
                             action: Some(AgentCursorAction::Typing),
-                            target_bounds: None,
+                            target_bounds: bounds,
                             swipe_trail: None,
                         },
                     ));

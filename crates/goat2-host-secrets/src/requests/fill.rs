@@ -26,7 +26,7 @@ impl SecretRequests {
         origin: &str,
     ) -> Result<SecretValue, SecretRequestError> {
         let scope = self
-            .scope_of(secret_ref.store_name().as_deref(), thread_id)
+            .fill_scope_of(secret_ref.store_name().as_deref(), thread_id)
             .await?;
         let _span = tracing::info_span!(
             target: "goat2_host_secrets::requests",
@@ -47,7 +47,7 @@ impl SecretRequests {
         validate: impl FnOnce(&str) -> Result<T, E>,
     ) -> Result<T, UseError<E>> {
         let scope = self
-            .scope_of(secret_ref.store_name().as_deref(), thread_id)
+            .fill_scope_of(secret_ref.store_name().as_deref(), thread_id)
             .await?;
         let _span = tracing::info_span!(
             target: "goat2_host_secrets::requests",
@@ -389,7 +389,7 @@ impl SecretRequests {
         Fut: Future<Output = Result<LoginDelivery, E>>,
     {
         let scope = self
-            .scope_of(target.secret_ref.store_name().as_deref(), target.thread_id)
+            .fill_scope_of(target.secret_ref.store_name().as_deref(), target.thread_id)
             .await?;
         let name = target
             .secret_ref

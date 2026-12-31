@@ -722,12 +722,10 @@ async fn only_a_desktop_that_reads_the_capture_setting_is_sent_it() {
         );
         // Nor does one that would add to the text, or does not know the op, get to see a field write.
         for (mut op, new) in [
-            (
-                json!({"op": "type_text", "text": "a", "replace": true}),
-                true,
-            ),
+            (json!({"op":"type_text","text":"a","replace":true}), true),
             (json!({"op": "select", "index": 1}), true),
             (json!({"op": "paste", "text": "a"}), true),
+            (json!({"op": "press_key", "key": "a"}), true),
             (json!({"op": "type_text", "text": "a"}), false),
             (json!({"op": "select", "value": "a"}), false),
         ] {
