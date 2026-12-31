@@ -275,6 +275,31 @@
       push(textEntry);
     }
 
+    // What the row of an element says. control is the hidden field that a label stands for.
+    function describe(entry, current, control, fInfo, ownText, card) {
+      var tag = tagOf(current);
+      if (fInfo) {
+        entry.field = fInfo.field;
+        if (fInfo.sensitive) {
+          entry.sensitive = true;
+        } else {
+          var fieldLabel = labelForInput(control || current);
+          if (!fieldLabel && fInfo.field.kind === "file") fieldLabel = "Choose File";
+          if (fieldLabel) entry.name = fieldLabel;
+          listOptions(current, entry.field);
+        }
+      } else {
+        var name = nameOf(current, tag, entry.role);
+        if (!name && card && unmarked(card) !== ownText) {
+          name = card;
+          entry.isCard = true;
+        }
+        if (name) entry.name = name;
+        if (ownText && ownText !== unmarked(name)) entry.text = ownText;
+        if (tag === "A" && current.href) entry.href = String(current.href).slice(0, MAX_ADDRESS);
+      }
+    }
+
     // inField: false, "editable" inside an editable element, or "closed" inside any other field. Nothing in a field is
     // an element of its own.
     function walkComposed(node, parentId, inField, depth, fromSlot) {
@@ -386,26 +411,7 @@
           if (states.length > 0) entry.states = states;
           if (/^H[1-6]$/.test(tag)) entry.level = Number(tag.slice(1));
 
-          if (fInfo) {
-            entry.field = fInfo.field;
-            if (fInfo.sensitive) {
-              entry.sensitive = true;
-            } else {
-              var fieldLabel = labelForInput(control || current);
-              if (!fieldLabel && fInfo.field.kind === "file") fieldLabel = "Choose File";
-              if (fieldLabel) entry.name = fieldLabel;
-              listOptions(current, entry.field);
-            }
-          } else {
-            var name = nameOf(current, tag, role);
-            if (!name && card && unmarked(card) !== ownText) {
-              name = card;
-              entry.isCard = true;
-            }
-            if (name) entry.name = name;
-            if (ownText && ownText !== unmarked(name)) entry.text = ownText;
-            if (tag === "A" && current.href) entry.href = String(current.href).slice(0, MAX_ADDRESS);
-          }
+          describe(entry, current, control, fInfo, ownText, card);
 
           if (reading) readField(entry);
           if (push(entry)) {

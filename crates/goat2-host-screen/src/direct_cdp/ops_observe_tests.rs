@@ -210,7 +210,7 @@ fn assert_absent(seen: &Value, texts: &str) {
 async fn a_query_never_tells_whether_a_masked_value_holds_the_guess() {
     let body = r#"<input type=password value="hunter2secret"><style>.q::details-content{-webkit-text-security:disc}</style>
 <details class=q open><summary>x</summary>zq5</details><p id=p>PIN <b style="-webkit-text-security:disc">zq5</b></p>
-<select id=o><option style="-webkit-text-security:disc">zq5</select><button>Save draft</button><button>Discard</button><div id=host></div>
+<select id=o><option style="-webkit-text-security:disc">zq5</select><div contenteditable aria-label=비번>zq6</div><button>Save draft</button><button>Discard</button><div id=host></div>
 <script>host.attachShadow({mode: "closed"}).innerHTML =
 '<p>your code is hunter2secret</p><button aria-label="use hunter2secret">x</button><button aria-label="Closed save">y</button>'</script>"#;
     let Some(page) = page(body).await else { return };
@@ -221,7 +221,7 @@ async fn a_query_never_tells_whether_a_masked_value_holds_the_guess() {
     ] {
         assert_eq!(page.is(id, "value", value).await, met, "{id}");
     }
-    for guess in ["hunter2", "hunter2secret", "zebra", "zq5"] {
+    for guess in ["hunter2", "hunter2secret", "zebra", "zq5", "zq6"] {
         for key in ["text", "name"] {
             let found = page.query(json!({key: guess})).await;
             assert!(found.is_empty(), "{key} {guess}: {found:?}");
@@ -250,7 +250,7 @@ async fn a_query_never_tells_whether_a_masked_value_holds_the_guess() {
     assert_eq!(discards[0]["name"], "Discard");
     // A hidden field is found by its role only.
     let fields = page.query(json!({"role": "textbox"})).await;
-    assert!(fields.len() == 1 && fields[0]["omitted"] == "sensitive");
+    assert!(fields.len() == 2 && fields.iter().all(|e| e["omitted"] == "sensitive"));
     let found = page.query(json!({"role": "textbox", "text": "sensitive"}));
     assert!(found.await.is_empty());
     page.port.shutdown().await;
