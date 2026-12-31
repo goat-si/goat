@@ -1,9 +1,6 @@
+use super::tests::{FakeBrowserPort, frame, next, sample_tab, valid_jpeg_b64, watch};
 use super::*;
 use serde_json::json;
-
-fn valid_jpeg_b64() -> String {
-    base64::engine::general_purpose::STANDARD.encode([0xFF, 0xD8, 0xFF, 0xE0, 0xFF, 0xD9])
-}
 
 #[test]
 fn accepts_hd_1920_live_frame_when_target_negotiated_hd() {
@@ -160,175 +157,53 @@ fn validates_per_viewer_custom_byte_budget_fail_closed() {
     assert!(worker::validate_live_frame_value_with_budget(&val, 1, 0, 960, 96 * 1024).is_some());
 }
 
-struct StaticBytesPort {
-    payload_b64: String,
-    width: u32,
-    height: u32,
-}
-
-#[async_trait]
-impl BrowserLiveFramePort for StaticBytesPort {
-    fn enabled(&self) -> bool {
-        true
-    }
-
-    fn thread_key(&self, thread_id: &ThreadId) -> Option<String> {
-        Some(format!("goat2-local:{}", thread_id.as_str()))
-    }
-
-    fn resolve_live_tab(&self, thread_id: &ThreadId, tab_id: Option<&str>) -> Option<ScreenTabRef> {
-        Some(ScreenTabRef {
-            thread_id: ThreadId::new(format!("goat2-local:{}", thread_id.as_str())),
-            tab_id: goat2_contracts::screen_relay::ScreenRelayTabId::new(
-                tab_id.unwrap_or("tab-1"),
-            )?,
-            generation: 1,
-        })
-    }
-
-    fn forget_live_tab(&self, _thread_id: &ThreadId, _tab_id: &str) {}
-
-    async fn send_live_frame(
-        &self,
-        _thread_id: &ThreadId,
-        _request: ScreenTabRequest,
-        _deadline: Instant,
-    ) -> TabSend {
-        TabSend::Answered(ScreenTabOutcome::Ok {
-            tab_ref: None,
-            value: goat2_contracts::screen_relay::ScreenRelayValue::new(json!({
-                "mimeType": "image/jpeg",
-                "base64": self.payload_b64,
-                "width": self.width,
-                "height": self.height,
-                "capturedAt": 12345
-            })),
-            receipt: None,
-            truncated: false,
-        })
-    }
-}
-
 #[tokio::test]
 async fn multi_viewer_tight_max_bytes_does_not_poison_healthy_coviewer() {
     let mut jpeg = vec![0xAAu8; 100 * 1024];
     jpeg[0] = 0xFF;
     jpeg[1] = 0xD8;
-    let port = Arc::new(StaticBytesPort {
-        payload_b64: base64::engine::general_purpose::STANDARD.encode(&jpeg),
-        width: 960,
-        height: 540,
-    });
+    let jpeg = base64::engine::general_purpose::STANDARD.encode(&jpeg);
+    let port = FakeBrowserPort::new(Some(sample_tab()), move |_| frame(jpeg.clone(), 960, 540));
     let hub = BrowserLiveFramesHub::new(port);
-
-    let mut rx_full = hub.subscribe(BrowserPreviewWatch {
-        thread_id: ThreadId::new("t-shared"),
-        tab_id: Some("tab-1".into()),
-        ask: BrowserViewerAsk::clamped_with_frame_cap(
-            Some(960),
-            Some(100),
-            Some(BrowserFrameCap {
-                css_width: None,
-                dpr: 1.0,
-                max_bytes: Some(256 * 1024),
-                max_fps: None,
-            }),
-        ),
-    });
-    let mut rx_tight = hub.subscribe(BrowserPreviewWatch {
-        thread_id: ThreadId::new("t-shared"),
-        tab_id: Some("tab-1".into()),
-        ask: BrowserViewerAsk::clamped_with_frame_cap(
-            Some(960),
-            Some(100),
-            Some(BrowserFrameCap {
-                css_width: None,
-                dpr: 1.0,
-                max_bytes: Some(64 * 1024),
-                max_fps: None,
-            }),
-        ),
-    });
-
-    let (ev_full, _, _) = tokio::time::timeout(Duration::from_secs(2), rx_full.next_stamped())
-        .await
-        .expect("full-budget viewer timeout")
-        .expect("full-budget viewer ended");
+    let ask = |max_bytes: usize| {
+        let cap = BrowserFrameCap {
+            css_width: None,
+            dpr: 1.0,
+            max_bytes: Some(max_bytes),
+            max_fps: None,
+        };
+        BrowserViewerAsk::clamped_with_frame_cap(Some(960), Some(100), Some(cap))
+    };
+    let mut rx_full = hub.subscribe(watch("t-shared", ask(256 * 1024)));
+    let mut rx_tight = hub.subscribe(watch("t-shared", ask(64 * 1024)));
+    let (event, ..) = next(&mut rx_full).await;
     assert!(
-        matches!(ev_full, PreviewFrameEvent::Frame { width: 960, .. }),
-        "healthy viewer within 256 KiB budget must still receive frame, got {ev_full:?}"
+        matches!(event, PreviewFrameEvent::Frame { width: 960, .. }),
+        "a viewer within its budget keeps its frame, got {event:?}"
     );
-
-    let (ev_tight, _, _) = tokio::time::timeout(Duration::from_secs(2), rx_tight.next_stamped())
-        .await
-        .expect("tight-budget viewer timeout")
-        .expect("tight-budget viewer ended");
-    assert_eq!(
-        ev_tight,
-        PreviewFrameEvent::Unavailable {
-            reason: PreviewFrameNoPicture::CaptureFailed
-        },
-        "only the viewer whose 64 KiB budget was exceeded should receive CaptureFailed"
-    );
-}
-
-/// A port that keeps each live_frame request and answers with a frame as wide as it asked for.
-#[derive(Default)]
-struct RecordingPort(Mutex<Vec<serde_json::Value>>);
-
-#[async_trait]
-impl BrowserLiveFramePort for RecordingPort {
-    fn enabled(&self) -> bool {
-        true
-    }
-
-    fn thread_key(&self, thread_id: &ThreadId) -> Option<String> {
-        Some(format!("goat2-local:{}", thread_id.as_str()))
-    }
-
-    fn resolve_live_tab(&self, _: &ThreadId, _: Option<&str>) -> Option<ScreenTabRef> {
-        serde_json::from_value(
-            json!({"threadId": "goat2-local:t-1", "tabId": "tab-1", "generation": 1}),
-        )
-        .ok()
-    }
-
-    fn forget_live_tab(&self, _: &ThreadId, _: &str) {}
-
-    async fn send_live_frame(
-        &self,
-        _: &ThreadId,
-        request: ScreenTabRequest,
-        _: Instant,
-    ) -> TabSend {
-        let wire = serde_json::to_value(&request).unwrap();
-        let asked = wire.pointer("/frameCap/maxWidth");
-        let width = asked.or(wire.get("maxWidth")).cloned().unwrap();
-        self.0.lock().unwrap().push(wire);
-        TabSend::Answered(ScreenTabOutcome::Ok {
-            tab_ref: None,
-            value: goat2_contracts::screen_relay::ScreenRelayValue::new(json!({
-                "mimeType": "image/jpeg", "base64": valid_jpeg_b64(), "width": width, "height": 600,
-                "viewportWidth": 960, "viewportHeight": 600,
-            })),
-            receipt: None,
-            truncated: false,
-        })
-    }
-
-    fn subscribe_desktop_owners(&self) -> Option<tokio::sync::broadcast::Receiver<TabOwner>> {
-        None
-    }
+    let (event, ..) = next(&mut rx_tight).await;
+    let failed = PreviewFrameNoPicture::CaptureFailed;
+    assert_eq!(event, PreviewFrameEvent::Unavailable { reason: failed });
 }
 
 #[tokio::test]
 async fn viewers_of_one_tab_each_get_at_most_the_width_they_asked_for() {
-    let port = Arc::new(RecordingPort::default());
-    let hub = BrowserLiveFramesHub::new(port.clone());
-    let watch = |max_width: u32, frame_cap: Option<PreviewFrameCap>| BrowserPreviewWatch {
-        thread_id: ThreadId::new("t-1"),
-        tab_id: None,
-        ask: BrowserViewerAsk::negotiated(Some(max_width), Some(100), frame_cap),
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let kept = requests.clone();
+    // Answers with a frame as wide as it was asked for.
+    let port = FakeBrowserPort::new(Some(sample_tab()), move |request| {
+        let wire = serde_json::to_value(request).unwrap();
+        let asked = wire.pointer("/frameCap/maxWidth").or(wire.get("maxWidth"));
+        let width = asked.and_then(serde_json::Value::as_u64).unwrap() as u32;
+        kept.lock().unwrap().push(wire);
+        frame(valid_jpeg_b64(), width, 600)
+    });
+    let hub = BrowserLiveFramesHub::new(port);
+    let watch = |max_width: u32, frame_cap: Option<PreviewFrameCap>| {
+        watch(
+            "t-1",
+            BrowserViewerAsk::negotiated(Some(max_width), Some(100), frame_cap),
+        )
     };
     let cap = PreviewFrameCap {
         dpr: PreviewFrameDpr::new(2.0),
@@ -339,8 +214,7 @@ async fn viewers_of_one_tab_each_get_at_most_the_width_they_asked_for() {
     let mut hd = hub.subscribe(watch(1920, Some(cap)));
     let mut mid = hub.subscribe(watch(1440, Some(cap)));
     for (viewer, expected) in [(&mut plain, 960), (&mut hd, 1920), (&mut mid, 1440)] {
-        let next = tokio::time::timeout(Duration::from_secs(2), viewer.next_stamped());
-        let (event, ..) = next.await.expect("frame timeout").expect("stream ended");
+        let (event, ..) = next(viewer).await;
         let PreviewFrameEvent::Frame {
             width,
             viewport_width,
@@ -351,7 +225,7 @@ async fn viewers_of_one_tab_each_get_at_most_the_width_they_asked_for() {
         };
         assert_eq!((width, viewport_width), (expected, Some(960)));
     }
-    let requests = port.0.lock().unwrap().clone();
+    let requests = requests.lock().unwrap().clone();
     let plain = requests.iter().find(|r| r.get("frameCap").is_none());
     assert_eq!(plain.unwrap()["maxWidth"], 960);
     // A width above 960 travels only inside the cap: a desktop before it would refuse the request.

@@ -30,40 +30,32 @@ fn negotiates_hd_frame_cap_bounded_by_byte_and_fps_budgets() {
     assert_eq!(hd.dpr, 2.0);
     assert_eq!(hd.max_bytes, 262_144);
 
-    // Constrained byte budget (<128 KiB) clamps HD down to <= 960px.
-    let low_bytes = parse_live_frame_params(&as_map(json!({
-        "frameCap": { "dpr": 2.0, "maxWidth": 1920, "maxBytes": 98_304, "maxFps": 6 }
-    })))
-    .expect("low bytes params");
-    assert_eq!(low_bytes.max_width, 960);
-    assert_eq!(low_bytes.max_bytes, 98_304);
+    for (cap, max_width, max_bytes) in [
+        (json!({"maxBytes": 98_304, "maxFps": 6}), 960, 98_304),
+        (
+            json!({"maxBytes": 160 * 1024, "maxFps": 6}),
+            1440,
+            160 * 1024,
+        ),
+        (json!({"maxFps": 10}), 960, LIVE_FRAME_MAX_BYTES),
+        (json!({"maxFps": 8}), 1440, LIVE_FRAME_MAX_BYTES),
+    ] {
+        let mut wide = as_map(json!({"dpr": 2.0, "maxWidth": 1920}));
+        wide.extend(as_map(cap.clone()));
+        let params = parse_live_frame_params(&as_map(json!({"frameCap": wide}))).expect("params");
+        assert_eq!(
+            (params.max_width, params.max_bytes),
+            (max_width, max_bytes),
+            "{cap}"
+        );
+    }
+}
 
-    // Mid byte budget (128..192 KiB) caps at 1440px.
-    let mid_bytes = parse_live_frame_params(&as_map(json!({
-        "frameCap": { "dpr": 2.0, "maxWidth": 1920, "maxBytes": 160 * 1024, "maxFps": 6 }
-    })))
-    .expect("mid bytes params");
-    assert_eq!(mid_bytes.max_width, 1440);
-
-    // High FPS cap (10 fps -> 960px, 8 fps -> 1440px).
-    let fps10 = parse_live_frame_params(&as_map(json!({
-        "frameCap": { "dpr": 2.0, "maxWidth": 1920, "maxFps": 10 }
-    })))
-    .expect("fps10");
-    assert_eq!(fps10.max_width, 960);
-
-    let fps8 = parse_live_frame_params(&as_map(json!({
-        "frameCap": { "dpr": 2.0, "maxWidth": 1920, "maxFps": 8 }
-    })))
-    .expect("fps8");
-    assert_eq!(fps8.max_width, 1440);
-
-    // cssWidth scaled by dpr.
-    let css_scaled = parse_live_frame_params(&as_map(json!({
-        "frameCap": { "cssWidth": 720, "dpr": 2.0, "maxFps": 6 }
-    })))
-    .expect("css scaled");
-    assert_eq!(css_scaled.max_width, 1440);
+#[test]
+fn a_css_width_alone_is_scaled_by_the_dpr() {
+    let cap = json!({"frameCap": {"cssWidth": 720, "dpr": 2.0, "maxFps": 6}});
+    let params = parse_live_frame_params(&as_map(cap)).expect("params");
+    assert_eq!(params.max_width, 1440);
 }
 
 #[test]
@@ -78,7 +70,7 @@ fn invalid_frame_cap_fields_fail_closed() {
         json!({"frameCap": {"maxBytes": 512}}),
         json!({"frameCap": {"maxBytes": 262_145}}),
         json!({"frameCap": {"maxFps": 0}}),
-        json!({"frameCap": {"maxFps": 11}}),
+        json!({"frameCap": {"maxFps": 61}}),
     ] {
         assert!(
             parse_live_frame_params(&as_map(bad.clone())).is_none(),

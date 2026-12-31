@@ -2,6 +2,8 @@
 //! lifecycle and dialogs. Events are handled in order; anything that needs a CDP round trip runs
 //! in its own task so a slow call never holds up the next paused request.
 
+#[path = "events_screencast.rs"]
+mod screencast;
 #[path = "events_transport.rs"]
 mod transport;
 
@@ -232,7 +234,12 @@ pub(super) fn handle_with_target(
         "Page.frameStartedLoading"
         | "Page.frameStoppedLoading"
         | "Page.lifecycleEvent"
-        | "Page.loadEventFired" => on_lifecycle(browser, session, &event.method, params),
+        | "Page.loadEventFired" => {
+            screencast::on_lifecycle(browser, session, &event.method, params);
+        }
+        "Page.screencastFrame" | "Page.screencastVisibilityChanged" => {
+            screencast::on_screencast(browser, session, &event.method, params);
+        }
         "Page.javascriptDialogOpening" => {
             if let Some(tab) = tab_of_session_or_child(browser, session) {
                 let kind = str_at(params, "/type").unwrap_or("alert").to_owned();
@@ -959,37 +966,4 @@ fn on_frame_navigated(browser: &Arc<Browser>, session: Option<&str>, params: &Va
         entry.invalidate_document();
     }
     entry.changed.notify_waiters();
-}
-
-fn on_lifecycle(browser: &Arc<Browser>, session: Option<&str>, method: &str, params: &Value) {
-    let Some(tab) = tab_of_session(browser, session) else {
-        return;
-    };
-    let frame = str_at(params, "/frameId");
-    browser.with_tab(&tab, |entry| {
-        if frame.is_some_and(|f| f != entry.main_frame_id) {
-            return;
-        }
-        match (method, str_at(params, "/name")) {
-            ("Page.frameStartedLoading", _) => {
-                entry.nav_phase = "loading";
-                entry.load_fired = false;
-                entry.paint_state.mark_unpainted();
-            }
-            ("Page.frameStoppedLoading", _)
-            | ("Page.loadEventFired", _)
-            | ("Page.lifecycleEvent", Some("load")) => {
-                entry.nav_phase = "loaded";
-                entry.load_fired = true;
-            }
-            (
-                "Page.lifecycleEvent",
-                Some("firstPaint" | "firstContentfulPaint" | "firstMeaningfulPaint"),
-            ) => {
-                entry.paint_state.mark_painted();
-            }
-            _ => return,
-        }
-        entry.changed.notify_waiters();
-    });
 }

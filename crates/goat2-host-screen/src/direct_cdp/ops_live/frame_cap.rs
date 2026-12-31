@@ -19,7 +19,8 @@ const LIVE_FRAME_HD_FULL_MIN_BYTES: usize = 192 * 1024;
 const LIVE_FRAME_MIN_DPR: f64 = 1.0;
 const LIVE_FRAME_MAX_DPR: f64 = 3.0;
 const LIVE_FRAME_MIN_FPS: u64 = 1;
-const LIVE_FRAME_MAX_FPS: u64 = 10;
+/// Most pictures a second a viewer may name (PreviewFrameCap).
+const LIVE_FRAME_MAX_FPS: u64 = 60;
 
 /// Validated, budget-bounded parameters for one direct-CDP `live_frame` capture.
 #[derive(Debug, Clone, Copy, PartialEq)]
