@@ -81,7 +81,8 @@ struct SavedCards: Sendable, Equatable {
     }
 
     private static func look(_ name: String) -> String {
-        let drawn = name.unicodeScalars.filter { !$0.properties.isDefaultIgnorableCodePoint }
+        // The blank braille pattern draws nothing, but Unicode does not count it as ignorable.
+        let drawn = name.unicodeScalars.filter { !$0.properties.isDefaultIgnorableCodePoint && $0 != "\u{2800}" }
         return String(String.UnicodeScalarView(drawn)).precomposedStringWithCompatibilityMapping.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 }

@@ -153,7 +153,7 @@ final class SecretVaultContractTests: XCTestCase {
         let long = try offered([start + "1234", start + "5678"])
         XCTAssertEqual(long.items.map(\.name), [start + "1234", start + "5678"])
         XCTAssertFalse(long.lookAlike)
-        let alike = try offered(["Work Visa", "Home  Visa", "Home Ｖisa", "Travel", "Travel\u{FE0E}", "\u{FE0E}", String(repeating: "x", count: 129)])
+        let alike = try offered(["Work Visa", "Home  Visa", "Home Ｖisa", "Travel", "Travel\u{FE0E}", "업무 카드", "업무 카드\u{2800}", "\u{3164}", "\u{2800}", String(repeating: "x", count: 129)])
         XCTAssertEqual(alike.items.map(\.name), ["Work Visa"])
         XCTAssertTrue(alike.lookAlike)
         XCTAssertEqual(try offered(["Work Visa"], origin: nil), SavedCards())
