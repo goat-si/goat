@@ -6,6 +6,7 @@ import { hostedHttp } from "../hosted/hostedHttp.ts";
 import "../i18n/groups/providerSetup.ts";
 import { webT } from "../i18n/index.ts";
 import { createScopedStore } from "../lib/scopedStore.ts";
+import { visibleInterval } from "../lib/visibleInterval.ts";
 
 export interface ChromeBridgeBrowserItem {
   readonly browserId: string;
@@ -138,6 +139,8 @@ interface ErrorEnvelope {
 export async function refreshChromeBridge(
   key: string,
   remoteMachineId: string | null,
+  /** A reading nobody asked for: what the card shows, an error included, stays until the answer is there. */
+  background = false,
 ): Promise<void> {
   const entry = getOrCreateEntry(key);
   entry.controller?.abort();
@@ -156,12 +159,14 @@ export async function refreshChromeBridge(
     return;
   }
 
-  emit(entry, {
-    ...entry.snapshot,
-    status: entry.snapshot.data ? "ready" : "loading",
-    errorCode: null,
-    errorMessage: null,
-  });
+  if (!background) {
+    emit(entry, {
+      ...entry.snapshot,
+      status: entry.snapshot.data ? "ready" : "loading",
+      errorCode: null,
+      errorMessage: null,
+    });
+  }
 
   try {
     const response = await endpoint.fetchFn(
@@ -365,6 +370,22 @@ export async function uninstallChromeBridge(
   }
 }
 
+const LIVE_REFRESH_MS = 5_000;
+
+/** Reads the status again while the card is on screen, but never over an action, its error or an open question. */
+function startLiveRefresh(key: string, remoteMachineId: string | null): () => void {
+  let reading = false;
+  return visibleInterval(() => {
+    const { status, data, busyAction, conflictBrowsers, errorCode } = getOrCreateEntry(key).snapshot;
+    const answered = data !== null && busyAction === null && conflictBrowsers === null && (status === "error" || errorCode === null);
+    if (reading || !answered) return;
+    reading = true;
+    void refreshChromeBridge(key, remoteMachineId, true).finally(() => {
+      reading = false;
+    });
+  }, LIVE_REFRESH_MS);
+}
+
 export function clearChromeBridgeConflict(key: string): void {
   const entry = entries.get(key);
   if (!entry) return;
@@ -387,11 +408,16 @@ export function useChromeBridgeStatus(
         if (entry.snapshot.status === "idle") {
           void refreshChromeBridge(key, remoteMachineId);
         }
-        return subscribeDesktopHostEndpoint(() => {
+        const stopLiveRefresh = startLiveRefresh(key, remoteMachineId);
+        const unsubscribe = subscribeDesktopHostEndpoint(() => {
           if (entry.listeners.size > 0 && resolveBridgeEndpoint() !== null) {
             void refreshChromeBridge(key, remoteMachineId);
           }
         });
+        return () => {
+          stopLiveRefresh();
+          unsubscribe();
+        };
       })
     : noopSubscribe;
   const getSnapshot = enabled ? store.getStableSnapshot(key) : noopSnapshot;

@@ -515,24 +515,28 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
       },
     );
 
+    // 0. Only a port that ends for want of a native host counts as an error; a host that quit is waited for
+    for (const [message, code] of [
+      ["Specified native messaging host not found.", "not_installed"],
+      ["Access to the specified native messaging host is forbidden.", "host_forbidden"],
+      ["Native host has exited.", null],
+    ] as const) {
+      await mgr.reconnectNow();
+      vi.stubGlobal("chrome", { runtime: { lastError: { message } } });
+      ports.at(-1)?.emitDisconnect();
+      vi.unstubAllGlobals();
+      expect([mgr.getStatus(), mgr.getLastError().code]).toEqual([code === null ? "connecting" : "error", code]);
+    }
+
     // 1. Pre-auth chunk rejected fail-closed
-    await mgr.connect();
-    ports[0]?.emitMessage({
-      v: 1,
-      t: "chunk",
-      id: "chk_preauth",
-      seq: 0,
-      total: 2,
-      data: "{}",
-    });
+    await mgr.reconnectNow();
+    ports.at(-1)?.emitMessage({ v: 1, t: "chunk", id: "chk_preauth", seq: 0, total: 2, data: "{}" });
     await clock.advanceAsync(0);
     expect(mgr.getLastError().code).toBe("invalid_frame");
 
     // 2. Expired challenge rejected fail-closed
     await mgr.reconnectNow();
-    const p2 = ports[ports.length - 1];
-    expect(p2).toBeDefined();
-    if (!p2) return;
+    const p2 = ports.at(-1)!;
     await p2.waitForSentCount(1);
     p2.emitMessage({
       v: PROTOCOL_VERSION,
@@ -550,9 +554,7 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
 
     // 3. Disconnect mid-auth.ok does NOT leave authenticated=true
     await mgr.reconnectNow();
-    const p3 = ports[ports.length - 1];
-    expect(p3).toBeDefined();
-    if (!p3) return;
+    const p3 = ports.at(-1)!;
     await p3.waitForSentCount(1);
     const hello3 = p3.sent[0];
     if (!isRecord(hello3)) return;
@@ -604,9 +606,7 @@ describe("nativePort: heartbeat, sleep-wake grace, LRU dedupe, budget margin, an
       resolveAuthenticated = resolve;
     });
     await mgr.reconnectNow();
-    const p4 = ports[ports.length - 1];
-    expect(p4).toBeDefined();
-    if (!p4) return;
+    const p4 = ports.at(-1)!;
     await performMockHandshake(p4, clock, authenticatedPromise);
     expect(mgr.isAuthenticated()).toBe(true);
 

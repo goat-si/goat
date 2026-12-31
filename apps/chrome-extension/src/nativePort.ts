@@ -23,6 +23,7 @@ import {
   isChunkFrame,
   rejectDuplicateJsonObjectKeys,
 } from "./framing.ts";
+import { readNativeHostFailure } from "./nativeHostFailure.ts";
 import {
   BridgeOperationError,
   CHALLENGE_TTL_MS,
@@ -286,6 +287,12 @@ export class NativePortManager {
     this.handlers.onStatusChange?.(next);
   }
 
+  private setError(code: string, message: string): void {
+    this.lastErrorCode = code;
+    this.lastErrorMessage = message;
+    this.setStatus("error");
+  }
+
   async connect(): Promise<void> {
     this.clearReconnectTimer();
     this.suppressAutoReconnect = false;
@@ -301,9 +308,7 @@ export class NativePortManager {
     try {
       port = this.deps.connectNative(this.hostName);
     } catch (err) {
-      this.lastErrorCode = "not_installed";
-      this.lastErrorMessage = toErrorMessage(err);
-      this.setStatus("error");
+      this.setError("not_installed", toErrorMessage(err));
       this.scheduleReconnect();
       return;
     }
@@ -323,7 +328,9 @@ export class NativePortManager {
       });
     });
     port.onDisconnect.addListener(() => {
+      const failure = readNativeHostFailure();
       if (this.port !== port) return;
+      if (failure !== null) this.setError(failure.code, failure.message);
       this.handlePortDisconnect("port_disconnected");
     });
 
@@ -565,23 +572,19 @@ export class NativePortManager {
       this.helloSent = false;
       const nowMs = this.clock.wallNow();
       if (Math.abs(nowMs - challenge.issuedAtMs) > MAX_CLOCK_SKEW_MS) {
-        this.lastErrorCode = "clock_skew_exceeded";
-        this.lastErrorMessage = describeAuthErrorCode(
+        this.setError(
           "clock_skew_exceeded",
-          "Clock skew exceeded 30 seconds on auth.challenge.",
+          describeAuthErrorCode("clock_skew_exceeded", "Clock skew exceeded 30 seconds on auth.challenge."),
         );
-        this.setStatus("error");
         this.disconnectInternal("clock_skew_exceeded", true);
         return;
       }
       const effectiveTtlMs = Math.min(challenge.expiresInMs, CHALLENGE_TTL_MS);
       if (effectiveTtlMs <= 0 || nowMs - challenge.issuedAtMs > effectiveTtlMs) {
-        this.lastErrorCode = "challenge_expired";
-        this.lastErrorMessage = describeAuthErrorCode(
+        this.setError(
           "challenge_expired",
-          "Authentication challenge already expired.",
+          describeAuthErrorCode("challenge_expired", "Authentication challenge already expired."),
         );
-        this.setStatus("error");
         this.disconnectInternal("challenge_expired", true);
         return;
       }
@@ -624,9 +627,7 @@ export class NativePortManager {
     const okFrame = parseAuthOkFrame(msg);
     if (okFrame !== null) {
       if (!hs.pairKeyBytes || !hs.serverNonce || !hs.expectedSessionId || !hs.epoch) {
-        this.lastErrorCode = "invalid_proof";
-        this.lastErrorMessage = "Received auth.ok before auth.challenge.";
-        this.setStatus("error");
+        this.setError("invalid_proof", "Received auth.ok before auth.challenge.");
         this.disconnectInternal("unexpected_auth_ok", true);
         return;
       }
@@ -646,9 +647,7 @@ export class NativePortManager {
       }
       if (!verified) {
         hs.pendingBootstrapPairKey = null;
-        this.lastErrorCode = "invalid_proof";
-        this.lastErrorMessage = "Host serverProof or epoch verification failed.";
-        this.setStatus("error");
+        this.setError("invalid_proof", "Host serverProof or epoch verification failed.");
         this.disconnectInternal("invalid_server_proof", true);
         return;
       }

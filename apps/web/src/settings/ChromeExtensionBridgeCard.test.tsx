@@ -21,6 +21,7 @@ afterEach(() => {
   cleanup = null;
   document.body.innerHTML = "";
   setWebLocaleForTest(null);
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -38,7 +39,7 @@ function samplePayload(overrides: Partial<ChromeBridgeStatusPayload> = {}): Chro
       {
         profileKey: "work-profile",
         profileLabel: "Work Profile",
-        browserFamily: "Google Chrome",
+        browserFamily: "chrome",
         chromeVersion: "136.0.0",
         extensionId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         extensionVersion: "0.2.0",
@@ -238,29 +239,14 @@ describe("ChromeExtensionBridgeCard", () => {
   });
 
   it("settles cleanly without re-subscribing in an infinite loop under React StrictMode", async () => {
-    const fetchSpy = vi
-      .spyOn(globalThis, "fetch")
-      .mockImplementation(async () => jsonResp(samplePayload()));
-
-    const container = document.createElement("div");
-    document.body.appendChild(container);
+    vi.useFakeTimers();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => jsonResp(samplePayload()));
+    const container = document.body.appendChild(document.createElement("div"));
     const root = createRoot(container);
+    const card = createElement(ChromeExtensionBridgeCard, { remoteMachineId: null, isAllEnvironments: false, hostAvailable: true, scopeGeneration: 99 });
     await act(async () => {
-      root.render(
-        createElement(
-          StrictMode,
-          null,
-          createElement(ChromeExtensionBridgeCard, {
-            remoteMachineId: null,
-            isAllEnvironments: false,
-            hostAvailable: true,
-            scopeGeneration: 99,
-          }),
-        ),
-      );
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
+      root.render(createElement(StrictMode, null, card));
+      await vi.advanceTimersByTimeAsync(0);
     });
     cleanup = () => {
       act(() => root.unmount());
@@ -269,5 +255,19 @@ describe("ChromeExtensionBridgeCard", () => {
 
     expect(fetchSpy.mock.calls.length).toBeLessThanOrEqual(2);
     expect(container.textContent).toContain("Connected (1)");
+    const row = (id: string) => container.querySelector("[data-chrome-bridge-browser-row=" + id + "]")?.textContent;
+    expect(row("chrome")).toContain("Connected");
+    expect(row("aside")).toContain("Not available on this computer");
+
+    // An open card follows the extension without being asked.
+    fetchSpy.mockImplementation(async () => jsonResp(samplePayload({ connectedProfiles: [] })));
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(row("chrome")).toContain("Extension not connected");
+    // A failed reading stays on screen while the next one is on its way.
+    fetchSpy.mockImplementation(async () => jsonResp({ error: { code: "x", message: "Host is busy." } }, 503));
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    fetchSpy.mockImplementation(() => new Promise(() => {}));
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(container.querySelector("[data-chrome-bridge-error]")?.textContent).toContain("Host is busy.");
   });
 });
