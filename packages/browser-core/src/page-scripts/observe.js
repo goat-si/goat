@@ -269,7 +269,6 @@
   var skipInlineIframes = Boolean(opts && opts.skipInlineIframes);
   var elements = [];
   var omittedCap = 0;
-  var unsaid = [];
   // Whether the walk is in the title of a picture.
   var inTitle = false;
   var parentIds = new WeakMap();
@@ -394,13 +393,6 @@
     // Whether an element that shows has a row. A read has rows for fields alone.
     function isListed(el, parentId, fInfo, isInteractive, ownText) {
       return reading ? fInfo !== null : (isInteractive || ownText !== "") && !isIcon(el, parentId);
-    }
-    // A text that is drawn here and only a name says. The host searches it for the parts of a secret and never delivers it.
-    // It goes with the next row. isOnlyNamed: without that name nothing would say it.
-    function addUnsaid(parentId, words, isOnlyNamed) {
-      if (!words) return;
-      unsaid.push([words, parentId, isOnlyNamed]);
-      charsLeft -= sentSize(words);
     }
     // The picture on a button says what the button's name says.
     function isIcon(el, parentId) {

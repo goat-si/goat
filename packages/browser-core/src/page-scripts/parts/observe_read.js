@@ -21,6 +21,14 @@
   function sentSize(value) {
     return JSON.stringify(value).replace(/[^ -~]/g, "\\u0000").length;
   }
+  var unsaid = [];
+  // A text that is drawn here and only a name says. The host searches it for the parts of a secret and never delivers it.
+  // It goes with the next row. isOnlyNamed: without that name nothing would say it.
+  function addUnsaid(parentId, words, isOnlyNamed) {
+    if (!words) return;
+    unsaid.push([words, parentId, isOnlyNamed]);
+    charsLeft -= sentSize(words);
+  }
   var textCut = false;
   // Far more than is delivered of an address or a title.
   var MAX_ADDRESS = 100000;
