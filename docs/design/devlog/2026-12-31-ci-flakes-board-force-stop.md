@@ -15,7 +15,7 @@ Baseline `c848569e7cc`. Observed on 2026-12-31 on a 4-core Linux machine, unmodi
 
 - Settings save: the test looked at the providers state once. Another task may hold it for a moment.
 - Stall monitor, a production defect: a woken member counted as idle until its run started. After the alert interval the next
-  alerts joined the wake already queued, so the cap was reached before the member had a turn.
+  alerts were spent, on ordinary threads by joining the wake already queued, so the cap was reached before the member had a turn.
 - Force stop: the test stopped the run as soon as `run.started` was logged. The start still waits on real `git` processes
   then, and the paused Tokio clock runs through the stop's deadlines. That slow `git` is also the trigger on the loaded macOS
   runners is inferred, not observed.
@@ -41,9 +41,13 @@ On `b0cc3e8b31`, Linux, same load as the baseline:
   50 ms, the old check finds it busy 5 of 5 times and the new test passes 5 of 5.
 - The monitor unit test fails when the queue rule is removed.
 - Suites: `board_actor_wake` 36, `goat2-host-mcp-dispatch` lib 962, `goat2-host-core` lib 853, `goat2-board` all pass.
-- `cargo fmt --check`, `check-discipline` (0 findings) and `check-ratchets` pass.
+- `cargo fmt --check`, `cargo clippy --lib --tests -- -D warnings` on the four crates, `check-discipline` (0 findings) and
+  `check-ratchets` pass.
 
 NOT RUN: macOS and Windows, `cargo test --workspace`.
 
 ## Open Gaps
+- The unit test sets the queue flag by hand. The line in the monitor loop that reads the real queue is covered only by the host
+  stall test, and only when the start of a turn is slow. Next step: a host test that holds a start past the alert interval.
+- The force stop tests now begin after the engine has the turn. Stopping a run during its start is not covered in that file.
 - Another sender can still queue a wake between the monitor's read and its hand-over. That alert joins the queued wake, as before.
