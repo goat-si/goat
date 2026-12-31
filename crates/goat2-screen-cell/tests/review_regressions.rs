@@ -164,7 +164,7 @@ fn multistep_inputs_validate_before_the_preliminary_click() {
         () => tab.press('bogus+Enter','button'), () => tab.press(42,'button'), () => tab.press('Enter','button',{verify:'yes'}),
         () => tab.fillLogin(null,'button'), () => tab.fillCard('', 'button'),
         () => tab.fillOneTimeCode({},'button'), () => tab.fillSecret('button', null),
-        () => tab.press('x'.repeat(70000),'button'), () => tab.fillLogin('x'.repeat(70000),'button')
+        () => tab.fillLogin('x'.repeat(70000),'button')
       ]) {
         try { await attempt(); return false; } catch (e) { if (e.code !== 'invalid_argument' || e.nothingSent !== true) return false; }
       }
@@ -204,7 +204,7 @@ fn preliminary_click_respects_remaining_call_and_argument_limits() {
         (
             "remaining",
             json!({"callsPerCell":2}),
-            "tab.press('Enter','button')",
+            "tab.fillCard('secret','button')",
         ),
         (
             "bytes",
@@ -230,7 +230,6 @@ fn preliminary_click_respects_remaining_call_and_argument_limits() {
 #[test]
 fn multistep_inputs_report_prior_click_when_final_step_is_refused() {
     for (name, method, expression, observed) in [
-        ("press", "press_key", "tab.press('Enter','button')", false),
         (
             "login",
             "tab_fill_login",
@@ -333,7 +332,7 @@ fn uncaught_multistep_error_keeps_possible_effect_and_call_ids() {
     let mut p = ChildProcess::new();
     p.cell(
         "uncaught-multi",
-        "const tab = await screen.tab(); return await tab.press('Enter','button')",
+        "const tab = await screen.tab(); return await tab.fillCard('secret','button')",
     );
     let reference = target_ref("tab", "one");
     p.reply_to_bind("uncaught-multi", &reference);
@@ -361,7 +360,7 @@ fn uncaught_error_bound_to_an_uninitialized_const_keeps_its_receipt() {
     let mut p = ChildProcess::new();
     p.cell(
         "uncaught-const",
-        "const tab = await screen.tab(); const r = await tab.press('Enter','button'); return r",
+        "const tab = await screen.tab(); const r = await tab.fillCard('secret','button'); return r",
     );
     let reference = target_ref("tab", "one");
     p.reply_to_bind("uncaught-const", &reference);
@@ -966,8 +965,7 @@ fn v1_tab_and_low_level_calling_forms_keep_their_wire_forms() {
         ("click", json!({"selector":"#submit","count":2})),
         ("click", json!({"selector":"#submit"})),
         ("press_key", json!({"key":"Enter"})),
-        ("click", json!({"selector":"#name","continues":true})),
-        ("press_key", json!({"key":"Enter"})),
+        ("press_key", json!({"key":"Enter","selector":"#name"})),
         ("wait_for", json!({"text":"Saved","timeoutMs":50})),
         ("scroll", json!({"deltaY":120})),
         ("click", json!({"selector":"button"})),
@@ -1100,10 +1098,9 @@ fn v1_tab_legacy_point_and_screenshot_point_retirement() {
             json!({"point":{"coordinateSpace":"screenshot","observationId":"obs","regionId":"region","x":40,"y":50}}),
         ),
         (
-            "click",
-            json!({"continues":true,"point":{"coordinateSpace":"screenshot","observationId":"obs","regionId":"region","x":20,"y":30}}),
+            "press_key",
+            json!({"key":"Enter","point":{"coordinateSpace":"screenshot","observationId":"obs","regionId":"region","x":20,"y":30}}),
         ),
-        ("press_key", json!({"key":"Enter"})),
     ];
     answer_exactly(&mut p, "v1-points", &reference, calls);
     play(&mut p, "v1-points", &seen);
@@ -1802,8 +1799,7 @@ fn tab_semantic_locators_survive_screenshot_and_cap_and_preserve_w1a_and_hardeni
       ["tab_paste", {"selector":"#note >> nth=0","text":"<b>x</b>","html":true}, {"v":{},"c":"confirmed"}],
       ["tab_paste", {"text":"y"}, {"v":{},"c":"confirmed"}],
       ["select", {"selector":".size >> nth=1","value":"L"}, {"v":{},"c":"confirmed"}],
-      ["click", {"selector":"#note"}, {"v":{},"c":"confirmed"}],
-      ["press_key", {"key":"Enter"}, {"v":{},"c":"confirmed"}],
+      ["press_key", {"key":"Enter","selector":"#note"}, {"v":{},"c":"confirmed"}],
       ["tab_evaluate", {}, {"v":{"result":{"status":"ok","count":1}}}],
       ["tab_evaluate", {}, {"v":{"result":{"status":"ok","text":"Buy milk"}}}],
       ["observe", {}, OBS-CAP],

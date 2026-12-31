@@ -509,7 +509,7 @@ function rebuild(value: unknown, schema: CdpParamSchema): unknown {
 const CLIPBOARD_KEYS: ReadonlySet<string> = new Set(["v", "c", "x", "insert", "keyv", "keyc", "keyx"]);
 const CLIPBOARD_KEY_CODES: ReadonlySet<number> = new Set([86, 67, 88, 45]);
 
-function isClipboardShortcut(params: Record<string, unknown>): boolean {
+export function isClipboardShortcut(params: Record<string, unknown>): boolean {
   const modifiers = typeof params["modifiers"] === "number" ? params["modifiers"] : 0;
   const names = [params["key"], params["code"]].filter((name): name is string => typeof name === "string").map((name) => name.toLowerCase());
   const code = params["windowsVirtualKeyCode"] ?? params["nativeVirtualKeyCode"];

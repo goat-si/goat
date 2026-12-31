@@ -138,7 +138,7 @@ pub(super) fn unwrap_tab_outcome(
                 let body = json!({"error": {
                     "code": reason,
                     "message": "The target was clicked, but the keyboard focus is not in it, so no text or key was sent.",
-                    "nextStep": "Observe the tab: something may have taken the focus or replaced the field. Then target the field that takes the text.",
+                    "nextStep": "Observe the tab: something may have taken the focus or replaced the field. Then target the field that takes the text. A canvas or the page itself cannot hold the focus: click it, then press the key without a target.",
                     "effectStarted": true,
                     "detail": {"clickSent": true, "textSent": false},
                 }});

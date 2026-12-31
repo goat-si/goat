@@ -94,6 +94,29 @@ Replace and paste (sixth pull request):
   so. This is as before.
 - On Windows, a start as a scheduled task is refused when `GOAT2_BROWSER_PACE_MS` differs from the setting of the account.
 
+Key for a field (seventh pull request):
+
+- `tab.press(key, target)` is one call. It used to click and then send the key wherever the focus was. The engines now check that
+  the focus landed on the target and answer `focus_mismatch` when it did not.
+- The engines compare the page before and after an input to say whether it did something. For a key with a target they now look
+  after the click. Before, the click would have counted: a key that did nothing in an empty field was answered as confirmed, and
+  so was one on a checkbox that the click had toggled. Both tests fail with the old order.
+- A desktop without `browser_field_writes` never gets a key with a target.
+- Late effects of the click get 50 ms to show before that look, as they had when the click was a call of its own. What shows later
+  can still count for the key.
+- The direct engine looks for a dialog and a moved focus once more right before the key. A review found that a dialog in that
+  moment swallowed the key, and the answer was confirmed. Desktop checks the focus of the target there, which also finds a dialog.
+- A point has no element whose focus could be checked. After a click on a point the direct engine looks for another page instead.
+  Desktop does not, so there the key can reach the page that the click opened.
+- A key for a password field in a frame of another site is refused and nothing is sent, because typing there is. The two calls
+  allowed it. A key without a target still works after the fill.
+- A canvas or the page itself cannot hold the focus, so a key for it is refused after the click. It needs a click and a key without
+  a target.
+- The low-level `press_key` and the steps of `tab.batch` used to ignore a target. They now click it.
+- Copy, cut and paste keys with a target are refused before anything is sent, as on Desktop. The clipboard is checked right before
+  the call. With the click inside the call, the person could copy something in between, and the key would paste it.
+- Only the secret fills are still two calls.
+
 ## Verification Proofs
 The pull request lists the commands and results for its final head. Pi 1.12.0 loaded the two files in RPC mode, and refused
 the extension when the second file was missing.

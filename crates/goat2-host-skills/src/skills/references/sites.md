@@ -48,7 +48,8 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
 
 - `await tab.type(text, target, { replace: true })` replaces what the field holds. A result with `matches: false` means the page cut or formatted the text, so read the field before you go on. Code editors are refused; click into them and type.
 - `await tab.paste(text, target?, { html: true })` hands the page a paste with your text. It goes in at the caret, after a click on the target when you name one, and the text already there stays. Use it for long or formatted text in rich editors. An editor that does not handle a paste itself gets the plain text only. It neither reads nor changes the person's clipboard.
-- Both also work on locators: `tab.getByLabel("Title").type(text, { replace: true })`.
+- `await tab.press("Enter", target)` clicks the target first, which also toggles a checkbox or runs a button. For an element the key goes out only when the focus landed there, otherwise the call is refused with `focus_mismatch`. A canvas or the page itself cannot hold the focus: click it, then press the key without a target. Do the same for a password field in a frame of another site: after a fill it has the focus already. Copy, cut and paste keys take no target either.
+- Replace and paste also work on locators: `tab.getByLabel("Title").type(text, { replace: true })`.
 
 ## File uploads
 

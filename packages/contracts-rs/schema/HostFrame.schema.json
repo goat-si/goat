@@ -35787,6 +35787,10 @@
             },
             "tabRef": {
               "$ref": "#/$defs/ScreenTabRef"
+            },
+            "target": {
+              "$ref": "#/$defs/ScreenTabTarget",
+              "description": "Clicked first. For an element the key goes out only when the focus landed there."
             }
           },
           "required": [

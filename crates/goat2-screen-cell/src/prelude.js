@@ -1846,10 +1846,9 @@ const __target = (binding, note, owner, extraProps = {}) => {
       if (!tab && (Array.isArray(actualTarget) || __winPt(actualTarget)))
         throw new ScreenError('invalid_argument', 'Click the point first, then press the key without a target.', true);
       const parsedKey = __keys(key, tab);
-      if (tab && actualTarget !== undefined) preflight(parsedKey);
       const sendPress = () => act('press', 'press_key', {
         ...parsedKey,
-        ...(!tab && actualTarget !== undefined ? aim(actualTarget) : {}),
+        ...(actualTarget !== undefined ? aim(actualTarget) : {}),
         ...(!tab && actualOpts && actualOpts.send === true ? { send: true } : {}),
         // Like send, destructive applies only to apps and only when the person asked.
         ...(!tab && actualOpts.destructive === true ? { destructive: true } : {}),
@@ -1858,7 +1857,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
         ...(!tab && deliveryMode === 'foreground' ? { delivery_mode: 'foreground' } : {}),
         ...settle,
       }, actualOpts.verify === true, actualOpts.throwOnRefusal === true);
-      const run = () => tab && actualTarget !== undefined ? __afterInput(() => common.click(actualTarget), sendPress) : sendPress();
+      const run = sendPress;
       if (actualTarget !== undefined && needsImplicitObserve(actualTarget)) {
         preflight({ ...parsedKey, ...actualOpts });
         return ensureObserved().then(run);
