@@ -18,7 +18,7 @@ export type AppEventListKey =
   | "allowedSenders" | "channelIds" | "keywords" | "emoji" | "repositories" | "branches";
 
 export type AppEventScheduleError =
-  | "connectionRequired" | "sendersRequired" | "eventTypeRequired" | "coalesceInvalid";
+  | "connectionRequired" | "sendersRequired" | "eventTypeRequired" | "coalesceInvalid" | "chooseFilters";
 
 export interface AppEventTriggerValue {
   readonly provider: AppEventProvider;
@@ -27,6 +27,7 @@ export interface AppEventTriggerValue {
   readonly config: AppEventSourceConfig;
   /** Unmodified input text. Splitting happens only in buildAppEventSchedule. */
   readonly listText?: Readonly<Partial<Record<AppEventListKey, string>>>;
+  readonly filterChoice?: "keep" | "remove" | undefined;
   readonly coalesceWindowSeconds: number;
   readonly sameConversation: boolean;
 }
@@ -43,14 +44,27 @@ export function emptyAppEventTriggerValue(): AppEventTriggerValue {
   };
 }
 
+const LIST_KEYS: Readonly<Record<AppEventProvider, readonly AppEventListKey[]>> = {
+  email: ["allowedSenders"],
+  slack: ["channelIds", "keywords", "emoji"],
+  discord: ["channelIds", "keywords"],
+  telegram: ["channelIds", "keywords"],
+  sidecar: ["channelIds", "keywords"],
+  connector: ["channelIds", "keywords"],
+  github: ["repositories", "branches"],
+};
+
+const byLine = (items: readonly string[] | undefined) => items?.some((item) => item.includes(","));
+
 function normalizedList(value: AppEventTriggerValue, key: AppEventListKey): string[] {
   const raw = value.listText?.[key];
-  const parts = raw === undefined ? value.config[key] ?? [] : raw.split(",");
+  const parts = raw === undefined ? value.config[key] ?? [] : raw.split(byLine(value.config[key]) ? "\n" : ",");
   return parts.map((part) => part.trim()).filter((part) => part.length > 0);
 }
 
 export function buildAppEventSchedule(
   value: AppEventTriggerValue,
+  original?: RoutineAppEventSchedule,
 ):
   | { readonly ok: true; readonly schedule: RoutineAppEventSchedule }
   | { readonly ok: false; readonly errorKey: AppEventScheduleError } {
@@ -66,34 +80,31 @@ export function buildAppEventSchedule(
     value.coalesceWindowSeconds < 0 || value.coalesceWindowSeconds > 3600
   ) return { ok: false, errorKey: "coalesceInvalid" };
 
+  const sameSource = original?.provider === provider && original.connectionId === connection.connectionId;
+  if (original?.filters?.length && !sameSource && !value.filterChoice) return { ok: false, errorKey: "chooseFilters" };
   const config: AppEventSourceConfig = {};
+  for (const key of LIST_KEYS[provider]) {
+    const items = normalizedList(value, key);
+    if (items.length) config[key] = items;
+  }
   if (provider === "email") {
-    const allowedSenders = normalizedList(value, "allowedSenders");
-    if (allowedSenders.length === 0) return { ok: false, errorKey: "sendersRequired" };
-    config.allowedSenders = allowedSenders;
-    for (const key of ["recipientFilter", "subjectContains", "selfAddress"] as const) {
+    const ruleFields = ["recipientFilter", "subjectContains", "selfAddress"] as const;
+    for (const key of ruleFields) {
       const field = value.config[key]?.trim();
       if (field) config[key] = field;
     }
     if (value.config.requireVerifiedAuth) config.requireVerifiedAuth = true;
-  } else if (["slack", "discord", "telegram"].includes(provider)) {
-    const channelIds = normalizedList(value, "channelIds");
-    const keywords = normalizedList(value, "keywords");
-    if (channelIds.length > 0) config.channelIds = channelIds;
-    if (keywords.length > 0) config.keywords = keywords;
-    if (provider === "slack") {
-      const emoji = normalizedList(value, "emoji");
-      if (emoji.length > 0) config.emoji = emoji;
-    }
+    // Without inline senders the host reads the entire rule from disk, ignoring all other inline fields.
+    const keepFileRule = sameSource && !original.config.allowedSenders?.length && value.listText?.allowedSenders === undefined &&
+      ruleFields.every((key) => config[key] === original.config[key]) &&
+      Boolean(config.requireVerifiedAuth) === Boolean(original.config.requireVerifiedAuth);
+    if (!config.allowedSenders && !keepFileRule) return { ok: false, errorKey: "sendersRequired" };
   } else if (provider === "github") {
-    const repositories = normalizedList(value, "repositories");
-    const branches = normalizedList(value, "branches");
-    if (repositories.length > 0) config.repositories = repositories;
-    if (branches.length > 0) config.branches = branches;
     config.transport = connection.transport;
   }
 
-  const accountId = connection.accountId?.trim();
+  // The host catalog need not name the account that restricts an existing event source.
+  const accountId = sameSource ? original.accountId : connection.accountId?.trim();
   return {
     ok: true,
     schedule: {
@@ -101,6 +112,7 @@ export function buildAppEventSchedule(
       provider,
       connectionId: connection.connectionId.trim(),
       ...(accountId ? { accountId } : {}),
+      ...(original?.filters && (sameSource || value.filterChoice === "keep") ? { filters: original.filters } : {}),
       eventType,
       config,
       coalesceWindowSeconds: value.coalesceWindowSeconds,
@@ -137,6 +149,7 @@ const FORM_GRID: CSSProperties = {
 
 export interface AppEventTriggerFormProps {
   readonly value: AppEventTriggerValue;
+  readonly original?: RoutineAppEventSchedule | null;
   readonly onChange: (value: AppEventTriggerValue) => void;
   readonly catalog: readonly AppEventCatalogItem[];
   readonly locale: WebLocale;
@@ -144,21 +157,39 @@ export interface AppEventTriggerFormProps {
   readonly disabled?: boolean;
 }
 
+function EventPayloadFilters({
+  original, value, onChange, locale, copy,
+}: Omit<AppEventTriggerFormProps, "disabled" | "catalog">) {
+  if (!original?.filters?.length) return null;
+  return (
+    <div style={FIELD_STYLE}>
+      {original.filters.map((row, index) => (
+        <code key={index} style={{ ...text(12, INK), overflowWrap: "anywhere" }}>{row.path} {row.op} {JSON.stringify(row.value)}</code>
+      ))}
+      {value.connection && (original.provider !== value.provider || original.connectionId !== value.connection.connectionId) ? (
+        <label style={{ ...FIELD_STYLE, ...text(12, INK, 500) }}>
+          {copy.appEvent.errors.chooseFilters}
+          <select className="goat2-select" style={SELECT_STYLE} value={value.filterChoice ?? ""}
+            onChange={(e) => onChange({ ...value, filterChoice: e.target.value === "keep" ? "keep" : "remove" })}>
+            <option disabled value="">—</option>
+            <option value="keep">{t("settings.routines.appEvent.keepFilters", undefined, locale)}</option>
+            <option value="remove">{t("settings.routines.appEvent.removeFilters", undefined, locale)}</option>
+          </select>
+        </label>
+      ) : <span style={text(12, MUTED)}>{t("settings.routines.webhook.retainedFilters", undefined, locale)}</span>}
+    </div>
+  );
+}
+
 export function AppEventTriggerForm({
-  value, onChange, catalog, locale, copy, disabled = false,
+  value, original, onChange, catalog, locale, copy, disabled = false,
 }: AppEventTriggerFormProps) {
   const idPrefix = useId();
   const labels = copy.appEvent;
+  const events = appEventTypes(value.provider, value.connection);
   const connections = catalog.filter((item) => item.provider === value.provider);
   const providerAvailable = catalog.some((item) => item.provider === value.provider && item.available);
   const updateConfig = (config: AppEventSourceConfig) => onChange({ ...value, config });
-  const listKeys: readonly AppEventListKey[] = value.provider === "email"
-    ? ["allowedSenders"]
-    : value.provider === "github"
-      ? ["repositories", "branches"]
-      : ["slack", "discord", "telegram"].includes(value.provider)
-        ? value.provider === "slack" ? ["channelIds", "keywords", "emoji"] : ["channelIds", "keywords"]
-        : [];
   const listLabels: Readonly<Record<AppEventListKey, string>> = {
     allowedSenders: labels.allowedSendersLabel,
     channelIds: labels.channelsLabel,
@@ -213,8 +244,11 @@ export function AppEventTriggerForm({
             value={value.connection?.connectionId ?? ""}
             onChange={(event) => onChange({
               ...value,
+              filterChoice: undefined,
               connection: connections.find((item) => item.connectionId === event.target.value) ?? null,
-              eventType: "*",
+              eventType: original?.provider === value.provider && original.connectionId === event.target.value
+                ? original.eventType
+                : "*",
             })}
           >
             <option value="">{labels.connectionPlaceholder}</option>
@@ -243,30 +277,37 @@ export function AppEventTriggerForm({
             onChange={(event) => onChange({ ...value, eventType: event.target.value })}
           >
             <option value="*">{labels.everyEvent}</option>
-            {appEventTypes(value.provider, value.connection).map((eventType) => (
+            {value.eventType !== "*" && !events.includes(value.eventType) && (
+              <option value={value.eventType}>{value.eventType}</option>
+            )}
+            {events.map((eventType) => (
               <option key={eventType} value={eventType}>{eventType}</option>
             ))}
           </select>
         </div>
       </div>
 
+      <EventPayloadFilters value={value} original={original ?? null} onChange={onChange} locale={locale} copy={copy} />
+
       <div style={FORM_GRID}>
-        {listKeys.map((key) => {
-          const raw = value.listText?.[key] ?? (value.config[key] ?? []).join(", ");
+        {LIST_KEYS[value.provider].map((key) => {
+          const lines = byLine(value.config[key]);
+          const Field = lines ? "textarea" : "input";
+          const raw = value.listText?.[key] ?? (value.config[key] ?? []).join(lines ? "\n" : ", ");
           return (
             <div style={FIELD_STYLE} key={key}>
               <label htmlFor={`${idPrefix}-${key}`} style={text(12, INK, 500)}>{listLabels[key]}</label>
-              <input
+              <Field
                 id={`${idPrefix}-${key}`}
                 data-app-event-list={key}
-                style={INPUT_STYLE}
+                style={lines ? { ...INPUT_STYLE, minHeight: 76 } : INPUT_STYLE}
                 value={raw}
                 onChange={(event) => onChange({
                   ...value,
                   listText: { ...value.listText, [key]: event.target.value },
                 })}
               />
-              <div style={text(12, FAINT)}>{labels.listHint}</div>
+              <div style={text(12, FAINT)}>{t(lines ? "settings.routines.appEvent.lineHint" : "settings.routines.appEvent.listHint", undefined, locale)}</div>
             </div>
           );
         })}

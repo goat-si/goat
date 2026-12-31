@@ -105,14 +105,16 @@ export function keptPlace(form: KeptFormName, ...thing: ReadonlyArray<string | n
 export type KeepText<T> = (next: T | undefined | ((current: T | undefined) => T | undefined)) => void;
 
 /** Keep the setter usable after unmount so a pending save can still clear the text it sent. */
-export function useKeptText<T>(place: string): readonly [T | undefined, KeepText<T>] {
+export function useKeptText<T>(place: string | null): readonly [T | undefined, KeepText<T>] {
   const client = useOptionalHostClient();
   const [own] = useState(() => createKeptStore<unknown>());
-  const store = client ? keptStoreOf(client) : own;
-  const read = () => store.get(place) as T | undefined;
+  // A null place confines an edit to this mounted form, even when a client owns other drafts.
+  const store = client && place !== null ? keptStoreOf(client) : own;
+  const key = place ?? "";
+  const read = () => store.get(key) as T | undefined;
   const kept = useSyncExternalStore(store.subscribe, read, read);
   const keep: KeepText<T> = (next) => {
-    store.update(place, (current) =>
+    store.update(key, (current) =>
       typeof next === "function" ? (next as (current: T | undefined) => T | undefined)(current as T | undefined) : next);
   };
   return [kept, keep];
@@ -139,7 +141,7 @@ export interface KeptForm<T> {
   readonly sent: () => void;
 }
 
-export function useKeptForm<T extends object>(place: string, start: T): KeptForm<T> {
+export function useKeptForm<T extends object>(place: string | null, start: T): KeptForm<T> {
   const [kept, keep] = useKeptText<T>(place);
   return {
     values: kept ?? start,

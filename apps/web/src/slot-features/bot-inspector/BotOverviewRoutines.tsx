@@ -1,22 +1,20 @@
+import { useBotRoutineEdit } from "../../host/useBotRoutineEdit.ts";
 import { useLatestRef } from "../../lib/useLatest.ts";
 import { visibleInterval } from "../../lib/visibleInterval.ts";
-// Bot Home Overview > Routines: this bot's routines, the host's scheduled tasks bound to the bot's own chat
-// (boundThreadId === sessionThreadId, as GOAT 1 botRoutines.ts and mobile scope them), two rows then Show more, each
-// with a schedule switch that sends update_scheduled_task and its last run as glyph plus text. Other bots' routines and
-// coding-thread crons never show here. Loading, offline, unsupported and error each say so (UX-STATE-01); New routine
-// opens the Routines page with a new routine for this bot.
-import { useEffect, useId, useState } from "react";
+import { Suspense, useEffect, useId, useState } from "react";
 import { useHostSelector, useOptionalHostClient, useOptionalHostNow } from "../../host/HostProvider.tsx";
-import { useWebLocale } from "../../i18n/index.ts";
+import { useHostCapability } from "../../host/hostCapabilityHook.ts";
+import { useWebLocale, useWebT } from "../../i18n/index.ts";
 import { HostErrorText } from "../../i18n/HostErrorText.tsx";
 import { shortTime } from "../../lib/format.ts";
 import * as P from "../../paper/parts.tsx";
+import type { ThreadSidePanelSlotProps } from "../../feature-sdk/slots.ts";
 import { createHostRoutinesStore } from "../../settings/routines/hostAdapter.ts";
 import { remoteRoutinesClient } from "../../host/remoteBotsClient.ts";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { isCompletedOneShot } from "./oneShotRoutine.ts";
 import { formatRoutineSchedule, type RoutineEntry, type RoutineLastRunStatus, type RoutinesStorePort } from "../../settings/routines/types.ts";
-import { ClockChromeIcon, PlusChromeIcon } from "../../bot-home/BotChromeChips.tsx";
+import { ClockChromeIcon, EditChromeIcon, PlusChromeIcon } from "../../bot-home/BotChromeChips.tsx";
 import { fillCopy, useBotHomeCopy, type BotHomeCopy } from "../../bot-home/copy.ts";
 import { overviewConnection, type OverviewConnection } from "../../bot-home/taskListState.ts";
 import { VisibleSpin } from "./VisibleSpin.tsx";
@@ -37,6 +35,12 @@ type LoadState =
   | { readonly kind: "ready"; readonly routines: readonly RoutineEntry[]; readonly timeZone: string | null }
   | { readonly kind: "unavailable" }
   | { readonly kind: "error"; readonly message: string | null };
+
+function replaceRoutine(state: LoadState, id: string, patch: Partial<RoutineEntry>): LoadState {
+  return state.kind === "ready"
+    ? { ...state, routines: state.routines.map((item) => item.id === id ? { ...item, ...patch } : item) }
+    : state;
+}
 
 function RoutinesSkeleton({ label }: { readonly label: string }) {
   return (
@@ -145,8 +149,57 @@ function ScheduleSwitch({ on, busy, disabled, label, onToggle }: { readonly on: 
   );
 }
 
+function RoutineSummary({ routine, runLine, cadence }: { routine: RoutineEntry; runLine: string; cadence: string }) {
+  return (
+    <>
+      <span style={{ paddingTop: 2 }}><RunGlyph status={routine.lastRunStatus} /></span>
+      <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4, minWidth: 0 }}>
+        <span
+          style={{ color: routine.enabled ? INK : MUTED, fontFamily: FONT, fontSize: 13, fontWeight: 500, lineHeight: "17px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+        >
+          {routine.title}
+        </span>
+        <span
+          data-routine-status=""
+          style={{
+            alignItems: "center",
+            display: "flex",
+            flexWrap: "wrap",
+            gap: 6,
+            minWidth: 0,
+          }}
+        >
+          <span
+            className="bh-tabular"
+            style={{
+              color: routine.lastRunStatus === "failed" ? DANGER : MUTED,
+              fontFamily: FONT,
+              fontSize: 12,
+              lineHeight: "16px",
+              minWidth: 0,
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {runLine}
+          </span>
+          {cadence ? (
+            <span className="bh-fact" data-routine-cadence="">
+              <ClockChromeIcon size={11} />
+              <span className="bh-fact-text">{cadence}</span>
+            </span>
+          ) : null}
+        </span>
+      </span>
+    </>
+  );
+}
+
 export interface BotOverviewRoutinesProps {
   readonly store: RoutinesStorePort;
+  readonly machine?: MachineRef | null;
+  readonly RoutineEdit: ThreadSidePanelSlotProps["RoutineEdit"];
   /** The bot's own chat (its sessionThreadId): only routines bound to it show. Null while the bot has no chat. */
   readonly botThreadId: string | null;
   readonly connection: OverviewConnection;
@@ -162,18 +215,61 @@ export function botOwnedRoutines(routines: readonly RoutineEntry[], botThreadId:
   return botThreadId === null ? [] : routines.filter((routine) => routine.boundThreadId === botThreadId);
 }
 
-export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpenRoutines, onRoutineCount }: BotOverviewRoutinesProps) {
-  const copy = useBotHomeCopy();
-  const locale = useWebLocale();
-  const titleId = useId();
+function useBotRoutines(
+  store: RoutinesStorePort, botThreadId: string | null, open: boolean, onRoutineCount: BotOverviewRoutinesProps["onRoutineCount"],
+) {
   const [load, setLoad] = useState<LoadState>({ kind: "loading" });
   const [reloadNonce, setReloadNonce] = useState(0);
+  const countRef = useLatestRef(onRoutineCount);
+  const [confirmed, setConfirmed] = useState(false);
+  const retry = () => setReloadNonce((n) => n + 1);
+
+  // ratchet-allow react-effect-hooks -- asks the host for its routines when the link opens, on Retry, on a bot switch, every BOT_ROUTINES_REFRESH_MS while the window is visible and when it shows again (no host push exists); offline sends nothing
+  useEffect(() => {
+    if (!open) { setConfirmed(false); return; }
+    let active = true;
+    setLoad((prev) => (prev.kind === "ready" ? prev : { kind: "loading" }));
+    const ask = (quiet: boolean) => {
+      store
+        .listRoutines()
+        .then((result) => {
+          if (!active) return;
+          if (result.ok) {
+            setConfirmed(true);
+            setLoad({ kind: "ready", routines: result.routines, timeZone: result.timeZone ?? null });
+            countRef.current?.(botOwnedRoutines(result.routines, botThreadId).length);
+          } else if (result.kind === "unavailable") setLoad({ kind: "unavailable" });
+          // A failed background refresh keeps the rows it already showed; the first load says what went wrong.
+          else if (!quiet) setLoad({ kind: "error", message: result.message ?? null });
+        })
+        .catch((error: unknown) => {
+          if (active && !quiet) setLoad({ kind: "error", message: error instanceof Error ? error.message : null });
+        });
+    };
+    ask(false);
+    // Refreshes only while the page shows (no timer runs while it is hidden), and once at once when it shows again.
+    const stop = visibleInterval(() => ask(true), BOT_ROUTINES_REFRESH_MS);
+    return () => {
+      active = false;
+      stop();
+    };
+  }, [store, open, reloadNonce, botThreadId]);
+
+  return { load, setLoad, confirmed, retry };
+}
+
+export function BotOverviewRoutines({ store, machine = null, RoutineEdit, botThreadId, connection, now, onOpenRoutines, onRoutineCount }: BotOverviewRoutinesProps) {
+  const copy = useBotHomeCopy();
+  const locale = useWebLocale();
+  const webT = useWebT();
+  const titleId = useId();
+  const open = connection === "open";
+  const { load, setLoad, confirmed, retry } = useBotRoutines(store, botThreadId, open, onRoutineCount);
   const [showAll, setShowAll] = useState(false);
   // Completed one-time routines (oneShotRoutine.ts) fold away until asked for.
   const [showDone, setShowDone] = useState(false);
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
   const [toggleErrors, setToggleErrors] = useState<ReadonlyMap<string, string>>(() => new Map());
-  const open = connection === "open";
   // A new store is another host (or client): drop its rows, pending switches and errors so nothing stale can be
   // clicked, and let only answers from the current store land (storeRef below).
   const [boundStore, setBoundStore] = useState(store);
@@ -194,40 +290,6 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
     setShowDone(false);
   }
   const storeRef = useLatestRef(store);
-  const countRef = useLatestRef(onRoutineCount);
-
-  // ratchet-allow react-effect-hooks -- asks the host for its routines when the link opens, on Retry, on a bot switch, every BOT_ROUTINES_REFRESH_MS while the window is visible and when it shows again (no host push exists); offline sends nothing
-  useEffect(() => {
-    if (!open) return;
-    let active = true;
-    setLoad((prev) => (prev.kind === "ready" ? prev : { kind: "loading" }));
-    const ask = (quiet: boolean) => {
-      store
-        .listRoutines()
-        .then((result) => {
-          if (!active) return;
-          if (result.ok) {
-            setLoad({ kind: "ready", routines: result.routines, timeZone: result.timeZone ?? null });
-            countRef.current?.(botOwnedRoutines(result.routines, botThreadId).length);
-          } else if (result.kind === "unavailable") setLoad({ kind: "unavailable" });
-          // A failed background refresh keeps the rows it already showed; the first load says what went wrong.
-          else if (quiet) return;
-          else if (result.kind === "disconnected") setLoad((prev) => (prev.kind === "ready" ? prev : { kind: "loading" }));
-          else setLoad({ kind: "error", message: result.message ?? null });
-        })
-        .catch((error: unknown) => {
-          if (active && !quiet) setLoad({ kind: "error", message: error instanceof Error ? error.message : null });
-        });
-    };
-    ask(false);
-    // Refreshes only while the page shows (no timer runs while it is hidden), and once at once when it shows again.
-    const stop = visibleInterval(() => ask(true), BOT_ROUTINES_REFRESH_MS);
-    return () => {
-      active = false;
-      stop();
-    };
-  }, [store, open, reloadNonce, botThreadId]);
-
   const toggle = (routine: RoutineEntry) => {
     const enabled = !routine.enabled;
     setPending((prev) => new Set(prev).add(routine.id));
@@ -249,11 +311,7 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
         setToggleErrors((prev) => new Map(prev).set(routine.id, fillCopy(copy.routineToggleFailed, { title: routine.title, reason: error })));
         return;
       }
-      setLoad((prev) =>
-        prev.kind === "ready"
-          ? { ...prev, routines: prev.routines.map((item) => (item.id === routine.id ? (updated ?? { ...item, enabled }) : item)) }
-          : prev,
-      );
+      setLoad((prev) => replaceRoutine(prev, routine.id, updated ?? { enabled }));
     };
     store
       .setRoutineEnabled(routine.id, enabled)
@@ -262,6 +320,7 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
   };
 
   const routines = load.kind === "ready" ? botOwnedRoutines(load.routines, botThreadId) : [];
+  const { editing, editPlace, setEditing } = useBotRoutineEdit(machine, botThreadId, routines);
   const nowDate = now();
   const timeZone = load.kind === "ready" ? load.timeZone : null;
   // A row with a failed switch stays in view with its reason.
@@ -271,7 +330,7 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
   const hiddenCount = current.length - BOT_ROUTINES_ROW_LIMIT;
 
   // No routines: only the way to make one, without a section around nothing (DESIGN.md 4.4).
-  if (load.kind === "ready" && open && routines.length === 0) {
+  if (!editing && load.kind === "ready" && open && routines.length === 0) {
     return (
       <div data-bot-routines="" data-routines-empty="">
         <button type="button" className="bh-section-action" data-routines-new="" aria-label={copy.routinesNewLabel} onClick={onOpenRoutines}>
@@ -282,7 +341,18 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
     );
   }
 
+  const update: RoutinesStorePort["updateRoutine"] = async (id, input) => {
+    const result = await store.updateRoutine(id, input);
+    if (result.ok && storeRef.current === store) {
+      const saved = result.routine;
+      if (saved) setLoad((prev) => replaceRoutine(prev, id, saved));
+      retry();
+    }
+    return result;
+  };
+
   const row = (routine: RoutineEntry) => {
+    const busy = pending.has(routine.id);
     const error = toggleErrors.get(routine.id) ?? null;
     // Run result first, then the schedule cadence chip so both stay scannable in the 320 px panel.
     const runLine = [routine.enabled ? null : copy.routinePaused, runText(routine, nowDate, copy)].filter((part): part is string => Boolean(part)).join(" · ");
@@ -290,50 +360,15 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
     return (
       <li key={routine.id} data-routine-row={routine.id} className="bh-group-item">
         <div style={{ alignItems: "flex-start", display: "flex", gap: 10, minHeight: 36 }}>
-          <span style={{ paddingTop: 2 }}><RunGlyph status={routine.lastRunStatus} /></span>
-          <span style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4, minWidth: 0 }}>
-            <span
-              style={{ color: routine.enabled ? INK : MUTED, fontFamily: FONT, fontSize: 13, fontWeight: 500, lineHeight: "17px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-            >
-              {routine.title}
-            </span>
-            <span
-              data-routine-status=""
-              style={{
-                alignItems: "center",
-                display: "flex",
-                flexWrap: "wrap",
-                gap: 6,
-                minWidth: 0,
-              }}
-            >
-              <span
-                className="bh-tabular"
-                style={{
-                  color: routine.lastRunStatus === "failed" ? DANGER : MUTED,
-                  fontFamily: FONT,
-                  fontSize: 12,
-                  lineHeight: "16px",
-                  minWidth: 0,
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {runLine}
-              </span>
-              {cadence ? (
-                <span className="bh-fact" data-routine-cadence="">
-                  <ClockChromeIcon size={11} />
-                  <span className="bh-fact-text">{cadence}</span>
-                </span>
-              ) : null}
-            </span>
-          </span>
+          <RoutineSummary routine={routine} runLine={runLine} cadence={cadence} />
+          <button type="button" aria-haspopup="dialog" className="bh-section-icon-btn" disabled={!open || busy || !confirmed}
+            aria-label={webT("settings.routines.editButton") + " · " + routine.title} onClick={() => setEditing(routine)}>
+            <EditChromeIcon />
+          </button>
           <ScheduleSwitch
             on={routine.enabled}
-            busy={pending.has(routine.id)}
-            disabled={!open}
+            busy={busy}
+            disabled={!open || !confirmed}
             label={fillCopy(copy.routineSwitchLabel, { title: routine.title })}
             onToggle={() => toggle(routine)}
           />
@@ -372,7 +407,7 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
         <div data-routines-offline="" role="status" className="bh-group-empty">{copy.routinesOffline}</div>
       </div>
     );
-  } else if (load.kind === "unavailable") {
+  } else if (load.kind === "unavailable" && !editing) {
     // Nothing to list and nothing to add on this host: one quiet line at the panel's end (botHome.css) instead of a section.
     return <p data-bot-routines="" data-routines-unavailable="" role="status" className="bh-inspector-footnote">{copy.routinesUnavailable}</p>;
   } else if (load.kind === "error") {
@@ -383,7 +418,7 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
             <span style={{ color: INK }}>{copy.routinesError}</span>
             {load.message ? <span data-routines-error-reason="" style={{ overflowWrap: "anywhere" }}><HostErrorText message={load.message} /></span> : null}
           </span>
-          <button type="button" className="bh-button" data-variant="outline" data-routines-retry="" onClick={() => setReloadNonce((n) => n + 1)}>
+          <button type="button" className="bh-button" data-variant="outline" data-routines-retry="" onClick={retry}>
             {copy.routinesRetry}
           </button>
         </div>
@@ -393,8 +428,19 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
     body = <RoutinesSkeleton label={copy.routinesLoading} />;
   }
 
+  const listed = routines.some((item) => item.id === editing?.id);
+  const blocked = !open ? webT("settings.routines.error.notConnected")
+    : load.kind === "error" ? load.message || copy.routinesError
+    : load.kind === "loading" || (!confirmed && load.kind === "ready") ? webT("settings.routines.loadingLabel")
+    : !listed ? webT("settings.routines.error.updateFailed") : null;
   return (
     <section aria-labelledby={titleId} data-bot-routines="" className="bh-inspector-section">
+      {editing && (
+        <Suspense fallback={null}>
+          <RoutineEdit key={editPlace} editPlace={editPlace} editing={editing} locale={locale} remoteMachine={machine} blocked={blocked}
+            onUpdate={update} onCancel={() => setEditing(null)} onRetry={open && load.kind !== "loading" ? retry : undefined} />
+        </Suspense>
+      )}
       <div className="bh-section-header">
         <span className="bh-section-head-left">
           <h3 id={titleId} className="bh-section-label">{copy.routinesTitle}</h3>
@@ -425,10 +471,11 @@ export function BotOverviewRoutines({ store, botThreadId, connection, now, onOpe
 
 /** The Overview's Routines card on the live host: one host store per client, reloaded when the link reopens. With
  * `machine` the bot lives on another computer, whose routines are read and switched there (host_status remoteRoutines). */
-export function HostBotOverviewRoutines({ machine = null, botThreadId, onOpenRoutines, onRoutineCount }: { readonly machine?: MachineRef | null; readonly botThreadId: string | null; readonly onOpenRoutines: () => void; readonly onRoutineCount?: ((count: number) => void) | undefined }) {
+export default function HostBotOverviewRoutines({ machine = null, ...props }: Omit<BotOverviewRoutinesProps, "store" | "connection" | "now">) {
   const client = useOptionalHostClient();
   const now = useOptionalHostNow();
   const nodeId = machine?.nodeId ?? null;
+  const remoteRoutines = useHostCapability(machine ? client : null, "remoteRoutines");
   const storeOf = () => createHostRoutinesStore(client && machine ? remoteRoutinesClient(client, machine) : client);
   const [bound, setBound] = useState(() => ({ client, nodeId, store: storeOf(), generation: 0 }));
   if (bound.client !== client || bound.nodeId !== nodeId) setBound({ client, nodeId, store: storeOf(), generation: bound.generation + 1 });
@@ -436,6 +483,7 @@ export function HostBotOverviewRoutines({ machine = null, botThreadId, onOpenRou
     (s) => overviewConnection({ connection: s.connection, everConnected: s.everConnected === true, fromCache: s.fromCache }),
     Object.is,
   );
-  // Keyed by client: another client remounts the card, so no row, switch or late answer of the old one survives.
-  return <BotOverviewRoutines key={bound.generation} store={bound.store} botThreadId={botThreadId} connection={connection} now={now} onOpenRoutines={onOpenRoutines} onRoutineCount={onRoutineCount} />;
+  if (machine && remoteRoutines === false) return null;
+  const link = machine && remoteRoutines === null && connection === "open" ? "connecting" : connection;
+  return <BotOverviewRoutines key={bound.generation} store={bound.store} machine={machine} connection={link} now={now} {...props} />;
 }

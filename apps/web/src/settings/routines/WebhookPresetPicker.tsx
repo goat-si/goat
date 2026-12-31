@@ -27,6 +27,7 @@ export interface WebhookPresetPickerProps {
   readonly customPrefix: string;
   readonly customEncoding: WebhookSignatureEncoding;
   readonly headerError: string | null;
+  readonly keepSignature?: boolean;
   readonly signingSecret: string;
   readonly signingSecretError: string | null;
   readonly disabled?: boolean;
@@ -81,6 +82,7 @@ export function WebhookPresetPicker({
   customPrefix,
   customEncoding,
   headerError,
+  keepSignature = false,
   signingSecret,
   signingSecretError,
   disabled = false,
@@ -99,7 +101,6 @@ export function WebhookPresetPicker({
   const [copiedSecret, setCopiedSecret] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
-  const requiresSignature = isSignedWebhookPreset(selectedPreset);
 
   const handleCopyDraftSecret = async () => {
     const trimmed = signingSecret.trim();
@@ -266,7 +267,7 @@ export function WebhookPresetPicker({
         </div>
       ) : null}
 
-      {requiresSignature ? (
+      {!keepSignature && isSignedWebhookPreset(selectedPreset) ? (
         <div data-webhook-signing-secret-section="" style={SUBTLE_BOX_STYLE}>
           <div style={FIELD_STYLE}>
             <label htmlFor={secretId} style={text(12, INK, 500)}>
