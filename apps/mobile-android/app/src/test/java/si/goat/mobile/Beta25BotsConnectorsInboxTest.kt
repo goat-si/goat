@@ -1189,8 +1189,7 @@ class Beta25BotsConnectorsInboxTest {
         val row = ui.topOf("Scout")
         assertFalse("No search until it is asked for", ui.has("Clear bot search") || ui.fieldExists("Search bots"))
         listOf("More actions", "Search bots").forEach(ui::click)
-        assertTrue("The search has its own way out", ui.has("Cancel search"))
-        assertFalse("It takes the place of the header", ui.has("Connect apps"))
+        assertTrue("The search takes the place of the header and has its own way out", ui.has("Cancel search") && !ui.has("Connect apps"))
         assertEquals("The list stays where it is", row, ui.topOf("Scout"), 0.5f)
         ui.type("Search bots", "sco")
         ui.await("only Scout") { ui.has("Scout") && !ui.has("Archivist") }
@@ -1206,10 +1205,9 @@ class Beta25BotsConnectorsInboxTest {
         live.snapshot.put("connectors", JSONArray().put(connector("linear", "connected")).put(connector("notion", "connected"))).put("catalog", JSONArray())
         val ui = renderShell(live)
         ui.await("the roster") { ui.has("Scout") }
-        assertFalse("A card under the bots: ${ui.texts()}", ui.has("Let your bots work with mail, calendars and documents."))
+        assertFalse("A card or an open sheet: ${ui.texts()}", ui.has("Let your bots work with mail, calendars and documents.") || ui.has("2 connected"))
         ui.click("More actions")
         assertEquals("One way in: ${ui.texts()}", 1, ui.texts().count { it.startsWith("Connect apps") })
-        assertFalse("The sheet is closed: ${ui.texts()}", ui.has("2 connected"))
         ui.click("Connect apps")
         ui.await("the sheet") { ui.has("2 connected") }
         ui.click("Close")
@@ -1220,13 +1218,10 @@ class Beta25BotsConnectorsInboxTest {
     fun anAppThatNeedsASignInMarksTheHeaderAndAddsNoCard() = runTest {
         val live = attachLive()
         val signedOut = JSONObject().put("id", "work").put("label", "Work").put("isDefault", true).put("needsSignIn", true)
-        live.snapshot.put("machineId", ENV)
-        live.snapshot.put("connectors", JSONArray().put(connector("linear", "connected").put("accounts", JSONArray().put(signedOut)))).put("catalog", JSONArray())
+        live.snapshot.put("machineId", ENV).put("connectors", JSONArray().put(connector("linear", "connected").put("accounts", JSONArray().put(signedOut)))).put("catalog", JSONArray())
         val ui = renderShell(live)
-        ui.await("the mark on the menu") { ui.isEnabled("More actions, Connect apps, sign-in needed") }
-        assertTrue("${ui.texts()}", ui.has("Scout"))
-        ui.click("More actions, Connect apps, sign-in needed")
-        ui.click("Connect apps, sign-in needed")
+        ui.await("the mark on the menu") { ui.has("Scout") && ui.isEnabled("More actions, Connect apps, sign-in needed") }
+        listOf("More actions, Connect apps, sign-in needed", "Connect apps, sign-in needed").forEach(ui::click)
         ui.await("the sheet") { ui.has("0 connected") }
     }
 
