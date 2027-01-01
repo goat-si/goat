@@ -175,6 +175,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
                 && (tasks.get_task(&scheduled_task_id).ok().flatten())
                     .is_some_and(|task| task.expired_at(tasks.now_ms()));
             let req = crate::scheduled_tasks::UpdateTaskRequest {
+                is_outside: prompt.is_some().then_some(false),
                 id: scheduled_task_id,
                 caller_project_id: None,
                 title,

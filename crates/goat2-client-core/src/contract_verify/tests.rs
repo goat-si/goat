@@ -23,12 +23,14 @@ fn assert_refused(checked: ContractValidationResult, code: &str) {
 
 #[track_caller]
 fn frame_refused(method: &str, frame: &str, code: &str) {
-    assert_refused(validate_phone_client_frame(method, frame), code);
+    let got = validate_phone_client_frame(method, frame).error_code;
+    assert_eq!(got.as_deref(), Some(code), "{method} {frame}");
 }
 
 #[track_caller]
 fn route_refused(method: &str, path: &str, code: &str) {
-    assert_refused(validate_phone_http_route(method, path), code);
+    let got = validate_phone_http_route(method, path).error_code;
+    assert_eq!(got.as_deref(), Some(code), "{method} {path}");
 }
 
 #[track_caller]

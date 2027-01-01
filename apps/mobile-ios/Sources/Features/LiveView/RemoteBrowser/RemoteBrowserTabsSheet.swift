@@ -102,14 +102,7 @@ struct RemoteBrowserTabsSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.body.weight(.semibold))
-                    }
-                    .tint(palette.foreground.color)
-                    .accessibilityLabel(RemoteBrowserL10n.collapseViewLabel(locale: language))
-                }
+                GoatSheetCloseItem { dismiss() }
             }
         }
         .presentationDetents([.medium, .large])

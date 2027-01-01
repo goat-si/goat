@@ -5,8 +5,7 @@ struct SettingsMemoryOverviewTab: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Bindable var model: SettingsMemoryV2ViewModel
-    @State private var showsNewPage = false
-    @State private var pendingPage: SettingsMemoryNewPageSheet.Request?
+    let onNewPage: () -> Void
 
     private var effectiveLocale: Locale {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
@@ -136,14 +135,10 @@ struct SettingsMemoryOverviewTab: View {
                     .listRowBackground(palette.groupedCard.color)
                 }
                 if model.canCreatePages {
-                    Button { showsNewPage = true } label: {
+                    Button(action: onNewPage) {
                         Label(SettingsMemoryNewPageL10n.newPage, systemImage: "doc.badge.plus")
                     }
                     .listRowBackground(palette.groupedCard.color)
-                    // The editor is a sheet too, so it opens once this one is gone.
-                    .sheet(isPresented: $showsNewPage, onDismiss: openPendingPage) {
-                        SettingsMemoryNewPageSheet(exists: model.hasFile) { pendingPage = $0 }
-                    }
                 }
             }
         }
@@ -190,12 +185,6 @@ struct SettingsMemoryOverviewTab: View {
                 }
             }
         }
-    }
-
-    private func openPendingPage() {
-        guard let page = pendingPage else { return }
-        pendingPage = nil
-        model.beginCreatingPage(folder: page.folder, name: page.name)
     }
 
     private var externalSourcesSection: some View {

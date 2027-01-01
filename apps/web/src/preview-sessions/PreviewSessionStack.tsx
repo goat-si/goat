@@ -1,10 +1,6 @@
 // Adapted from GOAT 1 PreviewSessionStack / AgentScreenCard @ aff016ec4486.
-import { type ReactElement, type ReactNode, useContext, useEffect, useRef, useState } from "react";
-import {
-  BrowserUseIcon,
-  ComputerUseIcon,
-  PhoneUseIcon,
-} from "../components/icons/SurfaceUseIcons.tsx";
+import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
+import { ComputerUseIcon } from "../components/icons/SurfaceUseIcons.tsx";
 import {
   ExternalLinkIcon,
   MaximizeIcon,
@@ -18,9 +14,11 @@ import {
 import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
-import { useAssetUrlState } from "../assets/assetUrls.ts";
-import { buildNativeAppIconRef } from "../assets/NativeAppLogo.tsx";
+import { AGENT_CARD_WIDTH_PX, EXPANDED_CARD_WIDTH_PX, expandedCardWidth } from "./agentCardsPlacement.ts";
+import { canTakeOver } from "./extensionTabs.ts";
 import { FinalScreenshotCard } from "./FinalScreenshotCard.tsx";
+import { CardTooltip, PreviewCardHeader } from "./PreviewCardHeader.tsx";
+import { isCardOf } from "./previewCardIdentity.ts";
 import { AgentStackLayoutContext, PreviewSessionStackSurface } from "./PreviewSessionStackSurface.tsx";
 import { isPreviewStackShown, usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
@@ -29,7 +27,7 @@ import type { BrowserEngine, EngineChoice, MachineRef, PreviewFrameNoPicture, Sc
 import { useWebT } from "../i18n/index.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { TimelineThreadContext } from "../timeline/threadContext.ts";
-import { shownCardTarget } from "./shownCardTarget.ts";
+import { cardName, sameSitePages, shownCardTarget } from "./shownCardTarget.ts";
 import { useComputerUseSessions } from "./useComputerUseSessions.ts";
 import { Placeholder, PreviewSessionPicture } from "./PreviewSessionPicture.tsx";
 import { useGoat2HostedBrowserTab } from "../browser/hostedBrowserTabs.ts";
@@ -49,6 +47,7 @@ import {
   DeviceSessionInfoButton,
   deviceSessionsToPreviewCards,
 } from "./DevicePreviewCard.tsx";
+import { heldPopupCards } from "./heldPopupCards.ts";
 import { isBrowserCardTakenOver } from "./surfaceStopControls.ts";
 import { useDesktopHolds } from "./desktopHolds.ts";
 import { observeVisibleAnimation } from "../lib/visibleAnimation.ts";
@@ -56,6 +55,8 @@ import { usePreviewCardControls } from "./previewCardControls.ts";
 
 export interface PreviewCard {
   readonly id: string;
+  /** The id this card had before its tab or app was known; a pin made then moves to `id`. */
+  readonly priorId?: string;
   readonly threadId?: string | undefined;
   readonly target: string;
   readonly thread: string;
@@ -68,6 +69,9 @@ export interface PreviewCard {
   readonly tabId?: string;
   /** Browser cards: the scoped runtime tab id the desktop browser host registered, when one exists. */
   readonly runtimeTabId?: string;
+  /** Browser cards: the tab's page as its live session reports it. */
+  readonly pageTitle?: string | null | undefined;
+  readonly pageUrl?: string | null | undefined;
   /** Device session identity for portrait phone cards (`kind === "device"`). */
   readonly deviceId?: string;
   readonly deviceHostId?: string;
@@ -95,62 +99,6 @@ const STATUS_TONE: Record<PreviewCard["status"], string> = {
   paused: "bg-warning",
   stopped: "bg-muted-foreground/60",
 };
-
-function CardHeaderIcon({ card }: { readonly card: PreviewCard }) {
-  const ref = card.kind === "desktop" ? buildNativeAppIconRef({ bundleId: card.bundleId, name: card.target }) : null;
-  const resource =
-    ref === null
-      ? null
-      : ref._tag === "app-path"
-        ? ({ _tag: "native-app-icon", app: { _tag: "app-path", path: ref.path } } as const)
-        : ref._tag === "bundle-id"
-          ? ({ _tag: "native-app-icon", app: { _tag: "app-id", appId: ref.bundleId } } as const)
-          : ref._tag === "app-id"
-            ? ({ _tag: "native-app-icon", app: { _tag: "app-id", appId: ref.appId } } as const)
-            : ({ _tag: "native-app-icon", app: { _tag: "display-name", displayName: ref.displayName } } as const);
-  const minted = useAssetUrlState(GOAT2_ENVIRONMENT_ID, resource);
-  const iconUrl = minted._tag === "Success" ? minted.url : null;
-  if (card.kind === "browser") return <BrowserUseIcon className="size-4" />;
-  if (card.kind === "device") return <PhoneUseIcon className="size-4" />;
-  if (iconUrl) {
-    return (
-      <span
-        data-native-app-icon="true"
-        data-icon-src={iconUrl}
-        className="size-4 shrink-0 rounded-[3px] bg-contain bg-center bg-no-repeat"
-        style={{ backgroundImage: `url("${encodeURI(iconUrl)}")` }}
-      />
-    );
-  }
-  return <ComputerUseIcon className="size-4" />;
-}
-
-function CardTooltip({
-  label,
-  children,
-}: {
-  readonly label: string;
-  readonly children: ReactElement;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <Tooltip
-      open={open}
-      onOpenChange={(next, details) => {
-        if (details.reason === "escape-key") {
-          details.cancel();
-          details.allowPropagation();
-          setOpen(false);
-          return;
-        }
-        setOpen(next);
-      }}
-    >
-      <TooltipTrigger render={children} />
-      <TooltipPopup side="top">{label}</TooltipPopup>
-    </Tooltip>
-  );
-}
 
 function DesktopSessionInfoButton({
   device,
@@ -268,7 +216,7 @@ function hasEnded(card: PreviewCard, reason: PreviewFrameNoPicture | undefined, 
   return (card.kind === "desktop" || card.kind === "browser") && !desktopStopped && (reason === "windowGone" || reason === "stopped");
 }
 
-function CardPicture({ card, stopped, hidden = false, large, controls, agentCursor, allowUnscopedCursor, isPinned, appClosed, onUnavailableReason, onDeviceShieldClick }: { readonly card: PreviewCard; readonly stopped: boolean; readonly hidden?: boolean | undefined; readonly large: boolean; readonly controls: (layer: { readonly overWebview: boolean }) => ReactNode; readonly agentCursor: boolean; readonly allowUnscopedCursor: boolean; readonly isPinned?: boolean | undefined; readonly appClosed?: boolean | undefined; readonly onUnavailableReason?: ((cardId: string, reason: PreviewFrameNoPicture | undefined) => void) | undefined; readonly onDeviceShieldClick?: (() => void) | undefined }) {
+function CardPicture({ card, stopped, hidden = false, large, listLayout, controls, agentCursor, allowUnscopedCursor, isPinned, appClosed, onUnavailableReason, onDeviceShieldClick }: { readonly card: PreviewCard; readonly stopped: boolean; readonly hidden?: boolean | undefined; readonly large: boolean; readonly listLayout: string; readonly controls: (layer: { readonly overWebview: boolean }) => ReactNode; readonly agentCursor: boolean; readonly allowUnscopedCursor: boolean; readonly isPinned?: boolean | undefined; readonly appClosed?: boolean | undefined; readonly onUnavailableReason?: ((cardId: string, reason: PreviewFrameNoPicture | undefined) => void) | undefined; readonly onDeviceShieldClick?: (() => void) | undefined }) {
   const t = useWebT();
   const browser = card.kind === "browser";
   const hosted = useGoat2HostedBrowserTab(browser ? card.threadId : undefined, browser ? card.tabId : undefined);
@@ -299,7 +247,7 @@ function CardPicture({ card, stopped, hidden = false, large, controls, agentCurs
     </div>
   );
   if (hosted && (card.status !== "stopped" || card.keepLive === true)) {
-    return <NativeBrowserPicture hosted={hosted} live={visible && !hidden} layoutVersion={`${layoutVersion}|${large ? "large" : "card"}`} controls={controls} fallback={browserFallback} />;
+    return <NativeBrowserPicture hosted={hosted} live={visible && !hidden} layoutVersion={`${layoutVersion}|${listLayout}|${large ? "large" : "card"}`} controls={controls} fallback={browserFallback} />;
   }
   if (card.kind === "device" && onDeviceShieldClick) {
     return <>{picture}<DeviceCardShield onShieldClick={onDeviceShieldClick} />{controls({ overWebview: false })}</>;
@@ -406,15 +354,15 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
       });
     }
   };
-  const isHiddenCard = (id: string) => hidden.includes(id) || localHidden.includes(id);
+  const isHiddenCard = (card: PreviewCard) => [...hidden, ...localHidden].some((id) => isCardOf(card, id));
   const visible = [
-    ...cards.filter((card) => !isHiddenCard(card.id)),
+    ...cards.filter((card) => !isHiddenCard(card)),
     ...pinnedValues
-      .filter((card) => (!threadId || card.threadId === threadId) && !isHiddenCard(card.id) && !cards.some((active) => active.id === card.id))
+      .filter((card) => (!threadId || card.threadId === threadId) && !isHiddenCard(card) && !cards.some((active) => isCardOf(active, card.id)))
       .map((card) => ({ ...card, status: "stopped" as const, keepLive: false })),
   ];
   const autoDismissIds = visible
-    .filter((card) => !isCardPinned(card.id) && hasEnded(card, unavailableReasons[card.id], stopped))
+    .filter((card) => !isCardPinned(card.id) && !isBrowserCardTakenOver(card, explicitTakeovers) && hasEnded(card, unavailableReasons[card.id], stopped))
     .map((card) => card.id);
   const autoDismissKey = autoDismissIds.join("\0");
   const revivedKey = cards.filter((card) => card.status !== "stopped" && faded.includes(card.id)).map((card) => card.id).join("\0");
@@ -450,6 +398,9 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
     dismissTimersRef.current.clear();
   }, []);
   if (!visible.length) return null;
+  const pages = sameSitePages(visible, t);
+  // A card above that grows, shrinks or leaves moves the ones below it without resizing them.
+  const listLayout = JSON.stringify([expanded, visible.map((card) => [card.id, pages.has(card.id), Boolean(card.handoffReason)])]);
   return (
     <aside
       aria-label={t("previewSessions.title")}
@@ -458,14 +409,12 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
     >
       {visible.map((card) => {
         const target = card.kind === "unresolved" ? t("previewSessions.unresolvedTarget") : shownCardTarget(card, t);
+        const page = pages.get(card.id);
         const isDevice = card.kind === "device";
         const large = expanded === card.id;
         const isPinned = isCardPinned(card.id);
         const isAutoDismissing = autoDismissIds.includes(card.id);
-        const browserTakenOver =
-          card.kind === "browser" &&
-          card.status !== "stopped" &&
-          isBrowserCardTakenOver(card, explicitTakeovers);
+        const browserTakenOver = isBrowserCardTakenOver(card, explicitTakeovers);
         // This host's emergency stop pauses only its own desktop, never a card of another machine. A person's
         // explicit Take over holds the app (SOFT_PAUSE) on either a local or remote thread and reads the same:
         // in your control, Resume hands back.
@@ -480,8 +429,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
         ).length;
         const showResume = desktopStopped || browserTakenOver || devicePaused;
         const showOpenDevice = isDevice && !showResume && card.status !== "stopped";
-        const showTakeOver =
-          !showResume && card.status !== "stopped" && (card.kind === "desktop" || card.kind === "browser");
+        const showTakeOver = !showResume && canTakeOver(card);
         const controls = () => (
           <div
             data-card-hover-controls=""
@@ -606,7 +554,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
             data-size={large ? "large" : "card"}
             data-auto-dismissing={isAutoDismissing ? "true" : undefined}
             data-stack-interactive=""
-            aria-label={`${target}: ${t(`previewSessions.${status}`)}`}
+            aria-label={`${cardName(target, page)}: ${t(`previewSessions.${status}`)}`}
             className={`group/card pointer-events-auto shrink-0 overflow-hidden rounded-xl border border-border bg-popover p-0 text-popover-foreground shadow-md transition-opacity duration-300 motion-reduce:transition-none ${isAutoDismissing ? "opacity-60" : ""}`}
             style={{
               width: isDevice
@@ -614,26 +562,11 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
                   ? DEVICE_CARD_EXPANDED_WIDTH
                   : DEVICE_CARD_WIDTH_PX
                 : large
-                  ? "min(480px, 75vw)"
-                  : 240,
+                  ? LANDSCAPE_EXPANDED_WIDTH
+                  : AGENT_CARD_WIDTH_PX,
             }}
           >
-            <div className="relative flex h-[30px] items-center gap-1.5 bg-code px-2.5">
-              <span
-                aria-hidden="true"
-                data-card-app-icon={card.kind}
-                className="flex size-4 shrink-0 items-center justify-center text-muted-foreground"
-              >
-                <CardHeaderIcon card={card} />
-              </span>
-              <CardTooltip label={`${target} · ${card.thread}`}>
-                <span
-                  data-card-target=""
-                  className="min-w-0 flex-1 truncate font-medium text-xs leading-none"
-                >
-                  {target}
-                </span>
-              </CardTooltip>
+            <PreviewCardHeader card={card} target={target} page={page}>
               <span className="sr-only">{`${card.thread} · ${statusLabel}`}</span>
               <span
                 ref={status === "working" ? observeVisibleAnimation : undefined}
@@ -670,7 +603,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
                   </button>
                 </CardTooltip>
               ) : null}
-            </div>
+            </PreviewCardHeader>
             {card.handoffReason ? (
               <p
                 data-handoff-reason=""
@@ -689,6 +622,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
                 stopped={stopped && !card.machine}
                 hidden={dockedHidden}
                 large={large}
+                listLayout={listLayout}
                 controls={controls}
                 agentCursor={(card.kind === "desktop" || card.kind === "browser" || card.kind === "device") && card.threadId !== undefined}
                 allowUnscopedCursor={activeDesktopForThread <= 1}
@@ -705,6 +639,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
   );
 }
 
+const LANDSCAPE_EXPANDED_WIDTH = expandedCardWidth(EXPANDED_CARD_WIDTH_PX, AGENT_CARD_WIDTH_PX, 16 / 10);
 const EMPTY: readonly string[] = [];
 const EMPTY_PINNED: Readonly<Record<string, PreviewCard>> = {};
 
@@ -717,16 +652,21 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
   const shown = usePreviewSessionStack((state) => isPreviewStackShown(state, threadId));
   const allowNarrow = usePreviewSessionStack((state) => (threadId ? state.shown[threadId] === true : false));
   const { takeOver, stop: stopCard, resume: resumeSession } = usePreviewCardControls({ client, stopped, threadId, refreshDevices });
-  const deviceCards = deviceSessionsToPreviewCards({
-    state: deviceState,
-    threadTitleById: (id) => client?.getSnapshot().state.cards[id]?.title ?? t("inbox.untitledThread"),
-  });
+  const threadTitleById = (id: string) => client?.getSnapshot().state.cards[id]?.title ?? t("inbox.untitledThread");
+  const deviceCards = deviceSessionsToPreviewCards({ state: deviceState, threadTitleById });
+  const explicitTakeovers = useExplicitTakeoverTabs();
+  const pinned = usePreviewSessionStack((state) => (threadId ? state.pinned[threadId] ?? EMPTY_PINNED : EMPTY_PINNED));
   const combinedCards = [
     ...cards,
     ...deviceCards.filter((dc) => !cards.some((existing) => existing.id === dc.id)),
+    ...heldPopupCards(explicitTakeovers, [...cards, ...Object.values(pinned)], threadTitleById),
   ];
   const desktopActive = hostDesktopActive ?? (!stopped && combinedCards.some((card) => card.kind === "desktop" && card.status !== "stopped"));
   const selectedCards = threadId ? combinedCards.filter((card) => card.threadId === threadId) : combinedCards;
   const dockedHidden = panelOpen || !shown;
-  return <PreviewSessionStackSurface anchorKey={threadId} dockedHidden={dockedHidden} allowNarrow={allowNarrow}><PreviewSessionCards threadId={threadId} cards={selectedCards} desktopActive={desktopActive} dockedHidden={dockedHidden} stopped={stopped} onStop={stopCard} onTakeOver={takeOver} onResume={resumeSession} />{threadId ? <FinalScreenshotCard client={client} threadId={threadId} /> : null}</PreviewSessionStackSurface>;
+  const hasExpanded = usePreviewSessionStack((state) => {
+    const id = threadId ? state.expanded[threadId] : null;
+    return Boolean(threadId && id && (selectedCards.some((card) => card.id === id) || state.pinned[threadId]?.[id]));
+  });
+  return <PreviewSessionStackSurface anchorKey={threadId} dockedHidden={dockedHidden} allowNarrow={allowNarrow} columnWidth={hasExpanded ? EXPANDED_CARD_WIDTH_PX : AGENT_CARD_WIDTH_PX}><PreviewSessionCards threadId={threadId} cards={selectedCards} desktopActive={desktopActive} dockedHidden={dockedHidden} stopped={stopped} onStop={stopCard} onTakeOver={takeOver} onResume={resumeSession} />{threadId ? <FinalScreenshotCard client={client} threadId={threadId} /> : null}</PreviewSessionStackSurface>;
 }

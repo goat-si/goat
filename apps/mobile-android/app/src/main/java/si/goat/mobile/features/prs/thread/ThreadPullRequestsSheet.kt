@@ -44,13 +44,13 @@ import androidx.compose.ui.text.style.TextAlign
 import si.goat.mobile.R
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.features.prs.data.ChangeRequestTerminology
 import si.goat.mobile.features.prs.data.ThreadPullRequestLink
 import si.goat.mobile.features.prs.data.capitalizeTerm
 import si.goat.mobile.features.prs.ui.PullRequestCircleButton
 import si.goat.mobile.features.prs.ui.PullRequestEmptyState
 import si.goat.mobile.features.prs.ui.PullRequestMenuItem
-import si.goat.mobile.features.prs.ui.PullRequestSheetHeader
 import si.goat.mobile.features.richcontent.RichContentWebLinks
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
@@ -143,11 +143,11 @@ internal fun ThreadPullRequestsSheetContent(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        PullRequestSheetHeader(
+        GoatSheetHeader(
             title = tr(state.title),
             onClose = onClose,
             closeIsBack = true,
-            actions = {
+            trailing = {
                 if (state.canLink) {
                     PullRequestCircleButton(
                         icon = Icons.Rounded.Add,

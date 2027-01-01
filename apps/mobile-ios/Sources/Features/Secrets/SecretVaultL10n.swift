@@ -213,8 +213,15 @@ enum SecretVaultL10n {
                                      "A 1Password reference or saved item cannot be sent through another computer. Enter the value itself.", locale)
         case .sealedUnclear: pick("보냈지만 도착했는지 확인하지 못했어요. 같은 값을 두 번 보내지 않아요. 요청이 남아 있으면 거절하고 에이전트가 다시 요청하게 하세요.",
                                   "It was sent, and its arrival could not be confirmed. GOAT does not send it twice. If the request stays open, decline it and have the agent ask again.", locale)
+        case .cardGone: pick("고른 카드가 바뀌었거나 이 요청에 더 쓸 수 없어요. 카드를 다시 골라 주세요.",
+                             "The card you chose changed or can no longer be used for this request. Choose a card again.", locale)
         case .saveUncertain: pick("금고에 저장됐는지 확인하지 못했어요. 다시 확인하거나 저장 없이 한 번만 보내세요.", "The vault save could not be confirmed. Check again, or send it once without saving.", locale)
         }
+    }
+
+    /// The question before a saved card is used.
+    static func useCard(_ name: String, site: String, machine: String, _ locale: Locale = GoatL10n.activeLocale) -> String {
+        pick("\(machine)에 저장된 \(name) 카드를 \(site)에서 써요.", "Use \(name), saved on \(machine), at \(site).", locale)
     }
 
     // MARK: Paste warning and privacy

@@ -4,8 +4,9 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { AgentScreenCardsToggle } from "./AgentScreenCardsToggle.tsx";
 import { PreviewSessionCards, type PreviewCard } from "./PreviewSessionStack.tsx";
+import { heldPopupCards } from "./heldPopupCards.ts";
 import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
-import { reloadPersonHoldsForTests, usePersonHeldBrowserTabs } from "../browser/personHold.ts";
+import { noteExplicitBrowserTakeover, reloadPersonHoldsForTests, usePersonHeldBrowserTabs } from "../browser/personHold.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 
 const state = vi.hoisted(() => ({
@@ -77,6 +78,21 @@ it("hides the list toggle without sessions, honors desktopActive, and offers hos
   state.desktopActive = false;
   await act(async () => root.render(<AgentScreenCardsToggle threadId="one" />));
   expect(host.querySelector("[data-agent-screen-stop-all]")).toBeNull();
+});
+
+it("keeps the list toggle while the person holds a popup of this thread, and brings its closed card back", async () => {
+  const popup = JSON.stringify([GOAT2_ENVIRONMENT_ID, "one", null, "tab-1"]) + ":popup:1";
+  usePreviewSessionStack.getState().dismiss("one", heldPopupCards({ [popup]: "one" }, [], () => "")[0]!.id);
+  noteExplicitBrowserTakeover("one", popup, true);
+  await act(async () => root.render(<AgentScreenCardsToggle threadId="other" />));
+  expect(host.querySelector("[data-agent-screen-toggle]")).toBeNull();
+  await act(async () => root.render(<AgentScreenCardsToggle threadId="one" />));
+  expect(host.querySelector("[data-stage-toggle]")).toBeNull();
+  expect(host.querySelector("[data-agent-screen-toggle]")?.getAttribute("aria-pressed")).toBe("false");
+  await click("[data-agent-screen-toggle]");
+  expect(usePreviewSessionStack.getState().hidden.one).toEqual([]);
+  await act(async () => noteExplicitBrowserTakeover("one", popup, false));
+  expect(host.querySelector("[data-agent-screen-toggle]")).toBeNull();
 });
 
 it("stops desktop CUA, browser agent control, and active devices without ever calling stop_thread", async () => {

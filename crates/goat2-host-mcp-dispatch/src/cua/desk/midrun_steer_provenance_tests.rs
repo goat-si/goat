@@ -3,7 +3,8 @@
 // launched child still asked "Allow GOAT to use <app>?". A person's input in a run makes it the
 // person's run (wakes and the thread's own ancestors' inputs are data there), but only for what the
 // run does after the person's input reached it: a child launched or a report sent before that
-// stays as untrusted as the run was then.
+// stays as untrusted as the run was then. None of that decides computer use in full access, which
+// stays open all the time (owner 2027-01-01): see `traced`.
 mod midrun_steer_provenance {
     use super::*;
     use crate::api::{Caller, McpHost, SurfaceResult, WsHost};
@@ -16,13 +17,12 @@ mod midrun_steer_provenance {
     struct Harness {
         host: Host,
         codex: crate::engine::fake::FakeEngine,
-        engine: CuaAppEngine,
         _dir: tempfile::TempDir,
     }
 
     impl Harness {
         async fn open() -> Self {
-            let (dir, desk, codex, host) = open_desk_host(
+            let (dir, _, codex, host) = open_desk_host(
                 false,
                 Some(("r-prov-steer", "refresh-prov-steer", "2026-12-11T00:00:00Z")),
             )
@@ -30,7 +30,6 @@ mod midrun_steer_provenance {
             Harness {
                 host,
                 codex,
-                engine: CuaAppEngine::new(None, None, desk),
                 _dir: dir,
             }
         }
@@ -159,7 +158,9 @@ mod midrun_steer_provenance {
                 secret_requests: None,
                 deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
             };
-            self.engine
+            // A fresh engine: one without a driver stops with a crash loop after a few admitted calls.
+            let desk = self.host.cua_desk().expect("desk").clone();
+            CuaAppEngine::new(None, None, desk)
                 .call(
                     ctx,
                     AppMethod::LaunchApp,
@@ -171,10 +172,10 @@ mod midrun_steer_provenance {
                 .to_owned()
         }
 
-        /// Whether the caller's run leads back to a person, which foreground control and the control
-        /// gates need. The per-app card no longer asks this in full access (owner 2026-12-26), so
-        /// the walk is asserted directly.
+        /// Whether the caller's run leads back to a person, which the control gates need. Computer use itself never depends on it in full access, so
+        /// every state of these runs also opens the app.
         async fn traced(&self, caller: &Caller) -> &'static str {
+            assert_eq!(self.cua(caller).await, ADMITTED, "computer use in full access");
             let desk = self.host.cua_desk().expect("desk");
             if desk.full_access_run(&caller.thread_id, &caller.run_id).await {
                 ADMITTED

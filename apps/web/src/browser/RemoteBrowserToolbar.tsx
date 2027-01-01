@@ -7,7 +7,6 @@ import { useWebT } from "../i18n/index";
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
-  GlobeIcon,
   MousePointerClickIcon,
   PlusIcon,
 } from "../components/solar/index";
@@ -15,9 +14,9 @@ import { Button } from "../components/ui/button";
 import { RefreshIcon } from "../components/ui/refresh-icon";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { BrowserEnginePill } from "./BrowserEnginePill";
+import { RemoteAddressField } from "./RemoteAddressField.tsx";
 import type { BrowserEngineInfo } from "./browserEngineChoice";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
-import { isImeComposingEvent } from "../ui-state/ime.ts";
 
 interface RemoteBrowserToolbarProps {
   readonly machineName: string;
@@ -157,46 +156,10 @@ export function RemoteBrowserToolbar({
         />
 
         <form {...imeForm} onSubmit={onAddressFormSubmit} className="flex min-w-0 flex-1 items-center gap-1">
-          <div className="relative flex min-w-0 flex-1 items-center">
-            <GlobeIcon className="pointer-events-none absolute left-2 size-3.5 text-muted-foreground/70" />
-            <input
-              ref={addressInputRef}
-              type="text"
-              value={displayedAddress}
-              disabled={!canNavigate || navigating}
-              aria-label={t("browser.remote.addressAria", { machine: machineName })}
-              placeholder={
-                navigating
-                  ? t("browser.remote.opening", { machine: machineName })
-                  : t("browser.remote.addressPlaceholder", { machine: machineName })
-              }
-              data-remote-browser-address-input=""
-              spellCheck={false}
-              autoCapitalize="off"
-              autoCorrect="off"
-              onFocus={(ev) => {
-                if (addressDraft === null) {
-                  onAddressDraftChange(storedUrl ?? (label && !openNewTabNext ? label : ""));
-                }
-                ev.currentTarget.select();
-              }}
-              onChange={(ev) => onAddressDraftChange(ev.currentTarget.value)}
-              onBlur={() => {
-                if (addressDraft !== null && addressDraft.trim() === "") {
-                  onAddressDraftChange(null);
-                  onOpenNewTabNextChange(false);
-                }
-              }}
-              onKeyDown={(ev) => {
-                if (ev.key === "Escape" && !isImeComposingEvent(ev)) {
-                  onAddressDraftChange(null);
-                  onOpenNewTabNextChange(false);
-                  ev.currentTarget.blur();
-                }
-              }}
-              className="h-7 w-full min-w-0 rounded-md border border-border/70 bg-muted/40 pl-7 pr-2 text-xs text-foreground placeholder:text-placeholder focus:border-ring focus:bg-background focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-            />
-          </div>
+          <RemoteAddressField
+            {...{ machineName, displayedAddress, addressDraft, storedUrl, label, openNewTabNext, addressInputRef, navigating, onAddressDraftChange, onOpenNewTabNextChange }}
+            disabled={!canNavigate || navigating}
+          />
         </form>
 
         <Tooltip>

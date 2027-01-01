@@ -1,4 +1,4 @@
-//! What the desk reads from a thread's log: always-allowed apps, person-started runs, mentioned
+//! What the desk reads from a thread's log: always-allowed apps, who an input is from, mentioned
 //! apps and each request's latest state.
 
 use super::*;
@@ -53,7 +53,7 @@ pub fn always_allowed_apps_in<'a>(
 }
 
 /// A top-level person thread or bot's own thread (main or member), excluding children, workers and
-/// bot channel conversations. [person_started_in] checks individual runs.
+/// bot channel conversations.
 pub fn person_facing_thread(card: &ThreadCard) -> bool {
     card.parent.is_none() && matches!(card.kind, ThreadKind::User | ThreadKind::Bot)
 }
@@ -151,41 +151,6 @@ pub fn is_host_wake_input(i: &goat2_contracts::InputAccepted) -> bool {
             .any(|prefix| i.client_request_id.starts_with(prefix)),
         _ => false,
     }
-}
-
-/// Only person-started runs inherit Always allow. Require a logged start on a
-/// [person_facing_thread] with at least one direct user input and only direct user inputs or
-/// [is_host_wake_input] data. Wakes alone, agent, system-authored commands, MCP and provider
-/// inputs fail closed.
-pub fn person_started_in<'a>(
-    card: &ThreadCard,
-    events: impl IntoIterator<Item = &'a LogEvent>,
-    run: &RunId,
-) -> bool {
-    if !person_facing_thread(card) {
-        return false;
-    }
-    let mut person_inputs = std::collections::HashSet::new();
-    let mut wake_inputs = std::collections::HashSet::new();
-    let mut started = None;
-    for event in events {
-        match event {
-            LogEvent::InputAccepted(i) if is_person_authored_input(i) => {
-                person_inputs.insert(i.input_id.clone());
-            }
-            LogEvent::InputAccepted(i) if is_host_wake_input(i) => {
-                wake_inputs.insert(i.input_id.clone());
-            }
-            LogEvent::RunStarted(s) if s.run_id == *run => started = Some(s.input_ids.clone()),
-            _ => {}
-        }
-    }
-    started.is_some_and(|inputs| {
-        inputs.iter().any(|id| person_inputs.contains(id))
-            && inputs
-                .iter()
-                .all(|id| person_inputs.contains(id) || wake_inputs.contains(id))
-    })
 }
 
 /// An agent-dispatched input in a run whose sender run provenance must be verified.

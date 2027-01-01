@@ -18,21 +18,21 @@ const SCREEN_RADIUS = "calc(var(--radius-control) - 2px)";
 /** Agent tabs open at 1280x800 (Goat2BrowserHost handleAgentTab), so a tab's screen is 16:10. */
 const BROWSER_SCREEN_ASPECT = 16 / 10;
 
-/** Marks the stack's scrolling list; a webview is shown only while its picture is fully inside it. */
+/** Marks the stack's scrolling list; a webview shows the part of its picture that is inside it. */
 export const AGENT_CARDS_SCROLL_ATTRIBUTE = "data-agent-cards-scroll";
 
-function useFullyInView(element: HTMLElement | null) {
+function useInView(element: HTMLElement | null) {
   const [inView, setInView] = useState(false);
-  // ratchet-allow react-effect-hooks -- observes whether the card's picture is fully inside the stack's scrolling list (v1 NativeBrowserPicture.tsx:75-91)
+  // ratchet-allow react-effect-hooks -- observes whether any of the card's picture is inside the stack's scrolling list
   useEffect(() => {
     if (element === null) return;
     const root = element.closest(`[${AGENT_CARDS_SCROLL_ATTRIBUTE}]`);
     const observer = new IntersectionObserver(
       (entries) => {
         const entry = entries.at(-1);
-        if (entry) setInView(entry.isIntersecting && entry.intersectionRatio >= 0.99);
+        if (entry) setInView(entry.isIntersecting);
       },
-      { root, threshold: [0, 0.99, 1] },
+      { root },
     );
     observer.observe(element);
     return () => observer.disconnect();
@@ -41,7 +41,7 @@ function useFullyInView(element: HTMLElement | null) {
 }
 
 /** The right panel has priority over the live webview.
- * Fall back when it owns the tab or the card picture is partly clipped. */
+ * Fall back when it owns the tab or the card picture is scrolled out of the stack. */
 export function NativeBrowserPicture(props: {
   readonly hosted: Goat2HostedBrowserTab;
   readonly live: boolean;
@@ -58,7 +58,7 @@ export function NativeBrowserPicture(props: {
   const { runtimeTabId, overlay } = props.hosted;
   const [element, setElement] = useState<HTMLDivElement | null>(null);
   const [overlayElement, setOverlayElement] = useState<HTMLDivElement | null>(null);
-  const inView = useFullyInView(element);
+  const inView = useInView(element);
   const [presented, setPresented] = useState(false);
   const rect = useBrowserSurfaceStore((state) => (presented ? (state.byTabId[runtimeTabId]?.rect ?? null) : null));
   const covered = presented && rect !== null;
@@ -102,6 +102,7 @@ export function NativeBrowserPicture(props: {
               tabId={runtimeTabId}
               visible={props.live && inView && overlay?.hasWebContents !== false}
               passive
+              clipTo={`[${AGENT_CARDS_SCROLL_ATTRIBUTE}]`}
               fitSourceContent
               cornerRadius={SCREEN_RADIUS}
               zIndex={WEBVIEW_Z_INDEX}
@@ -124,7 +125,7 @@ export function NativeBrowserPicture(props: {
                   ? undefined
                   : (event) => element?.closest(`[${AGENT_CARDS_SCROLL_ATTRIBUTE}]`)?.scrollBy({ left: event.deltaX, top: event.deltaY })
               }
-              style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height, zIndex: OVERLAY_Z_INDEX, borderRadius: SCREEN_RADIUS }}
+              style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height, zIndex: OVERLAY_Z_INDEX, borderRadius: SCREEN_RADIUS, clipPath: rect.clipPath }}
             >
               {shieldActive ? (
                 <div

@@ -12,16 +12,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -175,70 +172,6 @@ fun GoatWorkspaceSearchField(
     }
 }
 
-/**
- * Shared bottom-sheet header matching RN `ProjectPickerSheet` header
- * (features/home/ThreadListFilters.tsx:99-121).
- */
-@Composable
-fun GoatPickerSheetHeader(
-    title: String,
-    count: Int,
-    closeContentDescription: String,
-    onClose: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = GoatTheme.colors
-    Column(modifier = modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.foreground,
-                )
-                Text(
-                    text = count.toString(),
-                    style = GoatTokens.TabularNumericStyle,
-                    color = colors.foregroundMuted,
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .size(GoatTokens.MinTouchTarget)
-                    .semantics(mergeDescendants = true) {
-                        contentDescription = closeContentDescription
-                    }
-                    .clickable(role = Role.Button, onClick = onClose),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(colors.groupedCard),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = null,
-                        tint = colors.foreground,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-        }
-        HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
-    }
-}
 
 /**
  * Shared selectable row for bottom-sheet pickers matching RN `ProjectPickerSheet` rows

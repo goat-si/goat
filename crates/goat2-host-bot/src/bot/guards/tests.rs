@@ -722,6 +722,7 @@ fn queued_guard(host: &Host, thread: &ThreadId, input: &InputId) -> Pending {
     let pending = Pending {
         thread: thread.clone(),
         accepted: Instant::now(),
+        seq: host.store().last_seq(thread).unwrap(),
         run: None,
         receipt: None,
         covered: false,
@@ -923,6 +924,25 @@ async fn stranded_input_does_not_get_queued_fallback() {
             .iter()
             .any(|line| line.contains("before it"))
     );
+    // The run's own line goes out before that steer is bound, so it is the receipt of the steered message too. Its guard
+    // may start after the line, and the message the line was written for may be back in the queue.
+    let run = RunId::new("other-run");
+    let owes_in = |run: &RunId, input: &InputId| {
+        bind(&host, run, std::slice::from_ref(input));
+        guards(&host).pending[input].owes_receipt()
+    };
+    assert!(owes_in(&run, &first));
+    let told = guards(&host).pending[&first].clone();
+    let line = commit(&host, &told, &first, Source::Fixed, "working".into());
+    assert_eq!(line, Committed::Written);
+    unbind(&host, &run, std::slice::from_ref(&first));
+    let seq = guards(&host).pending[&steer].seq;
+    watch(&host, &thread, &steer, seq, ReceiptLang::En);
+    assert!(!owes_in(&run, &steer));
+    // Back in the queue it is owed one again, and in another run too.
+    unbind(&host, &run, std::slice::from_ref(&steer));
+    assert!(guards(&host).pending[&steer].owes_receipt());
+    assert!(owes_in(&RunId::new("next-run"), &steer));
 }
 
 /// Bug report 2026-12-18 (bot-host-noreply-harden): the agent ended its turn with NO_REPLY and

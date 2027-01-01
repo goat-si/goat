@@ -80,8 +80,10 @@ extension AddEnvironmentView {
     enum LeaveControl: Equatable { case back, close }
 
     static func leaveControl(presentation: Presentation, penPairingActive: Bool) -> LeaveControl? {
-        guard penPairingActive else { return nil }
-        return presentation == .card ? .back : .close
+        switch presentation {
+        case .formSheet: .close
+        case .card: penPairingActive ? .back : nil
+        }
     }
 }
 

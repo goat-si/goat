@@ -102,6 +102,8 @@ export interface InstalledGoatApp {
     readonly commitSha?: string | undefined;
     readonly latestSha?: string | undefined;
   };
+  /** Grows on the host with every change of any app. This is the one of the app's last change. */
+  readonly revision?: number | undefined;
   readonly installedAtMs: number;
   readonly updatedAtMs: number;
   readonly renderUrl?: string | undefined;
@@ -192,6 +194,8 @@ export interface AppOpenRender {
   readonly versionId: string;
   readonly contentSha256: string;
   readonly frameGeneration: number;
+  /** The app as the host had it when it opened the page. A host whose apps have no revision does not say it. */
+  readonly app?: InstalledGoatApp | undefined;
   readonly bridgeHandle?: string | undefined;
   readonly capabilities: {
     readonly storage?: boolean | undefined;
@@ -212,6 +216,12 @@ export interface AppStorageEventsBatch {
   readonly reset?: boolean | undefined;
   readonly events: readonly AppStoragePollEvent[];
 }
+
+/** What a page of the app may reach for as long as it is loaded: the network at all, and the addresses there. */
+export const reachOf = ({ manifest, permissions: { network } }: InstalledGoatApp) => network ? ["network", ...(manifest.network?.allowlist ?? [])] : [];
+
+/** Whether an app lost something since `loaded` that its page may reach. Only loading the page again takes it away there. */
+export const hasLostReach = (loaded: InstalledGoatApp, now: InstalledGoatApp) => reachOf(loaded).some((address) => !reachOf(now).includes(address));
 
 export const PINNED_SHA_PATTERN = /^[0-9a-f]{40}$/i;
 

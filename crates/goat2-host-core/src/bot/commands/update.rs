@@ -246,7 +246,6 @@ pub(crate) async fn update_bot_with_memory_isolation(
         None => None,
     };
     let mut tools_narrowed = false;
-    let mut skills_changed = false;
     // The same fence protects provider memory sends and recipient admission checks. Holding it
     // across profile persistence prevents either seam from seeing a partially changed policy.
     let policy_fence = if change.capabilities.is_some()
@@ -310,8 +309,6 @@ pub(crate) async fn update_bot_with_memory_isolation(
         if let Some(bot_tools) = change.tools {
             tools_narrowed |=
                 goat2_contracts::BotTools::narrowed(b.tools.as_ref(), Some(&bot_tools));
-            let skills = |t: Option<&goat2_contracts::BotTools>| t.map(|t| t.skills.clone());
-            skills_changed |= skills(b.tools.as_ref()) != skills(Some(&bot_tools));
             b.tools = Some(bot_tools);
         }
         if let Some(c) = change.connectors {
@@ -342,18 +339,14 @@ pub(crate) async fn update_bot_with_memory_isolation(
     }
     drop(policy_fence);
     // v1 ChannelBotMembers.ts:693-704: the bot's running work stops once the narrower tools are
-    // saved; its session is replaced on its next start (brief::SessionRecord::tools).
+    // saved; its session is replaced on its next start (brief::SessionRecord::tools), and so are those of
+    // its work when its skills changed (SkillScope::changed).
     if caps_narrowed {
         tools::stop_for_capabilities(host, &updated)
             .await
             .map_err(|message| command_error(Reason::NotAvailable, message))?;
     } else if tools_narrowed {
         tools::stop_running(host, &updated).await;
-    }
-    // B-14: a driver keeps a session to the skill limits it started with, so an idle session of
-    // this bot's work started under other limits is not used again.
-    if skills_changed {
-        tools::retire_idle_sessions(host, &updated).await;
     }
     // The runtime mode moves the bot's own thread last, through its actor (as the chat's picker
     // does), once every other change of this update is saved; the profile then keeps the mode

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use goat2_contracts::SecretPlaintext;
-use goat2_contracts::goat_app::GoatAppSecretTarget;
+use goat2_contracts::goat_app::{GoatAppSecretTarget, split_app_tool};
 use goat2_host_kit::settings::SettingsStore;
 use goat2_host_secrets::secret_fetch::SecretScrubber;
 use goat2_host_secrets::vault::{AppUse, AppValue, AppValueError};
@@ -14,7 +14,7 @@ use goat2_host_store::apps::AppRecord;
 use serde_json::Value;
 
 use super::sidecar::Env;
-use super::{invalid, refusal};
+use super::{AppsHub, invalid, refusal, store_refusal};
 use crate::api::{ErrorCode, SurfaceError};
 
 /// The Vault of this host, as far as apps get something from it. Every read may block.
@@ -151,6 +151,25 @@ impl AppVault {
         let bound: Vec<_> = bound.collect();
         self.refuse_fenced()?;
         Ok(Scrubs::of(&bound))
+    }
+}
+
+impl AppsHub {
+    /// Whether a call is about one app that the owner bound secrets for. Who may use these stays stricter than who may use
+    /// an app. An app that cannot be read counts as one with secrets.
+    pub async fn touches_secrets(self: &Arc<Self>, path: &str, args: &Value) -> bool {
+        let named = [Some(path), args["path"].as_str(), args["query"].as_str()];
+        let named = (named.into_iter().flatten())
+            .find_map(|text| Some(split_app_tool(&text.trim().to_lowercase())?.0.to_owned()));
+        let Some(slug) = named else {
+            return false;
+        };
+        let find = move |hub: &Self| {
+            let (apps, _) = hub.store.list().map_err(store_refusal)?;
+            let app = apps.into_iter().find(|app| app.manifest.slug == slug);
+            Ok(app.is_some_and(|app| !app.secret_bindings().is_empty()))
+        };
+        self.blocking(find).await.unwrap_or(true)
     }
 }
 

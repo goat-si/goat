@@ -189,23 +189,29 @@ class Beta21IssuesGitPrWiringTest {
         answer("issue_get") {
             """{"issue":{"host":"github.com","repository":"goat-si/goat","number":12,"title":"Crash","state":"open","body":"Steps"}}"""
         }
-        answer("issue_write") { params ->
+        var isBusy = true
+        answers["issue_write"] = { params ->
             when (params.getJSONObject("input").getString("kind")) {
-                "capabilities" -> """{"issueWrite":{"kind":"capabilities","accountId":"acc","comment":true,"close":true,"reopen":true}}"""
-                else -> """{"issueWrite":{"kind":"done"}}"""
+                "capabilities" -> true to """{"issueWrite":{"kind":"capabilities","accountId":"acc","comment":true,"close":true,"reopen":true}}"""
+                "comment" -> if (isBusy) false to "Busy" else true to """{"issueWrite":{"kind":"done"}}"""
+                else -> true to """{"issueWrite":{"kind":"done"}}"""
             }
         }
         val nav = navigator()
         val route = GoatRoute.IssueDetail(ENV, "proj-goat", "github.com", "goat-si/goat", 12)
         nav.push(route)
+        mount(nav, { nav.registry.Content(route) }) { type(IssuesStrings.commentPlaceholder(Locale.ENGLISH), "On it") }
+        // Back closed the page before the comment was sent, and again after sending failed.
+        mount(nav, { nav.registry.Content(route) }) { click(IssuesStrings.postComment(Locale.ENGLISH)) }
+        isBusy = false
+        mount(nav, { nav.registry.Content(route) }) { click(IssuesStrings.postComment(Locale.ENGLISH)) }
         mount(nav, { nav.registry.Content(route) }) {
-            type(IssuesStrings.commentPlaceholder(Locale.ENGLISH), "On it")
-            click(IssuesStrings.postComment(Locale.ENGLISH))
+            assertNull("a posted comment is not offered again", find("On it"))
             click(IssuesStrings.closeIssue(Locale.ENGLISH))
             val writes = sent("issue_write").map { it.getJSONObject("input") }.filter { it.getString("kind") != "capabilities" }
-            assertEquals(listOf("comment", "state"), writes.map { it.getString("kind") })
+            assertEquals(listOf("comment", "comment", "state"), writes.map { it.getString("kind") })
             assertEquals("On it", writes[0].getString("body"))
-            assertEquals("closed", writes[1].getString("state"))
+            assertEquals("closed", writes[2].getString("state"))
             assertEquals("acc", sent("issue_write").last().getString("expectedAccountId"))
         }
     }

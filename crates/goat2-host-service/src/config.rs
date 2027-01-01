@@ -651,7 +651,7 @@ mod tests {
             panic!("expected Command::Update(UpdateCommand::Signed(..))");
         };
 
-        let receipt = run_signed_cli_update_with_health_check(&opts, |installed| {
+        let receipt = run_signed_cli_update_with_health_check(&opts, None, |installed| {
             assert_eq!(std::fs::read(installed).unwrap(), new_bytes);
             Ok(())
         })

@@ -53,6 +53,7 @@
   "previewSessions.stopAllSessionsHint": "Stoppt aktive Desktop- und Browsersitzungen",
   "previewSessions.stopEsc": "Stopp · Esc",
   "previewSessions.stopped": "Gestoppt",
+  "previewSessions.tabNumber": "Tab {number}",
   "previewSessions.title": "Agenten auf dem Bildschirm",
   "previewSessions.unpin": "Loslösen",
   "previewSessions.unresolvedTarget": "Bildschirmaktivität",

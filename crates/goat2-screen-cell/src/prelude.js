@@ -574,6 +574,8 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
   },
   network: (options = {}) => __readNetwork(tab, call, options),
   waitForResponse: (options) => __waitForResponse(tab, call, options),
+  extract: (options) => __extractRows(tab, call, options),
+  collect: (options) => __collectRows(tab, call, act, options),
   wsFrames: (options = {}) => {
     if (!tab) throw new ScreenError('unsupported', 'WebSocket inspection is only available on tabs.', true);
     return call('tab_ws_frames', __only('wsFrames options', options, ['url', 'direction', 'limit']));
@@ -1846,10 +1848,9 @@ const __target = (binding, note, owner, extraProps = {}) => {
       if (!tab && (Array.isArray(actualTarget) || __winPt(actualTarget)))
         throw new ScreenError('invalid_argument', 'Click the point first, then press the key without a target.', true);
       const parsedKey = __keys(key, tab);
-      if (tab && actualTarget !== undefined) preflight(parsedKey);
       const sendPress = () => act('press', 'press_key', {
         ...parsedKey,
-        ...(!tab && actualTarget !== undefined ? aim(actualTarget) : {}),
+        ...(actualTarget !== undefined ? aim(actualTarget) : {}),
         ...(!tab && actualOpts && actualOpts.send === true ? { send: true } : {}),
         // Like send, destructive applies only to apps and only when the person asked.
         ...(!tab && actualOpts.destructive === true ? { destructive: true } : {}),
@@ -1858,12 +1859,11 @@ const __target = (binding, note, owner, extraProps = {}) => {
         ...(!tab && deliveryMode === 'foreground' ? { delivery_mode: 'foreground' } : {}),
         ...settle,
       }, actualOpts.verify === true, actualOpts.throwOnRefusal === true);
-      const run = () => tab && actualTarget !== undefined ? __afterInput(() => common.click(actualTarget), sendPress) : sendPress();
       if (actualTarget !== undefined && needsImplicitObserve(actualTarget)) {
         preflight({ ...parsedKey, ...actualOpts });
-        return ensureObserved().then(run);
+        return ensureObserved().then(sendPress);
       }
-      return run();
+      return sendPress();
     },
     scroll: (target, direction, amount = 3) => {
       if (typeof direction !== 'string') {
@@ -1915,12 +1915,9 @@ const __target = (binding, note, owner, extraProps = {}) => {
           ...(direction === 'left' || direction === 'right' ? { deltaX: delta } : { deltaY: delta }),
         });
       }
-      const run = () => {
-        if (target === null || target === undefined)
-          return act('scroll', 'scroll', { scrollCenter: true, direction, amount });
-        return act('scroll', 'scroll', { ...aim(target), direction, amount });
-      };
-      return target !== null && target !== undefined && needsImplicitObserve(target) ? ensureObserved().then(run) : run();
+      const aimed = target !== null && target !== undefined;
+      const run = () => act('scroll', 'scroll', { ...(aimed ? aim(target) : { scrollCenter: true }), direction, amount });
+      return aimed && needsImplicitObserve(target) ? ensureObserved().then(run) : run();
     },
     setValue: (target, value, options = {}) => {
       if (value === undefined) return legacyInput('set_value', target);

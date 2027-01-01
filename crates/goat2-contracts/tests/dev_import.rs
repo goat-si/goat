@@ -48,6 +48,7 @@ fn dev_import_status_and_report_are_absent_only_and_round_trip() {
 
     let status_frame = HostFrame::HostStatus {
         vault_fence: None,
+        vault_lock: None,
         contracts_version: 0,
         remote_thread_commands: false,
         remote_secret_answers: false,

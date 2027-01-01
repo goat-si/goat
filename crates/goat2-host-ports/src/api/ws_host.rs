@@ -189,7 +189,7 @@ pub trait WsHost: Send + Sync + 'static {
         let _ = (conn, alive);
         self.command(cmd).await
     }
-    /// The sealed secret commands, and the two Vault commands of the local window, with the sender that the connection
+    /// The sealed secret commands, and the Vault commands of the local window, with the sender that the connection
     /// authenticated. The other command entries refuse them, because they do not know it.
     async fn sealed_secret_command(
         &self,
@@ -198,8 +198,8 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> CommandReply {
         sealed_unavailable()
     }
-    /// A Vault command of one of the person's own devices ([ClientFrame::is_vault]). reveal_secret_field and unlock_vault
-    /// go to [Self::sealed_secret_command].
+    /// A Vault command of one of the person's own devices ([ClientFrame::is_vault]). Those of the local window
+    /// ([ClientFrame::is_local_window_vault]) go to [Self::sealed_secret_command].
     async fn vault_command(&self, _sender: SealedSender, _command: Command) -> CommandReply {
         vault_unavailable()
     }

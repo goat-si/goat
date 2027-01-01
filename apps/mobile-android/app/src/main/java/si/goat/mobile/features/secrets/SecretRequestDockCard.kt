@@ -34,6 +34,7 @@ import si.goat.mobile.designsystem.components.GoatPrimaryButton
 import si.goat.mobile.designsystem.components.GoatSecondaryButton
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.core.storage.BiometricAuthorizationResult
 import si.goat.mobile.features.inbox.InboxSecretKind
 import si.goat.mobile.features.inbox.InboxSecretReply
 import si.goat.mobile.features.library.projects.ApprovalSigner
@@ -59,6 +60,8 @@ data class SecretCardConnections(
     val onTakeOver: (() -> Unit)? = null,
     val onHandBack: (() -> Unit)? = null,
     val remoteVault: RemoteVaultCalls? = null,
+    /** Asks for the fingerprint, face or screen lock, with a title, a subtitle and a description. Without it no saved card is used. */
+    val confirmPerson: (suspend (String, String, String) -> BiometricAuthorizationResult)? = null,
 )
 
 data class SecretHub(val id: String, val name: String? = null)

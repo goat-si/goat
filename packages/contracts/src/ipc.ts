@@ -1394,7 +1394,8 @@ export interface DesktopPreviewBridge extends AnnotationVoiceBridge, DesktopPrev
   hardReload: (tabId: string) => Promise<void>;
   setColorScheme: (tabId: string, colorScheme: DesktopPreviewColorScheme) => Promise<void>;
   setAudioMuted: (tabId: string, audioMuted: boolean) => Promise<void>;
-  setExplicitHumanTakeover?: (tabId: string, active: boolean) => Promise<void>;
+  /** handedBack: the person gave the tab back. Left out when the app ends a takeover by itself. */
+  setExplicitHumanTakeover?: (tabId: string, active: boolean, handedBack?: boolean) => Promise<void>;
   /** Tells the tab's server whether its webview is on screen. */
   setShown: (tabId: string, shown: boolean) => Promise<void>;
   setCaptureDrawn?: (tabId: string, webContentsId: number, drawn: boolean) => Promise<void>;

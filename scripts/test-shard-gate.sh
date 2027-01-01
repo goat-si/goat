@@ -13,6 +13,8 @@ TOOL="$ROOT/scripts/lib/shard_gate.py"
 W="$HOME/.cache/goat2/scratch/shard-gate-test"
 rm -rf "$W"; mkdir -p "$W"
 trap '[ -n "${KEEP_W:-}" ] || rm -rf "$W"' EXIT   # KEEP_W=1 keeps the fixture and logs for a look
+# A git hook hands GIT_DIR to what it starts, and the repositories made below would then be that one.
+unset "${!GIT_@}"
 export GOAT2_MERGE_SHARD_ALLOW_THIS_HOST=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GOAT2_MERGE_SHARD_WEIGHTS="$W/weights.json"   # measured seconds stay in the fixture
 export FX_DOC_OK=1   # without it the doc test of fx::three does not compile

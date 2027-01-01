@@ -13,6 +13,10 @@
 //! renames and their paths still resolve.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+// Linked so its isolation runs before the tests.
+#[cfg(test)]
+use goat2_host_testkit as _;
+
 pub mod bot;
 
 pub use bot::runtime::BotService;

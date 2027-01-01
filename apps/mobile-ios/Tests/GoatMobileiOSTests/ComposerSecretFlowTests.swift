@@ -4,19 +4,12 @@ import XCTest
 @MainActor
 final class ComposerSecretFlowTests: XCTestCase {
     private let key = "sk-" + ["Ab3De5Gh", "7Jk9Mn2P", "q4Rs6Tu8"].joined()
-    private var directory = URL(fileURLWithPath: "/")
-    private var client = SecretSpyClient()
-
-    override func setUp() async throws {
-        directory = FileManager.default.temporaryDirectory.appendingPathComponent("sv4a-\(UUID().uuidString)")
-        client = SecretSpyClient()
-    }
+    private let directory = FileManager.default.temporaryDirectory.appendingPathComponent("sv4a-\(UUID().uuidString)")
+    private let client = SecretSpyClient()
 
     override func tearDown() async throws { try? FileManager.default.removeItem(at: directory) }
 
     private func loadedViewModel(_ cards: [ThreadSecretRequestCard] = []) async throws -> ThreadDetailViewModel {
-        // Each test has its own machine id, so the shared in-memory stores never mix.
-        let machine = "env-\(UUID().uuidString)"
         let base = try await client.base.loadThreadDetail(threadID: "thr-ios-scaffold", machineID: nil)
         client.detail = base.replacing(
             messages: cards.map {
@@ -29,7 +22,6 @@ final class ComposerSecretFlowTests: XCTestCase {
         await viewModel.load()
         viewModel.secretStore.clear(viewModel.draftKey)
         ComposerSecretState.shared.dismissWarning(viewModel.draftKey)
-        _ = machine
         return viewModel
     }
 
@@ -94,7 +86,6 @@ final class ComposerSecretFlowTests: XCTestCase {
     func testASentChipCarriesOnlyItsPlaceholderAndIsReadyAfterwards() async throws {
         let vm = try await loadedViewModel([ThreadSecretRequestCard(decisionID: "old", label: "Old")])
         _ = vm.handlePastedText(key, selectionLength: 0)
-        let request = ThreadSecretRequestCard(decisionID: "old", label: "Old")
         XCTAssertTrue(vm.secretStore.readySecrets(in: vm.draftKey, requestID: "new", kind: .value).isEmpty)
         vm.draftText = "배포해"
         let sent = await vm.sendDraft()
@@ -102,7 +93,7 @@ final class ComposerSecretFlowTests: XCTestCase {
         XCTAssertEqual(client.sent, ["배포해\n\n[secret:API_KEY]"])
         XCTAssertTrue(vm.composerSecretChips.isEmpty)
         XCTAssertEqual(vm.secretStore.readySecrets(in: vm.draftKey, requestID: "new", kind: .value).map(\.name), ["API_KEY"])
-        XCTAssertTrue(vm.secretStore.readySecrets(in: vm.draftKey, requestID: request.decisionID, kind: .value).isEmpty)
+        XCTAssertTrue(vm.secretStore.readySecrets(in: vm.draftKey, requestID: "old", kind: .value).isEmpty)
     }
 
     func testAChipAloneCanBeSentAndAReferenceStaysAReference() async throws {
@@ -111,10 +102,7 @@ final class ComposerSecretFlowTests: XCTestCase {
         let sent = await vm.sendDraft()
         XCTAssertTrue(sent)
         XCTAssertEqual(client.sent, ["op://Work/DB/password"])
-    }
-
-    func testAChipAloneOffersSendDuringARun() async throws {
-        let vm = try await loadedViewModel()
+        // During a run too.
         XCTAssertTrue(vm.trailingControlInput.draftIsEmpty)
         vm.secretStore.add(name: "DB", value: "hunter2hunter2", to: vm.draftKey)
         XCTAssertFalse(vm.trailingControlInput.draftIsEmpty, "an empty draft would show Stop")
@@ -145,6 +133,12 @@ final class ComposerSecretFlowTests: XCTestCase {
         vm.draftText = "예전 글"
         vm.cancelEditingQueuedMessage()
         XCTAssertEqual(vm.draftText, "")
+        // Also a reference inside the text.
+        vm.beginEditingQueuedMessage(OutboxMessageEntry(id: "q2", threadID: "thr-ios-scaffold", text: "Use vault:NPM_TOKEN to publish"))
+        XCTAssertEqual(vm.draftText, "Use NPM_TOKEN to publish")
+        XCTAssertEqual(vm.preparedSecretText("Use NPM_TOKEN to ship"), "Use NPM_TOKEN to ship\n\nvault:NPM_TOKEN")
+        XCTAssertEqual(vm.preparedSecretText("vault:NPM_TOKEN"), "vault:NPM_TOKEN")
+        vm.cancelEditingQueuedMessage()
     }
 
     func testKeepPrivateMovesATypedKeyIntoAChip() async throws {
@@ -194,8 +188,7 @@ final class ComposerSecretFlowTests: XCTestCase {
         XCTAssertEqual(vm.handlePastedText(key, selectionLength: 0), .attached)
         XCTAssertEqual(SecretRequestDraftStore.shared.form(scope: vm.draftKey, requestID: "r1").value, key)
         XCTAssertEqual(ComposerSecretState.shared.requestedSheet, vm.secretRouteKey("r1"))
-        XCTAssertTrue(vm.composerSecretChips.isEmpty)
-        XCTAssertTrue(client.answers.isEmpty)
+        XCTAssertTrue(vm.composerSecretChips.isEmpty && client.answers.isEmpty)
         ComposerSecretState.shared.requestedSheet = nil
     }
 
@@ -204,9 +197,7 @@ final class ComposerSecretFlowTests: XCTestCase {
         let card = try XCTUnwrap(ThreadPendingRequests.secretRequests(in: vm.messages).first)
         await vm.checkSecretRoute(card)
         XCTAssertEqual(vm.handlePastedText("\(key) 는 스테이징용", selectionLength: 0), .replace("API_KEY 는 스테이징용"))
-        var form = SecretRequestForm()
-        form.value = "typed"
-        SecretRequestDraftStore.shared.setForm(form, scope: vm.draftKey, requestID: "r2")
+        SecretRequestDraftStore.shared.setForm(SecretRequestForm(value: "typed"), scope: vm.draftKey, requestID: "r2")
         XCTAssertEqual(vm.handlePastedText(key, selectionLength: 0), .attached)
         XCTAssertEqual(SecretRequestDraftStore.shared.form(scope: vm.draftKey, requestID: "r2").value, "typed")
         XCTAssertEqual(vm.composerSecretChips.count, 2)
@@ -218,23 +209,12 @@ final class ComposerSecretFlowTests: XCTestCase {
         let vm = try await loadedViewModel([card])
         let chip = vm.secretStore.add(name: "K", value: key, to: vm.draftKey)
         vm.secretStore.markDispatched([chip.id], in: vm.draftKey, openRequestIDs: [])
-        var form = SecretRequestForm()
-        form.value = key
-        form.readyID = chip.id
+        let form = SecretRequestForm(value: key, readyID: chip.id)
         SecretRequestDraftStore.shared.setForm(form, scope: vm.draftKey, requestID: "r3")
         let sent = await vm.secretFlow(for: card).send(form.submission(.value), saveAs: nil, seen: .notReported)
         XCTAssertTrue(sent)
         XCTAssertNil(vm.secretStore.readyValue(chip.id))
         XCTAssertTrue(vm.secretStore.readySecrets(in: vm.draftKey, requestID: "later", kind: .value).isEmpty)
-    }
-
-    func testAnEditKeepsReferencesInsideTheText() async throws {
-        let vm = try await loadedViewModel()
-        vm.beginEditingQueuedMessage(OutboxMessageEntry(id: "q2", threadID: "thr-ios-scaffold", text: "Use vault:NPM_TOKEN to publish"))
-        XCTAssertEqual(vm.draftText, "Use NPM_TOKEN to publish")
-        XCTAssertEqual(vm.preparedSecretText("Use NPM_TOKEN to ship"), "Use NPM_TOKEN to ship\n\nvault:NPM_TOKEN")
-        XCTAssertEqual(vm.preparedSecretText("vault:NPM_TOKEN"), "vault:NPM_TOKEN")
-        vm.cancelEditingQueuedMessage()
     }
 
     func testASideChatIsNotSentWithoutItsKey() async throws {
@@ -317,8 +297,7 @@ final class ComposerSecretFlowTests: XCTestCase {
 
     #if os(iOS)
     func testOnlySignInFieldsNameAContentType() {
-        XCTAssertNil(SecretInputKind.plain.contentType)
-        XCTAssertNil(SecretInputKind.number.contentType)
+        XCTAssertNil(SecretInputKind.plain.contentType ?? SecretInputKind.number.contentType)
         XCTAssertEqual(SecretInputKind.password.contentType, .password)
         XCTAssertEqual(SecretInputKind.username.contentType, .username)
         XCTAssertEqual(SecretInputKind.oneTimeCode.contentType, .oneTimeCode)
@@ -369,8 +348,7 @@ final class ComposerSecretFlowTests: XCTestCase {
                 XCTAssertEqual([hub, id], ["hub", "h"], "the name comes from this phone, not from the report")
                 XCTAssertFalse([.unverified, .directUnpinnedSas].contains(tier))
             case .intake(let intake):
-                XCTAssertTrue([.unverified, .directUnpinnedSas].contains(tier))
-                XCTAssertTrue(SecretRouteState.reported(intake).locksInput)
+                XCTAssertTrue([.unverified, .directUnpinnedSas].contains(tier) && SecretRouteState.reported(intake).locksInput)
             // A report alone never makes a route sealed. Only an offer that this phone checked does.
             case .notReported, .sealed, .offerRefused: XCTFail("\(tier)")
             }

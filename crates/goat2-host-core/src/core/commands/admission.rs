@@ -721,7 +721,7 @@ pub(super) async fn locked_admission<'a>(
     let remote_control = is_remote_control(host, &frame);
     let unlocked = remote_control
         || goat2_host_ports::core::command_lock::runs_off_the_command_lock(&frame)
-        || bot_writes::waits_for_actor(host, &frame)
+        || waits_for_answer(host, &frame)
         || crate::bot::commands::roster::publishes(host, &frame);
     let (guard, answered) = if alongside {
         // Not registered: the first call's entry stays the one repeats see.

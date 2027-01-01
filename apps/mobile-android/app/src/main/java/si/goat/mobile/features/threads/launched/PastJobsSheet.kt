@@ -107,7 +107,7 @@ internal fun ColumnScope.PastJobsSheetContent(
     state: PastJobsState, list: LazyListState, computerName: (environmentId: String) -> String?, onLoadMore: () -> Unit, onOpen: (ExternalJobItem) -> Unit, onClose: () -> Unit,
 ) = OnSheet {
     Column(Modifier.fillMaxWidth().fillMaxHeight(LAUNCHED_SHEET_HEIGHT)) {
-        GoatSheetHeader(stringResource(R.string.launched_past_title), onClose = onClose, closeContentDescription = stringResource(R.string.action_close))
+        GoatSheetHeader(stringResource(R.string.launched_past_title), onClose = onClose)
         LoadNearTheEnd(list, state.hasMore && !state.isLoading && !state.loadFailed, state.jobs.size, onLoadMore)
         if (state.jobs.isEmpty() && !state.hasMore) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

@@ -136,6 +136,13 @@ The plan was audited three times by a reviewer who did not write it (3 P1, then 
 `app` is `InstalledGoatApp` of `types.ts`, with `railPinned`, `sidebarPinned`, `sidebarItems`, `secretBindings` and
 `webhookBindings`.
 
+Since 2027-01-01 it also has `revision`. Every change of any app takes the next number, a removal included, and an app
+carries the one of its last change. The answers of `list` and `uninstall` carry the newest one, and `open` answers with
+`app` as it was when the page was opened. A window shows an answer about an app only when it knows of no later change, so
+the order in which answers arrive does not matter. An older host sends no number, and its answers count as they come.
+It does not name the rights of an opened page either, so there any change of the addresses loads the page again. The policy
+of a page holds the addresses its window was told by `open`, also when the app changes before the page is fetched.
+
 ## For authors of a bridge
 
 - The server speaks MCP over Streamable HTTP with `initialize`, and gets `Authorization: Bearer <secret>` with each request.
@@ -150,6 +157,13 @@ The plan was audited three times by a reviewer who did not write it (3 P1, then 
   and body with 409 `used_elsewhere`. A name of the webhook in the body makes it another request.
 - 200 means taken, with `repeated: true` when it was taken before. 401, 404 and 409 will not change by trying again. 429
   and 503 say in `Retry-After` when to try again.
+- A tool of any app can answer with pictures, as an image block of MCP or as a field that holds only a data URL. An agent
+  gets them as images, and a line about each where it was. GOAT looks at up to 6 pictures of one answer, PNG or JPEG of
+  up to 10 MB and 64 megapixels. From a server the 1 MiB of the whole answer comes first. GOAT makes a picture smaller
+  when a side is longer than 2000 pixels. After that one may have 3.7 MB, and all of them 5.5 MB. Instead of a picture
+  that is left out the agent reads the reason. An SVG stays in the text as it came.
+- The agent gets the pixels as GOAT encoded them. A photo that only its file says to turn arrives unturned. A text that is
+  JSON is written again when a picture was in it, and a bare number of more than 64 bits is rounded then.
 
 ## Active Branches/SHAs
 

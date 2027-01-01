@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -35,7 +36,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -52,9 +52,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.UUID
@@ -70,6 +67,7 @@ import si.goat.mobile.core.rpc.RPC_OUTCOME_UNKNOWN
 import si.goat.mobile.designsystem.components.GoatMenu
 import si.goat.mobile.designsystem.components.GoatMenuAction
 import si.goat.mobile.designsystem.components.GoatSelectionContainer
+import si.goat.mobile.designsystem.l10n.describedAs
 import si.goat.mobile.designsystem.l10n.firstLocale
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -516,34 +514,14 @@ private fun ThreadSelectTextSheet(
                 .fillMaxWidth()
                 .padding(bottom = 24.dp),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = stringResource(R.string.b33_select_text),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.foreground,
-                    modifier = Modifier.semantics { heading() },
-                )
-                TextButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-                ) {
-                    Text(stringResource(R.string.action_done), style = MaterialTheme.typography.labelLarge, color = colors.foreground)
-                }
-            }
+            GoatSheetHeader(stringResource(R.string.b33_select_text), onClose = onDismiss)
             HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
             GoatSelectionContainer(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 16.dp)
-                    .semantics { contentDescription = "Message text" },
+                    .describedAs(stringResource(R.string.label_message_text)),
             ) {
                 Text(text = text, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
             }
@@ -566,15 +544,7 @@ private fun ThreadSwitchBranchSheet(
         containerColor = colors.screen,
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(bottom = 20.dp)) {
-            Text(
-                text = stringResource(R.string.b23_branch_switch),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.foreground,
-                modifier = Modifier
-                    .padding(horizontal = 20.dp, vertical = 10.dp)
-                    .semantics { heading() },
-            )
+            GoatSheetHeader(stringResource(R.string.b23_branch_switch), onClose = onDismiss)
             HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
             branches.forEachIndexed { idx, branch ->
                 Row(

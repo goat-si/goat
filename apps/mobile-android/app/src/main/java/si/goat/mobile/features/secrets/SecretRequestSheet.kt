@@ -23,9 +23,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Shield
@@ -39,6 +41,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +52,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -100,7 +104,7 @@ internal fun SecretModalSheet(title: String, onDismiss: () -> Unit, content: @Co
         contentWindowInsets = { WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom) },
         properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn, shouldDismissOnBackPress = true),
     ) {
-        GoatSheetHeader(title = title)
+        GoatSheetHeader(title = title, onClose = onDismiss)
         content()
     }
 }
@@ -206,7 +210,8 @@ internal fun SecretRequestSheetContent(
 
         context.previewImageDataUrl?.let { SecretPagePreview(it) }
 
-        context.skip?.let { Text(text.skip(it, context.route.targetMachine), style = type.caption, color = colors.foregroundMuted) }
+        // The list of cards or the note below it says it already.
+        context.skip?.takeUnless { it == SecretVaultSkipReason.ACCOUNT_CHOICE && (flow.savedCards.isNotEmpty() || flow.cardsLookAlike) }?.let { Text(text.skip(it, context.route.targetMachine), style = type.caption, color = colors.foregroundMuted) }
 
         if (flow.hidesReferences && (context.choices.isNotEmpty() || request.providers.isNotEmpty() && draft.kind == InboxSecretKind.SECRET)) {
             Text(text.sealedNeedsTyping, style = type.caption, color = colors.foregroundMuted)
@@ -223,6 +228,16 @@ internal fun SecretRequestSheetContent(
                 }
             }
         }
+
+        if (flow.savedCards.isNotEmpty()) {
+            SecretChoiceGroup(text.savedCardsTitle) {
+                flow.savedCards.forEach { card ->
+                    SavedCardRow(card.name, selected = draft.savedCard?.id == card.id, enabled = fieldsEnabled) { draft.selectCard(card) }
+                }
+                SavedCardRow(text.anotherCard, selected = draft.savedCard == null, enabled = fieldsEnabled) { draft.selectCard(null) }
+            }
+        }
+        if (flow.cardsLookAlike) Text(text.cardsLookAlike, style = type.caption, color = colors.foregroundMuted)
 
         if (draft.kind == InboxSecretKind.SECRET && request.providers.isNotEmpty() && !context.inputLocked && !flow.hidesReferences) {
             val sources = listOf(InboxSecretProvider("", text.sourceValue)) + request.providers
@@ -338,7 +353,15 @@ private fun SecretFields(request: SecretRequestDescription, flow: SecretAnswerFl
                 onFocused = onFocused,
             )
         }
-        InboxSecretKind.CARD -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        InboxSecretKind.CARD -> if (draft.savedCard != null) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // The code of the next card starts hidden.
+            key(draft.savedCard?.id) {
+                GoatRecessedSecretField(
+                    draft.field("cvc"), text.cvc, enabled = enabled, keyboardType = KeyboardType.NumberPassword, showPaste = false, onFocused = onFocused,
+                )
+            }
+            Text(text.savedCardCode, style = GoatTheme.type.caption, color = GoatTheme.colors.foregroundMuted)
+        } else Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             GoatRecessedSecretField(
                 draft.field("number"), text.cardNumber, enabled = enabled, keyboardType = KeyboardType.NumberPassword,
                 imeAction = ImeAction.Next, onFocused = onFocused,
@@ -379,6 +402,8 @@ private fun SecretFlowMessages(flow: SecretAnswerFlow) {
         flow.notice == SecretFlowNotice.SEAL_CANCELLED -> text.sealCancelled
         flow.notice == SecretFlowNotice.SEAL_EXPIRED -> text.sealExpired
         flow.notice == SecretFlowNotice.SEAL_NOT_SENT -> text.sealNotSent
+        flow.notice == SecretFlowNotice.CARD_NOT_CONFIRMED -> text.cardNotConfirmed
+        flow.notice == SecretFlowNotice.CARD_GONE && flow.draft.savedCard == null -> text.cardGone
         flow.notice == SecretFlowNotice.SEAL_KEY_REPLACED -> text.sealKeyReplaced(flow.context.route.hubName)
         flow.draft.submission == SecretSubmission.NOT_SENT -> text.notSent
         else -> return
@@ -416,6 +441,25 @@ private fun SecretChoiceGroup(title: String, content: @Composable () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, style = GoatTheme.type.caption, color = GoatTheme.colors.foregroundMuted, modifier = Modifier.semantics { heading() })
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { content() }
+    }
+}
+
+/** The whole name on as many lines as it needs. Two cards can differ in their last digits only. */
+@Composable
+private fun SavedCardRow(name: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val colors = GoatTheme.colors
+    val shape = RoundedCornerShape(GoatRadius.Card)
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(shape).background(colors.card, shape)
+            .border(GoatLayout.BorderWidth, if (selected) colors.foreground else colors.border, shape)
+            .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .heightIn(min = GoatLayout.MinTouchTarget).padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(name, Modifier.weight(1f), style = GoatTheme.type.rowTitle, color = if (enabled) colors.foreground else colors.foregroundMuted)
+        // Its place stays free, so that a pick does not wrap the name anew.
+        Icon(Icons.Outlined.Check, contentDescription = null, tint = if (selected) colors.foreground else Color.Transparent, modifier = Modifier.size(18.dp))
     }
 }
 

@@ -1,6 +1,7 @@
 import { deriveThread, type HostState } from "../host/store.ts";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { handBackRequest } from "../browser/handoffCompletion.ts";
 import {
   clearDesktopExplicitHumanTakeover,
   noteExplicitBrowserTakeover,
@@ -54,18 +55,18 @@ export function runtimeTabIdForCard(card: Pick<PreviewCard, "tabId" | "runtimeTa
   if (!card.tabId) return null;
   if (card.tabId.startsWith("[")) return card.tabId;
   if (!card.threadId) return null;
-  return JSON.stringify([GOAT2_ENVIRONMENT_ID, card.threadId, null, card.tabId]);
-}
-
-export function isRealRuntimeTabId(id: string): boolean {
-  return !id.startsWith(CARD_TAKEOVER_PREFIX);
+  // The desktop app names a popup after the whole id of its opener: [..., "tab-1"]:popup:1.
+  const [, openerTabId, popupSuffix] = /^(.+?)(:popup:\d+)?$/.exec(card.tabId) ?? [];
+  return JSON.stringify([GOAT2_ENVIRONMENT_ID, card.threadId, null, openerTabId]) + (popupSuffix ?? "");
 }
 
 export function isBrowserCardTakenOver(
-  card: Pick<PreviewCard, "id" | "kind" | "tabId" | "threadId" | "target">,
+  card: Pick<PreviewCard, "id" | "kind" | "tabId" | "runtimeTabId" | "threadId" | "target" | "status">,
   explicitTakeovers: Readonly<Record<string, string>>,
 ): boolean {
   if (card.kind !== "browser") return false;
+  // An ended card without its own tab would match the other tabs of its thread.
+  if (card.status === "stopped" && runtimeTabIdForCard(card) === null) return false;
   const realTabIds = resolveBrowserRuntimeTabIds(card);
   if (realTabIds.length > 0) {
     return realTabIds.some((id) => Boolean(explicitTakeovers[id]));
@@ -169,8 +170,7 @@ export function resumeBrowserCard(
     noteExplicitBrowserTakeover(threadId, `${CARD_TAKEOVER_PREFIX}${card.id}`, false);
   }
   if (client && card.threadId && typeof client.getSnapshot === "function" && typeof client.command === "function") {
-    const threadView = client.getSnapshot().state.threads[card.threadId];
-    const openHandoff = deriveThread(threadView).openRequests.find((req) => req.kind === "handoff");
+    const openHandoff = handBackRequest(client.getSnapshot().state.threads[card.threadId]);
     if (openHandoff) {
       void Promise.resolve(
         client.command({

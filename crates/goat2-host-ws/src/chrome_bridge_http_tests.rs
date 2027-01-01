@@ -45,7 +45,9 @@ impl WsHost for StubWsHost {
     }
 }
 
-async fn spawn_test_server(dir: &Path) -> (String, InstallEnv, tokio::task::JoinHandle<()>) {
+pub(super) async fn spawn_test_server(
+    dir: &Path,
+) -> (String, InstallEnv, tokio::task::JoinHandle<()>) {
     let home_dir = dir.join("home");
     let data_dir = home_dir.join(".goat2");
     std::fs::create_dir_all(&data_dir).unwrap();
@@ -89,7 +91,7 @@ async fn spawn_test_server(dir: &Path) -> (String, InstallEnv, tokio::task::Join
     (format!("http://{addr}"), env, task)
 }
 
-async fn send_json(
+pub(super) async fn send_json(
     base: &str,
     method: Method,
     path: &str,
@@ -143,6 +145,16 @@ async fn rejects_missing_or_wrong_auth_with_no_store_before_body_read() {
     )
     .await;
     assert_eq!(status2, StatusCode::UNAUTHORIZED);
+
+    for (method, path) in [
+        (Method::POST, "download-extension"),
+        (Method::GET, "extension.zip"),
+    ] {
+        let path = format!("/api/browser/chrome-bridge/{path}");
+        let (status, headers, _) = send_json(&base, method, &path, None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store", "{path}");
+    }
     server.abort();
 }
 

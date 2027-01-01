@@ -60,6 +60,7 @@ import si.goat.mobile.R
 import si.goat.mobile.core.media.DirectDiskRichMediaHost
 import si.goat.mobile.core.media.HostCallResult
 import si.goat.mobile.core.media.MessageAttachmentRef
+import si.goat.mobile.designsystem.l10n.describedAs
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.RichContentSharing
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -416,7 +417,7 @@ private fun ThreadInlineVideoPlayerCard(
                                     fullscreenStartMs = pos
                                     fullscreenOpen = true
                                 }
-                                .semantics { contentDescription = "Open fullscreen video $displayName" },
+                                .describedAs(stringResource(R.string.label_open_video, displayName)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(

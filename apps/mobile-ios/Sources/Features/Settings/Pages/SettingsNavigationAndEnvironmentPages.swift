@@ -113,6 +113,7 @@ public struct SettingsEnvironmentControlsPage: View {
                 }
             }
         }
+        .settingsSkillDetailSheet(skillsModel)
         .task {
             await serverModel?.load()
         }

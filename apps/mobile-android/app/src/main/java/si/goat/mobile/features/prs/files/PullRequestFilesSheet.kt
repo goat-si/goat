@@ -36,12 +36,12 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.features.prs.data.PullRequestRoutes
 import si.goat.mobile.features.prs.data.PullRequestTarget
 import si.goat.mobile.features.prs.ui.PullRequestEmptyState
 import si.goat.mobile.features.prs.ui.PullRequestMenuButton
 import si.goat.mobile.features.prs.ui.PullRequestMenuItem
-import si.goat.mobile.features.prs.ui.PullRequestSheetHeader
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -114,11 +114,11 @@ internal fun PullRequestFilesSheetContent(
             .background(colors.card)
             .navigationBarsPadding(),
     ) {
-        PullRequestSheetHeader(
+        GoatSheetHeader(
             title = tr("Changed files"),
             subtitle = state.subtitle,
             onClose = onClose,
-            actions = {
+            trailing = {
                 FileFilterMenuButton(
                     hideTestFiles = state.hideTestFiles,
                     onToggle = onToggleHideTestFiles,

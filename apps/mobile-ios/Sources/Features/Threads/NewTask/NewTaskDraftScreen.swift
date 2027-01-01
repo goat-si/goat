@@ -303,7 +303,7 @@ public struct NewTaskDraftScreen: View {
                     subtitle: viewModel.isScratchDraft ? GoatL10n.sourceText("No project") : viewModel.project?.title,
                     width: ThreadHeaderLayout.titleWidth(
                         usableWidth: windowMetrics?.usableWidth ?? ThreadWindowMetrics.launchUsableWidth,
-                        actions: viewModel.canOpenFiles ? 3 : 2
+                        actions: ThreadHeaderCompactBudget.maxSlots
                     )
                 )
             }
@@ -312,12 +312,23 @@ public struct NewTaskDraftScreen: View {
         #endif
         ToolbarItem(placement: Self.filesToolbarPlacement) {
             HStack(spacing: ThreadHeaderCompactBudget.slotSpacing) {
-                headerButton("terminal", label: "Terminal", isMuted: true, action: showRequiresSavedThreadAlert)
-                    .accessibilityHint(GoatL10n.sourceText("Available after the first message"))
-                if viewModel.canOpenFiles {
-                    headerButton("folder", label: "Open files", action: openFiles).accessibilityIdentifier("new-task-files")
+                Menu {
+                    if viewModel.canOpenFiles {
+                        Button(action: openFiles) { Label(GoatL10n.sourceText("Open files"), systemImage: ThreadHeaderToolbar.symbol(for: .files(disabled: false))) }
+                            .accessibilityIdentifier("new-task-files")
+                    }
+                    Button(action: showRequiresSavedThreadAlert) { Label(GoatL10n.sourceText("Git"), systemImage: ThreadHeaderToolbar.symbol(for: .git)) }
+                } label: {
+                    headerIcon(ThreadHeaderToolbar.symbol(for: .threadActions))
                 }
-                headerButton(ThreadHeaderToolbar.symbol(for: .git), label: "Git", action: showRequiresSavedThreadAlert)
+                .buttonStyle(.plain)
+                .disabled(viewModel.isInteractionLocked)
+                .accessibilityLabel(GoatL10n.sourceText("More actions"))
+                .frame(width: ThreadHeaderCompactBudget.slotWidth)
+                Button(action: showRequiresSavedThreadAlert) { headerIcon("terminal", isMuted: true) }
+                    .buttonStyle(.plain)
+                    .disabled(viewModel.isInteractionLocked)
+                    .accessibilityLabel(GoatL10n.sourceText("Terminal"))
                     .accessibilityHint(GoatL10n.sourceText("Available after the first message"))
             }
             .padding(.horizontal, ThreadHeaderCompactBudget.clusterPadding)
@@ -325,17 +336,12 @@ public struct NewTaskDraftScreen: View {
         }
     }
 
-    private func headerButton(_ symbol: String, label: GoatL10nSourceText, isMuted: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 15.5, weight: .medium))
-                .foregroundStyle(palette.foreground.color.opacity(isMuted ? 0.35 : 1))
-                .frame(width: ThreadHeaderCompactBudget.slotWidth, height: GoatTokens.Layout.minTouchTarget)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(viewModel.isInteractionLocked)
-        .accessibilityLabel(GoatL10n.sourceText(label))
+    private func headerIcon(_ symbol: String, isMuted: Bool = false) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 15.5, weight: .medium))
+            .foregroundStyle(palette.foreground.color.opacity(isMuted ? 0.35 : 1))
+            .frame(width: ThreadHeaderCompactBudget.slotWidth, height: GoatTokens.Layout.minTouchTarget)
+            .contentShape(Rectangle())
     }
 
     private static var filesToolbarPlacement: ToolbarItemPlacement {

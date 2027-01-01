@@ -14,9 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddComment
-import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -76,8 +74,6 @@ internal fun ZipEntryPreviewScreen(
     var alertDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val (renderedMode, activeMode) = resolveAttachmentPresentation(kind, table != null, rendered)
-    val showSwitch = renderedMode == AttachmentRenderedMode.MARKDOWN ||
-        renderedMode == AttachmentRenderedMode.HTML
     val canOpenExternal = remember(context, entry.mimeType) {
         AttachmentFileViewer.canOpenInFileViewer(context, entry.mimeType)
     }
@@ -169,15 +165,6 @@ internal fun ZipEntryPreviewScreen(
             subtitle = subtitle,
             onBack = onBack,
             trailing = {
-                if (renderedMode != null && !showSwitch) {
-                    GoatHeaderCircleButton(
-                        icon = if (rendered) Icons.Outlined.Description else Icons.Outlined.Visibility,
-                        contentDescription = stringResource(
-                            if (rendered) R.string.files_show_source else R.string.files_show_preview,
-                        ),
-                        onClick = { rendered = !rendered },
-                    )
-                }
                 if (draftTarget != null) {
                     GoatHeaderCircleButton(
                         icon = Icons.Outlined.AddComment,
@@ -195,7 +182,7 @@ internal fun ZipEntryPreviewScreen(
             },
         )
 
-        if (showSwitch && textPreview != null) {
+        if (renderedMode != null && textPreview != null) {
             AttachmentModeSwitch(rendered = rendered, onChange = { rendered = it })
         }
 

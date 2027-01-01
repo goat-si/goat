@@ -26,13 +26,13 @@ impl Drop for FencedSessionsEnded {
     }
 }
 
-/// Call this before a link of the installation changes, and hold the result until it has. An error means that a host with
-/// such sessions could not end them. A host without them, or an older one that has no fence, is no reason to wait.
-pub fn end_fenced_sessions() -> Result<FencedSessionsEnded, String> {
+/// Call this before a link of the installation changes, and hold the result until it has. `home` is the home folder of
+/// the hosts that may protect the link. An error means that a host with such sessions could not end them. A host without
+/// them, or an older one that has no fence, is no reason to wait.
+pub fn end_fenced_sessions(home: Option<&Path>) -> Result<FencedSessionsEnded, String> {
     if !cfg!(target_os = "linux") {
         return Ok(FencedSessionsEnded::default());
     }
-    let home = goat2_engine_api::home::host_home();
     let folders = home.map(|home| DATA_FOLDERS.map(|name| home.join(name)));
     end_in(&folders.into_iter().flatten().collect::<Vec<_>>())
 }
@@ -74,4 +74,4 @@ fn ask(host: &HostJson, headers: &str) -> Option<u16> {
 
 #[cfg(test)]
 #[path = "end_sessions_tests.rs"]
-mod tests;
+pub(crate) mod tests;

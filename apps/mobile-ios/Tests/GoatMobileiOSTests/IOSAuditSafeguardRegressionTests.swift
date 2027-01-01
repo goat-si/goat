@@ -19,8 +19,8 @@ final class IOSAuditSafeguardRegressionTests: XCTestCase {
     func testTheCompactTitleKeepsRoomOnA390PointPhoneWithFourActions() {
         let width = ThreadHeaderLayout.titleWidth(usableWidth: 390, actions: 4)
         XCTAssertGreaterThanOrEqual(width, 120, "The old 100 + 56 per action rule left 66 pt for the title")
-        // Back 44, margins 32, gaps 16, and four 34 pt items 2 pt apart in their 16 pt glass chrome.
-        XCTAssertLessThanOrEqual(width + 44 + 32 + 16 + (4 * 34 + 3 * 2 + 16), 390)
+        // Back 44, margins 32, gaps 16, and the two 34 pt items the bar shows, 2 pt apart in their 16 pt glass chrome.
+        XCTAssertLessThanOrEqual(width + 44 + 32 + 16 + (2 * 34 + 2 + 16), 390)
     }
 
     // MARK: P0-15 / P2 copy

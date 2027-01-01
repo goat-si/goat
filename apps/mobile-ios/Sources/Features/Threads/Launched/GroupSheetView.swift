@@ -17,9 +17,9 @@ struct GroupSheetView<Row: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ThreadOrganizeSheetHeader(
+            GoatSheetHeader(
                 title: GoatThreadTitle.display(model.thread.title), subtitle: LaunchedText.summary(model.counts, language), subtitleLineLimit: 2,
-                closeLabel: GoatL10n.string(.actionClose, locale: language), onClose: onClose, action: markAllRead
+                onClose: onClose, action: markAllRead
             )
             filters
             threads
@@ -38,7 +38,7 @@ struct GroupSheetView<Row: View>: View {
         .padding(.bottom, 8)
     }
 
-    private var markAllRead: ThreadOrganizeSheetHeader.Action? {
+    private var markAllRead: GoatSheetHeader.Action? {
         guard model.counts.unread > 0 else { return nil }
         return .init(label: LaunchedText.markAllRead(language), systemImage: "envelope.open", isEnabled: model.canMarkAllRead, run: onMarkAllRead)
     }

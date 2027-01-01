@@ -53,6 +53,7 @@
   "previewSessions.stopAllSessionsHint": "Arrête les sessions actives de bureau et de navigateur",
   "previewSessions.stopEsc": "Arrêter · Esc",
   "previewSessions.stopped": "Arrêté",
+  "previewSessions.tabNumber": "Onglet {number}",
   "previewSessions.title": "Agents à l’écran",
   "previewSessions.unpin": "Désépingler",
   "previewSessions.unresolvedTarget": "Activité à l’écran",

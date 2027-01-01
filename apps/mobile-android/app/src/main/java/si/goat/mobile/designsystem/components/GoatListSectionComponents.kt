@@ -24,14 +24,16 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.R
+import si.goat.mobile.designsystem.l10n.describedAs
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
@@ -69,9 +71,9 @@ fun GoatListSectionHeader(
                         onClickLabel = accessibilityHint,
                         onClick = onToggle!!,
                     )
+                    .describedAs(state = stringResource(if (expanded == true) R.string.rich_details_expanded else R.string.rich_details_collapsed))
                     .semantics(mergeDescendants = true) {
                         accessibilityLabel?.let { contentDescription = it }
-                        stateDescription = if (expanded == true) "Expanded" else "Collapsed"
                     }
                     .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 0.dp)
             } else {

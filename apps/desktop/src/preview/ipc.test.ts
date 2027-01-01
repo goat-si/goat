@@ -55,7 +55,7 @@ describe("preview ipc security", () => {
   });
 
   it("validates payloads and refuses registering a foreign webContents", async () => {
-    const { invoke, setFromId } = setup();
+    const { manager, invoke, setFromId } = setup();
     const payloadError = { _tag: "PreviewIpcPayloadError" };
     await assert.rejects(invoke("desktop:preview-create-tab", { tabId: " padded " }), payloadError);
     await assert.rejects(invoke("desktop:preview-register-webview", { tabId: "t", webContentsId: 1.5 }), payloadError);
@@ -65,6 +65,12 @@ describe("preview ipc security", () => {
       partition: "persist:goat2-browser",
       webPreferences: "contextIsolation=true,sandbox=true,nodeIntegration=false",
     });
+    const takeovers: unknown[][] = [];
+    Object.assign(manager, { setExplicitHumanTakeover: async (...args: unknown[]) => void takeovers.push(args) });
+    for (const handedBack of [undefined, "yes", true]) {
+      await invoke("desktop:preview-set-explicit-human-takeover", { tabId: "t", active: false, handedBack });
+    }
+    assert.deepEqual(takeovers, [["t", false, false], ["t", false, false], ["t", false, true]]);
     const foreign = makeTestPreviewWebContents(43);
     setFromId((id) => (id === 43 ? foreign : null));
     await invoke("desktop:preview-create-tab", { tabId: "tab_1" });

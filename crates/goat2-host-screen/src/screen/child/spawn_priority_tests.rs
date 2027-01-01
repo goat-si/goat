@@ -20,7 +20,23 @@ async fn a_cell_runs_ten_below_the_spawning_thread_in_its_own_group() {
     };
     child.kill().await;
     assert_eq!(group, pid);
-    assert_eq!(priority, (host + 10).min(19));
+    assert_eq!(priority, (host + 10).min(19).max(host));
+}
+
+/// macOS goes one step below 19, to 20, and nice stops there from wherever this test runs. The test above has to hold
+/// there too.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_cell_starts_from_a_host_at_the_lowest_priority() {
+    let above = "a_cell_runs_ten_below_the_spawning_thread_in_its_own_group";
+    let mut lowest = std::process::Command::new("nice");
+    lowest
+        .args(["-n", "40"])
+        .arg(std::env::current_exe().unwrap())
+        .arg(above);
+    let run = lowest.output().unwrap();
+    let said = String::from_utf8_lossy(&run.stdout);
+    assert!(run.status.success() && said.contains("1 passed"), "{said}");
 }
 
 thread_local! {

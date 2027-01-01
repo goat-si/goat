@@ -1,9 +1,10 @@
 // The page scripts by id, for a host that names a script and an extension that runs its own copy of it.
 // No Node or bundler API here: whoever builds the catalog reads and hashes the files.
 
-/** Files of each script under page-scripts/. observe, paste_virtual and replace_field have their helper files in one scope around them. */
+/** Files of each script under page-scripts/. observe, canvas_focus, paste_virtual and replace_field have their helper files in one scope around them. */
 export const PAGE_SCRIPT_FILES: Readonly<Record<string, readonly string[]>> = {
   active_input_kind: ["active_input_kind.js"],
+  canvas_focus: ["parts/observe_fields.js", "parts/observe_names.js", "parts/secret_field.js", "parts/field_target.js", "canvas_focus.js"],
   card_frame: ["card_frame.js"],
   center_by_id: ["center_by_id.js"],
   challenge_probe: ["challenge_probe.js"],

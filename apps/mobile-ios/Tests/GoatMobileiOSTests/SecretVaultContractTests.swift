@@ -13,8 +13,7 @@ final class SecretVaultContractTests: XCTestCase {
     func testOlderHostHasNoVaultFieldsAndStaysUsable() throws {
         XCTAssertNil(SecretVaultDetails.parse(try json(#"{"kind":"secret","label":"npm token","reason":"Publish"}"#)))
         XCTAssertNil(SecretVaultDetails.parse(nil))
-        XCTAssertFalse(SecretVaultDetails(route: nil).locksInput)
-        XCTAssertFalse(SecretRouteState.notReported.locksInput)
+        XCTAssertFalse(SecretVaultDetails(route: nil).locksInput || SecretRouteState.notReported.locksInput)
     }
 
     func testEveryRouteKindMapsToItsTierAndLock() throws {
@@ -51,7 +50,7 @@ final class SecretVaultContractTests: XCTestCase {
           {"id":"sec_1","name":"Duplicate"},
           {"id":"two\nlines","name":"Bad id"},
           {"id":"sec_2","name":"Bad provider","provider":"-x"},
-          {"id":"sec_3"}, 7]}
+          {"id":"sec_3"}, {"id":"sec_4","name":"Damaged provider","provider":7}, {"id":"sec_5","name":"No provider","provider":null}, 7]}
         """#)))
         XCTAssertEqual(details.choices.map(\.id), ["sec_1", "op://Work/GitHub/password"])
         XCTAssertEqual(details.choices.map(\.provider), ["local_vault", "1password"])
@@ -140,6 +139,23 @@ final class SecretVaultContractTests: XCTestCase {
         XCTAssertEqual(hubOffered, .originMismatch, "trusting a hub does not settle two different sites")
         let failed = await store.check("failed", details: same) { throw GoatCoreError.transportBackpressure }
         XCTAssertEqual(failed, .failed)
+    }
+
+    func testSavedCardsAreTheOnesOfTheSiteThatCanBeToldApart() throws {
+        let start = String(repeating: "Work Visa ", count: 8), site = "https://shop.example"
+        func offered(_ names: [String], origin: String? = "https://shop.example") throws -> SavedCards {
+            let choices = names.enumerated().map { ["id": "sec_\($0)", "name": $1, "origin": site] }
+                + [["id": "op", "name": "Other vault", "origin": site, "provider": "1password"], ["id": "b", "name": "Other site", "origin": "https://b.example"], ["id": "c", "name": "No site"]]
+            let raw = LiveGoatCoreClientProjections.encodeJSON(["secretIntake": ["routeTrust": ["kind": "local"], "offer": ["meta": ["kind": "card"]], "vaultChoices": choices]])
+            return SavedCards(try LiveGoatCoreClient.parseSecretIntake(raw).choices, origin: origin)
+        }
+        let long = try offered([start + "1234", start + "5678"])
+        XCTAssertEqual(long.items.map(\.name), [start + "1234", start + "5678"])
+        XCTAssertFalse(long.lookAlike)
+        let alike = try offered(["Work Visa", "Home  Visa", "Home Ｖisa", "Travel", "Travel\u{FE0E}", "업무 카드", "업무 카드\u{2800}", "\u{3164}", "\u{2800}", String(repeating: "x", count: 129)])
+        XCTAssertEqual(alike.items.map(\.name), ["Work Visa"])
+        XCTAssertTrue(alike.lookAlike)
+        XCTAssertEqual(try offered(["Work Visa"], origin: nil), SavedCards())
     }
 
     func testChoiceAnswerIsAReferenceWithoutAnyValue() throws {

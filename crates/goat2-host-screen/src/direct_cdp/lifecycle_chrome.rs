@@ -283,10 +283,7 @@ fn parse_tab_summary(val: &Value) -> Result<ExternalTabSummary, LifecycleError> 
             .get("discarded")
             .and_then(Value::as_bool)
             .unwrap_or(false),
-        window_minimized: tab
-            .get("windowMinimized")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        window_minimized: tab.get("windowMinimized").and_then(Value::as_bool),
         group_id: tab.get("groupId").and_then(Value::as_i64),
         agent_owned: tab
             .get("agentOwned")

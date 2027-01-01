@@ -11,6 +11,10 @@
 //! path here through one line below. A module that also has a part here (a router and a host half, or
 //! tests that need the facade) is a local `pub mod` holding both.
 
+// Linked so its isolation runs before the tests.
+#[cfg(test)]
+use goat2_host_testkit as _;
+
 pub use goat2_host_bot::bot;
 pub use goat2_host_cli::{cli, connect};
 pub use goat2_host_cloud::cloud;

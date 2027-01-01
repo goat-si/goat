@@ -203,7 +203,7 @@ async fn a_superseded_prompt_never_splits_text_that_arrived_after_its_answer_on_
         .turn
         .as_mut()
         .expect("turn")
-        .note_prompt_response_by_rpc_id("7", true);
+        .note_prompt_response_by_rpc_id("7", PromptAnswer::Succeeded);
     session_update(&shared, text_chunk(" And the third."));
     assert!(!shared.settle("turn-1", 2, Ok(json!({"stopReason": "end_turn"}))));
     assert!(assistant_messages(&drain(&mut rx)).is_empty());
@@ -759,7 +759,7 @@ async fn a_quota_notice_after_a_superseded_prompts_answer_leaves_its_steer_compl
         .turn
         .as_mut()
         .expect("turn")
-        .note_prompt_response_by_rpc_id("7", true);
+        .note_prompt_response_by_rpc_id("7", PromptAnswer::Succeeded);
     session_update(
         &shared,
         message("step-2", "\n⚠ Individual quota reached. Resets in 2h.\n"),

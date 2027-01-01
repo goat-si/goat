@@ -243,6 +243,8 @@ public struct PhotoAttachmentPickerView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             headerBar
+                .padding(.horizontal, -GoatTokens.Layout.screenHorizontalPadding)
+                .padding(.top, -GoatTokens.Layout.screenHorizontalPadding)
 
             if !stripState.isEmpty || stripState.lastError != nil {
                 PhotoAttachmentDraftStripView(
@@ -323,31 +325,12 @@ public struct PhotoAttachmentPickerView: View {
     }
 
     private var headerBar: some View {
-        HStack(spacing: 10) {
-            Text(allowsVideos ? GoatL10n.sourceText("Attach media", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)) : GoatL10n.sourceText("Attach photos", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
-                .font(GoatTokens.Typography.headerTitle)
-                .foregroundStyle(palette.foreground.color)
-
-            if totalStagedCount > 0 {
-                Text("\(totalStagedCount) / \(limits.maxAttachments)")
-                    .font(GoatTokens.Typography.badge)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .goatTabularDigits()
-            }
-
-            Spacer()
-
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(palette.icon.color)
-                    .goatMinTouchTarget()
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(GoatL10n.sourceText("Close photo picker", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
-        }
+        let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        return GoatSheetHeader(
+            title: allowsVideos ? GoatL10n.sourceText("Attach media", locale: language) : GoatL10n.sourceText("Attach photos", locale: language),
+            subtitle: totalStagedCount > 0 ? "\(totalStagedCount) / \(limits.maxAttachments)" : nil,
+            closeLabel: GoatL10n.sourceText("Close photo picker", locale: language), onClose: { dismiss() }
+        )
     }
 
     private var sourceActionsCard: some View {

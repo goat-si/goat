@@ -9,15 +9,16 @@ import { closeThreadRightPanelTab } from "./rightPanelControls.ts";
 
 export const isContentSurface = (surface: RightPanelSurface): surface is ContentSurface => isContentKind(surface.kind);
 
-export function ContentPanelSurface({ surface, panelId, threadId, closesPane }: {
+export function ContentPanelSurface({ surface, panelId, threadId, visible, closesPane }: {
   readonly surface: ContentSurface;
   readonly panelId: string;
   readonly threadId: string | null;
+  readonly visible: boolean;
   /** The panel is the whole pane and this is its only tab, so the artifact offers to close it. */
   readonly closesPane: boolean;
 }) {
   if (surface.kind === "media") return <MediaPanelSurface threadId={surface.threadId} attachmentId={surface.attachmentId} />;
-  if (surface.kind === "goat-app") return appsOffered() && <GoatAppDockSurface appId={surface.appId} title={surface.title} threadId={threadId} />;
+  if (surface.kind === "goat-app") return appsOffered() && <GoatAppDockSurface appId={surface.appId} title={surface.title} panelId={panelId} visible={visible} />;
   return <ArtifactPanelSurface panelId={panelId} artifactId={surface.artifactId} machine={surface.machine} version={surface.version} openedAt={surface.openedAt}
     onClose={closesPane ? () => { closeThreadRightPanelTab(threadId); } : undefined} />;
 }

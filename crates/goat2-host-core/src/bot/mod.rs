@@ -143,16 +143,17 @@ pub fn input_mode(
 }
 
 /// Hook (accept, after the input is on disk): a person's message to a bot starts its guard, whose
-/// wait lines follow the language of the message ([receipt_lang]).
+/// wait lines follow the language of the message ([receipt_lang]). seq is where the input stands in the log.
 pub(crate) fn input_accepted(
     host: &Host,
     card: &ThreadCard,
     input: &InputId,
+    seq: u64,
     from: &InputSource,
     text: &str,
 ) {
     host.bot_runtime()
-        .input_accepted(host, card, input, from, text)
+        .input_accepted(host, card, input, seq, from, text)
 }
 
 /// Hook (the MCP router's brain fence for every non-read tool, and the write fence of a bot run):

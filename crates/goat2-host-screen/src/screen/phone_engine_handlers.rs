@@ -235,10 +235,11 @@ impl Goat2PhoneEngine {
         } else {
             None
         };
-        let read = self
-            .adapter
-            .observe_with_options(Self::command_target(binding), &options);
-        let receipt = super::budget::with_read_budget(ctx, read).await;
+        let receipt = super::budget::with_read_budget(ctx, || {
+            self.adapter
+                .observe_with_options(Self::command_target(binding), &options)
+        })
+        .await;
         let curtain_after = self.adapter.privacy_curtain().snapshot(&binding.device_id);
         if receipt.verdict != CommandVerdict::Confirmed
             && matches!(

@@ -156,46 +156,34 @@ impl Drop for ChildProcess {
 }
 
 #[test]
-fn multistep_inputs_validate_before_the_preliminary_click() {
-    let mut p = ChildProcess::new();
-    p.cell("multi-invalid", r#"return await (async () => {
-      const tab = await screen.tab();
-      for (const attempt of [
-        () => tab.press('bogus+Enter','button'), () => tab.press(42,'button'), () => tab.press('Enter','button',{verify:'yes'}),
-        () => tab.fillLogin(null,'button'), () => tab.fillCard('', 'button'),
-        () => tab.fillOneTimeCode({},'button'), () => tab.fillSecret('button', null),
-        () => tab.press('x'.repeat(70000),'button'), () => tab.fillLogin('x'.repeat(70000),'button')
-      ]) {
-        try { await attempt(); return false; } catch (e) { if (e.code !== 'invalid_argument' || e.nothingSent !== true) return false; }
-      }
-      return true;
-    })()"#);
-    let reference = target_ref("tab", "one");
-    p.reply_to_bind("multi-invalid", &reference);
-    let result = p.next_work();
-    assert_eq!(result["t"], "result", "unexpected frame: {result}");
-    assert_eq!(result["value"], true, "{result}");
-}
-
-#[test]
-fn implicit_observation_input_options_validate_before_read() {
-    let mut p = ChildProcess::new();
-    p.cell("implicit-invalid", r#"return await (async () => {
-      const app = await screen.app();
-      for (const attempt of [() => app.press('bad+Enter','Apply'), () => app.type(null,'Apply'),
-        () => app.type('x','Apply',{send:'yes'}), () => app.scroll('Apply','sideways'),
-        () => app.setValue('Apply',42), () => app.drag('Apply','Other',{verify:'yes'}),
-        () => app.selectText('Apply','x',{occurrence:-1}), () => app.click('Apply',{verify:'yes'}),
-        () => app.type('x'.repeat(70000),'Apply'), () => app.setValue('Apply','x'.repeat(70000))]) {
-        try { await attempt(); return false; } catch (e) { if (e.code !== 'invalid_argument' || !e.nothingSent) return false; }
-      }
-      return true;
-    })()"#);
-    let reference = target_ref("app", "one");
-    p.reply_to_bind("implicit-invalid", &reference);
-    let result = p.next_work();
-    assert_eq!(result["t"], "result", "unexpected frame: {result}");
-    assert_eq!(result["value"], true, "{result}");
+fn inputs_of_several_calls_validate_before_the_first_one() {
+    for (kind, attempts) in [
+        (
+            "tab",
+            r#"
+        () => target.press('bogus+Enter','button'), () => target.press(42,'button'), () => target.press('Enter','button',{verify:'yes'}),
+        () => target.fillLogin(null,'button'), () => target.fillCard('', 'button'),
+        () => target.fillOneTimeCode({},'button'), () => target.fillSecret('button', null),
+        () => target.fillLogin('x'.repeat(70000),'button')"#,
+        ),
+        (
+            "app",
+            r#"
+        () => target.press('bad+Enter','Apply'), () => target.type(null,'Apply'),
+        () => target.type('x','Apply',{send:'yes'}), () => target.scroll('Apply','sideways'),
+        () => target.setValue('Apply',42), () => target.drag('Apply','Other',{verify:'yes'}),
+        () => target.selectText('Apply','x',{occurrence:-1}), () => target.click('Apply',{verify:'yes'}),
+        () => target.type('x'.repeat(70000),'Apply'), () => target.setValue('Apply','x'.repeat(70000))"#,
+        ),
+    ] {
+        let mut p = ChildProcess::new();
+        let code = format!(
+            "const target = await screen.{kind}(); const codes = []; for (const attempt of [{attempts}]) codes.push(await (async () => attempt())().then(() => 'sent', (e) => e.nothingSent === true && e.code)); return codes.length > 7 && codes.every((code) => code === 'invalid_argument');"
+        );
+        p.cell(kind, &code);
+        p.reply_to_bind(kind, &target_ref(kind, "one"));
+        assert_eq!(p.next_work()["value"], true, "{kind}");
+    }
 }
 
 #[test]
@@ -204,7 +192,7 @@ fn preliminary_click_respects_remaining_call_and_argument_limits() {
         (
             "remaining",
             json!({"callsPerCell":2}),
-            "tab.press('Enter','button')",
+            "tab.fillCard('secret','button')",
         ),
         (
             "bytes",
@@ -230,7 +218,6 @@ fn preliminary_click_respects_remaining_call_and_argument_limits() {
 #[test]
 fn multistep_inputs_report_prior_click_when_final_step_is_refused() {
     for (name, method, expression, observed) in [
-        ("press", "press_key", "tab.press('Enter','button')", false),
         (
             "login",
             "tab_fill_login",
@@ -328,58 +315,68 @@ fn implicit_observation_followed_by_input_failure_preserves_unsent_error_code() 
     assert_eq!(res2["value"]["nothingSent"], true, "{res2}");
 }
 
+/// Review P1 (G30 r1): the same failure bound to a top-level const (still uninitialized when the
+/// fill throws) keeps its unknown_outcome receipt while the cell's bindings are saved.
 #[test]
 fn uncaught_multistep_error_keeps_possible_effect_and_call_ids() {
-    let mut p = ChildProcess::new();
-    p.cell(
-        "uncaught-multi",
-        "const tab = await screen.tab(); return await tab.press('Enter','button')",
-    );
-    let reference = target_ref("tab", "one");
-    p.reply_to_bind("uncaught-multi", &reference);
-    let click = p.next_work();
-    p.send(
-        json!({"t":"reply","cellId":"uncaught-multi","callId":click["callId"],"result":{"v":{}}}),
-    );
-    let press = p.next_work();
-    p.send(json!({"t":"reply","cellId":"uncaught-multi","callId":press["callId"],"error":{"code":"refused","effectStarted":false}}));
-    let result = p.next_work();
-    assert_eq!(result["status"], "failed", "{result}");
-    assert_eq!(result["error"]["code"], "unknown_outcome", "{result}");
-    assert_eq!(result["error"]["nothingSent"], false, "{result}");
-    assert_eq!(
-        result["error"]["detail"]["dispatchedCallIds"],
-        json!([click["callId"], press["callId"]]),
-        "{result}"
-    );
+    for (cell, code) in [
+        ("multi", "return await tab.fillCard('secret','button')"),
+        (
+            "const",
+            "const r = await tab.fillCard('secret','button'); return r",
+        ),
+    ] {
+        let mut p = ChildProcess::new();
+        p.cell(cell, &format!("const tab = await screen.tab(); {code}"));
+        p.reply_to_bind(cell, &target_ref("tab", "one"));
+        let click = p.next_work();
+        answer(&mut p, cell, &click, json!({"result":{"v":{}}}));
+        let fill = p.next_work();
+        let refused = json!({"error":{"code":"refused","effectStarted":false}});
+        answer(&mut p, cell, &fill, refused);
+        let result = p.next_work();
+        assert_eq!(result["status"], "failed", "{result}");
+        assert_eq!(result["error"]["code"], "unknown_outcome", "{result}");
+        assert_eq!(result["error"]["nothingSent"], false, "{result}");
+        let ids = json!([click["callId"], fill["callId"]]);
+        assert_eq!(result["error"]["detail"]["dispatchedCallIds"], ids);
+    }
 }
 
-/// Review P1 (G30 r1): the same failure bound to a top-level const (still uninitialized when the
-/// press throws) keeps its unknown_outcome receipt while the cell's bindings are saved.
 #[test]
-fn uncaught_error_bound_to_an_uninitialized_const_keeps_its_receipt() {
+fn extract_keeps_only_what_the_masked_row_still_shows() {
     let mut p = ChildProcess::new();
-    p.cell(
-        "uncaught-const",
-        "const tab = await screen.tab(); const r = await tab.press('Enter','button'); return r",
+    let code = r##"const tab = await screen.tab();
+      const bad = [{}, {rows:' '}, {rows:'tr',maxRows:201}, {rows:'tr',fields:{'__proto__x':'td'}}, {rows:'tr',fields:{a:{get:'value'}}}, {rows:'tr',row:'x'}];
+      const refused = await Promise.all(bad.map((options) => tab.extract(options).catch((e) => e.nothingSent && e.code)));
+      const read = await tab.extract({ rows: 'tr', fields: { kind: 'td', key: 'td + td', link: { selector: 'a', get: 'href' }, none: 'i' } });
+      const cut = await tab.extract({ rows: 'tr' }).catch((e) => e.code);
+      const list = { rows: 'li', fields: { t: {} }, in: '#box', waitMs: 0 };
+      const first = await tab.collect({ ...list, maxRows: 3 });
+      return { refused, read, cut, first, rest: await tab.collect({ ...list, from: first }) };"##;
+    p.cell("extract", code);
+    p.reply_to_bind("extract", &target_ref("tab", "one"));
+    play(
+        &mut p,
+        "extract",
+        r##"[
+      ["tab_evaluate", {}, {"v":{"result":["ok",true,"[redacted]",[
+        [["Bearer\nopaqueTokenValue12345678","Bearer [redacted]"],["Bearer","opaqueTokenValue12345678","https://a.example/x",null],"b c a a"],
+        [["Name Ada"],["Name",false,null,null],"b a a a"]]]}}],
+      ["tab_evaluate", {}, {"v":{"truncated":true,"result":["ok",false,0,[]]}}],
+      ["tab_evaluate", {}, {"v":{"result":["ok",false,2,[[["A"],["A"],"b"],[["B"],["B"],"b"]],[120,600,true,0,true],0,"\n","p"]}}],
+      ["scroll", {"selector":"#box","deltaY":420}, {"v":{},"c":"confirmed"}],
+      ["tab_evaluate", {}, {"v":{"result":["ok",false,3,[[["C"],["C"],"b"]],[0,600,true,420,true],2,"\n","q"]}}],
+      ["tab_evaluate", {}, {"v":{"result":["ok",false,2,[[[],[null],"a"],[["C"],["C"],"b"]],[0,600,true,420,true],0,"\n","r"]}}],
+      ["scroll", {"selector":"#box","deltaY":300}, {"v":{},"c":"confirmed"}],
+      ["tab_evaluate", {}, {"v":{"result":["ok",false,2,[[["B"],["B"],"b"],[["D"],["D"],"b"]],[0,600,true,720,true],0,"\n","s"]}}],
+      ["scroll", {}, {"code":"user_in_control","effectStarted":false}]
+    ]"##,
     );
-    let reference = target_ref("tab", "one");
-    p.reply_to_bind("uncaught-const", &reference);
-    let click = p.next_work();
-    p.send(
-        json!({"t":"reply","cellId":"uncaught-const","callId":click["callId"],"result":{"v":{}}}),
-    );
-    let press = p.next_work();
-    p.send(json!({"t":"reply","cellId":"uncaught-const","callId":press["callId"],"error":{"code":"refused","effectStarted":false}}));
-    let result = p.next_work();
-    assert_eq!(result["status"], "failed", "{result}");
-    assert_eq!(result["error"]["code"], "unknown_outcome", "{result}");
-    assert_eq!(result["error"]["nothingSent"], false, "{result}");
-    assert_eq!(
-        result["error"]["detail"]["dispatchedCallIds"],
-        json!([click["callId"], press["callId"]]),
-        "{result}"
-    );
+    let expected = json!({"refused": vec!["invalid_argument"; 6], "cut": "unknown_outcome", "first": {"rows":[{"t":"A"},{"t":"B"},{"t":"C"}],"stopped":"max_rows","scrolls":1},
+        "rest": {"rows":[{"t":"A"},{"t":"B"},{"t":"C"},{"t":"D"}],"stopped":"user_in_control","scrolls":1}, "read": {"total":null,"truncated":true,"withheld":2,"rows":[
+        {"kind":"Bearer","key":null,"link":"https://a.example/x","none":null},{"kind":"Name","key":null,"link":null,"none":null}]}});
+    assert_eq!(p.next_work()["value"], expected);
 }
 
 #[test]
@@ -635,7 +632,7 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
             r#"return await (async () => {{
             const target = await screen.{kind}();
             const obs = await target.observe();
-            const known = new Set(('observe click hover type paste press scroll setValue drag waitFor verify rightClick selectText selectOption findText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator emulate network wsFrames analyze waitForFunction waitForResponse pdf exportHar route unroute getByText getByLabel getByPlaceholder getByTestId annotatedScreenshot setViewport clearStorage batch').split(' '));
+            const known = new Set(('observe click hover type paste extract collect press scroll setValue drag waitFor verify rightClick selectText selectOption findText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator emulate network wsFrames analyze waitForFunction waitForResponse pdf exportHar route unroute getByText getByLabel getByPlaceholder getByTestId annotatedScreenshot setViewport clearStorage batch').split(' '));
             if (Object.keys(target).some((key) => typeof target[key] === 'function' && !known.has(key))) return false;
             for (const bad of [undefined, 0, {{mode:'bogus'}}, {{name:''}}, {{role:undefined}}, {{}}, true, false, [], '', null, Symbol('x'), () => 1, {{...obs.ref(1)}}]) {{
                 for (const call of [() => target.click(bad), () => target.setValue(bad, 'x'),
@@ -966,8 +963,7 @@ fn v1_tab_and_low_level_calling_forms_keep_their_wire_forms() {
         ("click", json!({"selector":"#submit","count":2})),
         ("click", json!({"selector":"#submit"})),
         ("press_key", json!({"key":"Enter"})),
-        ("click", json!({"selector":"#name","continues":true})),
-        ("press_key", json!({"key":"Enter"})),
+        ("press_key", json!({"key":"Enter","selector":"#name"})),
         ("wait_for", json!({"text":"Saved","timeoutMs":50})),
         ("scroll", json!({"deltaY":120})),
         ("click", json!({"selector":"button"})),
@@ -1100,10 +1096,9 @@ fn v1_tab_legacy_point_and_screenshot_point_retirement() {
             json!({"point":{"coordinateSpace":"screenshot","observationId":"obs","regionId":"region","x":40,"y":50}}),
         ),
         (
-            "click",
-            json!({"continues":true,"point":{"coordinateSpace":"screenshot","observationId":"obs","regionId":"region","x":20,"y":30}}),
+            "press_key",
+            json!({"key":"Enter","point":{"coordinateSpace":"screenshot","observationId":"obs","regionId":"region","x":20,"y":30}}),
         ),
-        ("press_key", json!({"key":"Enter"})),
     ];
     answer_exactly(&mut p, "v1-points", &reference, calls);
     play(&mut p, "v1-points", &seen);
@@ -1802,10 +1797,9 @@ fn tab_semantic_locators_survive_screenshot_and_cap_and_preserve_w1a_and_hardeni
       ["tab_paste", {"selector":"#note >> nth=0","text":"<b>x</b>","html":true}, {"v":{},"c":"confirmed"}],
       ["tab_paste", {"text":"y"}, {"v":{},"c":"confirmed"}],
       ["select", {"selector":".size >> nth=1","value":"L"}, {"v":{},"c":"confirmed"}],
-      ["click", {"selector":"#note"}, {"v":{},"c":"confirmed"}],
-      ["press_key", {"key":"Enter"}, {"v":{},"c":"confirmed"}],
+      ["press_key", {"key":"Enter","selector":"#note"}, {"v":{},"c":"confirmed"}],
       ["tab_evaluate", {}, {"v":{"result":{"status":"ok","count":1}}}],
-      ["tab_evaluate", {}, {"v":{"result":{"status":"ok","text":"Buy milk"}}}],
+      ["tab_evaluate", {}, {"v":{"result":{"status":"ok","text":["Buy milk\n Cookie: [REDACTED]\nBearer\nabc\nCard\n4\n5\nOrder 45 is done","\n","Buy milk Cookie: sid=1 Bearer [REDACTED] Card [REDACTED] Order 45 is done"]}}}],
       ["observe", {}, OBS-CAP],
       ["tab_evaluate", {}, {"v":{"result":{"status":"ok","selector":"html > :nth-child(2) > :nth-child(99)"}}}],
       ["click", {"selector":"html > :nth-child(2) > :nth-child(99)"}, {"v":{},"c":"confirmed"}],
@@ -1833,7 +1827,7 @@ fn tab_semantic_locators_survive_screenshot_and_cap_and_preserve_w1a_and_hardeni
             "firstText": "Add to cart",
             "allOk": true,
             "cut": [false, "string", false, "invalid_argument", "invalid_argument"],
-            "todo": [1, "Buy milk"],
+            "todo": [1, "Buy milk [REDACTED] Order 45 is done"],
             "refusedOk": true,
             "optIns": [true, true, true],
         })
@@ -1877,8 +1871,8 @@ fn a_locator_waits_for_its_element_and_refuses_several() {
         cell,
         r##"[
           ["tab_evaluate", {}, {"v":{"result":{"status":"missing"}}}],
-          ["tab_evaluate", {}, {"v":{"result":{"status":"ok","text":"Ready"}}}],
-          ["tab_evaluate", {}, {"v":{"result":{"status":"ambiguous","count":7,"candidates":[{"role":"row","name":"Row 1"},{"role":"X\\n!","name":""}]}}}],
+          ["tab_evaluate", {}, {"v":{"result":{"status":"ok","text":["Ready"]}}}],
+          ["tab_evaluate", {}, {"v":{"result":{"status":"ambiguous","count":7,"candidates":[{"role":"row","name":["Row 1"]},{"role":"X\\n!","name":[]}]}}}],
           ["click", {"selector":".row >> nth=0"}, {"v":{},"c":"confirmed"}],
           ["click", {"selector":"ul li >> nth=-1"}, {"v":{},"c":"confirmed"}],
           ["click", {"selector":"role=button >> nth=0"}, {"v":{},"c":"confirmed"}],

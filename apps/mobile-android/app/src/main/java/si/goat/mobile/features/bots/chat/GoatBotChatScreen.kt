@@ -1,5 +1,8 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.designsystem.components.GoatMenuAction
+import si.goat.mobile.designsystem.components.GoatMenu
+import androidx.compose.material.icons.rounded.MoreHoriz
 import si.goat.mobile.features.adaptive.composerSlotHidden
 import si.goat.mobile.designsystem.components.dismissKeyboardOnChatTouch
 import si.goat.mobile.designsystem.components.hideKeyboardOnTap
@@ -29,10 +32,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.Add
@@ -52,7 +53,6 @@ import androidx.compose.runtime.key
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.semantics.Role
@@ -610,61 +610,24 @@ private fun GoatBotChatHeader(
                     }
                 }
             }
-            if (visibility.showNewChat) {
-                Box(
-                    modifier = Modifier
-                        .size(GoatTokens.MinTouchTarget)
-                        .alpha(if (switchingChat) 0.5f else 1f)
-                        .clickable(enabled = !switchingChat, role = Role.Button, onClick = onNewChat)
-                        .semantics { contentDescription = newChat },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Surface(
-                        modifier = Modifier.size(36.dp),
-                        shape = CircleShape,
-                        color = colors.groupedCard,
-                        tonalElevation = 0.dp,
-                        shadowElevation = 0.dp,
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = null,
-                                tint = colors.foreground,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
+        }
+        val actions = listOfNotNull(
+            if (visibility.showNewChat) GoatMenuAction("new-chat", newChat, onNewChat, Icons.Rounded.Add, enabled = !switchingChat) else null,
+            if (visibility.showFind) GoatMenuAction("find", stringResource(R.string.w11f_find_in_chat), onOpenFind, Icons.Outlined.Search) else null,
+            if (visibility.showReopen) GoatMenuAction("reopen", reopenChat, onReopenChat, Icons.Outlined.History, enabled = !switchingChat) else null,
+        )
+        if (actions.isNotEmpty()) {
+            var menuOpen by remember { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
+                    Icon(
+                        imageVector = Icons.Rounded.MoreHoriz,
+                        contentDescription = stringResource(R.string.b34_more_actions),
+                        tint = colors.foreground,
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
-            }
-        }
-        if (visibility.showReopen) {
-            IconButton(
-                onClick = onReopenChat,
-                enabled = !switchingChat,
-                modifier = Modifier
-                    .size(GoatTokens.MinTouchTarget)
-                    .alpha(if (switchingChat) 0.5f else 1f),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.History,
-                    contentDescription = reopenChat,
-                    tint = colors.foreground,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-        }
-        if (visibility.showFind) {
-            IconButton(
-                onClick = onOpenFind,
-                modifier = Modifier.size(GoatTokens.MinTouchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Search,
-                    contentDescription = stringResource(R.string.w11f_find_in_chat),
-                    tint = colors.foreground,
-                    modifier = Modifier.size(20.dp),
-                )
+                GoatMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, items = actions)
             }
         }
     }

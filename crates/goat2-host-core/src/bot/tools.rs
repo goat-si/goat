@@ -88,6 +88,8 @@ pub async fn stop_running(host: &Host, bot: &BotProfile) -> Vec<goat2_contracts:
     let mut stopped = Vec::new();
     for card in &owned {
         let busy = card.active_run_id.is_some()
+            // A goal may be on its way into an idle session.
+            || host.runtime_of(&card.id).is_some_and(|rt| rt.session_alive)
             || matches!(
                 card.status,
                 ThreadStatus::Queued | ThreadStatus::Running | ThreadStatus::NeedsYou
@@ -111,18 +113,6 @@ pub async fn stop_running(host: &Host, bot: &BotProfile) -> Vec<goat2_contracts:
     let origins: HashSet<goat2_contracts::ThreadId> = owned.into_iter().map(|c| c.id).collect();
     enqueue_remote_cancels(host, &origins, &reason, StoppedBy::ToolsChanged);
     stopped
-}
-
-/// B-14: stops the idle sessions of `bot`'s work so the next run starts under its current skills.
-pub async fn retire_idle_sessions(host: &Host, bot: &BotProfile) {
-    let owned: Vec<ThreadCard> = (host.inner.store.cards().into_iter())
-        .filter(|c| owner(host, c).is_some_and(|b| b.bot_id == bot.bot_id))
-        .collect();
-    for card in owned {
-        if host.runtime_of(&card.id).is_some_and(|rt| rt.session_alive) {
-            let _ = host.stop_idle_session_for_workspace(&card.id).await;
-        }
-    }
 }
 
 /// Retire active and idle provider sessions when the owning bot's capabilities narrow.

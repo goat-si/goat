@@ -167,12 +167,9 @@ async fn unconfirmed_brain_refuses_promise_notice_and_child_fallback() {
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
     let thread = pool_main_bot(&host).session_thread_id;
-    goat2_host_bot::bot::guards::watch(
-        &host,
-        &thread,
-        &goat2_contracts::InputId::new("human"),
-        goat2_host_bot::bot::receipt_lang::ReceiptLang::En,
-    );
+    let lang = goat2_host_bot::bot::receipt_lang::ReceiptLang::En;
+    let human = goat2_contracts::InputId::new("human");
+    goat2_host_bot::bot::guards::watch(&host, &thread, &human, 1, lang);
     let run = goat2_contracts::RunId::new("test-run");
     host.append(
         &thread,

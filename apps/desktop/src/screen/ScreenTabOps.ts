@@ -5,10 +5,11 @@ import type {
   CdpLease,
   CdpProjected,
 } from "../preview/automation/AutomationPort.ts";
+import { isClipboardShortcut } from "../preview/automation/AutomationPort.ts";
 import { retryOnLadder } from "../preview/automation/ActionabilityRetry.ts";
 import { detectHtml5DragSource, executeDragSequence, parseDragTarget } from "./ScreenTabDrag.ts";
 import { clickTargetBlocked, scrollClearOfSticky } from "./ScreenTabClickTarget.ts";
-import { focusLost, readNodeCenter, resolveFieldNode, type LandingBlock, type TargetPoint } from "./ScreenTabInputLanding.ts";
+import { focusLost, readNodeCenter, resolveFieldNode, textSurface, canvasInput, surfaceNow, type CanvasInput, type LandingBlock, type TargetPoint } from "./ScreenTabInputLanding.ts";
 import { refuseSeveral, refuseWhileCovered, resolveObservedElementForChecked, resolveTargetNodeUntil, targetWaitEnd } from "./ScreenTabTargetWait.ts";
 import { serveEmulateOp } from "./ScreenTabEmulate.ts";
 import { settleCheckedClick } from "./ScreenTabCheckedClick.ts";
@@ -212,16 +213,18 @@ async function sendEffectStep(
   return failStep(state, answer.receipt.reason);
 }
 
-const typeInto = (lease: CdpLease, steps: StepState, id: string, text: string, inputKind: string) => dispatchRichTextSteps({
+const typeInto = async (lease: CdpLease, steps: StepState, id: string, text: string, inputKind: string | ScreenTabOutcome) => typeof inputKind !== "string" ? inputKind : dispatchRichTextSteps({
   text, primaryId: id, stepId: (s) => stepRequestId(id, s),
-  translateEnter: inputKind === "rich_editor" || inputKind === "native_textarea", translateTab: inputKind === "rich_editor",
+  translateEnter: inputKind === "rich_editor" || inputKind === "native_textarea", translateTab: inputKind === "rich_editor", keyPerCharacter: inputKind === "canvas",
   sendStep: (m, p, reqId) => sendEffectStep(lease, m, p, reqId, steps), receiptToOutcome });
 
 async function withLease(
   port: AutomationPort,
   tabRef: AgentTabRef,
   work: (lease: CdpLease) => Promise<ScreenTabOutcome>,
+  canvas?: CanvasInput,
 ): Promise<ScreenTabOutcome> {
+  if (canvas?.refusal) return canvas.refusal;
   const lease = await port.cdp(tabRef);
   if (isRefusal(lease)) return refused(lease.reason);
   try {
@@ -274,10 +277,10 @@ async function landOnTarget(
 }
 
 /** The click that puts the caret into a field before keys go out. Refused when the focus is elsewhere afterwards. */
-async function focusTarget(port: AutomationPort, lease: CdpLease, tabRef: AgentTabRef, target: ScreenTabTarget, id: string, state: StepState, node?: FieldNode, needsField = false): Promise<ScreenTabOutcome> {
+async function focusTarget(port: AutomationPort, lease: CdpLease, tabRef: AgentTabRef, target: ScreenTabTarget, id: string, state: StepState, node?: FieldNode, needsField = false, canvas?: CanvasInput): Promise<ScreenTabOutcome> {
   const pt = await landOnTarget(port, lease, tabRef, target, stepRequestId(id, "c0"), state, node);
   if ("kind" in pt) return pt;
-  const lost = (pin = false) => focusLost(port, tabRef, pt, node, needsField, id, pin);
+  const lost = async (pin = false) => canvas ? (pin ? null : canvas.lost()) : focusLost(port, tabRef, pt, node, needsField, id, pin);
   const missing = await lost(true);
   if (missing) return missing;
   const clicked = await clickAt(lease, pt, { button: "left", count: 1, modifiers: 0, id, stepPrefix: "c" }, state);
@@ -468,44 +471,44 @@ export async function serveExtendedTabOp(input: {
       if (rawTarget !== undefined && !target) return refused("params_not_allowed");
       const editTarget = target?.kind === "ref" ? target.elementRef : undefined;
       const edited = await refuseIfHumanEdited(port, tabRef, editTarget, id); if (edited) return edited;
-      const field = target && target.kind !== "point" ? await resolveFieldNode(port, tabRef, target) : { node: undefined };
+      const field = target ? await resolveFieldNode(port, tabRef, target) : { node: undefined };
       if ("kind" in field) return field;
-      const verifyTarget = field.node;
+      const canvas = field.node && await canvasInput(port, tabRef, field.node, text, id), verifyTarget = target?.kind === "point" && !canvas ? undefined : field.node;
       const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
       const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
       const steps = newSteps();
-      const inputKind = typeof port.classifyEditableInput === "function"
-        ? await port.classifyEditableInput(tabRef, verifyTarget?.backendNodeId, verifyTarget?.frameId !== undefined ? { frameId: verifyTarget.frameId } : undefined).then((r) => (isRefusal(r) ? "native_input" : r.kind)).catch(() => "native_input")
-        : "native_input";
       const outcome = await withLease(port, tabRef, async (lease) => {
         if (target) {
-          const clicked = await focusTarget(port, lease, tabRef, target, id, steps, verifyTarget);
+          const clicked = await focusTarget(port, lease, tabRef, target, id, steps, verifyTarget, false, canvas);
           if (clicked.kind !== "ok") return clicked;
         }
-        return typeInto(lease, steps, id, text, inputKind);
-      });
+        return typeInto(lease, steps, id, text, await surfaceNow(port, tabRef, verifyTarget, text, id, steps, canvas));
+      }, canvas);
       return noteFieldWrite(port, tabRef, editTarget, null, await finalizeDialogGuardedInputOutcome({ port, tabRef, op: "type_text", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) }));
     }
     case "press_key": {
       const key = request["key"];
       const modifiers = parseModifiers(request["modifiers"]);
       const rawTarget = request["target"];
-      const target = rawTarget === undefined ? undefined : parseTarget(rawTarget);
+      const target = parseTarget(rawTarget);
       if (typeof key !== "string" || key.length === 0 || key.length > 64 || modifiers === null || (rawTarget !== undefined && !target)) {
         return refused("params_not_allowed");
       }
+      const desc = keyDescriptor(key, modifiers);
+      // The lease refuses these as well, but only after the click.
+      if (isClipboardShortcut({ ...desc, windowsVirtualKeyCode: desc.vk, modifiers })) return refused("params_not_allowed");
       const field = target && target.kind !== "point" ? await resolveFieldNode(port, tabRef, target) : { node: undefined };
       if ("kind" in field) return field;
-      const verifyOpts = verifyTargetOpts(field.node, deadline, now);
+      // The focused element shows what a key does: it moves the caret or the focus.
+      const verifyOpts = verifyTargetOpts(undefined, deadline, now);
       const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
-      const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyOpts);
-      const desc = keyDescriptor(key, modifiers);
+      let before: Awaited<ReturnType<typeof captureActionSnapshot>> = null;
       const steps = newSteps();
       const outcome = await withLease(port, tabRef, async (lease) => {
-        if (target) {
-          const clicked = await focusTarget(port, lease, tabRef, target, id, steps, field.node);
-          if (clicked.kind !== "ok") return clicked;
-        }
+        const clicked = target ? await focusTarget(port, lease, tabRef, target, id, steps, field.node) : { kind: "ok" as const };
+        if (clicked.kind !== "ok") return clicked;
+        // What the click changed is not evidence of the key.
+        before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, { ...verifyOpts, settleMs: target ? POST_ACTION_SETTLE_MS : 0 });
         const command = editingCommand(key, modifiers);
         const keyParams = {
           key: desc.key,
@@ -515,8 +518,7 @@ export async function serveExtendedTabOp(input: {
         };
         const downParams = {
           ...keyParams,
-          type: command ? "rawKeyDown" : "keyDown",
-          ...(command ? { commands: [command] } : {}),
+          ...(command ? { type: "rawKeyDown", commands: [command] } : { type: "keyDown" }),
           ...(desc.text !== undefined ? { text: desc.text, unmodifiedText: desc.text } : {}),
         };
         const down = await sendEffectStep(lease, "Input.dispatchKeyEvent", downParams, id, steps);

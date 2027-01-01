@@ -5,6 +5,7 @@ import * as P from "../paper/parts.tsx";
 import { confirmWithDialogFallback } from "../confirmDialog.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { AppPermissionsPanel } from "./AppPermissionsPanel.tsx";
+import { APPS_PAGE } from "./appPages.ts";
 import { AppsCatalog } from "./AppsCatalog.tsx";
 import { GitHubImportModal } from "./GitHubImportModal.tsx";
 import { GoatAppFrame } from "./GoatAppFrame.tsx";
@@ -86,11 +87,20 @@ export function GoatAppsMode(props: GoatAppsModeProps) {
     <main className="goat-apps-well" data-goat-apps-mode="" aria-label={t("goatApps.nav")}>
       <GoatAppsTabBar openTabIds={snap.openTabIds} activeTabId={snap.activeTabId} installedById={installedById} />
 
-      {activeTabApp?.manifest.ui ? (
+      {activeTabApp ? (
         <div className="goat-apps-fulltab-stage" data-fulltab-stage={activeTabApp.manifest.id}>
           <GoatAppFrame
+            key={activeTabApp.manifest.id}
             app={activeTabApp}
+            place={APPS_PAGE}
             slot="tab"
+            visible
+            noPage={(
+              <div className="goat-app-dock-empty">
+                <p className="goat-app-dock-empty-title">{activeTabApp.manifest.name}</p>
+                <p className="goat-app-dock-empty-body">{t("goatApps.headless")}</p>
+              </div>
+            )}
             onOpenPermissions={() => setPermissionsAppId(activeTabApp.manifest.id)}
             onOpenInRightDock={() => openInRightDock(activeTabApp)}
           />

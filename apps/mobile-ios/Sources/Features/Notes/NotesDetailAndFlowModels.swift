@@ -710,7 +710,7 @@ public final class NoteStartWorkViewModel {
                 clientRequestID: requestID
             )
             capturedClientRequestID = nil
-            return ref
+            return isOnScreen ? ref : nil // A late answer opens nothing over the page the person has gone to.
         } catch {
             errorMessage = error.localizedDescription
             return nil

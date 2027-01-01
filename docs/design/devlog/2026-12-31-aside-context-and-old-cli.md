@@ -24,6 +24,9 @@ Baseline `7e3afcad7e8`, CLI 2.26.1224.1830 on macOS.
 - A refused message could fail a finished turn, before this change too. The engine read the text of the refusal first, which took
   41 ms the first time in a process, and the answer follows 50 ms after the refusal. Now the engine first puts the turn back on
   its open prompt. The host queues the refused message, and it starts the next turn.
+- That was not enough when a refusal and the answer came in one write, or several refusals together: the tasks that settle them run
+  in any order. Now the engine puts the turn back where it reads the answers, in the order the agent wrote them. Only an error does
+  that, not a result such as "cancelled". The bridge counts its 50 ms from the sent refusal.
 - Zero, null or a missing count sends nothing. A missing window is sent as 0, which the client takes for unknown.
 - Unknown lines before the first call are kept, up to 4 KiB, and used only when the CLI fails without an error line of its own.
 - When one of these lines is the error of an old CLI, or there is no text, the version check decides, and the turn shows the text of
@@ -36,10 +39,14 @@ Baseline `7e3afcad7e8`, CLI 2.26.1224.1830 on macOS.
 - `a_message_or_a_stop_ends_the_question_after_an_answer` fails with the old order, for the message and for the stop, and passed 20 of 20.
 - The real engine and bridge with a fake CLI, 60 turns each, a message sent at another moment in each. Before: 0 of 60 turns failed, and
   60 of 60 with 60 ms more for reading the refusal. After: 0 of 360, 120 of them with 100 ms more.
+- An agent process that writes one, two or three refusals and the answer in one write, 60 turns each. Before: 59, 58 and 60 failed.
+  After: none. This needs a runtime with several threads. `steered_prompt_rpc_error_rolls_back_to_prior_prompt_and_cancels_only_steer`
+  fails without the change.
 - NOT RUN: a real Aside turn, Linux, Windows, the gauge on a screen.
 
 ## Known limits
 - A session on another machine (`--host`) shows no size.
 - The end of a turn waits for the answer, about 0.1 s. A failed or stopped turn shows no new size.
+- An agent that answers the open prompt first and refuses the newer one a moment later can still fail the turn. In one write it does not.
 - A message sent in the moment the CLI ends is still refused, and starts the next turn from the queue of the host.
 - The time limits of the short questions end the CLI, but not processes it started.

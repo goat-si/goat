@@ -57,8 +57,8 @@
       var node = walker.currentNode;
       var said = node.data;
       if (node.nodeType === 1) {
-        said = LABELS.map(function (name) { return getAttribute.call(node, name) || ""; }).join(" ");
-        if (/^(?:INPUT|TEXTAREA|SELECT)$/.test(node.nodeName)) said += " " + node.value;
+        var value = /^(?:INPUT|TEXTAREA|SELECT)$/.test(node.nodeName) ? node.value : "";
+        said = LABELS.map(function (name) { return getAttribute.call(node, name) || ""; }).concat(value).join(" ");
         if (shadowOf(node)) readWords(shadowOf(node), words);
         if (node.nodeName === "IFRAME" && node.contentDocument) readWords(node.contentDocument, words);
       }

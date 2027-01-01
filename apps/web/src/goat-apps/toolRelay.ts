@@ -54,21 +54,21 @@ export function readHostAppToolCall(data: unknown): AppToolCallEvent | null {
 }
 
 interface MountedFrameEntry {
-  readonly appId: string;
   readonly port: MessagePort;
   readonly pendingCallIds: Set<string>;
 }
 
 export class GoatAppToolRelay {
-  private readonly mountedByAppId = new Map<string, MountedFrameEntry>();
+  /** By page: one app can have a page in several threads. */
+  private readonly mounted = new Map<string, MountedFrameEntry>();
   private readonly pendingSubmitters = new Map<string, ToolResultSubmitter>();
 
-  registerFrame(appId: string, port: MessagePort): () => void {
-    const entry: MountedFrameEntry = { appId, port, pendingCallIds: new Set() };
-    this.mountedByAppId.set(appId, entry);
+  registerFrame(pageId: string, port: MessagePort): () => void {
+    const entry: MountedFrameEntry = { port, pendingCallIds: new Set() };
+    this.mounted.set(pageId, entry);
     return () => {
-      if (this.mountedByAppId.get(appId) === entry) {
-        this.mountedByAppId.delete(appId);
+      if (this.mounted.get(pageId) === entry) {
+        this.mounted.delete(pageId);
       }
       for (const callId of entry.pendingCallIds) {
         const submit = this.pendingSubmitters.get(callId);
@@ -88,15 +88,16 @@ export class GoatAppToolRelay {
     };
   }
 
-  hasMountedFrame(appId: string): boolean {
-    return this.mountedByAppId.has(appId);
+  hasMountedFrame(pageId: string): boolean {
+    return this.mounted.has(pageId);
   }
 
   async dispatchToolCall(
+    pageId: string,
     event: AppToolCallEvent,
     submitResult: ToolResultSubmitter,
   ): Promise<void> {
-    const mounted = this.mountedByAppId.get(event.appId);
+    const mounted = this.mounted.get(pageId);
     if (!mounted) {
       await submitResult({
         callId: event.callId,
@@ -116,12 +117,18 @@ export class GoatAppToolRelay {
     });
   }
 
+  /** Nobody waits for the answer to this call any more. */
+  forgetCall(pageId: string, callId: string): void {
+    this.mounted.get(pageId)?.pendingCallIds.delete(callId);
+    this.pendingSubmitters.delete(callId);
+  }
+
   handleToolResult(
-    appId: string,
+    pageId: string,
     result: ToolResultMessage,
     fallbackSubmitter?: ToolResultSubmitter,
   ): void {
-    const mounted = this.mountedByAppId.get(appId);
+    const mounted = this.mounted.get(pageId);
     mounted?.pendingCallIds.delete(result.callId);
     const submit = this.pendingSubmitters.get(result.callId) ?? fallbackSubmitter;
     this.pendingSubmitters.delete(result.callId);
@@ -138,7 +145,7 @@ export class GoatAppToolRelay {
   }
 
   resetForTest(): void {
-    this.mountedByAppId.clear();
+    this.mounted.clear();
     this.pendingSubmitters.clear();
   }
 }
