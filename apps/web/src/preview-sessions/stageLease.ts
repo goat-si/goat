@@ -31,7 +31,7 @@ export function useStageLease(client: HostClient | null) {
     const tab = runtimeTabIdForCard(control?.tabId ? { tabId: control.tabId, ...held } : held);
     const index = cards.findIndex((card) => card.id === held.id || (card.kind === "browser" && tab !== null && runtimeTabIdForCard(card) === tab));
     const current = cards[index];
-    if (!current) return [...cards, held];
+    if (!current) return [...cards, { ...held, status: "paused" }];
     // The host knows the control by the tab id it was taken with.
     return cards.with(index, { ...held, target: current.target, status: current.status === "stopped" ? "paused" : current.status });
   };

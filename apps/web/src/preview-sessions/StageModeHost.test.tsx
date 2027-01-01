@@ -507,6 +507,33 @@ it.each([
   expect(host.querySelectorAll("[data-stage-surface-tab]")).toHaveLength(cards.length === 1 ? 0 : 2);
 });
 
+it("never goes back to the card of an earlier take, and finds a tab taken without its id by the id the host reports", async () => {
+  const seen: (string | null | undefined)[] = [];
+  const show = async (card: PreviewCard) => { s.cards = [card]; await render(); };
+  const { tabId: _tabId, ...unnamed } = tabCard("tab-a", "working");
+  setPanel(false, "tab-a", []);
+  await show(unnamed);
+  await press();
+  await tabControl("tab-a", "you", 1);
+  await show({ ...tabCard("tab-a", "stopped"), id: "other" });
+  expect(stageStatus()).toBe("yielded");
+  // Still one surface, so no tab strip.
+  expect(host.querySelectorAll("[data-stage-surface-tab]")).toHaveLength(0);
+  await resume();
+  await tabControl("tab-a", "none", 2);
+
+  await show({ ...tabCard("tab-a", "working"), target: "next.example" });
+  const observer = new MutationObserver(() => seen.push(q("[data-test-picture]")?.getAttribute("data-card")));
+  observer.observe(host, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-card"] });
+  // The host reports the control before it answers the command.
+  client.liveViewTakeControl.mockImplementation(async () => { await tabControl("tab-a", "you", 3); return { ok: true }; });
+  await press();
+  await act(async () => {});
+  observer.disconnect();
+  expect(stageStatus()).toBe("yielded");
+  expect(seen.filter((card) => !card?.includes("next.example"))).toEqual([]);
+});
+
 it("forgets a lease the host already took back: no release for a tab nobody holds", async () => {
   await startTabStage();
   await press();

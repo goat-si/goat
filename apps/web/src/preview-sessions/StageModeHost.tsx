@@ -464,6 +464,8 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
         setSelectedId(surface.id);
         const card = cardFor(surface);
         if (!card) return Promise.resolve(false);
+        // Before the host answers: its report would bring back the card of an earlier take.
+        if (card.kind === "browser") keepTakenCard(card);
         return cuaYield(card, client, reportYieldError).then((granted) => {
           if (!granted || card.kind !== "browser") return granted;
           // Granted after the pane closed or the person moved to another surface: hand it straight back.
@@ -471,7 +473,6 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
             cuaReleaseBrowserLease(card, leaseDepsRef.current.client, leaseDepsRef.current.onError);
           } else {
             ownedLeaseRef.current = card;
-            keepTakenCard(card);
           }
           return granted;
         });
