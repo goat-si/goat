@@ -1371,7 +1371,7 @@ button, a { position: absolute; left: 300px } #drawer.open { animation: slide 1s
 #pulses { top: 200px; animation: pulse 300ms infinite alternate } #flat { top: 300px; width: 90px; animation: rise 20s }
 .open ~ #toasts { top: 400px; animation: toast 6s } #pushed.open { animation: push 600ms cubic-bezier(.4,0,.2,1) both } #pushed button { width: 24px; padding: 0 } #streams { top: 0; left: 600px; width: 200px; transition: height .3s }
 </style>
-<div id="drawer"></div><div id="pushed"></div><button id="jumps">Jumps</button><button id="pulses">Pulses</button><button id="toasts">Undo</button>
+<div id="drawer"></div><div id="pushed"></div><button id="jumps">Jumps</button><button id="pulses">Pulses</button><button id="toasts">Undo</button><button id="meters" style="top:600px">Stop</button>
 <a id="flat"><i style="position:absolute;width:90px;height:40px;background:#ccc"></i></a>
 <form><input name="parentElement" hidden><input name="getRootNode" hidden></form>
 <div id="streams" style="position:absolute;height:60px"><button type="button" id="stops" style="left:0">Stop</button></div><p id="out" style="position:fixed;top:0">log:</p><script>
@@ -1379,6 +1379,8 @@ for (let i = 0; i < 60; i++) drawer.innerHTML += '<button id="d' + i + '" style=
 for (let i = 0; i < 9; i++) pushed.innerHTML += '<button id="p' + i + '" style="top:500px;left:' + i * 24 + 'px">.</button>';
 onclick = (e) => { out.textContent += ' ' + (e.target.closest('[id]')?.id || 'page'); };
 let height = 60; const stream = () => { streams.style.height = (height += 0.2) + 'px'; requestAnimationFrame(stream); }; stream();
+const meter = () => { meters.animate({ scale: [1, 1.01] }, { duration: 100, fill: 'forwards' }); requestAnimationFrame(meter); }; meter();
+pushed.onanimationend = () => pushed.animate([{ translate: '0 240px' }, {}], { duration: 250, easing: 'ease-out' });
 </script></body>"#;
 
 #[tokio::test]
@@ -1391,7 +1393,7 @@ async fn a_moving_target_is_clicked_where_it_stops_or_not_at_all() {
     ok_parts(run("pushed.className = 'open'").await);
     ok_parts(run_op(&port, &tab, click_on("#p4")).await);
     let started = Instant::now();
-    for slow_enough in ["#toasts", "#pulses", "#flat", "#stops"] {
+    for slow_enough in ["#toasts", "#pulses", "#flat", "#stops", "#meters"] {
         assert_outcomes(&port, &tab, [(click_on(slow_enough), "ok")]).await;
     }
     let took = started.elapsed();
@@ -1399,7 +1401,7 @@ async fn a_moving_target_is_clicked_where_it_stops_or_not_at_all() {
     assert_refusal(&port, &tab, click_on("#jumps"), "field_mismatch").await;
     let text = page_text(&port, &tab).await;
     assert!(
-        text.contains("log: d30 p4 toasts pulses flat stops\""),
+        text.contains("log: d30 p4 toasts pulses flat stops meters\""),
         "{text}"
     );
     ok_parts(run("void (out.animate([], 700).onfinish = () => alert('Hi'))").await);

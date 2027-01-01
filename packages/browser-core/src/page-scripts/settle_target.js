@@ -51,8 +51,9 @@
   // is there then. What only came or only went is a page that loads, and a clock may tick.
   function watchWords() {
     var TIME = /\b(?:(\d{1,2}):)?(\d{1,2}):(\d\d)\b/g;
+    var LABELS = ["alt", "aria-label", "href", "placeholder", "title"];
     var UNSEEN = /^(?:SCRIPT|STYLE|LINK|META|TITLE|NOSCRIPT|TEMPLATE)$/;
-    // What nodes said at first, and the parents that those had which came, went or moved. One that came had none.
+    // What nodes said at first, and the parents and words that those had which came, went or moved. One that came had none.
     var said = new Map();
     var parents = new Map();
     function secondsIn(text) {
@@ -66,7 +67,10 @@
     function wordsIn(node) {
       if (node.nodeType === 3) return node.data;
       if (node.nodeType !== 1 || UNSEEN.test(node.tagName)) return "";
-      return Array.from(node.childNodes, wordsIn).concat(node.alt || "", /^(?:INPUT|SELECT)$/.test(node.tagName) ? node.value : "").join(" ");
+      var inside = node.shadowRoot && node.shadowRoot.nodeType === 11 ? Array.from(node.shadowRoot.childNodes, wordsIn) : [];
+      var labels = LABELS.map(function (name) { return node.getAttribute(name) || ""; });
+      var value = /^(?:INPUT|SELECT)$/.test(node.tagName) ? String(node.value) : "";
+      return inside.concat(Array.from(node.childNodes, wordsIn), labels, value).join(" ");
     }
     function keep(node, name, was) {
       if (!said.has(node)) said.set(node, {});
@@ -75,9 +79,9 @@
     function read(changes) {
       changes.forEach(function (change) {
         var at = change.target;
-        if (UNSEEN.test((at.nodeType === 1 ? at : parentOf(at) || at).tagName)) return;
-        change.removedNodes.forEach(function (node) { if (!parents.has(node)) parents.set(node, at); });
-        change.addedNodes.forEach(function (node) { if (!parents.has(node)) parents.set(node, null); });
+        if (at.nodeType === 8 || UNSEEN.test((at.nodeType === 1 ? at : parentOf(at) || at).tagName)) return;
+        change.removedNodes.forEach(function (node) { if (!parents.has(node)) parents.set(node, { at: at, words: wordsIn(node) }); });
+        change.addedNodes.forEach(function (node) { if (!parents.has(node)) parents.set(node, { at: null, words: "" }); });
         if (change.type === "characterData") keep(at, "data", change.oldValue);
         // A progress bar has a value too.
         if (change.type === "attributes" && (change.attributeName !== "value" || at.tagName === "INPUT")) keep(at, change.attributeName, change.oldValue);
@@ -88,7 +92,7 @@
     roots.forEach(function (root) {
       observer.observe(root, {
         subtree: true, childList: true, characterDataOldValue: true, attributeOldValue: true,
-        attributeFilter: ["alt", "aria-label", "href", "placeholder", "title", "value"],
+        attributeFilter: LABELS.concat("value"),
       });
       root.querySelectorAll("*").forEach(function (one) {
         if (one.shadowRoot && one.shadowRoot.nodeType === 11) roots.add(one.shadowRoot);
@@ -104,12 +108,13 @@
         function compare(was, is) {
           was = (was || "").replace(/\s+/g, " ").trim();
           is = (is || "").replace(/\s+/g, " ").trim();
-          if (isTick(was, is)) return;
+          // A longer text that goes on is one that is still being written.
+          if (isTick(was, is) || (was.length >= 20 && is.startsWith(was))) return;
           gone = gone || Boolean(was);
           come = come || Boolean(is);
         }
         said.forEach(function (names, node) {
-          if (!node.isConnected || parents.has(node)) return;
+          if (!node.isConnected || (parents.has(node) && !parents.get(node).at)) return;
           Object.keys(names).forEach(function (name) {
             compare(names[name], name === "data" ? node.data : name === "now" ? node.value : node.getAttribute(name));
           });
@@ -118,8 +123,8 @@
         var got = new Map();
         parents.forEach(function (from, node) {
           var to = node.isConnected ? node.parentNode : null;
-          if (from === to) return;
-          if (from) lost.set(from, (lost.get(from) || "") + " " + wordsIn(node));
+          if (from.at === to) return to && compare(from.words, wordsIn(node));
+          if (from.at) lost.set(from.at, (lost.get(from.at) || "") + " " + from.words);
           if (to) got.set(to, (got.get(to) || "") + " " + wordsIn(node));
         });
         new Set(Array.from(lost.keys()).concat(Array.from(got.keys()))).forEach(function (at) { compare(lost.get(at), got.get(at)); });
@@ -175,25 +180,35 @@
   var began = performance.now();
   var until = began + args.waitMs;
   function timeLeft(animation) {
-    return (animation.effect.getComputedTiming().endTime - animation.currentTime) / Math.abs(animation.playbackRate);
+    var to = animation.playbackRate > 0 ? animation.effect.getComputedTiming().endTime : 0;
+    return (to - animation.currentTime) / animation.playbackRate;
   }
   var words = null;
-  var ending = null;
+  // When the animations that are there at first end, and since when others have been waiting to begin.
+  var endOf = null;
+  var pendingSince = new WeakMap();
   try {
     // A hidden page draws no frames, so nothing on it moves.
     while (!document.hidden) {
       var moving = carriers().filter(function (animation) {
+        if (!pendingSince.has(animation)) pendingSince.set(animation, performance.now());
         // A frame out of view begins none.
-        return animation.currentTime !== null && !(animation.pending && performance.now() - began > 250);
+        return animation.currentTime !== null && !(animation.pending && performance.now() - pendingSince.get(animation) > 250);
       });
-      // Waiting helps for those that are there at first and end soon. A page may start others for ever.
-      ending = ending || new Set(moving.filter(function (animation) { return timeLeft(animation) <= Math.min(args.waitMs, 3000); }));
+      var now = performance.now();
+      endOf = endOf || new Map(moving.map(function (animation) { return [animation, now + timeLeft(animation)]; }));
+      // Waiting helps for those that are there at first and end soon. A page may start others, or the same again, for ever.
+      var ending = moving.filter(function (animation) { return now <= endOf.get(animation) + 50; });
+      var isOver = now >= until;
+      var helps = !isOver && ending.some(function (animation) { return endOf.get(animation) <= began + Math.min(args.waitMs, 3000); });
       // The mouse is pressed some frames from now. A target that goes on for ever is hit as well as it can be.
-      var isOver = performance.now() >= until;
-      var ahead = !isOver && moving.some(function (animation) { return ending.has(animation); }) ? 100 : 20;
+      var ahead = helps ? 100 : 20;
       // Where an animation ends, its target may be somewhere else at once.
-      var endsNow = moving.some(function (animation) { return timeLeft(animation) <= ahead; });
-      if (!moving.length || (!endsNow && stays(moving, ahead))) break;
+      var endsNow = ending.some(function (animation) { return timeLeft(animation) <= ahead; });
+      // No scroll brings a target in from the side.
+      var middle = boxNow().x;
+      var isAside = helps && (middle < 0 || middle > window.innerWidth);
+      if (!moving.length || (!endsNow && !isAside && stays(moving, ahead))) break;
       if (isOver && !(endsNow && performance.now() < until + 200)) return "moving";
       if (args.pinned && !words) words = watchWords();
       await nextFrame();

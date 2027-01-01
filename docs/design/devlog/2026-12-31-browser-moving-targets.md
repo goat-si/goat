@@ -14,11 +14,13 @@ something else by the time the mouse was pressed. Base: `24641117d7`.
   would have hit must not come later for it.
 - It looks 100 ms ahead while an animation runs that was there at first and ended within three seconds from then.
   Otherwise waiting does not help much, and it looks 20 ms ahead, so that a pulsing button, a slow zoom and most tickers
-  are clicked. An animation that ends within that look is waited for, because its target may jump back then.
+  are clicked. One that was there at first and ends within that look is waited for, because its target may jump back then.
+  Animations that a page starts later, or starts again, are looked at 20 ms ahead.
+- While waiting helps, a target whose middle is beside the window is waited for too. No scroll brings that into view.
 - When the target would leave its place, the script looks again on every frame until it stays. A click with `timeoutMs`
   waits until that is used up, others about three seconds at most and at most half of the time that is left. Then the
   input is refused as `field_mismatch`, and nothing is pressed.
-- An animation that has not begun after 250 ms is left out. A frame of another site that is out of view begins none.
+- An animation that has not begun 250 ms after the script first saw it is left out. A frame of another site that is out of view begins none.
 - From the scroll on, an input does what it did before. Nothing is added between the scroll and the press, because pages
   react to a scroll. A drag scrolls to its two ends one after the other, so neither end is waited for. A hover is not
   either.
@@ -26,7 +28,7 @@ something else by the time the mouse was pressed. Base: `24641117d7`.
   and others came meanwhile, anywhere on the page, its open shadow roots and its frames of the same origin. This goes for
   uploads and for typed text too. The script compares what was there at first with what is there at the end, so a node
   that came and went, or that moved within its parent, does not count. Neither do scripts, styles and the title. What
-  only came or only went is a page that loads. A time like "12:04:31" or "4:31" may go on by up to five seconds. The
+  only came or only went is a page that loads, and a text of 20 characters or more may go on. A time like "12:04:31" or "4:31" may go on by up to five seconds. The
   check of refs before every input (`ref_guard.rs`) already refuses one when the page changed since the agent read it, so
   this keeps up what held when the wait began. A CSS selector names no words and compares nothing.
 - A click that waits for a layer to leave compares nothing, as before. It stays bound to its element and document.
@@ -50,6 +52,8 @@ something else by the time the mouse was pressed. Base: `24641117d7`.
   shadow roots beside the target and role selectors.
 - `fa73610fc3` sent the click in the last milliseconds of an animation, right before its target jumped back. It took a
   script or a pixel that came and went for changed words, and compared nothing for uploads.
+- `d9e777b3fd` refused a target that starts a new animation on every frame, because one of them always ended. It left out
+  an animation that began later than 250 ms into the wait, such as a second phase, and pressed the next row.
 
 Each of these came from a review that ran pages on the base and on the change.
 
@@ -57,8 +61,9 @@ Each of these came from a review that ran pages on the base and on the change.
 
 - In real Chrome, a click on one of 60 narrow buttons in a sliding drawer reaches that button, and so does one on a 24 px
   button in a row that is pushed aside for 600 ms with a slow start. A button in a toast, one that pulses, a link without
-  a height in a slow drift and one in a box that a script moves on every frame are clicked, all four within 2.5 seconds. A
-  button that keeps jumping is not clicked. A dialog ends the wait
+  a height in a slow drift, one in a box that a script moves on every frame and one that starts an animation on every
+  frame are clicked, all five within 2.5 seconds. The row that is pushed aside moves once more when it arrived. A button
+  that keeps jumping is not clicked. A dialog ends the wait
   (`a_moving_target_is_clicked_where_it_stops_or_not_at_all`).
 - A button in a frame of another site, out of view and with an animation, is clicked within 2.5 seconds
   (`a_click_reaches_a_frame_whose_animation_has_not_begun`).
@@ -71,7 +76,8 @@ Each of these came from a review that ran pages on the base and on the change.
   (`uploads_without_file_access_go_in_parts`).
 - On a page whose strip of 32 px buttons slides 400 px a second and starts again every 1.2 seconds, 40 of 40 clicks at
   different moments reached their button. That was a run by hand and is no test.
-- Twelve parts were switched off one at a time, and each time a test of this list failed: the wait, the 250 ms, the 8 px,
+- Fourteen parts were switched off one at a time, and each time a test of this list failed: the wait, the 250 ms and their
+  start, leaving out animations that start later, the 8 px,
   the comparison after the wait, leaving out CSS selectors, text that only came and nodes that only moved, shadow roots
   beside the target, role selectors, uploads, the end at a dialog and the comparison of the documents. No test tells the
   100 ms from the 20 ms, because that depends on when the mouse is pressed.
@@ -94,6 +100,7 @@ Each of these came from a review that ran pages on the base and on the change.
 - A toast that is already on its way out is waited for, and its button is gone then.
 - Setting an animation ahead and back sends no event for it. When it changes a layout size or a font size, transitions of
   elements inside may start and report `transitionrun`.
+- Text shorter than 20 characters that grows is taken for other text.
 - A target carried by an animation that runs longer than three seconds, such as a toast that slides in, stays and slides
   out in one, is only looked at 20 ms ahead. That is about as before.
 - A click that would have hit during the last 100 ms of an animation goes out after its end.
