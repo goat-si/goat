@@ -469,6 +469,13 @@ dialogs with a text field.
 - **Account ID, Android:** its two buttons are 48dp. They were 36dp.
 - Left alone: raising the budget of a cloud agent, where Done on the keyboard should not agree to spend money.
 - Checked and fine: the other "none yet" texts that were read, and Android has no text set under 12sp.
-- Tests, Android: 4,589 unit (22 skipped) and 557 Compose, no failures. Tests, iOS: of 3,863 XCTest tests (13 skipped) three failed. Two are the known ones
-  of #8317. `testThePageTalksWebRTCWithTheSystemWebView` timed out while the Mac was under heavy load, and passed five times of five alone.
-- NOT RUN: the iOS tests that need the Rust library, and an Android emulator or device.
+- Review of `980c7f7283` by another model approved it. Fixed from it: a spinner on iOS that could never show, the runs of the filter before, the missing
+  reload after a reconnect, and the rename sheet while it saves.
+- Observed on the iOS simulator with a paired scratch host: a filter without runs says "No results", renaming a chat starts with the cursor and Done saves
+  it, and an offline hub only says that it is offline. The link sheet was opened from a temporary page that is not in this change, because the scratch
+  host has no Notes.
+- Tests, Android: 4,590 unit (22 skipped) and 557 Compose, no failures. Tests, iOS: of 3,864 XCTest tests (13 skipped) the two known ones of #8317 failed.
+  An earlier run also lost `testThePageTalksWebRTCWithTheSystemWebView` to a timeout under heavy load. It passed five times of five alone.
+- Found on the way, not touched: `Beta15InboxLibraryProvidersP0Test.p0_s5_02` fails when its class runs alone, and passes in the whole suite.
+- NOT RUN: the deployment review sheet and the sheets that only got a second height in the app, the iOS tests that need the Rust library, and an Android
+  emulator or device.
