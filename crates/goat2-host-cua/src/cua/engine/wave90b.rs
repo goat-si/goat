@@ -24,6 +24,30 @@ impl CuaAppEngine {
             .unwrap_or_else(|e| e.into_inner()) = probe;
     }
 
+    /// Only a read proves that a browser window is not private. Raising the window puts nothing into it.
+    #[allow(
+        clippy::result_large_err,
+        reason = "AppError is the crate-wide computer-use error type"
+    )]
+    pub(super) fn refuse_unread_browser(
+        driver: Option<&CuaDriver>,
+        bound: &BoundWindow,
+        tool: &str,
+    ) -> Result<(), AppError> {
+        if !is_private_mode_enabled_from_env()
+            || tool == "bring_to_front"
+            || !crate::cua::desktop::browser_identity::is_browser(bound)
+            || driver.is_some_and(|driver| driver.read_as_ordinary(bound.pid, bound.window_id))
+        {
+            return Ok(());
+        }
+        Err(not_sent(
+            "stale_reference",
+            "GOAT has not read this browser window, so it may be private; nothing was sent.",
+            "Call app.observe(), then send the input again. A private window stays refused.",
+        ))
+    }
+
     /// Runs fail-closed window-stack safety verification (`check_desktop_target_safe`) before
     /// dispatching desktop input. Never leaks peer or excluded window titles, bundle IDs, or
     /// foreign PIDs in errors or logs.
@@ -42,21 +66,7 @@ impl CuaAppEngine {
         let Some(bound) = inner.bound.get(key) else {
             return Ok(());
         };
-        // Only a read proves that a browser window is not private. Raising the window puts nothing into it.
-        if is_private_mode_enabled_from_env()
-            && tool != "bring_to_front"
-            && crate::cua::desktop::browser_identity::is_browser(bound)
-            && !inner
-                .driver
-                .as_ref()
-                .is_some_and(|driver| driver.read_as_ordinary(bound.window_id))
-        {
-            return Err(not_sent(
-                "stale_reference",
-                "GOAT has not read this browser window, so it may be private; nothing was sent.",
-                "Call app.observe(), then send the input again. A private window stays refused.",
-            ));
-        }
+        Self::refuse_unread_browser(inner.driver.as_ref(), bound, tool)?;
         let Ok(pid32) = u32::try_from(bound.pid) else {
             return Err(not_sent(
                 "window_stack_unverified",

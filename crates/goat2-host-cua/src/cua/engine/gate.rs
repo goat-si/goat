@@ -494,6 +494,7 @@ impl CuaAppEngine {
         if let Some(error) = self.linux_input_refusal() {
             return Err(error);
         }
+        let bound_now = inner.bound.get(key);
         // Recheck stop, pause, enablement, window use and clipboard ownership before the helper
         // presses a closed menu item and again before driver fallback.
         #[allow(
@@ -511,10 +512,14 @@ impl CuaAppEngine {
             if self.pause().is_paused() {
                 return Err(Self::screen_paused_error());
             }
+            // Fitting the arguments may have listed the windows again.
+            if let Some(bound) = bound_now {
+                Self::refuse_unread_browser(Some(driver), bound, tool)?;
+            }
             clipboard_ready()
         };
         let sent = self
-            .fit_driver_args(driver, inner.bound.get(key), tool, &forwarded, ctx.deadline)
+            .fit_driver_args(driver, bound_now, tool, &forwarded, ctx.deadline)
             .await?;
         if sent != forwarded {
             copy_before = still_ready()?;

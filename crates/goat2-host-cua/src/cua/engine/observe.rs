@@ -9,7 +9,7 @@ mod capture;
 mod privacy;
 mod tree;
 
-pub(super) use privacy::privacy_refusal;
+pub(super) use privacy::{PRIVATE_TITLE, privacy_refusal};
 
 /// One read of a bound window that was admitted: what both sides of the driver call need.
 struct WindowRead<'a> {

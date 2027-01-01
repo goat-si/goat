@@ -197,11 +197,12 @@ impl CuaDriver {
         deadline: tokio::time::Instant,
     ) -> EnvelopeReply {
         if tool != "get_window_state" {
+            let listed = (tool == "list_windows").then(|| args.clone());
             let reply = self
                 .call_envelope_inner(tool, args, deadline, CallFor::Agent)
                 .await;
-            if tool == "list_windows" {
-                self.window_privacy.note_list(&reply.envelope);
+            if let Some(asked) = listed {
+                self.window_privacy.note_list(&asked, &reply.envelope);
             }
             return reply;
         }

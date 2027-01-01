@@ -770,6 +770,14 @@ impl CuaDriver {
         }
     }
 
+    /// Stands in for a driver whose tool takes only these parameters.
+    #[cfg(test)]
+    pub(crate) fn advertise_only(&mut self, tool: &str, params: &[&str]) {
+        let params = params.iter().map(|param| (*param).to_owned()).collect();
+        self.advertised_tool_params =
+            tokio::sync::OnceCell::new_with(Some([(tool.to_owned(), params)].into()));
+    }
+
     async fn fetch_advertised_tool_params(
         &self,
     ) -> Result<std::collections::HashMap<String, std::collections::HashSet<String>>, ()> {

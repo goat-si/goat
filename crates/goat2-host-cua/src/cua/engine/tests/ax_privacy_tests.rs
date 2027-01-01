@@ -46,8 +46,9 @@ async fn ax_privacy_rig(
     let extra = format!(
         r#"
         if name == "list_windows":
+            listed = {AX_PRIVATE_TITLE:?} if os.path.exists({private_list:?}) else {listed_title:?}
             send({{"jsonrpc": "2.0", "id": req_id, "result": ok_result({{"windows": [
-                {{"pid": 42, "window_id": 7, "title": {listed_title:?}, "layer": 0, "bounds": {{"x": 0, "y": 0, "width": 400, "height": 300}}}}
+                {{"pid": 42, "window_id": 7, "title": listed, "layer": 0, "bounds": {{"x": 0, "y": 0, "width": 400, "height": 300}}}}
             ]}})}})
             handled = True
         elif name == "click" and os.path.exists({stale_path:?}):
@@ -80,6 +81,7 @@ async fn ax_privacy_rig(
                 "window_bounds": {{"x": 0, "y": 0, "width": 400, "height": 300}},
                 "tree_markdown": "\n".join(lines),
                 "elements_complete": True,
+                "window_basis": {{"snapshot_id": "basis-1", "capture_width": 1, "capture_height": 1, "pid": 42, "window_id": 7}},
                 "screenshot_width": 1,
                 "screenshot_height": 1,
                 "elements": elements
@@ -91,6 +93,7 @@ async fn ax_privacy_rig(
         gated = if gated { "True" } else { "False" },
         gate_path = gate_path.display().to_string(),
         title_path = title.display().to_string(),
+        private_list = dir.path().join("private-list").display().to_string(),
         stale_path = dir.path().join("stale-click").display().to_string(),
     );
     let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
@@ -516,17 +519,21 @@ async fn a_browser_window_takes_no_input_before_an_ordinary_read() {
                 let reads = calls_of(&rig, "get_window_state");
                 call(bound_ctx(), tree, json!({"after": 0}))
                     .await
-                    .expect("the page is cached");
+                    .expect_err("its cached page is private too");
                 assert_eq!(calls_of(&rig, "get_window_state"), reads);
             }
             "private, then an untitled picture" => {
                 ax_tree_read(&rig, json!({})).await.expect_err(spoiler);
                 std::fs::write(&rig.title, "").unwrap();
-                let _ = call(bound_ctx(), AppMethod::Screenshot, json!({})).await;
+                call(bound_ctx(), AppMethod::Screenshot, json!({}))
+                    .await
+                    .expect_err("no pixels of a window known to be private");
             }
             "driver refuses" => {
                 std::fs::write(&rig.title, spoiler).unwrap();
                 ax_tree_read(&rig, json!({})).await.expect_err(spoiler);
+                std::fs::write(&rig.title, "").unwrap();
+                ax_tree_read(&rig, json!({})).await.expect_err("still private");
             }
             _ => rig
                 .engine
@@ -556,6 +563,44 @@ async fn a_recovered_click_stops_at_a_window_that_turned_private() {
         .expect_err("private by now");
     assert_eq!(calls_of(&rig, "click"), 1);
     assert!(!browser_key_lands(&rig).await);
+}
+
+/// A driver that cannot check a picture's basis makes the host list the windows right before the click. If that list
+/// shows a private window, the click is not sent.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_click_stops_when_the_last_list_shows_a_private_window() {
+    for private in [false, true] {
+        let rig = browser_privacy_rig("Account", "Account", 2).await;
+        rig.engine
+            .call(bound_ctx(), AppMethod::Screenshot, json!({}))
+            .await
+            .expect("picture");
+        let key = CuaAppEngine::bound_key(&bound_ctx()).unwrap();
+        let region = {
+            let mut inner = rig.engine.inner.lock().await;
+            let params = ["pid", "window_id", "x", "y", "coordinate_space", "session"];
+            inner.driver.as_mut().unwrap().advertise_only("click", &params);
+            let shot = inner.bound[&key].latest_screenshot.as_ref().unwrap();
+            shot.region_id.clone()
+        };
+        if private {
+            std::fs::write(rig.title.with_file_name("private-list"), "").unwrap();
+        }
+        let answer = rig
+            .engine
+            .call(
+                startup_ctx_from(bound_ctx()),
+                AppMethod::Click,
+                json!({"x": 0, "y": 0, "regionId": region}),
+            )
+            .await;
+        assert_eq!(calls_of(&rig, "click"), usize::from(!private), "{answer:?}");
+        if private {
+            let error = answer.expect_err("private by now");
+            assert_eq!(error.message(), "GOAT has not read this browser window, so it may be private; nothing was sent.");
+        }
+    }
 }
 
 /// A picture without a title is refused by the listed one. Where nothing says private, it counts as a read.

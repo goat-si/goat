@@ -11,7 +11,8 @@ use diff::{
     full_read_reason,
 };
 use screenshot::record_screenshot;
-use windows::{other_windows, window_title_of};
+use windows::other_windows;
+pub(crate) use windows::window_title_of;
 
 /// v1 runDesktopObserve.
 pub async fn run_observe(
