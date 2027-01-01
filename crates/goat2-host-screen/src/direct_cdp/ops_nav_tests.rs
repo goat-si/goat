@@ -482,3 +482,35 @@ async fn an_attached_chrome_tab_shows_beforeunload_instead_of_answering_it() {
     let open = browser.with_tab("tab-1", |t| t.dialog.clone()).flatten();
     assert_eq!(open.unwrap().kind, "beforeunload");
 }
+
+#[tokio::test]
+async fn a_named_claim_never_takes_a_page_that_changed_during_masking() {
+    use crate::direct_cdp::{browser::Browser, ops::observe_tests::scripted};
+    let browser = Arc::new(std::sync::OnceLock::<std::sync::Weak<Browser>>::new());
+    let target = browser.clone();
+    let fx = scripted("https://app.example/", move |method, _| {
+        if method == "Storage.getCookies" {
+            target
+                .get()?
+                .upgrade()?
+                .with_tab("tab-1", |t| t.url = "https://other.example/".into());
+        }
+        None
+    })
+    .await;
+    browser.set(Arc::downgrade(&fx.browser)).unwrap();
+    let tab = fx
+        .handle
+        .with_tab(|t| {
+            t.controller = Controller::Human;
+            t.tab_ref()
+        })
+        .unwrap();
+    let req = json!({"tabId":"tab-1", "tabRef":tab, "expectedOrigin":"https://app.example"});
+    let outcome = super::claim(&fx.handle, req.as_object().unwrap()).await;
+    assert_eq!(outcome["reason"], "stale_tab_mention", "{outcome}");
+    assert_eq!(
+        fx.handle.with_tab(|t| t.controller),
+        Some(Controller::Human)
+    );
+}

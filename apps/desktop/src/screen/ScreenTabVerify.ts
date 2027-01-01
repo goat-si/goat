@@ -384,7 +384,7 @@ export async function checkCondition(
 
   const needsObserve = condition.text !== undefined || condition.target !== undefined || condition.value !== undefined;
   if (met && needsObserve) {
-    const obs = await port.observe(tabRef);
+    const obs = await port.observe(tabRef, { internal: true });
     if (isRefusal(obs)) return refused(obs.reason);
     if (condition.text !== undefined) {
       const needle = condition.text;

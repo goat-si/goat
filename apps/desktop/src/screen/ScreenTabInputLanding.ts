@@ -42,7 +42,7 @@ const lands = async (port: AutomationPort, tabRef: AgentTabRef, node: FieldNode,
 async function controlAtPoint(port: AutomationPort, tabRef: AgentTabRef, target: Extract<ScreenTabTarget, { kind: "point" }>): Promise<FieldNode | undefined> {
   const point = toLayoutCssPoint(port, tabRef, target.point);
   if (!point || typeof port.probeClickTarget !== "function") return undefined;
-  const obs = await port.observe(tabRef, { unseen: true });
+  const obs = await port.observe(tabRef, { internal: true });
   if (isRefusal(obs)) return undefined;
   const { scroll } = obs as Observation & { readonly scroll?: ScrollOffset };
   const x = point.x + (scroll?.x ?? 0), y = point.y + (scroll?.y ?? 0);

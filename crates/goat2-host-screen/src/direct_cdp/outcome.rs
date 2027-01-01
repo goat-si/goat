@@ -91,6 +91,7 @@ pub(crate) fn is_effecting(op: &str) -> bool {
             | "history"
             | "reload"
             | "claim"
+            | "claim_external_tab"
             | "keep"
             | "click"
             | "hover"

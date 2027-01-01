@@ -127,8 +127,11 @@ fn unavailable_default() -> Value {
 
 pub(super) fn refusal_step(reason: &str) -> &'static str {
     match reason {
-        "user_in_control" | "not_in_control" => {
-            "The person controls this tab; wait until they hand it back, then observe it again."
+        "user_in_control" => {
+            "The person is using this tab. Please wait until they hand it back, then call tab.observe()."
+        }
+        "not_in_control" => {
+            "The tab is no longer under active human control. Call tab.claim() to regain control, then tab.observe() before acting."
         }
         "tab_closed" => "The tab is closed; open a new one with screen.openTab({url}).",
         "blocked_host" => {

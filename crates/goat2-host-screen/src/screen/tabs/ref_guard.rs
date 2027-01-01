@@ -265,7 +265,7 @@ fn has_ticked(was: i64, is: i64, passed: f64) -> bool {
 
 impl RefGuard {
     pub(super) fn issued(
-        request: ScreenTabRequest,
+        mut request: ScreenTabRequest,
         page: &Value,
         delivered: &Value,
         snapshot: &StoredTabObservation,
@@ -287,6 +287,9 @@ impl RefGuard {
             if let Some(node) = key(&entry["ref"]) {
                 issued.insert(node, snapshot.generation);
             }
+        }
+        if let ScreenTabRequest::Observe { internal, .. } = &mut request {
+            *internal = Some(true);
         }
         Self {
             request: Arc::new(request),
