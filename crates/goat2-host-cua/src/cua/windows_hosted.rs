@@ -4,6 +4,11 @@
 //! process (its path, its `list_apps` row) says which app a window belongs to. The app's own process owns a
 //! child window inside the frame, and Windows attests that process's Application User Model ID.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use serde_json::Value;
+
 use super::approvals::is_excluded;
 use super::manifest::{parse_window_grant_key, window_grant_key};
 use super::windows_identity::{
@@ -136,6 +141,9 @@ pub fn resolve_hosted_window(pid: u64, window_id: u64) -> Option<WindowsRowIdent
     if !is_shared_uwp_host_executable(&frame.image_path) {
         return None;
     }
+    if !frame.same_or_lower_privilege {
+        return Some(WindowsRowIdentity::Unresolved);
+    }
     Some(resolve_hosted_window_with(
         pid,
         window_id,
@@ -156,9 +164,86 @@ pub fn binding_holds(app_id: &str, now: Option<&WindowsRowIdentity>) -> bool {
         }
         Some(WindowsRowIdentity::HostedWindow { app: None, window }) => app_id == window,
         Some(_) => false,
-        // Only a frame window is bound under a window key, so its frame host is gone.
-        None => parse_window_grant_key(app_id).is_none(),
+        // Only a frame window is bound under a window key or a full package app id, so its frame
+        // host is gone.
+        None => parse_window_grant_key(app_id).is_none() && packaged_app_id(app_id).is_none(),
     }
+}
+
+/// The frame windows bound so far, by owner pid and handle, with the app each was approved as.
+static FRAME_WINDOWS: std::sync::LazyLock<Mutex<HashMap<(u32, u64), String>>> =
+    std::sync::LazyLock::new(Mutex::default);
+
+/// Records what the frame window of `window` (a [window_grant_key]) was approved as.
+pub fn remember_frame_window(window: &str, app_id: &str) {
+    let Some(key) = parse_window_grant_key(window) else {
+        return;
+    };
+    let mut windows = FRAME_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+    windows.retain(|(pid, window_id), _| {
+        super::windows_identity::live_window_owner(*window_id) == Some(*pid)
+    });
+    windows.insert(key, app_id.to_owned());
+}
+
+/// The admission key of a frame window that was bound, for another driver that shows the same window.
+pub fn bound_frame_window_key(pid: u32, window_id: u64) -> Option<String> {
+    FRAME_WINDOWS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains_key(&(pid, window_id))
+        .then(|| window_grant_key(pid, window_id))
+}
+
+/// The windows a driver call names, its nested steps included, each with the pid beside it.
+pub fn windows_of_call(args: &Value) -> Vec<(Option<u64>, u64)> {
+    let number =
+        |value: Option<&Value>| value.and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()));
+    let mut windows = Vec::new();
+    if let Some(window_id) = number(args.get("window_id")).filter(|id| *id > 0) {
+        windows.push((number(args.get("pid")), window_id));
+    }
+    for step in args
+        .get("steps")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(args) = step.get("args") {
+            windows.extend(windows_of_call(args));
+        }
+    }
+    windows
+}
+
+/// Whether a call may reach a window: `approved` is what it was bound as, if it was a frame window,
+/// and `now` is [resolve_hosted_window]'s answer. A frame window nobody bound is never reached.
+pub fn frame_call_allowed(approved: Option<&str>, now: Option<&WindowsRowIdentity>) -> bool {
+    match approved {
+        Some(app) => now.is_some() && binding_holds(app, now),
+        None => now.is_none(),
+    }
+}
+
+/// [frame_call_allowed] for every window of a driver call. The one check all driver calls pass, so no
+/// caller can reach an app that took over a bound frame window.
+pub fn call_stays_in_bound_frames(args: &Value) -> bool {
+    if !cfg!(windows) {
+        return true;
+    }
+    windows_of_call(args).into_iter().all(|(pid, window_id)| {
+        let owner = super::windows_identity::live_window_owner(window_id);
+        let Some(pid) = owner.or_else(|| pid.and_then(|pid| u32::try_from(pid).ok())) else {
+            return true;
+        };
+        let approved = FRAME_WINDOWS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(pid, window_id))
+            .cloned();
+        let now = resolve_hosted_window(u64::from(pid), window_id);
+        frame_call_allowed(approved.as_deref(), now.as_ref())
+    })
 }
 
 /// Whether `window_id` shows the packaged app `wanted`, in a frame or as the app's own window.

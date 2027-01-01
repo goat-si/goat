@@ -244,7 +244,7 @@ impl CuaAppEngine {
             return Ok(());
         }
         let now = crate::cua::windows_hosted::resolve_hosted_window(bound.pid, bound.window_id);
-        bound.pinned = now.is_some();
+        bound.pinned |= now.is_some();
         let app = bound.bundle_id.as_deref().unwrap_or(&bound.app_id);
         if crate::cua::windows_hosted::binding_holds(app, now.as_ref()) {
             return Ok(());
@@ -256,6 +256,27 @@ impl CuaAppEngine {
         ))
     }
 
+    /// Whether the thread's binding of this window still shows its app. Another conversation may have
+    /// bound the window again since, for the app that took it over.
+    pub(super) fn window_still_bound(
+        inner: &mut Inner,
+        thread: &ThreadId,
+        pid: Option<u32>,
+        window_id: u64,
+    ) -> bool {
+        let mut bound = inner
+            .bound
+            .iter_mut()
+            .filter(|((owner, _), bound)| {
+                owner == thread
+                    && bound.window_id == window_id
+                    && u32::try_from(bound.pid).ok() == pid
+            })
+            .map(|(_, bound)| bound)
+            .peekable();
+        bound.peek().is_none() || bound.any(|bound| Self::check_frame_window(bound).is_ok())
+    }
+
     /// Admits one window of the shared frame host to the driver's manifest, and drops the grants of frame
     /// windows that have closed: Windows reuses their handles.
     pub(super) async fn admit_frame_window(
@@ -263,7 +284,12 @@ impl CuaAppEngine {
         inner: &mut Inner,
         ctx: &AppCallCtx,
         window: &str,
+        app_id: &str,
     ) -> Result<(), AppError> {
+        crate::cua::windows_hosted::remember_frame_window(window, app_id);
+        if let Some((pid, window_id)) = crate::cua::manifest::parse_window_grant_key(window) {
+            self.drop_live_targets_of_other_apps(pid, window_id, app_id);
+        }
         if !inner.admitted.contains(window) {
             inner.admitted.retain(|key| {
                 crate::cua::manifest::parse_window_grant_key(key).is_none_or(|(pid, window_id)| {

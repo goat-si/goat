@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio These tests cover manifest.rs, whose production lines count under another path.
 use super::*;
 /// Tools the pinned driver still offers and later drivers dropped. GOAT sends none, so it names none, and the driver
 /// refuses what its manifest does not name.

@@ -294,11 +294,17 @@ pub fn resolve_windows_row_identity_with(
     let launch_path = launch_path.filter(|path| packaged_app_id(path).is_none());
     let row_name = non_empty_field(row, "name");
 
-    if [bundle_id, executable, launch_path, row_name]
-        .into_iter()
-        .flatten()
-        .chain(extra_names.iter().copied())
-        .any(is_excluded)
+    if [
+        bundle_id,
+        non_empty_field(row, "bundle_id"),
+        executable,
+        non_empty_field(row, "launch_path"),
+        row_name,
+    ]
+    .into_iter()
+    .flatten()
+    .chain(extra_names.iter().copied())
+    .any(is_excluded)
     {
         return WindowsRowIdentity::Excluded;
     }

@@ -615,6 +615,13 @@ impl CuaAppEngine {
                     if let Some(refusal) = crate::cua::uipi::preflight(requested, pid) {
                         return Err(Self::uipi_refused_error(&refusal));
                     }
+                    if crate::cua::windows_hosted::resolve_hosted_window(pid, requested).is_some() {
+                        return Err(not_sent(
+                            "elevated_window_restricted",
+                            "Windows does not let GOAT identify the app in this window.",
+                            "Ask the person to do this step directly.",
+                        ));
+                    }
                     // Fail closed to ephemeral `pid <N>`: never trust caller `bundle_id` or bare
                     // `name` when the process identity could not be safely proven.
                     (None, format!("pid {pid}"))
@@ -653,6 +660,17 @@ impl CuaAppEngine {
                 .unwrap_or_else(|| format!("pid {pid}"));
             (row_bundle, app_id)
         };
+        if shows_wanted_package
+            && !bundle_id.as_deref().is_some_and(|wanted| {
+                crate::cua::windows_hosted::window_shows_packaged_app(wanted, requested)
+            })
+        {
+            return Err(not_sent(
+                "stale_reference",
+                "The window changed to another app after it was listed.",
+                "Call screen.discover() and bind the window again.",
+            ));
+        }
         if let Some(error) = crate::cua::desktop::webapp_shim::refusal(row_bundle.as_deref()) {
             return Err(app_error(&error));
         }
@@ -672,7 +690,7 @@ impl CuaAppEngine {
             self.approved(inner, ctx, &app_id).await?;
         }
         if let Some(window) = &frame_window {
-            self.admit_frame_window(inner, ctx, window).await?;
+            self.admit_frame_window(inner, ctx, window, &app_id).await?;
         }
         let app_name = app_row
             .as_ref()

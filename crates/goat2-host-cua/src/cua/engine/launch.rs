@@ -117,6 +117,7 @@ impl CuaAppEngine {
                 return Err(app_error(&e));
             }
         };
+        let mut bound_pid = None;
         if let Some(mut binding) = bound_window {
             // The approval covers this bundle only: a window of another app is never bound,
             // and the launch already happened, so the outcome is unknown.
@@ -144,7 +145,19 @@ impl CuaAppEngine {
                 if let Some(owner) = live_window_owner(binding.window_id) {
                     binding.pid = u64::from(owner);
                 }
-                match resolve_windows_row_identity_live(None, binding.pid, binding.window_id, &[]) {
+                let identify =
+                    || resolve_windows_row_identity_live(None, binding.pid, binding.window_id, &[]);
+                let mut identity = identify();
+                // The app's own window enters the frame shortly after the frame appears.
+                let named_by =
+                    (tokio::time::Instant::now() + Duration::from_secs(2)).min(ctx.deadline);
+                while matches!(identity, WindowsRowIdentity::HostedWindow { app: None, .. })
+                    && tokio::time::Instant::now() < named_by
+                {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    identity = identify();
+                }
+                match identity {
                     WindowsRowIdentity::HostedWindow { app, window }
                         if app
                             .as_deref()
@@ -174,8 +187,10 @@ impl CuaAppEngine {
                 }
             }
             if let Some(window) = &frame_window {
-                self.admit_frame_window(inner, ctx, window).await?;
+                self.admit_frame_window(inner, ctx, window, &binding.app_id)
+                    .await?;
             }
+            bound_pid = Some(binding.pid);
             let overlay_pid = binding.pid;
             let overlay_window_id = binding.window_id;
             let overlay_app = binding
@@ -263,7 +278,10 @@ impl CuaAppEngine {
             Some(Value::Object(map)) => map,
             other => Map::from_iter([("result".to_owned(), other.unwrap_or(Value::Null))]),
         };
-        if let Some(binding) = value.remove("targetRef") {
+        if let Some(mut binding) = value.remove("targetRef") {
+            if let Some(pid) = bound_pid {
+                binding["pid"] = json!(pid);
+            }
             value.insert("binding".into(), binding);
         }
         Ok(AppReply {

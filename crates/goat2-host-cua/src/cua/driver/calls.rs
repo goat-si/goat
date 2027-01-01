@@ -1,6 +1,23 @@
 //! Tool calls on a [CuaDriver]: typed calls, raw calls, envelopes and the reply they build.
 
 use super::*;
+use crate::cua::windows_hosted::call_stays_in_bound_frames;
+
+/// The refusal for a frame window that no longer shows the app it was bound as. Nothing of it is returned.
+fn frame_window_changed() -> EnvelopeReply {
+    let message = "This window no longer shows the app it was bound as; bind the window again.";
+    EnvelopeReply {
+        envelope: serde_json::json!({
+            "status": "not_started",
+            "result": {
+                "isError": true,
+                "content": [{"type": "text", "text": message}],
+                "structuredContent": {"refused": "unsupported", "detail": "frame_window_changed", "message": message},
+            },
+        }),
+        images: Vec::new(),
+    }
+}
 
 /// Arguments that tell the driver a person made this input. Agents choose arguments too, so every
 /// call loses these on its way out, except [CuaDriver::call_person_input].
@@ -86,6 +103,9 @@ impl CuaDriver {
             return Err(CuaError::NotAllowed { tool: tool.into() });
         }
         if tool == "menu_bar_extras" && !is_menu_bar_extras_read_only(&args) {
+            return Err(CuaError::NotAllowed { tool: tool.into() });
+        }
+        if !call_stays_in_bound_frames(&args) {
             return Err(CuaError::NotAllowed { tool: tool.into() });
         }
         let Value::Object(mut arguments) = args else {
@@ -201,10 +221,18 @@ impl CuaDriver {
                 .call_envelope_inner(tool, args, deadline, CallFor::Agent)
                 .await;
         }
-        if args.get(tree_diff::PARAM).is_none() {
-            return self.read_window(args, deadline).await;
+        let window = args.clone();
+        let reply = if args.get(tree_diff::PARAM).is_none() {
+            self.read_window(args, deadline).await
+        } else {
+            self.read_window_difference(args, deadline).await
+        };
+        // The window can have gone to another app while the driver read it.
+        if call_stays_in_bound_frames(&window) {
+            reply
+        } else {
+            frame_window_changed()
         }
-        self.read_window_difference(args, deadline).await
     }
 
     /// One input of the person who controls the app in live view, after the control gates.
@@ -383,6 +411,9 @@ impl CuaDriver {
                 "menu_bar_extras is restricted to read-only system/list operations; nothing was sent."
                     .to_owned(),
             );
+        }
+        if !call_stays_in_bound_frames(&args) {
+            return frame_window_changed();
         }
         let sent_args = (!host_only_type_secret).then(|| args.clone());
         let window = window_liveness::target_of(tool, &args);

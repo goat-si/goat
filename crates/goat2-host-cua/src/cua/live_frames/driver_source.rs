@@ -192,6 +192,11 @@ pub(super) fn build_preview_manifest(
 ) -> String {
     let mut app_ids = BTreeSet::new();
     for target in targets {
+        if let Some(window) =
+            crate::cua::windows_hosted::bound_frame_window_key(target.pid, target.window_id)
+        {
+            app_ids.insert(window);
+        }
         if let Some(apps) = target.apps.as_ref() {
             for app in apps {
                 let trimmed = app.trim();

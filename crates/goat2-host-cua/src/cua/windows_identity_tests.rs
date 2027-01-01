@@ -493,6 +493,25 @@ fn security_exclusions_uwp_host_mismatch_and_toctou_cannot_be_bypassed() {
         ),
         WindowsRowIdentity::Unresolved
     );
+    // A package's launch path does not hide GOAT's own id beside it.
+    let goat = json!({
+        "pid": 7200,
+        "name": "App",
+        "bundle_id": "si.goat.goat2",
+        "launch_path": r"shell:appsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"
+    });
+    assert_eq!(
+        resolve_windows_row_identity_with(
+            goat.as_object(),
+            7200,
+            80,
+            &[],
+            &|_| Some(7200),
+            &|_| LiveProbeOutcome::Unavailable,
+            &|_| false,
+        ),
+        WindowsRowIdentity::Excluded
+    );
     // A packaged app with its own window is the program the driver reads from Windows.
     let notepad = json!({
         "pid": 7100,

@@ -16,6 +16,21 @@ impl CuaAppEngine {
         self.live_frames_signal.bump();
     }
 
+    /// Ends the previews of a window that other conversations knew as another app.
+    pub(super) fn drop_live_targets_of_other_apps(&self, pid: u32, window_id: u64, app_id: &str) {
+        {
+            let mut map = self.live_targets.lock().unwrap_or_else(|e| e.into_inner());
+            for entries in map.values_mut() {
+                entries.retain(|entry| {
+                    entry.pid != pid
+                        || entry.window_id != window_id
+                        || entry.app_id.eq_ignore_ascii_case(app_id)
+                });
+            }
+        }
+        self.live_frames_signal.bump();
+    }
+
     /// Promotes an already-bound window to the front of `live_targets` when an admitted observe
     /// or input call targets it, so switching between two windows of the same app updates the
     /// live preview card to follow the window currently being controlled.

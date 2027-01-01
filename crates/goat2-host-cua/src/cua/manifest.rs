@@ -715,7 +715,7 @@ pub fn is_sensitive_application(app: &str) -> bool {
 /// [is_excluded_application] for a named platform, so both policies are testable anywhere.
 pub fn is_excluded_application_on(app: &str, windows: bool) -> bool {
     let listed = ListedApp::default();
-    let protected_allowed = windows && windows_allows(&listed, app);
+    let protected_allowed = windows && windows_allows(app);
     excluded(&listed, app, &HashSet::new(), protected_allowed)
 }
 
@@ -757,12 +757,21 @@ const WINDOWS_ALLOWED_NAMES: &[&str] = &[
     "credentialmanager",
     "registryeditor",
     "taskmanager",
-    "useraccountcontrol",
     "sechealthui",
 ];
 
-/// Whether nothing but an owner-allowed Windows app makes `app` protected.
-fn windows_allows(app: &ListedApp, id: &str) -> bool {
+/// Whether `id` itself, or the program its path ends in, is an app the owner allows on Windows. Folder
+/// names never count.
+pub fn is_windows_allowed_program(id: &str) -> bool {
+    let lower = id.trim().to_lowercase();
+    let basename = executable_basename(&lower);
+    let name: String = basename.chars().filter(|c| c.is_alphanumeric()).collect();
+    WINDOWS_ALLOWED_EXECUTABLES.contains(&basename)
+        || WINDOWS_ALLOWED_NAMES.contains(&name.as_str())
+}
+
+/// Whether nothing but an owner-allowed Windows app makes `id` protected.
+fn windows_allows(id: &str) -> bool {
     let lower = id.trim().to_lowercase();
     let basename = executable_basename(&lower);
     if PROTECTED_EXECUTABLES.contains(&basename) && !WINDOWS_ALLOWED_EXECUTABLES.contains(&basename)
@@ -772,17 +781,14 @@ fn windows_allows(app: &ListedApp, id: &str) -> bool {
     if is_protected_bundle(&lower) && lower.starts_with("com.apple.") {
         return false;
     }
-    [id, app.name.as_deref().unwrap_or("")]
-        .iter()
-        .flat_map(|text| excluded_names(text))
-        .all(|name| {
-            let name: String = name
-                .chars()
-                .filter(|c| c.is_alphanumeric())
-                .collect::<String>()
-                .to_lowercase();
-            WINDOWS_ALLOWED_NAMES.contains(&name.as_str())
-        })
+    excluded_names(id).all(|name| {
+        let name: String = name
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect::<String>()
+            .to_lowercase();
+        WINDOWS_ALLOWED_NAMES.contains(&name.as_str())
+    })
 }
 fn trimmed(s: &Option<String>) -> &str {
     s.as_deref().unwrap_or("").trim()

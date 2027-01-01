@@ -119,6 +119,7 @@ fn a_binding_never_reaches_another_window_or_app() {
     assert!(!holds(&scoped, WindowsRowIdentity::StaleWindowOwner));
     // The frame host is gone. Any other program's window never had a frame.
     assert!(!binding_holds(&scoped, None));
+    assert!(!binding_holds(CALCULATOR, None));
     assert!(binding_holds(r"c:\windows\system32\notepad.exe", None));
     // The window closed, or its handle moved to another process.
     for owner in [None, Some(8000)] {
@@ -127,6 +128,36 @@ fn a_binding_never_reaches_another_window_or_app() {
             WindowsRowIdentity::StaleWindowOwner
         );
     }
+}
+
+/// The check every driver call passes, whichever caller made it.
+#[test]
+fn a_driver_call_reaches_only_frame_windows_still_showing_what_was_approved() {
+    let calculator = window(Some(CALCULATOR), 10);
+    assert!(frame_call_allowed(Some(CALCULATOR), Some(&calculator)));
+    for taken_over in [
+        window(Some(SETTINGS), 10),
+        window(None, 10),
+        WindowsRowIdentity::Excluded,
+        WindowsRowIdentity::Unresolved,
+    ] {
+        assert!(!frame_call_allowed(Some(CALCULATOR), Some(&taken_over)));
+    }
+    // The frame host ended, or nobody bound this frame window.
+    assert!(!frame_call_allowed(Some(CALCULATOR), None));
+    assert!(!frame_call_allowed(None, Some(&calculator)));
+    // An ordinary window has no frame.
+    assert!(frame_call_allowed(None, None));
+
+    let batch = json!({"pid": 7000, "window_id": 10, "steps": [
+        {"tool": "click", "args": {"pid": 7000, "window_id": "20"}},
+        {"tool": "press_key", "args": {"key": "a"}}
+    ]});
+    assert_eq!(
+        windows_of_call(&batch),
+        [(Some(7000), 10), (Some(7000), 20)]
+    );
+    assert!(windows_of_call(&json!({"pid": 7000})).is_empty());
 }
 
 #[test]

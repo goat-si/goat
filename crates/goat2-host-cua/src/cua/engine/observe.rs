@@ -271,18 +271,13 @@ impl CuaAppEngine {
             call,
             optional,
         };
-        let reply = if capture {
+        if capture {
             let (outcome, pending) = self.capture_window(inner, &read, watch).await?;
             self.admit_capture(outcome, pending, &read, &shot).await
         } else {
             let outcome = self.read_tree(inner, &read).await?;
             self.admit_tree(inner, &read, outcome, watch).await
-        }?;
-        // The frame can have gone to another app while the driver read it.
-        if let Some(bound) = inner.bound.get_mut(&read.key) {
-            Self::check_frame_window(bound)?;
         }
-        Ok(reply)
     }
 
     /// Notes which window was read, under which title and where it is. Answers its id and the frame

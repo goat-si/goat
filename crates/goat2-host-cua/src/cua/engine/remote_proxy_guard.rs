@@ -51,8 +51,8 @@ pub fn is_remote_blocked_app(app: &str) -> bool {
     if crate::cua::approvals::is_excluded(app) {
         return true;
     }
-    !crate::cua::manifest::is_sensitive_application(app)
-        && (matches_remote_blocked_token(app) || matches_remote_blocked_token(&app_key(app)))
+    let allowed = cfg!(windows) && crate::cua::manifest::is_windows_allowed_program(app);
+    !allowed && (matches_remote_blocked_token(app) || matches_remote_blocked_token(&app_key(app)))
 }
 
 /// True unless a remote caller may name `tool_name`: a driver tool the host sends, or a method of the app API. So
