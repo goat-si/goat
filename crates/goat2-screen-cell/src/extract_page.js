@@ -100,13 +100,15 @@
     const named = boxSelector ? document.querySelector(boxSelector) : null;
     const inside = named ? shown.filter((el) => named.contains(el)) : [];
     const rows = inside.length > 0 ? inside : shown;
+    // One that was used stays in use: it can show only placeholders for a moment.
+    if (kept && named && inside.length === 0) return [[named, ...named.querySelectorAll('*')].find(scrolls) ?? named, 'named'];
     const row = rows.findLast(isFilled) ?? rows.at(-1);
     let list = row?.parentElement;
     while (list && list !== document.body && !scrolls(list)) list = list.parentElement;
     const other = list && !isPage(list);
     // A named element that is taller than the view and has no room in it does not scroll, such as the frame of a wide table.
-    // A smaller one can have all its rows in view. One that was used stays in use: it can show only placeholders for a moment.
-    if (named && !isPage(named) && (kept || !row || named.contains(row)) && !/visible|clip/.test(getComputedStyle(named).overflowY) &&
+    // A smaller one can have all its rows in view.
+    if (named && !isPage(named) && (!row || named.contains(row)) && !/visible|clip/.test(getComputedStyle(named).overflowY) &&
       (named.scrollHeight > named.clientHeight + 1 || named.clientHeight <= (other ? list.clientHeight : innerHeight))) return [named, 'named'];
     // A panel around the element that scrolls.
     if (other && named && named !== list && named.contains(list)) return [list, 'named'];
@@ -133,8 +135,8 @@
     const lowest = inView.reduce((found, item) => (found && found.box.bottom >= item.box.bottom ? found : item), null)?.row ?? rows.at(-1);
     return [lowest.parentElement, true];
   };
-  // All that is no row in the list. An element that starts above the place and ends below it counts by its parts.
-  const othersIn = (list, rows, low) => {
+  // All that is no row in the list.
+  const othersIn = (list, rows) => {
     const own = new Set(rows);
     const holders = new Set([list]);
     for (const row of rows) for (let el = row.parentElement; el && !holders.has(el); el = el.parentElement) holders.add(el);
@@ -142,7 +144,7 @@
     const visit = (el) => {
       if (own.has(el)) return;
       const box = el.getBoundingClientRect();
-      if (holders.has(el) || (el.children.length > 0 && (box.height < 2 || (box.top < low && box.bottom > low + 2)))) Array.from(el.children).forEach(visit);
+      if (holders.has(el) || (el.children.length > 0 && box.height < 2)) Array.from(el.children).forEach(visit);
       else others.push({ el, box, kind: el.tagName + ' ' + el.getAttribute('class') });
     };
     visit(list);
@@ -174,7 +176,7 @@
     const { edge, low, usual, inner } = view;
     if ((rows.length === 0 && !inner) || low >= edge - 1) return false;
     const [list, loose] = holderOf(rows, view);
-    const others = othersIn(list, rows, low);
+    const others = othersIn(list, rows);
     const wrapped = ownersIn(list, rows, others);
     const whatOf = (el) => el.textContent.trim() || Array.from(el.matches('img') ? [el] : el.querySelectorAll('img'), (img) => img.currentSrc).join(' ');
     const kinds = new Map();
