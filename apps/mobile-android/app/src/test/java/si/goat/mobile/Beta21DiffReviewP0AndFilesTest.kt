@@ -466,10 +466,10 @@ class Beta21DiffReviewP0AndFilesTest {
     fun theFileSearchSpeaksKorean() {
         answer("workspace_search_contents") { """{"workspaceSearchContents":{"matches":[],"truncated":false}}""" }
         open(GoatRoute.ThreadFiles(GoatFilesScope(environmentId = ENV, threadId = THREAD))) {
-            type("파일 검색", "needle")
+            type("파일 검색", "user’s note")
             click("내용")
             assertNotNull("${texts()}", find("일치하는 결과 없음"))
-            assertNotNull("${texts()}", find("\"needle\"이(가) 들어 있는 파일이 없습니다."))
+            assertNotNull("${texts()}", find("\"user’s note\"이(가) 들어 있는 파일이 없습니다."))
         }
     }
 

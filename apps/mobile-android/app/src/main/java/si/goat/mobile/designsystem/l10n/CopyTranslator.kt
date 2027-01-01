@@ -84,7 +84,8 @@ class CopyTranslator(source: List<String>, target: List<String>) : (String) -> S
             if (!key.startsWith(pattern.opening)) continue
             val match = pattern.regex.matchEntire(key) ?: continue
             val values = pattern.order.withIndex().associate { (group, index) ->
-                val value = match.groupValues[group + 1]
+                // The key has the same length as the text, which keeps the apostrophes a person typed.
+                val value = match.groups[group + 1]!!.range.let(text::substring)
                 index to if (index in pattern.translated) translate(value, sentencesOnly) else value
             }
             return SLOT.replace(pattern.template) { values.getValue(it.groupValues[1].toInt()) }

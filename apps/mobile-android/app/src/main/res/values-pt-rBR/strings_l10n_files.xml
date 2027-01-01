@@ -60,5 +60,13 @@
         <item>Digite uma chave de API de {0} (não use tokens OAuth).</item>
         <item>Remover chave</item>
         <item>Salvar chave</item>
+        <item>O arquivo de imagem está vazio ou não pode ser lido.</item>
+        <item>A imagem excede o limite de tamanho por arquivo.</item>
+        <item>Adicionar esta imagem excederia o limite de tamanho total dos anexos.</item>
+        <item>O número máximo de anexos foi atingido.</item>
+        <item>Esta imagem já está anexada.</item>
+        <item>Somente formatos de imagem comuns (JPEG, PNG, WebP, HEIC, GIF) são aceitos.</item>
+        <item>{0} fotos ignoradas ({1})</item>
+        <item>Não foi possível anexar a imagem escolhida.</item>
     </string-array>
 </resources>

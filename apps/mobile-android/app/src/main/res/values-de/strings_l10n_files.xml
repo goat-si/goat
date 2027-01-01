@@ -60,5 +60,13 @@
         <item>Gib einen API-Schlüssel für {0} ein (keine OAuth-Tokens).</item>
         <item>Schlüssel entfernen</item>
         <item>Schlüssel speichern</item>
+        <item>Die Bilddatei ist leer oder nicht lesbar.</item>
+        <item>Das Bild überschreitet die Größengrenze pro Datei.</item>
+        <item>Mit diesem Bild würde die Gesamtgröße der Anhänge überschritten.</item>
+        <item>Die Höchstzahl an Anhängen ist erreicht.</item>
+        <item>Dieses Bild ist bereits angehängt.</item>
+        <item>Nur gängige Bildformate (JPEG, PNG, WebP, HEIC, GIF) werden unterstützt.</item>
+        <item>{0} Fotos übersprungen ({1})</item>
+        <item>Das ausgewählte Bild konnte nicht angehängt werden.</item>
     </string-array>
 </resources>

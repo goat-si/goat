@@ -60,5 +60,13 @@
         <item>{0}のAPIキーを入力してください（OAuthトークンは使えません）。</item>
         <item>キーを削除</item>
         <item>キーを保存</item>
+        <item>画像ファイルが空か、読み込めません。</item>
+        <item>画像がファイルごとのサイズ上限を超えています。</item>
+        <item>この画像を追加すると、添付の合計サイズ上限を超えます。</item>
+        <item>添付できる最大数に達しました。</item>
+        <item>この画像はすでに添付されています。</item>
+        <item>一般的な画像形式(JPEG, PNG, WebP, HEIC, GIF)のみ対応しています。</item>
+        <item>写真{0}枚をスキップしました（{1}）</item>
+        <item>選択した画像を添付できませんでした。</item>
     </string-array>
 </resources>

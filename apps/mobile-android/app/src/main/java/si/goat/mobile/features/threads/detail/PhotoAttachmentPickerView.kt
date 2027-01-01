@@ -108,7 +108,7 @@ fun PhotoAttachmentPickerSheet(
         )
         if (decision.rejections.isNotEmpty()) onAttachmentsRejected?.invoke(decision.rejections)
         if (decision.added.isNotEmpty()) onAttachmentsPicked(decision.added)
-        localError = decision.inlineFeedback
+        localError = decision.inlineFeedback?.let { formatAttachmentRejectionSummary(decision.rejections, tr) ?: it }
         if (decision.shouldDismiss) onDismiss()
         return result
     }

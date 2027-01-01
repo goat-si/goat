@@ -60,5 +60,13 @@
         <item>Saisissez une clé API {0} (pas de jeton OAuth).</item>
         <item>Supprimer la clé</item>
         <item>Enregistrer la clé</item>
+        <item>Le fichier image est vide ou illisible.</item>
+        <item>L’image dépasse la limite de taille par fichier.</item>
+        <item>Ajouter cette image dépasserait la taille totale autorisée des pièces jointes.</item>
+        <item>Le nombre maximal de pièces jointes est atteint.</item>
+        <item>Cette image est déjà jointe.</item>
+        <item>Seuls les formats d’image courants (JPEG, PNG, WebP, HEIC, GIF) sont pris en charge.</item>
+        <item>{0} photos ignorées ({1})</item>
+        <item>Impossible de joindre l’image choisie.</item>
     </string-array>
 </resources>

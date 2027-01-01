@@ -60,6 +60,14 @@
         <item>Enter an explicit {0} API key (never OAuth tokens).</item>
         <item>Remove key</item>
         <item>Save key</item>
+        <item>Image file is empty or unreadable.</item>
+        <item>Image exceeds the per-file size limit.</item>
+        <item>Adding this image would exceed the total attachment size limit.</item>
+        <item>Maximum number of attachments reached.</item>
+        <item>This image is already attached.</item>
+        <item>Only standard image formats (JPEG, PNG, WebP, HEIC, GIF) are supported.</item>
+        <item>{0#} photos skipped ({1*})</item>
+        <item>Selected image could not be attached.</item>
     </string-array>
     <string-array name="l10n_files_text">
         <item>Workspace</item>
@@ -121,5 +129,13 @@
         <item>Enter an explicit {0} API key (never OAuth tokens).</item>
         <item>Remove key</item>
         <item>Save key</item>
+        <item>Image file is empty or unreadable.</item>
+        <item>Image exceeds the per-file size limit.</item>
+        <item>Adding this image would exceed the total attachment size limit.</item>
+        <item>Maximum number of attachments reached.</item>
+        <item>This image is already attached.</item>
+        <item>Only standard image formats (JPEG, PNG, WebP, HEIC, GIF) are supported.</item>
+        <item>{0} photos skipped ({1})</item>
+        <item>Selected image could not be attached.</item>
     </string-array>
 </resources>

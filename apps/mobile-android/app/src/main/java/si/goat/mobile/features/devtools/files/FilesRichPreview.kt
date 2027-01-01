@@ -1,5 +1,7 @@
 package si.goat.mobile.features.devtools.files
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.l10n.filesCopy
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.navigation.GoatRouteName
@@ -334,7 +336,7 @@ private fun WorkspaceExternalFileActions(payload: HostMediaPayload) {
                     modifier = Modifier.weight(1f).heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text(" Open", color = colors.foreground)
+                    Text(" " + stringResource(R.string.action_open), color = colors.foreground)
                 }
             }
             OutlinedButton(
@@ -356,7 +358,7 @@ private fun WorkspaceExternalFileActions(payload: HostMediaPayload) {
                 modifier = Modifier.weight(1f).heightIn(min = GoatTokens.MinTouchTarget),
             ) {
                 Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                Text(" Share", color = colors.foreground)
+                Text(" " + stringResource(R.string.action_share), color = colors.foreground)
             }
         }
     }

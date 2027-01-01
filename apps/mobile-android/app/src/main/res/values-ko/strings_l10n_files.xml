@@ -60,5 +60,13 @@
         <item>{0} API 키를 입력하세요(OAuth 토큰은 안 됩니다).</item>
         <item>키 제거</item>
         <item>키 저장</item>
+        <item>이미지 파일이 비어 있거나 읽을 수 없습니다.</item>
+        <item>이미지가 파일당 크기 한도를 넘습니다.</item>
+        <item>이 이미지를 추가하면 전체 첨부 크기 한도를 넘습니다.</item>
+        <item>첨부할 수 있는 최대 개수에 도달했습니다.</item>
+        <item>이미 첨부된 이미지입니다.</item>
+        <item>일반 이미지 형식(JPEG, PNG, WebP, HEIC, GIF)만 지원합니다.</item>
+        <item>사진 {0}장을 건너뜀({1})</item>
+        <item>선택한 이미지를 첨부할 수 없습니다.</item>
     </string-array>
 </resources>
