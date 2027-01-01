@@ -29,9 +29,13 @@
     inside.selectNodeContents(el);
     return el.getClientRects().length > 0 || inside.getClientRects().length > 0;
   };
+  const valuesOf = (row) => spec.fields.map(({ selector, get }) => {
+    const el = selector ? row.querySelector(selector) : row;
+    return el ? read(el, get) : null;
+  });
   const shownRows = () => Array.from(document.querySelectorAll(spec.rows)).filter(isShown);
   try {
-    document.querySelector(spec.rows);
+    for (const selector of [spec.rows, spec.list?.box]) if (selector) document.querySelector(selector);
     for (const { selector } of spec.fields) if (selector) document.querySelector(selector);
   } catch (_) { return ['invalid_selector']; }
   const readFrom = (shown, from) => {
@@ -41,10 +45,7 @@
     // Desktop refuses an answer over 64,000 bytes, and masks can make it longer.
     let room = 48000;
     for (const row of shown.slice(from, from + spec.maxRows)) {
-      const values = spec.fields.map(({ selector, get }) => {
-        const el = selector ? row.querySelector(selector) : row;
-        return el ? read(el, get) : null;
-      });
+      const values = valuesOf(row);
       const texts = values.map((value, index) => (spec.fields[index].get === 'text' && value ? flat(value) : ''));
       // Desktop cuts a text over 4096 characters. Pieces overlap, so what stands up to 800 characters before or after a value is
       // in a piece with it. Other secrets show only on one line, so the text goes a second time without breaks.
@@ -74,7 +75,7 @@
   };
   if (!spec.list) return readFrom(shownRows(), 0);
   // A list that scrolls. Its rows can change at any time, so the text and links of all rows before a place make a print.
-  const { known, print, before, waitMs, box: boxSelector } = spec.list;
+  const { known, print, before, waitMs, expected, box: boxSelector } = spec.list;
   const printOf = (rows) => {
     let [a, b] = [5381, 52711];
     for (const row of rows) {
@@ -93,14 +94,18 @@
     inside.selectNodeContents(row);
     return (row.getClientRects().length > 0 ? row : inside).getBoundingClientRect();
   };
+  const named = () => (boxSelector ? document.querySelector(boxSelector) : null);
+  const isPage = (el) => el === document.body || el === document.documentElement;
+  const kindOf = (el) => (el === null ? 'missing' : isPage(el) ? 'page' : /visible|clip/.test(getComputedStyle(el).overflowY) ? 'fixed' : 'box');
   const scrollerOf = (row) => {
-    const named = boxSelector ? document.querySelector(boxSelector) : null;
-    if (named) return named;
+    const given = named();
+    if (given && !isPage(given)) return given;
     let list = row?.parentElement;
     while (list && list !== document.body && !scrolls(list)) list = list.parentElement;
-    if (list && list !== document.body && list !== document.documentElement) return list;
+    if (list && !isPage(list)) return list;
     return document.body.scrollTop > 0 ? document.body : root;
   };
+  const repeated = new Set();
   const placeOf = (shown) => {
     const filled = shown.filter(isFilled);
     const scroller = scrollerOf(filled.at(-1) ?? shown.at(-1));
@@ -117,16 +122,46 @@
       if (box.top - reach > height / 2) break;
       reach = Math.max(reach, box.bottom);
     }
-    // Rows in view that are empty, or that all say the same, are still loading. An empty row of another height is a spacer.
+    // Rows in view that are still loading: the fields asked for are empty, or lack what every row before had, or are the same as
+    // in another row. An empty row of another height is a spacer.
     const heights = inView.map(({ box }) => box.height).sort((a, b) => a - b);
-    const usual = heights[Math.floor(heights.length / 2)];
-    const empty = inView.some(({ row, box }) => !isFilled(row) && box.height > usual / 2 && box.height < usual * 2);
-    const texts = inView.map(({ row }) => row.textContent.trim());
-    const loading = empty || (texts.length > 1 && texts.at(-1) !== '' && texts.at(-1) === texts.at(-2));
+    const usual = heights[Math.floor(heights.length / 2)] ?? 0;
+    const has = (value) => value !== null && value !== '' && (typeof value !== 'string' || flat(value) !== '');
+    const seen = new Set();
+    let loading = false;
+    for (const { row, box } of inView) {
+      const values = valuesOf(row);
+      if (!values.some(has)) {
+        const sized = box.height > usual / 2 && box.height < usual * 2;
+        // A heading between the rows has words and none of the fields.
+        if (row.textContent.trim() === '' ? isFilled(row) || sized : values.includes('')) loading = true;
+        continue;
+      }
+      const sign = JSON.stringify(values);
+      if (seen.has(sign)) repeated.add(sign);
+      seen.add(sign);
+      if (expected.some((index) => !has(values[index]))) loading = true;
+    }
+    if (Array.from(seen).some((sign) => repeated.has(sign))) loading = true;
+    // Something else can stand in the place of rows, below the last one in view.
+    let list = inner ? scroller : null;
+    if (shown.length > 1) {
+      const inside = document.createRange();
+      inside.setStartBefore(shown[0]);
+      inside.setEndAfter(shown.at(-1));
+      list = inside.commonAncestorContainer;
+    }
+    if (list && !isPage(list)) {
+      const { left, width, bottom } = list.getBoundingClientRect();
+      const low = Math.max(start, ...inView.map(({ box }) => box.bottom));
+      const step = Math.max(usual, 20) / 2;
+      const there = Math.min(bottom, edge) - low > step ? document.elementFromPoint(left + width / 2, low + step) : null;
+      if (there && there !== list && list.contains(there) && !shown.some((row) => row.contains(there) || there.contains(row))) loading = true;
+    }
     // Not named top: the host takes that for the window and refuses the script.
     const offset = scroller.scrollTop;
     return { below: Math.round(reach - edge), height, inner, offset: Math.round(offset), room: scroller.scrollHeight - scroller.clientHeight - offset > 1,
-      ahead: boxes.length > 0 && boxes.at(-1).bottom > edge + 1, loading };
+      ahead: boxes.length > 0 && boxes.at(-1).bottom > edge + 1, loading, given: kindOf(named()) };
   };
   const pause = () => new Promise((resolve) => setTimeout(resolve, 60));
   return (async () => {
@@ -142,9 +177,9 @@
       if (performance.now() >= end || (place.offset === was && !place.loading && (changed || moved))) {
         const from = same ? known : 0;
         const read = readFrom(shown, from);
-        const { below, height, inner, offset, room, loading } = place;
+        const { below, height, inner, offset, room, loading, given } = place;
         // The break keeps Desktop from masking the print after a row that ends in "password=".
-        return [...read, [below, height, inner, offset, room, loading], from, '\n', printOf(shown.slice(0, from + read[3].length))];
+        return [...read, [below, height, inner, offset, room, loading, given], from, '\n', printOf(shown.slice(0, from + read[3].length))];
       }
       was = place.offset;
       await pause();

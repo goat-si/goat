@@ -85,20 +85,23 @@ const __rowList = (call, { rows, fields, key, maxRows, list: box, incomplete }) 
   const whole = (row) => __safeStringify(fields.map(({ name }) => row[name] ?? null));
   const sign = (row) => (key === undefined || (row[key] ?? null) === null ? whole(row) : __safeStringify(row[key]));
   const list = { found: new Map(), stuck: false, place: [], known: 0, print: '', scrolls: 0, incomplete };
+  // The fields that every row so far had.
+  let common = fields.map((_, index) => index);
   // With a key, a later look at a row replaces an earlier one, which may have been half loaded.
   list.add = (item) => {
     // A row without anything is a spacer.
     if (item.withheld === 0 && Object.values(item.row).every((value) => value === null || value === '')) return;
     const mark = sign(item.row);
+    common = common.filter((index) => (item.row[fields[index].name] ?? '') !== '');
     if (list.found.has(mark) ? key !== undefined : list.found.size < maxRows) list.found.set(mark, item);
   };
   // Waits in the page until rows come or the list has moved, and reads what is new. A list that changed is read from its start.
   list.read = async (before, waitMs) => {
     for (let wait = waitMs; ; wait = 0) {
-      const got = await __readRows(call, 'collect', fields, { rows, maxRows: 200, maxChars: 48000, list: { known: list.known, print: list.print, before, waitMs: wait, box } });
+      const got = await __readRows(call, 'collect', fields, { rows, maxRows: 200, maxChars: 48000, list: { known: list.known, print: list.print, before, waitMs: wait, box, expected: list.found.size < 10 ? [] : common } });
       got.rows.forEach(list.add);
       // The time was over and rows in view were still loading.
-      if (wait > 0 && got.place[5] === true) list.incomplete = true;
+      if (got.place[5] === true) list.incomplete = true;
       Object.assign(list, { known: (Number(got.from) || 0) + got.rows.length, print: String(got.print), place: got.place, stuck: got.more && got.rows.length === 0 });
       if (!got.more || list.stuck || list.found.size >= maxRows || __callsRunOut()) return;
     }
@@ -115,10 +118,10 @@ const __whyStop = (list, { maxRows, maxScrolls, waitMs }) => {
 // Scrolls once and reads. Answers why the list gave nothing more, or undefined when it grew or moved.
 const __scrollOn = async (list, act, { list: box, waitMs }) => {
   const { size } = list.found;
-  const [below, height, , before] = list.place;
+  const [below, height, , before, , , given] = list.place;
   // The last row stays in sight, so a list that reuses its elements skips none.
   const deltaY = Math.min(20000, Math.max(0, Number(below) || 0) + Math.max(50, Math.round((Number(height) || 600) / 2)));
-  await act('scroll', 'scroll', { ...(box === undefined ? {} : { selector: box }), deltaY }, false, true);
+  await act('scroll', 'scroll', { ...(box === undefined || given === 'page' ? {} : { selector: box }), deltaY }, false, true);
   list.scrolls += 1;
   const end = __locatorNow() + waitMs;
   for (;;) {
@@ -146,6 +149,8 @@ const __collectRows = async (tab, call, act, given) => {
     for (;;) {
       if (list.place[2] === true && options.list === undefined)
         throw __locatorProblem('These rows scroll inside an element of the page; pass its CSS selector as in');
+      if (options.list !== undefined && list.place[6] === 'fixed')
+        throw __locatorProblem('in names an element that does not scroll; name the element with the scroll bar, or leave in out when the page scrolls');
       stopped ??= __whyStop(list, options);
       if (stopped !== undefined) break;
       stopped = await __scrollOn(list, act, options);

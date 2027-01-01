@@ -166,8 +166,10 @@ Collecting rows (tenth pull request):
 - Whether a list ended is told by the scroll position. The first version took the place of the last row for it and stopped too early.
 - Only rows that follow each other count for the scroll. A table that shows a part of its rows has an empty one as high as the rest, and
   can have one with a total below it.
-- Many tables draw empty rows, or rows that say Loading, and fill them a second later. A version scrolled past them and called it the end.
-  The script now waits for them, and `incomplete` says when they did not come in time.
+- Many lists draw rows before their data comes. Two versions scrolled past them and called it the end: one waited for nothing, one only for
+  rows without any content, and a checkbox or a row number was content enough. Loading is now told by the fields that were asked for, and
+  by other elements in the place of rows. `incomplete` says when the data did not come in time.
+- An element in `in` that does not scroll is refused. The distance was measured on it and rows were lost.
 - The script waits in the page for new rows, so a scroll takes two of the 64 calls of a cell.
 - An error after the first rows ends the read and is named in `stopped`. The rows are kept.
 - The pause between writes has no smaller value for this, as once planned: it does not count scrolls.

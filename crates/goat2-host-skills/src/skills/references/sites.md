@@ -77,8 +77,9 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
     `no_new_rows` means that the list was at its end and nothing came within `waitMs`. `not_scrolled` means that the page did not move although it could, because something else took the scroll.
     `row_too_long` is a row over the limits of `extract`. Any other value is the code of an error, such as a person taking the tab.
     The rows read until then are returned.
-  - `incomplete: true` means that rows in view were still empty, or all said the same, when `waitMs` was over. Rows can be missing then. Start
-    again with a higher `waitMs`.
+  - `incomplete: true` means that rows in view still looked unloaded when `waitMs` was over: their fields were empty, the same as in
+    another row, or without one that all earlier rows had. Rows can be missing then. Try again with a higher `waitMs`. A list that
+    really has such rows is complete all the same.
   - To go on, also in a later cell, pass the result back with higher limits: `tab.collect({ ..., maxRows: 400, from: earlier })`.
   - It does not click "Load more" or "Next".
 
