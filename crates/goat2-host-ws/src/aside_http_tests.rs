@@ -5,8 +5,7 @@ use std::path::Path;
 use axum::extract::Path as AxumPath;
 use axum::http::Request;
 use goat2_contracts::{BotProfile, MachineRef};
-use goat2_host_kit::auth::{ClientTokenStore, CreateClientTokenRequest};
-use serde_json::Value;
+use goat2_host_kit::auth::CreateClientTokenRequest;
 #[cfg(unix)]
 use tokio::net::TcpListener;
 use tower_service::Service;
@@ -131,6 +130,41 @@ fn window_router(dir: &Path) -> Router {
         "ui-tok".to_owned(),
         guard,
     )
+}
+
+/// An entry that is listed says nothing about the key while the account is not known, as the page would call it connected.
+#[test]
+fn a_state_needs_the_account_and_a_revoked_key_asks_for_a_new_one_at_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let tokens = ClientTokenStore::new(dir.path());
+    let state = |account| tools_state(json!("connected"), account, Some(&tokens));
+    let key = tokens.create_aside_key(Some("u0")).expect("key");
+    assert!(tokens.sign_in(&key.token).is_some());
+    assert_eq!(
+        (state(Some("u0")), state(None)),
+        (json!("connected"), Value::Null)
+    );
+    assert!(tokens.revoke(&key.summary.id).expect("revoked"));
+    assert_eq!(
+        (state(Some("u0")), state(Some("u1"))),
+        (json!("key_refused"), json!("connected"))
+    );
+    assert_eq!(state(None), Value::Null);
+}
+
+#[tokio::test]
+async fn a_token_and_a_word_are_no_account_of_the_cli() {
+    let mut cfg = AsideAcpConfig::from_env();
+    (cfg.api_token, cfg.account) = (Some("token".into()), Some("work".into()));
+    let (one, two) = (
+        key_account(&cfg, "one").await,
+        key_account(&cfg, "two").await,
+    );
+    assert!(one.is_some() && one != two && !goat_tools::has_wrong_account(&cfg));
+    cfg.api_token = None;
+    assert!(goat_tools::has_wrong_account(&cfg) && key_account(&cfg, "one").await.is_none());
+    cfg.account = Some("u1:profile".into());
+    assert!(!goat_tools::has_wrong_account(&cfg));
 }
 
 #[tokio::test]

@@ -24,12 +24,13 @@ use axum::routing::{get, post};
 use goat2_aside_acp::config::{AsideAcpConfig, DEFAULT_ASIDE_API_URL};
 use goat2_aside_acp::errors::AsideError;
 use goat2_aside_acp::ext::{self, RevokeFolderGrantRequest};
-use goat2_aside_acp::goat_tools;
+use goat2_aside_acp::goat_tools::{self, Account};
 use goat2_host_engines::providers::aside_config::{
     AsideConfigError, ResolvedAsideInstance, resolve_aside_instance,
 };
+use goat2_host_kit::auth::ClientTokenStore;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::account_http::json_response;
 use crate::api::WsHost;
@@ -330,6 +331,33 @@ async fn get_diagnostics(
     ))
 }
 
+/// The account a key is made for. An API token names its own account and nobody tells GOAT which, so the provider itself
+/// stands for it.
+async fn key_account(cfg: &AsideAcpConfig, instance_id: &str) -> Option<Account> {
+    if cfg.active_token().is_none() {
+        return goat_tools::account(cfg).await;
+    }
+    Some(Account {
+        id: format!("provider:{instance_id}"),
+        name: None,
+    })
+}
+
+/// What a look found, together with what GOAT knows about the keys of the account.
+fn tools_state(found: Value, account: Option<&str>, tokens: Option<&ClientTokenStore>) -> Value {
+    // Without the account nobody can tell whether its key still counts.
+    if account.is_none() {
+        return Value::Null;
+    }
+    // Aside keeps its last list of tools, so its entry alone does not show this.
+    if matches!(found.as_str(), Some("connected" | "no_tools"))
+        && tokens.is_some_and(|tokens| tokens.is_aside_key_refused(account))
+    {
+        return json!("key_refused");
+    }
+    found
+}
+
 async fn get_goat_tools(
     State(state): State<AsideHttpState>,
     RawQuery(raw_query): RawQuery,
@@ -337,22 +365,18 @@ async fn get_goat_tools(
 ) -> HttpAnswer {
     let named = aside_config(&state, &headers, raw_query.as_deref(), PATH_GOAT_TOOLS).await;
     let (instance_id, cfg) = named?;
-    let (found, account) = tokio::join!(goat_tools::check(&cfg), goat_tools::account(&cfg));
-    let mut found = json!(found);
+    let (found, account) = tokio::join!(goat_tools::check(&cfg), key_account(&cfg, &instance_id));
     let account_id = account.as_ref().map(|account| account.id.as_str());
-    let tokens = state.host.client_tokens();
-    // Aside keeps its last list of tools, so its entry alone does not show this.
-    if matches!(found.as_str(), Some("connected" | "no_tools"))
-        && tokens.is_some_and(|tokens| tokens.is_aside_key_refused(account_id))
-    {
-        found = json!("key_refused");
-    }
+    let found = match goat_tools::has_wrong_account(&cfg) {
+        true => json!("wrong_account"),
+        false => tools_state(json!(found), account_id, state.host.client_tokens()),
+    };
     let body = json!({
         "instanceId": instance_id,
         "state": found,
         "address": cfg.goat_mcp_url,
         "canShow": goat_tools::CAN_SHOW_APP,
-        "account": account.map(|account| account.name),
+        "account": account.and_then(|account| account.name),
     });
     Ok(finish_no_store(
         &state,
@@ -394,12 +418,10 @@ async fn post_goat_tools_key(
     headers: HeaderMap,
 ) -> HttpAnswer {
     let cfg = own_config(&state, &headers, raw_query.as_deref()).await?;
-    let account = goat_tools::account(&cfg).await;
+    let account = key_account(&cfg, &query_instance_id(raw_query.as_deref())).await;
     // A key that belongs to no account would never end with the others of its account.
-    let is_known = account.is_some() || cfg.active_token().is_some();
-    let tokens = state.host.client_tokens().filter(|_| is_known);
-    let made = tokens
-        .map(|tokens| tokens.create_aside_key(account.as_ref().map(|account| account.id.as_str())));
+    let made = (state.host.client_tokens().zip(account.as_ref()))
+        .map(|(tokens, account)| tokens.create_aside_key(Some(&account.id)));
     let Some(Ok(made)) = made else {
         let (status, why) = (
             StatusCode::INTERNAL_SERVER_ERROR,

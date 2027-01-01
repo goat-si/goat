@@ -52,9 +52,9 @@ pub(super) struct StoredClientToken {
     pub(super) last_used_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) revoked_at: Option<String>,
-    /// The Aside account a key of Aside was made for.
+    /// The Aside account a key of Aside was made for. Like the kind, it is kept as it is when it is no text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) account: Option<String>,
+    pub(super) account: Option<serde_json::Value>,
 }
 
 impl StoredClientToken {
@@ -68,8 +68,12 @@ impl StoredClientToken {
         self.is_aside() && self.last_used_at.is_none()
     }
 
+    fn account(&self) -> Option<&str> {
+        self.account.as_ref()?.as_str()
+    }
+
     fn is_of(&self, account: Option<&str>) -> bool {
-        self.is_aside() && self.account.as_deref() == account
+        self.is_aside() && self.account() == account
     }
 
     fn is_for(&self, raw_token: &str) -> bool {
@@ -102,7 +106,7 @@ impl StoredClientToken {
             expires_at: self.expires_at.clone(),
             last_used_at: self.last_used_at.clone(),
             revoked_at: self.revoked_at.clone(),
-            account: self.account.clone(),
+            account: self.account().map(str::to_owned),
         }
     }
 }
@@ -288,7 +292,7 @@ impl ClientTokenStore {
             expires_at,
             last_used_at: None,
             revoked_at: None,
-            account: account.map(str::to_owned),
+            account: account.map(Into::into),
         };
         let summary = record.to_summary();
         store_file.tokens.push(record);
@@ -376,27 +380,33 @@ impl ClientTokenStore {
         let Some(known) = aside.find(|record| record.is_for(raw_token)) else {
             return;
         };
-        let refused = self.inner.refused_aside.lock();
-        let mut refused = refused.unwrap_or_else(|p| p.into_inner());
-        if grant.is_some() {
-            refused.remove(&known.account);
-            return;
+        if grant.is_none() {
+            return self.note_refused(&tokens, known);
         }
+        let refused = self.inner.refused_aside.lock();
+        let account = known.account().map(str::to_owned);
+        refused.unwrap_or_else(|p| p.into_inner()).remove(&account);
+    }
+
+    /// Notes that the key in Aside's entry no longer counts.
+    fn note_refused(&self, tokens: &[StoredClientToken], known: &StoredClientToken) {
         // An older entry, or a task that still runs in Aside, may bring the key from before again and again.
         let now = Utc::now();
         if tokens.iter().any(|key| {
-            key.is_of(known.account.as_deref())
+            key.is_of(known.account())
                 && key.last_used_at.is_some()
                 && is_record_active(key, now)
                 && key.created_at > known.created_at
         }) {
             return;
         }
-        tracing::info!(token_id = %known.id, "a key of Aside that no longer counts was refused");
-        refused.insert(known.account.clone());
+        tracing::info!(token_id = %known.id, "the key in Aside's entry no longer counts");
+        let refused = self.inner.refused_aside.lock();
+        let account = known.account().map(str::to_owned);
+        refused.unwrap_or_else(|p| p.into_inner()).insert(account);
     }
 
-    /// Whether Aside still signs in with a key of this account that ended or was revoked.
+    /// Whether the key in the entry of this account ended or was revoked, as far as this host saw it.
     pub fn is_aside_key_refused(&self, account: Option<&str>) -> bool {
         let refused = self.inner.refused_aside.lock();
         let refused = refused.unwrap_or_else(|p| p.into_inner());
@@ -551,7 +561,12 @@ impl ClientTokenStore {
         };
 
         record.revoked_at = Some(format_rfc3339(now));
+        let revoked = record.clone();
         let stamp = write_tokens_file_atomic(&self.inner.tokens_path, &store_file)?;
+        if revoked.is_aside() && revoked.last_used_at.is_some() {
+            // Aside's entry still has it, and the person should not have to wait until Aside tries it.
+            self.note_refused(&store_file.tokens, &revoked);
+        }
         self.update_cache(stamp, store_file.tokens);
 
         let mut writes = self

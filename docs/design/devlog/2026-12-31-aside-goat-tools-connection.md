@@ -44,8 +44,9 @@ Baseline `31e4a6814f`, CLI 2.26.1224.1830 on macOS.
    - Aside must be open. "Show Aside" brings the running app of macOS to the front. GOAT opens no closed Aside and no page in it.
    - Aside keeps its MCP servers for each of its accounts, so a key belongs to the account it was made for. All rules below count for
      one account. GOAT saves the number the CLI gives the account, such as u1, and no name or mail address. That number stays when somebody
-     signs out or signs in with another login, and so do the settings below it, where the entry is. Without a number, as with an API
-     token that names its own account, the key has no account and only touches others without one.
+     signs out or signs in with another login, and so do the settings below it, where the entry is. An API token names its
+     own account and the CLI does not say which, so there the provider in GOAT stands for the account. When the CLI does not answer with the
+     account, nothing is known and nothing is shown. The CLI refuses a word in place of the number, so Settings says that.
    - At most one unused key counts. It ends on Cancel, with the next press, or after 10 minutes. Leaving the page does not end it,
      as the person may be in Aside by then. Cancel, the time and the next press end only a key nobody signed in with. The host decides that
      and saves the first use under one lock. For a key in use the page says that Aside uses it.
