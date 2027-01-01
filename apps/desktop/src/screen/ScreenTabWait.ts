@@ -17,7 +17,7 @@ import { INCOMPLETE_RECORD_GRACE_MS, NETWORK_RECORD_INCOMPLETE, networkIdleOf } 
 const STATUS_POLL_MS = 50;
 const MAX_IN_PAGE_FAILURES = 20;
 // Refusals that end the wait; any other refusal (a secret fence on a text wait) falls back to the observe() poll.
-const FINAL_REFUSALS: ReadonlySet<string> = new Set(["tab_closed", "devtools_open", "expired", "user_in_control", "not_owner", "stale_tab"]);
+const FINAL_REFUSALS: ReadonlySet<string> = new Set(["tab_closed", "devtools_open", "expired", "user_in_control", "not_in_control", "not_owner", "stale_tab"]);
 
 type Status = { readonly met: boolean; readonly url: string; readonly title: string; readonly navPhase: string; readonly reason?: string };
 

@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use goat2_contracts::RunId;
-use goat2_engine_api::goat_turn::new_goat_turn;
+use goat2_engine_api::goat_turn::RunningGoatTurn;
 
 use crate::api::{AsideTurnMatch, AsideTurnRef, McpGrant};
 use crate::auth::{AUTH_STANDARD_CLIENT_SCOPES, ClientTokenGrant, ClientTokenMode};
@@ -35,13 +35,13 @@ struct RunningTurn {
 pub struct AsideTurnLease {
     turns: Arc<AsideTurns>,
     lease_id: u64,
-    goat_turn: String,
+    goat_turn: RunningGoatTurn,
 }
 
 impl AsideTurnLease {
     /// The id for the messages of this turn.
     pub fn goat_turn(&self) -> &str {
-        &self.goat_turn
+        self.goat_turn.id()
     }
 }
 
@@ -59,10 +59,10 @@ impl AsideTurns {
     /// Notes a turn before its message goes out, so its first call finds it.
     pub fn begin(self: &Arc<Self>, run_id: &RunId, grant: McpGrant) -> AsideTurnLease {
         let lease_id = self.next_lease.fetch_add(1, Ordering::Relaxed);
-        let goat_turn = new_goat_turn();
+        let goat_turn = RunningGoatTurn::begin();
         self.locked().push(RunningTurn {
             lease_id,
-            goat_turn: goat_turn.clone(),
+            goat_turn: goat_turn.id().to_owned(),
             run_id: run_id.clone(),
             grant,
         });
@@ -94,7 +94,7 @@ impl AsideTurns {
             (named.grant.clone(), turn)
         };
         let shared = grant.provider_instance_id.as_deref().is_some_and(shares);
-        if !shared || !is_unrestricted(client) {
+        if !shared || !may_act_as_a_thread(client) {
             return AsideTurnMatch::NotAllowed;
         }
         grant.aside_turn = Some(turn);
@@ -119,12 +119,14 @@ impl AsideTurns {
     }
 }
 
-/// A full-access token that was not narrowed by scope: acting as the thread gives it nothing it was denied by name.
-pub fn is_unrestricted(client: &ClientTokenGrant) -> bool {
-    client.mode == ClientTokenMode::FullAccess
-        && AUTH_STANDARD_CLIENT_SCOPES
-            .iter()
-            .all(|scope| client.has_scope(scope))
+/// Aside's own connection, or a full-access token that was not narrowed by scope: acting as the thread gives it nothing
+/// it was denied by name.
+pub fn may_act_as_a_thread(client: &ClientTokenGrant) -> bool {
+    client.is_aside_connection()
+        || client.mode == ClientTokenMode::FullAccess
+            && AUTH_STANDARD_CLIENT_SCOPES
+                .iter()
+                .all(|scope| client.has_scope(scope))
 }
 
 #[cfg(test)]

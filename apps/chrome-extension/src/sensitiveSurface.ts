@@ -62,27 +62,7 @@ export function isUnscopedSensitiveMutation(method: string): boolean {
   );
 }
 
-export function buildSensitiveSurfaceProbeExpression(
-  method: string,
-  params?: Record<string, unknown>,
-): string {
-  const point =
-    method === "Input.dispatchMouseEvent" || method === "Input.dispatchDragEvent"
-      ? { x: Number(params?.["x"]), y: Number(params?.["y"]) }
-      : null;
-  const mode = point !== null && Number.isFinite(point.x) && Number.isFinite(point.y) ? "point" : "active";
-  const typing = method.startsWith("Input.");
-  // A press, release or drag activates whatever is under the point; moves and wheel scrolls do not.
-  const activation =
-    method === "Input.dispatchDragEvent" ||
-    (method === "Input.dispatchMouseEvent" &&
-      (params?.["type"] === "mousePressed" || params?.["type"] === "mouseReleased"));
-  return `(() => {
-    // __goat2SensitiveSurfaceProbe: classification only; never read field values.
-    const mode = ${JSON.stringify(mode)};
-    const point = ${JSON.stringify(point)};
-    const typing = ${JSON.stringify(typing)};
-    const activation = ${JSON.stringify(activation)};
+const FIELD_CHECKS = `
     const labelHint = ${SENSITIVE_FIELD_LABEL_PATTERN};
     const secretHint = ${SENSITIVE_NAME_PART_PATTERN};
     const cardHint = ${SENSITIVE_CARD_PART_PATTERN};
@@ -97,7 +77,7 @@ export function buildSensitiveSurfaceProbeExpression(
     const fieldKind = (el) => {
       if (!el || el.nodeType !== 1) return null;
       const tag = el.tagName;
-      const editable = tag === "INPUT" || tag === "TEXTAREA" || el.isContentEditable === true || attr(el, "role") === "textbox";
+      const editable = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable === true || attr(el, "role") === "textbox";
       if (!editable) return null;
       const type = tag === "INPUT" ? String(el.type || attr(el, "type") || "text").toLowerCase() : "";
       const ac = attr(el, "autocomplete").toLowerCase();
@@ -124,6 +104,74 @@ export function buildSensitiveSurfaceProbeExpression(
       }
       return null;
     };
+`;
+
+// Only locally catalogued scripts with a guard in the same isolated-world call can act beside a secret.
+// The marker stays in the worker and cannot be supplied by a CDP caller.
+const checkedControls = new WeakSet<object>();
+
+export function controlScriptParams(
+  id: string,
+  script: string,
+  params: Record<string, unknown> = {},
+): Record<string, unknown> {
+  const args = params["arguments"];
+  const select = id === "select_option_by_id";
+  const input = Array.isArray(args) && args.length === 1 && isRecord(args[0]) ? args[0]["value"] : undefined;
+  const caret = id === "replace_field" && isRecord(input) && input["phase"] === "ends";
+  const took = id === "replace_field" && isRecord(input) && input["phase"] === "took";
+  if ((!select && !caret && !took && id !== "set_value_by_id") || !Number.isSafeInteger(params["executionContextId"]) ||
+      !isRecord(input) || !Number.isSafeInteger(input["backendNodeId"])) {
+    return { ...params, functionDeclaration: script };
+  }
+  const functionDeclaration = `(function (args) {
+    ${FIELD_CHECKS}
+    const ref = globalThis.__goat2_isolated_reg__?.idToEl.get(args.backendNodeId);
+    const field = ref instanceof WeakRef ? ref.deref() : ref;
+    // The catalog's read-only kept phase checks the pinned list or its unique replacement.
+    const readback = ${select} && args.phase === "kept";
+    if (!readback && !${took} && (!field?.isConnected || deepKind(field))) return "field_mismatch";
+    if (${took} && deepKind(globalThis.__goat2_replace_pin__?.field)) return "gone";
+    if (${caret} && deepKind(field.getRootNode().activeElement)) return "field_mismatch";
+    if (${select} && args.phase === "choose" && globalThis.__goat2_select_pin__?.el !== field) return "field_mismatch";
+    return (${script})(args);
+  })`;
+  const checked = { ...params, functionDeclaration };
+  checkedControls.add(checked);
+  return checked;
+}
+
+function scopedCommand(method: string, params: Record<string, unknown> | undefined): boolean {
+  if (!params) return false;
+  if (method === "Runtime.callFunctionOn") return checkedControls.has(params);
+  // No identifiers, property access, strings, calls or assignments. Arbitrary page code remains an act.
+  const expression = params["expression"];
+  return method === "Runtime.evaluate" && typeof expression === "string" &&
+    /^\s*\d+(?:\.\d+)?(?:\s*[-+*/%]\s*\d+(?:\.\d+)?)*\s*$/u.test(expression);
+}
+
+export function buildSensitiveSurfaceProbeExpression(
+  method: string,
+  params?: Record<string, unknown>,
+): string {
+  const point =
+    method === "Input.dispatchMouseEvent" || method === "Input.dispatchDragEvent"
+      ? { x: Number(params?.["x"]), y: Number(params?.["y"]) }
+      : null;
+  const mode = point !== null && Number.isFinite(point.x) && Number.isFinite(point.y) ? "point" : "active";
+  const typing = method.startsWith("Input.");
+  // A press, release or drag activates whatever is under the point; moves and wheel scrolls do not.
+  const activation =
+    method === "Input.dispatchDragEvent" ||
+    (method === "Input.dispatchMouseEvent" &&
+      (params?.["type"] === "mousePressed" || params?.["type"] === "mouseReleased"));
+  return `(() => {
+    // __goat2SensitiveSurfaceProbe: classification only; never read field values.
+    const mode = ${JSON.stringify(mode)};
+    const point = ${JSON.stringify(point)};
+    const typing = ${JSON.stringify(typing)};
+    const activation = ${JSON.stringify(activation)};
+    ${FIELD_CHECKS}
     const isFrame = (el) => el && (el.tagName === "IFRAME" || el.tagName === "FRAME");
     const frameDocument = (el) => {
       try { return el.contentDocument || null; } catch { return null; }
@@ -199,8 +247,9 @@ export function buildSensitiveSurfaceProbeExpression(
     };
     if (mode === "point" && point) targetKind = kindAtPoint(document, point.x, point.y, 0, true);
     // What was not walked may hold a secret field (fail closed).
+    if (unwalked && ${scopedCommand(method, params)}) return null;
     const hasSecretInputs = unwalked || roots.some((root) =>
-      Array.from(root.querySelectorAll("input,textarea,[contenteditable],[role=textbox]")).some((el) => fieldKind(el) !== null));
+      Array.from(root.querySelectorAll("input,textarea,select,[contenteditable],[role=textbox]")).some((el) => fieldKind(el) !== null));
     return { pageKind, targetKind, hasSecretInputs };
   })()`;
 }
@@ -291,7 +340,7 @@ export async function assertSensitiveSurfaceAllowed(
   if (probe === null) throw sensitiveSurfaceRefusal();
   if (probe.pageKind !== null) throw sensitiveSurfaceRefusal(probe.pageKind);
   if (probe.targetKind !== null) throw sensitiveSurfaceRefusal(probe.targetKind);
-  if (probe.hasSecretInputs && isUnscopedSensitiveMutation(method)) {
+  if (probe.hasSecretInputs && isUnscopedSensitiveMutation(method) && !scopedCommand(method, params)) {
     throw sensitiveSurfaceRefusal("secret_input");
   }
 }

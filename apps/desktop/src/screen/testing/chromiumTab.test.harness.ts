@@ -40,7 +40,7 @@ export async function openChromiumTab(pages: Readonly<Record<string, string>>): 
   const actions = createAutomationActions({
     threadKey: REF.threadId,
     tabs: { ...dom, hasOpenDialog: () => false, readCookies: async () => [] },
-    fence: { isFenced: async () => false },
+    fence: { isFenced: async () => false, isNodeSecretFilled: async () => false, withOriginGate: async (_threadKey: string, _origin: string | null, work: () => Promise<unknown>) => work() },
     sessions: { knownValues: () => [] },
     live: () => ({ tab: tabRecord, state: { navStatus: { kind: "Idle" } } }),
     now: () => performance.now(),

@@ -52,6 +52,7 @@ pub(super) fn tab_ref(thread_key: &str, tab_id: &str, generation: u64) -> Screen
 
 async fn observe(port: &FallbackTabPort, tab_ref: ScreenTabRef) -> TabSend {
     let request = ScreenTabRequest::Observe {
+        internal: None,
         interactive_only: None,
         full_page: None,
         scope: None,

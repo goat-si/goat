@@ -319,10 +319,10 @@ pub(crate) async fn navigate(handle: &TabHandle, request: &Map<String, Value>) -
 }
 
 async fn history_state(handle: &TabHandle) -> Option<(i64, Vec<(i64, String)>)> {
-    let history = handle
-        .cdp("Page.getNavigationHistory", json!({}))
+    // Status refreshes the page before a dialog answer. History can be queued behind the paused script.
+    let history = race_with_dialog(handle, handle.cdp("Page.getNavigationHistory", json!({})))
         .await
-        .ok()?;
+        .ok()??;
     let index = history.get("currentIndex")?.as_i64()?;
     let ids = history
         .get("entries")?
@@ -646,19 +646,60 @@ pub(crate) async fn select_tab(
     })
 }
 
-/// claim.
-pub(crate) fn claim(handle: &TabHandle) -> Value {
+/// A named claim must match the same page after masking its address. The per-tab operation lock
+/// excludes live-view input, but navigation events can still arrive while the browser answers.
+pub(crate) async fn claim(handle: &TabHandle, request: &Map<String, Value>) -> Value {
+    let binding = if request.contains_key("tabId") {
+        let Some((page, raw_url, raw_title, popup)) =
+            handle.with_tab(|t| (t.page(), t.url.clone(), t.title.clone(), t.popup.is_some()))
+        else {
+            return refused("tab_closed");
+        };
+        let (mut url, title) = safe_page_text(handle, &raw_url, &raw_title).await;
+        if popup {
+            url = super::popup::scrub_popup_url(&url);
+        }
+        let origin = |raw: &str| url::Url::parse(raw).ok().map(|u| u.origin());
+        if request
+            .get("expectedUrl")
+            .and_then(Value::as_str)
+            .is_some_and(|u| u != url)
+            || request
+                .get("expectedOrigin")
+                .and_then(Value::as_str)
+                .is_some_and(|u| origin(u).is_none_or(|expected| Some(expected) != origin(&url)))
+        {
+            return refused("stale_tab_mention");
+        }
+        if tokio::time::Instant::now() >= handle.deadline {
+            return refused("expired");
+        }
+        Some((page, raw_url, url, title))
+    } else {
+        None
+    };
     handle.with_tab(|t| {
+        if t.live.active || matches!(t.lifecycle_state, super::tab::TabLifecycleState::UserInControl { .. }) {
+            return refused("user_in_control");
+        }
+        let reply = if let Some((page, raw_url, url, title)) = binding {
+            if t.page() != page || t.url != raw_url || request.get("tabRef") != Some(&t.tab_ref()) {
+                return refused("stale_tab_mention");
+            }
+            if let Some(popup) = &mut t.popup {
+                popup.adopted = true;
+            }
+            json!({"kind": "ok", "tabRef": t.tab_ref(), "value": {"owner": t.thread_key, "url": url, "title": title}})
+        } else {
+            dispatched_ok(&handle.request_id, Some(json!({"claimed": true, "controller": "agent"})))
+        };
         if t.controller == Controller::Human {
             t.controller = Controller::Agent;
             t.needs_fresh_observe = true;
             t.surface_generation += 1;
         }
-    });
-    dispatched_ok(
-        &handle.request_id,
-        Some(json!({"claimed": true, "controller": "agent"})),
-    )
+        reply
+    }).unwrap_or_else(|| refused("tab_closed"))
 }
 
 /// keep.

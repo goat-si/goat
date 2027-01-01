@@ -2,12 +2,25 @@
 use image::{DynamicImage, ImageFormat, ImageReader, Rgba};
 use std::io::Cursor;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct MaskRect {
     pub x: f64,
     pub y: f64,
     pub width: f64,
     pub height: f64,
+}
+
+impl MaskRect {
+    /// The box with `by` more on every side, cut at the top and left edge of the page.
+    pub(crate) fn grown(self, by: f64) -> Self {
+        let (x, y) = ((self.x - by).max(0.0), (self.y - by).max(0.0));
+        Self {
+            x,
+            y,
+            width: self.x + self.width + by - x,
+            height: self.y + self.height + by - y,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -83,6 +96,17 @@ pub(crate) fn mask_png(
         .write_to(&mut output, ImageFormat::Png)
         .map_err(|_| MaskError::Encode)?;
     Ok(output.into_inner())
+}
+
+/// Covers `rects` in a picture that is already decoded.
+pub(crate) fn mask_picture(
+    picture: DynamicImage,
+    rects: &[MaskRect],
+    device_scale: f64,
+) -> Result<DynamicImage, MaskError> {
+    let mut img = picture.into_rgba8();
+    apply(&mut img, rects, device_scale)?;
+    Ok(DynamicImage::ImageRgba8(img))
 }
 
 pub(crate) fn mask_all(png: &[u8]) -> Result<Vec<u8>, MaskError> {

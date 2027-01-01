@@ -73,8 +73,6 @@ fn placed_rows<'a>(
 
 /// One fresh whole read of a window, ready to relocate elements in.
 struct FreshTree {
-    envelope: Value,
-    read_args: Value,
     rows: Vec<crate::cua::desktop::observe_read::DesktopRow>,
     guards: HashMap<String, crate::cua::desktop::guards::GuardElement>,
     frames: crate::cua::desktop::frames::ElementFrames,
@@ -106,11 +104,6 @@ impl FreshTree {
 
     /// Makes this read the window's current one.
     fn adopt(self, bound: &mut BoundWindow) {
-        crate::cua::desktop::browser_surface::record(
-            bound,
-            &self.read_args,
-            driver_value(&self.envelope),
-        );
         bound.full_rows = self.whole.then(|| self.rows.clone());
         bound.empty_fields_known = false;
         bound.rows = Some(self.rows);
@@ -305,7 +298,7 @@ impl CuaAppEngine {
             None,
         );
         let env = driver
-            .call_envelope("get_window_state", read_args.clone(), ctx.deadline)
+            .call_envelope("get_window_state", read_args, ctx.deadline)
             .await;
         if self.dispatch_embedded_daemon_signals(inner, &env.envelope) {
             return Err(AppError::new(
@@ -350,8 +343,6 @@ impl CuaAppEngine {
                 .map(str::to_owned),
             whole: state.get("truncated") != Some(&Value::Bool(true))
                 && state.get("elements_complete") != Some(&Value::Bool(false)),
-            envelope: env.envelope,
-            read_args,
             rows,
         }))
     }

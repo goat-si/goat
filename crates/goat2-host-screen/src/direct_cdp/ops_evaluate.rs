@@ -66,20 +66,29 @@ pub(crate) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
         return refused("redaction_refused");
     }
     // Unreadable secrets: nothing could be redacted from the result, so nothing runs.
-    let Some(before) = super::ops::known_secrets(handle).await else {
-        return refused("unavailable");
+    let secrets = async { Ok(super::ops::known_secrets(handle).await) };
+    let before = match super::ops::race_with_dialog(handle, secrets).await {
+        Ok(Some(Some(before))) => before,
+        Ok(None) => return refused("dialog_open"),
+        _ => return refused("unavailable"),
     };
     if Instant::now() >= handle.deadline {
         return refused("expired");
     }
-    let evaluated = handle
-        .cdp(
+    // A modal pauses Runtime.evaluate. Release the tab's operation lock so the next call can answer it.
+    let mut started = false;
+    let evaluate = async {
+        started = true;
+        handle.cdp(
             "Runtime.evaluate",
             json!({"expression": expression, "returnByValue": true, "awaitPromise": true, "userGesture": true}),
-        )
-        .await;
-    let Ok(evaluated) = evaluated else {
-        return lost_channel();
+        ).await
+    };
+    let evaluated = match super::ops::race_with_dialog(handle, evaluate).await {
+        Ok(Some(value)) => value,
+        Ok(None) if !started => return refused("dialog_open"),
+        Ok(None) => return pending_dialog(handle),
+        Err(_) => return lost_channel(),
     };
     if evaluated.get("exceptionDetails").is_some() {
         // As the desktop answers: an expression that did not parse ran nothing and is refused; one
@@ -100,8 +109,11 @@ pub(crate) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
         .unwrap_or(Value::Null);
     // After the run the page may hold new secrets. Without a complete read of them the result is
     // withheld; the expression already ran, so the outcome is unknown (it may have landed).
-    let Some(after) = super::ops::known_secrets(handle).await else {
-        return lost_channel();
+    let secrets = async { Ok(super::ops::known_secrets(handle).await) };
+    let after = match super::ops::race_with_dialog(handle, secrets).await {
+        Ok(Some(Some(after))) => after,
+        Ok(None) => return pending_dialog(handle),
+        _ => return lost_channel(),
     };
     let redactor = DynamicSecretRedactor::new(&merge(&before, &after));
     let cut = super::redact::redact_unknown_value(&mut result, redactor.as_ref());
@@ -115,6 +127,17 @@ pub(crate) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
         return lost_channel();
     }
     dispatched_ok(&handle.request_id, Some(value))
+}
+
+fn pending_dialog(handle: &TabHandle) -> Value {
+    let Some(dialog) = handle.with_tab(|tab| tab.dialog.clone()).flatten() else {
+        return lost_channel();
+    };
+    // The page is paused, so neither its result nor a dialog message can be checked for secrets.
+    dispatched_ok(
+        &handle.request_id,
+        Some(json!({"pendingDialog": {"seq": dialog.seq, "type": dialog.kind}})),
+    )
 }
 
 #[cfg(test)]

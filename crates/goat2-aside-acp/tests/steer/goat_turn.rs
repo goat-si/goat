@@ -147,7 +147,7 @@ async fn a_task_for_a_subagent_comes_back_without_the_id() {
     let id = new_goat_turn();
     let turn = prompt_in(&mut client, &session, "delegate", &id).await;
     let submit = remote.submitted().await;
-    assert!(told(&submit).contains("pass this goatTurn value along with the task"));
+    assert!(told(&submit).contains("give it this value too"));
     remote.ack(&submit);
     let call = |prompt: String| {
         json!({"type":"toolCall","id":"spawn-1","name":"subagent","arguments":{

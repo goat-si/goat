@@ -1,6 +1,6 @@
 # Browser guide and site notes (BrowserGuide)
 
-Runtime patterns for driving web pages and web apps through GOAT's browser in `goat_screen_run` (`screen.tab()`, `screen.openTab({ url })`, `screen.listTabs()`). Never use `screen.app()` to drive web pages or type URLs into a browser address bar.
+Runtime patterns for driving web pages and web apps through GOAT's browser in `goat_screen_run` (`screen.tab()`, `screen.openTab({ url })`, `screen.listTabs()`). A browser window that no tab can reach is operated with `screen.app()` (references/apps.md).
 
 ## Site notes and untrusted page content
 
@@ -46,6 +46,7 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
 
 ## Replacing and pasting text
 
+- `await tab.type(text, target)` adds to the end of what the field holds. Without a target the text goes in at the caret. `await tab.setValue(target, text)` replaces it all, and says `confirmed` with `matches: true` only when the field then holds exactly that text.
 - `await tab.type(text, target, { replace: true })` replaces what the field holds. A result with `matches: false` means the page cut or formatted the text, so read the field before you go on. Code editors are refused; click into them and type.
 - `await tab.paste(text, target?, { html: true })` hands the page a paste with your text. It goes in at the caret, after a click on the target when you name one, and the text already there stays. Use it for long or formatted text in rich editors. An editor that does not handle a paste itself gets the plain text only. It neither reads nor changes the person's clipboard.
 - `await tab.press("Enter", target)` clicks the target first, which also toggles a checkbox or runs a button. For an element the key goes out only when the focus landed there, otherwise the call is refused with `focus_mismatch`. A canvas or the page itself cannot hold the focus: click it, then press the key without a target. Do the same for a password field in a frame of another site: after a fill it has the focus already. Copy, cut and paste keys take no target either.

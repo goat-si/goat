@@ -51,6 +51,16 @@ pub fn host_routing_port_with_chrome(
     chrome_bridge: Option<ChromeBridgeBrokerHandle>,
     data_dir: Option<PathBuf>,
 ) -> RoutingTabPort {
+    host_routing_port_with_chrome_and_live(builtin, device, chrome_bridge, data_dir).0
+}
+
+/// Like [host_routing_port_with_chrome], also handing out the Chrome engine for the live view of its tabs.
+pub fn host_routing_port_with_chrome_and_live(
+    builtin: Arc<dyn crate::screen::relay::TabPort>,
+    device: impl Into<String>,
+    chrome_bridge: Option<ChromeBridgeBrokerHandle>,
+    data_dir: Option<PathBuf>,
+) -> (RoutingTabPort, Option<Arc<ChromeExtensionEngine>>) {
     let selection = EngineSelection::from_env();
     let device = device.into();
     let mut externals: Vec<Arc<dyn ExternalTabEngine>> = Vec::new();
@@ -68,18 +78,22 @@ pub fn host_routing_port_with_chrome(
     ) {
         externals.push(Arc::new(WrappedCliBrowserEngine::ego(device.clone())));
     }
-    if chrome_bridge.is_some()
+    let uses_chrome = chrome_bridge.is_some()
         || matches!(
             selection,
             EngineSelection::Auto
                 | EngineSelection::Explicit(goat2_contracts::BrowserEngine::Chrome)
-        )
-    {
-        externals.push(Arc::new(ChromeExtensionEngine::new(
+        );
+    let chrome = uses_chrome.then(|| {
+        Arc::new(ChromeExtensionEngine::new(
             device.clone(),
             chrome_bridge,
             data_dir,
-        )));
+        ))
+    });
+    if let Some(chrome) = &chrome {
+        externals.push(chrome.clone());
     }
-    RoutingTabPort::new(builtin, externals, selection, device)
+    let router = RoutingTabPort::new(builtin, externals, selection, device);
+    (router, chrome)
 }

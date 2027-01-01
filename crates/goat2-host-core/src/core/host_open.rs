@@ -169,15 +169,20 @@ impl Host {
             screen_relay.clone(),
             opts.headless_browser.clone(),
         ));
-        let engine_router = Arc::new(crate::screen::engines::host_routing_port_with_chrome(
-            tab_port.clone(),
-            "this machine",
-            opts.chrome_bridge.clone(),
-            Some(opts.data_dir.clone()),
-        ));
+        let (engine_router, chrome) =
+            crate::screen::engines::host_routing_port_with_chrome_and_live(
+                tab_port.clone(),
+                "this machine",
+                opts.chrome_bridge.clone(),
+                Some(opts.data_dir.clone()),
+            );
+        let engine_router = Arc::new(engine_router);
         let browser_preview_frames = opts.browser_preview_frames.clone().unwrap_or_else(|| {
             crate::screen::live_frames::BrowserLiveFramesHub::from_tabs(tab_port.clone())
         });
+        if let Some(chrome) = chrome {
+            browser_preview_frames.show_attached(engine_router.clone(), chrome);
+        }
         let mcp_servers = crate::mcp_servers::McpServerStore::open(&opts.data_dir)
             .map(Arc::new)
             .map_err(|e| {

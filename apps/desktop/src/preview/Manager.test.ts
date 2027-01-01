@@ -750,7 +750,7 @@ describe("PreviewManager", () => {
     assert.ok("tabs" in listed);
     assert.deepEqual([listed.tabs, listed.unclaimed], [[], [{ tabId: runtime, owner: "unclaimed", origin: "https://shop.example", title: "Your cart" }]]);
     personRules("listed");
-    const claimed = await port.claimPersonTab?.(id(1), { tabId: runtime, mentioned: true });
+    const claimed = await port.claimPersonTab?.(id(1), { tabId: runtime });
     assert.ok(claimed && "tabRef" in claimed, JSON.stringify(claimed));
     assert.equal(manager.isAgentOrBackgroundWebContents(601), true);
     assert.equal(manager.isAgentControlledWebContents(601), true);

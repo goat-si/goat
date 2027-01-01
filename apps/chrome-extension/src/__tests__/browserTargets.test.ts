@@ -59,6 +59,9 @@ function bareBrowserApi(id: string, manifest: Record<string, unknown> = {}): Chr
         incognito: false,
       }),
       query: async () => [],
+      update: async (id, { active }) => ({ id, windowId: 1, active, pinned: false, incognito: false }),
+      onCreated: { addListener: vi.fn(), removeListener: vi.fn() },
+      onActivated: { addListener: vi.fn(), removeListener: vi.fn() },
       create: async () => ({
         id: 1,
         windowId: 1,
@@ -73,6 +76,8 @@ function bareBrowserApi(id: string, manifest: Record<string, unknown> = {}): Chr
       onRemoved: { addListener: vi.fn(), removeListener: vi.fn() },
     },
     windows: {
+      onFocusChanged: { addListener: vi.fn(), removeListener: vi.fn() },
+      getLastFocused: async () => ({ id: 1, focused: true, incognito: false }),
       get: async () => ({ id: 1, focused: true, incognito: false, state: "normal" }),
     },
     storage: {

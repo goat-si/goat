@@ -992,19 +992,6 @@
   box-shadow: var(--v1-overlay-shadow-tooltip);
 }
 
-[data-v1] [data-slot="toast-close"] {
-  background-color: var(--v1-overlay-surface-solid);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  border-color: var(--v1-overlay-border);
-  box-shadow: var(--v1-overlay-shadow-tooltip);
-}
-
-[data-v1] [data-slot="toast-close"]:hover {
-  background-color: var(--v1-overlay-surface-solid);
-  color: var(--foreground);
-}
-
 /* 6. Composer Trigger Menu smooth subtle entry motion (honors reduced motion). */
 @keyframes v1-popup-enter {
   from {

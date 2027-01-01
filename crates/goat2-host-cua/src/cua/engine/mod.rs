@@ -502,8 +502,8 @@ struct Inner {
     bound_windows_cache: HashMap<(ThreadId, u64), (String, Vec<WindowEntry>)>,
     /// Cached `list_apps` rows keyed by driver generation and fetch time.
     last_apps_list: Option<(u64, std::time::Instant, Vec<Value>)>,
-    /// Batch keys whose members all passed native browser surface checks.
-    preflighted_browser_groups: HashSet<(ThreadId, String, u64)>,
+    /// Which windows are private, kept from driver to driver.
+    window_privacy: Arc<crate::cua::driver::window_privacy::WindowPrivacy>,
     /// What the next driver dispatch checks on the clipboard counter; `send_input_raw` takes it.
     clipboard_intent: Option<crate::cua::desktop::clipboard_owner::ClipboardIntent>,
     /// The counter read right before a copy was sent (`Some(None)` when it could not be read).

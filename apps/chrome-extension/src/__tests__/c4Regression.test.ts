@@ -6,6 +6,7 @@ import {
   injectableRestoreForeignExtensionIframes,
   type MinimalIframeElement,
 } from "../extensionOriginBarrier.ts";
+import { parseScriptCall } from "../protocol.ts";
 import { AppModePopupFallbackManager } from "../uiPanelFallback.ts";
 import { VaultPermissionGate } from "../vaultPermissionGate.ts";
 import { FakeClock, OWN_EXT_ID, makeDebuggerHarness, makeDownloadGuard, makePanelApi, makeTab } from "./testHelpers.ts";
@@ -184,6 +185,14 @@ describe("Input and pictures of the page the agent looked at", () => {
     during = () => {};
     await expect(h.dbg.sendCommand(10, "Page.captureScreenshot")).resolves.toMatchObject({ data: "png" });
     expect(h.humanYield.isMustLookAgain(10)).toBe(false);
+    // One for the person's own live view is no look of the agent's, and leaves the control bar alone.
+    h.humanYield.markMustLookAgain(10);
+    const hidden = vi.spyOn(h.humanYield, "setOverlayHiddenForScreenshot");
+    const { effect } = parseScriptCall("Page.captureScreenshot", { effect: "read" });
+    await expect(h.dbg.sendCommand(10, "Page.captureScreenshot", {}, undefined, undefined, { effect })).resolves.toMatchObject({ data: "png" });
+    expect([h.humanYield.isMustLookAgain(10), hidden.mock.calls.length]).toEqual([true, 0]);
+    hidden.mockRestore();
+    h.humanYield.recordObservationCompleted(10, "Page.captureScreenshot");
     // Nor one from while a person takes the tab, and none is taken once they have it.
     during = () => void h.humanYield.triggerYield(10, "take_over_button");
     for (const method of ["Page.captureScreenshot", "Page.printToPDF"]) {

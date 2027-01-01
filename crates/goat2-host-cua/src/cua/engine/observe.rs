@@ -9,7 +9,7 @@ mod capture;
 mod privacy;
 mod tree;
 
-pub(super) use privacy::privacy_refusal;
+pub(super) use privacy::{PRIVATE_TITLE, privacy_refusal};
 
 /// One read of a bound window that was admitted: what both sides of the driver call need.
 struct WindowRead<'a> {
@@ -182,8 +182,15 @@ impl CuaAppEngine {
             secure_fields,
             ..
         } = &mut *inner;
-        if driver.is_none() {
+        let Some(live_driver) = driver.as_ref() else {
             return Err(Self::driver_unavailable_error());
+        };
+        // A refusal before the read must end an ordinary verdict too.
+        if known_title
+            .as_deref()
+            .is_some_and(|title| crate::cua::private_mode::is_private_browsing_title(title, None))
+        {
+            live_driver.mark_private(target_pid, target_window_id);
         }
         let key = Self::bound_key(ctx).ok_or_else(super::errors_redaction::not_bound)?;
         let bound = bound

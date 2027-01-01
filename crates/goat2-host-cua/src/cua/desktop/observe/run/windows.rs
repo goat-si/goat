@@ -34,7 +34,7 @@ pub(super) async fn other_windows(
     .collect())
 }
 
-pub(super) fn window_title_of(state: &Map<String, Value>) -> Option<String> {
+pub(crate) fn window_title_of(state: &Map<String, Value>) -> Option<String> {
     string(state.get("window_title"))
         .or_else(|| string(state.get("title")))
         .map(str::to_owned)

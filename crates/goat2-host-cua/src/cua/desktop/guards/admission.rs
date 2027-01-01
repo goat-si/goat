@@ -48,7 +48,7 @@ fn admit_desktop_input_checks(input: &GuardInput<'_>) -> Admission {
     let e = input.element;
     let token = input.element_token;
     let guard = input.strict == Some(true);
-    if let Some(error) = shortcuts::refusal(m, a, input.bundle_id) {
+    if let Some(error) = shortcuts::refusal(m, a) {
         return Admission {
             refused: Some(error),
             ..Admission::default()

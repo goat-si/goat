@@ -13,7 +13,6 @@ use super::target::{Target, parse_target, resolve_element};
 use super::{Click, Effect};
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
-use unicode_normalization::UnicodeNormalization;
 
 /// Refusals that waiting may turn around: the target is not there yet, or a layer still covers it.
 fn is_not_yet_actionable(outcome: &Value) -> bool {
@@ -256,11 +255,21 @@ pub(super) async fn run_type_text(
         return refused("params_not_allowed");
     };
     if replace {
-        return super::replace_field(handle, target, &text, effect).await;
+        return super::replace_field(handle, target, &text, None, effect).await;
     }
     let keyboard = match target {
         Some(target) => match focus_by_click(handle, &target, effect).await {
-            Ok(focused) => focused,
+            Ok(focused) => {
+                // The click lands in the middle of a field, so a long text would be typed into itself.
+                if let Some(element) = focused.element {
+                    let args = json!({"key": &handle.request_id, "phase": "ends"});
+                    let script = scripts::REPLACE_FIELD_FN;
+                    if super::field_step(&focused.on, Some(element), script, args).await != "ok" {
+                        return effect.fail("unavailable");
+                    }
+                }
+                focused
+            }
             Err(o) => return o,
         },
         None => match active_text_translation(handle, None).await {
@@ -378,104 +387,6 @@ pub(super) async fn run_scroll(
     }
 }
 
-async fn replace_text(
-    handle: &TabHandle,
-    target: &Target,
-    text: &str,
-    translation: Option<(bool, bool)>,
-    effect: &mut Effect,
-) -> Value {
-    let mut keyboard = match focus_by_click(handle, target, effect).await {
-        Ok(focused) => focused,
-        Err(o) => return o,
-    };
-    if check_focus(&keyboard.on, keyboard.element).await.is_err() {
-        return refused("focus_mismatch");
-    }
-    keyboard.translation = translation.or(keyboard.translation);
-    match keyboard.clear_and_insert(text).await {
-        Ok(()) => dispatched_ok(&handle.request_id, None),
-        Err(_) => lost_channel(),
-    }
-}
-
-pub(super) async fn run_set_value(
-    handle: &TabHandle,
-    request: &Map<String, Value>,
-    effect: &mut Effect,
-) -> Value {
-    let (Some(target), Some(text)) = (parse_target(request.get("target")), text_param(request))
-    else {
-        return refused("params_not_allowed");
-    };
-    if matches!(target, Target::Point(..) | Target::ScreenshotPoint(..)) {
-        return replace_text(handle, &target, &text, None, effect).await;
-    }
-    let (on, id) = match resolve_element(handle, &target).await {
-        Ok(found) => found,
-        Err(o) => return o,
-    };
-    let handle = &on;
-    if expired(handle) {
-        return refused("expired");
-    }
-    let normalized: String = text.nfc().collect();
-    let (direct, translate_enter, translate_tab) =
-        if let Some(raw_bid) = id.checked_sub(super::super::pierce::CLOSED_SHADOW_ID_OFFSET) {
-            let admitted = raw_bid > 0
-                && handle.with_tab(|t| t.pierced_closed_nodes.contains(&raw_bid)) == Some(true);
-            if !admitted {
-                return refused("field_mismatch");
-            }
-            let Ok(meta) = super::super::pierce::describe_closed_shadow_node(handle, raw_bid).await
-            else {
-                return refused("field_mismatch");
-            };
-            let editable = meta.contenteditable
-                || meta.tag_name == "TEXTAREA"
-                || (meta.tag_name == "INPUT"
-                    && !matches!(
-                        meta.input_type.as_str(),
-                        "button"
-                            | "submit"
-                            | "reset"
-                            | "checkbox"
-                            | "radio"
-                            | "file"
-                            | "image"
-                            | "hidden"
-                    ));
-            if meta.disabled || meta.readonly || !editable {
-                return refused("field_mismatch");
-            }
-            (
-                Ok(Value::String("rich_editor".to_owned())),
-                meta.contenteditable || meta.tag_name == "TEXTAREA",
-                meta.contenteditable,
-            )
-        } else {
-            (
-                handle
-                    .call_world(
-                        scripts::SET_VALUE_BY_ID_FN,
-                        &[json!({"backendNodeId": id, "text": normalized})],
-                    )
-                    .await,
-                true,
-                true,
-            )
-        };
-    match direct {
-        Ok(Value::String(s)) if s == "ok" => dispatched_ok(&handle.request_id, None),
-        Ok(Value::String(s)) if s == "rich_editor" => {
-            let translation = Some((translate_enter, translate_tab));
-            replace_text(handle, &Target::Ref(id), &text, translation, effect).await
-        }
-        Ok(_) => refused("field_mismatch"),
-        Err(_) => lost_channel(),
-    }
-}
-
 /// The element of a target with its id, and the handle its scripts run on. A dialog that opens meanwhile holds the page,
 /// and nothing was sent then.
 pub(super) async fn admitted_element(
@@ -495,8 +406,10 @@ pub(super) async fn admitted_element(
     Ok((on, id, element))
 }
 
+pub(super) type Documents = (Option<u64>, Option<String>);
+
 /// The documents behind a handle: the page's, and that of the child frame it is scoped to.
-fn documents_of(on: &TabHandle) -> (Option<u64>, Option<String>) {
+pub(super) fn documents_of(on: &TabHandle) -> Documents {
     let page = on.with_tab(|t| t.doc_generation);
     let state = on.browser.state.lock().unwrap_or_else(|e| e.into_inner());
     let frame = on.frame.as_ref().map(|scope| &scope.frame_id);

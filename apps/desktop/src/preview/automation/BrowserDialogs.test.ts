@@ -320,7 +320,7 @@ describe("P0 #3 (BD-209-R1): Managed popup JS dialogs & type_text/set_value/drag
     assert.equal(life.hasOpenDialog(popupTabId), false);
     await life.closeTab("opener-tab");
   });
-  it("attaches pendingDialog and dialog_opened verification in ScreenTabOps for type_text, set_value, and drag", async () => {
+  it("attaches pendingDialog in ScreenTabOps for type_text, set_value and drag, which confirms no value", async () => {
     const tabRef = { threadId: "env-1:thr-dlg", tabId: "tab-dlg", generation: 1 };
 
     for (const [op, request, seq] of [
@@ -361,8 +361,7 @@ describe("P0 #3 (BD-209-R1): Managed popup JS dialogs & type_text/set_value/drag
         _verification?: { verdict: string; evidence: string[] };
       };
       assert.deepEqual(val.pendingDialog, { type: "confirm", message: `Opened by ${op}` }, op);
-      assert.equal(val._verification?.verdict, "confirmed", op);
-      assert.ok(val._verification?.evidence.includes("observed:dialog_opened"), op);
+      assert.deepEqual(val._verification, op === "set_value" ? undefined : { verdict: "confirmed", evidence: ["observed:dialog_opened"] }, op);
     }
   });
 });

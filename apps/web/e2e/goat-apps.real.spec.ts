@@ -2,11 +2,10 @@
 // discipline-allow: test-bloat-ratio It proves host, window and two published apps together, which no unit suite can.
 // GOAT Apps end to end: the built web app, a real host on an empty data folder, and the two public apps at their pinned commits.
 import { existsSync, readdirSync } from "node:fs";
-import { createRequire } from "node:module";
 import { join } from "node:path";
-import { _electron, expect, type Frame, type Page } from "@playwright/test";
+import { expect, type Frame, type Page } from "@playwright/test";
 import { AGENT, AppsRig, prompt } from "./support/goatAppsHost.ts";
-import { type App, CANVAS, canvasSaved, frameOf, frameSelector, goat, hub, install, localApp, newWindow, NOVEL, openTab, ready, retype, said, shot, show, stored, storedKeys, test } from "./support/goatApps.ts";
+import { type App, CANVAS, canvasSaved, drawn, frameOf, frameSelector, goat, hub, install, localApp, newWindow, NOVEL, openTab, ready, retype, said, shot, show, stored, storedKeys, test } from "./support/goatApps.ts";
 
 const OLDER_CANVAS = "505c6253089a5019d3508316af9a3fa717702866";
 const NO_SUCH_COMMIT = "0123456789abcdef0123456789abcdef01234567";
@@ -298,7 +297,11 @@ test.describe("keeping work", () => {
     app = await openTab(page, CANVAS);
     await canvasSaved(app);
     await retype(app, /^Choose Team$/, "Typed before the crash");
+    const top = async () => (await page.locator(frameSelector(CANVAS)).boundingBox())?.y, before = await top();
     await rig.stopHost("SIGKILL");
+    // The line about the lost host moves the app down, and the double click would meet another layer.
+    await expect.poll(top).not.toBe(before);
+    await drawn(page);
     await retype(app, /^Typed before the crash$/, "Typed after the crash");
     await expect(app.getByTestId("save-status")).not.toHaveText("Saved");
     await expect(app.locator("[data-layer-id]", { hasText: /^Typed after the crash$/ })).toBeVisible();
@@ -542,6 +545,8 @@ test.describe("rights", () => {
     await shot(page, "changed-elsewhere");
     // What the person changes themselves without a question leaves it there too.
     await page.locator(".goat-app-surface-actions button").first().click();
+    await page.locator("[data-permission-toggle=owner]").waitFor();
+    await drawn(page);
     await page.locator("[data-permission-toggle=owner]").click();
     await expect(page.locator("[data-permission-toggle=owner]")).toHaveAttribute("aria-checked", "false");
     expect(await typed()).toBe("typed and not saved");
@@ -664,15 +669,11 @@ test("GOAT without apps starts, chats, and opens its terminal, panel and setting
 
 test("the desktop app installs, draws and keeps both apps, also over a restart of its host @desktop", async ({}, info) => {
   const rig = new AppsRig("desktop");
-  await rig.prepare();
-  const app = await _electron.launch({ executablePath: createRequire(join(import.meta.dirname, "../../desktop/package.json"))("electron") as string, args: [join(import.meta.dirname, "../../desktop")], env: rig.desktopEnv() });
+  const page = await rig.startDesktop();
   try {
-    const page = await app.firstWindow();
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    await page.getByRole("button", { name: /Continue without signing in|로그인 없이/ }).click();
-    const later = page.locator("[data-goat2-welcome-popup]").getByRole("button", { name: /Close|닫기/ });
-    await later.click();
+    await goat(page, rig);
     await hub(page);
     for (const { id } of [CANVAS, NOVEL]) await page.locator('[data-catalog-install="' + id + '"]').click();
     const canvas = await openTab(page, CANVAS);
@@ -699,6 +700,6 @@ test("the desktop app installs, draws and keeps both apps, also over a restart o
     await shot(page, "desktop-dock");
     expect(errors).toEqual([]);
   } finally {
-    await app.close();
+    await rig.stop();
   }
 });

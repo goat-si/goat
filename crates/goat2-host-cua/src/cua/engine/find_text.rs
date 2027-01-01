@@ -373,6 +373,15 @@ impl CuaAppEngine {
         let title = u32::try_from(pid)
             .ok()
             .and_then(|pid32| self.live_target_title(&ctx.thread, pid32, window_id));
+        let title = if inner
+            .driver
+            .as_ref()
+            .is_some_and(|driver| driver.seen_as_private(pid, window_id))
+        {
+            Some(observe::PRIVATE_TITLE.to_owned())
+        } else {
+            title
+        };
         if let Some((_, error)) = observe::privacy_refusal(evaluate_capture_privacy(
             &policy,
             pid,

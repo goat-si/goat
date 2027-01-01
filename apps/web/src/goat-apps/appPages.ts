@@ -246,7 +246,7 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 /** Ends the pages that have no reason to go on. */
 function settle(): void {
   if (isHeld) return;
-  const { installed, agreed, hostKnowsThreads } = goatAppsStore.getSnapshot();
+  const { installed, loaded, agreed, hostKnowsThreads } = goatAppsStore.getSnapshot();
   const { pages: before, ended: endedBefore } = useAppPages.getState();
   let pages = before;
   let ended = endedBefore;
@@ -261,7 +261,7 @@ function settle(): void {
     if (next !== page) pages = next ? { ...pages, [page.id]: next } : without(pages, page.id);
     // Nobody was asked, so the thread has to say it.
     const wasAsked = (page.app.revision ?? Infinity) < (agreed.get(id) ?? 0);
-    if (isGone || (hasPlace && next?.load !== page.load && unsaved === "yes" && !wasAsked)) ended = { ...ended, [page.id]: { ...page, unsaved } };
+    if (isGone || (unsaved === "yes" && (hasPlace ? next?.load !== page.load && !wasAsked : !loaded))) ended = { ...ended, [page.id]: { ...page, unsaved } };
   }
   const limits = appPageLimits(browserMemoryToneStore(client).getSnapshot());
   const inUse = Object.values(pages).map(useOf);

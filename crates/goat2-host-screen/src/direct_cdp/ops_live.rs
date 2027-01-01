@@ -8,6 +8,7 @@
 //! name `live_frame` (`TabMethod::route`). So it skips the agent screenshot's redaction
 //! (`masked_viewport_png_with_dpr` in [super::ops]): no paused scripts or animations, no masked fields, frames
 //! or text, and no `redaction_refused` that would blank the person's own sign-in page.
+//! A tab of the person's own Chrome or Aside is the exception ([attached]): its frames are masked.
 
 use super::outcome::{fits_value_budget, ok_value, refused};
 use super::presence_lease::{BrowserPresenceLeaseRegistry, LeaseOwnerKind, PresenceLeaseError};
@@ -21,6 +22,7 @@ use goat2_contracts::{
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
+mod attached;
 pub(crate) mod cast;
 #[cfg(test)]
 mod cast_tests;
@@ -161,16 +163,8 @@ async fn viewport(handle: &TabHandle) -> (u64, u64) {
     )
 }
 
-async fn live_frame(handle: &TabHandle, request: &Map<String, Value>) -> Value {
-    let Some(params) = frame_cap::parse_live_frame_params(request) else {
-        return refused("params_not_allowed");
-    };
-    if let Err(refusal) = super::paint_guard::verify_tab_painted(handle).await {
-        return refusal;
-    }
-    let captured_at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
+/// The plain viewport, as the browser encodes it.
+async fn plain_capture(handle: &TabHandle) -> Result<Vec<u8>, Value> {
     let shot = match handle
         .cdp(
             "Page.captureScreenshot",
@@ -179,47 +173,50 @@ async fn live_frame(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         .await
     {
         Ok(shot) => shot,
-        Err(OpError::Expired) => return refused("expired"),
-        Err(OpError::Closed) => return refused("tab_closed"),
-        Err(OpError::Failed) => return refused("unavailable"),
+        Err(OpError::Expired) => return Err(refused("expired")),
+        Err(OpError::Closed) => return Err(refused("tab_closed")),
+        Err(OpError::Failed) => return Err(refused("unavailable")),
     };
-    let Some(captured) = shot
-        .get("data")
+    shot.get("data")
         .and_then(Value::as_str)
         .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())
-    else {
-        return refused("unavailable");
+        .ok_or_else(|| refused("unavailable"))
+}
+
+async fn live_frame(handle: &TabHandle, request: &Map<String, Value>) -> Value {
+    take_live_frame(handle, request)
+        .await
+        .unwrap_or_else(|refusal| refusal)
+}
+
+async fn take_live_frame(handle: &TabHandle, request: &Map<String, Value>) -> Result<Value, Value> {
+    let params =
+        frame_cap::parse_live_frame_params(request).ok_or_else(|| refused("params_not_allowed"))?;
+    super::paint_guard::verify_tab_painted(handle).await?;
+    let captured_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let captured = if handle.external_tab_id.is_some() {
+        Err(attached::picture(handle).await?)
+    } else {
+        Ok(plain_capture(handle).await?)
     };
-    let (viewport_width, viewport_height) = match checked_viewport(handle).await {
-        Ok(dims) => dims,
-        Err(refusal) => return refusal,
+    let (viewport_width, viewport_height) = checked_viewport(handle).await?;
+    let (width, dpr, bytes) = (params.max_width, params.dpr, params.max_bytes);
+    let fitting = match captured {
+        Ok(captured) => fitting_capture(captured, viewport_width, width, dpr, bytes)
+            .map_err(|captured| decode_capture(&captured)),
+        Err(masked) => Err(Some(masked)),
     };
-    let frame = match fitting_capture(
-        captured,
-        viewport_width,
-        params.max_width,
-        params.dpr,
-        params.max_bytes,
-    ) {
+    let frame = match fitting {
         Ok(frame) => frame,
-        Err(captured) => {
-            let Some(image) = decode_capture(&captured) else {
-                return refused("unavailable");
-            };
+        Err(image) => {
+            let image = image.ok_or_else(|| refused("unavailable"))?;
             if image.width() == 0 || image.height() == 0 {
-                return refused(super::paint_guard::UNPAINTED_TAB_CODE);
+                return Err(refused(super::paint_guard::UNPAINTED_TAB_CODE));
             }
-            let Some(frame) = encode_live_jpeg_with_cap(
-                &image,
-                viewport_width,
-                params.max_width,
-                params.quality,
-                params.dpr,
-                params.max_bytes,
-            ) else {
-                return refused("image_too_large");
-            };
-            frame
+            encode_live_jpeg_with_cap(&image, viewport_width, width, params.quality, dpr, bytes)
+                .ok_or_else(|| refused("image_too_large"))?
         }
     };
     let value = json!({
@@ -232,9 +229,9 @@ async fn live_frame(handle: &TabHandle, request: &Map<String, Value>) -> Value {
         "capturedAt": captured_at,
     });
     if !fits_value_budget(&value) {
-        return refused("image_too_large");
+        return Err(refused("image_too_large"));
     }
-    ok_value(value, false)
+    Ok(ok_value(value, false))
 }
 
 /// The browser's own JPEG capture, unless it is over the decode limits.

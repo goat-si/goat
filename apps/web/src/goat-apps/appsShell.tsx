@@ -2,7 +2,7 @@
 // chips), as one chunk that deferredApps.ts loads after the first frame.
 import { onAccountBoundary } from "../host/hostIdentity.ts";
 import type { Transport } from "../host/transport.ts";
-import { onClearHostedAssetBlobs, onHostedHttpReady } from "../hosted/hostedHttp.ts";
+import { onHostedHttpReady } from "../hosted/hostedHttp.ts";
 import { AppComposerChipStrip } from "./AppComposerChipStrip.tsx";
 import { answerAppPageRequest } from "./appPageRequests.ts";
 import * as chips from "./composerAppChips.ts";
@@ -18,7 +18,6 @@ function follow(transport: Transport | undefined, ui: AppsUi): () => void {
   const reload = () => { void goatAppsStore.refresh(); };
   const stops = [
     onAccountBoundary(() => { reset(); goatAppsStore.ensureLoaded(); }),
-    onClearHostedAssetBlobs(reset),
     onHostedHttpReady(reload),
     transport?.onState((state) => { if (state === "open") reload(); }),
     transport?.onFrame((frame) => goatAppsStore.hostEvent(frame)),

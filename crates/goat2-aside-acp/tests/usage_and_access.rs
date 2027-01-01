@@ -415,3 +415,64 @@ async fn a_silent_remote_control_hands_over_to_the_cli_within_seventeen_seconds(
     assert_eq!(meta["transport"], "cli_fallback", "{meta}");
     server.abort();
 }
+
+/// A notice ends the answer before it, so it comes before the first text or in the next turn.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_aside_without_goat_tools_is_noticed_once_and_never_inside_an_answer() {
+    for (is_late, printed, state, exit, at, next) in [
+        (false, "missing", json!("missing"), 0, Some(0), None),
+        // The look that came too late is told in the next turn, without waiting for another one.
+        (true, "off", json!("off"), 0, None, Some(0)),
+        // A turn that fails has told it too.
+        (false, "no_tools", json!("no_tools"), 1, Some(0), None),
+        (false, "connected", json!("connected"), 0, None, None),
+        (false, "Error: no such setting", Value::Null, 0, None, None),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // The look and the answer wait for each other, so that a slow computer keeps their order.
+        let script = format!(
+            "cd '{}'; after() {{ until [ -e $1 ]; do sleep 0.02; done; sleep 0.3; }}
+            case $1 in repl) case $* in *127.0.0.1:2/mcp*) if {is_late} && [ ! -e again ]; then after begun; fi; [ -e slow ] && sleep 9; echo '{printed}'; touch looked ;; esac ;;
+            exec|session) echo 'created new session: ses_1' >&2
+            if {is_late} && [ ! -e again ]; then printf 'The first '; touch begun; after looked; else after looked; printf 'The first '; fi
+            sleep 0.1; printf 'half.'; exit {exit} ;; esac",
+            dir.path().display()
+        );
+        let cfg = AsideAcpConfig {
+            goat_mcp_url: Some("http://127.0.0.1:2/mcp".to_owned()),
+            ..cli_config(dir.path(), fake_cli(dir.path(), &script))
+        };
+        let mut client = TestClient::start(cfg.clone());
+        let (opened, _) = client.call("session/new", json!({"cwd": ""})).await;
+        let session = opened["result"]["sessionId"].clone();
+        let prompt = json!({"sessionId": session, "prompt": [{"type": "text", "text": "go"}]});
+        // The place of the notice among the texts of the answer.
+        let place = |updates: Vec<Value>| {
+            let kinds = updates.iter().map(|update| &update["params"]["update"]);
+            // The engine drops a notice without a severity.
+            let shown = |update: &&Value| {
+                update["severity"] == "warning" || update["sessionUpdate"] == "agent_message_chunk"
+            };
+            let shown: Vec<_> = kinds.filter(shown).collect();
+            (shown.iter()).position(|update| update["severity"] == "warning")
+        };
+        let first = client.call("session/prompt", prompt.clone()).await.1;
+        assert_eq!(place(first), at, "{state}");
+        let found = goat2_aside_acp::goat_tools::check(&cfg).await;
+        assert_eq!(json!(found), state);
+        std::fs::write(dir.path().join("again"), "").expect("again");
+        if is_late {
+            std::fs::write(dir.path().join("slow"), "").expect("slow");
+            let same = client.call("session/prompt", prompt.clone()).await.1;
+            assert_eq!(place(same), next, "{state}");
+        }
+        client.shutdown().await;
+        let mut client = TestClient::start(cfg);
+        let load = json!({"sessionId": session, "cwd": "", "mcpServers": []});
+        client.call("session/resume", load).await;
+        let second = client.call("session/prompt", prompt).await.1;
+        assert_eq!(place(second), None, "{state}");
+        client.shutdown().await;
+    }
+}
