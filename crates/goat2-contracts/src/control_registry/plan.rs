@@ -14,7 +14,9 @@ use crate::skills_mcp::McpServerInput;
 use crate::{ClientFrame, ExpectedAccount, HostSettings, MachineRef};
 
 mod listed;
-pub use listed::{ListedFrame, carries_secret, mask_mcp_servers, masked as mask_secrets};
+pub use listed::{
+    ListedFrame, carries_secret, mask_mcp_server, mask_mcp_servers, masked as mask_secrets,
+};
 
 /// The only plan schema this build reads.
 pub const ACTION_PLAN_SCHEMA: u16 = 1;

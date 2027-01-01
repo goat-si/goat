@@ -94,7 +94,7 @@ impl Serialize for ListedFrame {
             if self.id == "upsert_mcp_server"
                 && let Some(server) = fields.get_mut("server")
             {
-                mask_mcp_server(server);
+                mask_mcp_server_in_place(server);
             }
         }
         masked(value).serialize(serializer)
@@ -214,13 +214,13 @@ pub fn masked(mut value: Value) -> Value {
 }
 
 /// Fail-closed masking for `HostSettings.mcp_servers` maps (both persisted `McpServerConfig` and
-/// write-only `McpServerInput`): masks every non-flag stdio argument value, every HTTP URL
-/// userinfo, query parameter value, and fragment, and every secret value in `env`/`headers`.
+/// write-only `McpServerInput`): masks every stdio argument, every HTTP URL userinfo and non-root
+/// path/query/fragment (or the whole URL when malformed), and every secret value in `env`/`headers`.
 pub fn mask_mcp_servers(mut value: Value) -> Value {
     match &mut value {
         Value::Object(servers) => {
             for server in servers.values_mut() {
-                mask_mcp_server(server);
+                mask_mcp_server_in_place(server);
             }
         }
         other => hide(other, true),
@@ -228,7 +228,13 @@ pub fn mask_mcp_servers(mut value: Value) -> Value {
     value
 }
 
-fn mask_mcp_server(server: &mut Value) {
+/// Fail-closed masking for a single `McpServerConfig` or `McpServerInput` value.
+pub fn mask_mcp_server(mut server: Value) -> Value {
+    mask_mcp_server_in_place(&mut server);
+    server
+}
+
+fn mask_mcp_server_in_place(server: &mut Value) {
     let Some(fields) = server.as_object_mut() else {
         hide(server, true);
         return;
@@ -262,32 +268,63 @@ fn is_single_mark(text: &str) -> bool {
         .is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-fn is_pure_flag_name(token: &str) -> bool {
-    if let Some(name) = token.strip_prefix("--") {
-        return !name.is_empty()
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
-    }
-    token.len() == 2 && token.starts_with('-') && token.as_bytes()[1].is_ascii_alphabetic()
-}
-
 fn mask_mcp_arg(arg: &str) -> String {
-    if is_single_mark(arg) || is_pure_flag_name(arg) {
+    if is_single_mark(arg) {
         return arg.to_owned();
     }
-    if let Some(sep_idx) = arg.find(['=', ':']) {
-        let (prefix, rest) = arg.split_at(sep_idx);
-        if is_pure_flag_name(prefix) {
-            let sep = &rest[..1];
-            let val = &rest[1..];
-            if val.is_empty() || is_single_mark(val) {
-                return arg.to_owned();
-            }
-            return format!("{prefix}{sep}{}", mark(val));
-        }
-    }
     mark(arg)
+}
+
+fn is_valid_scheme(scheme: &str) -> bool {
+    let mut bytes = scheme.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
+fn is_valid_port(port: &str) -> bool {
+    !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok()
+}
+
+fn is_valid_host_port(host_port: &str) -> bool {
+    if host_port.is_empty() {
+        return false;
+    }
+    if let Some(after_open) = host_port.strip_prefix('[') {
+        let Some((ipv6, after_close)) = after_open.split_once(']') else {
+            return false;
+        };
+        if ipv6.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        return match after_close {
+            "" => true,
+            rest => rest.strip_prefix(':').is_some_and(is_valid_port),
+        };
+    }
+    let (host, port) = match host_port.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (host_port, None),
+    };
+    if let Some(port) = port
+        && !is_valid_port(port)
+    {
+        return false;
+    }
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && label.as_bytes()[0].is_ascii_alphanumeric()
+            && label.as_bytes()[label.len() - 1].is_ascii_alphanumeric()
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
 }
 
 fn mask_mcp_url(url: &str) -> String {
@@ -297,66 +334,37 @@ fn mask_mcp_url(url: &str) -> String {
     let Some((scheme, after_scheme)) = url.split_once("://") else {
         return mark(url);
     };
-    let (before_frag, frag) = match after_scheme.split_once('#') {
-        Some((head, f)) => (head, Some(f)),
-        None => (after_scheme, None),
+    if !is_valid_scheme(scheme) {
+        return mark(url);
+    }
+    let auth_end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    let (authority, rest) = after_scheme.split_at(auth_end);
+    let (userinfo, host_port) = match authority.rsplit_once('@') {
+        Some((userinfo, host_port)) => (Some(userinfo), host_port),
+        None => (None, authority),
     };
-    let (before_query, query) = match before_frag.split_once('?') {
-        Some((head, q)) => (head, Some(q)),
-        None => (before_frag, None),
-    };
-    let (authority, path) = match before_query.find('/') {
-        Some(idx) => before_query.split_at(idx),
-        None => (before_query, ""),
-    };
+    if !is_valid_host_port(host_port) {
+        return mark(url);
+    }
     let mut out = format!("{scheme}://");
-    if let Some((userinfo, host)) = authority.rsplit_once('@') {
-        if userinfo.is_empty() || is_single_mark(userinfo) {
-            out.push_str(userinfo);
-        } else {
-            out.push_str(&mark(userinfo));
+    if let Some(userinfo) = userinfo {
+        if !userinfo.is_empty() {
+            if is_single_mark(userinfo) {
+                out.push_str(userinfo);
+            } else {
+                out.push_str(&mark(userinfo));
+            }
         }
         out.push('@');
-        out.push_str(host);
+    }
+    out.push_str(host_port);
+    if rest.is_empty() || rest == "/" || rest.strip_prefix('/').is_some_and(is_single_mark) {
+        out.push_str(rest);
     } else {
-        out.push_str(authority);
-    }
-    out.push_str(&hide_inside(path));
-    if let Some(query) = query {
-        out.push('?');
-        for (idx, part) in query.split('&').enumerate() {
-            if idx > 0 {
-                out.push('&');
-            }
-            if part.is_empty() {
-                continue;
-            }
-            if let Some((key, val)) = part.split_once('=') {
-                out.push_str(key);
-                out.push('=');
-                if !val.is_empty() {
-                    if is_single_mark(val) {
-                        out.push_str(val);
-                    } else {
-                        out.push_str(&mark(val));
-                    }
-                }
-            } else if is_single_mark(part) {
-                out.push_str(part);
-            } else {
-                out.push_str(&mark(part));
-            }
-        }
-    }
-    if let Some(frag) = frag {
-        out.push('#');
-        if !frag.is_empty() {
-            if is_single_mark(frag) {
-                out.push_str(frag);
-            } else {
-                out.push_str(&mark(frag));
-            }
-        }
+        out.push('/');
+        out.push_str(&mark(rest));
     }
     out
 }

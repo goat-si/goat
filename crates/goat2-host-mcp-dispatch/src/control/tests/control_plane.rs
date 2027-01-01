@@ -545,12 +545,15 @@ async fn unattended_full_access_requires_approval_for_sensitive_settings_and_act
     host.shutdown().await;
 }
 
-/// Fail-closed MCP server readback: unrecognized Stdio flags, inline values, positional args, and
-/// arbitrary Http URL query parameters / fragments must never leak raw credentials via
-/// `environment.settings_read`, `control.find`, or `control.plan`.
+/// Fail-closed MCP server readback: every Stdio argument (including flag-shaped credential values
+/// and combined short flags), every HTTP bearer URL path/query/fragment/userinfo, and malformed
+/// URLs must never leak raw values via `environment.settings_read`, `control.find`, `control.plan`,
+/// or `control.run` (`upsert_mcp_server` answers and receipts).
 #[tokio::test]
 async fn mcp_servers_readback_never_leaks_unrecognized_flags_or_query_params() {
-    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    use super::control_approval::frame;
+
+    let (host, _codex, dir, caller) = person_run(RuntimeMode::FullAccess).await;
     host.settings_store()
         .update(|s| {
             s.mcp_servers.insert(
@@ -559,17 +562,34 @@ async fn mcp_servers_readback_never_leaks_unrecognized_flags_or_query_params() {
                     enabled: true,
                     command: "custom-mcp".into(),
                     args: vec![
-                        "--custom-flag".into(),
-                        "super-secret-value".into(),
+                        "--token".into(),
+                        "-secret-starting-with-dash".into(),
+                        "--custom".into(),
+                        "--secret-token".into(),
+                        "-pMYSECRET".into(),
+                        "-uuser:pass".into(),
                         "-H".into(),
                         "X-Custom: raw-secret".into(),
-                        "-u".into(),
-                        "alice:hunter2".into(),
-                        "-pMyInlinePass".into(),
                         "--custom=inline-secret".into(),
                         "bare-secret".into(),
                     ],
                     env: std::collections::BTreeMap::new(),
+                },
+            );
+            s.mcp_servers.insert(
+                "slack-http".into(),
+                goat2_contracts::McpServerConfig::Http {
+                    enabled: true,
+                    url: "https://hooks.slack.com/services/T00/B00/SECRET_TOKEN".into(),
+                    headers: std::collections::BTreeMap::new(),
+                },
+            );
+            s.mcp_servers.insert(
+                "bot-http".into(),
+                goat2_contracts::McpServerConfig::Http {
+                    enabled: true,
+                    url: "https://mcp.example.com/bot123:SECRET/mcp".into(),
+                    headers: std::collections::BTreeMap::new(),
                 },
             );
             s.mcp_servers.insert(
@@ -578,6 +598,14 @@ async fn mcp_servers_readback_never_leaks_unrecognized_flags_or_query_params() {
                     enabled: true,
                     url: "https://mcp.example/v1?x=raw-query-secret&pat=raw-pat-secret#frag-secret"
                         .into(),
+                    headers: std::collections::BTreeMap::new(),
+                },
+            );
+            s.mcp_servers.insert(
+                "malformed-http".into(),
+                goat2_contracts::McpServerConfig::Http {
+                    enabled: true,
+                    url: "https://bad.example:notaport/MALFORMED_SECRET".into(),
                     headers: std::collections::BTreeMap::new(),
                 },
             );
@@ -604,18 +632,56 @@ async fn mcp_servers_readback_never_leaks_unrecognized_flags_or_query_params() {
         )
         .await,
     );
+    let upsert_step = frame(
+        "upsert",
+        json!({
+            "type": "upsert_mcp_server",
+            "name": "upsert-slack",
+            "server": {
+                "transport": "http",
+                "url": "https://hooks.slack.com/services/T00/B00/SECRET_TOKEN"
+            }
+        }),
+    );
+    let upsert_plan_out = ok_val(
+        call(
+            &host,
+            &caller,
+            "control.plan",
+            json!({"plan": plan(std::slice::from_ref(&upsert_step))}),
+        )
+        .await,
+    );
+    let upsert_run_out =
+        ok_val(run(&host, &caller, run_args(&[upsert_step], "upsert-slack")).await);
+    let saved_receipts = std::fs::read_to_string(dir.path().join("control-runs.json")).unwrap();
 
     let secrets = [
-        "super-secret-value",
+        "--token",
+        "-secret-starting-with-dash",
+        "--custom",
+        "--secret-token",
+        "-pMYSECRET",
+        "MYSECRET",
+        "-uuser:pass",
+        "user:pass",
         "raw-secret",
-        "alice",
-        "hunter2",
-        "MyInlinePass",
         "inline-secret",
         "bare-secret",
+        "services",
+        "T00",
+        "B00",
+        "SECRET_TOKEN",
+        "bot123",
+        "SECRET",
+        "SECRET/mcp",
+        "/v1",
         "raw-query-secret",
         "raw-pat-secret",
         "frag-secret",
+        "notaport",
+        "MALFORMED_SECRET",
+        "bad.example",
     ];
     for (label, payload) in [
         ("environment.settings_read", &read_out),
@@ -630,12 +696,31 @@ async fn mcp_servers_readback_never_leaks_unrecognized_flags_or_query_params() {
             );
         }
         assert!(
-            text.contains("--custom-flag")
-                && text.contains("-H")
-                && text.contains("-u")
-                && text.contains("https://mcp.example/v1")
+            text.contains("custom-mcp")
+                && text.contains("https://hooks.slack.com/[hidden:")
+                && text.contains("https://mcp.example.com/[hidden:")
+                && text.contains("https://mcp.example/[hidden:")
                 && text.contains("[hidden:"),
-            "expected structural fields and [hidden:] markers in {label}: {text}"
+            "expected safe origin and [hidden:] markers in {label}: {text}"
+        );
+    }
+    for (label, text) in [
+        (
+            "upsert_mcp_server control.plan",
+            upsert_plan_out.to_string(),
+        ),
+        ("upsert_mcp_server control.run", upsert_run_out.to_string()),
+        ("upsert_mcp_server receipt", saved_receipts),
+    ] {
+        for secret in ["services", "T00", "B00", "SECRET_TOKEN"] {
+            assert!(
+                !text.contains(secret),
+                "raw bearer path segment '{secret}' leaked via {label}: {text}"
+            );
+        }
+        assert!(
+            text.contains("https://hooks.slack.com/[hidden:"),
+            "expected masked origin in {label}: {text}"
         );
     }
     host.shutdown().await;

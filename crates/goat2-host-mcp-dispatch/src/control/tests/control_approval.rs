@@ -747,7 +747,11 @@ async fn settings_with_their_own_frames_take_effect() {
     for shown in [ok_val(found), ok_val(read), json!(saved)] {
         let shown = shown.to_string();
         assert!(
-            shown.contains("--api-key") && !shown.contains("hunter2"),
+            !shown.contains("--api-key")
+                && !shown.contains("hunter2")
+                && shown.contains("[hidden:")
+                && shown.contains("https://h.example/[hidden:")
+                && !shown.contains("https://h.example/mcp"),
             "{shown}"
         );
     }

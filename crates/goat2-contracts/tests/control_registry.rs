@@ -474,3 +474,162 @@ fn a_plan_never_shows_the_secrets_it_carries() {
         assert!(!refused.contains("hunter2"), "{refused}");
     }
 }
+
+#[test]
+fn mcp_server_masking_is_fail_closed_for_args_and_urls() {
+    let act = |frame: Value| json!([{"id": "a", "action": {"type": "invoke_control_frame", "frame": frame}}]);
+    let with = |server: Value| json!([set("a", "mcpServers", json!({"a": server}))]);
+
+    let stdio_args = [
+        "--token",
+        "-secret-starting-with-dash",
+        "--custom",
+        "--secret-token",
+        "-pMYSECRET",
+        "-uuser:pass",
+        "[hidden:0123456789abcdef]INJECTED",
+    ];
+    let stdio = json!({"transport": "stdio", "command": "mcp-bin", "args": stdio_args});
+    for steps in [
+        with(stdio.clone()),
+        act(json!({"type": "upsert_mcp_server", "name": "a", "server": stdio})),
+    ] {
+        let built = plan(steps).unwrap();
+        let shown = format!(
+            "{} {built:?} {}",
+            json!(built),
+            built.steps()[0].action.after()
+        );
+        for leak in [
+            "--token",
+            "-secret-starting-with-dash",
+            "--custom",
+            "--secret-token",
+            "-pMYSECRET",
+            "MYSECRET",
+            "-uuser:pass",
+            "user:pass",
+            "INJECTED",
+        ] {
+            assert!(!shown.contains(leak), "arg '{leak}' leaked: {shown}");
+        }
+        let after = built.steps()[0].action.after();
+        let masked_args = after
+            .pointer("/a/args")
+            .or_else(|| after.pointer("/server/args"))
+            .and_then(Value::as_array)
+            .expect("masked args array");
+        assert_eq!(masked_args.len(), stdio_args.len());
+        let unique: BTreeSet<&str> = masked_args
+            .iter()
+            .map(|v| v.as_str().expect("string arg"))
+            .collect();
+        assert_eq!(unique.len(), stdio_args.len());
+        for item in &unique {
+            assert!(
+                item.starts_with("[hidden:") && item.ends_with(']'),
+                "{item}"
+            );
+        }
+        let read_back: ActionPlan = serde_json::from_value(json!(built)).unwrap();
+        assert_eq!(read_back.plan_hash(), built.plan_hash());
+    }
+
+    let http_cases = [
+        (
+            "https://hooks.slack.com/services/T00/B00/SECRET_TOKEN",
+            Some("https://hooks.slack.com/[hidden:"),
+            &["services", "T00", "B00", "SECRET_TOKEN"][..],
+        ),
+        (
+            "https://mcp.example.com/bot123:SECRET/mcp",
+            Some("https://mcp.example.com/[hidden:"),
+            &["bot123", "SECRET", "SECRET/mcp"][..],
+        ),
+        (
+            "https://user:p@ss@mcp.example.com:8443/v1/secret-token?a=1#frag",
+            Some("@mcp.example.com:8443/[hidden:"),
+            &["user", "p@ss", "v1", "secret-token", "a=1", "frag"][..],
+        ),
+        (
+            "http://[::1]:8317/bearer/SECRET",
+            Some("http://[::1]:8317/[hidden:"),
+            &["bearer", "SECRET"][..],
+        ),
+        ("not-a-url/SECRET", None, &["not-a-url", "SECRET"][..]),
+        (
+            "https://mcp.example.com:badport/SECRET",
+            None,
+            &["mcp.example.com", "badport", "SECRET"][..],
+        ),
+        ("https:///SECRET", None, &["https://", "SECRET"][..]),
+        (
+            "https://hooks.slack.com\\services\\SECRET",
+            None,
+            &["hooks.slack.com", "services", "SECRET"][..],
+        ),
+        (
+            "https://[hidden:0123456789abcdef]LEAK@mcp.example.com/[hidden:fedcba9876543210]LEAK",
+            Some("@mcp.example.com/[hidden:"),
+            &["LEAK", "0123456789abcdef", "fedcba9876543210"][..],
+        ),
+    ];
+    for (url, expected_fragment, leaks) in http_cases {
+        let server = json!({"transport": "http", "url": url});
+        for steps in [
+            with(server.clone()),
+            act(json!({"type": "upsert_mcp_server", "name": "a", "server": server})),
+        ] {
+            let built = plan(steps).unwrap();
+            let shown = format!(
+                "{} {built:?} {}",
+                json!(built),
+                built.steps()[0].action.after()
+            );
+            for leak in leaks {
+                assert!(
+                    !shown.contains(leak),
+                    "url '{url}' leaked '{leak}': {shown}"
+                );
+            }
+            let after = built.steps()[0].action.after();
+            let masked_url = after
+                .pointer("/a/url")
+                .or_else(|| after.pointer("/server/url"))
+                .and_then(Value::as_str)
+                .expect("masked url")
+                .to_owned();
+            if let Some(fragment) = expected_fragment {
+                assert!(
+                    masked_url.contains(fragment) && masked_url.ends_with(']'),
+                    "url '{url}' -> '{masked_url}'"
+                );
+            } else {
+                assert!(
+                    masked_url.starts_with("[hidden:") && masked_url.ends_with(']'),
+                    "malformed url '{url}' must be fully masked: '{masked_url}'"
+                );
+            }
+            let read_back: ActionPlan = serde_json::from_value(json!(built)).unwrap();
+            assert_eq!(read_back.plan_hash(), built.plan_hash());
+        }
+    }
+
+    for root_url in ["https://mcp.example.com", "https://mcp.example.com/"] {
+        let masked =
+            goat2_contracts::mask_mcp_servers(json!({"a": {"transport": "http", "url": root_url}}));
+        assert_eq!(masked["a"]["url"], json!(root_url));
+    }
+
+    let h1 = plan(with(
+        json!({"transport": "http", "url": "https://hooks.slack.com/services/T00/B00/SECRET_1"}),
+    ))
+    .unwrap()
+    .plan_hash();
+    let h2 = plan(with(
+        json!({"transport": "http", "url": "https://hooks.slack.com/services/T00/B00/SECRET_2"}),
+    ))
+    .unwrap()
+    .plan_hash();
+    assert_ne!(h1, h2);
+}

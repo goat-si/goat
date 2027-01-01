@@ -423,6 +423,9 @@ async fn check_secret(host: &Host, id: &str, key: String) -> Result<(), SurfaceR
 fn shown_answer(host: &Host, mut answer: Value) -> Value {
     let once = ["/phoneInvite", "/machineInvite", "/fleetRouting/token"];
     let once = once.map(|path| (path, answer.pointer_mut(path).map(Value::take)));
+    if let Some(server) = answer.get_mut("mcpServer") {
+        *server = goat2_contracts::mask_mcp_server(server.take());
+    }
     crate::control::redact_host_value(host, &mut answer);
     for (path, value) in once {
         if let (Some(value), Some(slot)) = (value, answer.pointer_mut(path)) {
