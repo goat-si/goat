@@ -25,6 +25,7 @@ use crate::{
     mcp::{keys::KeysHandle, schedule::*},
     remote_symmetry::RemoteRepoMapTarget,
     screen::{
+        engines::RoutingTabPort,
         journal::{CellJournalStore, EphemeralScriptStore},
         supervisor::Supervisor,
     },
@@ -658,6 +659,10 @@ pub trait McpHost: Send + Sync + 'static {
     }
     /// Shared QuickJS cell supervisor for `code.run` (`goat_run`).
     fn screen_supervisor(&self) -> Option<Arc<Supervisor>> {
+        None
+    }
+    /// The browser router that holds a tab while a person answers its CAPTCHA.
+    fn engine_router(&self) -> Option<Arc<RoutingTabPort>> {
         None
     }
     /// Host-authoritative cell replay journal store.

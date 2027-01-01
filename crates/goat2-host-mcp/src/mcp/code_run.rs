@@ -24,6 +24,7 @@ use crate::screen::child::{CellRequest, ChildError};
 use crate::screen::goat_port::{
     CellMode, CodeCellCallMeta, CodeCellRunContext, GoatCallOutcome, GoatCallPort,
 };
+use crate::screen::handoff_lease::{self, ReleaseUnopened};
 use crate::screen::journal::{
     CellJournalStore, MAX_ARGS_SUMMARY_BYTES, canonical_json, redact_preserving_lines,
     step_fingerprint, truncate_args_summary,
@@ -331,26 +332,34 @@ pub(super) async fn execute_code_run(
         turn_task_count: service.host.turn_code_task_count(caller),
     };
 
-    let outcome = supervisor
-        .run(
-            ticket,
-            CellRequest {
-                run_id: caller.run_id.as_str(),
-                turn_id: &turn_id,
-                cell_id: &cell_id,
-                code: &request.code,
-                reset: request.reset.unwrap_or(false),
-                limits,
-                wall_ms: u64::from(wall_ms),
-                mode: CellMode::Code,
-                code_ctx: Some(code_ctx),
-                binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
-                upload_roots: &[],
-                // Each goat.call of the cell goes through the router's brain fence on its own.
-                brain_deadline: None,
-            },
-        )
-        .await;
+    let binding_hints = &crate::screen::ScreenBindingHints::EMPTY;
+    let run = supervisor.run(
+        ticket,
+        CellRequest {
+            run_id: caller.run_id.as_str(),
+            turn_id: &turn_id,
+            cell_id: &cell_id,
+            code: &request.code,
+            reset: request.reset.unwrap_or(false),
+            limits,
+            wall_ms: u64::from(wall_ms),
+            mode: CellMode::Code,
+            code_ctx: Some(code_ctx),
+            binding_hints,
+            upload_roots: &[],
+            // Each goat.call of the cell goes through the router's brain fence on its own.
+            brain_deadline: None,
+        },
+    );
+    let router = service.host.engine_router();
+    let _unopened = (router.clone()).map(|router| ReleaseUnopened(router, cell_id.clone()));
+    let outcome = match &router {
+        Some(router) => {
+            let cell = (caller.run_id.as_str(), cell_id.as_str());
+            handoff_lease::scope(router, &caller.thread_id, cell, run).await
+        }
+        None => run.await,
+    };
 
     // Before anything else waits: the thread's next cell may run now and see this one's globals.
     drop(private_reads);

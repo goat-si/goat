@@ -298,17 +298,14 @@ impl McpSurface {
                 images: Vec::new(),
             },
         };
-        let _ = self.append(
-            &caller.thread_id,
-            vec![LogEvent::ItemCompleted(Box::new(
-                goat2_contracts::ItemCompleted {
-                    run_id: caller.run_id.clone(),
-                    item,
-                    engine_locator: None,
-                    blob: None,
-                    full_item: None,
-                },
-            ))],
-        );
+        let row = goat2_contracts::ItemCompleted {
+            run_id: caller.run_id.clone(),
+            item,
+            engine_locator: None,
+            blob: None,
+            full_item: None,
+        };
+        // The refusal reached the script. A person's Done wakes the agent after the cell.
+        let _ = self.complete_screen_cell(&caller.thread_id, row);
     }
 }
