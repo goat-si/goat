@@ -106,12 +106,14 @@
     // A smaller one can have all its rows in view.
     if (named && !isPage(named) && (!row || named.contains(row)) && !/visible|clip/.test(getComputedStyle(named).overflowY) &&
       (named.scrollHeight > named.clientHeight + 1 || named.clientHeight <= (other ? list.clientHeight : innerHeight))) return [named, 'named'];
+    // A panel around the element that scrolls.
+    if (other && named && named !== list && named.contains(list)) return [list, 'named'];
     // The rows of the named element can still come.
     const early = named !== null && !isPage(named) && !named.contains(row);
     return other ? [list, 'other', early] : [document.body.scrollTop > 0 ? document.body : root, 'page', early];
   };
   // The element that holds the rows, and whether what follows them in it can be something else, such as the footer of the page.
-  const holderOf = (rows, inView, { scroller, inner }) => {
+  const holderOf = (rows, { inView, scroller, inner }) => {
     if (rows.length === 0) return [scroller, false];
     const around = (first, last) => {
       let list = first.parentElement;
@@ -130,51 +132,73 @@
     return [lowest.parentElement, true];
   };
   // All that is no row in the list. An element that starts above the place and ends below it counts by its parts.
-  const othersIn = (list, own, low) => {
+  const othersIn = (list, rows, low) => {
+    const own = new Set(rows);
     const holders = new Set([list]);
-    for (const row of own) for (let el = row.parentElement; el && !holders.has(el); el = el.parentElement) holders.add(el);
+    for (const row of rows) for (let el = row.parentElement; el && !holders.has(el); el = el.parentElement) holders.add(el);
     const others = [];
     const visit = (el) => {
       if (own.has(el)) return;
       const box = el.getBoundingClientRect();
       if (holders.has(el) || (el.children.length > 0 && (box.height < 2 || (box.top < low && box.bottom > low + 2)))) Array.from(el.children).forEach(visit);
-      else others.push({ el, box, kind: el.tagName + ' ' + el.getAttribute('class'), words: el.textContent.trim() !== '' });
+      else others.push({ el, box, kind: el.tagName + ' ' + el.getAttribute('class') });
     };
     visit(list);
-    return others;
+    return others.sort((a, b) => a.box.top - b.box.top);
   };
-  // When each row has a wrapper of its own in the list, all in the wrapper belongs to the row.
-  const itemsOf = (list, rows) => {
-    const items = new Set(rows.map((row) => {
-      let item = row;
-      while (item.parentElement && item.parentElement !== list) item = item.parentElement;
-      return item;
-    }));
-    return rows.length > 1 && items.size === rows.length ? items : new Set(rows);
+  // Gives each of them the row it goes with: the one in the same wrapper when each row has its own, or else the one above it.
+  const ownersIn = (list, rows, others) => {
+    const itemOf = (el) => {
+      while (el.parentElement && el.parentElement !== list) el = el.parentElement;
+      return el;
+    };
+    const items = new Map(rows.map((row) => [itemOf(row), row]));
+    const wrapped = rows.length > 1 && items.size === rows.length && !items.has(rows[0]);
+    const order = rows.map((row) => ({ row, top: boxOf(row).top })).sort((a, b) => a.top - b.top);
+    let at = -1;
+    for (const other of others) {
+      while (at + 1 < order.length && order[at + 1].top <= other.box.top) at += 1;
+      other.owner = wrapped ? items.get(itemOf(other.el)) : order[at]?.row;
+    }
+    return wrapped;
   };
   const headings = 'h1, h2, h3, h4, h5, h6, dt, [role="heading"], tr:has(> th):not(:has(> td))';
+  const controls = 'a[href], button';
   // Whether something stands in the place of rows below the last one in view. Placeholders have no common form: each can have a
-  // wrapper, one can stand for many rows, some have words, and they can come before the rows in the document. So all that is no row
-  // counts, by where it shows, except what surely belongs to a row.
-  const standsIn = (rows, inView, view) => {
-    const { start, edge, usual, inner } = view;
-    if ((rows.length === 0 && !inner) || view.low >= edge - 1) return false;
-    const [list, loose] = holderOf(rows, inView, view);
-    const items = itemsOf(list, rows);
-    const ends = Array.from(items, (item) => boxOf(item)).filter((box) => box.top < edge - 1).map((box) => box.bottom);
-    const low = Math.max(view.low, ...ends.map((bottom) => bottom - 1));
-    const others = othersIn(list, items, low);
-    // A line below each title, the last one included.
-    const lines = new Map();
-    for (const { box, kind, words } of others) if (words && box.bottom > start && box.top < low) lines.set(kind, (lines.get(kind) ?? 0) + 1);
+  // wrapper, one can stand for many rows, some have words, and they can come before the rows in the document or inside the wrapper of
+  // one. So all that is no row counts, by where it shows, except a heading right above rows and what most other rows have as well. What
+  // is the same in all of them says nothing, such as "Loading", unless a person can use it.
+  const standsIn = (rows, view) => {
+    const { edge, low, usual, inner } = view;
+    if ((rows.length === 0 && !inner) || low >= edge - 1) return false;
+    const [list, loose] = holderOf(rows, view);
+    const others = othersIn(list, rows, low);
+    const wrapped = ownersIn(list, rows, others);
+    const whatOf = (el) => el.textContent.trim() || Array.from(el.matches('img') ? [el] : el.querySelectorAll('img'), (img) => img.currentSrc).join(' ');
+    const kinds = new Map();
+    for (const { el, kind, owner } of others) {
+      if (!owner) continue;
+      if (!kinds.has(kind)) kinds.set(kind, { owners: new Set(), whats: new Set() });
+      kinds.get(kind).owners.add(owner);
+      kinds.get(kind).whats.add(whatOf(el));
+    }
+    const used = new Set();
+    const belongs = ({ el, kind, owner }) => {
+      const same = owner && kinds.get(kind);
+      if (!same || whatOf(el) === '' || (same.owners.size - 1) * (wrapped ? 2 : 1.25) < rows.length - 1 || rows.length < 2) return false;
+      if (same.whats.size < 2 && !el.matches(controls) && !el.querySelector(controls)) return false;
+      // One of a kind for each row: a loader can look like the line above it.
+      const key = rows.indexOf(owner) + ' ' + kind;
+      return !used.has(key) && used.add(key);
+    };
     const half = Math.max(usual, 20) / 2;
-    const isLine = (kind) => inView.length > 1 && lines.get(kind) >= inView.length - 1 && lines.delete(kind);
-    const isHeading = (el, box) => el.matches(headings) && rows.some((row) => Math.abs(boxOf(row).top - box.bottom) < half);
-    const shows = ({ el, box }) => box.top < edge - 1 && box.height >= 1 && box.bottom > low + 2 && !(loose && box.height >= usual * 2) &&
-      getComputedStyle(el).visibility !== 'hidden';
+    const isHeading = ({ el, box }) => el.matches(headings) && rows.some((row) => Math.abs(boxOf(row).top - box.bottom) < half);
     let end = low;
-    const left = others.filter(shows).filter(({ el, box, kind, words }) => {
-      if (!words || !(isLine(kind) || isHeading(el, box))) return true;
+    const left = others.filter((other) => {
+      const { el, box } = other;
+      if (box.top >= edge - 1 || box.height < 1 || box.bottom <= low + 2) return false;
+      if ((loose && box.height >= usual * 2) || getComputedStyle(el).visibility === 'hidden') return false;
+      if (!belongs(other) && !isHeading(other)) return true;
       end = Math.max(end, box.bottom);
       return false;
     });
@@ -222,7 +246,7 @@
     }
     if (Array.from(seen).some((sign) => repeated.has(sign))) loading = true;
     const low = Math.max(start, ...inView.map(({ box }) => box.bottom)) - 1;
-    if (!loading) loading = standsIn(rows, inView, { start, edge, low, usual, scroller, inner });
+    if (!loading) loading = standsIn(rows, { inView, edge, low, usual, scroller, inner });
     // A field that is empty in every row can be one that loads later. Waited for once, because it can be really empty.
     const blank = before === null && (early || (all.length > 1 && spec.fields.some((_, index) => all.every((values) => values[index] === ''))));
     // Not named top: the host takes that for the window and refuses the script.
