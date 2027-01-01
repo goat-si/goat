@@ -461,7 +461,7 @@ export class UrlGuard {
       if (!this.isRequestHostAllowlistedForPrivate(rawHostname, effectivePort)) {
         return reject(
           "blocked_host",
-          `Private/loopback host "${rawHostname}" is blocked by default unless explicitly allowlisted.`,
+          `The signed-in browser extension blocks private and loopback hosts such as "${rawHostname}" by default to protect local services. For local development use engine: "builtin" or have the owner explicitly allowlist this host.`,
         );
       }
     }

@@ -203,11 +203,16 @@ describe("where the probe runs", () => {
     for (const effect of [undefined, "act", "write"]) await expect(check("Runtime.callFunctionOn", effect)).rejects.toMatchObject({ code: "sensitive_surface" });
   });
 
-  it("starts no live view of a page that holds a secret field, focused or not", async () => {
+  it("protects unrelated secrets during scripts and live views", async () => {
     const send = (hasSecretInputs: boolean) => async (method: string) => (method === "Page.createIsolatedWorld" ? { executionContextId: 1 } : { result: { value: { pageKind: null, targetKind: null, hasSecretInputs } } });
     const start = (hasSecretInputs: boolean) => assertSensitiveSurfaceAllowed(send(hasSecretInputs), "https://example.test/login", "Page.startScreencast", {}, "main");
     await expect(start(false)).resolves.toBeUndefined();
     await expect(start(true)).rejects.toMatchObject({ code: "sensitive_surface" });
+    const evaluate = (expression: string) => assertSensitiveSurfaceAllowed(send(true), "https://example.test/login", "Runtime.evaluate", { expression }, "main");
+    await expect(evaluate("1+1")).resolves.toBeUndefined();
+    for (const code of ["document.title", "1+1;submit()", "1 + field.value", "1/*x*/+1"]) {
+      await expect(evaluate(code)).rejects.toMatchObject({ code: "sensitive_surface", nothingSent: true });
+    }
   });
 
   it("refuses with nothing sent when there is no such world", async () => {
