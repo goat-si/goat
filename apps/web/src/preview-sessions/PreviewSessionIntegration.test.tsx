@@ -203,7 +203,7 @@ it("offers Resume for a held popup after its call ended and after its card expir
   const setExplicitHumanTakeover = stubDesktopTakeover();
   const { container, publish } = await mountHost(state, <PreviewSessionStack threadId="t" onOpenThread={() => {}} />, { reloadHolds: true });
   const button = (name: string) => container.querySelector<HTMLButtonElement>('article [aria-label="' + name + '"]');
-  await act(async () => button("Take over")!.click());
+  await act(async () => button("Stop")!.click());
   expect(setExplicitHumanTakeover).toHaveBeenLastCalledWith(popup, true);
 
   // The pinned copy of an ended card is enough to hand the popup back. Without it a plain card takes its place.
