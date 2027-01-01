@@ -7,7 +7,9 @@ const ACCURACY: &str = r#"<!doctype html><style>input,textarea,div[contenteditab
 <span id="wrap"><input id="wrapped"></span><iframe id="frame" srcdoc="<input id='framed' style='width:60px'>"></iframe>
 <input id="long"><div id="edit" contenteditable>old</div><input id="upper" oninput="this.value = this.value.toUpperCase()"><input id="range" type="range" max="100">
 <input id="pass" type="password" value="before"><input id="kept" value="old" oninput="this.value = 'old'"><input id="mixes" value="0123456789" oninput="this.value = '01234' + this.value + '56789'">
-<input id="goes" oninput="this.remove()"><div class="CodeMirror"><textarea id="code"></textarea></div><input id="leaves" oninput="location = '/next'">"#;
+<input id="goes" oninput="this.remove()"><input id="asks" onchange="confirm('Sure?')"><div id="slides" contenteditable>old</div>
+<div id="hint" contenteditable><span contenteditable="false" style="user-select:none">Type here</span><br></div><script>addEventListener('beforeinput', (e) => { if (e.target === slides) getSelection().collapseToEnd(); }, true);</script>
+<div class="CodeMirror"><textarea id="code"></textarea></div><input id="leaves" oninput="location = '/next'">"#;
 
 /// type_text with a target adds to the end of a field, and set_value puts its own text in place of all the old one. Only
 /// the value that was asked for confirms it.
@@ -57,6 +59,7 @@ async fn typed_text_goes_to_the_end_and_a_set_value_is_confirmed_by_what_the_fie
         ("#pass", "after", json!(true)),
         ("#long", "", json!(true)),
         ("#edit", "a\nb", json!(true)),
+        ("#hint", "new", json!(true)),
         // Nothing says what a field that is gone, a code editor or a page that left holds.
         ("#goes", "new", json!(null)),
         ("#code", "new", json!(null)),
@@ -69,10 +72,21 @@ async fn typed_text_goes_to_the_end_and_a_set_value_is_confirmed_by_what_the_fie
         assert_eq!(verdict, matches == true, "{id} {said}");
     }
     let (_server, tab) = open_page(&port, ACCURACY).await;
-    let cases = ["#kept", "#mixes"].map(|id| {
-        let op = json!({"op": "set_value", "target": selector(id), "text": "new"});
-        (op, "lost_channel")
+    // A selection that is gone stops the first input, and no line follows it into the old text.
+    let cases = [
+        ("#kept", "new", "differs"),
+        ("#mixes", "new", "lost_channel"),
+        ("#slides", "a\nb", "lost_channel"),
+        ("#slides", "\nb", "lost_channel"),
+        ("#asks", "new", "ok"),
+    ]
+    .map(|(id, text, said)| {
+        let op = json!({"op": "set_value", "target": selector(id), "text": text});
+        (op, said)
     });
     assert_outcomes(&port, &tab, cases).await;
+    let read = json!({"op": "evaluate", "expression": "slides.innerText + asks.value"});
+    let held = ok_parts(run_op(&port, &tab, read).await).1.unwrap();
+    assert_eq!(held["result"], "oldnew");
     port.shutdown().await;
 }

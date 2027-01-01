@@ -3,7 +3,7 @@ import type { AgentTabRef, AutomationPort } from "../preview/automation/Automati
 import { noteFieldWrite, refuseIfHumanEdited, type FieldNode } from "./ScreenTabHumanEdits.ts";
 import { stepRequestId, tapEditingKey } from "./ScreenTabInput.ts";
 import { resolveFieldNode } from "./ScreenTabInputLanding.ts";
-import { dispatchRichTextSteps, normalizeInputText, splitRichTextRuns } from "./ScreenTabRichInput.ts";
+import { dispatchRichTextSteps, normalizeInputText } from "./ScreenTabRichInput.ts";
 import type { WithInput } from "./ScreenTabSharedOps.ts";
 import {
   attachVerification,
@@ -50,14 +50,16 @@ const holdsValue = (outcome: ScreenTabOutcome): boolean => outcome.kind === "ok"
 /** A dialog holds the page, so it is told without a claim about the value. */
 const dialogOver = (port: AutomationPort, tabRef: AgentTabRef, outcome: ScreenTabOutcome) => checkPendingDialogOutcome(port, tabRef, outcome, true);
 
-/** One insert over all the field holds, which the page checks as it arrives. Null when the target is no plain text field. */
+/** One input over all the field holds, which the page checks as it arrives. Null when the target is no plain text field. */
 async function replaceText({ port, id, tabRef, text, target, keys }: FieldWrite, node: FieldNode, withInput: WithInput): Promise<ScreenTabOutcome | null> {
-  const [run] = splitRichTextRuns(text, keys);
-  const args = { op: "set" as const, key: id, text, ...(run?.kind === "text" ? { first: run.text } : {}), ...(node.frameId !== undefined ? { frameId: node.frameId } : {}) };
+  // An editor takes the text up to its first line break or tab, or a delete, and then the rest as it is typed.
+  const first = keys.translateEnter ? text.slice(0, /[\n\t]|$/.exec(text)?.index) : text;
+  const rest = text.slice(first.length);
+  const args = { op: "set" as const, key: id, text, first, ...(node.frameId !== undefined ? { frameId: node.frameId } : {}) };
   const looks = await port.fieldStep?.(tabRef, node.backendNodeId, { ...args, phase: "looks" });
   if (looks === undefined || (!isRefusal(looks) && looks.said === "field_mismatch")) return null;
   if (isRefusal(looks) || looks.said !== "ok") return refused(isRefusal(looks) ? looks.reason : "unavailable");
-  const step = async (phase: "marks" | "took"): Promise<string | null> => {
+  const step = async (phase: "marks" | "going" | "took"): Promise<string | null> => {
     const answer = await port.fieldStep?.(tabRef, node.backendNodeId, { ...args, phase });
     return answer === undefined || isRefusal(answer) ? null : answer.said;
   };
@@ -67,11 +69,18 @@ async function replaceText({ port, id, tabRef, text, target, keys }: FieldWrite,
     const marked = await step("marks");
     if (marked !== "ok") return marked === "focus_mismatch" ? refused(marked) : LOST;
     // Some editors cancel an insert of nothing.
-    const sent = text === ""
+    const sent = first === ""
       ? await tapEditingKey((params, requestId) => send("Input.dispatchKeyEvent", params, requestId), { key: "Backspace", command: "deleteBackward", id, releaseId: stepRequestId(id, "bu") })
-      : await dispatchRichTextSteps({ text, primaryId: id, stepId: (suffix) => stepRequestId(id, suffix), ...keys, sendStep: send, receiptToOutcome });
-    const done = "kind" in sent ? sent : receiptToOutcome(sent.receipt);
+      : await send("Input.insertText", { text: first }, id);
+    if ("kind" in sent) return sent;
+    const done = receiptToOutcome(sent.receipt);
     if (done.kind !== "ok") return done;
+    if (rest !== "") {
+      if ((await step("going")) !== "ok") return LOST;
+      const typed = await dispatchRichTextSteps({ text: rest, primaryId: stepRequestId(id, "r"), stepId: (suffix) => stepRequestId(id, suffix), ...keys, sendStep: send, receiptToOutcome });
+      // A dialog that one of the lines opened kept the ones after it out.
+      if (typed.kind !== "ok" || (await dialogOver(port, tabRef, typed))) return LOST;
+    }
     const dialog = await dialogOver(port, tabRef, done);
     if (dialog) return dialog;
     const took = await step("took");
@@ -117,7 +126,10 @@ export async function serveSetValueOp({ port, id, tabRef, request, deadline, now
     // A page may put its own value back a moment later.
     await waitForPostActionSettle({ deadline, now });
     const held = await port.matchElementValue?.(tabRef, node.backendNodeId, text, node.frameId);
-    return note(held === undefined || isRefusal(held) ? wrote : toldOf(wrote, held.matches));
+    if (held === undefined || isRefusal(held)) return note(wrote);
+    const probed = held.matches ? undefined : await port.actionProbe?.(tabRef, { backendNodeId: node.backendNodeId, ...inFrame });
+    const gone = probed !== undefined && !isRefusal(probed) && probed.target?.exists === false;
+    return note(gone ? wrote : toldOf(wrote, held.matches));
   }
   const rich = spec?.inputKind === "rich_editor";
   const write = { port, id, tabRef, target, text };

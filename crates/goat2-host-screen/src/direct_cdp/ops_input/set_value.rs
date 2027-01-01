@@ -1,5 +1,6 @@
 //! set_value: the new text in place of all that a field held, and an answer that says whether the field holds it.
 
+use super::super::ops::race_with_dialog;
 use super::super::outcome::{dispatched_ok, lost_channel, refused};
 use super::super::{pierce, scripts, tab::TabHandle};
 use super::actions::{Documents, documents_of, focus_by_click, text_param};
@@ -24,7 +25,7 @@ pub(super) async fn outcome(
     if hidden() {
         return unknown;
     }
-    let args = json!({"key": &handle.request_id, "phase": "took", "text": text});
+    let args = json!({"key": &handle.request_id, "phase": "took", "text": text, "set": true});
     let said = field_step(on, Some(element), scripts::REPLACE_FIELD_FN, args).await;
     let matches = match said.as_str() {
         "ok" => true,
@@ -124,13 +125,15 @@ pub(super) async fn run(
                 meta.contenteditable,
             )
         } else {
-            (
-                handle
-                    .call_world(scripts::SET_VALUE_BY_ID_FN, &[value])
-                    .await,
-                true,
-                true,
-            )
+            let args = [value];
+            let write = handle.call_world(scripts::SET_VALUE_BY_ID_FN, &args);
+            let wrote = match race_with_dialog(handle, write).await {
+                // The page asks about the value it was just given.
+                Ok(None) => return dispatched_ok(&handle.request_id, None),
+                Ok(Some(said)) => Ok(said),
+                Err(error) => Err(error),
+            };
+            (wrote, true, true)
         };
     match direct {
         Ok(Value::String(s)) if s == "ok" => {

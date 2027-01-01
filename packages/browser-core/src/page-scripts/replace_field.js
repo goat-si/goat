@@ -4,7 +4,8 @@
   // dialog the page opens stops the ones after it. The scope around this script brings the field helpers and isSecretField.
   // node is the element itself when the host resolved it (a closed shadow root's element has no walker id).
   // "ends" is a call on its own: it puts the caret behind all that the focused field holds, for text that is typed on.
-  // With args.secrets a secret field is written too, and the answers then say no more than whether it holds args.text.
+  // args.set is a set_value: it writes a secret field too, and sends an editor its lines one by one. "going" says whether
+  // the first input, which replaces the selection, went in, so that no line follows into text that was not replaced.
   var PIN_KEY = "__goat2_replace_pin__";
   // An editor with one of these inside would lose it without a word.
   var FIELDS = "input,textarea,select,iframe,object,embed,[contenteditable='']," +
@@ -14,10 +15,10 @@
 
   // Why the field takes no replacement, or null. A field may be read-only until it has the focus.
   function refusal(el, focused) {
-    if (!args.secrets && isSecretField(el)) return "redaction_refused";
+    if (!args.set && isSecretField(el)) return "redaction_refused";
     if (el.closest(CODE_EDITORS)) return "field_mismatch";
     if (isNative(el)) {
-      var takes = takesText(el) || (args.secrets && isPassword(el) && !el.matches(":disabled"));
+      var takes = takesText(el) || (args.set && isPassword(el) && !el.matches(":disabled"));
       return !takes || (focused && el.readOnly) ? "field_mismatch" : null;
     }
     return el.isContentEditable && !el.querySelector(FIELDS) ? null : "field_mismatch";
@@ -60,15 +61,22 @@
     selection.removeAllRanges();
     selection.addRange(range);
   }
-  // Email and number fields do not tell their selection.
+  function selectedText(el) { return el.ownerDocument.defaultView.getSelection().toString(); }
+  function letGo() {
+    var last = globalThis[PIN_KEY];
+    delete globalThis[PIN_KEY];
+    if (last && last.letGo) last.letGo();
+  }
+  // Email and number fields do not tell their selection. An editor can hold a hint that no selection takes in, so its
+  // selection is compared with what selecting all of it gave.
   function isAllSelected(el) {
     if (isNative(el)) return el.selectionStart === null || (el.selectionStart === 0 && el.selectionEnd === el.value.length);
-    if (textOf(el) === "") return true;
-    return plain(el.ownerDocument.defaultView.getSelection().toString()).trim() === textOf(el).trim();
+    return selectedText(el) === pin.all;
   }
-  // An editor shows the gap between two paragraphs as empty lines.
-  function holds(el, now, wanted) {
-    return now === wanted || (!isNative(el) && now.replace(/\n+/g, "\n") === wanted.replace(/\n+/g, "\n"));
+  function lines(text) { return String(text).normalize("NFC").replace(/\r\n?/g, "\n"); }
+  // An editor shows the gap between two paragraphs as empty lines, and keeps some spaces as no-break ones.
+  function holds(el, text) {
+    return isNative(el) ? lines(el.value) === lines(text) : textOf(el).replace(/\n+/g, "\n") === plain(text).replace(/\n+/g, "\n");
   }
   // The page kept its old text, dropped the new one, or holds both.
   function isUnreplaced(now, before, wanted) {
@@ -84,6 +92,7 @@
   }
 
   if (args.phase === "ends") {
+    letGo();
     var named = targetField(args, node);
     var typed = named && focusedAt(named);
     if (!typed) return "gone";
@@ -97,11 +106,9 @@
     });
   }
   if (args.phase === "looks") {
-    var last = globalThis[PIN_KEY];
-    delete globalThis[PIN_KEY];
-    if (last && last.letGo) last.letGo();
+    letGo();
     var field = targetField(args, node);
-    if (args.secrets) field = fieldIn(field);
+    if (args.set) field = fieldIn(field);
     if (!field) return "field_mismatch";
     var why = refusal(field, false);
     if (why === null) globalThis[PIN_KEY] = { key: args.key, field: field, before: null };
@@ -109,6 +116,7 @@
   }
   if (!pin) return "gone";
   var el = pin.field;
+  if (args.phase === "going") return pin.stopped ? "not_replaced" : isLive(el) ? "ok" : "gone";
 
   if (args.phase === "marks") {
     var check = function() {
@@ -118,13 +126,14 @@
     var early = check();
     if (early) return early;
     selectAll(el);
+    pin.all = isNative(el) ? null : selectedText(el);
     return drawn().then(function() {
       var late = check();
       if (late) return late;
       pin.before = textOf(el);
       if (!isAllSelected(el)) return "not_selected";
-      // An editor gets its lines one by one, and the first of them replaces the selection.
-      guardInsert(pin, el, plain(typeof args.first === "string" ? args.first : args.text), function() { return check() === null && isAllSelected(el); });
+      var first = args.set && typeof args.first === "string" ? args.first : args.text;
+      guardInsert(pin, el, plain(first), function() { return check() === null && isAllSelected(el); });
       return "ok";
     });
   }
@@ -139,9 +148,12 @@
     await wait(50);
     if (globalThis[PIN_KEY] === pin) delete globalThis[PIN_KEY];
     if (pin.letGo) pin.letGo();
+    if (pin.stopped) return "not_replaced";
     if (!isLive(el)) return "gone";
     var now = textOf(el);
-    if (holds(el, now, wanted)) return "ok";
-    return pin.stopped || isUnreplaced(now, before, wanted) ? "not_replaced" : "differs";
+    if (holds(el, args.text)) return "ok";
+    // The page kept its text, or made the same of the new one again: for a set_value that is another value, and no mix.
+    if (args.set && now === before) return "differs";
+    return isUnreplaced(now, before, wanted) ? "not_replaced" : "differs";
   })();
 })

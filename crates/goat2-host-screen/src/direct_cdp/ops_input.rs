@@ -204,15 +204,16 @@ async fn replace_field(
     };
     let keys = set.is_some_and(|set| set.keys);
     let text = one_newline(text);
-    // An editor takes the text up to its first line break or tab with the first input.
-    let first = text.split(['\n', '\t']).next().filter(|_| keys);
+    // An editor takes the text up to its first line break or tab, or a delete, and then the rest as it is typed.
+    let head = text.find(['\n', '\t']).filter(|_| keys);
+    let (first, rest) = text.split_at(head.unwrap_or(text.len()));
     let (on, id, element) = match actions::admitted_element(handle, &target).await {
         Ok(found) => found,
         Err(o) => return o,
     };
     let step = async |phase: &str| {
         let args = json!({
-            "key": &handle.request_id, "phase": phase, "text": text, "first": first, "secrets": set.is_some(),
+            "key": &handle.request_id, "phase": phase, "text": text, "first": first, "set": set.is_some(),
         });
         field_step(&on, Some(element), super::scripts::REPLACE_FIELD_FN, args).await
     };
@@ -233,25 +234,42 @@ async fn replace_field(
         "redaction_refused" => return json!({"kind": "unknown", "reason": "redaction_refused"}),
         _ => return lost_channel(),
     }
+    let hidden = || on.with_tab(|t| t.dialog.is_some()) == Some(true);
+    if hidden() {
+        return lost_channel();
+    }
     let sent = async {
         // Some editors cancel an insert of nothing.
-        if text.is_empty() {
+        if first.is_empty() {
             press_combo(&on, "Backspace", &[], Some(element)).await
-        } else if keys {
-            keyboard.translation = Some((true, true));
-            keyboard.insert(&text).await
         } else {
-            dispatch(&on, "Input.insertText", json!({"text": text})).await
+            dispatch(&on, "Input.insertText", json!({"text": first})).await
         }
     };
     let sent = race_with_dialog(&on, sent).await;
-    if set.is_some() && sent.is_ok() {
-        return set_value::outcome(handle, &on, element, &text, &documents).await;
+    if set.is_none() {
+        return match sent {
+            Ok(Some(())) => took(handle, &step("took").await),
+            _ => lost_channel(),
+        };
     }
-    if !matches!(sent, Ok(Some(_))) {
+    if sent.is_err() {
         return lost_channel();
     }
-    took(handle, &step("took").await)
+    if !rest.is_empty() {
+        keyboard.translation = Some((true, true));
+        // A dialog that one of the lines opens keeps the ones after it out.
+        if step("going").await != "ok"
+            || !matches!(
+                race_with_dialog(&on, keyboard.insert(rest)).await,
+                Ok(Some(()))
+            )
+            || hidden()
+        {
+            return lost_channel();
+        }
+    }
+    set_value::outcome(handle, &on, element, &text, &documents).await
 }
 
 /// Resolves and clicks a trigger target for `Page.fileChooserOpened` interception.

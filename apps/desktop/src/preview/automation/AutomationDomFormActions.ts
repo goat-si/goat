@@ -124,12 +124,12 @@ export function createFieldWrites(sessionFor: SessionFor) {
       const found = await sessionFor(tabId, frameId);
       if (found === null || typeof found === "string") return found;
       const node: { readonly world: number; readonly objectId?: string } | null = backendNodeId === undefined ? await pageWorld(found) : await resolveInOwnWorld(found, backendNodeId, frameId);
-      if (node === null) return null;
+      // The page left with the text, as a one-time code that submits itself does.
+      if (node === null) return op === "set" && args.phase === "took" ? "gone" : null;
       try {
-        const said = await fieldStep(found, node, FIELD_SCRIPTS[op], { ...args, focused: backendNodeId === undefined, secrets: op === "set" });
+        const said = await fieldStep(found, node, FIELD_SCRIPTS[op], { ...args, focused: backendNodeId === undefined, set: op === "set" });
         return typeof said === "string" ? said : null;
       } catch (error) {
-        // The page left with the text, as a one-time code that submits itself does.
         if (args.phase === "took" && !found.isDestroyed() && DOCUMENT_GONE.test(error instanceof Error ? error.message : String(error))) return "gone";
         throw error;
       } finally {
