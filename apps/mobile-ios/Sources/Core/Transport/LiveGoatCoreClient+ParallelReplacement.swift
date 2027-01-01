@@ -101,6 +101,9 @@ extension LiveGoatCoreClient {
 
         let installed = lock.withLock { () -> Bool in
             guard socketIDByEnv[environmentID] == liveSocket, pendingSocketIDByEnv[environmentID] == nil else { return false }
+            if let interrupted = interruptedSocketIDByEnv.removeValue(forKey: environmentID), interrupted != req.socketID {
+                recordSupersededSocketLocked(environmentID: environmentID, socketID: interrupted)
+            }
             supersededSocketIDsByEnv[environmentID]?.removeAll { $0 == req.socketID }
             pendingSocketIDByEnv[environmentID] = req.socketID
             return true

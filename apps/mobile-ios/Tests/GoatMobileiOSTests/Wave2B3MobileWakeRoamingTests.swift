@@ -639,6 +639,35 @@ final class Wave2B3MobileWakeRoamingTests: XCTestCase {
         client.handlePhoneHelloConnected(environmentID: "env-b3-1", socketID: "sock-unmanaged-a")
         XCTAssertEqual(client.lock.withLock { client.socketIDByEnv["env-b3-1"] }, "sock-replace-12", "Superseded A must remain rejected after 12 replacements")
         XCTAssertFalse(bridge.closedSockets.contains(where: { $0.socketID == "sock-replace-12" }))
+
+        // (c) Transient 1006 close of unmanaged A -> B promotes or managed D dials -> late A/C must not promote or displace.
+        await emit("sock-int-a", "connected"); await emit("sock-int-a", "disconnected", detail: "closeCode=1006")
+        await emit("sock-rep-b", "connected"); client.handlePhoneHelloConnected(environmentID: "env-b3-1", socketID: "sock-int-a")
+        XCTAssertEqual(client.lock.withLock { client.socketIDByEnv["env-b3-1"] }, "sock-rep-b")
+        XCTAssertFalse(bridge.closedSockets.contains(where: { $0.socketID == "sock-rep-b" }))
+        await emit("sock-int-c", "connected"); await emit("sock-int-c", "disconnected", detail: "closeCode=1006")
+        bridge.inner.openSocketHandler = { _, _, _ in NativeChangeBatch(changes: [], hasMore: false) }
+        try client.connectMachineSocket(try XCTUnwrap(client.machineStore.loadPairedMachines().first), demand: .homeOrExisting)
+        let managedD = try XCTUnwrap(bridge.inner.openedSockets.last).socketID
+        client.handlePhoneHelloConnected(environmentID: "env-b3-1", socketID: "sock-int-c")
+        XCTAssertNil(client.lock.withLock { client.socketIDByEnv["env-b3-1"] })
+        await emit(managedD, "connected"); client.handlePhoneHelloConnected(environmentID: "env-b3-1", socketID: "sock-int-c")
+        XCTAssertEqual(client.lock.withLock { client.socketIDByEnv["env-b3-1"] }, managedD)
+
+        // (d) Direct-address close and enforceDisabledOverrides close block late hello from closed unmanaged sockets.
+        await emit("sock-dir-old", "connected")
+        client.applyMachineDeviceOverrides(changeKind: .directAddresses, affectedEnvironmentID: "env-b3-1")
+        let redialed = try XCTUnwrap(bridge.inner.openedSockets.last).socketID
+        await emit(redialed, "connected"); client.handlePhoneHelloConnected(environmentID: "env-b3-1", socketID: "sock-dir-old")
+        XCTAssertEqual(client.lock.withLock { client.socketIDByEnv["env-b3-1"] }, redialed)
+        XCTAssertFalse(bridge.closedSockets.contains(where: { $0.socketID == redialed }))
+        let b2 = WakeRoamingSpyBridge(), c2 = LiveGoatCoreClient(bridge: b2, machineStore: makeStore(), reconnectBaseDelaySeconds: 10, reconnectMaxDelaySeconds: 30, enableNetworkMonitor: false)
+        defer { c2.handleSceneDidEnterBackground() }
+        b2.inner.triggerWake(with: NativeChangeBatch(changes: [.socketStateChanged(environmentID: "env-b3-1", socketID: "sock-dis-old", state: "connected", detail: nil)], hasMore: false))
+        await c2.waitForDrainIdle()
+        c2.applyMachineDeviceOverrides(MachineDeviceOverridesSnapshot(disabledEnvironmentIDs: ["env-b3-1"], customDirectAddressesByEnv: [:], selectedHubID: nil), changeKind: .enabled, affectedEnvironmentID: "env-b3-1")
+        c2.handlePhoneHelloConnected(environmentID: "env-b3-1", socketID: "sock-dis-old")
+        XCTAssertNil(c2.lock.withLock { c2.socketIDByEnv["env-b3-1"] })
     }
 
     func testGovernorPreservesSlotOwnershipWhenPrimaryDropsDuringParallelDial() {
