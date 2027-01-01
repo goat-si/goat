@@ -2,7 +2,9 @@
 use super::*;
 use crate::service::fleet_updater::test_support::mk_target;
 use crate::service::fleet_updater::{FleetBackend, LiveFleetBackend, RoleRead};
+use crate::service::opencodex_home_links::HomeLinksRead;
 use crate::ssh::host_prepare::build_provider_diagnosis_command;
+use goat2_contracts::fleet_update::OpenCodexRole;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
@@ -129,8 +131,8 @@ async fn a_program_that_macos_asks_about_is_not_started_until_a_person_allowed_i
         "[ \"$1 $2\" = '-p com.apple.quarantine' ] && exec cat \"$(readlink -f \"$3\").mark\"";
     let xattr = format!("{read}\necho \"xattr $*\" >>'{log}'");
     sh(&fakes.join("xattr"), &xattr);
-    let gatekeeper = |is: &str| sh(&fakes.join("spctl"), &format!("echo assessments {is}"));
-    gatekeeper("enabled");
+    let spctl = |does: &str| sh(&fakes.join("spctl"), does);
+    spctl("echo assessments enabled");
     let mark = |at: &str, flags: &str| {
         std::fs::write(m.root.join(format!("{at}.mark")), format!("{flags};0;;")).unwrap();
     };
@@ -172,20 +174,23 @@ async fn a_program_that_macos_asks_about_is_not_started_until_a_person_allowed_i
     // OpenCodex may belong to a Child at work. It is asked nothing else.
     m.record(&[&m.root.join("alone"), &fakes], &[]);
     let target = mk_target("local", "local", "local", true, &[]);
-    let rows = live(&m).probe_runtimes(&target).await.unwrap();
+    let live = live(&m);
+    let rows = live.probe_runtimes(&target).await.unwrap();
     assert_eq!(rows[0].open_codex_role, Some(RoleRead::Silent));
+    let sync = live.sync_opencodex(&target, OpenCodexRole::Home).await;
+    assert!(sync.unwrap_err().ends_with(MACOS_ASKS));
+    assert_eq!(live.local_home_links().await, HomeLinksRead::Unreadable);
     for never in ["files/pi", "alone/ocx", "xattr"] {
         assert!(!m.log().contains(never), "{}", m.log());
     }
     m.record(&[&bin, &fakes], &[]);
     // While Gatekeeper is off, macOS asks about nothing.
-    gatekeeper("disabled");
+    spctl("echo assessments disabled");
     assert_eq!(held().len(), 0);
-    gatekeeper("enabled");
-    assert_eq!(held().len(), 2);
-    // The answer changes the mark. macOS 12 has no realpath.
+    // The answer changes the mark. macOS 12 has no realpath, and a silent spctl holds nothing up.
     mark("files/pi", "01c1");
     std::fs::remove_file(tools.join("realpath")).unwrap();
+    spctl("exec sleep 99");
     assert_eq!(held().len(), 1);
     assert_eq!(m.run(&again).1, "1.2.3\n");
 }

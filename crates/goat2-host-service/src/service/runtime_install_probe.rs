@@ -66,7 +66,7 @@ goat_held() {
   gh_p=$(realpath "$1" 2>/dev/null || readlink -f "$1" 2>/dev/null) || gh_p=$1
   case "$gh_p" in *.app/*) gh_f=${gh_p%%.app/*}.app ;; *) gh_f=$gh_p ;; esac
   [ "$(goat_mark "$gh_f")" = open ] && [ "$(goat_mark "$gh_p")" != answered ] &&
-    [ "$(head -c 2 "$gh_p" 2>/dev/null)" != '#!' ] && ! (PATH=$PATH:/usr/sbin; spctl --status) 2>&1 | grep -q disabled
+    [ "$(head -c 2 "$gh_p" 2>/dev/null)" != '#!' ] && ! (PATH=$PATH:/usr/sbin; goat_within 2 spctl --status) 2>&1 | grep -q disabled
 }
 goat_round() { ga_most=$1; [ -n "$ga_0" ] || ga_0=$(date +%s); ga_end=$((ga_0 + $1)); }
 goat_ask() {
