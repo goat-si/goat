@@ -44,7 +44,7 @@ async function openTurn(prefix = "chrome:work:") {
   return {
     container,
     names: () => [...container.querySelectorAll("article")].map((article) => article.getAttribute("aria-label")),
-    cursor: (tab: number, phase: string) => act(async () => { for (const listener of cursors) listener({ threadId: "t-ext", snapshot: { identity: { targetId: prefix + tab, runId: "run" }, phase } }); }),
+    cursor: (tab: number, phase: string, sequence = 2) => act(async () => { for (const listener of cursors) listener({ threadId: "t-ext", snapshot: { identity: { targetId: prefix + tab, runId: "run", sequence }, phase } }); }),
     reset: () => act(async () => { for (const listener of resets) listener(null); }),
     /** A call finishes, and the next one is already running. */
     finish: ({ label, engine }: Call) => act(async () => {
@@ -76,7 +76,7 @@ it.each(["tab:chrome:work:", "chrome:work:"])("shows each tab the extension driv
   await cursor(7, "yielded");
   expect(names()).toEqual(["b.test: Paused"]);
 
-  await cursor(8, "acting");
+  await cursor(8, "thinking", 1);
   await cursor(7, "acting");
   expect(names()).toEqual(["b.test: Working", "Browser: Working"]);
   expect(container.querySelector("article")?.querySelector('[aria-label="Unpin"]')).not.toBeNull();
@@ -108,6 +108,19 @@ it("keeps each tab's site when the cursors are sent again after a reconnect", as
   await reset();
   await cursor(8, "acting");
   expect(names()).toEqual(["Browser: Working"]);
+});
+
+it("names no site rather than the wrong one for tabs that opened while the thread was out of view", async () => {
+  const { names, cursor, finish, reset } = await openTurn();
+  await cursor(7, "acting");
+  await finish({ label: "bank.test" });
+  await reset();
+  await finish({ label: "news.test" });
+  await cursor(7, "resting");
+  await cursor(8, "resting", 5);
+  expect(names()).toEqual(["Browser, Tab 1: Working", "Browser, Tab 2: Working"]);
+  await finish({ label: "mail.test" });
+  expect(names()).toEqual(["Browser, Tab 1: Working", "Browser, Tab 2: Working"]);
 });
 
 it("leaves the calls of other browser engines out of the extension tab's card", async () => {

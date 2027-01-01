@@ -24,8 +24,10 @@ the model picker and Send.
   does not read as its own on purpose, and the recorded targets of a live test had no tab id. The cursor rests after every call, so it
   is kept until the run is over, also while a reconnect sends the cursors again.
 - **A finished call that names no tab belongs to the extension tab only if the run knew no other by then.** "By then" is the place in
-  the transcript, so the clocks of two machines do not matter. Extension tabs report the engine "chrome", Aside's too; "aside" is
-  Aside's own CLI, so a call with that engine or "builtin" keeps its own card.
+  the transcript, so the clocks of two machines do not matter. A second tab counts as opened now only if this window got its first
+  cursor (sequence 1). Otherwise it may be older than the calls, and both cards say "Browser" instead of a wrong site. Extension tabs report the engine "chrome", Aside's too; "aside" is
+  Aside's own CLI, so a call with that engine or "builtin" is not given to the tab (one on the
+  same site still joins its card, as unnamed calls always did).
 - **No "Take over" on an extension tab.** It opened an empty tab of GOAT's own browser.
 
 ## Open

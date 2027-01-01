@@ -13,7 +13,7 @@ export const MAX_RUN_WATCHES = 0;
 /** Closed transcripts a hidden window keeps, so the threads a person just left open at once. */
 const CLOSED_THREADS_KEPT_HIDDEN = 2;
 
-export type Cursor = { readonly threadId: string; readonly targetId: string; readonly label?: string; readonly phase: string; readonly runId: string; readonly needsYou?: boolean; /** The transcript position an extension tab first showed up at; 0 for the run's first one. */ readonly since?: number };
+export type Cursor = { readonly threadId: string; readonly targetId: string; readonly label?: string; readonly phase: string; readonly runId: string; readonly needsYou?: boolean; /** The transcript position an extension tab opened at; 0 unless this window saw it open beside another one. */ readonly since?: number };
 export const NO_CURSORS: readonly Cursor[] = [];
 
 export type HostSnapshotLike = { readonly state: HostState; readonly computerUseState?: { readonly emergencyStopped?: boolean } | undefined };
@@ -159,14 +159,14 @@ interface ActiveProjectionController {
   readonly sync: () => void;
 }
 
-function withCursor(cursors: readonly Cursor[], next: Cursor, isCurrentRun: boolean, lastSeq: number): readonly Cursor[] {
+function withCursor(cursors: readonly Cursor[], next: Cursor, isCurrentRun: boolean, openedAt: number): readonly Cursor[] {
   const known = cursors.find((entry) => entry.threadId === next.threadId && entry.targetId === next.targetId);
   const others = cursors.filter((entry) => entry !== known);
   if (!isCurrentRun) return others;
   if (extensionTabId(next.targetId) === null) return next.phase === "hidden" || next.phase === "resting" ? others : [...others, next];
   // The cursor rests after every call. An extension tab has nothing else to keep its card, its place and its name by.
   const isFirst = !cursors.some((entry) => entry.threadId === next.threadId && extensionTabId(entry.targetId) !== null);
-  const tab = { ...next, since: known?.since ?? (isFirst ? 0 : lastSeq) };
+  const tab = { ...next, since: known?.since ?? (isFirst ? 0 : openedAt) };
   return known ? cursors.map((entry) => (entry === known ? tab : entry)) : [...cursors, tab];
 }
 
@@ -241,7 +241,9 @@ function createActiveProjectionController(client: HostClient): ActiveProjectionC
     const { targetId, runId } = cursor.identity;
     const current = cursors.filter((entry) => runOf(entry.threadId) === entry.runId);
     const next = { threadId, targetId, phase: cursor.phase, runId, ...(cursor.label ? { label: cursor.label } : {}), ...(cursor.needsYou ? { needsYou: true } : {}) };
-    setCursors(withCursor(current, next, runOf(threadId) === runId, client.getSnapshot().state.threads[threadId]?.lines.at(-1)?.seq ?? 0));
+    // The host numbers a cursor from 1 when its tab takes over. One sent again after a reconnect is further on, and its tab may be older than any call here.
+    const openedAt = cursor.identity.sequence === 1 ? client.getSnapshot().state.threads[threadId]?.lines.at(-1)?.seq ?? 0 : 0;
+    setCursors(withCursor(current, next, runOf(threadId) === runId, openedAt));
   };
   // The host sends the open tabs again. Until then an extension tab stays known but hidden, so the calls that name no tab stay with the right one.
   const onCursorReset = (threadId: string | null) => setCursors(cursors.flatMap((entry) =>
