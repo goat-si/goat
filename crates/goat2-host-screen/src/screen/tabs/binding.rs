@@ -24,6 +24,25 @@ impl Drop for ReservedSiteNote<'_> {
     }
 }
 
+/// The tab a call names: the one it claims by id, or the one behind its target.
+pub(in crate::screen) fn named_tab(
+    frame: &Value,
+    tabs: &Mutex<crate::screen::child::Bindings>,
+) -> Option<TabLane> {
+    if frame["method"] == "claim_external_tab" {
+        return match first_arg(frame).get("tabId")? {
+            Value::String(id) => Some(TabLane::of(id)),
+            Value::Number(id) => Some(TabLane::of(&id.to_string())),
+            _ => None,
+        };
+    }
+    let table = tabs.lock().unwrap_or_else(|e| e.into_inner());
+    let stored = table
+        .tabs
+        .get(frame.get("targetRef")?.get("id")?.as_str()?)?;
+    Some(TabLane::of(stored.tab.tab_id.as_str()))
+}
+
 pub(super) fn verified_url_of(value: &Value) -> Option<&str> {
     value
         .get("url")
