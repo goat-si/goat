@@ -30,7 +30,7 @@
     around.push(at);
     var root = Node.prototype.getRootNode.call(at);
     var win = at.ownerDocument.defaultView;
-    at = slotOf(at) || parentOf(at) || root.host || (win && win !== window ? win.frameElement : null);
+    at = slotOf(at) || parentOf(at) || (root.nodeType === 11 && root.host) || (win && win !== window ? win.frameElement : null);
   }
 
   // Names in getKeyframes() that are no property, and properties that only repaint.
