@@ -20,7 +20,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    DecisionEscalation, DecisionRoute, InputId, RequestKind, RequestOpened, RuntimeMode, ThreadId,
+    DecisionEscalation, DecisionRoute, InputId, RequestKind, RequestOpened, RunId, RuntimeMode,
+    ThreadId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +40,9 @@ pub struct Route {
     pub parent: ThreadId,
     /// The wake input on the parent; None until it was accepted.
     pub wake: Option<InputId>,
+    /// The run at work that took the wake in. The thread does not list it among the inputs of that run.
+    #[serde(skip)]
+    pub joined: Option<RunId>,
     pub escalation: Option<DecisionEscalation>,
     /// Since when the parent is asked, until its thread says whether it takes the wake.
     #[serde(skip)]
@@ -100,10 +104,12 @@ fn save_and_tell(host: &Host) {
 }
 
 /// The parent's thread has the wake, or does not take it. Its turn with the wake can be over by now.
-fn asked(host: &Host, id: &str, wake: Option<InputId>) {
+fn asked(host: &Host, id: &str, taken: Option<&InputAck>) {
     with(host, |routes| {
         if let Some(r) = routes.get_mut(id) {
-            (r.asking, r.wake) = (None, wake);
+            r.asking = None;
+            r.wake = taken.map(|ack| ack.input_id.clone());
+            r.joined = taken.and_then(|ack| ack.run_id.clone());
         }
     });
     save_and_tell(host);
@@ -209,6 +215,7 @@ async fn opened_inner(host: Host, child: ThreadId, request: RequestOpened) {
             Route {
                 parent: parent.clone(),
                 wake: None,
+                joined: None,
                 escalation: None,
                 asking: Some(Instant::now()),
             },
@@ -235,7 +242,7 @@ async fn opened_inner(host: Host, child: ThreadId, request: RequestOpened) {
     let input = NewInput::system(text, format!("decision-route:{id}"));
     let make = |tx| Msg::Input(input, tx);
     // On a Hub, asking a bot's thread ends only with the turn.
-    let taken = |ack: &InputAck| asked(&host, &id, Some(ack.input_id.clone()));
+    let taken = |ack: &InputAck| asked(&host, &id, Some(ack));
     let wake = crate::core::commands::ask_answered(&host, &parent, make, taken).await;
     // A wake that was refused, or that the Hub did not let run, routes the item to the person (v1 failed_at).
     if let Err(err) = wake {
@@ -310,7 +317,8 @@ pub fn routed_to(
     let has_wake = r.wake.as_ref().is_some_and(|wake| {
         host.store().fold(&r.parent).is_some_and(|f| {
             f.queued_inputs.iter().any(|q| &q.input_id == wake)
-                || (f.active_run_id.is_some() && f.active_run_input_ids.contains(wake))
+                || (f.active_run_id.is_some()
+                    && (f.active_run_id == r.joined || f.active_run_input_ids.contains(wake)))
         })
     });
     // Checked on every read, not only at open: a parent whose mode a person lowered (or a worker
@@ -409,6 +417,7 @@ pub fn reconcile(host: &Host) {
                                 Route {
                                     parent,
                                     wake,
+                                    joined: None,
                                     escalation,
                                     asking: None,
                                 },
