@@ -1382,7 +1382,7 @@ for (let i = 0; i < 9; i++) pushed.innerHTML += '<button id="p' + i + '" style="
 onclick = (e) => { out.textContent += ' ' + (e.target.closest('[id]')?.id || 'page'); };
 let height = 60; const stream = () => { streams.style.height = (height += 0.2) + 'px'; requestAnimationFrame(stream); }; stream();
 const meter = () => { meters.animate({ scale: [1, 1.01] }, { duration: 100, fill: 'forwards' }); requestAnimationFrame(meter); }; meter();
-const steps = [['0 100px', '.25s ease-out'], ['0 95px', '.08s'], ['0 100px', '.08s']];
+const steps = [['0 -240px', '.25s ease-out'], ['0 -235px', '.08s'], ['0 -240px', '.08s']];
 const step = () => { const next = steps.shift(); if (!next) return void (end.textContent = 'settled'); pushed.style.transition = 'translate ' + next[1]; pushed.style.translate = next[0]; };
 pushed.onanimationend = () => requestAnimationFrame(step); pushed.ontransitionend = step;
 </script></body>"#;
