@@ -116,9 +116,9 @@ impl TurnPrompts {
         let Some(steer) = found.and_then(|index| prompts.waiting.remove(index)) else {
             return false;
         };
-        prompts.refused_at = Some(Instant::now());
         let error = json!({ "code": ERR_REQUEST_CANCELLED, "message": "Request cancelled" });
         self.answer(steer.id, Err(error));
+        prompts.refused_at = Some(Instant::now());
         true
     }
 
@@ -182,8 +182,8 @@ impl TurnPrompts {
     pub(crate) fn refused(&self, error: &AsideError) {
         let mut prompts = self.lock();
         if let Some(steer) = prompts.dispatched.take() {
-            prompts.refused_at = Some(Instant::now());
             self.answer(steer.id, Err(error.to_rpc_error()));
+            prompts.refused_at = Some(Instant::now());
         }
         drop(prompts);
         self.changed.notify_one();
@@ -240,9 +240,9 @@ impl TurnPrompts {
             if cancelled {
                 self.answer(steer.id, Ok(CANCELLED));
             } else {
-                prompts.refused_at = Some(Instant::now());
                 let error = AsideError::internal("The turn ended before Aside took this message.");
                 self.answer(steer.id, Err(error.to_rpc_error()));
+                prompts.refused_at = Some(Instant::now());
             }
         }
     }

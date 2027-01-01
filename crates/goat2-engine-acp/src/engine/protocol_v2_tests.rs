@@ -385,19 +385,19 @@ fn prompt_rpc_probe_handles_nested_method_in_error_data_and_prevents_false_compl
     let err_line = r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"failed","data":{"method":"session/prompt"}}}"#;
     assert_eq!(
         factory_start::probe_prompt_rpc_response(err_line),
-        Some(("2".to_owned(), false))
+        Some(("2".to_owned(), PromptAnswer::Refused))
     );
     assert_eq!(
         factory_start::probe_prompt_rpc_response(
             r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}"#
         ),
-        Some(("3".to_owned(), false))
+        Some(("3".to_owned(), PromptAnswer::Unfinished))
     );
     assert_eq!(
         factory_start::probe_prompt_rpc_response(
             r#"{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}"#
         ),
-        Some(("4".to_owned(), true))
+        Some(("4".to_owned(), PromptAnswer::Succeeded))
     );
 
     let mut turn = active_turn(1, "go");
@@ -409,9 +409,9 @@ fn prompt_rpc_probe_handles_nested_method_in_error_data_and_prevents_false_compl
     turn.mark_steer_sent(3);
     turn.register_prompt_rpc_id("3".into(), 3);
 
-    let (rpc_id, succeeded) =
+    let (rpc_id, answer) =
         factory_start::probe_prompt_rpc_response(err_line).expect("parsed error");
-    turn.note_prompt_response_by_rpc_id(&rpc_id, succeeded);
+    turn.note_prompt_response_by_rpc_id(&rpc_id, answer);
 
     let completed = turn.take_steers_consumed_by_reply();
     assert_eq!(completed, vec![InputId::from("in-s3")]);
