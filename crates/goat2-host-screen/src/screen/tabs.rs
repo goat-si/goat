@@ -168,6 +168,13 @@ async fn call_single_step(
     images: &Mutex<Vec<AppImage>>,
     delivery: &mut CallDelivery<'_>,
 ) -> (Value, bool) {
+    // The cell can ask for an earlier end of a call, to have time left for what it does after it.
+    let limit = first_arg(frame)["limitMs"].as_u64().unwrap_or(u64::MAX);
+    let ends = Instant::now().checked_add(std::time::Duration::from_millis(limit));
+    let ctx = &TabCallCtx {
+        deadline: ends.map_or(ctx.deadline, |ends| ends.min(ctx.deadline)),
+        ..*ctx
+    };
     if let Some(refusal) = pace::before(method, frame, ctx.deadline) {
         return (refusal, false);
     }

@@ -86,6 +86,21 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
     let `rows` match both and give a `key`.
   - To go on, also in a later cell, pass the result back with higher limits: `tab.collect({ ..., maxRows: 400, from: earlier })`.
   - It does not click "Load more" or "Next".
+- To read several pages of one site, use `await tab.crawl({ urls: "https://docs.example.com/guide", match: "/guide/", maxPages: 10 })`. It opens
+  one page after the other in this tab, follows its links and returns `{ pages, stopped, queue, skipped, hosts }`. Without `urls` it starts at
+  the page that is open.
+  - Each page is `{ url, depth, title, text }` with up to `maxChars` of text (default 2000, at most 20000). With `rows` and `fields` as in
+    `extract` it has `rows` and no `text`. `truncated: true` says that there is more.
+  - It stays on the hosts of `urls`. `match` keeps to addresses with this part, or one of a list. `links` is a CSS selector for the
+    links to follow. `maxDepth` (default 2) counts the links from the start, and `maxPages` is at most 20.
+  - It only loads addresses and clicks nothing. It leaves out files and links that look like an action, such as Sign out or Delete. They are in
+    `skipped` with the reason. A site can still act on any address that is loaded, so use `match` on a site where the person is signed in.
+  - `stopped` is `done`, `max_pages`, `max_calls`, `max_size`, `time`, `rate_limited` (the site answered 429 or 503), or the code of an error. It ends
+    at once on the page of a sign-in service, a CAPTCHA or when a person takes the tab. Do not go on then before the person has answered. A
+    sign-in form of the site itself is returned like any page. `left` counts addresses that were not kept.
+  - To go on, also in a later cell, pass the result back: `tab.crawl({ ..., from: earlier })`, with the same other options but
+    without `urls`. It returns the new pages, and `read` has the addresses of the earlier ones. A page that stopped the crawl is still in
+    `queue`, or in `skipped` when the error was about the page itself. After `unknown_outcome` or `not_run` go on in a new cell.
 
 ## File uploads
 

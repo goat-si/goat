@@ -395,7 +395,7 @@ public struct SettingsMemoryRouteView: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
     }
 }
 

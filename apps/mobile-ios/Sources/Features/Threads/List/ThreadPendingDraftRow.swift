@@ -152,8 +152,7 @@ struct ThreadPendingDraftRow: View {
                     .accessibilityHidden(true)
             }
         }
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onOpen)
+        .goatPressableRow(onOpen: onOpen)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel(model))
         .accessibilityAddTraits(.isButton)

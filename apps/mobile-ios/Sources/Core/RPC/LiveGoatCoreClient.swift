@@ -77,6 +77,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var focusedThread: FocusedThreadRequest?
     let surfaceLock = NSLock()
     var interruptedSocketIDByEnv: [String: String] = [:]
+    var supersededSocketIDsByEnv: [String: [String]] = [:]
     var socketGenerationByEnv: [String: UInt64] = [:], connectionStatusByEnv: [String: MachineConnectionStatus] = [:]
     var subscribedThreadsByEnv: [String: Set<String>] = [:]
     var inFlightRemoteProviderHydrationTasks: [String: (token: UUID, task: Task<Void, Never>)] = [:]

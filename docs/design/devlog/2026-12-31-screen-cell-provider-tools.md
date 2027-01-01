@@ -157,6 +157,25 @@ Text of a locator (ninth pull request):
   the locator found nothing. Each text now ends with a line break. An answer that is masked all the same is an error.
 - The random test found 189 texts in 1,000 pages before that a masked evaluate of the same element hides, and none in 12,000 after.
 
+Crawling a site (twelfth pull request):
+
+- `tab.crawl` opens pages with `goto` and not with `tab.fetch`: many pages draw their links with scripts. Each page costs four of the 64
+  calls of a cell (open, links, status, text), so a cell reads about twelve.
+- The rules for blocked hosts, sign-in pages, CAPTCHAs and a person's control are the host's own. Every page script and every navigation goes
+  through them, and the crawl ends at the first such refusal.
+- The HTTP status comes from the list of requests. The page's own performance entries are closed to scripts, because they name addresses.
+- Loading an address can change something on a badly made site. Links whose path, parameters or whole text are an action are left out.
+  Words inside a longer text do not count, or a page about deleting a branch would be missed.
+- A redirect to a dead address ends the input of the cell. That page is skipped, or the next call would meet it again.
+- Only an error about the page itself leaves it out. After any other error the page stays, at the end of the queue, so that one sign-in page
+  does not keep a continued crawl from the other pages.
+- The page script can be lied to by the page, so its address decides nothing. The host's own address of the text or rows does, read with them.
+- A page that never answers used up the cell, and the pages read before it were lost. Calls of a crawl now carry `limitMs`, which the host
+  takes as an earlier end: at most 15 s, and 3 s before the cell ends. A timer in the cell is no way out, because a call that is still
+  open makes the cell fail.
+- A result stays below 60,000 bytes of the 64 KB that a cell returns. A continued crawl returns only its new pages and the addresses of
+  the earlier ones. A page that does not fit any more is left for the next call.
+
 Collecting rows (tenth pull request):
 
 - `tab.collect` repeats the read of extract while it scrolls. The page script says how far the last row lies below the edge, and the scroll

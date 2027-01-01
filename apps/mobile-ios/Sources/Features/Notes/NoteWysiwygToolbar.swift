@@ -609,11 +609,13 @@ public struct NoteLinkInsertSheet: View {
 
     @State private var titleText: String
     @State private var urlText: String
+    private enum Field { case title, url }
+    @FocusState private var focus: Field?
     private let onInsert: (String, String) -> Void
 
     public init(initialTitle: String = "", onInsert: @escaping (String, String) -> Void) {
         self._titleText = State(initialValue: initialTitle)
-        self._urlText = State(initialValue: "https://")
+        self._urlText = State(initialValue: Self.scheme)
         self.onInsert = onInsert
     }
 
@@ -621,29 +623,44 @@ public struct NoteLinkInsertSheet: View {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
+    private static let scheme = "https://"
+    private var canInsert: Bool { !["", Self.scheme].contains(urlText.trimmingCharacters(in: .whitespacesAndNewlines)) }
+
+    private func insert() {
+        guard canInsert else { return }
+        onInsert(titleText, urlText)
+        dismiss()
+    }
+
     public var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 12) {
-                TextField(NoteWysiwygL10n.linkTitlePlaceholder(locale: effectiveLocale), text: $titleText)
-                    .font(GoatTokens.Typography.body)
-                    .foregroundStyle(palette.foreground.color)
-                    .padding(12)
-                    .goatCardStyle(palette)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    TextField(NoteWysiwygL10n.linkTitlePlaceholder(locale: effectiveLocale), text: $titleText)
+                        .submitLabel(.next)
+                        .focused($focus, equals: .title)
+                        .onSubmit { focus = .url }
+                        .font(GoatTokens.Typography.body)
+                        .foregroundStyle(palette.foreground.color)
+                        .padding(12)
+                        .goatCardStyle(palette)
 
-                TextField(NoteWysiwygL10n.linkURLPlaceholder(locale: effectiveLocale), text: $urlText)
-                    .font(GoatTokens.Typography.body)
-                    .foregroundStyle(palette.foreground.color)
-                    #if os(iOS)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    #endif
-                    .autocorrectionDisabled()
-                    .padding(12)
-                    .goatCardStyle(palette)
-
-                Spacer(minLength: 0)
+                    TextField(NoteWysiwygL10n.linkURLPlaceholder(locale: effectiveLocale), text: $urlText)
+                        .submitLabel(.done)
+                        .focused($focus, equals: .url)
+                        .onSubmit(insert)
+                        .font(GoatTokens.Typography.body)
+                        .foregroundStyle(palette.foreground.color)
+                        #if os(iOS)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                        .padding(12)
+                        .goatCardStyle(palette)
+                }
+                .padding(GoatTokens.Layout.screenHorizontalPadding)
             }
-            .padding(GoatTokens.Layout.screenHorizontalPadding)
             .background(palette.sheet.color.ignoresSafeArea())
             .navigationTitle(NoteWysiwygL10n.linkSheetTitle(locale: effectiveLocale))
             #if os(iOS)
@@ -654,16 +671,15 @@ public struct NoteLinkInsertSheet: View {
                     Button(GoatL10n.string(.actionCancel, locale: effectiveLocale)) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(NoteWysiwygL10n.insertAction(locale: effectiveLocale)) {
-                        onInsert(titleText, urlText)
-                        dismiss()
-                    }
-                    .disabled(urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button(NoteWysiwygL10n.insertAction(locale: effectiveLocale), action: insert)
+                        .disabled(!canInsert)
                 }
             }
         }
+        // A link from selected words only lacks its address.
+        .onAppear { focus = titleText.isEmpty ? .title : .url }
         #if os(iOS)
-        .presentationDetents([.height(260)])
+        .presentationDetents([.height(260), .large])
         .presentationDragIndicator(.visible)
         #endif
     }

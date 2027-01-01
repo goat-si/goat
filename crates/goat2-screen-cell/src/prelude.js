@@ -576,6 +576,7 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
   waitForResponse: (options) => __waitForResponse(tab, call, options),
   extract: (options) => __extractRows(tab, call, options),
   collect: (options) => __collectRows(tab, call, act, options),
+  crawl: (options) => __crawlPages(tab, call, act, options),
   wsFrames: (options = {}) => {
     if (!tab) throw new ScreenError('unsupported', 'WebSocket inspection is only available on tabs.', true);
     return call('tab_ws_frames', __only('wsFrames options', options, ['url', 'direction', 'limit']));
@@ -589,8 +590,7 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
     if (!tab) throw new ScreenError('unsupported', 'waitForFunction is only available on tabs.', true);
     if (typeof expression !== 'string' || expression.trim().length === 0)
       throw new ScreenError('invalid_argument', 'waitForFunction takes an expression string (not a function); nothing was sent.', true);
-    const opts = typeof options === 'number' ? { timeoutMs: options } : __only('waitForFunction options', options, ['timeoutMs', 'pollingMs']);
-    return call('tab_wait_for_function', { expression, ...opts });
+    return call('tab_wait_for_function', { expression, ...(typeof options === 'number' ? { timeoutMs: options } : __only('waitForFunction options', options, ['timeoutMs', 'pollingMs'])) });
   },
   pdf: (options = {}) => {
     if (!tab) throw new ScreenError('unsupported', 'PDF printing is only available on tabs.', true);

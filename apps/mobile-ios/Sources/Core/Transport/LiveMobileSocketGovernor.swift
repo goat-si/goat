@@ -663,8 +663,9 @@ extension LiveGoatCoreClient {
             let redial: (PersistedPairedMachineRecord, [(String, Bool)], LiveMobileSocketGovernor.Demand)? = lock.withLock {
                 guard let rec = pairedMachines[targetEnv], !revokedEnvIDs.contains(targetEnv) else { return nil }
                 var socks: [(String, Bool)] = []
-                if let a = socketIDByEnv.removeValue(forKey: targetEnv) { socks.append((a, true)) }
-                if let p = pendingSocketIDByEnv.removeValue(forKey: targetEnv) { socks.append((p, false)) }
+                if let a = socketIDByEnv.removeValue(forKey: targetEnv) { recordSupersededSocketLocked(environmentID: targetEnv, socketID: a); socks.append((a, true)) }
+                if let p = pendingSocketIDByEnv.removeValue(forKey: targetEnv) { recordSupersededSocketLocked(environmentID: targetEnv, socketID: p); socks.append((p, false)) }
+                if let i = interruptedSocketIDByEnv.removeValue(forKey: targetEnv) { recordSupersededSocketLocked(environmentID: targetEnv, socketID: i) }
                 guard !socks.isEmpty else { return nil }
                 subscribedThreadsByEnv.removeValue(forKey: targetEnv); lastDrainedSocketIDByEnv.removeValue(forKey: targetEnv)
                 reconnectWorkItemByEnv.removeValue(forKey: targetEnv)?.cancel(); reconnectTokenByEnv.removeValue(forKey: targetEnv)
@@ -698,10 +699,12 @@ extension LiveGoatCoreClient {
         lock.withLock {
             for envID in disabledIDs {
                 if let s = socketIDByEnv.removeValue(forKey: envID) {
+                    recordSupersededSocketLocked(environmentID: envID, socketID: s)
                     subscribedThreadsByEnv.removeValue(forKey: envID); lastDrainedSocketIDByEnv.removeValue(forKey: envID)
                     extra.append((s, envID, true))
                 }
-                if let p = pendingSocketIDByEnv.removeValue(forKey: envID) { extra.append((p, envID, false)) }
+                if let p = pendingSocketIDByEnv.removeValue(forKey: envID) { recordSupersededSocketLocked(environmentID: envID, socketID: p); extra.append((p, envID, false)) }
+                if let i = interruptedSocketIDByEnv.removeValue(forKey: envID) { recordSupersededSocketLocked(environmentID: envID, socketID: i) }
                 reconnectWorkItemByEnv.removeValue(forKey: envID)?.cancel()
                 reconnectTokenByEnv.removeValue(forKey: envID); reconnectAttemptByEnv.removeValue(forKey: envID)
                 if pairedMachines[envID] != nil { connectionStatusByEnv[envID] = .offline }
@@ -748,7 +751,11 @@ extension LiveGoatCoreClient {
             reconnectWorkItemByEnv.removeValue(forKey: machine.environmentID)?.cancel()
             reconnectTokenByEnv.removeValue(forKey: machine.environmentID)
             let prev = pendingSocketIDByEnv[machine.environmentID]
-            interruptedSocketIDByEnv.removeValue(forKey: machine.environmentID)
+            if let prev, prev != req.socketID { recordSupersededSocketLocked(environmentID: machine.environmentID, socketID: prev) }
+            if let interrupted = interruptedSocketIDByEnv.removeValue(forKey: machine.environmentID), interrupted != req.socketID {
+                recordSupersededSocketLocked(environmentID: machine.environmentID, socketID: interrupted)
+            }
+            supersededSocketIDsByEnv[machine.environmentID]?.removeAll { $0 == req.socketID }
             pendingSocketIDByEnv[machine.environmentID] = req.socketID
             connectionStatusByEnv[machine.environmentID] = .connecting
             subscribedThreadsByEnv.removeValue(forKey: machine.environmentID)
@@ -766,7 +773,7 @@ extension LiveGoatCoreClient {
             let wasGoverned = socketGovernor.shouldAutoReconnect(environmentID: machine.environmentID)
             socketGovernor.releaseSocket(environmentID: machine.environmentID, socketID: req.socketID)
             let shouldRetry = lock.withLock { () -> Bool in
-                if pendingSocketIDByEnv[machine.environmentID] == req.socketID { pendingSocketIDByEnv.removeValue(forKey: machine.environmentID) }
+                if pendingSocketIDByEnv[machine.environmentID] == req.socketID { pendingSocketIDByEnv.removeValue(forKey: machine.environmentID); recordSupersededSocketLocked(environmentID: machine.environmentID, socketID: req.socketID) }
                 connectionStatusByEnv[machine.environmentID] = .offline
                 workspaceStateGeneration &+= 1
                 return wasGoverned && pairedMachines[machine.environmentID] != nil && !revokedEnvIDs.contains(machine.environmentID)

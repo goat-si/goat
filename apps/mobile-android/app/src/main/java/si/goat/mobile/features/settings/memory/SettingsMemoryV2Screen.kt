@@ -113,7 +113,7 @@ internal fun SettingsMemoryV2Screen(
         }
     }
 
-    LaunchedEffect(activeEnvId, state.memoryV2Tab, state.memoryV2HistoryFilter) {
+    LaunchedEffect(activeEnvId, activeEnv?.connected, state.memoryV2Tab, state.memoryV2HistoryFilter) {
         if (activeEnvId != null && activeEnv?.connected == true && state.memoryV2Tab == SettingsMemoryV2Tab.HISTORY) {
             viewModel.loadMemoryHistory(activeEnvId, state.memoryV2HistoryFilter)
         }
@@ -408,15 +408,17 @@ internal fun SettingsMemoryV2Screen(
                         }
                     }
                 } else if (state.memoryV2HistoryRuns.isEmpty()) {
-                    item(key = "history-empty") {
+                    if (state.memoryV2HistoryLoaded) item(key = "history-empty") {
+                        // A filter that hides every run does not mean that there are none.
+                        val unfiltered = state.memoryV2HistoryFilter == SettingsMemoryV2HistoryFilter.ALL
                         Surface(
                             shape = RoundedCornerShape(GoatRadius.InsetSection),
                             color = colors.card,
                             border = BorderStroke(GoatTokens.BorderWidth, colors.border),
                         ) {
                             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(localizedSettingsText("No memory history yet"), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-                                Text(localizedSettingsText("Edits, extractions, and dreaming runs on ${activeEnv.label} will appear here."), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                                Text(localizedSettingsText(if (unfiltered) "No memory history yet" else "No results"), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+                                if (unfiltered) Text(localizedSettingsText("Edits, extractions, and dreaming runs on ${activeEnv.label} will appear here."), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                             }
                         }
                     }
