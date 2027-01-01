@@ -760,8 +760,8 @@ async fn driver_v0792_capabilities_negotiate_and_enforce_boundaries() {
     task.abort();
 }
 
-#[test]
-fn post_087_additive_capabilities_negotiate_fail_closed_and_independently() {
+#[tokio::test]
+async fn post_087_capabilities_and_dynamic_tool_set_negotiate_fail_closed() {
     let props = |keys: &[&str]| keys.iter().map(|k| (*k).to_owned()).collect::<HashSet<_>>();
     let flags = |c: DriverCapabilities| {
         [
@@ -816,28 +816,28 @@ fn post_087_additive_capabilities_negotiate_fail_closed_and_independently() {
     check("0.88.0-goat.1", &alt, [false, true, false, false, true]);
     alt.insert("list_windows".into(), props(&["monitor_id"]));
     check("0.88.0-goat.1", &alt, [false, true, true, false, true]);
-}
 
-#[tokio::test]
-async fn live_probe_negotiates_dynamic_tool_set_and_post_087_capabilities() {
-    let schema = |name, props: Value| json!({"name": name, "inputSchema": {"type": "object", "properties": props}});
-    let extra = vec![
-        schema("move_cursor", json!({"x": {"type": "number"}})),
-        schema(
+    // Live MCP probe: negotiates Split toolset + additive capabilities (including empty-props tools).
+    let extra = [
+        ("move_cursor", json!({"x": {"type": "number"}})),
+        (
             "set_agent_cursor_enabled",
             json!({"enabled": {"type": "boolean"}}),
         ),
-        schema(
+        (
             "set_agent_cursor_badge",
             json!({"show_session_label": {"type": "boolean"}}),
         ),
-        schema("drag", json!({"waypoints": {"type": "array"}})),
-        schema(
+        ("drag", json!({"waypoints": {"type": "array"}})),
+        (
             "type_text",
             json!({"text": {"type": "string"}, "smart_punctuation": {"type": "boolean"}}),
         ),
-        schema("list_monitors", json!({})),
-    ];
+        ("list_monitors", json!({})),
+    ]
+    .into_iter()
+    .map(|(n, p)| json!({"name": n, "inputSchema": {"type": "object", "properties": p}}))
+    .collect();
     let (driver, _, task) = make_v0792_test_driver(
         "0.88.0-goat.1",
         capability_manifest(&[], None),
@@ -851,15 +851,8 @@ async fn live_probe_negotiates_dynamic_tool_set_and_post_087_capabilities() {
         super::manifest::ToolSet::Split
     );
     assert_eq!(driver.tool_set(), super::manifest::ToolSet::Split);
-    let c = driver.probe_capabilities().await;
     assert_eq!(
-        [
-            c.locked_input,
-            c.drag_path,
-            c.display_monitors,
-            c.smart_punctuation,
-            c.text_styles
-        ],
+        flags(driver.probe_capabilities().await),
         [false, true, true, true, false]
     );
     task.abort();
