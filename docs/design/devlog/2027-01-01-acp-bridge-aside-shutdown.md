@@ -45,3 +45,35 @@ Observed on Linux with code commit 1a4a04865ad2 (tree 3839928943e7).
   and `pnpm check:ratchets` exited 0.
 - NOT RUN: macOS and Windows suites, live Aside, and full workspace suites.
   The carry uses the two Linux crate suites and local fixtures.
+
+## PR #8294 oversized frame follow-up
+
+At f98a28d0be86, `crates/goat2-acp-mcp-bridge/src/lazy_stdio/io.rs:219,291`
+loses escaped key names and over-limit IDs. The client handler in
+`src/lazy_stdio/routing.rs:15-48` can then leave a request unanswered.
+GOAT 1 at 916b5ccc1b2 (`apps/server/src/mcp/AcpMcpLineReader.ts:20-40`)
+discards oversized lines without recovering routing metadata.
+
+Plan to exercise both pipes before the fix, decode bounded key tokens, separate
+notifications from frames with unrecoverable IDs and reuse session shutdown
+or child failure to release pending work. Check the real proxy and reaper,
+crate tests, formatting, clippy, discipline and ratchets. No wire format changes.
+
+Observed on Linux with code commit 67ee01a39bd4.
+
+- Against f98a28d0be86, the one-byte read test lost the escaped ID and
+  `cargo test -p goat2-acp-mcp-bridge --test lazy_stdio oversized_`
+  timed out in all three tests. The fixed scanner decodes at most 38 raw
+  key bytes with serde_json. An ID over 1,024 raw bytes makes the frame
+  unrecoverable even when it also contains a method.
+- The client path stops the child and exits with status 1 on lost correlation.
+  The child path fails the outstanding calls and clears pending server IDs.
+  A notification leaves the session open. A recoverable client response
+  uses the normal generation check and restores the server's original ID.
+- All three proxy tests passed 50/50 under load with four Rust test threads,
+  two concurrent binaries and 16 idle-priority CPU workers. The tests cover
+  both directions, including a rewritten server ID and idle reclaim.
+- `cargo test -p goat2-acp-mcp-bridge` passed 91 tests, zero failed or ignored.
+  `cargo fmt --check` and `cargo clippy -p goat2-acp-mcp-bridge --all-targets -- -D warnings`
+  exited 0. `node scripts/check-discipline.ts origin/goat2 HEAD` found zero issues.
+- NOT RUN: macOS, Windows and workspace-wide test suites for this bridge follow-up.
