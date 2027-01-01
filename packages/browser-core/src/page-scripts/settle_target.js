@@ -47,31 +47,60 @@
     });
   }
 
+  var TIME = /\b(?:(\d{1,2}):)?(\d{1,2}):(\d\d)\b/g;
+  var LABELS = ["alt", "aria-label", "href", "placeholder", "title"];
+  var UNSEEN = /^(?:SCRIPT|STYLE|LINK|META|TITLE|NOSCRIPT|TEMPLATE)$/;
+  function secondsIn(text) {
+    return Array.from(text.matchAll(TIME), function (time) { return (time[1] || 0) * 3600 + time[2] * 60 + Number(time[3]); });
+  }
+  function isTick(was, is) {
+    var times = secondsIn(is);
+    return was.replace(TIME, "") === is.replace(TIME, "") &&
+      secondsIn(was).every(function (time, i) { return Math.abs(time - times[i]) <= 5; });
+  }
+  function wordsIn(node) {
+    if (node.nodeType === 3) return node.data;
+    if (node.nodeType !== 1 || UNSEEN.test(node.tagName)) return "";
+    var inside = node.shadowRoot && node.shadowRoot.nodeType === 11 ? Array.from(node.shadowRoot.childNodes, wordsIn) : [];
+    var labels = LABELS.map(function (name) { return node.getAttribute(name) || ""; });
+    var value = /^(?:INPUT|SELECT)$/.test(node.tagName) ? String(node.value) : "";
+    return inside.concat(Array.from(node.childNodes, wordsIn), labels, value).join(" ");
+  }
+  // Whether words went and others came, from what nodes said and where they were at first.
+  function gaveWay(said, parents) {
+    var gone = false;
+    var come = false;
+    function compare(was, is) {
+      was = (was || "").replace(/\s+/g, " ").trim();
+      is = (is || "").replace(/\s+/g, " ").trim();
+      // A longer text that goes on is one that is still being written.
+      if (isTick(was, is) || (was.length >= 20 && is.startsWith(was))) return;
+      gone = gone || Boolean(was);
+      come = come || Boolean(is);
+    }
+    said.forEach(function (names, node) {
+      if (!node.isConnected || (parents.has(node) && !parents.get(node).at)) return;
+      Object.keys(names).forEach(function (name) {
+        compare(names[name], name === "data" ? node.data : name === "now" ? node.value : node.getAttribute(name));
+      });
+    });
+    var lost = new Map();
+    var got = new Map();
+    parents.forEach(function (from, node) {
+      var to = node.isConnected ? node.parentNode : null;
+      if (from.at === to) return to && compare(from.words, wordsIn(node));
+      if (from.at) lost.set(from.at, (lost.get(from.at) || "") + " " + from.words);
+      if (to) got.set(to, (got.get(to) || "") + " " + wordsIn(node));
+    });
+    new Set(Array.from(lost.keys()).concat(Array.from(got.keys()))).forEach(function (at) { compare(lost.get(at), got.get(at)); });
+    return gone && come;
+  }
   // Tells later whether words, labels or values of the page went and others came, from what was there at first to what
   // is there then. What only came or only went is a page that loads, and a clock may tick.
   function watchWords() {
-    var TIME = /\b(?:(\d{1,2}):)?(\d{1,2}):(\d\d)\b/g;
-    var LABELS = ["alt", "aria-label", "href", "placeholder", "title"];
-    var UNSEEN = /^(?:SCRIPT|STYLE|LINK|META|TITLE|NOSCRIPT|TEMPLATE)$/;
     // What nodes said at first, and the parents and words that those had which came, went or moved. One that came had none.
     var said = new Map();
     var parents = new Map();
-    function secondsIn(text) {
-      return Array.from(text.matchAll(TIME), function (time) { return (time[1] || 0) * 3600 + time[2] * 60 + Number(time[3]); });
-    }
-    function isTick(was, is) {
-      var times = secondsIn(is);
-      return was.replace(TIME, "") === is.replace(TIME, "") &&
-        secondsIn(was).every(function (time, i) { return Math.abs(time - times[i]) <= 5; });
-    }
-    function wordsIn(node) {
-      if (node.nodeType === 3) return node.data;
-      if (node.nodeType !== 1 || UNSEEN.test(node.tagName)) return "";
-      var inside = node.shadowRoot && node.shadowRoot.nodeType === 11 ? Array.from(node.shadowRoot.childNodes, wordsIn) : [];
-      var labels = LABELS.map(function (name) { return node.getAttribute(name) || ""; });
-      var value = /^(?:INPUT|SELECT)$/.test(node.tagName) ? String(node.value) : "";
-      return inside.concat(Array.from(node.childNodes, wordsIn), labels, value).join(" ");
-    }
     function keep(node, name, was) {
       if (!said.has(node)) said.set(node, {});
       if (!(name in said.get(node))) said.get(node)[name] = was;
@@ -103,32 +132,7 @@
     return {
       haveChanged: function () {
         read(observer.takeRecords());
-        var gone = false;
-        var come = false;
-        function compare(was, is) {
-          was = (was || "").replace(/\s+/g, " ").trim();
-          is = (is || "").replace(/\s+/g, " ").trim();
-          // A longer text that goes on is one that is still being written.
-          if (isTick(was, is) || (was.length >= 20 && is.startsWith(was))) return;
-          gone = gone || Boolean(was);
-          come = come || Boolean(is);
-        }
-        said.forEach(function (names, node) {
-          if (!node.isConnected || (parents.has(node) && !parents.get(node).at)) return;
-          Object.keys(names).forEach(function (name) {
-            compare(names[name], name === "data" ? node.data : name === "now" ? node.value : node.getAttribute(name));
-          });
-        });
-        var lost = new Map();
-        var got = new Map();
-        parents.forEach(function (from, node) {
-          var to = node.isConnected ? node.parentNode : null;
-          if (from.at === to) return to && compare(from.words, wordsIn(node));
-          if (from.at) lost.set(from.at, (lost.get(from.at) || "") + " " + from.words);
-          if (to) got.set(to, (got.get(to) || "") + " " + wordsIn(node));
-        });
-        new Set(Array.from(lost.keys()).concat(Array.from(got.keys()))).forEach(function (at) { compare(lost.get(at), got.get(at)); });
-        return gone && come;
+        return gaveWay(said, parents);
       },
       end: function () { observer.disconnect(); },
     };
