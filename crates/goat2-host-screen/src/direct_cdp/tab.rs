@@ -146,6 +146,8 @@ pub(crate) struct TabEntry {
     pub(crate) op_lock: Arc<tokio::sync::Mutex<()>>,
     /// Backend-reported paint, visibility, discard, and viewport readiness (paint_guard.rs).
     pub(crate) paint_state: super::paint_guard::TabPaintState,
+    /// Korean/CJK IME composition and focus-disturbance recovery state (ops_input/dispatch.rs).
+    pub(crate) ime: super::ops_input::ImeFocusState,
     /// Woken on lifecycle and navigation events.
     pub(crate) changed: Arc<Notify>,
     pub(crate) load_fired: bool,
@@ -172,6 +174,7 @@ impl TabEntry {
         self.pending_file_chooser = None;
         self.screenshot_scale = None;
         self.paint_state.mark_unpainted();
+        self.ime.clear();
     }
 
     /// [Self::invalidate_document] when only the tab strip reported the change. The new document may

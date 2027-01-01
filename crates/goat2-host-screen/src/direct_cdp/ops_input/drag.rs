@@ -8,10 +8,9 @@ use super::super::ops::race_with_dialog;
 use super::super::outcome::{dispatched_ok, lost_channel, refused};
 use super::super::tab::{OpError, TabHandle, call_while};
 use super::super::transport::CdpTarget;
+use super::dispatch::dispatch_drag_event;
 use super::landing::resolve_point;
-use super::{
-    Effect, Target, dispatch, expired, is_screenshot_point, mouse, parse_target, resolve_node,
-};
+use super::{Effect, Target, expired, is_screenshot_point, mouse, parse_target, resolve_node};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 use std::time::Duration;
@@ -112,10 +111,12 @@ impl DragIntercept {
             let call = browser.call_target(target, "Input.dispatchDragEvent", cancel, until);
             let _ = call_while(browser, call, |state| is_last(state, target)).await;
         }
-        for target in targets {
-            let off = json!({"enabled": false});
-            let call = browser.call_target(target, "Input.setInterceptDrags", off, until);
-            let _ = call_while(browser, call, |state| is_last(state, target)).await;
+        if !browser.virtual_screen_headed {
+            for target in targets {
+                let off = json!({"enabled": false});
+                let call = browser.call_target(target, "Input.setInterceptDrags", off, until);
+                let _ = call_while(browser, call, |state| is_last(state, target)).await;
+            }
         }
     }
 
@@ -185,8 +186,7 @@ fn text_data(text: &str) -> Value {
 
 async fn drop_at(handle: &TabHandle, (x, y): (f64, f64), data: &Value) -> Result<(), OpError> {
     for kind in ["dragEnter", "dragOver", "drop"] {
-        let event = json!({"type": kind, "x": x, "y": y, "data": data});
-        dispatch(handle, "Input.dispatchDragEvent", event).await?;
+        dispatch_drag_event(handle, kind, x, y, data).await?;
     }
     Ok(())
 }
@@ -518,5 +518,21 @@ mod tests {
         );
         let only_files = json!({"items": [], "files": ["/etc/hosts"], "dragOperationsMask": 1});
         assert_eq!(sanitize(&only_files, "own"), text_data("own"));
+    }
+
+    #[tokio::test]
+    async fn headed_virtual_screen_keeps_drag_interception_armed_on_release() {
+        let (recorder, handle, _events) = tab().await;
+        // Simulate a headed virtual-screen browser via direct release check with an undropped drag.
+        let targets = vec![handle.target()];
+        let mut headed_browser = Arc::try_unwrap(handle.browser).ok();
+        if let Some(browser) = headed_browser.as_mut() {
+            browser.virtual_screen_headed = true;
+            DragIntercept::release(browser, &handle.tab_id, &targets, true).await;
+            let sent = recorder.0.lock().unwrap().clone();
+            assert_eq!(sent, ["dragCancel"]);
+        } else {
+            panic!("expected unique browser Arc in test");
+        }
     }
 }

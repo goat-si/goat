@@ -6,7 +6,10 @@
 //! CDP `Fetch` fence also arms lazily on the first fenced tab start so `srcdoc` and OOPIF frames
 //! enforce the exact same SSRF/URL policy without blocking tab initialization.
 
-pub(crate) use super::browser_state::{BrowserOptions, OpenError, PolicyFn, SessionRole, State};
+pub(crate) use super::browser_state::{
+    BrowserOptions, NewTab, OpenError, PersistentDefault, PolicyFn, SessionRole, State,
+    deny_blocking_permissions, new_tab_entry,
+};
 use super::egress::EgressOptions;
 use super::fetch_fence::BrowserFetchFence;
 #[cfg(test)]
@@ -14,11 +17,14 @@ use super::fetch_fence::FetchFenceState;
 use super::guard::LoopbackGrants;
 use super::lifecycle::{HeadlessChromiumLifecycle, TabLifecycleAdapter};
 use super::new_pages::CreateInFlight;
-use super::process::{BrowserProcess, LaunchError, LaunchSpec, STARTUP_TIMEOUT};
+use super::process::{
+    BrowserProcess, LaunchError, LaunchSpec, ProfileMode, current_startup_timeout,
+    default_browser_context_id,
+};
 use super::sensitive_redaction::SENSITIVE_TRACKER_SCRIPT;
 use super::socks::{EgressProxy, ProxyConfig};
 use super::stability::{BrowserOwnership, CallFenceRegistry, create_target_with_window_fallback};
-use super::tab::{Context, Controller, DEFAULT_VIEWPORT, TabEntry, TabLifecycleState, WORLD_NAME};
+use super::tab::{Context, DEFAULT_VIEWPORT, TabEntry, WORLD_NAME};
 use super::transport::{CdpError, CdpTarget, CdpTransport, TransportEvent};
 use super::webauthn::install_headless_virtual_authenticator;
 use serde_json::{Value, json};
@@ -35,6 +41,10 @@ pub(crate) struct Browser {
     pub(crate) transport: Arc<dyn CdpTransport>,
     pub(crate) lifecycle: Arc<dyn TabLifecycleAdapter>,
     pub(crate) ownership: BrowserOwnership,
+    /// True when backed by a Linux `Xvfb` headed virtual screen (keeps X11 drag interception armed).
+    pub(crate) virtual_screen_headed: bool,
+    /// Default on-disk context bound to at most one owning thread for persistent named profiles.
+    pub(crate) persistent_default: Option<PersistentDefault>,
     process: Mutex<Option<BrowserProcess>>,
     _proxy: Option<EgressProxy>,
     pub(crate) state: Mutex<State>,
@@ -202,17 +212,20 @@ impl Drop for Browser {
 
 impl Browser {
     /// Starts the browser-wide proxy and the browser, then turns on auto-attach, all before "deadline" and within
-    /// [STARTUP_TIMEOUT].
+    /// the platform readiness timeout.
     pub(crate) async fn launch(
         options: &BrowserOptions,
         tab_prefix: String,
         deadline: Instant,
     ) -> Result<Arc<Self>, LaunchError> {
-        let deadline = deadline.min(Instant::now() + STARTUP_TIMEOUT);
-        // The browser-wide proxy never allows loopback; contexts get their own.
+        let deadline = deadline.min(Instant::now() + current_startup_timeout());
+        let is_persistent = matches!(options.profile_mode, ProfileMode::Persistent { .. });
+        let default_grants = is_persistent.then(LoopbackGrants::default);
         let proxy = EgressProxy::start(ProxyConfig {
-            allow_loopback: false,
-            authorize_loopback: None,
+            allow_loopback: is_persistent && options.allow_loopback,
+            authorize_loopback: default_grants
+                .as_ref()
+                .map(LoopbackGrants::proxy_authorizer),
             policy: options.policy.clone(),
             lookup: None,
         })
@@ -224,16 +237,32 @@ impl Browser {
             by_pipe: super::process::wants_pipe(),
             sandbox: options.sandbox,
             language: LaunchSpec::host_language(),
+            profile_mode: options.profile_mode.clone(),
+            virtual_screen: options.virtual_screen,
+            #[cfg(target_os = "linux")]
+            xvfb_path: options.xvfb_path.clone(),
         };
         let (process, conn, events) =
             BrowserProcess::launch_guarded(&spec, deadline, options.ws_guard.clone()).await?;
+        let virtual_screen_headed = process.is_headed_virtual_screen();
         let transport: Arc<dyn CdpTransport> = Arc::new(conn);
+        let persistent_default = match default_grants {
+            Some(grants) => {
+                let default_id = default_browser_context_id(transport.as_ref(), deadline)
+                    .await
+                    .ok_or(LaunchError::Spawn)?;
+                Some(PersistentDefault::new(default_id, grants))
+            }
+            None => None,
+        };
         let lifecycle: Arc<dyn TabLifecycleAdapter> =
             Arc::new(HeadlessChromiumLifecycle::new(transport.clone()));
         let browser = Arc::new(Self {
             transport,
             lifecycle,
             ownership: BrowserOwnership::Managed,
+            virtual_screen_headed,
+            persistent_default,
             process: Mutex::new(Some(process)),
             _proxy: Some(proxy),
             state: Mutex::new(State::default()),
@@ -267,6 +296,9 @@ impl Browser {
                 deadline,
             )
             .await?;
+        if virtual_screen_headed {
+            deny_blocking_permissions(browser.transport.as_ref(), None, deadline).await;
+        }
         Ok(browser)
     }
 
@@ -328,6 +360,8 @@ impl Browser {
             transport,
             lifecycle,
             ownership: BrowserOwnership::External,
+            virtual_screen_headed: false,
+            persistent_default: None,
             process: Mutex::new(None),
             _proxy: None,
             state: Mutex::new(State::default()),
@@ -415,8 +449,19 @@ impl Browser {
             .and_then(BrowserProcess::pid)
     }
 
-    /// Kills a managed browser tree and waits for it (bounded). External browsers are never killed.
+    /// Gracefully shuts down a managed browser (`Browser.close` 5s -> `SIGTERM` 2s -> `SIGKILL`).
+    /// External browsers are never killed.
     pub(crate) async fn shutdown(&self) {
+        if self.ownership == BrowserOwnership::Managed {
+            let process = self
+                .process
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some(process) = process {
+                process.shutdown_graceful(Some(&self.transport)).await;
+            }
+        }
         if let Some(task) = self
             .event_task
             .lock()
@@ -425,14 +470,16 @@ impl Browser {
         {
             task.abort();
         }
-        if self.ownership == BrowserOwnership::Managed {
-            let process = self
-                .process
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take();
-            if let Some(process) = process {
-                process.shutdown().await;
+    }
+
+    /// Marks a popup/tab focus disturbance on open tabs (other than `except_tab_id`) so any
+    /// prematurely committed Korean IME composition can be recovered within the 1s window.
+    pub(crate) fn note_focus_disturbance(&self, except_tab_id: Option<&str>) {
+        let now = Instant::now();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        for (id, tab) in &mut state.tabs {
+            if except_tab_id != Some(id.as_str()) {
+                tab.ime.note_focus_disturbance(now);
             }
         }
     }
@@ -483,45 +530,66 @@ impl Browser {
         ephemeral: bool,
         deadline: Instant,
     ) -> Result<Arc<Context>, OpenError> {
-        let grants = LoopbackGrants::default();
-        let proxy = EgressProxy::start(ProxyConfig {
-            allow_loopback: self.egress.allow_loopback,
-            authorize_loopback: Some(grants.proxy_authorizer()),
-            policy: self.policy.clone(),
-            lookup: None,
-        })
-        .await
-        .map_err(|_| OpenError::Unavailable)?;
-        let created = self
-            .call_session(
-                None,
-                "Target.createBrowserContext",
-                json!({
-                    "disposeOnDetach": true,
-                    "proxyServer": proxy.proxy_url(),
-                    "proxyBypassList": "<-loopback>",
-                }),
-                deadline,
-            )
-            .await?;
-        let id = created
-            .get("browserContextId")
-            .and_then(Value::as_str)
-            .ok_or(OpenError::Unavailable)?
-            .to_owned();
-        let context = Arc::new(Context {
-            id: id.clone(),
-            thread_key: opening.thread_key.clone(),
-            ephemeral,
-            grants,
-            _proxy: Some(proxy),
-        });
+        let (id, context, is_default_ctx) = if !ephemeral
+            && let Some(default) = &self.persistent_default
+            && default.claim_for_thread(&opening.thread_key)
+        {
+            let ctx = Arc::new(Context {
+                id: default.context_id.clone(),
+                thread_key: opening.thread_key.clone(),
+                ephemeral: false,
+                grants: default.grants.clone(),
+                _proxy: None,
+            });
+            (default.context_id.clone(), ctx, true)
+        } else {
+            let grants = LoopbackGrants::default();
+            let proxy = EgressProxy::start(ProxyConfig {
+                allow_loopback: self.egress.allow_loopback,
+                authorize_loopback: Some(grants.proxy_authorizer()),
+                policy: self.policy.clone(),
+                lookup: None,
+            })
+            .await
+            .map_err(|_| OpenError::Unavailable)?;
+            let created = self
+                .call_session(
+                    None,
+                    "Target.createBrowserContext",
+                    json!({
+                        "disposeOnDetach": true,
+                        "proxyServer": proxy.proxy_url(),
+                        "proxyBypassList": "<-loopback>",
+                    }),
+                    deadline,
+                )
+                .await?;
+            let id = created
+                .get("browserContextId")
+                .and_then(Value::as_str)
+                .ok_or(OpenError::Unavailable)?
+                .to_owned();
+            let ctx = Arc::new(Context {
+                id: id.clone(),
+                thread_key: opening.thread_key.clone(),
+                ephemeral,
+                grants,
+                _proxy: Some(proxy),
+            });
+            (id, ctx, false)
+        };
         {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             opening.uses(&mut state, &context);
-            state.contexts.insert(id.clone(), context.clone());
+            state
+                .contexts
+                .entry(id.clone())
+                .or_insert_with(|| context.clone());
         }
         super::ops_download::enable(self, &id, deadline).await;
+        if !is_default_ctx && self.virtual_screen_headed {
+            deny_blocking_permissions(self.transport.as_ref(), Some(&id), deadline).await;
+        }
         if !ephemeral {
             self.state
                 .lock()
@@ -594,7 +662,11 @@ impl Browser {
             }
             unused
         };
-        if unused {
+        let is_default_ctx = self
+            .persistent_default
+            .as_ref()
+            .is_some_and(|def| def.context_id == context.id);
+        if unused && !is_default_ctx {
             let _ = self
                 .call_session(
                     None,
@@ -638,12 +710,18 @@ impl Browser {
         deadline: Instant,
     ) -> Result<String, OpenError> {
         self.touch_profile_heartbeat();
+        self.note_focus_disturbance(None);
         let context = self.context_for(&mut opening, incognito, deadline).await?;
         let creating = CreateInFlight::start(self, &context.id);
+        let target_ctx = self
+            .persistent_default
+            .as_ref()
+            .is_none_or(|def| def.context_id != context.id)
+            .then_some(context.id.as_str());
         let created = create_target_with_window_fallback(
             self.transport.as_ref(),
             "about:blank",
-            Some(&context.id),
+            target_ctx,
             deadline,
         )
         .await;
@@ -746,7 +824,7 @@ impl Browser {
             // A page's main frame has the id of its target.
             self.register_tab(entry(target_id.to_owned(), popup));
             let resumed = futures_util::future::join_all(
-                page_setup()
+                page_setup_for(self.virtual_screen_headed)
                     .into_iter()
                     .chain([("Runtime.runIfWaitingForDebugger", json!({}), true)])
                     .map(|(method, params, required)| {
@@ -771,7 +849,7 @@ impl Browser {
             }
             return Ok(tab_id);
         }
-        for (method, params, required) in page_setup() {
+        for (method, params, required) in page_setup_for(self.virtual_screen_headed) {
             let answered = call(method, params).await;
             if required {
                 answered?;
@@ -803,9 +881,15 @@ impl Browser {
     }
 }
 
-/// The calls that prepare a page's session, in order, and whether the tab needs each to succeed.
+#[cfg(test)]
 pub(crate) fn page_setup() -> Vec<(&'static str, Value, bool)> {
-    vec![
+    page_setup_for(false)
+}
+
+/// Page setup commands; uses `deviceScaleFactor: 0` to preserve native display DPR and keeps
+/// `Input.setInterceptDrags` armed in Linux virtual-screen headed mode.
+pub(crate) fn page_setup_for(virtual_screen_headed: bool) -> Vec<(&'static str, Value, bool)> {
+    let mut calls = vec![
         ("Page.enable", json!({}), true),
         (
             "Page.setLifecycleEventsEnabled",
@@ -831,7 +915,14 @@ pub(crate) fn page_setup() -> Vec<(&'static str, Value, bool)> {
         ),
         (
             "Emulation.setDeviceMetricsOverride",
-            json!({"width": DEFAULT_VIEWPORT.0, "height": DEFAULT_VIEWPORT.1, "deviceScaleFactor": 1, "mobile": false}),
+            json!({
+                "width": DEFAULT_VIEWPORT.0,
+                "height": DEFAULT_VIEWPORT.1,
+                "deviceScaleFactor": 0,
+                "mobile": false,
+                "screenWidth": DEFAULT_VIEWPORT.0,
+                "screenHeight": DEFAULT_VIEWPORT.1,
+            }),
             true,
         ),
         (
@@ -839,67 +930,11 @@ pub(crate) fn page_setup() -> Vec<(&'static str, Value, bool)> {
             super::ops_emulate::media_params(None),
             true,
         ),
-    ]
-}
-
-/// A tab's identity when it is registered.
-struct NewTab<'a> {
-    thread_key: &'a str,
-    context: &'a Arc<Context>,
-    target_id: &'a str,
-    session: &'a str,
-    tab_id: String,
-    main_frame_id: String,
-    popup: Option<super::tab::PopupOf>,
-}
-
-fn new_tab_entry(new: NewTab<'_>) -> TabEntry {
-    TabEntry {
-        tab_id: new.tab_id,
-        thread_key: new.thread_key.to_owned(),
-        generation: 1,
-        target_id: new.target_id.to_owned(),
-        session_id: new.session.to_owned(),
-        external_tab_id: None,
-        agent_owned: true,
-        lifecycle_state: TabLifecycleState::Attached,
-        must_look_again: false,
-        frame_sessions: HashMap::new(),
-        main_frame_id: new.main_frame_id,
-        context: new.context.clone(),
-        url: "about:blank".to_owned(),
-        title: String::new(),
-        loader_id: None,
-        nav_phase: "idle",
-        surface_generation: 1,
-        doc_generation: 1,
-        controller: Controller::Agent,
-        live: Default::default(),
-        logs: Default::default(),
-        network: Default::default(),
-        routes: Default::default(),
-        downloads: Default::default(),
-        uploads: Default::default(),
-        popup: new.popup,
-        seen_secrets: Default::default(),
-        seen_overflow: false,
-        sweep: (false, false),
-        needs_fresh_observe: false,
-        unknown_effect: false,
-        kept: None,
-        dialog: None,
-        dialog_seq: 0,
-        emulation: None,
-        world: None,
-        pierced_closed_nodes: Default::default(),
-        oopif: Default::default(),
-        pending_file_chooser: None,
-        screenshot_scale: None,
-        op_lock: Arc::new(tokio::sync::Mutex::new(())),
-        paint_state: Default::default(),
-        changed: Arc::new(Notify::new()),
-        load_fired: true,
+    ];
+    if virtual_screen_headed {
+        calls.push(("Input.setInterceptDrags", json!({"enabled": true}), false));
     }
+    calls
 }
 
 #[cfg(test)]

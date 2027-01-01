@@ -30,12 +30,20 @@ pub struct DirectCdpConfig {
     pub max_tabs_per_thread: usize,
     pub max_tabs_total: usize,
     pub launch_timeout: Duration,
+    /// Ephemeral throwaway profile (default) or opt-in persistent named profile.
+    pub profile_mode: process::ProfileMode,
+    /// Opt-in Linux virtual-screen (`Xvfb`) headed mode; falls back to headless if `Xvfb` is absent.
+    pub virtual_screen: bool,
+    #[cfg(target_os = "linux")]
+    pub xvfb_path: Option<PathBuf>,
 }
 
 impl DirectCdpConfig {
     /// The configuration a host uses: its executable and cache settings and the sandbox
     /// switches.
     pub fn for_host(executable: Option<PathBuf>, cache_dir: Option<PathBuf>) -> Self {
+        let virtual_screen = std::env::var_os("GOAT2_BROWSER_VIRTUAL_SCREEN").as_deref()
+            == Some(std::ffi::OsStr::new("1"));
         Self {
             executable,
             cache_dir,
@@ -44,7 +52,26 @@ impl DirectCdpConfig {
             max_tabs_per_thread: DEFAULT_MAX_TABS_PER_THREAD,
             max_tabs_total: DEFAULT_MAX_TABS_TOTAL,
             launch_timeout: process::STARTUP_TIMEOUT,
+            profile_mode: process::ProfileMode::Ephemeral,
+            virtual_screen,
+            #[cfg(target_os = "linux")]
+            xvfb_path: None,
         }
+    }
+
+    /// Configures an opt-in persistent named profile at `<data_dir>/browser-profiles/<name>/`.
+    pub fn with_persistent_profile(mut self, data_dir: PathBuf, name: impl Into<String>) -> Self {
+        self.profile_mode = process::ProfileMode::Persistent {
+            data_dir,
+            name: name.into(),
+        };
+        self
+    }
+
+    /// Opts into Linux `Xvfb` virtual-screen headed mode (falls back to headless if `Xvfb` is absent).
+    pub fn with_virtual_screen(mut self, enabled: bool) -> Self {
+        self.virtual_screen = enabled;
+        self
     }
 }
 

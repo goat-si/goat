@@ -467,6 +467,10 @@ impl DirectCdpTabPort {
             origin_grants: self.inner.origin_grants.clone(),
             state_seal_key: self.inner.state_seal_key.clone(),
             state_consents: self.inner.state_consents.clone(),
+            profile_mode: self.inner.config.profile_mode.clone(),
+            virtual_screen: self.inner.config.virtual_screen,
+            #[cfg(target_os = "linux")]
+            xvfb_path: self.inner.config.xvfb_path.clone(),
         };
         let launch_by = deadline.min(Instant::now() + self.inner.config.launch_timeout);
         match Browser::launch(&options, self.inner.epoch[..8].to_owned(), launch_by).await {

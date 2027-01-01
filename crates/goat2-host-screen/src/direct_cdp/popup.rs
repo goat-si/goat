@@ -57,6 +57,7 @@ impl Browser {
         context_id: String,
         opener_target: Option<String>,
     ) {
+        self.note_focus_disturbance(None);
         let deadline = Instant::now() + ADOPT_BUDGET;
         let planned = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());

@@ -83,6 +83,7 @@ pub(crate) mod png_mask;
 pub(crate) mod popup;
 pub(crate) mod port;
 pub use port::{DirectCdpConfig, DirectCdpTabPort};
+pub use process::ProfileMode;
 #[cfg(test)]
 mod e1_abstraction_tests;
 pub mod presence_lease;
@@ -120,6 +121,8 @@ pub(crate) mod tab;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod transport;
+#[cfg(target_os = "linux")]
+pub(crate) mod virtual_screen;
 pub(crate) mod webauthn;
 #[cfg(test)]
 mod wiring_tests;

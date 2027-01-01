@@ -337,6 +337,7 @@ async fn probe_when_visible(handle: &TabHandle) -> Result<Value, OpError> {
         {
             return Ok(raw);
         }
+        handle.browser.note_focus_disturbance(Some(&handle.tab_id));
         handle.cdp("Page.bringToFront", json!({})).await?;
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }

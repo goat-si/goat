@@ -172,6 +172,10 @@ pub async fn start_check(executable: &Path) -> Result<(), String> {
         by_pipe: process::wants_pipe(),
         sandbox: !process::sandbox_disabled(&|key| std::env::var_os(key)),
         language: None,
+        profile_mode: process::ProfileMode::Ephemeral,
+        virtual_screen: false,
+        #[cfg(target_os = "linux")]
+        xvfb_path: None,
     };
     let deadline = Instant::now() + process::STARTUP_TIMEOUT;
     match BrowserProcess::launch_guarded(&spec, deadline, WsInstanceGuard::new()).await {
