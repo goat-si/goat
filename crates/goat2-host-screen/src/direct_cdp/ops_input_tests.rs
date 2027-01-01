@@ -456,9 +456,7 @@ async fn value_of(port: &Port, tab: &Value, op: Value) -> Value {
 async fn ref_to(port: &Port, tab: &Value, label: &str) -> Value {
     let found = tokio::sync::Mutex::new(Value::Null);
     let shown = eventually(|| async {
-        let seen = ok_parts(run_op(port, tab, json!({"op": "observe"})).await)
-            .1
-            .unwrap();
+        let seen = value_of(port, tab, json!({"op": "observe"})).await;
         let element = seen["elements"].as_array().unwrap().iter().find(|e| {
             [&e["name"], &e["text"]]
                 .iter()
@@ -1401,16 +1399,15 @@ async fn a_moving_target_is_clicked_where_it_stops_or_not_at_all() {
     assert!(took.as_millis() < 2500, "{took:?}");
     assert_refusal(&port, &tab, click_on("#jumps"), "field_mismatch").await;
     let text = page_text(&port, &tab).await;
-    for shown in ["settled", "log: d30 p4 toasts pulses flat stops meters\""] {
-        assert!(text.contains(shown), "{text}");
-    }
+    let log = "log: d30 p4 toasts pulses flat stops meters\"";
+    assert!(text.contains("settled") && text.contains(log), "{text}");
     ok_parts(run("void (out.animate([], 700).onfinish = () => alert('Hi'))").await);
     assert_refusal(&port, &tab, click_on("#jumps"), "dialog_open").await;
     port.shutdown().await;
 }
 
 /// Rows in a list, the first under a layer. The page behind ?next has no layer.
-const COVERED_ROWS: &str = r#"<!doctype html><body><div id="list"><div><b>Log 12:04:40</b> <button id="ann"><svg width="40" height="20"><title>Drop</title></svg></button><span id="host">Save</span><input id="box" type="checkbox"></div><div><b>Log 12:04:39</b> <button>Drop</button></div></div>
+const COVERED_ROWS: &str = r#"<!doctype html><body><div id="list"><div><b>Log 12:04:40</b> <button id="ann"><svg width="40" height="20"><title>Drop</title></svg></button><span id="host">Save</span><label><input id="box" type="checkbox"><i id="knob" style="display:inline-block;width:30px;height:20px"></i></label><img id="pic" src="/a.png"></div><div><b>Log 12:04:39</b> <button>Drop</button></div></div>
 <form><input name="parentNode" hidden><input name="getAttribute" hidden><input name="nodeType" hidden></form><p id="tick">9:00:01</p><p id="out">log:</p><div id="cover" style="position:fixed;inset:0;background:#ccc"></div><script>if (location.search) cover.remove();
 onclick = (e) => { out.textContent += ' ' + e.target.closest('div').firstChild.textContent; };
 host.attachShadow({ mode: 'open' }).innerHTML = '<u>Lee</u><button><slot></slot></button>';
@@ -1435,19 +1432,21 @@ async fn a_waiting_click_reaches_its_target_and_by_ref_no_other_content_or_docum
     let kept = "slide(); then(() => { ann.querySelector('title').textContent = 'Keep' })";
     let loads = "slide(); then(() => { host.firstChild.data = 'Load' })";
     let checks = "slide(); then(() => { box.checked = true })";
+    let redrawn = "slide(); then(() => { pic.outerHTML = '<img src=/b.png>' })";
     let next = "then(() => { location.search = 'next' })";
-    let by_ref = Value::Null;
     for (change, target, expected, log) in [
         ("0", selector("#ann"), "occluded", "log:\""),
         ("lower()", selector("#ann"), "ok", "log: Log 12:04:40"),
-        (added, by_ref.clone(), "ok", "log: Log 12:04:40"),
-        (renamed, by_ref.clone(), "stale_reference", "log:\""),
+        (added, Value::Null, "ok", "log: Log 12:04:40"),
+        (renamed, Value::Null, "stale_reference", "log:\""),
         (renamed, selector("#ann"), "ok", "log: Log 12:04:41"),
-        (inside, by_ref.clone(), "stale_reference", "log:\""),
+        (inside, Value::Null, "stale_reference", "log:\""),
         (kept, role("Drop"), "stale_reference", "log:\""),
         (loads, role("Save"), "stale_reference", "log:\""),
         (checks, selector("#box"), "ok", "log:\""),
-        (next, by_ref, "stale_reference", "log:\""),
+        (checks, selector("#knob"), "stale_reference", "log:\""),
+        (redrawn, Value::Null, "stale_reference", "log:\""),
+        (next, Value::Null, "stale_reference", "log:\""),
     ] {
         let (_server, tab) = open_page(&port, COVERED_ROWS).await;
         let target = match target {
@@ -1458,7 +1457,7 @@ async fn a_waiting_click_reaches_its_target_and_by_ref_no_other_content_or_docum
         ok_parts(run_op(&port, &tab, later).await);
         let wait = if change == "0" { 600 } else { 9000 };
         let mut click = json!({"op": "click", "target": target, "timeoutMs": wait});
-        if change == checks {
+        if change == checks && expected == "ok" {
             click["checked"] = json!(true);
         }
         assert_outcomes(&port, &tab, [(click, expected)]).await;

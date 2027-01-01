@@ -137,7 +137,7 @@ pub(super) async fn run_click(
             }
             Err(o) => {
                 if let Some((found, want)) = &checkable
-                    && o["reason"] == "stale_reference"
+                    && effect.turned
                     && let Some(answer) = found.came_by_itself(handle, *want).await
                 {
                     return answer;

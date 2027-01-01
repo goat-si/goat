@@ -33,9 +33,9 @@ something else by the time the mouse was pressed. Base: `bccea66027`.
   meanwhile, anywhere on the page, its open shadow roots and its frames of the same origin. This goes for uploads and for
   typed text too. The check of refs before every input (`ref_guard.rs`) already refuses one when the page changed since
   the agent read it, so this keeps up what held when the wait began.
-- An input by role selector that waited is refused the same way when the control itself or its label says something
-  else. The rest of the page does not count, because such a selector has no check of the page before the input either. A
-  CSS selector names no words and compares nothing.
+- An input by role selector that waited is refused the same way when the control is called something else, by its label,
+  its text through slots, or its title. The rest of the page does not count, because such a selector has no check of the
+  page before the input either. A CSS selector names no words and compares nothing.
 - The script reads what each element says itself when the wait begins and again at its end. An element that stayed and
   says something else counts. Those that came or went are compared by the innermost box around them that stayed, and
   count when words went there and others came. So a list whose rows are filled again with one more at the top counts,
@@ -43,8 +43,9 @@ something else by the time the mouse was pressed. Base: `bccea66027`.
   clock like "12:04:31" outside the control may go on by what passed and 1.5 seconds, unless another element says the
   same words with a time, as the entries of a log do. A control that
   got another parent is refused too.
-- Any input that waited is refused as `stale_reference` when the control itself was turned on or off, opened, closed or
-  chosen meanwhile, because the click would turn that back. A checked click answers that the state is there already.
+- Any input that waited is refused as `stale_reference` when what the click acts on was turned on or off, opened or
+  closed meanwhile, because the click would turn that back. That is the control around the target, also through its label
+  or its summary. A checked click answers that the state is there already, when nothing else changed.
 - A click that waits for a layer to leave compares nothing, as before. It stays bound to its element and document.
 - The documents of the page and of the frame are compared when the target has its point. When one is another, the input
   is refused as `stale_reference`, or its outcome is unknown when something was sent before. When a page leaves during the
@@ -83,6 +84,9 @@ something else by the time the mouse was pressed. Base: `bccea66027`.
   is still being written, and compared no addresses of pictures.
 - `60cc67cd9a` turned a box off that the page had turned on during the wait. It did not read the title of a drawing or the
   text in a slot, which can be all the name that a control has.
+- `08d3e68ce6` looked at the state of the target alone, so a click on the knob inside a label turned the switch off again.
+  It compared pictures only when they stayed, and could confirm a box of another row. For a role selector it compared
+  each element, so the same name in other elements was refused.
 
 Each of these came from a review that ran pages on the base and on the change.
 
@@ -106,9 +110,9 @@ Each of these came from a review that ran pages on the base and on the change.
   (`uploads_without_file_access_go_in_parts`).
 - On a page whose strip of 32 px buttons slides 400 px a second and starts again every 1.2 seconds, 40 of 40 clicks at
   different moments reached their button. That was a run by hand and is no test.
-- Twenty-one parts were switched off one at a time, and each time a test of this list failed: the wait, the 250 ms, the
+- Twenty-three parts were switched off one at a time, and each time a test of this list failed: the wait, the 250 ms, the
   100 ms of calm, also beside an endless animation, leaving out animations that start later, stopping before the end of a transition, the 8 px,
-  the comparison after the wait, the one of elements that stayed, the rule for clocks, titles of drawings, text in slots, the state of the control, the answer of a checked click for it, leaving out CSS selectors, text that only came, shadow roots
+  the comparison after the wait, the one of elements that stayed, the rule for clocks, titles of drawings, text in slots, the state of the control, also through its label, pictures that are drawn again, the answer of a checked click for it, leaving out CSS selectors, text that only came, shadow roots
   beside the target, role selectors, uploads, the end at a dialog and the comparison of the documents. No test tells the
   100 ms from the 20 ms, because that depends on when the mouse is pressed.
 - The tests of moving and waiting clicks and of the frame passed 50 times in a row with twice as many busy loops as cores.

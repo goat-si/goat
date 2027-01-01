@@ -38,6 +38,8 @@ use target::{is_screenshot_point, resolve_clicked, resolve_element};
 #[derive(Default)]
 struct Effect {
     started: bool,
+    /// The page turned on or off what a click was for while the click waited.
+    turned: bool,
 }
 
 impl Effect {

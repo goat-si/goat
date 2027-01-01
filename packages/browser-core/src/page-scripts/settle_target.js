@@ -1,6 +1,7 @@
 (async function (args, node) {
   // Waits while an animation is about to carry an input's target away from the point where it is now. Answers null when
-  // the target is gone, else "still", "moving" when that did not end within waitMs, or "changed": after a wait the words
+  // the target is gone, else "still", "moving" when that did not end within waitMs, or "turned" when the
+  // page turned on or off what the click acts on, or "changed": after a wait the words
   // of the page must be the same with pinned "page", those of the target alone with "name". node is the element for a
   // closed shadow root, else args.backendNodeId names it.
   var REG_KEY = "__goat2_isolated_reg__";
@@ -49,62 +50,69 @@
   var shadowOf = native(Element.prototype, "shadowRoot");
   var typeOf = native(Node.prototype, "nodeType");
   var nameOf = native(Node.prototype, "nodeName");
+  var childrenOf = native(Node.prototype, "childNodes");
+  // The title of a drawing names it, unlike that of the document.
+  function isUnseen(node) {
+    return nameOf(node) === "TITLE" || /^(?:SCRIPT|STYLE|LINK|META|NOSCRIPT|TEMPLATE)$/i.test(nameOf(node));
+  }
   var LABELS = ["alt", "aria-label", "href", "placeholder", "title"];
   // What each element says itself, in order, through open shadow roots and frames of the same origin. holder is what is
   // around root.
   function readWords(root, holder, words) {
     var walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, function (node) {
-      // The title of a drawing names it, unlike that of the document.
-      return nameOf(node) === "TITLE" || /^(?:SCRIPT|STYLE|LINK|META|NOSCRIPT|TEMPLATE)$/i.test(nameOf(node)) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+      return isUnseen(node) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
     });
     for (var node = root; node; node = walker.nextNode()) {
-      var parent = (node !== root && parentOf(node)) || holder;
+      var parent = parentOf(node) || holder;
       if (typeOf(node) === 3 && words.has(parent)) words.get(parent).said += node.data;
       if (typeOf(node) !== 1) continue;
-      // What is written in a field is no name of it.
-      var hasValue = nameOf(node) === "INPUT" && /^(?:button|submit|reset)$/.test(node.type) ||
-        args.pinned === "page" && /^(?:INPUT|TEXTAREA|SELECT)$/.test(nameOf(node));
       var labels = LABELS.map(function (name) { return getAttribute.call(node, name) || ""; });
+      var value = /^(?:INPUT|TEXTAREA|SELECT)$/.test(nameOf(node)) ? node.value : "";
       // A picture that is still to load often has its data in place of an address.
       var source = nameOf(node) === "IMG" && getAttribute.call(node, "src") || "";
-      words.set(node, {
-        parent: parent,
-        said: labels.concat(hasValue ? node.value : "", "").join(" "),
-        source: source.startsWith("data:") ? "" : source,
-      });
-      if (nameOf(node) === "SLOT" && args.pinned !== "page") {
-        node.assignedNodes({ flatten: true }).forEach(function (one) { readWords(one, node, words); });
-      }
+      words.set(node, { parent: parent, said: labels.concat(value, "").join(" "), source: source.startsWith("data:") ? "" : source });
       if (shadowOf(node)) readWords(shadowOf(node), node, words);
       if (nameOf(node) === "IFRAME" && node.contentDocument) readWords(node.contentDocument, node, words);
     }
   }
-  // The words of the page, or of the target and its labels, which are what a role selector names.
   function wordsNow() {
     var words = new Map();
-    if (args.pinned === "page") {
-      readWords(document, null, words);
-      // A closed shadow root around the target is reached from the inside only.
-      around.forEach(function (one) {
-        var root = Node.prototype.getRootNode.call(one);
-        if (!words.has(one)) readWords(root, root.host || null, words);
-      });
-    } else {
-      var root = Node.prototype.getRootNode.call(el);
-      var ids = (getAttribute.call(el, "aria-labelledby") || "").split(/\s+/);
-      var labels = ids.map(function (id) { return id && root.getElementById(id); });
-      [el].concat(labels, Array.from(el.labels || [])).forEach(function (one) { if (one) readWords(one, null, words); });
-    }
+    readWords(document, null, words);
+    // A closed shadow root around the target is reached from the inside only.
+    around.forEach(function (one) {
+      var root = Node.prototype.getRootNode.call(one);
+      if (!words.has(one)) readWords(root, root.host || null, words);
+    });
     words.forEach(function (one) { one.said = one.said.replace(/\s+/g, " ").trim(); });
     return words;
   }
-  // Whether the target is on, open or chosen. A click that waited must not turn back what the page did meanwhile.
+  // What a control is called, which is what a role selector names: its label, its text through slots, or its title.
+  function nameFrom(node) {
+    if (typeOf(node) === 3) return node.data;
+    if (typeOf(node) !== 1 || isUnseen(node)) return "";
+    var label = getAttribute.call(node, "aria-label") || getAttribute.call(node, "alt");
+    if (label) return label;
+    if (nameOf(node) === "INPUT" && /^(?:button|submit|reset)$/.test(node.type)) return node.value;
+    var inside = nameOf(node) === "SLOT" ? node.assignedNodes({ flatten: true }) : childrenOf(shadowOf(node) || node);
+    var text = Array.from(inside, nameFrom).join("");
+    return text.trim() ? text : getAttribute.call(node, "title") || getAttribute.call(node, "placeholder") || "";
+  }
+  function nameNow() {
+    var root = Node.prototype.getRootNode.call(el);
+    var labels = (getAttribute.call(el, "aria-labelledby") || "").split(/\s+/).map(function (id) { return id && root.getElementById(id); });
+    return [el].concat(labels, Array.from(el.labels || [])).filter(Boolean).map(nameFrom).join("\n").replace(/\s+/g, " ").trim();
+  }
+  // Whether what the click acts on is on or open. A click that waited must not turn back what the page did meanwhile.
   function stateNow() {
-    var at = (nameOf(el) === "LABEL" && el.control) || el;
-    var states = ["aria-checked", "aria-pressed", "aria-expanded", "aria-selected"].map(function (name) {
-      return getAttribute.call(at, name) || "false";
+    var STATES = ["aria-checked", "aria-pressed", "aria-expanded"];
+    var at = around.find(function (one) {
+      return /^(?:LABEL|SUMMARY|INPUT)$/.test(nameOf(one)) || STATES.some(function (name) { return getAttribute.call(one, name); });
     });
-    return states.concat(nameOf(at) === "INPUT" && at.checked).join();
+    if (!at) return "";
+    if (nameOf(at) === "SUMMARY") return String(parentOf(at) && parentOf(at).open);
+    at = (nameOf(at) === "LABEL" && at.control) || at;
+    var states = STATES.map(function (name) { return getAttribute.call(at, name) || "false"; });
+    return states.concat(nameOf(at) === "INPUT" && [at.checked, at.indeterminate]).join();
   }
   var TIME = /\b(\d{1,2}):(\d\d):(\d\d)\b/g;
   function secondsIn(text) {
@@ -139,19 +147,21 @@
       var is = after.get(node);
       var stayed = is && is.parent === was.parent;
       if (stayed && was.source && is.source && is.source !== was.source) isReplaced = true;
-      if (!was.said || (stayed && is.said === was.said)) return;
+      var said = stayed ? was.said : (was.said + " " + was.source).trim();
+      if (!said || (stayed && is.said === was.said)) return;
       if (!stayed || !is.said) {
-        placeOf(was.parent, before).lost.push(was.said);
-        if (stayed) placeOf(node, before).lost.push(was.said);
+        placeOf(was.parent, before).lost.push(said);
+        if (stayed) placeOf(node, before).lost.push(said);
       } else if (isTick(was.said, is.said) && !Node.prototype.contains.call(el, node)) ticks.push(node);
       else isReplaced = true;
     });
     after.forEach(function (is, node) {
       var was = before.get(node);
       var stayed = was && is.parent === was.parent;
-      if (!is.said || (stayed && was.said)) return;
-      placeOf(is.parent, after).got.push(is.said);
-      if (stayed) placeOf(node, after).got.push(is.said);
+      var said = stayed ? is.said : (is.said + " " + is.source).trim();
+      if (!said || (stayed && was.said)) return;
+      placeOf(is.parent, after).got.push(said);
+      if (stayed) placeOf(node, after).got.push(said);
     });
     // The one clock of the page may tick. Entries of a log say the same words with other times.
     after.forEach(function (is, node) {
@@ -259,10 +269,11 @@
       if (isOver && !(endsNow && now < until + 200)) return "moving";
     }
     if (state === null) state = stateNow();
-    if (args.pinned && !words) words = wordsNow();
+    if (args.pinned && !words) words = args.pinned === "page" ? wordsNow() : { name: nameNow() };
     await nextFrame();
     if (isGone()) return null;
   }
-  if (state !== null && state !== stateNow()) return "changed";
-  return words && (parentOf(el) !== home || gaveWay(words)) ? "changed" : "still";
+  if (words && parentOf(el) !== home) return "changed";
+  if (words && (args.pinned === "page" ? gaveWay(words) : words.name !== nameNow())) return "changed";
+  return state !== null && state !== stateNow() ? "turned" : "still";
 })
