@@ -3,12 +3,14 @@
 //! (`goat_run`, D-2026-12-01-R §9.5).
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use goat2_contracts::CodeCellCompletedStep;
-use goat2_host_kit::sqlite_journal::Journal;
+use goat2_host_kit::sqlite_journal::{
+    Journal, quarantine_corrupt_sqlite, quarantine_orphan_sidecars, sqlite_sidecar_path,
+};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -54,52 +56,11 @@ fn ensure_not_symlink_or_special(path: &Path) -> Result<(), std::io::Error> {
     }
 }
 
-fn sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
-    let mut os = db_path.as_os_str().to_os_string();
-    os.push(suffix);
-    PathBuf::from(os)
-}
-
 fn is_sqlite_corruption(err: &rusqlite::Error) -> bool {
     matches!(
         err.sqlite_error_code(),
         Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
     )
-}
-
-fn quarantine_corrupt_journal(db_path: &Path) -> Result<PathBuf, std::io::Error> {
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let dest = sidecar_path(
-        db_path,
-        &format!(".corrupt-{ts}-{}", uuid::Uuid::new_v4().simple()),
-    );
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        match std::fs::symlink_metadata(sidecar_path(&dest, suffix)) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err),
-            Ok(_) => return Err(std::io::ErrorKind::AlreadyExists.into()),
-        }
-        ensure_not_symlink_or_special(&sidecar_path(db_path, suffix))?;
-    }
-    std::fs::rename(db_path, &dest)?;
-    for suffix in ["-wal", "-shm", "-journal"] {
-        let from = sidecar_path(db_path, suffix);
-        let to = sidecar_path(&dest, suffix);
-        match std::fs::rename(&from, &to) {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err),
-        }
-    }
-    if let Some(parent) = db_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        let _ = goat2_host_kit::durable_fs::sync_parent_dir(parent);
-    }
-    Ok(dest)
 }
 
 #[cfg(unix)]
@@ -117,8 +78,8 @@ fn harden_sqlite_files(db_path: &Path) -> Result<(), std::io::Error> {
     #[cfg(unix)]
     {
         restrict_file_0600(db_path)?;
-        restrict_file_0600(&sidecar_path(db_path, "-wal"))?;
-        restrict_file_0600(&sidecar_path(db_path, "-shm"))?;
+        restrict_file_0600(&sqlite_sidecar_path(db_path, "-wal"))?;
+        restrict_file_0600(&sqlite_sidecar_path(db_path, "-shm"))?;
     }
     #[cfg(not(unix))]
     {
@@ -396,48 +357,25 @@ impl CellJournalStore {
             }
             _ => db_path,
         };
+        quarantine_orphan_sidecars(db_path).map_err(io_to_sqlite_err)?;
         ensure_not_symlink_or_special(db_path).map_err(io_to_sqlite_err)?;
-        ensure_not_symlink_or_special(&sidecar_path(db_path, "-wal")).map_err(io_to_sqlite_err)?;
-        ensure_not_symlink_or_special(&sidecar_path(db_path, "-shm")).map_err(io_to_sqlite_err)?;
-        match Self::open_file_conn(db_path) {
-            Ok(conn) => Ok(Self {
-                conn: Mutex::new(conn),
-                ttl_ms: duration_to_ms(ttl).max(1),
-                max_lineages: max_lineages.max(1),
-            }),
-            Err(err) if is_sqlite_corruption(&err) => match quarantine_corrupt_journal(db_path) {
-                Ok(kept) => {
-                    tracing::warn!(
-                        reason = %err,
-                        kept = %kept.display(),
-                        "corrupt code_cell_journals.sqlite quarantined; recreating clean journal"
-                    );
-                    match Self::open_file_conn(db_path) {
-                        Ok(conn) => Ok(Self {
-                            conn: Mutex::new(conn),
-                            ttl_ms: duration_to_ms(ttl).max(1),
-                            max_lineages: max_lineages.max(1),
-                        }),
-                        Err(retry_err) => {
-                            tracing::error!(
-                                reason = %retry_err,
-                                "code_cell_journals.sqlite recreate failed after quarantine; falling back to in-memory journal"
-                            );
-                            Ok(Self::with_limits(ttl, max_lineages))
-                        }
-                    }
-                }
-                Err(q_err) => {
-                    tracing::error!(
-                        reason = %err,
-                        quarantine_error = %q_err,
-                        "could not quarantine corrupt code_cell_journals.sqlite; falling back to in-memory journal"
-                    );
-                    Ok(Self::with_limits(ttl, max_lineages))
-                }
-            },
-            Err(err) => Err(err),
-        }
+        ensure_not_symlink_or_special(&sqlite_sidecar_path(db_path, "-wal"))
+            .map_err(io_to_sqlite_err)?;
+        ensure_not_symlink_or_special(&sqlite_sidecar_path(db_path, "-shm"))
+            .map_err(io_to_sqlite_err)?;
+        let conn = match Self::open_file_conn(db_path) {
+            Err(err) if is_sqlite_corruption(&err) => {
+                let kept = quarantine_corrupt_sqlite(db_path).map_err(io_to_sqlite_err)?;
+                tracing::warn!(reason = %err, kept = %kept.display(), "corrupt code cell journal quarantined");
+                Self::open_file_conn(db_path)?
+            }
+            result => result?,
+        };
+        Ok(Self {
+            conn: Mutex::new(conn),
+            ttl_ms: duration_to_ms(ttl).max(1),
+            max_lineages: max_lineages.max(1),
+        })
     }
 
     fn open_file_conn(db_path: &Path) -> Result<Connection, rusqlite::Error> {
@@ -825,9 +763,31 @@ mod corruption_tests {
     #[test]
     fn quarantine_requires_main_before_moving_sidecars() {
         let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("db");
+        let parent = db.parent().unwrap();
+        std::fs::write(sqlite_sidecar_path(&db, "-wal"), b"orphan").unwrap();
+        let shm = sqlite_sidecar_path(&db, "-shm");
+        std::fs::create_dir(&shm).unwrap();
+        assert!(CellJournalStore::open(&db).is_err());
+        assert!(!db.exists());
+        std::fs::remove_dir(&shm).unwrap();
+        std::fs::write(shm, b"shm").unwrap();
+        drop(CellJournalStore::open(&db).unwrap());
+        assert!(db.is_file());
+        for (suffix, bytes) in [("-wal", &b"orphan"[..]), ("-shm", &b"shm"[..])] {
+            assert!(std::fs::read_dir(parent).unwrap().any(|entry| {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy();
+                name.contains(".orphan-")
+                    && name.ends_with(suffix)
+                    && std::fs::read(path).unwrap() == bytes
+            }));
+        }
+
+        let dir = tempfile::tempdir().unwrap();
         let wal = dir.path().join("db-wal");
         std::fs::write(&wal, b"committed").unwrap();
-        assert!(quarantine_corrupt_journal(&dir.path().join("db")).is_err());
+        assert!(quarantine_corrupt_sqlite(&dir.path().join("db")).is_err());
         assert_eq!(std::fs::read(&wal).unwrap(), b"committed");
     }
 
@@ -836,8 +796,8 @@ mod corruption_tests {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("code_cell_journals.sqlite");
         std::fs::write(&db_path, b"corrupt non-sqlite garbage bytes").unwrap();
-        std::fs::write(sidecar_path(&db_path, "-wal"), b"stale wal").unwrap();
-        std::fs::write(sidecar_path(&db_path, "-shm"), b"stale shm").unwrap();
+        std::fs::write(sqlite_sidecar_path(&db_path, "-wal"), b"stale wal").unwrap();
+        std::fs::write(sqlite_sidecar_path(&db_path, "-shm"), b"stale shm").unwrap();
 
         let store = CellJournalStore::open(&db_path)
             .expect("corrupt code_cell_journals.sqlite must be quarantined and recreated");
@@ -853,7 +813,7 @@ mod corruption_tests {
                 .any(|n| !n.ends_with("-wal") && !n.ends_with("-shm")),
             "expected quarantined corrupt journal db, found {quarantined:?}"
         );
-        let wal_bytes = std::fs::read(sidecar_path(&db_path, "-wal")).unwrap_or_default();
+        let wal_bytes = std::fs::read(sqlite_sidecar_path(&db_path, "-wal")).unwrap_or_default();
         assert_ne!(wal_bytes, b"stale wal");
 
         let res = store

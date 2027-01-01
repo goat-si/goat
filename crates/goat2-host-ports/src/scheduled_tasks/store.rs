@@ -7,7 +7,10 @@
 use std::path::Path;
 use std::time::Duration;
 
-use goat2_host_kit::sqlite_journal::{Journal, maintain_sqlite};
+use goat2_host_kit::sqlite_journal::{
+    Journal, maintain_sqlite, quarantine_corrupt_sqlite, quarantine_orphan_sidecars,
+    sqlite_sidecar_path,
+};
 use rusqlite::{Connection, params};
 
 const SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;
@@ -127,58 +130,6 @@ fn is_sqlite_corruption(err: &rusqlite::Error) -> bool {
     )
 }
 
-fn schedule_sidecar(db_path: &Path, suffix: &str) -> std::path::PathBuf {
-    let mut os = db_path.as_os_str().to_os_string();
-    os.push(suffix);
-    std::path::PathBuf::from(os)
-}
-
-fn quarantine_corrupt_schedule_db(db_path: &Path) -> std::io::Result<std::path::PathBuf> {
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let dest = schedule_sidecar(
-        db_path,
-        &format!(".corrupt-{ts}-{}", uuid::Uuid::new_v4().simple()),
-    );
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        match std::fs::symlink_metadata(schedule_sidecar(&dest, suffix)) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err),
-            Ok(_) => return Err(std::io::ErrorKind::AlreadyExists.into()),
-        }
-        let from = schedule_sidecar(db_path, suffix);
-        match std::fs::symlink_metadata(&from) {
-            Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("refusing to quarantine non-regular file {}", from.display()),
-                ));
-            }
-            Ok(_) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err),
-        }
-    }
-    std::fs::rename(db_path, &dest)?;
-    for suffix in ["-wal", "-shm", "-journal"] {
-        let from = schedule_sidecar(db_path, suffix);
-        let to = schedule_sidecar(&dest, suffix);
-        if let Err(err) = std::fs::rename(&from, &to)
-            && err.kind() != std::io::ErrorKind::NotFound
-        {
-            return Err(err);
-        }
-    }
-    if let Some(parent) = db_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        let _ = goat2_host_kit::durable_fs::sync_parent_dir(parent);
-    }
-    Ok(dest)
-}
-
 impl ScheduleStore {
     /// Open (or create) `<data_dir>/scheduled-tasks.sqlite`.
     pub fn open(data_dir: &Path) -> Result<Self, ScheduleError> {
@@ -188,6 +139,9 @@ impl ScheduleStore {
             ))
         })?;
         let path = data_dir.join(SCHEDULED_TASKS_DB_FILE);
+        quarantine_orphan_sidecars(&path).map_err(|e| {
+            ScheduleError::Internal(format!("failed to quarantine scheduled task sidecars: {e}"))
+        })?;
         ensure_private_file(&path);
         let open_once = || -> Result<Connection, rusqlite::Error> {
             let conn = Connection::open(&path)?;
@@ -215,7 +169,7 @@ impl ScheduleStore {
         let conn = match open_once() {
             Ok(conn) => conn,
             Err(err) if is_sqlite_corruption(&err) => {
-                let kept = quarantine_corrupt_schedule_db(&path).map_err(|e| {
+                let kept = quarantine_corrupt_sqlite(&path).map_err(|e| {
                     ScheduleError::Internal(format!(
                         "failed to quarantine corrupt scheduled tasks database: {e}"
                     ))
@@ -232,7 +186,7 @@ impl ScheduleStore {
         };
         ensure_private_file(&path);
         for suffix in ["-wal", "-shm"] {
-            let side_path = schedule_sidecar(&path, suffix);
+            let side_path = sqlite_sidecar_path(&path, suffix);
             if side_path.exists() {
                 ensure_private_file(&side_path);
             }

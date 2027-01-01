@@ -1,4 +1,5 @@
 use super::*;
+use std::{io, path::PathBuf};
 
 fn is_sqlite_corruption(err: &rusqlite::Error) -> bool {
     matches!(
@@ -14,14 +15,7 @@ fn corrupt_error(msg: String) -> rusqlite::Error {
     )
 }
 
-fn sync_parent_dir(dir: &Path) {
-    #[cfg(unix)]
-    if let Ok(handle) = std::fs::File::open(dir) {
-        let _ = handle.sync_all();
-    }
-    #[cfg(not(unix))]
-    let _ = dir;
-}
+const SEQ_FLOOR: &str = "sync.seq_floor";
 
 fn sidecar_path(db_path: &Path, suffix: &str) -> std::path::PathBuf {
     let mut os = db_path.as_os_str().to_os_string();
@@ -29,48 +23,42 @@ fn sidecar_path(db_path: &Path, suffix: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(os)
 }
 
-/// Quarantines a corrupt SQLite database and its `-wal`/`-shm`/`-journal` sidecars under
-/// `<db>.corrupt-<epoch_secs>-<uuid>` and syncs the parent dir.
-fn quarantine_corrupt_sqlite(db_path: &Path) -> std::io::Result<std::path::PathBuf> {
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let dest = sidecar_path(
-        db_path,
-        &format!(".corrupt-{ts}-{}", uuid::Uuid::new_v4().simple()),
-    );
+fn quarantine_sqlite(db: &Path, corrupt: bool) -> io::Result<PathBuf> {
+    let kind = if corrupt { "corrupt" } else { "orphan" };
+    let dest = sidecar_path(db, &format!(".{kind}-{}", uuid::Uuid::new_v4().simple()));
+    let mut moves = Vec::new();
     for suffix in ["", "-wal", "-shm", "-journal"] {
-        match std::fs::symlink_metadata(sidecar_path(&dest, suffix)) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        let from = sidecar_path(db, suffix);
+        let to = sidecar_path(&dest, suffix);
+        match std::fs::symlink_metadata(&to) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
             Err(err) => return Err(err),
-            Ok(_) => return Err(std::io::ErrorKind::AlreadyExists.into()),
+            Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
         }
-        let from = sidecar_path(db_path, suffix);
         match std::fs::symlink_metadata(&from) {
-            Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    format!("refusing to quarantine non-regular file {}", from.display()),
+            Ok(meta) if !meta.is_file() => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("refusing non-regular file {}", from.display()),
                 ));
             }
-            Ok(_) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) if suffix.is_empty() && !corrupt => {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            Ok(_) => moves.push((from, to)),
+            Err(err)
+                if err.kind() == io::ErrorKind::NotFound && (!suffix.is_empty() || !corrupt) => {}
             Err(err) => return Err(err),
         }
     }
-    std::fs::rename(db_path, &dest)?;
-    for suffix in ["-wal", "-shm", "-journal"] {
-        let from = sidecar_path(db_path, suffix);
-        let to = sidecar_path(&dest, suffix);
-        if let Err(err) = std::fs::rename(&from, &to)
-            && err.kind() != std::io::ErrorKind::NotFound
-        {
-            return Err(err);
+    if !moves.is_empty() {
+        for (from, to) in moves {
+            std::fs::rename(&from, &to)?;
         }
-    }
-    if let Some(parent) = db_path.parent() {
-        sync_parent_dir(parent);
+        #[cfg(unix)]
+        if let Some(parent) = db.parent() {
+            std::fs::File::open(parent)?.sync_all()?;
+        }
     }
     Ok(dest)
 }
@@ -79,6 +67,9 @@ impl SyncDb {
     pub fn open(root: &Path, device_id: &str, limits: SyncLimits) -> Result<Self, MemoryError> {
         let dir = ensure_dir_no_symlinks(root, Path::new(SYNC_DIR))?;
         let db_path = dir.join(SYNC_DB_FILE);
+        if !db_path.try_exists()? {
+            quarantine_sqlite(&db_path, false)?;
+        }
         let open_once = || -> Result<Self, MemoryError> {
             let conn = Connection::open(&db_path)?;
             conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
@@ -176,55 +167,95 @@ impl SyncDb {
              );",
             )?;
 
-            // A crash can interrupt recovery between quarantine and schema initialization.
-            // A fresh journal alongside a quarantine must never reuse an acknowledged origin.
-            let tx = conn.unchecked_transaction()?;
-            let device_id = match get_meta(&tx, "device_id")? {
-                Some(origin) if crate::paths::sanitize_slug(&origin) == origin => origin,
-                Some(_) => return Err(corrupt_error("invalid sync device id".into()).into()),
-                None => {
-                    let mut origin = device_id.to_owned();
-                    for entry in std::fs::read_dir(&dir)? {
-                        if entry?
-                            .file_name()
-                            .as_encoded_bytes()
-                            .starts_with(b"sync.sqlite.corrupt-")
-                        {
-                            origin = uuid::Uuid::new_v4().to_string();
-                            set_meta(&tx, "snapshot_needed", "1")?;
-                            break;
-                        }
-                    }
-                    set_meta(&tx, "device_id", &origin)?;
-                    origin
-                }
+            let last_ms = get_meta_u64(&conn, "hlc_ms")?.unwrap_or(0);
+            let last_c = get_meta_u64(&conn, "hlc_c")?.unwrap_or(0) as u32;
+            let db = Self {
+                conn,
+                dir: dir.clone(),
+                device_id: device_id.to_owned(),
+                limits,
+                clock: HlcClock::new(last_ms, last_c),
             };
+            let tx = db.conn.unchecked_transaction()?;
+            let fresh = get_meta(&tx, "device_id")?.is_none();
+            set_meta_if_absent(&tx, "device_id", device_id)?;
             set_meta_if_absent(&tx, "local_seq", "0")?;
             set_meta_if_absent(&tx, "hlc_ms", "0")?;
             set_meta_if_absent(&tx, "hlc_c", "0")?;
             set_meta_if_absent(&tx, "snapshot_needed", "0")?;
             set_meta_if_absent(&tx, "protocol_version", &SYNC_PROTOCOL_VERSION.to_string())?;
+            db.reconcile_sequence(fresh)?;
             tx.commit()?;
-
-            let last_ms = get_meta_u64(&conn, "hlc_ms")?.unwrap_or(0);
-            let last_c = get_meta_u64(&conn, "hlc_c")?.unwrap_or(0) as u32;
-
-            Ok(Self {
-                conn,
-                device_id,
-                limits,
-                clock: HlcClock::new(last_ms, last_c),
-            })
+            Ok(db)
         };
 
         match open_once() {
             Ok(db) => Ok(db),
             Err(MemoryError::Sqlite(ref err)) if is_sqlite_corruption(err) => {
-                quarantine_corrupt_sqlite(&db_path)?;
+                quarantine_sqlite(&db_path, true)?;
                 open_once()
             }
             Err(err) => Err(err),
         }
+    }
+
+    // Persist before SQLite commits so even a lost journal cannot reuse a published sequence.
+    fn persist_sequence(&self, seq: u64) -> Result<(), MemoryError> {
+        let value = i64::try_from(seq)
+            .map_err(|_| MemoryError::InvalidRequest("sync sequence exhausted".into()))?
+            .to_string();
+        set_meta(&self.conn, "local_seq", &value)?;
+        crate::io::atomic_write(&self.dir, Path::new(SEQ_FLOOR), value.as_bytes())
+    }
+
+    fn reconcile_sequence(&self, fresh: bool) -> Result<(), MemoryError> {
+        let saved = crate::io::safe_read_to_string(&self.dir, Path::new(SEQ_FLOOR))?
+            .map(|s| {
+                s.parse::<u64>()
+                    .map_err(|_| MemoryError::InvalidRequest("invalid sync sequence floor".into()))
+            })
+            .transpose()?;
+        let origin = &self.device_id;
+        let local = self.local_seq()?;
+        let last_op: i64 = self.conn.query_row(
+            "SELECT coalesce(max(seq),0) FROM sync_ops WHERE origin=?1",
+            [origin],
+            |r| r.get(0),
+        )?;
+        let mut seq = local
+            .max(saved.unwrap_or(0))
+            .max(last_op.max(0) as u64)
+            .max(self.version_vector()?.get(origin))
+            .max(self.floor_vector()?.get(origin));
+        let mut peers = self
+            .conn
+            .prepare("SELECT ack_vector_json FROM sync_peers")?;
+        for row in peers.query_map([], |r| r.get::<_, String>(0))? {
+            seq = seq.max(serde_json::from_str::<MemoryVersionVector>(&row?)?.get(origin));
+        }
+        if fresh && saved.is_none() {
+            for entry in std::fs::read_dir(&self.dir)? {
+                let name = entry?.file_name();
+                if name.as_encoded_bytes().starts_with(b"sync.sqlite.corrupt-")
+                    || name.as_encoded_bytes().starts_with(b"sync.sqlite.orphan-")
+                {
+                    // Older installations have no durable counter. Advertise the gap for snapshot repair.
+                    seq = seq.max(crate::io::now_ms().saturating_mul(1000));
+                    break;
+                }
+            }
+        }
+        if seq > local {
+            self.advance_version_vector(origin, seq)?;
+            self.advance_floor_vector(origin, seq)?;
+            if fresh {
+                self.set_snapshot_needed(true)?;
+            }
+        }
+        if seq > local || (seq > 0 && saved != Some(seq)) {
+            self.persist_sequence(seq)?;
+        }
+        Ok(())
     }
 
     pub fn device_id(&self) -> &str {
@@ -288,7 +319,11 @@ impl SyncDb {
                 "INSERT INTO sync_version_vector (origin, max_seq) VALUES (?1, ?2)
                  ON CONFLICT(origin) DO UPDATE SET max_seq = MAX(max_seq, excluded.max_seq)",
             )?
-            .execute(params![origin, seq as i64])?;
+            .execute(params![
+                origin,
+                i64::try_from(seq)
+                    .map_err(|_| MemoryError::InvalidRequest("invalid sync sequence".into()))?
+            ])?;
         Ok(())
     }
 
@@ -307,23 +342,12 @@ impl SyncDb {
     pub fn apply_snapshot_vector(&self, vector: &MemoryVersionVector) -> Result<(), MemoryError> {
         let tx = self.conn.unchecked_transaction()?;
         for (origin, &seq) in &vector.entries {
-            tx.execute(
-                "INSERT INTO sync_version_vector (origin, max_seq) VALUES (?1, ?2)
-                 ON CONFLICT(origin) DO UPDATE SET max_seq = MAX(max_seq, excluded.max_seq)",
-                params![origin, seq as i64],
-            )?;
-            if origin == &self.device_id {
-                if seq > self.local_seq()? {
-                    set_meta(&tx, "local_seq", &seq.to_string())?;
-                }
-            } else {
-                tx.execute(
-                    "INSERT INTO sync_floor_vector (origin, floor_seq) VALUES (?1, ?2)
-                     ON CONFLICT(origin) DO UPDATE SET floor_seq = MAX(floor_seq, excluded.floor_seq)",
-                    params![origin, seq as i64],
-                )?;
+            self.advance_version_vector(origin, seq)?;
+            if origin != &self.device_id {
+                self.advance_floor_vector(origin, seq)?;
             }
         }
+        self.reconcile_sequence(false)?;
         // Clear any buffered inbox ops now superseded by the snapshot vector.
         for (origin, &seq) in &vector.entries {
             tx.execute(
@@ -430,6 +454,7 @@ impl SyncDb {
         now_ms: u64,
     ) -> Result<MemorySyncOp, MemoryError> {
         let hlc = self.tick_hlc(now_ms)?;
+        let tx = self.conn.unchecked_transaction()?;
         let seq = self
             .local_seq()?
             .checked_add(1)
@@ -455,8 +480,9 @@ impl SyncDb {
         };
 
         self.insert_sync_op(&op, now_ms)?;
-        set_meta(&self.conn, "local_seq", &seq.to_string())?;
         self.advance_version_vector(&self.device_id, seq)?;
+        self.persist_sequence(seq)?;
+        tx.commit()?;
 
         // Anti-deadlock journal cap enforcement: NEVER blocks local write!
         let _ = self.enforce_journal_cap(now_ms)?;
@@ -552,22 +578,46 @@ mod corruption_tests {
                 1_700_000_000_001,
             )
             .unwrap();
-        assert_eq!(op.seq, 1);
+        assert!(op.seq > 1);
+        assert_eq!(db.floor_vector().unwrap().get("dev-corrupt"), op.seq - 1);
     }
 
     #[test]
     fn quarantine_requires_main_before_moving_sidecars() {
         let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join(SYNC_DIR).join(SYNC_DB_FILE);
+        let parent = db.parent().unwrap();
+        std::fs::create_dir_all(parent).unwrap();
+        std::fs::write(sidecar_path(&db, "-wal"), b"orphan").unwrap();
+        let shm = sidecar_path(&db, "-shm");
+        std::fs::create_dir(&shm).unwrap();
+        assert!(SyncDb::open(dir.path(), "dev", SyncLimits::default()).is_err());
+        assert!(!db.exists());
+        std::fs::remove_dir(&shm).unwrap();
+        std::fs::write(shm, b"shm").unwrap();
+        drop(SyncDb::open(dir.path(), "dev", SyncLimits::default()).unwrap());
+        assert!(db.is_file());
+        for (suffix, bytes) in [("-wal", &b"orphan"[..]), ("-shm", &b"shm"[..])] {
+            assert!(std::fs::read_dir(parent).unwrap().any(|entry| {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_string_lossy();
+                name.contains(".orphan-")
+                    && name.ends_with(suffix)
+                    && std::fs::read(path).unwrap() == bytes
+            }));
+        }
+
+        let dir = tempfile::tempdir().unwrap();
         let wal = dir.path().join("db-wal");
         std::fs::write(&wal, b"committed").unwrap();
-        assert!(quarantine_corrupt_sqlite(&dir.path().join("db")).is_err());
+        assert!(quarantine_sqlite(&dir.path().join("db"), true).is_err());
         assert_eq!(std::fs::read(&wal).unwrap(), b"committed");
         let main = dir.path().join("db");
         std::fs::write(&main, b"first").unwrap();
-        let first = quarantine_corrupt_sqlite(&main).unwrap();
+        let first = quarantine_sqlite(&main, true).unwrap();
         std::fs::rename(&first, &main).unwrap();
         std::fs::write(&wal, b"second").unwrap();
-        let second = quarantine_corrupt_sqlite(&main).unwrap();
+        let second = quarantine_sqlite(&main, true).unwrap();
         assert_eq!(
             std::fs::read(sidecar_path(&first, "-wal")).unwrap(),
             b"committed"
@@ -623,7 +673,19 @@ mod corruption_tests {
             )
             .unwrap()
         };
+        let other_dir = tempfile::tempdir().unwrap();
+        let mut other = crate::MemoryStore::open(other_dir.path(), "peer").unwrap();
+        other.sync_db.apply_snapshot_vector(&peer).unwrap();
         let first = append(&mut db);
+        assert_eq!(first.origin, "dev-btree");
+        assert_eq!(first.seq, peer.get("dev-btree") + 1);
+        assert_eq!(
+            other
+                .apply_remote_ops(std::slice::from_ref(&first), first.hlc.ms)
+                .unwrap()
+                .applied_ops,
+            1
+        );
         assert_eq!(
             db.ops_since(&peer, 10, 8192).unwrap().0,
             std::slice::from_ref(&first)
@@ -635,11 +697,30 @@ mod corruption_tests {
         let db = &mut store.sync_db;
         let next = append(db);
         assert_eq!(next.origin, first.origin);
+        assert_eq!(
+            other
+                .apply_remote_ops(std::slice::from_ref(&next), next.hlc.ms)
+                .unwrap()
+                .applied_ops,
+            1
+        );
         assert_eq!(next.seq, first.seq + 1);
         assert_eq!(db.ops_since(&peer, 10, 8192).unwrap().0.len(), 2);
         let mut snapshot = db.version_vector().unwrap();
         snapshot.entries.insert(next.origin, 42);
         db.apply_snapshot_vector(&snapshot).unwrap();
         assert_eq!(append(db).seq, 43);
+        snapshot.entries.insert(first.origin.clone(), 64);
+        db.record_peer_ack("peer", None, None, &snapshot, first.hlc.ms)
+            .unwrap();
+        db.apply_snapshot_vector(&peer).unwrap();
+        assert_eq!(append(db).seq, 65);
+        snapshot.entries.insert(first.origin, u64::MAX);
+        assert!(db.apply_snapshot_vector(&snapshot).is_err());
+        assert!(
+            db.record_peer_ack("peer", None, None, &snapshot, first.hlc.ms)
+                .is_err()
+        );
+        assert_eq!(db.local_seq().unwrap(), 65);
     }
 }
