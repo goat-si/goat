@@ -23,6 +23,8 @@ struct SecretRequestSheet: View {
     private var vault: SecretVaultDetails? { SecretRouteStore.shared.details(routeKey, of: card.vault) }
     /// A typed op:// reference. On a sealed route it is refused instead.
     private var isReference: Bool { (kind == .value || kind == .code) && OnePasswordReference.isValid(form.wrappedValue.value) }
+    private var savedCards: [VaultChoiceItem] { SecretRouteStore.shared.cards(routeKey).items }
+    private var pickedCard: VaultChoiceItem? { form.wrappedValue.savedCard.flatMap { savedCards.contains($0) ? $0 : nil } }
     private var form: Binding<SecretRequestForm> {
         Binding(
             get: { SecretRequestDraftStore.shared.form(scope: viewModel.draftKey, requestID: card.decisionID) },
@@ -38,8 +40,10 @@ struct SecretRequestSheet: View {
                     agentSection
                     RemoteVaultLocationBanner(client: viewModel.client, threadID: viewModel.actionThreadID, card: card, machine: machine)
                     if let vault { SecretPreviewFrame(details: vault, origin: card.siteOrigin) }
-                    if !route.isSealed, let skip = vault?.skip { note(SecretVaultL10n.skip(skip, machine: machine)) }
+                    // The list of cards or the note below it says it already.
+                    if !route.isSealed, let skip = vault?.skip, skip != .accountChoice || SecretRouteStore.shared.cards(routeKey) == SavedCards() { note(SecretVaultL10n.skip(skip, machine: machine)) }
                     choicesSection
+                    cardsSection
                     fieldsSection
                     if card.delivery?.lowercased() == "file" {
                         note(SecretVaultL10n.receipt(.fileReadable(ttlSeconds: viewModel.fileTtl(card))))
@@ -56,7 +60,11 @@ struct SecretRequestSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(SecretVaultL10n.pick("닫기", "Close")) { dismiss() }.tint(palette.foreground.color)
+                    Button(SecretVaultL10n.pick("닫기", "Close")) {
+                        // At once. The sheet is on screen for a moment longer, and a check in flight could still send.
+                        flow.close()
+                        dismiss()
+                    }.tint(palette.foreground.color)
                 }
             }
         }
@@ -65,6 +73,12 @@ struct SecretRequestSheet: View {
         .interactiveDismissDisabled(flow.isSending)
         // A machine may have been checked since the last look, for example by a scan.
         .task { if route.locksInput { await viewModel.checkSecretRoute(card) } }
+        .onChange(of: savedCards, initial: true) {
+            guard form.wrappedValue.savedCard != nil, pickedCard == nil else { return }
+            form.wrappedValue.pickCard(nil)
+            // The list also ends with a request that was answered.
+            if flow.notice == nil, !flow.isSending, viewModel.openSecretRequestIDs.contains(card.decisionID) { flow.notice = .cardGone }
+        }
         .task(id: isReference && !route.isSealed) { if isReference, !route.isSealed { accounts = await viewModel.secretReferenceAccounts() } }
         .sheet(item: $step) { step in
             switch step {
@@ -158,12 +172,33 @@ struct SecretRequestSheet: View {
         }
     }
 
+    @ViewBuilder private var cardsSection: some View {
+        if !savedCards.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                heading(SecretVaultL10n.pick("저장된 항목", "Saved"))
+                ForEach(savedCards) { card in
+                    row(symbol: "creditcard", title: card.name, subtitle: "", isPicked: pickedCard?.id == card.id) { form.wrappedValue.pickCard(card) }
+                }
+                row(symbol: "plus", title: SecretVaultL10n.pick("다른 카드 입력", "Enter another card"), subtitle: "", isPicked: pickedCard == nil) {
+                    form.wrappedValue.pickCard(nil)
+                }
+            }
+        }
+        if SecretRouteStore.shared.cards(routeKey).lookAlike {
+            note(SecretVaultL10n.pick("이름으로 구분할 수 없는 저장된 카드는 표시하지 않아요. 그 카드를 쓰려면 직접 입력해 주세요.",
+                                      "Saved cards that look the same by name are not listed. To use one of them, type it here."))
+        }
+    }
+
     @ViewBuilder private var fieldsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             heading(kind == .code ? SecretVaultL10n.pick("코드 입력", "Enter the code") : SecretVaultL10n.pick("이번 한 번만 입력", "Enter once"))
             SecretRequestFields(kind: kind, placeholder: card.placeholder, form: form)
                 .disabled(isLocked || flow.isSending)
                 .opacity(isLocked ? 0.5 : 1)
+            if pickedCard != nil {
+                note(SecretVaultL10n.pick("보안 코드는 금고에 저장되지 않아요. 카드에 적힌 코드를 입력해 주세요.", "The vault does not keep security codes. Type the one on this card."))
+            }
             if OnePasswordReference.looksLikeOne(form.wrappedValue.value), kind == .value || kind == .code {
                 if route.isSealed {
                     note(SecretVaultL10n.notice(.referenceRefused))
@@ -226,6 +261,13 @@ struct SecretRequestSheet: View {
             Task { if await flow.send(VaultChoiceItem(id: reference, name: "1Password", provider: provider), seen: seen) { dismiss() } }
             return
         }
+        if kind == .card, form.wrappedValue.savedCard != nil {
+            guard let pickedCard, let code = form.wrappedValue.card["cvc"] else { return }
+            // Two windows of an iPad share the form, so the other one can change it while this one sends.
+            let seen = route, entry = form.wrappedValue
+            Task { if await flow.send(card: pickedCard, code: code, seen: seen, isStillPicked: { form.wrappedValue == entry }) { dismiss() } }
+            return
+        }
         let submission = form.wrappedValue.submission(kind)
         // After a failed save, the next tap sends without saving only if the person turned the toggle off.
         let name = savesToVault ? SecretRequestForm.vaultName(for: card.label) : nil
@@ -269,25 +311,30 @@ struct SecretRequestSheet: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func row(symbol: String, title: String, subtitle: String, action: @escaping () -> Void) -> some View {
+    /// `isPicked` is for a row that stays selected, and shows its whole title. Two cards can differ in their last digits only.
+    private func row(symbol: String, title: String, subtitle: String, isPicked: Bool? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
                 Image(systemName: symbol).font(.system(size: 15, weight: .medium)).frame(width: 20).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).goatScaledFont(size: 15, weight: .medium).lineLimit(1).truncationMode(.middle)
+                    Text(title).goatScaledFont(size: 15, weight: .medium).lineLimit(isPicked == nil ? 1 : nil).truncationMode(.middle)
+                        .multilineTextAlignment(.leading)
                     if !subtitle.isEmpty {
                         Text(subtitle).goatScaledFont(size: 12).foregroundStyle(palette.foregroundMuted.color).lineLimit(2)
                     }
                 }
                 Spacer(minLength: 0)
+                if let isPicked { Image(systemName: "checkmark").font(.system(size: 14, weight: .semibold)).opacity(isPicked ? 1 : 0).accessibilityHidden(true) }
             }
             .foregroundStyle(palette.foreground.color)
             .padding(.horizontal, 14)
+            .padding(.vertical, isPicked == nil ? 0 : 10)
             .frame(maxWidth: .infinity, minHeight: 52)
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.card.color))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isPicked == true ? .isSelected : [])
         .disabled(isLocked || flow.isSending)
         .opacity(isLocked ? 0.5 : 1)
     }

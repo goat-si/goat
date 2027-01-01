@@ -26,6 +26,8 @@ protocol SecretVaultActionsClient: Sendable {
         threadID: String, requestID: String, submission: InboxSecretSubmission, expectedKind: InboxSecretRequestKind, pin: SecretRoutePin?
     ) async throws
     func answerThreadSecretRequest(threadID: String, requestID: String, choice: VaultChoiceItem, pin: SecretRoutePin?) async throws
+    /// Uses a card of the machine's vault, which keeps no security code.
+    func answerThreadSecretRequest(threadID: String, requestID: String, card: VaultChoiceItem, code: String, pin: SecretRoutePin) async throws
     func createVaultSecret(threadID: String, name: String, marker: String, value: SecretBytes, pin: SecretRoutePin?) async -> VaultSaveResult
     /// The entry that carries `marker`. It throws when the host could not list its entries.
     func findVaultSecret(threadID: String, marker: String, pin: SecretRoutePin?) async throws -> (id: String, name: String)?
@@ -36,6 +38,10 @@ extension SecretVaultActionsClient {
         threadID: String, requestID: String, submission: InboxSecretSubmission, expectedKind: InboxSecretRequestKind,
         ticket: SealedAnswerTicket, pin: SecretRoutePin, willSend: @escaping @MainActor @Sendable () -> Void
     ) async throws { throw SealedAnswerError.notSealed }
+
+    func answerThreadSecretRequest(threadID: String, requestID: String, card: VaultChoiceItem, code: String, pin: SecretRoutePin) async throws {
+        throw GoatCoreError.coreBindingNotAttached(operation: "secret vault")
+    }
 }
 
 extension LiveGoatCoreClient: SecretVaultActionsClient {
@@ -74,11 +80,14 @@ extension LiveGoatCoreClient: SecretVaultActionsClient {
             environmentID: environmentID, method: method, paramsJSON: params, clientRequestID: UUID().uuidString, timeoutMs: 10_000,
             expectedSocketID: pin.socketID
         )
-        let intake = try Self.parseSecretIntake(raw)
+        var intake = try Self.parseSecretIntake(raw)
         capability.remember(targetID)
+        // A card is no answer by reference. The route also stays the same when only the cards change.
+        let (offered, skip) = (intake.choices, intake.skip)
+        if request.kind == "card" { (intake.choices, intake.skip) = (nil, nil) }
         var check = SecretIntakeCheck(
             reply: SecretIntakeCapability.reply(intake, viaHub: viaHub, hub: hub, hubID: hubID), pin: pin, machineName: ownName,
-            choices: intake.choices, skip: intake.skip
+            choices: intake.choices, skip: skip
         )
         if viaHub {
             applySealingRule(to: &check, intake: intake, targetID: targetID, hubID: hubID,
@@ -86,6 +95,7 @@ extension LiveGoatCoreClient: SecretVaultActionsClient {
         } else if intake.route.tier == .directUnpinnedSas {
             applyDirectCheck(to: &check, intake: intake, environmentID: environmentID)
         }
+        if request.kind == "card", !viaHub { check.cards = SavedCards(offered, origin: request.origin) }
         return check
     }
 
@@ -108,7 +118,7 @@ extension LiveGoatCoreClient: SecretVaultActionsClient {
         let meta = offer?["meta"] as? [String: Any]
         let hasChoices = intake["vaultChoices"].map { !($0 is NSNull) } ?? false, hasSkip = intake["vaultSkip"].map { !($0 is NSNull) } ?? false
         let saved = hasChoices || hasSkip
-            ? SecretVaultDetails.parse(["kind": meta?["kind"] ?? "secret", "vaultChoices": intake["vaultChoices"] ?? [], "vaultSkip": intake["vaultSkip"] ?? NSNull()])
+            ? SecretVaultDetails.parse(["kind": "secret", "vaultChoices": intake["vaultChoices"] ?? [], "vaultSkip": intake["vaultSkip"] ?? NSNull()])
             : nil
         return SecretIntake(
             route: route, allowsPhoneVaultSave: details.allowsPhoneVaultSave, fileTtlSeconds: details.fileTtlSeconds,
@@ -130,6 +140,12 @@ extension LiveGoatCoreClient: SecretVaultActionsClient {
     func answerThreadSecretRequest(threadID: String, requestID: String, choice: VaultChoiceItem, pin: SecretRoutePin?) async throws {
         try await sendSecretCall("answer_secret_request", threadID: threadID, fields: [
             "requestId": requestID, "answer": Self.encodeVaultReferenceAnswer(choice),
+        ], namesThread: true, pin: pin)
+    }
+
+    func answerThreadSecretRequest(threadID: String, requestID: String, card: VaultChoiceItem, code: String, pin: SecretRoutePin) async throws {
+        try await sendSecretCall("answer_secret_request", threadID: threadID, fields: [
+            "requestId": requestID, "answer": ["type": "use_saved_card", "vaultItemId": card.id, "cvc": code],
         ], namesThread: true, pin: pin)
     }
 
@@ -223,6 +239,10 @@ extension CutoverGatedGoatCoreClient: SecretVaultActionsClient {
         try await vault().answerThreadSecretRequest(threadID: threadID, requestID: requestID, choice: choice, pin: pin)
     }
 
+    func answerThreadSecretRequest(threadID: String, requestID: String, card: VaultChoiceItem, code: String, pin: SecretRoutePin) async throws {
+        try await vault().answerThreadSecretRequest(threadID: threadID, requestID: requestID, card: card, code: code, pin: pin)
+    }
+
     func createVaultSecret(threadID: String, name: String, marker: String, value: SecretBytes, pin: SecretRoutePin?) async -> VaultSaveResult {
         guard let vault = try? await vault() else { return .refused }
         return await vault.createVaultSecret(threadID: threadID, name: name, marker: marker, value: value, pin: pin)
@@ -264,6 +284,10 @@ extension DeferredLiveGoatCoreClient: SecretVaultActionsClient {
 
     func answerThreadSecretRequest(threadID: String, requestID: String, choice: VaultChoiceItem, pin: SecretRoutePin?) async throws {
         try await vault().answerThreadSecretRequest(threadID: threadID, requestID: requestID, choice: choice, pin: pin)
+    }
+
+    func answerThreadSecretRequest(threadID: String, requestID: String, card: VaultChoiceItem, code: String, pin: SecretRoutePin) async throws {
+        try await vault().answerThreadSecretRequest(threadID: threadID, requestID: requestID, card: card, code: code, pin: pin)
     }
 
     func createVaultSecret(threadID: String, name: String, marker: String, value: SecretBytes, pin: SecretRoutePin?) async -> VaultSaveResult {

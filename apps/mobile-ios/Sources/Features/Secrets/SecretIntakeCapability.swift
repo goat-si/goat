@@ -54,6 +54,37 @@ struct SecretIntakeCheck: Sendable {
     var ticket: SealedAnswerTicket?
     var choices: [VaultChoiceItem]?
     var skip: SecretVaultSkipReason?
+    /// The saved cards that the machine offered over a direct connection. A hub would get the security code before the machine
+    /// behind it refuses the answer.
+    var cards = SavedCards()
+}
+
+/// The saved cards that a person can tell apart by name, for one site.
+struct SavedCards: Sendable, Equatable {
+    /// The longest name the vault of a computer takes.
+    static let maxNameLength = 128
+    var items: [VaultChoiceItem] = []
+    /// Some offered cards look the same, so they are left out and have to be typed.
+    var lookAlike = false
+
+    init() {}
+
+    init(_ choices: [VaultChoiceItem]?, origin: String?) {
+        guard let site = SecretVaultDetails.canonicalOrigin(origin) else { return }
+        let offered = (choices ?? []).filter { $0.provider == VaultChoiceItem.localVault && SecretVaultDetails.canonicalOrigin($0.origin) == site }
+        let looks = Dictionary(grouping: offered) { Self.look($0.name) }
+        items = offered.filter { card in
+            let look = Self.look(card.name)
+            return card.name.utf16.count <= Self.maxNameLength && !look.isEmpty && looks[look]?.count == 1
+        }
+        lookAlike = items.count < offered.count
+    }
+
+    private static func look(_ name: String) -> String {
+        // The blank braille pattern draws nothing, but Unicode does not count it as ignorable.
+        let drawn = name.unicodeScalars.filter { !$0.properties.isDefaultIgnorableCodePoint && $0 != "\u{2800}" }
+        return String(String.UnicodeScalarView(drawn)).precomposedStringWithCompatibilityMapping.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
 }
 
 /// Which machines report connections (`host_status.secretIntake`). A machine that did once must keep doing so:
