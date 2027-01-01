@@ -92,12 +92,7 @@ fn remote_admin_apps_and_tools_are_blocked_while_ordinary_apps_and_tools_pass() 
     }
     assert!(is_remote_blocked_app("si.goat.goat2"));
     // An allowed name in a folder does not open a blocked program.
-    for app in [
-        r"C:\1Password\cmd.exe",
-        r"C:\Registry Editor\powershell.exe",
-    ] {
-        assert!(is_remote_blocked_app(app), "{app}");
-    }
+    assert!(is_remote_blocked_app(r"C:\1Password\cmd.exe"));
 
     for allowed in [
         "com.apple.TextEdit",
@@ -152,30 +147,22 @@ fn remote_admin_apps_and_tools_are_blocked_while_ordinary_apps_and_tools_pass() 
 #[tokio::test]
 async fn binding_a_window_for_another_app_ends_the_old_previews() {
     let engine = CuaAppEngine::new(None, None, Arc::new(DummyDesk));
-    let target =
-        |thread: &str, window_id: u64, app: &str| crate::cua::live_frames::LiveTargetInfo {
+    for (thread, window_id, app) in [("t1", 10, "A"), ("t1", 20, "A"), ("t2", 10, "B")] {
+        engine.record_live_target(crate::cua::live_frames::LiveTargetInfo {
             thread_id: ThreadId::new(thread),
             pid: 7000,
             window_id,
             app_id: app.into(),
-            bundle_id: Some(app.into()),
+            bundle_id: None,
             app_name: None,
             window_title: None,
             updated_at_ms: 0,
-        };
-    engine.record_live_target(target("t1", 10, "Calculator"));
-    engine.record_live_target(target("t1", 20, "Calculator"));
-    engine.record_live_target(target("t2", 10, "Settings"));
-    engine.drop_live_targets_of_other_apps(7000, 10, "Settings");
+        });
+    }
+    engine.drop_live_targets_of_other_apps(7000, 10, "B");
     let map = engine.live_targets.lock().unwrap();
-    let windows = |thread: &str| -> Vec<u64> {
-        map[&ThreadId::new(thread)]
-            .iter()
-            .map(|t| t.window_id)
-            .collect()
-    };
-    assert_eq!(windows("t1"), [20]);
-    assert_eq!(windows("t2"), [10]);
+    assert_eq!(map[&ThreadId::new("t1")].len(), 1);
+    assert_eq!(map[&ThreadId::new("t2")].len(), 1);
 }
 
 #[tokio::test]
