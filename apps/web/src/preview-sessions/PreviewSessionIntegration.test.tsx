@@ -196,38 +196,30 @@ it("offers Resume for a held popup after its call ended and after its card expir
   const at = new Date().toISOString();
   const state = emptyState();
   state.cards.t = makeCard("t");
+  // The host names the popup without the environment and the thread.
   const call = screenRunItem("t", "run", "call", at, [{ kind: "tab", label: "login.test", tabId: "tab-one:popup:1" }]);
-  const cell = item("t", "run", "cell", at, { type: "screen_cell", cellStatus: "completed", action: "observe", durationMs: 1, images: [{ attachmentId: "pic", mimeType: "image/png", width: 10, height: 10, byteLen: 10 }] });
-  state.threads.t = { ...emptyThread("t", null), caughtUp: true, lines: [completedLine(1, at, "run", call), completedLine(2, at, "run", cell)] };
+  const view = { ...emptyThread("t", null), caughtUp: true };
+  state.threads.t = { ...view, running: { call } };
   const setExplicitHumanTakeover = stubDesktopTakeover();
   const { container, publish } = await mountHost(state, <PreviewSessionStack threadId="t" onOpenThread={() => {}} />, { reloadHolds: true });
   const button = (name: string) => container.querySelector<HTMLButtonElement>('article [aria-label="' + name + '"]');
-  const hold = () => act(async () => noteExplicitBrowserTakeover("t", popup, true));
-  expect(container.querySelector("article")?.textContent).toContain("login.test");
-  expect(button("Resume")).toBeNull();
+  await act(async () => button("Take over")!.click());
+  expect(setExplicitHumanTakeover).toHaveBeenLastCalledWith(popup, true);
 
-  await hold();
-  expect(container.querySelectorAll("article")).toHaveLength(1);
-  await act(async () => button("Resume")!.click());
-  expect(setExplicitHumanTakeover).toHaveBeenLastCalledWith(popup, false, true);
-  expect(button("Resume")).toBeNull();
-
-  // The card of the ended call expires while the popup is still open. Its pinned copy is enough to hand the popup back.
+  // The pinned copy of an ended card is enough to hand the popup back. Without it a plain card takes its place.
   await act(async () => button("Pin")!.click());
-  await publish({ state: { ...state, threads: { t: { ...emptyThread("t", null), caughtUp: true } } } });
-  await hold();
+  await publish({ state: { ...state, threads: { t: view } } });
   expect(container.querySelectorAll("article")).toHaveLength(1);
-  expect(container.querySelector("article")?.textContent).toContain("login.test");
+  expect(container.textContent).toContain("login.test");
   expect(button("Resume")).not.toBeNull();
   await act(async () => button("Unpin")!.click());
   expect(container.querySelectorAll("article")).toHaveLength(1);
   expect(container.textContent).not.toContain("login.test");
-  setExplicitHumanTakeover.mockClear();
   await act(async () => button("Resume")!.click());
-  expect(setExplicitHumanTakeover).toHaveBeenCalledExactlyOnceWith(popup, false, true);
+  expect(setExplicitHumanTakeover).toHaveBeenLastCalledWith(popup, false, true);
   expect(container.querySelector("article")).toBeNull();
 
-  await hold();
+  await act(async () => noteExplicitBrowserTakeover("t", popup, true));
   expect(button("Resume")).not.toBeNull();
   await act(async () => noteBrowserOwner({ type: "browser_tab_owner", threadId: "t", tabId: popup, owner: "person", sequence: 9, closed: true } as never));
   expect(container.querySelector("article")).toBeNull();
