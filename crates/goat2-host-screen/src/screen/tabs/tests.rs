@@ -4390,7 +4390,11 @@ fn chrome_access_refusal_says_nothing_was_sent() {
     assert_eq!(body["error"]["code"], "chrome_access_refused");
     assert_eq!(body["error"]["effectStarted"], false);
     assert_eq!(body["error"]["nothingSent"], true);
-    assert!(body["error"]["nextStep"].as_str().is_some());
+    let step = body["error"]["nextStep"].as_str().unwrap();
+    for cause in ["stopped", "archived", "shared bot", "engine: \"builtin\""] {
+        assert!(step.contains(cause), "{step}");
+    }
+    assert!(!step.contains("owner"), "{step}");
 }
 
 fn monitor_tab_cancellation(
