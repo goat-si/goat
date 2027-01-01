@@ -15,7 +15,7 @@ import { openGoat2BrowserTab } from "../previewStateStore.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { useAgentBrowserSessions } from "./agentBrowserSessions.ts";
-import { reloadPersonHoldsForTests, usePersonHeldBrowserTabs } from "../browser/personHold.ts";
+import { noteExplicitBrowserTakeover, reloadPersonHoldsForTests, usePersonHeldBrowserTabs } from "../browser/personHold.ts";
 import { toastManager } from "../components/ui/toast";
 import { resetDeviceStateStoreForTests } from "../state/device.ts";
 
@@ -181,8 +181,13 @@ it("renders host sessions, stops each surface without killing the thread, and ta
 
   await publish({ computerUseState: { emergencyStopped: true } });
   expect(container.textContent).toContain("Paused, you’re in control");
+  const heldTab = JSON.stringify([GOAT2_ENVIRONMENT_ID, "app-thread", null, "tab-two"]);
+  await act(async () => noteExplicitBrowserTakeover("app-thread", heldTab, true));
   await act(async () => app.querySelector<HTMLButtonElement>('[aria-label="Resume"]')!.click());
   expect(client.resumeComputerUse).toHaveBeenCalledOnce();
+  // The takeover of a browser tab in the same thread ends, but the person did not hand that tab back.
+  expect(usePersonHeldBrowserTabs.getState().explicitTakeovers[heldTab]).toBeUndefined();
+  expect(setExplicitHumanTakeover).toHaveBeenLastCalledWith(heldTab, false);
 });
 
 it("expires completed targets after 60 seconds, isolates runs, and preserves their latest image while another cell runs", () => {

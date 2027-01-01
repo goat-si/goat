@@ -7,9 +7,9 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { deriveThread } from "../host/store.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
 import {
-  clearDesktopExplicitHumanTakeover,
   explicitTakeoverTabIdsForThread,
   noteExplicitBrowserTakeover,
+  setDesktopExplicitHumanTakeover,
 } from "../browser/personHold.ts";
 import {
   deviceAndroidResume,
@@ -212,7 +212,7 @@ export function usePreviewCardControls({
       for (const tabId of explicitTakeoverTabIdsForThread(targetThreadId)) {
         noteExplicitBrowserTakeover(targetThreadId, tabId, false);
         if (isRealRuntimeTabId(tabId)) {
-          void clearDesktopExplicitHumanTakeover(tabId, reportResumeError);
+          void setDesktopExplicitHumanTakeover(tabId, false, reportResumeError);
         }
       }
     }
