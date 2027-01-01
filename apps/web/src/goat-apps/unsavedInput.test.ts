@@ -47,6 +47,13 @@ it("takes what an agent does in the page itself for a call, until the person com
   input.stepStarts();
   input.stepEnds();
   expect([at - Date.now(), last], "and every step is over").toEqual([2_500, "open"]);
+  await vi.advanceTimersByTimeAsync(1_000);
+  input.personActs();
+  input.input(true);
+  await vi.advanceTimersByTimeAsync(900);
+  input.write("doc", Promise.resolve({ ok: true }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(unsaved, "the words of the person are stored, soon after the agent's step").toBe("no");
 });
 
 it("says until when the last change may still have to be stored", async () => {

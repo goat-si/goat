@@ -65,6 +65,8 @@ export function clipToWindow(rect: AppPagePlace["rect"], zoom: number, size: { r
   return right > left && bottom > top ? { x: left, y: top, width: right - left, height: bottom - top } : null;
 }
 
+/** The longest that a page counts as busy with one step of an agent. */
+const STEP_MS = 16_000;
 /** How long after the person's Tab the page can say that it has left the app. */
 const TAB_TAKES_MS = 1_000;
 
@@ -231,16 +233,18 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
   };
   /** One after the other, or the tab of one page could close that of the next. */
   let binding = Promise.resolve();
-  const bind = ({ tabId }: Page) => (tabId === null ? binding : (binding = binding.then(() => bindLatest(tabId)).catch(failed("finding the page for agents"))));
+  const bind = ({ tabId }: Page) => {
+    if (tabId !== null) binding = binding.then(() => bindLatest(tabId)).catch(failed("finding the page for agents"));
+  };
   const finish = (page: Page, finishing: boolean) => {
     page.finishing = finishing;
-    void bind(page);
+    bind(page);
   };
   const end = (page: Page) => {
     hide(page);
     if (hasKeyboard(deps, page)) page.owner.focus();
     pages.delete(page.key);
-    void bind(page);
+    bind(page);
     byContents.delete(page.contentsId);
     const win = page.owner.isDestroyed() ? null : deps.windowOf(page.owner);
     win?.contentView.removeChildView(page.view);
@@ -290,7 +294,7 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     await contents.loadURL(page.shell).catch((error: unknown) => deps.log("app page did not load: " + String(error)));
     const isOpen = () => pages.get(key) === page;
     page.loaded = true;
-    if (isOpen()) await bind(page);
+    if (isOpen()) bind(page);
     return isOpen();
   };
 
@@ -334,7 +338,15 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     if (!page) return undefined;
     page.isAgents = true;
     tell(page, { page: page.request.page, type: "stepStarts" });
-    return () => tell(page, { page: page.request.page, type: "stepEnds" });
+    const ends = () => {
+      clearTimeout(late);
+      if (!isOver) tell(page, { page: page.request.page, type: "stepEnds" });
+      isOver = true;
+    };
+    let isOver = false;
+    // A page that hangs may never answer, and no limit could end it while an agent is at work there.
+    const late = setTimeout(ends, STEP_MS);
+    return ends;
   };
   return { stepStarts };
 }

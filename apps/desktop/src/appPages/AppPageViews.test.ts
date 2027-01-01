@@ -54,7 +54,12 @@ async function setup() {
     session, ipcMain, applicationUrl: "goat2://app/", preload: "/preload.cjs", makeView: () => view, windowOf: () => win,
     trustedInvoke: (event: { sender: unknown }) => event.sender === owner, manage: () => manage, log: () => {},
   } as unknown as Parameters<typeof createAppPageViews>[0]);
-  const open = (sender: Contents, request: object = REQUEST) => ipcMain.handlers.get(APP_PAGE_OPEN)!({ sender }, request);
+  const open = async (sender: Contents, request: object = REQUEST) => {
+    const isOpen = await ipcMain.handlers.get(APP_PAGE_OPEN)!({ sender }, request);
+    // The page is there before its agent has it.
+    await new Promise(setImmediate);
+    return isOpen;
+  };
   const place = (free: boolean, sender = owner, keyboard = false) => ipcMain.emit(APP_PAGE_PLACE, { sender }, { page: REQUEST.page, rect: RECT, free, keyboard });
   const loads = (details: object) => {
     let cancelled: unknown;

@@ -131,6 +131,23 @@ newer, and closing the panel left the person without a place to type. The questi
 unsaved work is lost, did not find a page in a view, and does now. To be tried by hand: a screen reader that goes straight from the
 message into the app may be sent back.
 
+**A page that ends stores its last change first.** #8321 gave that to iframes, and the views have it with the merge of Batch #29, since both
+share the bridge and the life of a page. A page that only finishes is out of sight, has no keyboard and is given no step of an agent
+(`app_page_closing`). Who opens the app again in that time gets the same page. The cases of #8321 passed 11 of 11 with views, and two
+wait for a newer GOAT Canvas.
+
+The review of that, at `6297ba98c76`, found no P0 or P1, three P2 and two P3. It had no finding about going back into an app. The P2 are
+fixed. A step that sets a slider or chooses from a list by script told the page nothing, so its change could be lost when the app was
+closed right after it. What an agent typed counted as words of the person, and its own close was refused. And with two windows on one
+thread the agent could go on in the page that finished. Main now tells GOAT's window when such a step starts and ends, and the step counts
+like a call of a tool. GOAT's window tells main which page finishes, and the agent gets the other one. Without these words of main, the
+new case for it fails: the agent's close is refused. The loss itself and the two windows were not tried in a real window.
+
+The look at these fixes, at `83967aea02`, found no P0 or P1, one P2 and three P3. The P2 came with the fix: words that the person typed
+soon after an agent's step stayed marked as not stored. That is fixed, and so are a page that waited for the agent's tab of another one,
+and a step without an end in an app that hangs. The third P3 is open below. One P3 of the look before is in goat2 itself: when the word
+that a page goes on after all does not reach the host, the host goes on refusing calls to it.
+
 Playwright makes every page say that it has the focus. The cases about the keyboard turn that off.
 
 ## For people who write apps
@@ -149,11 +166,9 @@ Ctrl/Cmd+L belong to the app.
 - Touch and pen are untested. Main looks for the mouse and the keys of the person only.
 - With a web server for development (`GOAT2_WEB_URL`) the views do not load.
 - Whether a select box or a file field that an agent presses opens a menu of the system, which could take the keyboard.
-
-- A page has to live on for a few seconds after it was closed or left, until its writes are quiet. Today an edit that Canvas answered with
-  ok is lost when its page ends at once. That was measured with an iframe, and nothing in a view prevents it. The fix for iframes is built in another
-  lane. Main ends a view in `end` in `AppPageViews.ts`, and has to wait for the same signal there. The wait needs a limit, and such a page
-  is hidden, reaches no agent and has no keyboard.
+- Right after a page opened, the keys of an agent reach the app only once it clicked there or chose a field.
+- Text that the person enters without a key or a press in the page, such as dictation or Edit > Paste, counts as the agent's when it
+  arrives during a step of an agent or up to 250 ms after it. An app that never stores it can then end without a question.
 
 Measured from the answer until the store has the edit, with GOAT Canvas on Linux: 0.9 s in an iframe on screen, 1.8 to 1.9 s in an iframe
 out of sight, and 0.89 to 1.02 s in a view out of sight.
@@ -188,6 +203,8 @@ GOAT2_E2E_DESKTOP=1 pnpm exec playwright test -c playwright.goat-apps-real.confi
 GOAT2_E2E_WINDOW=electron GOAT2_E2E_VIEWS=1 pnpm exec playwright test -c playwright.goat-apps-real.config.ts goat-apps-threads
 # C. The same with iframes, to compare
 GOAT2_E2E_WINDOW=electron pnpm exec playwright test -c playwright.goat-apps-real.config.ts goat-apps-threads
+# D. What an app stores before its page ends, with the views
+GOAT2_E2E_WINDOW=electron GOAT2_E2E_VIEWS=1 pnpm exec playwright test -c playwright.goat-apps-real.config.ts goat-apps-stored
 ```
 
 | Run | It proves |
@@ -196,6 +213,8 @@ GOAT2_E2E_WINDOW=electron pnpm exec playwright test -c playwright.goat-apps-real
 | A | A press or a key of the person in the app ends the agent's work there. So does the app's switch for agents. |
 | A | Whatever GOAT draws over the app hides it. The person's typing goes on behind a notice, and a dialog gets the keyboard. |
 | A | Two batches that one agent sends at once do not mix. A download leaves no file, neither from a press in the app nor past its sandbox. A session without the rules of app pages writes one. |
+| A | A page that was closed refuses the next step of its agent, and is the same page when the agent opens it again. An agent that closes the app right after its own step is not refused, and its change is stored. |
+| D | An edit that was answered with ok is kept when the agent or the person closes the app, the person leaves, or GOAT quits. |
 | B | An app that grabs the focus all the time gets no key that was meant for GOAT. The keys go where the person pressed last, also with Tab. |
 | B | A page keeps its unsaved text when the person goes elsewhere and when the window loses its connection twice. |
 | B | Two threads and the person change one design at once, and all pages and the stored design have every change. |

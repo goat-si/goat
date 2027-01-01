@@ -26,7 +26,8 @@ export class UnsavedInput {
   private calls = 0;
   private lastCall = -Infinity;
   private steps = 0;
-  private lastStep = -Infinity;
+  /** When an agent last acted in the page itself. Infinity: it does now. The person who comes in between ends it. */
+  private stepAt = -Infinity;
   /** Keys whose last write was refused, and whether it was an agent's. */
   private readonly failed = new Map<string, boolean>();
   private reported: Unsaved = "no";
@@ -52,14 +53,14 @@ export class UnsavedInput {
   private waits(ms: number, changed = false): void {
     if (changed) this.changes += 1;
     this.storedBy = Math.max(this.storedBy, Date.now() + ms);
-    this.settles(this.calls > 0 || this.writes > 0 ? Infinity : this.storedBy,
-      this.failed.size > 0 ? "refused" : this.calls === 0 && this.slow === 0 && this.stored === this.changes ? "stored" : "open");
+    this.settles(this.calls > 0 || this.steps > 0 || this.writes > 0 ? Infinity : this.storedBy,
+      this.failed.size > 0 ? "refused" : this.calls === 0 && this.steps === 0 && this.slow === 0 && this.stored === this.changes ? "stored" : "open");
   }
 
   /** `changed`: typed, pasted, dropped or dragged, and not only pressed. */
   input(changed: boolean): void {
     if (changed) this.waits(STORES_WITHIN_MS, true);
-    if (this.steps > 0 || Date.now() - this.lastStep < AFTER_STEP_MS) return;
+    if (Date.now() - this.stepAt < AFTER_STEP_MS) return;
     this.presses += 1;
     if (changed) this.changedAt = this.presses;
     this.tell(true);
@@ -68,20 +69,18 @@ export class UnsavedInput {
   /** An agent uses the mouse and the keyboard in the page itself. Until the person comes in between, what arrives is not theirs. */
   stepStarts(): void {
     this.steps += 1;
-    this.callStarts();
+    this.stepAt = Infinity;
+    this.waits(0, true);
   }
 
   stepEnds(): void {
-    if (this.steps > 0) {
-      this.steps -= 1;
-      this.lastStep = Date.now();
-    }
-    this.callEnds();
+    this.steps -= 1;
+    if (this.steps === 0 && this.stepAt === Infinity) this.stepAt = Date.now();
+    this.waits(STORES_WITHIN_MS, true);
   }
 
   personActs(): void {
-    this.steps = 0;
-    this.lastStep = -Infinity;
+    this.stepAt = -Infinity;
   }
 
   callStarts(): void {
@@ -96,7 +95,7 @@ export class UnsavedInput {
   }
 
   write(key: string, answer: Promise<{ readonly ok: boolean; readonly code?: string | undefined; readonly conflictKey?: string | undefined }>): void {
-    const isOfAgent = this.calls > 0 || Date.now() - this.lastCall < AFTER_CALL_MS;
+    const isOfAgent = this.calls > 0 || Date.now() - Math.max(this.lastCall, this.stepAt) < AFTER_CALL_MS;
     const upTo = isOfAgent ? 0 : this.presses;
     const { changes } = this;
     this.writes += 1;

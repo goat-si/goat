@@ -270,6 +270,7 @@ test("agents work in the page of an app while the person types, and the person g
     await expect.poll(tries, "the session stops the one that gets past it").toEqual({ app: 1, plain: 1 });
 
     // A page that was closed only stores what was done in it last. Its agent stops there, and gets the same page when it opens it again.
+    await expect.poll(() => cell(a, 'return "let in";'), { intervals: [500] }).toContain("let in");
     const closing = await atWork(a, ofA!, "mousedown");
     await page.locator("[data-right-panel-tab]", { hasText: CANVAS.name }).locator('button[aria-label^="Close"]').click();
     expect(await closing.answer).toContain("app_page_closing");
@@ -279,11 +280,12 @@ test("agents work in the page of an app while the person types, and the person g
     expect(ofA!.isDetached(), "the page goes on").toBe(false);
     expect(await cell(a, "await t.observe(); await t.click({ x: 8, y: 320 });")).toMatch(/status\W+completed/);
 
-    // An agent that closes the app right after its own step loses nothing of it. A script that sets a slider tells the page
-    // nothing, and what the agent typed is no word of the person, which would keep the app open.
+    // An agent that closes the app right after its own step loses nothing of it, here in the page where the person never typed.
+    // A script that sets a slider tells the page nothing, and what the agent typed is no word of the person, which would keep
+    // the app open.
     const close = { path: "goat_apps.manage", args: { action: "close", args: { appId: CANVAS.id }, clientRequestId: "" } };
-    for (const [type, step, value] of [["range", 'await t.setValue("#late", "7");', "7"], ["text", 'await t.click({ x: 120, y: 120 }); await t.type("늦게");', "늦게"]] as const) {
-      const frame = type === "range" ? ofA! : (await pagesOf(app, 3)).at(-1)!;
+    for (const [type, step, value] of [["range", String.raw`await t.setValue(Number(/\[(\d+)\] slider/.exec(JSON.stringify(seen))[1]), "7");`, "7"], ["text", 'await t.click({ x: 120, y: 120 }); await t.type("늦게");', "늦게"]] as const) {
+      const frame = type === "range" ? ofB! : (await pagesOf(app, 3)).at(-1)!;
       await frame.evaluate((kind) => {
         const late = document.createElement("input");
         late.id = "late";
@@ -292,16 +294,16 @@ test("agents work in the page of an app while the person types, and the person g
         late.addEventListener("input", () => { setTimeout(() => void window.goat.storage.set("late-" + kind, late.value, {}), 900); });
         document.body.append(late);
       }, type);
-      const [did, closed] = await rig.tell(a, [cellCall("await t.observe(); " + step), { ...close, args: { ...close.args, clientRequestId: randomUUID() } }]);
+      const [did, closed] = await rig.tell(b, [cellCall("const seen = await t.observe(); " + step), { ...close, args: { ...close.args, clientRequestId: randomUUID() } }]);
       expect(did!.text, type).toMatch(/status\W+completed/);
       expect(closed!.ok, type + ": " + closed!.text).toBe(true);
-      await expect.poll(async () => (await stored(ofB!, "late-" + type))?.value, type).toBe(value);
+      await expect.poll(async () => (await stored(mine!, "late-" + type))?.value, type).toBe(value);
       await pagesOf(app, 2);
-      expect(await cell(a, 'return "let in";')).toContain("let in");
+      expect(await cell(b, 'return "let in";')).toContain("let in");
     }
 
     // The switch of the app for agents ends a batch in the middle, and lets nobody in again.
-    const switched = await atWork(b, ofB!);
+    const switched = await atWork(b, (await pagesOf(app, 3)).at(-1)!, "mousedown");
     await rig.rpc("set_permissions", { appId: CANVAS.id, permissions: { localAgent: false, bots: false } });
     expect(await switched.answer).toContain("app_not_available");
     expect(await cell(b, "return 1;")).toContain("app_not_available");
