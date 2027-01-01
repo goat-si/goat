@@ -74,9 +74,11 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
   - When the list scrolls inside a box, pass the box as `in: "#results"`.
   - It stops at `maxRows` (default 200, at most 1000) or `maxScrolls` (default 10, at most 30), or when nothing new shows within `waitMs`
     (default 2000, at most 4000) after a scroll. `stopped` names the reason. After `max_rows`, `max_scrolls`, `time` or `max_calls` there can be more.
-    `no_new_rows` is the end of the list. `not_scrolled` means that the page did not move although it could, because something else took the scroll.
+    `no_new_rows` means that the list was at its end and nothing came within `waitMs`. `not_scrolled` means that the page did not move although it could, because something else took the scroll.
     `row_too_long` is a row over the limits of `extract`. Any other value is the code of an error, such as a person taking the tab.
     The rows read until then are returned.
+  - `incomplete: true` means that rows in view were still empty, or all said the same, when `waitMs` was over. Rows can be missing then. Start
+    again with a higher `waitMs`.
   - To go on, also in a later cell, pass the result back with higher limits: `tab.collect({ ..., maxRows: 400, from: earlier })`.
   - It does not click "Load more" or "Next".
 

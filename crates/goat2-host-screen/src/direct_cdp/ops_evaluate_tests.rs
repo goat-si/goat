@@ -62,6 +62,8 @@ async fn evaluate_runs_in_the_page_and_redacts_secrets() {
     assert!(!has(token) && has("Cookie: [REDACTED]"), "{rows}");
     // A known secret is hidden as the page writes it.
     assert_eq!(rows[2][1][0], "[REDACTED]", "{rows}");
+    let list = json!({"rows": "li", "maxRows": 2, "maxChars": 9000, "fields": [], "list": {"known": 0, "print": "", "before": null, "waitMs": 500}});
+    assert_eq!(result(&format!("{extract}({list})")).await[1], true);
     // Reading cookies is refused before anything runs.
     for cookies in ["document.cookie", "window['cookieStore']"] {
         let read = json!({"op": "evaluate", "tabRef": tab, "expression": cookies});

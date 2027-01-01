@@ -30,7 +30,7 @@ const __readRows = async (call, what, fields, limits) => {
   // Desktop refuses a longer one without naming the reason.
   if (expression.length > 16384) throw __locatorProblem('The selectors of ' + what + ' are too long');
   const answer = await call('tab_evaluate', { expression });
-  const [status, more, total, read, place, from, print] = answer && Array.isArray(answer.result) ? answer.result : [];
+  const [status, more, total, read, place, from, , print] = answer && Array.isArray(answer.result) ? answer.result : [];
   if (status === 'invalid_selector') throw __locatorProblem(what + ' got an invalid CSS selector');
   const whole = status === 'ok' && answer.truncated !== true && Array.isArray(read) &&
     read.every((row) => Array.isArray(row) && Array.isArray(row[0]) && Array.isArray(row[1]) && typeof row[2] === 'string');
@@ -74,17 +74,17 @@ const __collectOptions = (tab, given) => {
   if (!from || !Array.isArray(from.rows) || from.rows.length > 1000 || !from.rows.every((row) => row && typeof row === 'object'))
     throw __locatorProblem('from is what an earlier collect returned');
   return {
-    rows: options.rows, fields, key, list, waitMs, known: from.rows, withheld: Number.isInteger(from.withheld) ? from.withheld : 0,
-    maxRows: __extractLimit('maxRows', options.maxRows ?? 200, 1000), maxScrolls: __extractLimit('maxScrolls', options.maxScrolls ?? 10, 30),
+    rows: options.rows, fields, key, list, waitMs, known: from.rows, incomplete: from.incomplete === true, withheld: Number.isInteger(from.withheld) ? from.withheld : 0,
+    maxRows: Math.max(from.rows.length, __extractLimit('maxRows', options.maxRows ?? 200, 1000)), maxScrolls: __extractLimit('maxScrolls', options.maxScrolls ?? 10, 30),
   };
 };
 // A cell has 64 calls, and the rest of it needs some.
 const __callsRunOut = () => __goatBudgetState()[5] <= 10;
 // The rows of a list found so far. A row counts once, by its key or by all its fields.
-const __rowList = (call, { rows, fields, key, maxRows }) => {
+const __rowList = (call, { rows, fields, key, maxRows, list: box, incomplete }) => {
   const whole = (row) => __safeStringify(fields.map(({ name }) => row[name] ?? null));
   const sign = (row) => (key === undefined || (row[key] ?? null) === null ? whole(row) : __safeStringify(row[key]));
-  const list = { found: new Map(), stuck: false, place: [], known: 0, print: '', scrolls: 0 };
+  const list = { found: new Map(), stuck: false, place: [], known: 0, print: '', scrolls: 0, incomplete };
   // With a key, a later look at a row replaces an earlier one, which may have been half loaded.
   list.add = (item) => {
     // A row without anything is a spacer.
@@ -95,8 +95,10 @@ const __rowList = (call, { rows, fields, key, maxRows }) => {
   // Waits in the page until rows come or the list has moved, and reads what is new. A list that changed is read from its start.
   list.read = async (before, waitMs) => {
     for (let wait = waitMs; ; wait = 0) {
-      const got = await __readRows(call, 'collect', fields, { rows, maxRows: 200, maxChars: 48000, list: { known: list.known, print: list.print, before, waitMs: wait } });
+      const got = await __readRows(call, 'collect', fields, { rows, maxRows: 200, maxChars: 48000, list: { known: list.known, print: list.print, before, waitMs: wait, box } });
       got.rows.forEach(list.add);
+      // The time was over and rows in view were still loading.
+      if (wait > 0 && got.place[5] === true) list.incomplete = true;
       Object.assign(list, { known: (Number(got.from) || 0) + got.rows.length, print: String(got.print), place: got.place, stuck: got.more && got.rows.length === 0 });
       if (!got.more || list.stuck || list.found.size >= maxRows || __callsRunOut()) return;
     }
@@ -155,5 +157,5 @@ const __collectRows = async (tab, call, act, given) => {
   }
   const kept = Array.from(list.found.values());
   const withheld = options.withheld + (__withheldIn(kept).withheld ?? 0);
-  return { rows: kept.map(({ row }) => row), stopped, scrolls: list.scrolls, ...(withheld > 0 ? { withheld } : {}) };
+  return { rows: kept.map(({ row }) => row), stopped, scrolls: list.scrolls, ...(list.incomplete ? { incomplete: true } : {}), ...(withheld > 0 ? { withheld } : {}) };
 };

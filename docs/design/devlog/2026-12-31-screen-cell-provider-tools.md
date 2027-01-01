@@ -164,7 +164,10 @@ Collecting rows (tenth pull request):
 - The script answers with a print of the text and links of all rows it has read. When it no longer fits, the list changed and is read from
   its start. A first version looked at the last known row only, and lost rows of lists that reuse a fixed set of elements.
 - Whether a list ended is told by the scroll position. The first version took the place of the last row for it and stopped too early.
-- Rows without text or picture do not count as the last row. A table that shows a part of its rows has an empty one as high as the rest.
+- Only rows that follow each other count for the scroll. A table that shows a part of its rows has an empty one as high as the rest, and
+  can have one with a total below it.
+- Many tables draw empty rows, or rows that say Loading, and fill them a second later. A version scrolled past them and called it the end.
+  The script now waits for them, and `incomplete` says when they did not come in time.
 - The script waits in the page for new rows, so a scroll takes two of the 64 calls of a cell.
 - An error after the first rows ends the read and is named in `stopped`. The rows are kept.
 - The pause between writes has no smaller value for this, as once planned: it does not count scrolls.

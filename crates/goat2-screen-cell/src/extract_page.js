@@ -74,11 +74,12 @@
   };
   if (!spec.list) return readFrom(shownRows(), 0);
   // A list that scrolls. Its rows can change at any time, so the text and links of all rows before a place make a print.
-  const { known, print, before, waitMs } = spec.list;
+  const { known, print, before, waitMs, box: boxSelector } = spec.list;
   const printOf = (rows) => {
     let [a, b] = [5381, 52711];
     for (const row of rows) {
-      const links = Array.from(row.querySelectorAll('a[href], img'), (el) => (el.href ?? el.currentSrc) + el.getAttribute('alt'));
+      const links = [row, ...row.querySelectorAll('a[href], img, [aria-label], [title]')]
+        .map((el) => [el.href, el.currentSrc, ...['alt', 'aria-label', 'title'].map((key) => el.getAttribute(key))].join(' '));
       for (const char of [row.textContent, ...links, '\n'].join('\n')) [a, b] = [(a * 33 ^ char.codePointAt(0)) | 0, (b * 31 + char.codePointAt(0)) | 0];
     }
     // Letters, because masks take digits for a part of a secret.
@@ -86,21 +87,46 @@
   };
   const scrolls = (el) => el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(el).overflowY);
   const root = document.scrollingElement ?? document.documentElement;
-  const placeOf = (shown) => {
-    // A spacer row holds the room of rows that are not there.
-    const last = shown.findLast((row) => row.textContent.trim() !== '' || row.querySelector('img, svg, video, canvas, input')) ?? shown.at(-1);
-    let list = last?.parentElement;
-    while (list && list !== document.body && !scrolls(list)) list = list.parentElement;
-    const inner = Boolean(list) && list !== document.body && list !== document.documentElement;
-    const scroller = inner ? list : document.body.scrollTop > 0 ? document.body : root;
-    const bottom = inner ? list.getBoundingClientRect().top + list.clientTop + list.clientHeight : innerHeight;
+  const isFilled = (row) => row.textContent.trim() !== '' || row.querySelector('img, svg, video, canvas, input') !== null;
+  const boxOf = (row) => {
     const inside = document.createRange();
-    if (last) inside.selectNodeContents(last);
-    const box = (last?.getClientRects().length > 0 ? last : inside).getBoundingClientRect();
+    inside.selectNodeContents(row);
+    return (row.getClientRects().length > 0 ? row : inside).getBoundingClientRect();
+  };
+  const scrollerOf = (row) => {
+    const named = boxSelector ? document.querySelector(boxSelector) : null;
+    if (named) return named;
+    let list = row?.parentElement;
+    while (list && list !== document.body && !scrolls(list)) list = list.parentElement;
+    if (list && list !== document.body && list !== document.documentElement) return list;
+    return document.body.scrollTop > 0 ? document.body : root;
+  };
+  const placeOf = (shown) => {
+    const filled = shown.filter(isFilled);
+    const scroller = scrollerOf(filled.at(-1) ?? shown.at(-1));
+    const inner = scroller !== root && scroller !== document.body;
+    const start = inner ? scroller.getBoundingClientRect().top + scroller.clientTop : 0;
+    const height = inner ? scroller.clientHeight : innerHeight;
+    const edge = start + height;
+    const inView = shown.map((row) => ({ row, box: boxOf(row) })).filter(({ box }) => box.bottom > start + 1 && box.top < edge - 1);
+    const boxes = filled.map(boxOf).sort((a, b) => a.bottom - b.bottom);
+    // How far the rows go on below the edge. After a gap the rows between can be missing, as above the last row of a table that
+    // shows a part of its rows. A list that starts below the edge has none there.
+    let reach = inView.length === 0 && boxes.length > 0 ? Math.max(edge, boxes[0].top) : edge;
+    for (const box of boxes) {
+      if (box.top - reach > height / 2) break;
+      reach = Math.max(reach, box.bottom);
+    }
+    // Rows in view that are empty, or that all say the same, are still loading. An empty row of another height is a spacer.
+    const heights = inView.map(({ box }) => box.height).sort((a, b) => a - b);
+    const usual = heights[Math.floor(heights.length / 2)];
+    const empty = inView.some(({ row, box }) => !isFilled(row) && box.height > usual / 2 && box.height < usual * 2);
+    const texts = inView.map(({ row }) => row.textContent.trim());
+    const loading = empty || (texts.length > 1 && texts.at(-1) !== '' && texts.at(-1) === texts.at(-2));
     // Not named top: the host takes that for the window and refuses the script.
     const offset = scroller.scrollTop;
-    return { below: last ? Math.round(box.bottom - bottom) : 0, height: inner ? list.clientHeight : innerHeight, inner, offset: Math.round(offset),
-      room: scroller.scrollHeight - scroller.clientHeight - offset > 1 };
+    return { below: Math.round(reach - edge), height, inner, offset: Math.round(offset), room: scroller.scrollHeight - scroller.clientHeight - offset > 1,
+      ahead: boxes.length > 0 && boxes.at(-1).bottom > edge + 1, loading };
   };
   const pause = () => new Promise((resolve) => setTimeout(resolve, 60));
   return (async () => {
@@ -112,12 +138,13 @@
       const same = shown.length >= known && printOf(shown.slice(0, known)) === print;
       const changed = !same || shown.length > known;
       // Rows below the edge are read already. Without them, rows may still come.
-      const moved = before !== null && place.offset !== before && place.below > 0;
-      if (performance.now() >= end || (place.offset === was && (changed || moved))) {
+      const moved = before !== null && place.offset !== before && place.ahead;
+      if (performance.now() >= end || (place.offset === was && !place.loading && (changed || moved))) {
         const from = same ? known : 0;
         const read = readFrom(shown, from);
-        const { below, height, inner, offset, room } = place;
-        return [...read, [below, height, inner, offset, room], from, printOf(shown.slice(0, from + read[3].length))];
+        const { below, height, inner, offset, room, loading } = place;
+        // The break keeps Desktop from masking the print after a row that ends in "password=".
+        return [...read, [below, height, inner, offset, room, loading], from, '\n', printOf(shown.slice(0, from + read[3].length))];
       }
       was = place.offset;
       await pause();
