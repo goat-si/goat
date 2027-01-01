@@ -523101,62 +523101,62 @@
         }
       }
     },
-    "source:While an Aside turn runs, its goat2 MCP server acts as that GOAT thread. Each turn has its own ID, so other conversations and programs cannot act as the thread." : {
+    "source:While an Aside turn runs, its GOAT tools act as that GOAT thread. Each turn has its own ID." : {
       "extractionState" : "manual",
       "generatesSymbol" : false,
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Während ein Aside-Turn läuft, handelt dessen goat2-MCP-Server als dieser GOAT-Thread. Jeder Turn hat eine eigene ID, daher können andere Unterhaltungen und Programme nicht als dieser Thread handeln."
+            "value" : "Während ein Aside-Turn läuft, handeln dessen GOAT-Tools als dieser GOAT-Thread. Jeder Turn hat eine eigene ID."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "While an Aside turn runs, its goat2 MCP server acts as that GOAT thread. Each turn has its own ID, so other conversations and programs cannot act as the thread."
+            "value" : "While an Aside turn runs, its GOAT tools act as that GOAT thread. Each turn has its own ID."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mientras se ejecuta un turno de Aside, su servidor MCP goat2 actúa como ese hilo de GOAT. Cada turno tiene su propio ID, así que otras conversaciones y programas no pueden actuar como ese hilo."
+            "value" : "Mientras se ejecuta un turno de Aside, sus herramientas de GOAT actúan como ese hilo de GOAT. Cada turno tiene su propio ID."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Pendant un tour d’Aside, son serveur MCP goat2 agit en tant que ce fil GOAT. Chaque tour a son propre identifiant : les autres conversations et programmes ne peuvent donc pas agir en tant que ce fil."
+            "value" : "Pendant un tour d’Aside, ses outils GOAT agissent en tant que ce fil GOAT. Chaque tour a son propre identifiant."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Aside のターンの実行中、Aside の goat2 MCP サーバーがその GOAT スレッドとして動作します。ターンごとに固有の ID があるため、他の会話やプログラムがそのスレッドとして動作することはできません。"
+            "value" : "Aside のターンの実行中、Aside の GOAT ツールがその GOAT スレッドとして動作します。ターンごとに固有の ID があります。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Aside 턴이 실행되는 동안 Aside의 goat2 MCP 서버가 그 GOAT 스레드로 동작해요. 턴마다 고유 ID가 있어서 다른 대화나 프로그램은 그 스레드로 동작할 수 없어요."
+            "value" : "Aside 턴이 실행되는 동안 Aside의 GOAT 도구가 그 GOAT 스레드로 동작해요. 턴마다 고유 ID가 있어요."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Enquanto um turno do Aside roda, o servidor MCP goat2 dele age como essa thread do GOAT. Cada turno tem um ID próprio, então outras conversas e programas não podem agir como essa thread."
+            "value" : "Enquanto um turno do Aside roda, as ferramentas GOAT dele agem como essa thread do GOAT. Cada turno tem um ID próprio."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Пока выполняется ход Aside, его MCP-сервер goat2 действует от имени этого треда GOAT. У каждого хода свой ID, поэтому другие беседы и программы не могут действовать от имени этого треда."
+            "value" : "Пока выполняется ход Aside, его инструменты GOAT действуют от имени этого треда GOAT. У каждого хода свой ID."
           }
         },
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Aside 回合运行期间，其 goat2 MCP 服务器会以该 GOAT 线程的身份运行。每个回合都有自己的 ID，因此其他对话和程序无法以该线程的身份运行。"
+            "value" : "Aside 回合运行期间，其 GOAT 工具会以该 GOAT 线程的身份运行。每个回合都有自己的 ID。"
           }
         }
       }
