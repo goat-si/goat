@@ -421,11 +421,10 @@ impl ClientTokenStore {
     fn note_refused(&self, tokens: &[StoredClientToken], known: &StoredClientToken) {
         // An older entry, or a task that still runs in Aside, may bring the key from before again and again.
         let now = Utc::now();
-        if tokens.iter().any(|key| {
-            key.is_of(known.account())
-                && key.last_used_at.is_some()
-                && is_record_active(key, now)
-                && key.created_at > known.created_at
+        // A new key is always saved last. The clock does not tell which one is newer.
+        let mut newer = tokens.iter().skip_while(|key| key.id != known.id).skip(1);
+        if newer.any(|key| {
+            key.is_of(known.account()) && key.last_used_at.is_some() && is_record_active(key, now)
         }) {
             return;
         }
