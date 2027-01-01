@@ -1,16 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { localizeHostError } from "./hostErrors";
 
-const ASIDE = [
-  "Aside is not set up on this machine yet. Open Aside, sign in and connect a provider, then check again.",
-  "The Aside browser is closed. Open Aside, then check again.",
-  "Aside is signed out. Sign in inside Aside, or run `aside login` for a remote host, then check again.",
-  "The Aside app is installed, but its CLI is not. Install the CLI in Aside under Settings > Developers, then check again.",
-  "Aside CLI 1.26.906.1630 is too old for GOAT. Update the CLI in Aside under Settings > Developers, then check again.",
-  "This Aside account is signed out. Models of connected providers still work. Sign in inside Aside to use Aside's own models.",
-  "This Aside account is signed out (u0), but another account on this machine is signed in. Choose that one in Settings > Providers > Aside, or sign in to this one again. Models of connected providers still work.",
-];
-
 describe("host error presentation", () => {
   it("preserves English and unrecognized host messages byte for byte", () => {
     for (const message of [
@@ -23,18 +13,20 @@ describe("host error presentation", () => {
       "A server-specific message.",
       "toString",
       "__proto__",
-      ...ASIDE,
     ]) expect(localizeHostError(message, "en")).toBe(message);
   });
 });
 
-it("translates why Aside could not be checked, with the account and the version", async () => {
-  const { loadWebLocale } = await import("./index");
-  await loadWebLocale("ko");
-  const ko = ASIDE.map((message) => localizeHostError(message, "ko"));
-  for (const message of ko) expect(message).toMatch(/[가-힣]/);
-  expect(ko.join("\n")).toContain("CLI 1.26.906.1630");
-  expect(ko.at(-1)).toContain("계정 (u0)은");
+it("translates why Aside could not be used, with the account, version and provider", async () => {
+  await (await import("./index")).loadWebLocale("ko");
+  const ko = [
+    "Aside is not set up on this machine yet. Open Aside, sign in and connect a provider, then check again.",
+    "Aside CLI 1.26.906.1630 is too old for GOAT. Update the CLI in Aside under Settings > Developers, then check again.",
+    "This Aside account is signed out. Models of connected providers still work. Sign in inside Aside to use Aside's own models.",
+    "This Aside account is signed out (u0), but another account on this machine is signed in. Choose that one in Settings > Providers > Aside, or sign in to this one again. Models of connected providers still work.",
+    "The ChatGPT sign-in in Aside has expired. Sign in to ChatGPT in Aside again, or choose another model.",
+  ].map((message) => localizeHostError(message, "ko"));
+  expect(ko).toEqual([/설정되지|설정하지|준비/, /CLI 1\.26\.906\.1630/, /계정은/, /계정 \(u0\)은/, /ChatGPT에 다시 로그인/].map((part) => expect.stringMatching(part)));
 });
 
 it("does not translate an unrelated server timeout that resembles a remote git timeout", async () => {

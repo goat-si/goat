@@ -44,6 +44,14 @@ Three machines, three causes. Names, counts and ages were read, never a key, a f
 - GOAT does not switch accounts by itself, because another Aside account is another browser with its own sign-ins. Settings has
   one button per signed-in account. The plan label and the messages name the account in use.
 - The picker shows the reason above the models, with a way to the provider's settings. The messages are translated.
+- Expired sign-ins. In the program text, Aside keeps the state `auth-expired` only with the credentials, and no CLI command tells it. The
+  cached list does not show it: on the Mac it was fresh while the ChatGPT sign-in had expired. So GOAT learns it from the first turn
+  that fails with "The <provider> sign-in has expired", keeps it by account and provider in the bridge's state folder, and lists that
+  source as not available with "Sign in again". The host checks the provider after such a turn, so the picker follows within seconds.
+- The mark goes after a turn that works, or when `credentials.json` was written more than 10 seconds after the failure. GOAT reads
+  only the time of that file and does not open it. Without this the provider would stay blocked after a new sign-in.
+- GOAT shows 256 models at most. Models the person entered come first, then the default model, then the cached lists up to 250, so
+  Aside's own two always fit.
 
 ## Verification
 Live:
@@ -74,8 +82,11 @@ earlier check, that a ChatGPT cache file without a list replaced a recorded empt
 provider or the name of a model was passed on. All are fixed and have a test. The one for the switch is Unix only and did not run on
 Windows A. The live checks above ran before these last fixes.
 
-- NOT RUN: an answered turn on a ChatGPT model (it needs a new ChatGPT sign-in in Aside), the picker itself on a real account (Mac and
-  Windows B ran the bridge alone), a provider with an API key, and a real account switch in GOAT on Windows B (the person decides).
+- NOT RUN: an answered turn on a ChatGPT model (it needs a new ChatGPT sign-in in Aside), the expired sign-in on a real account, the
+  picker itself on a real account (Mac and Windows B ran the bridge alone), and a real account switch in GOAT on Windows B (the person
+  decides).
+- NOT RUN, by connection: only a Claude subscription ran a turn. Grok has a list in a test. GitHub Copilot, Kimi Code, Muse Code, Vercel
+  Token Pass, MiMo Token Plan and providers with an API key were not tried at all.
 
 ## Known limits
 - A provider whose mark is only its cache entry can stay listed after a disconnect, for a week after Aside last refreshed another
@@ -83,5 +94,8 @@ Windows A. The live checks above ran before these last fixes.
 - An OpenAI key beside a ChatGPT subscription is not listed on its own. Remote Control lists everything.
 - Aside's own models beyond Normal and Instant depend on the plan and are not listed without Remote Control.
 - A session that starts while the account is being switched can still show the account from before. The next one asks again.
+- Before the first failed turn an expired provider looks usable. When Aside renews the sign-in of another provider it writes the same
+  file, so the mark can go early. The next failed turn sets it again.
+- Of a provider with more than about 250 cached models, the rest is not listed.
 - For a provider on another machine the picker shows the reason without the link to its settings.
 - The format of the cache is not documented by Aside. If it changes, these models are missing again, and nothing else breaks.

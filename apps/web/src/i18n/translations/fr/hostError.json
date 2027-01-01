@@ -6,6 +6,8 @@
   "hostError.asideClosed": "Le navigateur Aside est fermé. Ouvrez Aside, puis vérifiez à nouveau.",
   "hostError.asideNotSetUp": "Aside n’est pas encore configuré sur cette machine. Ouvrez Aside, connectez-vous, ajoutez un fournisseur, puis vérifiez à nouveau.",
   "hostError.asideOtherAccount": "Ce compte Aside{account} est déconnecté, mais un autre compte de cette machine est connecté. Choisissez-le dans Réglages > Fournisseurs > Aside, ou reconnectez-vous à celui-ci. Les modèles des fournisseurs connectés fonctionnent toujours.",
+  "hostError.asideProviderExpired": "La connexion à {provider} dans Aside a expiré. Reconnectez-vous à {provider} dans Aside ou choisissez un autre modèle.",
+  "hostError.asideSignInAgain": "Reconnexion requise",
   "hostError.asideSignedOut": "Aside est déconnecté. Connectez-vous dans Aside, ou exécutez `aside login` pour un hôte distant, puis vérifiez à nouveau.",
   "hostError.diffTimeout": "Délai d’attente de la réponse du diff dépassé.",
   "hostError.disconnected": "La connexion à l’hôte a été perdue avant sa réponse.",

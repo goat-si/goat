@@ -392,7 +392,8 @@ export function resendOutcome(chosen: unknown): { readonly outcome: "resend" | "
 }
 
 /** A sign-in's accept and cancel, for the dock and the inbox. */
-export function signinUserInput(request: FixedChoiceRequest): ThreadPendingUserInput {
+export function signinUserInput(raw: FixedChoiceRequest): ThreadPendingUserInput {
+  const request = { ...raw, summary: localizeHostError(raw.summary), context: raw.context ? localizeHostError(raw.context) : raw.context };
   return {
     requestId: request.requestId,
     createdAt: request.createdAt,

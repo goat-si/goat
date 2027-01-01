@@ -6,6 +6,8 @@
   "hostError.asideClosed": "Aside ブラウザーが閉じています。Aside を開いてから、もう一度確認してください。",
   "hostError.asideNotSetUp": "このマシンでは Aside がまだ設定されていません。Aside を開いてサインインし、プロバイダーを接続してから、もう一度確認してください。",
   "hostError.asideOtherAccount": "この Aside アカウント{account}はサインアウトしていますが、このマシンの別のアカウントはサインインしています。設定 > プロバイダー > Aside でそのアカウントを選ぶか、このアカウントにもう一度サインインしてください。接続済みプロバイダーのモデルは引き続き使えます。",
+  "hostError.asideProviderExpired": "Aside の {provider} のサインインが期限切れです。Aside で {provider} にもう一度サインインするか、別のモデルを選んでください。",
+  "hostError.asideSignInAgain": "再サインインが必要",
   "hostError.asideSignedOut": "Aside からサインアウトしています。Aside でサインインするか、リモートホストの場合は `aside login` を実行してから、もう一度確認してください。",
   "hostError.diffTimeout": "ホストの差分応答待ちがタイムアウトしました。",
   "hostError.disconnected": "ホストが応答する前に接続が切れました。",

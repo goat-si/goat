@@ -6,6 +6,8 @@
   "hostError.asideClosed": "The Aside browser is closed. Open Aside, then check again.",
   "hostError.asideNotSetUp": "Aside is not set up on this machine yet. Open Aside, sign in and connect a provider, then check again.",
   "hostError.asideOtherAccount": "This Aside account is signed out{account}, but another account on this machine is signed in. Choose that one in Settings > Providers > Aside, or sign in to this one again. Models of connected providers still work.",
+  "hostError.asideProviderExpired": "The {provider} sign-in in Aside has expired. Sign in to {provider} in Aside again, or choose another model.",
+  "hostError.asideSignInAgain": "Sign in again",
   "hostError.asideSignedOut": "Aside is signed out. Sign in inside Aside, or run `aside login` for a remote host, then check again.",
   "hostError.diffTimeout": "Timed out waiting for diff response from the host.",
   "hostError.disconnected": "Lost the connection to the host before it answered.",

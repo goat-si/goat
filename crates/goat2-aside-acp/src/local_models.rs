@@ -25,6 +25,8 @@ use crate::jsonc::blank_comments_and_trailing_commas;
 
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_LABEL_LEN: usize = 128;
+/// GOAT shows 256 models at most. The lists Aside fetched stop here, as Aside's own models come after them.
+const MAX_LOCAL_MODELS: usize = 250;
 const ASIDE_PROVIDER: &str = "aside";
 const CUSTOM_PROVIDER: &str = "custom";
 
@@ -581,12 +583,16 @@ fn home_in_use(config: &AsideAcpConfig) -> Option<&Path> {
     (config.on_this_machine() && config.active_token().is_none()).then_some(home)
 }
 
+/// That folder, and the name of the folder of the account in it.
+pub(crate) fn account_in_use(config: &AsideAcpConfig) -> Option<(&Path, String)> {
+    let home = home_in_use(config)?;
+    Some((home, account_folder(home, config.account.as_deref())?))
+}
+
 /// The local models of the account the CLI uses. Empty when the CLI uses no account of this machine, or
 /// when Aside has no readable files here.
 pub fn load_local_models(config: &AsideAcpConfig) -> LocalAsideModels {
-    let Some((home, account)) = home_in_use(config)
-        .and_then(|home| Some((home, account_folder(home, config.account.as_deref())?)))
-    else {
+    let Some((home, account)) = account_in_use(config) else {
         return LocalAsideModels::default();
     };
 
@@ -609,7 +615,7 @@ pub fn load_local_models(config: &AsideAcpConfig) -> LocalAsideModels {
     let providers = read_metadata::<ModelsFile>(home, &["u", &account, "models.json"])
         .map(|file| file.providers)
         .unwrap_or_default();
-    let connected = connected::connected_models(home, &account, &providers);
+    let mut connected = connected::connected_models(home, &account, &providers);
     let mut disconnected = HashSet::new();
     for (slug, provider) in providers {
         if provider.disconnected {
@@ -630,12 +636,6 @@ pub fn load_local_models(config: &AsideAcpConfig) -> LocalAsideModels {
             {
                 models.push(entry);
             }
-        }
-    }
-
-    for entry in connected {
-        if seen_ids.insert(entry.id.clone()) {
-            models.push(entry);
         }
     }
 
@@ -660,9 +660,18 @@ pub fn load_local_models(config: &AsideAcpConfig) -> LocalAsideModels {
         }
     }
 
+    // What the person entered goes first, then the default model, then the rest of the fetched lists.
+    let default_model = preferred_model(default_model);
+    connected.sort_by_key(|entry| default_model.as_ref().is_none_or(|d| d.id != entry.id));
+    for entry in connected {
+        if models.len() < MAX_LOCAL_MODELS && seen_ids.insert(entry.id.clone()) {
+            models.push(entry);
+        }
+    }
+
     LocalAsideModels {
         models,
-        default_model: preferred_model(default_model),
+        default_model,
         removed,
     }
 }

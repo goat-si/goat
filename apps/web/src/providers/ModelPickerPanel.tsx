@@ -24,6 +24,7 @@ import {
   ProviderSourceSwitcherPill,
   modelMatchesProviderSource,
   resolveActiveProviderSource,
+  sourceDetail,
   sourceForModel,
 } from "./ProviderSourceSwitcher.tsx";
 import { NoProvidersPanel } from "./ModelPickerNoProviders.tsx";
@@ -324,7 +325,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
                         const blockedHint = lockedOut
                           ? lockedProviderReason(entry, locked)
                           : sourceUnavailable
-                            ? `${modelSource.label}: ${modelSource.status ?? t("providers.source.unavailable")}`
+                            ? `${modelSource.label}: ${sourceDetail(modelSource, t)}`
                             : blocked
                               ? setupFirstLabel(t, needsYou(entry), title(entry), machine?.name.trim() || null)
                               : rowHandoffHint

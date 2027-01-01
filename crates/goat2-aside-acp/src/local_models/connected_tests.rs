@@ -159,6 +159,30 @@ fn a_chatgpt_subscription_offers_only_what_its_account_has() {
     assert_eq!(account.ids(), "");
 }
 
+/// GOAT shows 256 models at most, and Aside's own two come last.
+#[test]
+fn a_long_list_leaves_room_for_the_models_the_person_chose() {
+    let ids: Vec<String> = (0..300).map(|n| format!("m{n:03}")).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let account = account(&[("openrouter", NOW, plain_catalog(&ids))]);
+    let own =
+        json!({"id": "m001", "provider": "openrouter", "name": "Mine", "supportsFastMode": true});
+    let default = json!({"provider": "openrouter", "modelId": "m299"});
+    account.write(
+        "settings.json",
+        &json!({"customModels": [own, "team/m2"], "defaultModel": default}),
+    );
+
+    let catalog = AsideCatalog::fallback(None, None, account.load());
+    assert!(catalog.models.len() <= 256);
+    let mine = catalog.find_model("openrouter/m001").expect("own model");
+    assert_eq!((mine.name.as_str(), mine.speeds.len()), ("Mine", 2));
+    for id in ["team/m2", "aside/normal", "aside/instant"] {
+        assert!(catalog.find_model(id).is_some(), "{id}");
+    }
+    assert_eq!(catalog.default_selection().model, "openrouter/m299");
+}
+
 #[test]
 fn a_provider_that_is_no_longer_connected_is_not_offered() {
     let account = account(&[

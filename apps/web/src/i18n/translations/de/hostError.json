@@ -6,6 +6,8 @@
   "hostError.asideClosed": "Der Aside-Browser ist geschlossen. Öffne Aside und prüfe dann erneut.",
   "hostError.asideNotSetUp": "Aside ist auf diesem Gerät noch nicht eingerichtet. Öffne Aside, melde dich an, verbinde einen Anbieter und prüfe dann erneut.",
   "hostError.asideOtherAccount": "Dieses Aside-Konto{account} ist abgemeldet, aber ein anderes Konto auf diesem Gerät ist angemeldet. Wähle es unter Einstellungen > Anbieter > Aside aus oder melde dich bei diesem wieder an. Modelle verbundener Anbieter funktionieren weiterhin.",
+  "hostError.asideProviderExpired": "Die Anmeldung bei {provider} in Aside ist abgelaufen. Melde dich in Aside erneut bei {provider} an oder wähle ein anderes Modell.",
+  "hostError.asideSignInAgain": "Erneut anmelden",
   "hostError.asideSignedOut": "Aside ist abgemeldet. Melde dich in Aside an oder führe für einen Remote-Host `aside login` aus und prüfe dann erneut.",
   "hostError.diffTimeout": "Zeitüberschreitung beim Warten auf die Diff-Antwort des Hosts.",
   "hostError.disconnected": "Die Verbindung zum Host wurde vor seiner Antwort unterbrochen.",

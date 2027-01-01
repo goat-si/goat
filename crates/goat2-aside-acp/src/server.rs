@@ -13,6 +13,7 @@ use crate::cli;
 use crate::commands::{self, AsideSkill};
 use crate::config::{AsideAcpConfig, load_user_models_file};
 use crate::errors::{AsideDiagnostic, AsideError};
+use crate::expired_sign_ins;
 use crate::local_models::{app_account, load_local_models, never_opened};
 use crate::remote::RemoteControlClient;
 use crate::session_delete::admit_and_spawn_delete;
@@ -225,11 +226,10 @@ impl ServerContext {
         account: Option<String>,
     ) -> AsideCatalog {
         let user_file = load_user_models_file(&self.config.models_config_path);
-        // `aside account use` can choose another account than the one the app shows.
-        let mut config = self.config.clone();
-        config.account = account.clone().or(config.account);
+        let config = self.config_of(account.clone());
         let local = load_local_models(&config);
         let mut catalog = AsideCatalog::fallback(usage, user_file.as_ref(), local);
+        expired_sign_ins::mark(&self.state, &config, &mut catalog);
         catalog.diagnostic = diagnostic.map(|found| match found.kind {
             "browser_closed" if never_opened(&self.config) => AsideDiagnostic {
                 kind: "not_set_up",
@@ -239,6 +239,20 @@ impl ServerContext {
         });
         catalog.account = account;
         catalog
+    }
+
+    /// The settings with the account Aside named: `aside account use` can choose another one than the
+    /// app shows.
+    fn config_of(&self, account: Option<String>) -> AsideAcpConfig {
+        let mut config = self.config.clone();
+        config.account = account.or(config.account);
+        config
+    }
+
+    /// The settings that the local turns of this bridge run with.
+    pub(crate) async fn config_in_use(&self) -> AsideAcpConfig {
+        let catalog = self.catalog.lock().await;
+        self.config_of(catalog.as_ref().and_then(|(_, c)| c.account.clone()))
     }
 
     pub(crate) async fn fallback_catalog_to_cli(&self) -> AsideCatalog {

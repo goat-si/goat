@@ -273,6 +273,7 @@ async fn a_check_opens_nothing_and_reads_the_account_that_turns_use() {
                 r#"echo "$*" >> "{}"
 case "$*" in
   exec*odd) printf 'Signed in with quota left: 40%% on port 54290 é%.0s' $(seq 900) >&2; exit 1 ;;
+  exec*expired) echo "The openai-codex sign-in has expired. Sign in again." >&2; exit 1 ;;
   exec*) [ {version} != {old} ] || {{ echo "Warning: aside login" >&2; echo "error: unknown option '--agent'" >&2; exit 1; }}
     echo "created new session: ses_1" >&2 ;;
   "session inspect"*) echo '{{"session":{{"contextWindow":{{"usedTokens":7}}}}}}' ;;
@@ -332,6 +333,22 @@ esac"#,
             assert_eq!(error["data"]["kind"], "internal", "{answer}");
             let said = error["message"].as_str().expect("message");
             assert!(said.starts_with("Signed in with quota") && said.len() <= 4096);
+
+            let home = dir.path().join("connected");
+            std::fs::create_dir_all(home.join("u/1")).expect("account");
+            let models = r#"{"providers":{"openai-codex":{"models":[{"id":"m"}]}}}"#;
+            std::fs::write(home.join("u/1/models.json"), models).expect("models");
+            let cfg = AsideAcpConfig {
+                aside_home: Some(home),
+                account: Some("u1".to_owned()),
+                ..cfg.clone()
+            };
+            let (answer, _) = one_turn(cfg.clone(), "expired").await;
+            let said = &answer["error"]["message"];
+            assert_eq!(said, "The ChatGPT sign-in has expired.", "{answer}");
+            let source = new_session_model_meta(cfg).await["providerSources"][0].take();
+            assert_eq!(source["status"], "Sign in again", "{source}");
+            assert_eq!(source["available"], false, "{source}");
         }
         std::fs::remove_file(&log).expect("log");
         if app == closed {
