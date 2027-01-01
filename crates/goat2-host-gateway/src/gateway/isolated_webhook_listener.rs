@@ -1,7 +1,8 @@
 //! Optional webhook ingress listener bound apart from the host control router (B-02 Stage 1).
 //!
 //! GOAT2_WEBHOOK_LISTEN_ADDR serves only /v1/hooks/{webhook_id}[/{secret}] (POST, and GET for a webhook that
-//! answers address checks) and GET /healthz, so a machine can publish webhook ingress without /api/*, share links, websocket RPC, or
+//! answers address checks), the webhooks of installed apps ([AppWebhooks]) and GET /healthz, so a machine can publish
+//! webhook ingress without /api/*, share links, websocket RPC, or
 //! admin routes. Unset means no listener. A bad address is logged without the value and does
 //! not stop the host.
 //!
@@ -27,6 +28,7 @@ use crate::gateway::webhooks::{
 use axum::extract::connect_info::Connected;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Extension, Path as HookId, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::serve::{IncomingStream, Listener};
@@ -105,33 +107,57 @@ fn parse_unix_listen_path(_path: &str) -> Result<WebhookListenAddr, &'static str
     Err("unix listen sockets are not supported on this platform")
 }
 
+/// The routes of the webhooks of installed apps, with their state. They come from the caller, because this crate does
+/// not know apps.
+pub type AppWebhooks = Router;
+
 /// Router for the isolated listener. Takes no Host, so tests can drive it directly.
 ///
 /// /v1/bots/{id}/messages attaches here only when B-08 lands, served with host-terminated TLS.
 pub fn isolated_webhook_router(
     gateway: Arc<WebhookIngressGateway>,
     max_body_bytes: usize,
+    apps: AppWebhooks,
 ) -> Router {
     let state = ListenerState {
         gateway,
         max_body_bytes,
         in_flight: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
     };
-    router_of(state)
+    router_of(state, apps)
 }
 
-fn router_of(state: ListenerState) -> Router {
+fn router_of(state: ListenerState, apps: AppWebhooks) -> Router {
     let max_body_bytes = state.max_body_bytes;
     let hooks = || post(ingress).get(address_check).fallback(not_found);
+    let places = Arc::clone(&state.in_flight);
+    let apps = apps.layer(axum::middleware::from_fn_with_state(places, in_a_place));
     Router::new()
         .route("/v1/hooks/{webhook_id}", hooks())
         .route("/v1/hooks/{webhook_id}/{secret}", hooks())
         .route("/healthz", get(healthz).fallback(not_found))
+        .with_state(state)
+        .merge(apps)
         .fallback(not_found)
         .layer(DefaultBodyLimit::max(max_body_bytes))
         .layer(axum::middleware::map_response(no_store))
         .layer(axum::middleware::map_response(last_of_connection))
-        .with_state(state)
+}
+
+/// A webhook of an app takes one of the places too, and hears who sent it as on the host's own port.
+async fn in_a_place(
+    State(places): State<Arc<Semaphore>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let Ok(_place) = places.try_acquire_owned() else {
+        return busy();
+    };
+    if let Some(&ConnectInfo(PeerIp(ip))) = request.extensions().get() {
+        let from = ConnectInfo(SocketAddr::from((ip, 0)));
+        request.extensions_mut().insert(from);
+    }
+    next.run(request).await
 }
 
 /// Marks a response as not to be kept by any cache. For routers whose URLs or answers can hold a secret.
@@ -153,6 +179,7 @@ async fn last_of_connection(mut response: Response) -> Response {
 pub fn spawn_from_env(
     store: Arc<GatewayStore>,
     approval_values: Arc<ApprovalValues>,
+    apps: AppWebhooks,
 ) -> Option<tokio::task::JoinHandle<()>> {
     let raw = match std::env::var("GOAT2_WEBHOOK_LISTEN_ADDR") {
         Ok(raw) => raw,
@@ -171,12 +198,13 @@ pub fn spawn_from_env(
             return None;
         }
     };
-    spawn_listener(store, approval_values, parsed)
+    spawn_listener(store, approval_values, apps, parsed)
 }
 
 fn spawn_listener(
     store: Arc<GatewayStore>,
     approval_values: Arc<ApprovalValues>,
+    apps: AppWebhooks,
     parsed: WebhookListenAddr,
 ) -> Option<tokio::task::JoinHandle<()>> {
     let gateway = match WebhookIngressGateway::with_store(
@@ -189,7 +217,8 @@ fn spawn_listener(
             return None;
         }
     };
-    let router = isolated_webhook_router(Arc::new(gateway), MAX_PAYLOAD_BYTES_CAP as usize);
+    let max_body_bytes = MAX_PAYLOAD_BYTES_CAP as usize;
+    let router = isolated_webhook_router(Arc::new(gateway), max_body_bytes, apps);
     match parsed {
         WebhookListenAddr::Tcp(addr) => {
             let listener = match bind_tcp(addr) {

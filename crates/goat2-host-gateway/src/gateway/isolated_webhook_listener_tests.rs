@@ -3,6 +3,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Router;
+use axum::extract::ConnectInfo;
+
 use crate::gateway::share_links::ClockFn;
 use crate::gateway::store::GatewayStore;
 use crate::gateway::webhooks::{
@@ -39,7 +42,7 @@ async fn start(cap: usize) -> Running {
     let store = Arc::new(GatewayStore::open(dir.path().join("gateway.sqlite")).unwrap());
     let gateway =
         Arc::new(WebhookIngressGateway::with_store(fixed_clock(), Arc::clone(&store)).unwrap());
-    let router = isolated_webhook_router(Arc::clone(&gateway), cap);
+    let router = isolated_webhook_router(Arc::clone(&gateway), cap, Router::new());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(super::serve_tcp(listener, router));
@@ -395,7 +398,7 @@ async fn unix_socket_serves_one_request_and_refuses_a_non_socket() {
     let store = Arc::new(GatewayStore::open(dir.path().join("gateway.sqlite")).unwrap());
     let gateway =
         Arc::new(WebhookIngressGateway::with_store(fixed_clock(), Arc::clone(&store)).unwrap());
-    let router = isolated_webhook_router(gateway, MAX_PAYLOAD_BYTES_CAP as usize);
+    let router = isolated_webhook_router(gateway, MAX_PAYLOAD_BYTES_CAP as usize, Router::new());
     let listener = super::bind_unix_listener(&path).unwrap();
     let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
@@ -671,11 +674,15 @@ async fn a_request_past_the_cap_is_told_to_come_back_and_the_place_is_freed() {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(GatewayStore::open(dir.path().join("gateway.sqlite")).unwrap());
     let gateway = Arc::new(WebhookIngressGateway::with_store(fixed_clock(), store).unwrap());
-    let router = super::router_of(super::ListenerState {
+    // A webhook of an app says where it came from.
+    let app = async |ConnectInfo(from): ConnectInfo<SocketAddr>| from.ip().to_string();
+    let apps = Router::new().route("/v1/apps/bridge/in", axum::routing::post(app));
+    let state = super::ListenerState {
         gateway,
         max_body_bytes: 1024,
         in_flight: Arc::new(tokio::sync::Semaphore::new(1)),
-    });
+    };
+    let router = super::router_of(state, apps);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(super::serve_tcp(listener, router));
@@ -700,15 +707,21 @@ async fn a_request_past_the_cap_is_told_to_come_back_and_the_place_is_freed() {
     slow.read_exact(&mut go_on).unwrap();
     assert!(go_on.starts_with(b"HTTP/1.1 100"));
 
-    let refused = exchange(addr, &post("100-continue"));
-    assert_eq!(status_of(&refused), 503, "{refused}");
-    assert_eq!(header_of(&refused, "retry-after"), Some("5"));
+    let to_app = http_request("POST /v1/apps/bridge/in HTTP/1.1", &[("Host", "x")], b"");
+    for late in [&post("100-continue"), &to_app] {
+        let refused = exchange(addr, late);
+        assert_eq!(status_of(&refused), 503, "{refused}");
+        assert_eq!(header_of(&refused, "retry-after"), Some("5"));
+    }
     slow.write_all(b"{}").unwrap();
     let answer = read_response(&mut slow);
     assert_eq!(status_of(&answer), 404, "{answer}");
     assert_eq!(header_of(&answer, "connection"), Some("close"));
     let next = http_request("POST /v1/hooks/wh HTTP/1.1", &[("Host", "x")], b"");
     assert_eq!(status_of(&exchange(addr, &next)), 404);
+    let taken = exchange(addr, &to_app);
+    assert_eq!((status_of(&taken), body_of(&taken)), (200, "127.0.0.1"));
+    assert_eq!(header_of(&taken, "connection"), Some("close"));
     server.abort();
 }
 

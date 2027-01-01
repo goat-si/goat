@@ -82,7 +82,7 @@ struct Rig {
     codex: FakeEngine,
     /// The token of the agent in the rig's thread.
     agent: String,
-    _apps: Arc<AppsHub>,
+    apps: Arc<AppsHub>,
     _data: tempfile::TempDir,
     _workspace: tempfile::TempDir,
     service: Service,
@@ -138,7 +138,7 @@ async fn rig() -> Rig {
         host,
         codex,
         agent: agent.unwrap(),
-        _apps: apps,
+        apps,
         _data: data,
         _workspace: workspace,
         grant: McpGrant {

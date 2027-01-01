@@ -628,8 +628,12 @@ test.describe("refusals that say what to do next", () => {
       expect((await rig.rpc(op, body)).json.code, op).toBe("app_secrets_not_available");
       expect(said(answers[n])).toContain("does not support either for apps yet");
     }
-    const hook = await fetch(rig.base + "/api/apps/webhooks/goat-novel/inbox", { method: "POST", body: "{}" });
-    expect(hook.status).toBe(404);
+    // The listener for webhooks from elsewhere opens once the host has recovered.
+    for (const base of [rig.base, rig.webhookBase]) {
+      const hook = () => fetch(base + "/v1/apps/goat-novel/inbox", { method: "POST", body: "{}" })
+        .then(async answer => [answer.status, (await answer.json()).code], () => "closed");
+      await expect.poll(hook).toEqual([404, "unknown_webhook"]);
+    }
     await goat(page, rig);
     await toHub(page);
     await page.locator("[data-open-github-import-main]").click();

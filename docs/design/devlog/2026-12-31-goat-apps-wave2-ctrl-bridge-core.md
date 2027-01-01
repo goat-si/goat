@@ -157,9 +157,12 @@ of a page holds the addresses its window was told by `open`, also when the app c
 
 - The server speaks MCP over Streamable HTTP with `initialize`, and gets `Authorization: Bearer <secret>` with each request.
   A tool has 60 seconds, an answer 1 MiB. Rows for the sidebar go into `_meta["goat/sidebarItems"]` of a result.
-- A webhook is `POST /api/apps/webhooks/{appId}/{hookId}` with at most 64 KiB and 60 times a minute. One that GOAT could
-  not take counts, a repeated one does not. `<name>-Signature` holds the HMAC-SHA256 in hex, with or without `sha256=`.
-  The key is the text of the secret as it is shown, a `whsec_` included.
+- A webhook is `POST /v1/apps/{appId}/{hookId}` with at most 64 KiB and 60 times a minute. One that GOAT could not take
+  counts, a repeated one does not. `<name>-Signature` holds the HMAC-SHA256 in hex, with or without `sha256=`. The key is
+  the text of the secret as it is shown, a `whsec_` included.
+- A server on the same computer sends it to GOAT's own port. A server elsewhere needs the listener for webhooks, which the
+  owner opens with `GOAT2_WEBHOOK_LISTEN_ADDR` and publishes, for example with a tunnel. Besides webhooks it answers
+  only `/healthz`.
 - Send `<name>-Timestamp` in Unix seconds and sign `<timestamp>.<body>`. It may be five minutes old and one minute
   ahead. Without it the body is signed alone and has to be a JSON object with an id of its own, because the same body
   counts as a repetition for 72 hours.
@@ -250,7 +253,9 @@ The gate (`refuse_closed` in `apps/secrets.rs`) keeps apps from both. It opens w
    channel, and only the tools of the app that sent it. Open: whether a bot in full access may be woken without the owner
    allowing it for that webhook. The owner decides.
 
-6. **A server elsewhere reaches webhooks without the rest of GOAT's API** (gap 4).
+6. **A server elsewhere reaches webhooks without the rest of GOAT's API.** True since 2027-01-01. The listener for
+   webhooks takes those of apps too (`isolated_webhook_listener.rs`). Before, they were on GOAT's own port alone, so a
+   tunnel to them published everything.
 
 7. **People and agents can do it.** The window shows no controls for secrets and webhooks today (`BridgeSettings.tsx`).
    When it saves a secret for an app's server it has to save the site with it, and it has to show the address of a
@@ -266,8 +271,8 @@ The gate (`refuse_closed` in `apps/secrets.rs`) keeps apps from both. It opens w
 3. The web client does not know `goat_apps.window` yet, so an agent that opens an app asks a window that does not
    answer. An app that declares `ui.sidebar` is written into the client's own frame page. That page's policy and lockdown
    come first, so there the allowlist, WebAssembly and `fetch` of bundle files do not work.
-4. A server elsewhere reaches the webhook route only through a tunnel that keeps the local Host name. The isolated
-   listener and the Pen relay serve `/v1/hooks` only. `GOAT2_ALLOWED_HOSTS` can name the Host of a tunnel.
+4. The listener for webhooks opens only with the variable `GOAT2_WEBHOOK_LISTEN_ADDR`. No setting in the window does it.
+   The Pen relay serves `/v1/hooks` only, so it has no public address for the webhooks of apps.
 5. MCP servers that speak only revision 2026-07-28, which has no `initialize`, are refused.
 6. A server can hand a secret it was given back in pieces. Scrubbing covers whole values only.
 7. The bot or thread a webhook wakes reads a stranger's words with the rights it has. The frame around them and the card

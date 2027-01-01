@@ -1,4 +1,4 @@
-//! `POST /api/apps/webhooks/{appId}/{hookId}`: the server of an app says that something happened. Whoever knows the key the
+//! `POST /v1/apps/{appId}/{hookId}`: the server of an app says that something happened. Whoever knows the key the
 //! owner bound may say so, and nobody else. What it sends reaches the bot or the thread the owner chose as outside data.
 
 use std::collections::BTreeMap;
