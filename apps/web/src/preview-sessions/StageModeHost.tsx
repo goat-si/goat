@@ -279,7 +279,7 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
     state: deviceState,
     threadTitleById: (id) => client?.getSnapshot().state.cards[id]?.title ?? t("inbox.untitledThread"),
   });
-  const { keepTakenCard, withTakenCard } = useStageLease(client);
+  const { keepTakenCard, withTakenCard, pictureCard } = useStageLease(client);
   const stageCards = withTakenCard([
     ...cards,
     ...deviceCards.filter((device) => !cards.some((card) => card.id === device.id)),
@@ -329,7 +329,8 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
   );
   const selectedCard = picked ? stageCards.find((card) => card.id === picked.id) ?? null : null;
   // The person's live-view lease on the shown surface (the yield the host granted) counts as holding it.
-  const youHold = useLiveViewControl(client, liveTargetOf(selectedCard))?.controller === "you";
+  const liveControl = useLiveViewControl(client, liveTargetOf(selectedCard));
+  const youHold = liveControl?.controller === "you" && selectedCard?.status !== "stopped";
   const surfaces = baseSurfaces.map((surface) =>
     youHold && surface.id === picked?.id ? { ...surface, yielded: true, status: "paused" as const } : surface,
   );
@@ -448,7 +449,7 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
         return (
           <TimelineThreadContext.Provider value={card.threadId ?? null}>
             <PreviewSessionPicture
-              card={card}
+              card={pictureCard(card)}
               stopped={stopped && !card.machine}
               agentCursor={(card.kind === "desktop" || card.kind === "browser") && card.threadId !== undefined}
               allowUnscopedCursor={desktopCount <= 1}

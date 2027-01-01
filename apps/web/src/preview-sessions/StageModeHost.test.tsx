@@ -26,7 +26,7 @@ vi.mock("../state/device.ts", async (importOriginal) => {
 });
 vi.mock("./PreviewSessionPicture.tsx", () => ({
   PreviewSessionPicture: (props: { card: PreviewCard; interactiveLiveView?: boolean; liveControlToggle?: boolean }) => (
-    <div data-test-picture={props.card.kind} data-interactive={String(props.interactiveLiveView)} data-toggle={String(props.liveControlToggle)}>
+    <div data-test-picture={props.card.kind} data-card={JSON.stringify(props.card)} data-interactive={String(props.interactiveLiveView)} data-toggle={String(props.liveControlToggle)}>
       <div data-fitted-screen="true" data-live-view-interactive="true" tabIndex={0} />
     </div>
   ),
@@ -481,26 +481,30 @@ it("hands a held tab back on unmount", async () => {
 
 const scopedTabA = JSON.stringify(["goat2-local", "t1", null, "tab-a"]);
 it.each([
-  ["ended", () => [tabCard("tab-a", "stopped"), tabCard("tab-b", "working")]],
-  ["expired", () => [tabCard("tab-b", "working")]],
-  ["came back under another id", () => [tabCard("tab-b", "working"), { ...tabCard("tab-a", "working"), id: "other", runtimeTabId: scopedTabA }]],
-])("keeps Resume and hands the tab back on exit when the held tab's card %s", async (_case, cards) => {
+  ["ended", [tabCard("tab-a", "stopped"), tabCard("tab-b", "working")], "tab-a.example"],
+  ["expired", [tabCard("tab-b", "working")], "tab-a.example"],
+  ["came back after a navigation under another id", [tabCard("tab-b", "working"), { ...tabCard("tab-a", "working"), id: "other", target: "next.example", runtimeTabId: scopedTabA }], "next.example"],
+])("keeps the picture, Resume and the hand-back of a held tab whose card %s", async (_case, cards, title) => {
   setPanel(false, "tab-a", []);
   s.cards = [tabCard("tab-a", "working")];
   await render();
   await press();
   await tabControl("tab-a", "you", 1);
-  s.cards = cards();
+  const picture = () => q("[data-test-picture]")?.getAttribute("data-card");
+  const taken = picture();
+  s.cards = cards;
   await render();
-  expect(selectedTab()).toBe("tab-a.example");
+  expect(selectedTab()).toBe(title);
   expect(stageStatus()).toBe("yielded");
   expect(host.querySelectorAll("[data-stage-surface-tab]")).toHaveLength(2);
-  await exitStage();
+  // Any change would restart its stream, and the host would drop the control.
+  expect(picture()).toBe(taken);
+  await (_case === "expired" ? resume() : exitStage());
   expect(client.liveViewReleaseControl.mock.calls).toEqual([[{ threadId: "t1", surface: "browser", tabId: "tab-a" }]]);
   await tabControl("tab-a", "none", 2);
   expect(stageStatus()).not.toBe("yielded");
   // One surface alone has no tab strip: the kept card is gone.
-  expect(host.querySelectorAll("[data-stage-surface-tab]")).toHaveLength(s.cards.length === 1 ? 0 : 2);
+  expect(host.querySelectorAll("[data-stage-surface-tab]")).toHaveLength(cards.length === 1 ? 0 : 2);
 });
 
 it("forgets a lease the host already took back: no release for a tab nobody holds", async () => {
