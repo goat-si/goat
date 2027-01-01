@@ -189,6 +189,40 @@ class Wave2B3MobileWakeRoamingTest {
     }
 
     @Test
+    fun captiveNetworkAfterConfirmedLossRestoresLocalDialsWithoutRoaming() = phone { p ->
+        p.connect()
+        val effects = mutableListOf<String>()
+        val coordinator = PenRoamingRecoveryCoordinator(
+            scope = backgroundScope,
+            dispatcher = StandardTestDispatcher(testScheduler),
+            lossConfirmDelayMs = 0L,
+            debounceMs = 300L,
+            onForgetPaths = { effects.add("forget") },
+            onRetireTunnels = { effects.add("retire"); 1 },
+            onEvictHttpPools = { effects.add("evict") },
+            onNetworkAvailable = { pathChange ->
+                effects.add("available:$pathChange")
+                p.client.onNetworkAvailable(pathChange)
+            },
+            onNetworkLost = { p.client.onNetworkLost() },
+        )
+        coordinator.onAvailable("cell")
+        runCurrent()
+        effects.clear()
+        coordinator.onLost("cell")
+        runCurrent()
+        assertTrue(p.client.runtime.reconnect.isNetworkOffline())
+
+        coordinator.onAvailable("wifi")
+        coordinator.onCapabilitiesChanged("wifi", "wifi|internet|captive_portal")
+        advanceTimeBy(300L)
+        runCurrent()
+        assertFalse("Captive Wi-Fi can still reach a local host", p.client.runtime.reconnect.isNetworkOffline())
+        assertEquals(listOf("available:false"), effects)
+        assertEquals(2, p.dials())
+    }
+
+    @Test
     fun rapidHandoverCancelsLossAndCaptivePortalDoesNotTearDownTunnels() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val lostCalls = AtomicInteger(0)
@@ -362,7 +396,13 @@ class Wave2B3MobileWakeRoamingTest {
     }
 
     @Test
-    fun concurrentLossConfirmationCannotOverrideNewerOnAvailableRecovery() = phone { p ->
+    fun concurrentLossConfirmationCannotOverrideNewerOnAvailableRecovery() {
+        assertSerializedRecovery(captive = false)
+        assertSerializedRecovery(captive = true)
+        assertStaleLossIgnored()
+    }
+
+    private fun assertSerializedRecovery(captive: Boolean) = phone { p ->
         p.connect()
         val executor = Executors.newFixedThreadPool(2)
         val ioDispatcher = executor.asCoroutineDispatcher()
@@ -384,7 +424,7 @@ class Wave2B3MobileWakeRoamingTest {
                 onNetworkAvailable = { isPathChange ->
                     p.client.onNetworkAvailable(isPathChange)
                     events.add("available:$isPathChange")
-                    if (isPathChange) recoveryCompleted.countDown() else initialReady.countDown()
+                    if (initialReady.count > 0) initialReady.countDown() else recoveryCompleted.countDown()
                 },
                 onNetworkLost = {
                     lossEntered.countDown()
@@ -404,17 +444,25 @@ class Wave2B3MobileWakeRoamingTest {
             assertTrue("Loss callback must begin execution", lossEntered.await(5, TimeUnit.SECONDS))
 
             coordinator.onAvailable("net-2")
-            val recoveryRanConcurrently = recoveryCompleted.await(100, TimeUnit.MILLISECONDS)
+            if (captive) {
+                coordinator.onCapabilitiesChanged("net-2", "wifi|captive_portal")
+                executor.submit {}.get(5, TimeUnit.SECONDS)
+                coordinator.onLost("net-2")
+                coordinator.onAvailable("net-3")
+                coordinator.onCapabilitiesChanged("net-3", "wifi|captive_portal")
+            }
+            // The other worker drains the recovery task up to the mutex before this barrier runs.
+            executor.submit {}.get(5, TimeUnit.SECONDS)
+            assertEquals("Recovery must wait for in-flight loss", 1L, recoveryCompleted.count)
             allowLossToFinish.countDown()
             assertTrue("Recovery must finish after serialized loss completes", recoveryCompleted.await(5, TimeUnit.SECONDS))
             runCurrent()
 
-            assertFalse("Recovery must wait for in-flight onNetworkLost instead of racing concurrently", recoveryRanConcurrently)
             assertFalse(
                 "Delayed onNetworkLost must NOT leave networkOffline=true after newer onAvailable recovery",
                 p.client.runtime.reconnect.isNetworkOffline(),
             )
-            assertEquals("Newer recovery must execute last", "available:true", events.last())
+            assertEquals(listOf("available:false", "lost", "available:${!captive}"), events.toList())
             assertTrue("Newer recovery must start a fresh dial", p.dials() >= 2)
         } finally {
             allowLossToFinish.countDown()
@@ -422,9 +470,9 @@ class Wave2B3MobileWakeRoamingTest {
             ioDispatcher.close()
             executor.shutdownNow()
         }
+    }
 
-        // Also verify a loss task delayed in the dispatcher queue until AFTER a newer onAvailable
-        // recovery completes re-validates generation inside the serialized section and never fires.
+    private fun assertStaleLossIgnored() {
         val queued = ArrayDeque<Runnable>()
         val manualDispatcher = object : CoroutineDispatcher() {
             override fun dispatch(context: CoroutineContext, block: Runnable) {

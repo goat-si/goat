@@ -39,7 +39,8 @@ internal class PenRoamingRecoveryCoordinator(
     private var lastCapabilitiesFingerprint: String? = null
     private var lastLinkFingerprint: String? = null
     private var networkLostSinceLastAvailable: Boolean = false
-    private var reportedTotalLoss: Boolean = false
+    // A confirmed loss remains active until its serialized online notification, even after onAvailable.
+    private var confirmedLossActive: Boolean = false
     private var backgroundEnteredAtMs: Long? = null
     private var initialAvailableGeneration: Long = 0L
     private var pendingJob: Job? = null
@@ -55,13 +56,11 @@ internal class PenRoamingRecoveryCoordinator(
                 hasObservedNetwork = true
                 lastNetworkKey = networkKey
                 networkLostSinceLastAvailable = false
-                reportedTotalLoss = false
                 ++initialAvailableGeneration
             } else {
-                val changed = networkKey != lastNetworkKey || networkLostSinceLastAvailable || reportedTotalLoss
+                val changed = networkKey != lastNetworkKey || networkLostSinceLastAvailable
                 lastNetworkKey = networkKey
                 networkLostSinceLastAvailable = false
-                reportedTotalLoss = false
                 if (changed) {
                     lastCapabilitiesFingerprint = null
                     lastLinkFingerprint = null
@@ -76,7 +75,7 @@ internal class PenRoamingRecoveryCoordinator(
                     val shouldFire = synchronized(lock) {
                         initialGeneration == initialAvailableGeneration &&
                             !networkLostSinceLastAvailable &&
-                            !reportedTotalLoss
+                            !confirmedLossActive
                     }
                     if (shouldFire) runCatching { onNetworkAvailable(false) }
                 }
@@ -107,44 +106,21 @@ internal class PenRoamingRecoveryCoordinator(
                 lastCapabilitiesFingerprint = capabilitiesFingerprint
                 return
             }
+            val previous = lastCapabilitiesFingerprint
             val networkChanged = lastNetworkKey != null && lastNetworkKey != networkKey
-            val recoveredFromLoss = !isCaptive && (networkLostSinceLastAvailable || reportedTotalLoss)
+            val recoveredFromLoss = !isCaptive && networkLostSinceLastAvailable
             if (networkChanged || recoveredFromLoss) {
                 cancelPendingLossLocked()
                 lastNetworkKey = networkKey
                 networkLostSinceLastAvailable = false
-                reportedTotalLoss = false
-                lastCapabilitiesFingerprint = capabilitiesFingerprint
                 if (networkChanged) lastLinkFingerprint = null
-                if (!isCaptive) scheduleRecoveryLocked(notifyNetworkAvailable = true)
+            } else if (previous == capabilitiesFingerprint) {
                 return
             }
-            val previous = lastCapabilitiesFingerprint
-            if (previous == null) {
-                lastCapabilitiesFingerprint = capabilitiesFingerprint
-                if (isCaptive) {
-                    // Captive Wi-Fi portal detected before debounce fired: cancel destructive tunnel teardown.
-                    pendingJob?.cancel()
-                    pendingJob = null
-                    pendingGeneration += 1L
-                    pendingNotifyNetworkAvailable = false
-                    return
-                }
-                if (pendingJob?.isActive == true && pendingNotifyNetworkAvailable) {
-                    scheduleRecoveryLocked(notifyNetworkAvailable = true)
-                }
-                return
-            }
-            if (previous == capabilitiesFingerprint) return
             lastCapabilitiesFingerprint = capabilitiesFingerprint
-            if (isCaptive) {
-                pendingJob?.cancel()
-                pendingJob = null
-                pendingGeneration += 1L
-                pendingNotifyNetworkAvailable = false
-                return
+            if (isCaptive || networkChanged || recoveredFromLoss || previous != null || pendingNotifyNetworkAvailable) {
+                scheduleRecoveryLocked(notifyNetworkAvailable = true)
             }
-            scheduleRecoveryLocked(notifyNetworkAvailable = true)
         }
     }
 
@@ -158,12 +134,11 @@ internal class PenRoamingRecoveryCoordinator(
                 return
             }
             val networkChanged = lastNetworkKey != null && lastNetworkKey != networkKey
-            val recoveredFromLoss = !isCaptive && (networkLostSinceLastAvailable || reportedTotalLoss)
+            val recoveredFromLoss = !isCaptive && networkLostSinceLastAvailable
             if (networkChanged || recoveredFromLoss) {
                 cancelPendingLossLocked()
                 lastNetworkKey = networkKey
                 networkLostSinceLastAvailable = false
-                reportedTotalLoss = false
                 lastLinkFingerprint = linkFingerprint
                 if (networkChanged) lastCapabilitiesFingerprint = null
                 scheduleRecoveryLocked(notifyNetworkAvailable = true)
@@ -195,7 +170,7 @@ internal class PenRoamingRecoveryCoordinator(
             backgroundEnteredAtMs = null
             val isBriefBackground = enteredAt == null || (clockMs() - enteredAt).coerceAtLeast(0L) < shortBackgroundThresholdMs
             val preserveHealthy = isBriefBackground && !networkLostSinceLastAvailable &&
-                !reportedTotalLoss && !pendingNotifyNetworkAvailable && hasHealthyConnections()
+                !confirmedLossActive && !pendingNotifyNetworkAvailable && hasHealthyConnections()
             if (preserveHealthy) return
             scheduleRecoveryLocked(notifyNetworkAvailable = false)
         }
@@ -208,7 +183,7 @@ internal class PenRoamingRecoveryCoordinator(
     }
 
     private fun scheduleLossConfirmationLocked() {
-        if (reportedTotalLoss || pendingLossJob?.isActive == true) return
+        if (confirmedLossActive || pendingLossJob?.isActive == true) return
         val generation = ++pendingLossGeneration
         pendingLossJob = scope.launch(dispatcher) {
             if (lossConfirmDelayMs > 0L) delay(lossConfirmDelayMs)
@@ -216,11 +191,11 @@ internal class PenRoamingRecoveryCoordinator(
             // so a delayed onNetworkLost cannot run after or overwrite a newer onAvailable recovery.
             effectMutex.withLock {
                 val shouldFire = synchronized(lock) {
-                    if (generation != pendingLossGeneration || !networkLostSinceLastAvailable || reportedTotalLoss) {
+                    if (generation != pendingLossGeneration || !networkLostSinceLastAvailable || confirmedLossActive) {
                         false
                     } else {
                         pendingLossJob = null
-                        reportedTotalLoss = true
+                        confirmedLossActive = true
                         true
                     }
                 }
@@ -233,19 +208,30 @@ internal class PenRoamingRecoveryCoordinator(
         pendingNotifyNetworkAvailable = pendingNotifyNetworkAvailable || notifyNetworkAvailable
         val generation = ++pendingGeneration
         pendingJob?.cancel()
+        val isCaptive = NetworkConnectivityPolicy.isCaptivePortalFingerprint(lastCapabilitiesFingerprint)
+        if (isCaptive && (networkLostSinceLastAvailable || !confirmedLossActive)) {
+            pendingJob = null
+            pendingNotifyNetworkAvailable = false
+            return
+        }
         pendingJob = scope.launch(dispatcher) {
-            if (debounceMs > 0L) delay(debounceMs)
+            if (!isCaptive && debounceMs > 0L) delay(debounceMs)
             effectMutex.withLock {
                 val shouldNotify = synchronized(lock) {
                     if (generation != pendingGeneration) {
                         null
                     } else {
-                        val notify = pendingNotifyNetworkAvailable
+                        val notify = pendingNotifyNetworkAvailable || isCaptive
+                        if (notify) confirmedLossActive = false
                         pendingNotifyNetworkAvailable = false
                         pendingJob = null
                         notify
                     }
                 } ?: return@withLock
+                if (isCaptive) {
+                    runCatching { onNetworkAvailable(false) }
+                    return@withLock
+                }
                 runCatching { onForgetPaths() }
                 runCatching { onRetireTunnels() }
                 if (shouldNotify) {
