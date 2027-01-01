@@ -15,7 +15,7 @@ export interface AsideKey {
 
 /** Whether Aside has this GOAT's MCP server. "state" is null while GOAT does not know. */
 export interface AsideGoatTools {
-  readonly state: "connected" | "missing" | "off" | "no_tools" | "other_goat" | "wrong_address" | "key_refused" | "key_ends_soon" | "key_used" | null;
+  readonly state: "connected" | "missing" | "off" | "no_tools" | "other_goat" | "wrong_address" | "wrong_account" | "key_refused" | "key_ends_soon" | "key_used" | null;
   readonly address: string | null;
   readonly canShow: boolean;
   /** The name of the Aside account this is about. */

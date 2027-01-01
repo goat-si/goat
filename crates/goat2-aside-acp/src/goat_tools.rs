@@ -85,20 +85,23 @@ pub struct Account {
     /// The number the CLI gives it, such as u1. Its settings, and so its MCP servers, go by that number, whoever is signed in.
     pub id: String,
     /// What a person reads.
-    pub name: String,
+    pub name: Option<String>,
+}
+
+/// Whether the settings name the account by a word. The CLI takes only a number, such as 1 or u1, and refuses every command then.
+pub fn has_wrong_account(cfg: &AsideAcpConfig) -> bool {
+    (cfg.account_selector()).is_some_and(|name| selected_account_id(name.trim()).is_none())
 }
 
 /// The account whose settings [check] looks at. None beside an API token, which names its own account, and when the CLI does
 /// not say it. Call it only while the app runs.
 pub async fn account(cfg: &AsideAcpConfig) -> Option<Account> {
-    if !cfg.on_this_machine() || cfg.active_token().is_some() {
+    if !cfg.on_this_machine() || cfg.active_token().is_some() || has_wrong_account(cfg) {
         return None;
     }
-    let selector = cfg.account_selector().map(str::trim);
-    let selected = match selector.filter(|name| !name.is_empty() && *name != "default") {
-        Some(selector) => Some(selected_account_id(selector)?),
-        None => None,
-    };
+    let selected = cfg
+        .account_selector()
+        .and_then(|name| selected_account_id(name.trim()));
     let asked = tokio::time::timeout(TIMEOUT, cli::list_accounts(cfg)).await;
     let accounts = asked.ok().and_then(Result::ok).unwrap_or_default();
     let found = accounts.into_iter().find(|account| match selected {
@@ -112,6 +115,7 @@ pub async fn account(cfg: &AsideAcpConfig) -> Option<Account> {
         Some(label) => format!("{label} ({id})"),
         None => id.clone(),
     };
+    let name = Some(name);
     Some(Account { id, name })
 }
 

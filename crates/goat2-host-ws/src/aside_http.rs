@@ -24,13 +24,13 @@ use axum::routing::{get, post};
 use goat2_aside_acp::config::{AsideAcpConfig, DEFAULT_ASIDE_API_URL};
 use goat2_aside_acp::errors::AsideError;
 use goat2_aside_acp::ext::{self, RevokeFolderGrantRequest};
-use goat2_aside_acp::goat_tools;
+use goat2_aside_acp::goat_tools::{self, Account};
 use goat2_host_engines::providers::aside_config::{
     AsideConfigError, ResolvedAsideInstance, aside_instance_ids, resolve_aside_instance,
 };
-use goat2_host_kit::auth::ClientTokenSummary;
+use goat2_host_kit::auth::{ClientTokenStore, ClientTokenSummary};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::account_http::json_response;
 use crate::api::WsHost;
@@ -339,23 +339,58 @@ async fn page_keys(
     account: Option<&str>,
     mut keys: Vec<ClientTokenSummary>,
 ) -> Vec<ClientTokenSummary> {
-    let has_others = |keys: &[ClientTokenSummary]| {
-        (keys.iter()).any(|key| key.account.is_some() && key.account.as_deref() != account)
-    };
-    for other in aside_instance_ids(&state.data_dir).unwrap_or_default() {
-        if other == instance_id || !has_others(&keys) {
-            continue;
-        }
-        let Ok(resolved) = resolve_aside_instance(&state.data_dir, &other) else {
-            continue;
-        };
-        if let Some(found) = goat_tools::account(&to_aside_config(&resolved)).await {
-            keys.retain(|key| {
-                key.account.as_deref() == account || key.account.as_deref() != Some(&found.id)
-            });
-        }
+    if (keys.iter()).all(|key| key.account.is_none() || key.account.as_deref() == account) {
+        return keys;
     }
+    let others = aside_instance_ids(&state.data_dir).unwrap_or_default();
+    // All at once, as each can take as long as a CLI that hangs.
+    let others = others.iter().filter(|other| *other != instance_id);
+    let others = futures_util::future::join_all(others.map(async |other| {
+        let resolved = resolve_aside_instance(&state.data_dir, other).ok()?;
+        key_account(&to_aside_config(&resolved), other).await
+    }));
+    let others = others.await;
+    keys.retain(|key| {
+        let of = |id: &str| key.account.as_deref() == Some(id);
+        account.is_some_and(of) || !others.iter().flatten().any(|other| of(&other.id))
+    });
     keys
+}
+
+/// The account a key is made for. An API token names its own account and nobody tells GOAT which, so the provider itself
+/// stands for it.
+async fn key_account(cfg: &AsideAcpConfig, instance_id: &str) -> Option<Account> {
+    if cfg.active_token().is_none() {
+        return goat_tools::account(cfg).await;
+    }
+    Some(Account {
+        id: format!("provider:{instance_id}"),
+        name: None,
+    })
+}
+
+/// What a look found, together with what GOAT knows about the keys of the account.
+fn tools_state(found: Value, account: Option<&str>, tokens: Option<&ClientTokenStore>) -> Value {
+    // Without the account nobody can tell whether its key still counts.
+    if account.is_none() {
+        return Value::Null;
+    }
+    // Aside keeps its last list of tools, so its entry alone does not show this.
+    if matches!(found.as_str(), Some("connected" | "no_tools"))
+        && tokens.is_some_and(|tokens| tokens.is_aside_key_refused(account))
+    {
+        return json!("key_refused");
+    }
+    if found == "connected" && tokens.is_some_and(|tokens| tokens.is_aside_key_ending(account)) {
+        return json!("key_ends_soon");
+    }
+    // A sign-in proves more than a look that found no entry, such as one with another name for this computer.
+    if matches!(found.as_str(), Some("missing" | "other_goat"))
+        && tokens.is_some_and(|tokens| tokens.is_aside_key_in_use(account))
+    {
+        return json!("key_used");
+    }
+    found
 }
 
 async fn get_goat_tools(
@@ -365,32 +400,19 @@ async fn get_goat_tools(
 ) -> HttpAnswer {
     let named = aside_config(&state, &headers, raw_query.as_deref(), PATH_GOAT_TOOLS).await;
     let (instance_id, cfg) = named?;
-    let (found, account) = tokio::join!(goat_tools::check(&cfg), goat_tools::account(&cfg));
-    let mut found = json!(found);
+    let (found, account) = tokio::join!(goat_tools::check(&cfg), key_account(&cfg, &instance_id));
     let account_id = account.as_ref().map(|account| account.id.as_str());
-    let tokens = state.host.client_tokens();
-    // Aside keeps its last list of tools, so its entry alone does not show this.
-    if matches!(found.as_str(), Some("connected" | "no_tools"))
-        && tokens.is_some_and(|tokens| tokens.is_aside_key_refused(account_id))
-    {
-        found = json!("key_refused");
-    } else if found == "connected"
-        && tokens.is_some_and(|tokens| tokens.is_aside_key_ending(account_id))
-    {
-        found = json!("key_ends_soon");
-    } else if matches!(found.as_str(), Some("missing" | "other_goat"))
-        && tokens.is_some_and(|tokens| tokens.is_aside_key_in_use(account_id))
-    {
-        // A sign-in proves more than a look that found no entry, such as one with another name for this computer.
-        found = json!("key_used");
-    }
+    let found = match goat_tools::has_wrong_account(&cfg) {
+        true => json!("wrong_account"),
+        false => tools_state(json!(found), account_id, state.host.client_tokens()),
+    };
     // Only the window of this computer can end one.
-    let keys = match tokens.filter(|_| !state.is_peer) {
+    let keys = match state.host.client_tokens().filter(|_| !state.is_peer) {
         Some(tokens) => page_keys(&state, &instance_id, account_id, tokens.aside_keys()).await,
         None => Vec::new(),
     };
     let keys = keys.into_iter().map(|key| {
-        let is_own = key.account.as_deref() == account_id;
+        let is_own = account_id.is_some() && key.account.as_deref() == account_id;
         json!({ "id": key.id, "account": key.account, "isOwn": is_own, "createdAt": key.created_at, "expiresAt": key.expires_at, "lastUsedAt": key.last_used_at })
     });
     let body = json!({
@@ -399,7 +421,7 @@ async fn get_goat_tools(
         "address": cfg.goat_mcp_url,
         "canShow": goat_tools::CAN_SHOW_APP,
         "keys": keys.collect::<Vec<_>>(),
-        "account": account.map(|account| account.name),
+        "account": account.and_then(|account| account.name),
     });
     Ok(finish_no_store(
         &state,
@@ -441,12 +463,10 @@ async fn post_goat_tools_key(
     headers: HeaderMap,
 ) -> HttpAnswer {
     let cfg = own_config(&state, &headers, raw_query.as_deref()).await?;
-    let account = goat_tools::account(&cfg).await;
+    let account = key_account(&cfg, &query_instance_id(raw_query.as_deref())).await;
     // A key that belongs to no account would never end with the others of its account.
-    let is_known = account.is_some() || cfg.active_token().is_some();
-    let tokens = state.host.client_tokens().filter(|_| is_known);
-    let made = tokens
-        .map(|tokens| tokens.create_aside_key(account.as_ref().map(|account| account.id.as_str())));
+    let made = (state.host.client_tokens().zip(account.as_ref()))
+        .map(|(tokens, account)| tokens.create_aside_key(Some(&account.id)));
     let Some(Ok(made)) = made else {
         let (status, why) = (
             StatusCode::INTERNAL_SERVER_ERROR,

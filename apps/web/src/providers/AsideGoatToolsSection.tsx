@@ -17,6 +17,7 @@ const PROBLEMS: Partial<Record<string, WebTranslationKey>> = {
   no_tools: "providers.aside.goatTools.noTools",
   other_goat: "providers.aside.goatTools.otherGoat",
   wrong_address: "providers.aside.goatTools.wrongAddress",
+  wrong_account: "providers.aside.goatTools.wrongAccount",
   key_refused: "providers.aside.goatTools.keyRefused",
   key_ends_soon: "providers.aside.goatTools.keyEndsSoon",
   key_used: "providers.aside.goatTools.keyInUse",

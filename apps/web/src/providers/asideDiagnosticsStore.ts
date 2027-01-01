@@ -413,6 +413,8 @@ export function useAsideDiagnostics(
 const goatToolsStore = createScopedStore<AsideGoatTools, { readonly instanceId: string; readonly remoteMachineId: string | null }>({ initialSnapshot: GOAT_TOOLS_UNKNOWN });
 type GoatToolsEntry = ReturnType<typeof goatToolsStore.getOrCreateEntry>;
 const goatToolsLookers = new WeakMap<GoatToolsEntry, object>();
+/** The look that is under way, by its generation. */
+const goatToolsLooks = new WeakMap<GoatToolsEntry, number>();
 /** While a key waits for its first use. */
 const LOOK_EVERY_MS = 3_000;
 const CLIPBOARD_MS = 120_000;
@@ -441,15 +443,18 @@ async function askGoatTools(entry: GoatToolsEntry, path: "goat-tools" | "goat-to
 
 async function loadGoatTools(entry: GoatToolsEntry): Promise<void> {
   const generation = ++entry.generation;
+  goatToolsLooks.set(entry, generation);
   const res = await askGoatTools(entry, "goat-tools", "GET");
   // Not known shows nothing. A host without the route answers so too.
   const found = res?.ok ? ((await res.json().catch(() => ({}))) as Partial<AsideGoatTools>) : {};
+  if (goatToolsLooks.get(entry) === generation) goatToolsLooks.delete(entry);
   if (entry.generation !== generation || entry.listeners.size === 0) return;
   const { step, made } = entry.snapshot;
   const { state = null, account = null } = found;
   const keys = found.keys ?? entry.snapshot.keys;
   const isUsed = (id: string | undefined) => keys.some((key) => key.id === id && key.lastUsedAt !== null);
-  const isDone = state === "connected" && (made !== null || isUsed(waitingAsideKey(entry.snapshot)?.id));
+  // An entry that is listed can still have the old key, so only the first use counts.
+  const isDone = state === "connected" && isUsed(made?.id ?? waitingAsideKey(entry.snapshot)?.id);
   // The key was used, or the page is about another account now, where this key does not belong.
   const isOver = isDone || (state === "key_used" && isUsed(made?.id)) || (account !== null && made?.account != null && account !== made.account);
   if (made && isOver) void forgetCopied(made.header);
@@ -468,6 +473,8 @@ export function useAsideGoatTools(instanceId: string, remoteMachineId: string | 
     if (entry.listeners.size === 1) void loadGoatTools(entry);
     const stopLooking = visibleInterval(() => {
       if (!goatToolsLookers.has(entry)) goatToolsLookers.set(entry, me);
+      // A new look would throw away the answer of a slow one.
+      if (goatToolsLooks.get(entry) === entry.generation) return;
       if ((entry.snapshot.made || entry.snapshot.keys.some((listed) => !listed.lastUsedAt)) && goatToolsLookers.get(entry) === me) void loadGoatTools(entry);
     }, LOOK_EVERY_MS);
     const stop = subscribeDesktopHostEndpoint(() => void loadGoatTools(entry));

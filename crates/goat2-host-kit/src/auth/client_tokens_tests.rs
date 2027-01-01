@@ -256,6 +256,22 @@ fn restart_persistence_across_new_store_instances() {
     );
 }
 
+#[test]
+fn an_account_of_another_shape_stops_no_token() {
+    let (_dir, store) = open();
+    let full = create(&store, "Full", Some(ClientTokenMode::FullAccess), None);
+    let aside = store.create_aside_key(Some("u1")).unwrap();
+    for shape in [serde_json::json!(7), serde_json::json!(["u1"])] {
+        let saved = fs::read(store.tokens_path()).unwrap();
+        let mut file: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        file["tokens"][1]["account"] = shape.clone();
+        file["tokens"][1]["replaces"] = shape;
+        fs::write(store.tokens_path(), file.to_string()).unwrap();
+        assert!(signs_in(&store, &full) && signs_in(&store, &aside));
+        assert_eq!(store.aside_keys()[0].account, None);
+    }
+}
+
 /// What happens to the key of one Aside account changes nothing for another, whichever came first.
 #[test]
 fn keys_of_an_aside_account_leave_those_of_another_alone() {
@@ -272,7 +288,8 @@ fn keys_of_an_aside_account_leave_those_of_another_alone() {
         assert!(signs_in(&store, &theirs) && !signs_in(&store, &first));
         assert!(store.sign_in(&theirs.token).is_some() && store.sign_in(&second.token).is_some());
         // A newer key of one account does not hide that Aside brings an ended one in the other.
-        assert!(store.revoke(&theirs.summary.id).unwrap());
+        assert!(!store.is_aside_key_refused(other) && store.revoke(&theirs.summary.id).unwrap());
+        assert!(store.is_aside_key_refused(other) && !store.is_aside_key_refused(mine));
         let newest = store.create_aside_key(mine).unwrap();
         assert!(store.sign_in(&theirs.token).is_none() && store.sign_in(&newest.token).is_some());
         assert!(store.is_aside_key_refused(other) && !store.is_aside_key_refused(mine));
