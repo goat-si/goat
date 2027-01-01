@@ -24,7 +24,7 @@ use goat2_contracts::{
 use serde::{Deserialize, Serialize};
 
 use crate::core::Host;
-use crate::core::actor::{Msg, NewInput};
+use crate::core::actor::{InputAck, Msg, NewInput};
 
 const FILE: &str = "decision-routes.json";
 
@@ -36,6 +36,9 @@ pub struct Route {
     /// The wake input on the parent; None until it was accepted.
     pub wake: Option<InputId>,
     pub escalation: Option<DecisionEscalation>,
+    /// The parent's thread has not said yet whether it takes the wake.
+    #[serde(skip)]
+    pub asking: bool,
 }
 
 /// Route table, keyed by inbox item id.
@@ -90,6 +93,16 @@ fn save_and_tell(host: &Host) {
         tracing::warn!(%err, "decision routes not written");
     }
     changed(host);
+}
+
+/// The parent's thread has the wake, or does not take it.
+fn asked(host: &Host, id: &str, wake: Option<InputId>) {
+    with(host, |routes| {
+        if let Some(r) = routes.get_mut(id) {
+            (r.asking, r.wake) = (false, wake);
+        }
+    });
+    save_and_tell(host);
 }
 
 /// v1 runtimeModeRank. A mode this host does not know has no rank (None).
@@ -192,6 +205,7 @@ async fn opened_inner(host: Host, child: ThreadId, request: RequestOpened) {
                 parent: parent.clone(),
                 wake: None,
                 escalation: None,
+                asking: true,
             },
         );
         true
@@ -215,20 +229,13 @@ async fn opened_inner(host: Host, child: ThreadId, request: RequestOpened) {
     .join("\n");
     let input = NewInput::system(text, format!("decision-route:{id}"));
     let make = |tx| Msg::Input(input, tx);
-    // On a Hub, asking a bot's thread ends only with the turn. The item is the parent's as soon as the thread has the wake.
-    let wake = crate::core::commands::ask_answered(&host, &parent, make, |ack| {
-        with(&host, |routes| {
-            if let Some(r) = routes.get_mut(&id) {
-                r.wake = Some(ack.input_id.clone());
-            }
-        });
-        save_and_tell(&host);
-    })
-    .await;
-    // A refused wake routes the item to the person (v1 failed_at).
+    // On a Hub, asking a bot's thread ends only with the turn.
+    let taken = |ack: &InputAck| asked(&host, &id, Some(ack.input_id.clone()));
+    let wake = crate::core::commands::ask_answered(&host, &parent, make, taken).await;
+    // A wake that was refused, or that the Hub did not let run, routes the item to the person (v1 failed_at).
     if let Err(err) = wake {
         tracing::warn!(item = %id, err = %err.message, "decision wake not delivered");
-        save_and_tell(&host);
+        asked(&host, &id, None);
     }
 }
 
@@ -294,7 +301,7 @@ pub fn routed_to(
     if r.escalation.is_some() || approval {
         return (DecisionRoute::Person, r.escalation);
     }
-    let live = r.wake.as_ref().is_some_and(|wake| {
+    let has_wake = r.wake.as_ref().is_some_and(|wake| {
         host.store().fold(&r.parent).is_some_and(|f| {
             f.queued_inputs.iter().any(|q| &q.input_id == wake)
                 || (f.active_run_id.is_some() && f.active_run_input_ids.contains(wake))
@@ -314,7 +321,7 @@ pub fn routed_to(
         _ => false,
     };
     (
-        if live && parent_ok {
+        if (r.asking || has_wake) && parent_ok {
             DecisionRoute::Parent
         } else {
             DecisionRoute::Person
@@ -397,6 +404,7 @@ pub fn reconcile(host: &Host) {
                                     parent,
                                     wake,
                                     escalation,
+                                    asking: false,
                                 },
                             );
                             true
