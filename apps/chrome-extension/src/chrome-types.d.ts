@@ -288,6 +288,11 @@ declare namespace chrome {
   }
 }
 
+interface ChromeEvent<T> {
+  addListener(callback: (event: T) => void): void;
+  removeListener(callback: (event: T) => void): void;
+}
+
 interface ChromeGlobalApi {
   readonly debugger?: ChromeDebuggerNamespace;
   readonly runtime: {
@@ -331,30 +336,16 @@ interface ChromeGlobalApi {
     get(tabId: number): Promise<chrome.tabs.Tab>;
     query(queryInfo: chrome.tabs.QueryInfo): Promise<chrome.tabs.Tab[]>;
     update(tabId: number, changes: { active: boolean }): Promise<chrome.tabs.Tab>;
-    readonly onCreated: {
-      addListener(callback: (tab: chrome.tabs.Tab) => void): void;
-      removeListener(callback: (tab: chrome.tabs.Tab) => void): void;
-    };
+    readonly onCreated: ChromeEvent<chrome.tabs.Tab>;
+    readonly onActivated: ChromeEvent<{ tabId: number }>;
     create(createProperties: chrome.tabs.CreateProperties): Promise<chrome.tabs.Tab>;
     remove(tabIds: number | number[]): Promise<void>;
     discard(tabId: number): Promise<chrome.tabs.Tab | undefined>;
     group?(options: chrome.tabs.GroupOptions): Promise<number>;
     ungroup?(tabIds: number | number[]): Promise<void>;
     readonly onUpdated: {
-      addListener(
-        callback: (
-          tabId: number,
-          changeInfo: chrome.tabs.TabChangeInfo,
-          tab: chrome.tabs.Tab,
-        ) => void,
-      ): void;
-      removeListener(
-        callback: (
-          tabId: number,
-          changeInfo: chrome.tabs.TabChangeInfo,
-          tab: chrome.tabs.Tab,
-        ) => void,
-      ): void;
+      addListener(callback: (tabId: number, changeInfo: chrome.tabs.TabChangeInfo, tab: chrome.tabs.Tab) => void): void;
+      removeListener(callback: (tabId: number, changeInfo: chrome.tabs.TabChangeInfo, tab: chrome.tabs.Tab) => void): void;
     };
     readonly onRemoved: {
       addListener(
@@ -383,6 +374,7 @@ interface ChromeGlobalApi {
   readonly windows: {
     get(windowId: number): Promise<chrome.windows.Window>;
     getLastFocused(): Promise<chrome.windows.Window>;
+    readonly onFocusChanged: ChromeEvent<number>;
     create?(createData: chrome.windows.CreateData): Promise<chrome.windows.Window>;
     update?(windowId: number, updateInfo: chrome.windows.UpdateInfo): Promise<chrome.windows.Window>;
     readonly onRemoved?: {

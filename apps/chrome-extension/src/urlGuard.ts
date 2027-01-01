@@ -98,6 +98,13 @@ function reject(
   return { allowed: false, code, message, nothingSent: true };
 }
 
+function privateHostGuidance(host: string): string {
+  const loopback = host === "localhost" || host.endsWith(".localhost") || host === "::1" || parseIpv4Octets(host)?.[0] === 127;
+  const kind = loopback ? "loopback" : "private";
+  const next = loopback ? 'For local development use engine: "builtin".' : "The owner can explicitly allowlist a trusted private host.";
+  return `The signed-in browser extension blocks ${kind} hosts such as "${host}" by default to protect local services. ${next}`;
+}
+
 function decodePathnameFailClosed(rawPathname: string): string | null {
   try {
     return decodeURIComponent(rawPathname).toLowerCase();
@@ -459,10 +466,7 @@ export class UrlGuard {
 
     if (hostClass === "private_or_loopback") {
       if (!this.isRequestHostAllowlistedForPrivate(rawHostname, effectivePort)) {
-        return reject(
-          "blocked_host",
-          `The signed-in browser extension blocks private and loopback hosts such as "${rawHostname}" by default to protect local services. For local development use engine: "builtin" or have the owner explicitly allowlist this host.`,
-        );
+        return reject("blocked_host", privateHostGuidance(rawHostname));
       }
     }
 

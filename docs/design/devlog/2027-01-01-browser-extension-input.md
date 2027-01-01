@@ -95,3 +95,18 @@ the original ready check returned the initial blank document once, a loading or 
 extension document 19 times, and the complete extension page 10 times. After checking the
 requested URL and ready state together, all 30 probes found the complete extension page with
 its runtime API available.
+
+## Review follow-up
+
+Review of `7745e6d50a` identified another wait during the public API's pre-dialog status
+refresh. The MV3 chain evaluate, status, accept reproduced a 3002 ms wait on the four-second
+budget. Racing history with the modal reduced status to 1 ms and the answer took 30 ms.
+A redaction marker is never a verified URL. A one-off `screen::tabs::call` test on the
+builtin browser also opened the page, ran a synchronous confirm, checked that the message
+was withheld, accepted the dialog and observed the resulting title.
+
+The review also found that a replaced select lost its readback. A fixture that immediately
+replaces the list went from `lost_channel` to a successful selection. The guarded script now
+leaves the read-only kept phase to the catalog's pinned replacement check. A second 13-case
+adapter probe included switches away and back to the child tab and window. Both cancel
+restoration. Private non-loopback refusals now mention only the explicit allowlist.

@@ -319,10 +319,10 @@ pub(crate) async fn navigate(handle: &TabHandle, request: &Map<String, Value>) -
 }
 
 async fn history_state(handle: &TabHandle) -> Option<(i64, Vec<(i64, String)>)> {
-    let history = handle
-        .cdp("Page.getNavigationHistory", json!({}))
+    // Status refreshes the page before a dialog answer. History can be queued behind the paused script.
+    let history = race_with_dialog(handle, handle.cdp("Page.getNavigationHistory", json!({})))
         .await
-        .ok()?;
+        .ok()??;
     let index = history.get("currentIndex")?.as_i64()?;
     let ids = history
         .get("entries")?

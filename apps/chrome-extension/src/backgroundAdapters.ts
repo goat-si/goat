@@ -37,37 +37,48 @@ async function sendActivation(
     }
   };
   let child: number | undefined;
+  let childWindow: number | undefined;
+  let switched = false;
+  const activated = ({ tabId }: { tabId: number }) => { if (tabId !== child) switched = true; };
+  const focused = (id: number) => { if (id >= 0 && id !== childWindow) switched = true; };
   const created = (tab: chrome.tabs.Tab) => {
-    if (opening !== undefined && tab.active) child = tab.id;
+    if (opening !== undefined && tab.active && child === undefined) {
+      child = tab.id;
+      childWindow = tab.windowId;
+    }
   };
   // Start the snapshot without introducing a wait between the final page/consent check and dispatch.
   const before = foreground().then((tab) => tab && { id: tab.id, windowId: tab.windowId }, () => undefined);
   debuggerApi.onEvent.addListener(announced);
   tabs.onCreated.addListener(created);
-  let result;
+  tabs.onActivated.addListener(activated);
+  windows.onFocusChanged.addListener(focused);
   try {
-    result = await send();
+    const result = await send();
+    if (child === undefined || switched) return result;
+    const previous = await before;
+    if (previous?.id === undefined || previous.id === opener) return result;
+    // A tab can close or move during dispatch. A lost focus race must not turn a delivered click into a retry.
+    try {
+      const [current, original] = await Promise.all([foreground(), tabs.get(previous.id)]);
+      if (switched || !stillDriving() || performance.now() - started >= POPUP_FOCUS_WINDOW_MS) return result;
+      if (current?.id !== child || current.windowId !== childWindow || original.windowId !== previous.windowId) return result;
+      // In the same window Chromium can report the selected tab as opener. Require the exact announced destination then.
+      const sameWindow = current.windowId === previous.windowId;
+      const sameDestination = opening && (current.pendingUrl || current.url) === opening;
+      if (current.openerTabId !== opener && !(sameWindow && sameDestination && current.openerTabId === previous.id)) return result;
+      if (sameWindow) await tabs.update(previous.id, { active: true });
+      else if (original.active) await windows.update?.(current.windowId, { focused: false });
+    } catch {
+      console.warn("Could not restore browser focus after the page opened a new tab.");
+    }
+    return result;
   } finally {
     debuggerApi.onEvent.removeListener(announced);
     tabs.onCreated.removeListener(created);
+    tabs.onActivated.removeListener(activated);
+    windows.onFocusChanged.removeListener(focused);
   }
-  if (child === undefined) return result;
-  const previous = await before;
-  if (previous?.id === undefined || previous.id === opener) return result;
-  // A tab can close or move during dispatch. A lost focus race must not turn a delivered click into a retry.
-  try {
-    const [current, original] = await Promise.all([foreground(), tabs.get(previous.id)]);
-    if (current?.id !== child || original.windowId !== previous.windowId || !stillDriving() || performance.now() - started >= POPUP_FOCUS_WINDOW_MS) return result;
-    // In the same window Chromium can report the selected tab as opener. Require the exact announced destination then.
-    const sameWindow = current.windowId === previous.windowId;
-    const sameDestination = opening && (current.pendingUrl || current.url) === opening;
-    if (current.openerTabId !== opener && !(sameWindow && sameDestination && current.openerTabId === previous.id)) return result;
-    if (sameWindow) await tabs.update(previous.id, { active: true });
-    else if (original.active) await windows.update?.(current.windowId, { focused: false });
-  } catch {
-    console.warn("Could not restore browser focus after the page opened a new tab.");
-  }
-  return result;
 }
 
 export function buildPanelFallbackApi(resolvedApi: ChromeGlobalApi): PanelFallbackChromeApi {

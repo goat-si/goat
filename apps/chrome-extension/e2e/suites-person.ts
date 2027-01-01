@@ -367,7 +367,13 @@ export async function runSuite9Dialogs(harness: ChromeExtensionE2EHarness, fixtu
   const modal = await harness.tab(thread, { op: "evaluate", tabRef, expression: "document.title = String(confirm('Ready?'))" }, 4000);
   assert.equal(modal["kind"], "ok", JSON.stringify(modal));
   await asks("confirm");
+  assert.equal((modal["value"] as {pendingDialog: {type: string}}).pendingDialog.type, "confirm");
+  // The public tab dispatcher refreshes a stale address before answering a dialog.
+  const deadline = AbortSignal.timeout(2_000);
+  const status = await harness.tab(thread, { op: "status", tabRef }, 4000);
+  assert.equal(status["kind"], "ok", JSON.stringify(status));
   await reply({ accept: true });
+  deadline.throwIfAborted();
   assert.equal(await title(), "true");
 
   // One question right after the other, each answered while the click that asked is still open.

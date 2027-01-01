@@ -126,8 +126,10 @@ export function controlScriptParams(
     ${FIELD_CHECKS}
     const ref = globalThis.__goat2_isolated_reg__?.idToEl.get(args.backendNodeId);
     const field = ref instanceof WeakRef ? ref.deref() : ref;
-    if (!field?.isConnected || deepKind(field)) return "field_mismatch";
-    if (${select} && args.phase !== "focus" && globalThis.__goat2_select_pin__?.el !== field) return "field_mismatch";
+    // The catalog's read-only kept phase checks the pinned list or its unique replacement.
+    const readback = ${select} && args.phase === "kept";
+    if (!readback && (!field?.isConnected || deepKind(field))) return "field_mismatch";
+    if (${select} && args.phase === "choose" && globalThis.__goat2_select_pin__?.el !== field) return "field_mismatch";
     return (${script})(args);
   })`;
   const checked = { ...params, functionDeclaration };
