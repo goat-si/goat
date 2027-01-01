@@ -1,6 +1,5 @@
 import { extractBrowserTabIdFromCursorTargetId, isBrowserTabCursorTargetId } from "@goat2/client";
-import { isKnownTurnItem } from "@goat2/contracts-rs";
-import type { ThreadView } from "../host/store.ts";
+import type { ScreenTargetLabel } from "@goat2/contracts-rs";
 import type { Cursor } from "./activeProjectionController.ts";
 import { browserTabCardId } from "./previewCardIdentity.ts";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
@@ -19,57 +18,40 @@ export const isTabCursor = (targetId: string): boolean => isBrowserTabCursorTarg
 export const canTakeOver = (card: PreviewCard): boolean =>
   card.status !== "stopped" && (card.kind === "desktop" || (card.kind === "browser" && !card.tabId?.startsWith("chrome:")));
 
-interface ExtensionTab {
-  readonly tabId: string;
-  readonly cursor: Cursor;
-  readonly since: number;
+/** The tab a finished call drove. Every tab of the extension, Aside's too, reports the engine "chrome", and a call may leave
+ * the tab out: it drove the only tab the run knew by then. Null when that tab is closed or could be one of several, whose own
+ * cards stand for the call. */
+export function withExtensionTab(target: ScreenTargetLabel, tabs: readonly Cursor[], seq: number, engine: string | undefined): ScreenTargetLabel | null {
+  if (target.kind !== "tab" || target.tabId || (engine !== undefined && engine !== "chrome")) return target;
+  const known = tabs.filter((tab) => (tab.since ?? 0) < seq);
+  const [only] = known;
+  if (!only) return target;
+  const tabId = known.length === 1 && only.phase !== "hidden" ? extensionTabId(only.targetId) : null;
+  return tabId === null ? null : { ...target, tabId };
 }
 
-/** The site a finished call last named for this tab. A call that names no tab counts while the run knew only this one. */
-function siteOf(tab: ExtensionTab, tabs: readonly ExtensionTab[], view: ThreadView, runId: string): string | undefined {
-  for (const line of view.lines.toReversed()) {
-    if (line.type !== "item.completed" || line.runId !== runId || !isKnownTurnItem(line.item) || line.item.type !== "dynamic_tool") continue;
-    const at = Date.parse(line.item.completedAt ?? line.at);
-    const known = tabs.filter(({ since }) => since <= at);
-    const isOnly = known.length === 1 && known[0] === tab;
-    const target = line.item.outputMeta?.screenRun?.targets?.findLast((each) => each.kind === "tab" && (each.tabId ? each.tabId === tab.tabId : isOnly));
-    if (target?.label) return target.label;
-  }
-  return undefined;
-}
-
-/** Puts one card per extension tab of the run. They stand for the cards of calls that name no tab and for the placeholder. */
+/** Puts one working card per open extension tab of the run. */
 export function placeExtensionTabCards(
   cards: Map<string, PreviewCard>,
-  cursors: readonly Cursor[],
-  view: ThreadView,
-  card: Pick<PreviewCard, "thread"> & { readonly threadId: string; readonly runId: string },
+  tabs: readonly Cursor[],
+  card: Pick<PreviewCard, "thread" | "handoffReason"> & { readonly threadId: string; readonly runId: string },
   isWaiting: boolean,
-  handoffReason: string | undefined,
+  lastSeen: (tabId: string) => Pick<PreviewCard, "imageRef"> & { readonly target?: string | undefined },
 ): void {
-  const tabs = cursors.flatMap((cursor): ExtensionTab[] => {
-    const tabId = cursor.threadId === card.threadId && cursor.runId === card.runId ? extensionTabId(cursor.targetId) : null;
-    return tabId === null ? [] : [{ tabId, cursor, since: cursor.since ?? 0 }];
-  });
-  if (tabs.length === 0) return;
-  const isLive = tabs.some(({ cursor }) => cursor.phase !== "hidden");
-  for (const [id, each] of cards) {
-    const isUnnamedTab = each.kind === "browser" && !each.tabId && each.engine !== "builtin";
-    if (each.threadId === card.threadId && (isUnnamedTab || (isLive && each.kind === "unresolved"))) cards.delete(id);
-  }
   for (const tab of tabs) {
-    if (tab.cursor.phase === "hidden") continue;
-    const id = browserTabCardId(card.threadId, tab.tabId);
-    const known = cards.get(id);
+    const tabId = extensionTabId(tab.targetId);
+    if (tabId === null || tab.phase === "hidden") continue;
+    const id = browserTabCardId(card.threadId, tabId);
+    const { target = UNNAMED_BROWSER_TARGET, imageRef } = lastSeen(tabId);
     cards.set(id, {
-      ...known,
+      ...(imageRef ? { imageRef } : {}),
+      target,
+      ...cards.get(id),
       ...card,
-      ...(handoffReason ? { handoffReason } : {}),
       id,
       kind: "browser",
-      tabId: tab.tabId,
-      target: known?.target ?? siteOf(tab, tabs, view, card.runId) ?? UNNAMED_BROWSER_TARGET,
-      status: isWaiting || tab.cursor.needsYou ? "waiting" : tab.cursor.phase === "yielded" ? "paused" : "working",
+      tabId,
+      status: isWaiting || tab.needsYou ? "waiting" : tab.phase === "yielded" ? "paused" : "working",
       keepLive: true,
     });
   }

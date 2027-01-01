@@ -22,7 +22,10 @@ the model picker and Send.
 - **The page's path is shown without its query,** because a query can hold a token.
 - **The cursor makes the card of an extension tab.** Nothing else names the tab during a call. Calls of Aside carry a name that GOAT
   does not read as its own on purpose, and the recorded targets of a live test had no tab id. The cursor rests after every call, so it
-  is kept until the run is over. A finished call that names no tab gives its site to a tab only if the run knew no other then.
+  is kept until the run is over, also while a reconnect sends the cursors again.
+- **A finished call that names no tab belongs to the extension tab only if the run knew no other by then.** "By then" is the place in
+  the transcript, so the clocks of two machines do not matter. Extension tabs report the engine "chrome", Aside's too; "aside" is
+  Aside's own CLI, so a call with that engine or "builtin" keeps its own card.
 - **No "Take over" on an extension tab.** It opened an empty tab of GOAT's own browser.
 
 ## Open
@@ -30,6 +33,9 @@ the model picker and Send.
 - Stop on the card of an extension tab does not reach the extension (inferred from `surfaceStopControls.ts` and the preview manager of
   the desktop app, not tried live).
 - The cursor names no site, so the card says "Browser" until the run's first call is over.
+- After a full reload the window no longer knows which extension tabs of the run were closed, so a call that named no tab can give the
+  site of a closed tab to the open one until the next call is over.
+- Once a run had two extension tabs, a call that names no tab no longer updates the site on either card.
 - The live picture of an extension tab needs the host to find these tabs.
 - The pinned card of a desktop app still becomes a second card in the next run.
 - Stage Mode still names two tabs of a site alike.

@@ -752,6 +752,16 @@ it("fades an ended device card after 1.5 s, keeps a pinned one, and brings the c
   }
 });
 
+it("brings a card that faded by itself back under its new id, and keeps one the person closed closed", async () => {
+  const renamed: PreviewCard = { ...card, id: "app-with-bundle", priorId: card.id, threadId: "t-renamed" };
+  for (const [leave, shown] of [["fade", 1], ["dismiss", 0]] as const) {
+    resetStackStore();
+    usePreviewSessionStack.getState()[leave]("t-renamed", card.id);
+    await act(async () => root.render(<PreviewSessionCards {...props} threadId="t-renamed" cards={[renamed]} />));
+    expect(container.querySelectorAll("article")).toHaveLength(shown);
+  }
+});
+
 it("does not fade a stopped device card whose host could not list every device, or bring back a card the person closed", async () => {
   vi.useFakeTimers();
   resetStackStore();
