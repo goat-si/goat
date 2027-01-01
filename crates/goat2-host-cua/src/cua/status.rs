@@ -163,6 +163,12 @@ pub struct StatusProbeResult {
     /// True when the check was still running at the caller's soft deadline ([Probe::Pending]):
     /// nothing was read, so callers keep what they knew instead of treating it as an answer.
     pub check_pending: bool,
+    /// Conservative monotonic instant captured when the underlying probe started (before OS
+    /// grant reads, driver shutdown, or timeout), when a probe ran.
+    pub sampled_at: Option<std::time::Instant>,
+    /// Strictly monotonic per-waiter preflight sequence allocated immediately before running
+    /// platform preflight so two waiters sharing one `ProbeSlot` answer stay totally ordered.
+    pub preflight_seq: u64,
 }
 
 /// Like [read], attaching the persisted `computerUseEnabled` toggle and helper discovery metadata
@@ -228,6 +234,7 @@ pub async fn read_waiting(
     diagnostic_reason: Option<String>,
     wait: ProbeWait,
 ) -> StatusProbeResult {
+    let call_started_at = std::time::Instant::now();
     let host = host_tcc().await;
     let helper = launch.as_ref().and_then(|l| l.helper.clone());
     let driver_exe = launch.as_ref().map(|l| l.executable.clone());
@@ -248,10 +255,12 @@ pub async fn read_waiting(
         }
         None => (None, None),
     };
-    let probe = match launch {
-        None => Probe::NoDriver,
+    let (probe, sampled_at) = match launch {
+        None => (Probe::NoDriver, Some(call_started_at)),
         #[cfg(target_os = "linux")]
-        Some(ref l) if l.helper.is_none() && linux_gate_err.is_some() => Probe::Failed,
+        Some(ref l) if l.helper.is_none() && linux_gate_err.is_some() => {
+            (Probe::Failed, Some(call_started_at))
+        }
         Some(launch) => {
             let slot = launch_slot(&launch);
             let through_helper = launch.helper.is_some();
@@ -292,7 +301,11 @@ pub async fn read_waiting(
         _ => None,
     };
     let has_helper = helper.is_some();
+    static NEXT_PREFLIGHT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let next_preflight_seq =
+        || NEXT_PREFLIGHT_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let platform_preflight = tokio::task::spawn_blocking(move || {
+        let preflight_seq = next_preflight_seq();
         let preflight = || {
             super::permissions::probe_platform_preflight_with_status(
                 driver_exe.as_deref(),
@@ -306,7 +319,7 @@ pub async fn read_waiting(
         };
         #[cfg(target_os = "linux")]
         let diag = if has_helper {
-            return None;
+            return (preflight_seq, None);
         } else {
             match desktop {
                 Some(d) => super::permissions::linux_preflight_for_session(
@@ -318,9 +331,17 @@ pub async fn read_waiting(
                 None => preflight(),
             }
         };
-        (!diag.is_empty() || diag.secure_desktop || diag.linux_session.is_some()).then_some(diag)
+        (
+            preflight_seq,
+            (!diag.is_empty() || diag.secure_desktop || diag.linux_session.is_some())
+                .then_some(diag),
+        )
     })
     .await;
+    let (preflight_seq, platform_preflight) = match platform_preflight {
+        Ok((seq, diag)) => (seq, Ok(diag)),
+        Err(err) => (next_preflight_seq(), Err(err)),
+    };
     let platform_preflight = completed_preflight(std::env::consts::OS, platform_preflight);
     #[cfg(target_os = "linux")]
     let platform_preflight =
@@ -347,6 +368,8 @@ pub async fn read_waiting(
         secure_desktop,
         preflight_block,
         check_pending,
+        sampled_at,
+        preflight_seq,
     }
 }
 
@@ -403,7 +426,7 @@ async fn driver_check<F, Fut, T>(
     wait: ProbeWait,
     through_helper: bool,
     start: F,
-) -> Probe
+) -> (Probe, Option<std::time::Instant>)
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = T> + Send + 'static,
@@ -420,31 +443,35 @@ where
     typed_probe(answer, PROBE_DEADLINES, through_helper)
 }
 
-/// A slot answer as a [Probe].
+/// A slot answer as a [Probe] and the monotonic start instant captured when the probe began.
 fn typed_probe(
     answer: Bounded<impl Into<Probe>>,
     deadlines: Deadlines,
     through_helper: bool,
-) -> Probe {
+) -> (Probe, Option<std::time::Instant>) {
     match answer {
-        Bounded::Ready(probe) => probe.into(),
+        Bounded::Ready { value, sampled_at } => (value.into(), Some(sampled_at)),
         Bounded::Pending { waited } => {
             tracing::info!(target: "goat2_host::cua::status", "permissions check: still running after {}s", waited.as_secs());
-            Probe::Pending {
-                reason: format!("permission check still running after {}s", waited.as_secs()),
-                through_helper,
-            }
+            (
+                Probe::Pending {
+                    reason: format!("permission check still running after {}s", waited.as_secs()),
+                    through_helper,
+                },
+                None,
+            )
         }
-        Bounded::TimedOut { after } => {
+        Bounded::TimedOut { after, sampled_at } => {
             tracing::warn!(target: "goat2_host::cua::status", "permissions check: no answer after {}s", after.as_secs());
-            if through_helper {
+            let probe = if through_helper {
                 Probe::HelperUnreachable(format!(
                     "permission check did not answer within {}s",
                     deadlines.hard.as_secs()
                 ))
             } else {
                 Probe::Failed
-            }
+            };
+            (probe, Some(sampled_at))
         }
     }
 }
@@ -665,9 +692,11 @@ async fn finalize_probe_status_in(
             })
             .await;
         status.automation = Some(match answer {
-            Bounded::Ready(diagnostics) => diagnostics,
+            Bounded::Ready {
+                value: diagnostics, ..
+            } => diagnostics,
             Bounded::Pending { waited } => AutomationDiagnostics::pending(waited),
-            Bounded::TimedOut { after } => {
+            Bounded::TimedOut { after, .. } => {
                 tracing::warn!(target: "goat2_host::cua::status", "automation check: no answer after {}s", after.as_secs());
                 AutomationDiagnostics::timed_out(after)
             }
