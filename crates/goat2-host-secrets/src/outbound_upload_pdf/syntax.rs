@@ -810,13 +810,3 @@ pub(crate) fn resolve_int(objects: &HashMap<ObjId, Pv>, v: Option<&Pv>) -> Optio
         _ => None,
     }
 }
-
-pub(crate) fn resolve_dict<'a>(
-    objects: &'a HashMap<ObjId, Pv>,
-    v: Option<&'a Pv>,
-) -> Option<&'a HashMap<String, Pv>> {
-    match resolve(objects, v) {
-        Some(Pv::Dict(d)) => Some(d),
-        _ => None,
-    }
-}
