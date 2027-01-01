@@ -423,7 +423,7 @@ impl CuaAppEngine {
                 self.record_zero_rt_crash(inner);
                 late()
             })?;
-        let driver = started.map_err(|e| {
+        let mut driver = started.map_err(|e| {
             let phase = self.startup_phase.get();
             tracing::warn!(
                 target: "goat2_host::cua::engine",
@@ -469,6 +469,7 @@ impl CuaAppEngine {
         }
 
         inner.generation += 1;
+        driver.adopt_window_privacy(&inner.window_privacy);
         inner.timeout_suspect = false;
         inner.consecutive_desktop_busy = 0;
         inner.session_recycle_pending = false;

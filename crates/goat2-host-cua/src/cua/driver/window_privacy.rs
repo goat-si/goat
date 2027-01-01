@@ -1,8 +1,9 @@
 //! Whether a window is a private browser window, by what this driver last said of it. Every window read and window
-//! list passes here, so a cached page, another handle, an old list or an earlier driver cannot vouch for a window.
+//! list passes here, so a cached page, another handle or an old list cannot vouch for a window. The engine keeps one
+//! record and hands it to each new driver, which starts with the private windows and no ordinary one.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use super::*;
 use crate::cua::desktop::driver_replies::{driver_error, driver_refusal_code, driver_value};
@@ -21,7 +22,7 @@ enum Seen {
 type Window = (u64, u64);
 
 #[derive(Default)]
-pub(super) struct WindowPrivacy(Mutex<HashMap<Window, Seen>>);
+pub(in crate::cua) struct WindowPrivacy(Mutex<HashMap<Window, Seen>>);
 
 fn window_of(from: &Value) -> Option<Window> {
     let number = |key: &str| from.get(key).and_then(Value::as_u64);
@@ -70,7 +71,7 @@ impl WindowPrivacy {
 
     /// A list can only take trust away. Its titles may lag behind the windows, and a window it no longer has is gone,
     /// so its id may come back as another window.
-    pub(super) fn note_list(&self, args: &Value, envelope: &Value) {
+    pub(super) fn note_list(&self, tool: &str, args: &Value, envelope: &Value) {
         let value = driver_value(envelope);
         let Some(rows) = value
             .and_then(|value| value.get("windows"))
@@ -90,7 +91,7 @@ impl WindowPrivacy {
             })
             .collect();
         let mut windows = self.windows();
-        if !on_screen_only {
+        if tool == "list_windows" && !on_screen_only {
             windows.retain(|window, seen| {
                 *seen == Seen::Private
                     || asked_pid.is_some_and(|pid| pid != window.0)
@@ -114,25 +115,17 @@ impl CuaDriver {
         self.window_privacy.seen(pid, window) == Some(Seen::Ordinary)
     }
 
-    /// The host knows this window to be private by a title this driver did not give, such as an earlier driver's.
+    /// Takes over the engine's record. What an earlier driver read as ordinary must be read again.
+    pub(in crate::cua) fn adopt_window_privacy(&mut self, record: &Arc<WindowPrivacy>) {
+        record.windows().retain(|_, seen| *seen == Seen::Private);
+        self.window_privacy = record.clone();
+    }
+
+    /// The host is about to refuse or judge this window by a private title it kept.
     pub fn mark_private(&self, pid: u64, window: u64) {
         self.window_privacy
             .windows()
             .insert((pid, window), Seen::Private);
-    }
-
-    /// As a driver that just started.
-    #[cfg(test)]
-    pub(crate) fn forget_windows(&self) {
-        self.window_privacy.windows().clear();
-    }
-
-    /// Whether any window of this process is known to be private.
-    pub fn has_private_window(&self, pid: u64) -> bool {
-        let windows = self.window_privacy.windows();
-        windows
-            .iter()
-            .any(|(window, seen)| window.0 == pid && *seen == Seen::Private)
     }
 
     /// Whether the driver refused or named this window as private, and no read showed an ordinary title since.
@@ -232,7 +225,7 @@ mod tests {
             ),
         ] {
             let privacy = ordinary();
-            privacy.note_list(&args, &list(rows.clone()));
+            privacy.note_list("list_windows", &args, &list(rows.clone()));
             assert_eq!(privacy.seen(42, 7), seen, "{args} {rows}");
         }
         for incomplete in [
@@ -240,11 +233,31 @@ mod tests {
             json!({"windows": [], "authoritative_window_ids": [7]}),
         ] {
             let privacy = ordinary();
-            privacy.note_list(&json!({"pid": 42}), &reply(incomplete.clone()));
+            privacy.note_list(
+                "list_windows",
+                &json!({"pid": 42}),
+                &reply(incomplete.clone()),
+            );
             assert_eq!(privacy.seen(42, 7), Some(Seen::Ordinary), "{incomplete}");
         }
+        let launched = ordinary();
+        launched.note_list(
+            "launch_app",
+            &json!({}),
+            &list(json!([row(8, "Incognito")])),
+        );
+        assert_eq!(
+            launched.seen(42, 7),
+            Some(Seen::Ordinary),
+            "a launch lists only its own"
+        );
+        assert_eq!(launched.seen(42, 8), Some(Seen::Private));
         let unread = WindowPrivacy::default();
-        unread.note_list(&json!({"pid": 42}), &list(json!([row(7, "Account")])));
+        unread.note_list(
+            "list_windows",
+            &json!({"pid": 42}),
+            &list(json!([row(7, "Account")])),
+        );
         assert_eq!(unread.seen(42, 7), None);
         assert_eq!(ordinary().seen(43, 7), None, "another process's window");
     }

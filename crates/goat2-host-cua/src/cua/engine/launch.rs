@@ -248,6 +248,8 @@ impl CuaAppEngine {
         self.driver_for_thread(inner, Some(&app), Some(&ctx.thread), ctx.deadline)
             .await?;
         let key = Self::bound_key(ctx).ok_or_else(super::errors_redaction::not_bound)?;
+        self.refuse_menu_over_browser_windows(inner, ctx, &key)
+            .await?;
         let empty = Map::new();
         let tracker_key = (ctx.thread.clone(), ctx.cell_id.clone());
         let (path, bound_pid, bound_window_id) = {

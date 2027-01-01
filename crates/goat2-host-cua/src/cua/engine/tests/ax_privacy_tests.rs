@@ -56,7 +56,7 @@ async fn ax_privacy_rig(
                     left_file.write(str(max(left - 1, 0)))
                 listed = listed if left > 0 else {AX_PRIVATE_TITLE:?}
             send({{"jsonrpc": "2.0", "id": req_id, "result": ok_result({{"windows": [
-                {{"pid": 42, "window_id": 7, "title": listed, "layer": 0, "bounds": {{"x": 0, "y": 0, "width": 400, "height": 300}}}}
+                {{"pid": 42, "window_id": 7, "title": listed, "layer": 0, "is_on_screen": not os.path.exists({off_screen:?}), "bounds": {{"x": 0, "y": 0, "width": 400, "height": 300}}}}
             ]}})}})
             handled = True
         elif name == "click" and os.path.exists({stale_path:?}):
@@ -103,6 +103,7 @@ async fn ax_privacy_rig(
         title_path = title.display().to_string(),
         private_list = dir.path().join("private-list").display().to_string(),
         stale_path = dir.path().join("stale-click").display().to_string(),
+        off_screen = dir.path().join("off-screen").display().to_string(),
     );
     let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
     let exe = write_fake_mcp_executable(dir.path(), "fake-driver-ax-privacy", &script);
@@ -627,46 +628,79 @@ async fn a_click_stops_when_the_last_list_shows_a_private_window() {
     }
 }
 
-/// A new driver knows nothing of the window. The title the host kept refuses its untitled picture, and that refusal
-/// must not count as a read.
+/// A new driver starts with what the host learned from the one before: private windows stay private, whatever reads
+/// them first, and ordinary ones must be read again.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_refused_picture_from_a_new_driver_is_no_read() {
-    let rig = browser_privacy_rig(AX_PRIVATE_TITLE, "", 2).await;
-    rig.engine
-        .call(bound_ctx(), AppMethod::Screenshot, json!({}))
-        .await
-        .expect_err("listed as private");
-    let inner = rig.engine.inner.lock().await;
-    inner.driver.as_ref().unwrap().forget_windows();
-    drop(inner);
-    rig.engine
-        .call(bound_ctx(), AppMethod::Screenshot, json!({}))
-        .await
-        .expect_err("the host still knows");
-    let inner = rig.engine.inner.lock().await;
-    let driver = inner.driver.as_ref().unwrap();
-    assert!(driver.seen_as_private(42, 7));
-    assert!(!driver.read_as_ordinary(42, 7));
+async fn a_new_driver_keeps_private_windows_and_forgets_ordinary_ones() {
+    for (title, wait_reads_it) in [(AX_PRIVATE_TITLE, true), ("Account", false)] {
+        let rig = browser_privacy_rig("Account", title, 2).await;
+        let read = ax_tree_read(&rig, json!({})).await;
+        assert_eq!(read.is_ok(), title == "Account");
+        rig.engine
+            .restart_driver
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if wait_reads_it {
+            std::fs::write(&rig.title, "").unwrap();
+            let reads = calls_of(&rig, "get_window_state");
+            let ctx = startup_ctx_from(bound_ctx());
+            rig.engine
+                .call(ctx, AppMethod::WaitFor, json!({"name": "Save 1"}))
+                .await
+                .expect("the wait reads the untitled window");
+            assert!(calls_of(&rig, "get_window_state") > reads);
+        }
+        assert!(!browser_key_lands(&rig).await, "{title}");
+    }
 }
 
-/// A browser without a window opens its first one from the menu, unless it is known to have a private one.
+/// A wait that reads a window which the host refuses to observe must not open it to keys.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_windowless_browser_opens_its_first_window_from_the_menu() {
+async fn a_refusal_before_the_read_ends_an_ordinary_verdict() {
     let rig = browser_privacy_rig("Account", "Account", 2).await;
-    ax_tree_read(&rig, json!({})).await.expect("bound");
+    ax_tree_read(&rig, json!({})).await.expect("ordinary window");
+    assert!(browser_key_lands(&rig).await);
     let key = CuaAppEngine::bound_key(&bound_ctx()).unwrap();
     let mut inner = rig.engine.inner.lock().await;
+    inner.cell_trackers.clear();
     let bound = inner.bound.get_mut(&key).unwrap();
-    bound.window_id = 0;
-    let bound = bound.clone();
-    let driver = inner.driver.as_ref();
-    let allowed = |tool| CuaAppEngine::refuse_unread_browser(driver, &bound, tool).is_ok();
-    assert!(allowed("invoke_menu"));
-    assert!(!allowed("press_key"));
-    driver.unwrap().mark_private(42, 9);
-    assert!(!allowed("invoke_menu"));
+    for window in bound.bound_windows.iter_mut().flatten() {
+        window.title = AX_PRIVATE_TITLE.into();
+    }
+    drop(inner);
+    let reads = calls_of(&rig, "get_window_state");
+    ax_tree_read(&rig, json!({})).await.expect_err("the host knows it as private");
+    assert_eq!(calls_of(&rig, "get_window_state"), reads);
+    assert!(!browser_key_lands(&rig).await);
+}
+
+/// A browser without a window opens its first one from the menu. Once it has one, that handle's menu is refused.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_windowless_browser_handle_reaches_the_menu_only_without_windows() {
+    for (windows, off_screen) in [(false, false), (true, false), (true, true)] {
+        let rig = browser_privacy_rig("Account", "Account", 2).await;
+        ax_tree_read(&rig, json!({})).await.expect("bound");
+        if off_screen {
+            std::fs::write(rig.title.with_file_name("off-screen"), "").unwrap();
+        }
+        let key = CuaAppEngine::bound_key(&bound_ctx()).unwrap();
+        let mut inner = rig.engine.inner.lock().await;
+        inner.bound.get_mut(&key).unwrap().window_id = 0;
+        if !windows {
+            inner.bound.get_mut(&key).unwrap().pid = 41;
+        }
+        let answer = rig
+            .engine
+            .refuse_menu_over_browser_windows(&mut inner, &bound_ctx(), &key)
+            .await;
+        assert_eq!(answer.is_err(), windows, "{answer:?}");
+        let (bound, driver) = (&inner.bound[&key], inner.driver.as_ref());
+        let allowed = |tool| CuaAppEngine::refuse_unread_browser(driver, bound, tool).is_ok();
+        assert!(allowed("invoke_menu"));
+        assert!(!allowed("press_key"));
+    }
 }
 
 /// A picture without a title is refused by the listed one. Where nothing says private, it counts as a read.

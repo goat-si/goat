@@ -43,7 +43,7 @@ mod tree_diff;
 #[cfg(unix)]
 pub(crate) mod unix_socket_guard;
 pub(crate) mod win_token_guard;
-mod window_privacy;
+pub(in crate::cua) mod window_privacy;
 mod window_reads;
 
 pub(crate) use self::capabilities::TreeReadOcr;
@@ -655,7 +655,7 @@ pub struct CuaDriver {
     _active_helper: Option<ActiveHelperGuard>,
     shared_session: Option<super::helper::SharedHelperSessionLease>,
     mcp_flags: std::sync::atomic::AtomicU8,
-    window_privacy: window_privacy::WindowPrivacy,
+    window_privacy: std::sync::Arc<window_privacy::WindowPrivacy>,
     #[cfg(test)]
     in_memory_test_driver: bool,
 }

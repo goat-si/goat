@@ -1,7 +1,6 @@
 //! What a privacy verdict refuses, and what a refused read leaves behind: nothing.
 
 use super::*;
-use crate::cua::private_mode::is_private_browsing_title;
 
 /// The refusal a privacy verdict calls for, with the overlay suppression reason it carries.
 /// Screenshots and accessibility tree reads share it, so both refuse with the same codes.
@@ -28,27 +27,25 @@ pub(in crate::cua::engine) fn privacy_refusal(
 /// Stands for the title of a window the driver knows to be private, whatever its latest answer says.
 pub(in crate::cua::engine) const PRIVATE_TITLE: &str = "private browsing";
 
-/// The title a read is judged by: its own, or what the host knows when the answer names none. The driver learns of a
-/// window the host knows to be private, so a refused read never counts as one of an ordinary window.
+/// The title a read is judged by: its own, or what the host knows when the answer names none.
 pub(super) fn judged_title(
     inner: &Inner,
     read: &WindowRead<'_>,
     title: Option<&str>,
 ) -> Option<String> {
-    let title = title
-        .filter(|title| !title.trim().is_empty())
-        .or(read.known_title.as_deref());
-    let (Some(bound), Some(driver)) = (inner.bound.get(&read.key), inner.driver.as_ref()) else {
-        return title.map(str::to_owned);
-    };
-    let (pid, window) = (bound.pid, bound.window_id);
-    if title.is_some_and(|title| is_private_browsing_title(title, None)) {
-        driver.mark_private(pid, window);
-    }
-    if driver.seen_as_private(pid, window) {
+    let seen_as_private = inner.bound.get(&read.key).is_some_and(|bound| {
+        inner
+            .driver
+            .as_ref()
+            .is_some_and(|driver| driver.seen_as_private(bound.pid, bound.window_id))
+    });
+    if seen_as_private {
         return Some(PRIVATE_TITLE.to_owned());
     }
-    title.map(str::to_owned)
+    title
+        .filter(|title| !title.trim().is_empty())
+        .or(read.known_title.as_deref())
+        .map(str::to_owned)
 }
 
 impl CuaAppEngine {

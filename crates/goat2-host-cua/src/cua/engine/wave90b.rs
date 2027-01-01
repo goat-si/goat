@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::*;
 use crate::cua::desktop::window_stack::{
@@ -37,13 +37,9 @@ impl CuaAppEngine {
         if !is_private_mode_enabled_from_env()
             || tool == "bring_to_front"
             || !crate::cua::desktop::browser_identity::is_browser(bound)
-            || driver.is_some_and(|driver| {
-                driver.read_as_ordinary(bound.pid, bound.window_id)
-                    // A browser without a window has nothing to read, and its menu opens the first one.
-                    || (tool == "invoke_menu"
-                        && bound.window_id == 0
-                        && !driver.has_private_window(bound.pid))
-            })
+            // Without a window there is nothing to read. invoke_menu proved that right before.
+            || (tool == "invoke_menu" && bound.window_id == 0)
+            || driver.is_some_and(|driver| driver.read_as_ordinary(bound.pid, bound.window_id))
         {
             return Ok(());
         }
@@ -51,6 +47,59 @@ impl CuaAppEngine {
             "stale_reference",
             "GOAT has not read this browser window, so it may be private; nothing was sent.",
             "Call app.observe(), then send the input again. A private window stays refused.",
+        ))
+    }
+
+    /// A menu command on a handle without a window goes to whichever window the app has in front. So a browser must
+    /// have none right now.
+    pub(super) async fn refuse_menu_over_browser_windows(
+        &self,
+        inner: &mut Inner,
+        ctx: &AppCallCtx,
+        key: &(ThreadId, String),
+    ) -> Result<(), AppError> {
+        let (Some(bound), Some(driver)) = (inner.bound.get(key), inner.driver.as_ref()) else {
+            return Ok(());
+        };
+        if bound.window_id != 0
+            || !is_private_mode_enabled_from_env()
+            || !crate::cua::desktop::browser_identity::is_browser(bound)
+        {
+            return Ok(());
+        }
+        let pid = bound.pid;
+        let reply = driver
+            .call_envelope("list_windows", json!({"pid": pid}), ctx.deadline)
+            .await;
+        let stopped = self.dispatch_embedded_daemon_signals(inner, &reply.envelope);
+        Self::record_driver_call_outcome(inner, &reply.envelope);
+        if stopped {
+            return Err(Self::emergency_stopped_error());
+        }
+        let list = driver_value(&reply.envelope);
+        let complete =
+            list.and_then(|list| list.get("enumeration_complete")) != Some(&json!(false));
+        // A window on another Space or a minimized one counts too: the menu can act on it.
+        let windowless = complete
+            && crate::cua::desktop::windows::parse_window_list(list, pid, None).is_some_and(
+                |windows| {
+                    !windows.iter().any(|window| {
+                        crate::cua::desktop::windows::app_window_layer(
+                            window.layer,
+                            window.width,
+                            window.height,
+                        ) && window.width.unwrap_or(2.0) > 1.0
+                            && window.height.unwrap_or(2.0) > 1.0
+                    })
+                },
+            );
+        if windowless {
+            return Ok(());
+        }
+        Err(not_sent(
+            "stale_reference",
+            "This browser handle has no window, but the browser may have one by now; nothing was sent.",
+            "Call screen.discover(), bind the window with its windowId and observe it.",
         ))
     }
 
