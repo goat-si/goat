@@ -100,7 +100,6 @@ pub fn lock_update(prefix: &Path) -> Result<UpdateLock, String> {
 
 /// Locks only the prefix, waiting up to `wait` for an update that holds it: for a service command, which changes no launcher.
 /// Taken before the lock of the data folder, in the order an update takes them.
-#[cfg(windows)]
 pub(crate) fn lock_prefix_within(
     prefix: &Path,
     wait: std::time::Duration,
