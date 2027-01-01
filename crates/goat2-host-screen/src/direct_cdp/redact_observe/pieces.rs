@@ -5,6 +5,8 @@ use std::ops::Range;
 
 use serde_json::{Value, json};
 
+use crate::direct_cdp::sensitive_redaction::normalize_for_secret_match;
+
 use super::{
     DynamicSecretRedactor, DynamicSecrets, ObserveLimits, ROLES, clamp, clean, column_of,
     field_kind, is_apart, one_spaced, share,
@@ -409,33 +411,57 @@ pub(super) fn masked_texts(
     (read.map(masked).collect(), left == 0)
 }
 
-/// Whether a text from an attribute can be a part of a secret. Words of a few letters are in any long token, and "in" is
-/// in many passwords.
+/// Whether a text from an attribute can be a part of a short secret. "in" is in too many of them to count.
 fn can_be_part(text: &str, secret: &str) -> bool {
-    let (text, secret) = (one_spaced(text), one_spaced(secret));
-    let least = match secret.len() {
-        ..=16 => 3,
-        17..=64 => 4,
-        _ => 8,
-    };
     let is_word = |text: &str| text.bytes().all(|b| b.is_ascii_lowercase());
     let is_number = |text: &str| text.bytes().all(|b| b.is_ascii_digit());
+    let is_code = secret.len() <= 16;
     let counts = |part: &str| {
         let size = part.chars().count();
-        size >= least || secret.len() <= 16 && (is_number(part) || size > 1 && !is_word(part))
+        size > 3 || is_code && (size > 2 || is_number(part) || size > 1 && !is_word(part))
     };
-    let mut edges = secret
-        .char_indices()
-        .map(|(at, _)| secret.split_at(at))
-        .skip(1);
-    secret.chars().count() > 3
-        && (secret.len() <= 16 && secret.contains(text.as_str())
-            || text
-                .split(' ')
-                .any(|word| counts(word) && secret.contains(word))
-            || edges.any(|(start, end)| {
-                counts(start) && text.ends_with(start) || counts(end) && text.starts_with(end)
-            }))
+    let edges = secret.char_indices().skip(1);
+    let mut edges = edges.map(|(at, _)| secret.split_at(at));
+    is_code && secret.contains(text)
+        || text
+            .split(' ')
+            .any(|word| counts(word) && secret.contains(word))
+        || edges.any(|(start, end)| {
+            counts(start) && text.ends_with(start) || counts(end) && text.starts_with(end)
+        })
+}
+
+/// Whether texts from attributes can have a part of a secret. said is what the page says besides.
+fn can_have_part(texts: &[String], said: &[String], secrets: &[String]) -> bool {
+    const LONG: usize = 64;
+    let (long, short): (Vec<&String>, Vec<&String>) =
+        secrets.iter().partition(|secret| secret.len() > LONG);
+    // A few letters are in any long token.
+    let starts = long.iter().flat_map(|secret| secret.as_bytes().windows(8));
+    let starts: HashSet<&[u8]> = starts.collect();
+    let in_long = |word: &str| {
+        let begins = word.as_bytes().get(..8).is_some_and(|b| starts.contains(b));
+        begins && long.iter().any(|secret| secret.contains(word))
+    };
+    let whole: HashSet<&str> = texts.iter().chain(said).map(String::as_str).collect();
+    let sizes: BTreeSet<usize> = whole.iter().map(|text| text.len()).collect();
+    let is_built = |secret: &String| {
+        let mut reached = BTreeSet::from([0]);
+        while let Some(at) = reached.pop_first() {
+            let rest = secret[at..].trim_start();
+            if rest.is_empty() {
+                return true;
+            }
+            let ends = sizes.iter().take_while(|size| **size <= rest.len());
+            let ends =
+                ends.filter(|end| rest.get(..**end).is_some_and(|part| whole.contains(part)));
+            reached.extend(ends.map(|end| secret.len() - rest.len() + end));
+        }
+        false
+    };
+    texts.iter().any(|text| {
+        text.split(' ').any(in_long) || short.iter().any(|secret| can_be_part(text, secret))
+    }) || secrets.iter().any(is_built)
 }
 
 /// Takes the rows out that only names were added for. A read has none.
@@ -456,9 +482,10 @@ pub(super) fn without_added(raw: &mut Value) {
     }
 }
 
-/// Says what can be used in the rows of controls whose own texts do not. Runs on rows that are masked already, so a name
-/// made of the words of the page has only words that are delivered. A text from an attribute is delivered by nothing else:
-/// when one of them can be a part of a secret, none is used, since a single one missing would tell which.
+/// Says what can be used in the rows of controls whose own texts do not. Runs on rows that are masked already. A name made
+/// of the words of the page has each from the row that says it, so it tells nothing that is not delivered. A text from an
+/// attribute is delivered by nothing else. None is used once a field of the tab held a secret, or when they can have a part
+/// of a cookie: a single one missing would tell which.
 pub(super) fn add_names(
     observation: &mut Value,
     raw: &Value,
@@ -471,19 +498,32 @@ pub(super) fn add_names(
     let better: HashMap<u64, &Value> = better
         .filter_map(|e| Some((e["backendNodeId"].as_u64()?, &e["better"])))
         .collect();
-    let values = secrets.secret_values();
-    let mut given = better
-        .values()
-        .filter_map(|better| better["given"].as_str());
-    let is_risky = given.any(|text| values.iter().any(|secret| can_be_part(text, secret)));
+    let same = |text: &str| normalize_for_secret_match(text).trim().to_owned();
     let Some(elements) = observation["elements"].as_array_mut() else {
         return;
     };
+    let values = secrets.secret_values();
+    let values = values.iter().map(|value| same(value));
+    let values: Vec<String> = values.filter(|value| value.chars().count() > 3).collect();
+    let given = better
+        .values()
+        .filter_map(|better| better["given"].as_str());
+    let given: Vec<String> = given.map(same).filter(|text| !text.is_empty()).collect();
+    let held = secrets
+        .sensitive_values
+        .iter()
+        .any(|value| !value.trim().is_empty());
     let texts = elements.iter().flat_map(|e| [&e["text"], &e["name"]]);
-    let delivered: HashSet<String> = texts
-        .filter_map(|text| text.as_str().map(one_spaced))
-        .collect();
+    let texts: Vec<String> = texts.filter_map(|text| text.as_str().map(same)).collect();
+    let texts: Vec<String> = texts.into_iter().filter(|text| !text.is_empty()).collect();
+    let is_risky = held || can_have_part(&given, &texts, &values);
+    let said = |e: &Value| {
+        let texts = [&e["text"], &e["name"]].map(|text| one_spaced(text.as_str().unwrap_or("")));
+        Some((e["backendNodeId"].as_u64()?, texts))
+    };
+    let rows: HashMap<u64, [String; 2]> = elements.iter().filter_map(said).collect();
     let mut named = HashMap::new();
+    let mut icons = HashSet::new();
     for element in elements.iter_mut() {
         let id = element["backendNodeId"].as_u64();
         let Some(better) = id.and_then(|id| better.get(&id)) else {
@@ -494,6 +534,9 @@ pub(super) fn add_names(
         }
         if let Some(role) = better["role"].as_str().filter(|role| ROLES.contains(role)) {
             element["role"] = json!(role);
+        }
+        if better["role"] == "img" {
+            icons.extend(id);
         }
         if let Some(field) = better["field"].as_object() {
             let kind =
@@ -512,13 +555,18 @@ pub(super) fn add_names(
                 element["states"] = json!(states);
             }
         }
-        let words = better["words"].as_array();
-        let words: Option<Vec<&str>> =
-            words.and_then(|all| all.iter().map(Value::as_str).collect());
-        let is_known =
-            |word: &&str| word.trim().is_empty() || delivered.contains(&one_spaced(word));
-        let name = match words {
-            Some(words) if words.iter().all(is_known) => words.concat(),
+        // The ids in a frame of another site are moved by the same number as that of this row.
+        let moved = id.zip(better["id"].as_u64());
+        let is_said = |word: &Value| {
+            let text = one_spaced(word[0].as_str().unwrap_or(""));
+            let row = moved.zip(word[1].as_u64());
+            let row = row.and_then(|((id, local), at)| rows.get(&(id.checked_sub(local)? + at)));
+            text.is_empty() || row.is_some_and(|said| said.iter().any(|said| said.contains(&text)))
+        };
+        let name = match better["words"].as_array() {
+            Some(words) if words.iter().all(is_said) => {
+                words.iter().filter_map(|word| word[0].as_str()).collect()
+            }
             Some(_) => continue,
             None if is_risky => continue,
             None => better["given"].as_str().unwrap_or("").to_owned(),
@@ -535,11 +583,11 @@ pub(super) fn add_names(
             }
         }
     }
-    drop_repeated(elements, &named);
+    drop_repeated(elements, &named, &icons);
 }
 
-/// Takes the rows out whose one text is the name their parent just got.
-fn drop_repeated(elements: &mut Vec<Value>, named: &HashMap<u64, String>) {
+/// Takes the rows out whose one text is the name their parent just got, and pictures with a title that is not said.
+fn drop_repeated(elements: &mut Vec<Value>, named: &HashMap<u64, String>, icons: &HashSet<u64>) {
     let parents = elements
         .iter()
         .filter_map(|e| e["parentBackendNodeId"].as_u64());
@@ -559,9 +607,10 @@ fn drop_repeated(elements: &mut Vec<Value>, named: &HashMap<u64, String>) {
             .into_iter()
             .filter_map(Value::as_str);
         let first = said.next();
+        let is_blank = first.is_none() && id.is_some_and(|id| icons.contains(&id));
         let repeats = name.is_some_and(|name| {
             first.is_some_and(|text| text == name) && said.all(|text| text == name)
         });
-        !(is_plain && repeats && id.is_none_or(|id| !parents.contains(&id)))
+        !(is_plain && (repeats || is_blank) && id.is_none_or(|id| !parents.contains(&id)))
     });
 }

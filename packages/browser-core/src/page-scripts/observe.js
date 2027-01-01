@@ -20,6 +20,7 @@
     reg.idToEl.set(id, typeof WeakRef === "function" ? new WeakRef(el) : el);
     return id;
   }
+  idOf = getOrAssignId;
   function lookupId(id) {
     var ref = reg.idToEl.get(id);
     if (!ref) return null;
@@ -269,6 +270,7 @@
   var skipInlineIframes = Boolean(opts && opts.skipInlineIframes);
   var elements = [];
   var omittedCap = 0;
+  var addedLeft = 1000;
   var parentIds = new WeakMap();
   // The name each delivered element has, by its id.
   var namesById = new Map();
@@ -465,7 +467,9 @@
       var hand = !reading && !inField && showsHand(current, style, role);
       var better = reading || inField || hiddenSelf ? null : betterRow(current, tag, role, fInfo !== null, isListed ? nameOf(current, tag, role) : "");
 
-      if (isListed || better) {
+      // So that rows that are new do not push out what a page says.
+      if (!isListed && better) addedLeft -= 1;
+      if (isListed || (better && addedLeft >= 0)) {
         if (elements.length >= maxElements) {
           omittedCap += 1;
         } else {
@@ -490,7 +494,10 @@
 
           if (isListed) describe(entry, current, fInfo, ownText);
           else entry.added = true;
-          if (better) entry.better = better;
+          if (better) {
+            better.id = backendNodeId;
+            entry.better = better;
+          }
           if (reading) readField(entry);
           if (push(entry)) {
             nextParentId = backendNodeId;

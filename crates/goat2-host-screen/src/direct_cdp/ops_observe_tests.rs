@@ -448,13 +448,13 @@ async fn a_page_has_these_rows() {
 <label>Upload<input type=file hidden></label><label for=c><b>Accept</b></label><input type=checkbox id=c style=display:none>
 <label>Two <input type=checkbox hidden><button>In</button></label><div contenteditable role=generic aria-label=Msg>Draft</div>
 <input type=submit value=Send><input type=submit><input type=reset><input type=image alt=Go src=x>"##,
-        "heading Card pointer|paragraph Text pointer|generic in pointer|option One|menuitemcheckbox Mark|img Chart|button Close|img Close|generic Tip|button Upload file|checkbox Accept checkbox|generic Two|button In|textbox Msg contenteditable|button Send|button Submit|button Reset|button Go other pointer",
+        "heading Card pointer|paragraph Text pointer|generic in pointer|option One|menuitemcheckbox Mark|img Chart|button Close|generic Tip|button Upload file|checkbox Accept checkbox|generic Two|button In|textbox Msg contenteditable|button Send|button Submit|button Reset|button Go other pointer",
         r#"<button>Save<style>.x{color:red}</style><script>var y = 1</script><template>tpl</template><span style="display:none">gone</span><span style="visibility:hidden">unseen<i style="visibility:visible"> now</i></span><span hidden>attr</span></button>
 <h2>Plan <select><option>Free</option><option>Pro</option></select><span contenteditable>typed</span></h2><label>Amount<select><option>EUR</option></select></label>
 <p id=hint style="display:none">Hidden hint<script>1</script></p><a href=/a aria-labelledby=hint>x</a>
 <div role=dialog aria-labelledby="t1 t2" tabindex=0><b id=t1>Delete</b> <b id=t2>file</b></div>
 <button><svg width=9 height=9><title>Close</title></svg></button><label for=p2><span hidden>password</span>Word</label><input id=p2 value=zebra9>"#,
-        "button Save now Save|generic now|heading Plan|combobox select Free|textbox contenteditable|generic Amount|combobox Amount select EUR|link Hidden hint x pointer|dialog Delete file|generic Delete|generic file|button Close|img Close|generic Word|textbox text sensitive",
+        "button Save now Save|generic now|heading Plan|combobox select Free|textbox contenteditable|generic Amount|combobox Amount select EUR|link Hidden hint x pointer|dialog Delete file|generic Delete|generic file|button Close|generic Word|textbox text sensitive",
         r#"<div style="visibility:hidden" tabindex=0>hidden words<button>hidden button</button><button style="visibility:visible">shown button</button></div>
 <div style="display:none"><button style="display:block">undisplayed</button></div><div hidden><button>attribute</button></div>
 <div id=h style="visibility:hidden">slotted words<b style="visibility:visible">slotted bold</b></div>
@@ -523,6 +523,19 @@ async fn names_never_give_away_what_rows_hide() {
     assert_absent(&seen, "moreOptions|REDACTED");
     let nameless = |e: &&Value| e["role"] == "button" && e["name"].is_null();
     assert_eq!(elements(&seen).iter().filter(nameless).count(), 31);
+    // Nor does a word come back that is masked here and said elsewhere.
+    let code = "<input type=password value=zebrafish><label>zebra<input type=radio hidden></label><p role=option><b>fish</b></p><h2>Menu</h2><p>fish<p>zebra";
+    let Some(seen) = self::seen(code).await else {
+        return;
+    };
+    let used = |e: &&Value| ["radio", "option"].iter().any(|role| e["role"] == *role);
+    assert!(
+        elements(&seen)
+            .iter()
+            .filter(used)
+            .all(|e| e["name"].is_null()),
+        "{seen}"
+    );
 }
 
 /// Where not everything fits, what can be used in view comes first. The rows keep the order of the page.

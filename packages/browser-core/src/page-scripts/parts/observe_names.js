@@ -1,6 +1,8 @@
   // Shared scope of observe.js, joined in direct_cdp/scripts.rs.
   // The document being walked. observe.js sets it before the walk and at every frame it enters.
   var frame;
+  // Gives an element or a text its id. observe.js sets it.
+  var idOf;
 
   // Nothing under such an element shows.
   function isDisplayed(el, style) {
@@ -222,7 +224,7 @@
     var given = nodeTypeOf(node) === 1 && tagOf(node) === "SLOT" ? assignedTo(node, { flatten: true }) : [];
     return given.length > 0 ? given : childNodesOf(shadow || node);
   }
-  // The texts that show in an element, as its rows have them, or null when they are too many.
+  // The texts that show in an element, each with the id of the row that says it, or null when they are too many.
   function shownPieces(root) {
     var pieces = [];
     function add(node, depth) {
@@ -230,7 +232,8 @@
       for (var i = 0; i < children.length && pieces.length < 64; i += 1) {
         var child = children[i];
         var type = nodeTypeOf(child);
-        if (type === 3) pieces.push(shownWords(child));
+        // A text in a slot has a row of its own.
+        if (type === 3) pieces.push([shownWords(child), idOf(nodeTypeOf(node) === 1 && tagOf(node) === "SLOT" ? child : node)]);
         if (type !== 1 || depth > 64 || TEXTLESS_TAGS[tagOf(child)] || FIELD_TAGS[tagOf(child)] || child.isContentEditable === true) continue;
         var style = frame.win.getComputedStyle(child);
         if (isDisplayed(child, style) && !isHiddenSelf(style) && !isTransparent(style)) add(child, depth + 1);
@@ -253,17 +256,25 @@
     }
     return null;
   }
+  function says(pieces) {
+    return Boolean(pieces) && pieces.some(function (piece) { return piece[0].trim() !== ""; });
+  }
   // The name of an element whose row has none: words are texts of the page, given is from an attribute.
   function betterName(el, tag, role) {
     var ids = (attributeOf(el, "aria-labelledby") || "").trim();
-    var label = ids && findInRoot(el, ids.split(/\s+/)[0]);
-    if (label) return isInSensitiveEditor(label) ? {} : { words: shownPieces(label) };
+    var labels = ids ? ids.split(/\s+/).slice(0, 16).map(function (id) { return findInRoot(el, id); }).filter(Boolean) : [];
+    if (labels.some(isInSensitiveEditor)) return {};
+    var words = labels.reduce(function (all, label) {
+      var pieces = shownPieces(label);
+      return all && pieces && all.concat([[" ", 0]], pieces);
+    }, []);
+    if (labels.length > 0) return says(words) ? { words: words } : {};
     var given = (attributeOf(el, "aria-label") || "").trim();
-    if (given) return { given: given };
+    if (given) return { given: unmarked(given) };
     var titled = tag === "SVG" ? titleOf(el) : NAMED_BY_WORDS.test(role) ? el : null;
-    var words = titled && shownPieces(titled);
-    if (words && words.join("").trim()) return { words: words };
-    return { given: ((tag === "INPUT" && buttonWords(el)) || attributeOf(el, "title") || "").trim() };
+    words = titled && shownPieces(titled);
+    if (says(words)) return { words: words };
+    return { given: unmarked((role === "button" && tag === "INPUT" && buttonWords(el)) || attributeOf(el, "title") || "").trim() };
   }
 
   // How many elements the search for hidden controls may look at in all.
@@ -302,7 +313,7 @@
     var info = control && fieldInfo(control, frame.win.getComputedStyle(control));
     if (!info || info.sensitive) return null;
     var words = shownPieces(label);
-    var better = words && words.join("").trim() ? { words: words } : betterName(control, "INPUT", "");
+    var better = says(words) ? { words: words } : betterName(control, "INPUT", "");
     if (!better.words && !better.given && info.field.kind === "file") better = { given: "Choose File" };
     better.role = computeRole(control);
     better.field = info.field;
