@@ -39,11 +39,21 @@ Resuming a desktop app, based on #8232:
 Known limits:
 
 - Stage Mode does not show the plain card of an expired popup.
-- After a press into the page in Stage Mode, "Resume" goes away when the call of the agent ends, and closing the stage does not release
-  the control. This is older and gets its own change.
+- After "Take over" on a desktop app its card goes away 60 seconds after the last call. The app stays held, and no "Resume" is left.
 - When a popup closes while the window has no connection to the host, its plain card stays until the person presses "Resume".
 
 NOT RUN: the packaged desktop app, a real popup, the whole web suite.
+
+## Control taken in Stage Mode
+
+A press into the page in Stage Mode takes control of the tab on the host. The host ends that control only when the person gives it back or
+the connection ends. Based on goat2 `bccea66027`:
+
+- "Resume" stays when the call of the agent ends. Before, it went away, and closing the stage did not give the control back, so the agent
+  stayed locked out of the tab.
+- Stage Mode keeps the card of such a tab while the host reports the control, also when the card expired or came back under another id.
+  The card keeps the tab id the control was taken with, because the host compares it exactly.
+- NOT RUN: the packaged desktop app, a real popup, the whole web suite.
 
 ## Proof
 

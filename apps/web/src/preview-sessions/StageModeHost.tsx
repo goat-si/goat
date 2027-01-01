@@ -44,7 +44,7 @@ import { TimelineThreadContext } from "../timeline/threadContext.ts";
 import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { shownCardTarget } from "./shownCardTarget.ts";
 import { normalizeBrowserDomain, useComputerUseSessions } from "./useComputerUseSessions.ts";
-import { browserLiveTabId } from "./browserLiveTabId.ts";
+import { liveTargetOf, useStageLease } from "./stageLease.ts";
 import { extractRuntimeTabId } from "@goat2/client";
 import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";
 import { deviceSessionsToPreviewCards } from "./DevicePreviewCard.tsx";
@@ -279,10 +279,11 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
     state: deviceState,
     threadTitleById: (id) => client?.getSnapshot().state.cards[id]?.title ?? t("inbox.untitledThread"),
   });
-  const stageCards: PreviewCard[] = [
+  const { keepTakenCard, withTakenCard } = useStageLease(client);
+  const stageCards = withTakenCard([
     ...cards,
     ...deviceCards.filter((device) => !cards.some((card) => card.id === device.id)),
-  ].filter((card) => card.threadId === threadId && card.kind !== "unresolved");
+  ].filter((card) => card.threadId === threadId && card.kind !== "unresolved"));
   const toSurface = (card: PreviewCard): StageSurface => {
     const yielded =
       (card.kind === "desktop" && ((!card.machine && stopped) || desktopHeld)) ||
@@ -327,19 +328,8 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
     selectedId !== null,
   );
   const selectedCard = picked ? stageCards.find((card) => card.id === picked.id) ?? null : null;
-  const selectedBrowserLiveTabId = selectedCard?.kind === "browser" ? browserLiveTabId(selectedCard) : undefined;
-  const liveTarget =
-    selectedCard?.threadId && (selectedCard.kind === "desktop" || selectedCard.kind === "browser")
-      ? {
-          threadId: selectedCard.threadId,
-          surface: selectedCard.kind,
-          ...(selectedBrowserLiveTabId ? { tabId: selectedBrowserLiveTabId } : {}),
-          ...(selectedCard.machine ? { machine: selectedCard.machine } : {}),
-        }
-      : null;
   // The person's live-view lease on the shown surface (the yield the host granted) counts as holding it.
-  const liveControl = useLiveViewControl(client, liveTarget);
-  const youHold = liveControl?.controller === "you" && selectedCard?.status !== "stopped";
+  const youHold = useLiveViewControl(client, liveTargetOf(selectedCard))?.controller === "you";
   const surfaces = baseSurfaces.map((surface) =>
     youHold && surface.id === picked?.id ? { ...surface, yielded: true, status: "paused" as const } : surface,
   );
@@ -480,6 +470,7 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
             cuaReleaseBrowserLease(card, leaseDepsRef.current.client, leaseDepsRef.current.onError);
           } else {
             ownedLeaseRef.current = card;
+            keepTakenCard(card);
           }
           return granted;
         });

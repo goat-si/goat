@@ -479,6 +479,30 @@ it("hands a held tab back on unmount", async () => {
   expect(client.liveViewReleaseControl).toHaveBeenCalledWith({ threadId: "t1", surface: "browser", tabId: "tab-a" });
 });
 
+const scopedTabA = JSON.stringify(["goat2-local", "t1", null, "tab-a"]);
+it.each([
+  ["ended", () => [tabCard("tab-a", "stopped"), tabCard("tab-b", "working")]],
+  ["expired", () => [tabCard("tab-b", "working")]],
+  ["came back under another id", () => [tabCard("tab-b", "working"), { ...tabCard("tab-a", "working"), id: "other", runtimeTabId: scopedTabA }]],
+])("keeps Resume and hands the tab back on exit when the held tab's card %s", async (_case, cards) => {
+  setPanel(false, "tab-a", []);
+  s.cards = [tabCard("tab-a", "working")];
+  await render();
+  await press();
+  await tabControl("tab-a", "you", 1);
+  s.cards = cards();
+  await render();
+  expect(selectedTab()).toBe("tab-a.example");
+  expect(stageStatus()).toBe("yielded");
+  expect(host.querySelectorAll("[data-stage-surface-tab]")).toHaveLength(2);
+  await exitStage();
+  expect(client.liveViewReleaseControl.mock.calls).toEqual([[{ threadId: "t1", surface: "browser", tabId: "tab-a" }]]);
+  await tabControl("tab-a", "none", 2);
+  expect(stageStatus()).not.toBe("yielded");
+  // One surface alone has no tab strip: the kept card is gone.
+  expect(host.querySelectorAll("[data-stage-surface-tab]")).toHaveLength(s.cards.length === 1 ? 0 : 2);
+});
+
 it("forgets a lease the host already took back: no release for a tab nobody holds", async () => {
   await startTabStage();
   await press();
