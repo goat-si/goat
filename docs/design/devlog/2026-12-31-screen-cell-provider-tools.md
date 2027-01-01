@@ -189,6 +189,22 @@ Picture of one element (thirteenth pull request):
 - The locator script had grown to 332 characters under what Desktop takes. It is now sent without comments and indentation, and the
   part for a picture (`element_box.js`) goes along only when it is needed.
 
+Holding a key or a button (fourteenth pull request):
+
+- `holdMs` of a tab's `press` and `click` is a hold inside one call, as apps and phones have it. Desktop ends each call with the release of everything
+  the call pressed, and the check for clipboard keys looks at one call. A key that stays down between calls would weaken both. So the page cannot
+  be observed during a hold.
+- On the direct path a call that was cancelled left the key down in the page, in theory also without a hold. What an input pressed is now noted
+  before it goes out, and is let go outside the call when the call could not do it.
+- A person who takes the tab waits for the running call, for three seconds at most. A hold ends as soon as they ask.
+- A dialog that opens during a hold ends it, and the release reaches the page after the dialog. The review found that both hosts dropped
+  a release that met an open dialog and counted it as sent, also for a click without a hold. Desktop now keeps it until the dialog closes.
+  On the direct path the release waits for that before its own two seconds start, because the extension gives up behind a dialog.
+- Stop and a takeover end a hold on Desktop at once. Closing the tab ends one on the direct path as well.
+- Open: when a person takes a tab of their own Chrome during a hold, the extension detaches before the release goes out. The page then
+  sees that input down until the person uses it. The extension has to let go before it detaches.
+- An older desktop ignores the new field and would only tap, so the host refuses a hold there (`browser_holds`).
+
 Collecting rows (tenth pull request):
 
 - `tab.collect` repeats the read of extract while it scrolls. The page script says how far the last row lies below the edge, and the scroll

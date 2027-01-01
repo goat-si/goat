@@ -250,6 +250,14 @@ const __checkText = (tab, what, text, target, options) => {
   if (tab && options.replace === true && target === undefined)
     throw __locatorProblem('replace needs the field it replaces: type(text, target, { replace: true })');
 };
+// How long a key or a button stays down. The whole hold is one call, which lets go of the input however it ends.
+const __checkHold = (tab, { holdMs, count = 1, checked }) => {
+  if (holdMs === undefined) return;
+  const [least, most] = tab ? [1, 10000] : [0, 30000];
+  if (!Number.isInteger(holdMs) || holdMs < least || holdMs > most) throw __locatorProblem('holdMs is a whole number from ' + least + ' to ' + most);
+  if (count !== 1 || checked !== undefined) throw __locatorProblem('holdMs goes with one press, so leave out count and checked');
+  if (tab && __goatBudgetState()[4] < holdMs + 2000) throw __locatorProblem('The cell ends before a hold of ' + holdMs + ' ms; run it in a new cell');
+};
 // Hands the page a paste with this text. The clipboard of the person is neither read nor changed.
 const __pasteText = (tab, aim, act, text, target, given) => {
   if (!tab) throw new ScreenError('unsupported', 'paste is only available on tabs; use app.type for an app.', true);
@@ -409,7 +417,7 @@ const __makeLocator = (page, steps) => {
   // click and hover also give the host the time they were given, for a target that is covered or still moving.
   const timed = ({ options, waitMs }, given, left = waitMs) => (given && given.timeoutMs > 0 ? { ...options, timeoutMs: left } : options);
   loc.click = __locatorMethod(async (given = {}) => {
-    const parsed = __locatorOptions('click options', given, ['button', 'count', 'send', 'verify', 'modifiers', 'throwOnRefusal', 'checked']);
+    const parsed = __locatorOptions('click options', given, ['button', 'count', 'send', 'verify', 'modifiers', 'throwOnRefusal', 'checked', 'holdMs']);
     return act(parsed.waitMs, (target, left) => page.common.click(target, timed(parsed, given, left)));
   });
   loc.hover = __locatorMethod(async (given = {}) => {
