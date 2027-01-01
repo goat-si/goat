@@ -89,3 +89,9 @@ lock to the deadline, leaving the answer refused as unavailable.
   agent URLs, external tabs, evaluation, fills, extra operations, input and popups passed 94 tests
   with zero failures or ignores. The real extension harness passed all nine suites, including the
   mixed-form DOM checks and a synchronous modal followed by a separate accept within the call budgets.
+
+A repeat run on `06b17c21ee` failed in the extension popup test helper. In 30 popup opens,
+the original ready check returned the initial blank document once, a loading or interactive
+extension document 19 times, and the complete extension page 10 times. After checking the
+requested URL and ready state together, all 30 probes found the complete extension page with
+its runtime API available.
