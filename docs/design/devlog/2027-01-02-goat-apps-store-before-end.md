@@ -79,6 +79,22 @@ the window was hidden and GOAT waited 2.6 seconds.
   agents go on, and an app may stop working when it believes that it is hidden.
 - Frames that an app makes itself do not hear it. They keep the state of the window.
 
+## A new version of an app
+
+GOAT used the pin of its catalog only to install an app. Whoever had GOAT Canvas `9559ecbf` stayed with it, and with the loss of an open text
+field, unless they typed the 40 characters of another commit.
+
+- The card in the catalog offers an update to everybody who has a commit that GOAT had pinned before (`formerShas` in `catalog.ts`). Nobody who
+  chose another commit is offered a step back, and nothing updates by itself. `AppsCatalog.test.tsx` fails when a pin changes without its
+  predecessor in that list.
+- An open page loads again with the new version. GOAT asks before, and says so when it knows of text that is not stored. It may warn without need
+  when the person typed within 5 seconds of an agent's call.
+- The pages first store what was done in them last, as before a close, and get no calls until the update is over. An agent's call waits and is
+  answered by the new version. `Update SHA` goes the same way.
+- The host downloads the new version before it ends a page. An update that fails leaves the pages as they are.
+- A page in another window of the same host is not asked. It stays on screen with the old version and can store nothing more, as with an update by
+  an agent.
+
 ## Open Gaps
 
 - A reload of the whole window and a crash end the page whatever GOAT does. Two cases are marked as waiting for a GOAT Canvas that answers

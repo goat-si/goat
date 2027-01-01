@@ -272,6 +272,7 @@ class GoatAppsStore {
   async updateSha(
     appId: string,
     commitSha: string,
+    agreed = false,
     transport?: AppsHttpTransport | null,
   ): Promise<AppsApiResult<InstalledGoatApp>> {
     const generation = this.owner;
@@ -281,7 +282,7 @@ class GoatAppsStore {
       this.set({ error: res.message });
       return res;
     }
-    this.show(res.value);
+    this.show(res.value, agreed);
     return res;
   }
 

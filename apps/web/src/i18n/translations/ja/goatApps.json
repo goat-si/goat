@@ -11,6 +11,7 @@
   "goatApps.actions.reload": "再読み込み",
   "goatApps.actions.saveSha": "SHA を固定",
   "goatApps.actions.uninstall": "アンインストール",
+  "goatApps.actions.update": "更新",
   "goatApps.actions.updateSha": "SHA を更新",
   "goatApps.bridge.allowed": "ネットワーク: 許可リスト（{count}ドメイン）",
   "goatApps.bridge.allowedOne": "ネットワーク: 許可リスト（1ドメイン）",
@@ -130,5 +131,6 @@
   "goatApps.sidebar.reload": "再読み込み",
   "goatApps.tabs.aria": "開いている GOAT アプリ",
   "goatApps.uninstall.confirm": "{name}をアンインストールしますか？\n\nこのコンピューターのGOATに保存されたアプリのデータはすべて完全に削除されます。元に戻せません。",
-  "goatApps.update.reconsentNotice": "更新により権限({permissions})が拡大されたため、再承認されるまでオフにリセットされました。"
+  "goatApps.update.reconsentNotice": "更新により権限({permissions})が拡大されたため、再承認されるまでオフにリセットされました。",
+  "goatApps.update.unsaved": "{name}に、まだ保存されていないテキストがあります（開いたままのテキスト欄など）。更新するとアプリが再読み込みされ、そのテキストは失われます。続けますか？"
 }

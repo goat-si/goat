@@ -182,6 +182,14 @@ export function forgetEndedAppPage(id: string): void {
 
 export const unsavedInputOf = (id: string): Unsaved => uses.get(id)?.unsaved ?? "no";
 
+/** What the person may lose when the open pages of an app load again, in whatever thread they are. Null: none is open. */
+export function unsavedInputOfApp(appId: string): Unsaved | null {
+  const open = pagesOf(appId).map((use) => (use.lastChange === "refused" ? "yes" : use.unsaved));
+  return open.find((each) => each === "yes") ?? open[0] ?? null;
+}
+
+const pagesOf = (appId: string) => Object.values(useAppPages.getState().pages).flatMap(({ id, app }) => (app.manifest.id === appId ? uses.get(id) ?? [] : []));
+
 const isLoaded = (id: string, load: number) => useAppPages.getState().pages[id]?.load === load;
 
 /** A write of the page before can still end after the page loaded again. It says nothing about the new one. */
@@ -292,21 +300,37 @@ async function saysGoesOn(id: string, use: Use): Promise<void> {
 /** The window goes: it was closed, or GOAT quits or updates. It can still stay after that. */
 let isAway = false;
 export const isWindowAway = () => isAway;
+/** Apps that are about to get another version. */
+const changing = new Set<string>();
+
+/** How long these pages still need at most. */
+const neededBy = (pages: Iterable<Use>) => Math.max(0, ...[...pages].map((use) => finishedAt(use, Date.now()) - Date.now()));
+const waits = (ms: number) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 50)));
 
 /** The pages only store what was done in them last, and get no more calls, until the window ends or stays after all. */
 async function finishWindow(): Promise<void> {
   isAway = true;
   settle();
   const from = Date.now();
-  while (isAway && uses.size > 0) {
-    const now = Date.now();
-    const left = Math.max(...[...uses.values()].map((use) => finishedAt(use, now))) - now;
-    if (left <= 0) break;
+  for (let left = neededBy(uses.values()); isAway && left > 0; left = neededBy(uses.values())) {
     // Seen only before an update, whose windows stay on screen until GOAT quits.
-    if (now - from > UNNOTICED_MS) useAppPages.setState({ isSaving: true });
-    await new Promise((resolve) => setTimeout(resolve, Math.min(left, 50)));
+    if (Date.now() - from > UNNOTICED_MS) useAppPages.setState({ isSaving: true });
+    await waits(left);
   }
   useAppPages.setState({ isSaving: false });
+}
+
+/** A change of an app that loads its pages again. They store first what was done in them last, and get no calls until it is over. */
+export async function storesBeforeChange<T>(appId: string, change: () => Promise<T>): Promise<T> {
+  changing.add(appId);
+  settle();
+  try {
+    for (let left = neededBy(pagesOf(appId)); left > 0; left = neededBy(pagesOf(appId))) await waits(left);
+    return await change();
+  } finally {
+    changing.delete(appId);
+    settle();
+  }
 }
 /** The desktop app asks (finishWindows.ts). */
 const beforeClose = (event: Event) => (event as CustomEvent<{ waits: Promise<void>[] }>).detail.waits.push(finishWindow());
@@ -440,7 +464,7 @@ function lookAtPlace(look: Look, page: AppPage): void {
   if (end === "lost") look.lost.push({ page, wasShown: uses.get(page.id)?.wasShown === true });
   const next = hasPlace ? afterChange(page, app, agreed.get(id) ?? 0) : null;
   const use = uses.get(page.id);
-  if (isAway && next && use) {
+  if ((isAway || changing.has(id)) && next && use) {
     onlyFinishes(use, look.now);
     look.finishing.add(page.id);
   }

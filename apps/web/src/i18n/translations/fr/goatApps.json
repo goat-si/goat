@@ -11,6 +11,7 @@
   "goatApps.actions.reload": "Recharger",
   "goatApps.actions.saveSha": "Épingler le SHA",
   "goatApps.actions.uninstall": "Désinstaller",
+  "goatApps.actions.update": "Mettre à jour",
   "goatApps.actions.updateSha": "Mettre à jour le SHA",
   "goatApps.bridge.allowed": "Réseau : liste d’autorisation ({count} domaines)",
   "goatApps.bridge.allowedOne": "Réseau : liste d’autorisation (1 domaine)",
@@ -130,5 +131,6 @@
   "goatApps.sidebar.reload": "Recharger",
   "goatApps.tabs.aria": "GOAT Apps ouvertes",
   "goatApps.uninstall.confirm": "Désinstaller {name} ?\n\nTout ce que l’app a enregistré dans GOAT sur cet ordinateur sera supprimé définitivement. Cette action est irréversible.",
-  "goatApps.update.reconsentNotice": "La mise à jour a élargi des permissions ({permissions}), désactivées en attente de réapprobation."
+  "goatApps.update.reconsentNotice": "La mise à jour a élargi des permissions ({permissions}), désactivées en attente de réapprobation.",
+  "goatApps.update.unsaved": "{name} contient du texte qui n’est pas encore enregistré, par exemple dans un champ de texte encore ouvert. La mise à jour recharge l’application, et ce texte est perdu. Continuer ?"
 }

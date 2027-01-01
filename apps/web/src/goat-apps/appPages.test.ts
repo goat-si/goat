@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { APPS_PAGE, appPageId, askForAppPage, isAppPageOutdated, noteAppPageHost, reloadAppPage, startAppPages, useAppPages } from "./appPages.ts";
+import { APPS_PAGE, appPageId, askForAppPage, isAppPageOutdated, noteAppPageHost, noteAppPageSettles, noteUnsavedInput, reloadAppPage, startAppPages, storesBeforeChange, unsavedInputOfApp, useAppPages } from "./appPages.ts";
 import { finishGoatAppRender, setAppsHttpTransportForTest } from "./appsApi.ts";
 import { goatAppsStore } from "./GoatAppsStore.ts";
 
@@ -70,4 +70,17 @@ it("tells apart a host that does not know the call, one that has no such page, a
   expect(await asks(async () => Response.json({ isThere: false }))).toBe(false);
   expect(await asks(async () => { throw new TypeError("Failed to fetch"); })).toBeNull();
   expect(await asks(async () => new Response("", { status: 503 }))).toBeNull();
+});
+
+it("lets the pages of an app store what was done in them last before its version changes, and go on when that fails", async () => {
+  const told: boolean[] = [], change = vi.fn(async () => { throw new Error("offline"); });
+  noteAppPageHost(id, load(), async (finishing) => { told.push(finishing); return true; });
+  noteUnsavedInput(id, load(), "maybe");
+  expect([unsavedInputOfApp("notes"), unsavedInputOfApp("other")]).toEqual(["maybe", null]);
+  noteAppPageSettles(id, load(), Date.now() + 3_000, "open");
+  const before = load(), failed = storesBeforeChange("notes", change).catch(String);
+  await vi.advanceTimersByTimeAsync(2_900);
+  expect([change.mock.calls.length, told]).toEqual([0, [true]]);
+  await vi.advanceTimersByTimeAsync(200);
+  expect([await failed, told, load()]).toEqual(["Error: offline", [true, false], before]);
 });
