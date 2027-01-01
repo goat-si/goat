@@ -65,6 +65,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import si.goat.mobile.designsystem.l10n.filesCopy
 import si.goat.mobile.features.devtools.FileEntryKind
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.designsystem.components.GoatFeedbackBanner
@@ -144,6 +145,7 @@ fun FilesBrowserScreen(
     onOpenMarkdownFileLink: ((path: String, line: Int?) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
+    val tr = filesCopy()
     val storeHolder: FilesBrowserDestinationStoreHolder = viewModel()
     val destinationKey = "files:${coreClient::class.java.name}:${scopeKey ?: "${environmentId.orEmpty()}:${threadId.orEmpty()}"}"
     val viewModel = remember(storeHolder, destinationKey) {
@@ -268,7 +270,7 @@ fun FilesBrowserScreen(
 
         if (state.actionErrorMessage != null) {
             GoatFeedbackBanner(
-                message = state.actionErrorMessage.orEmpty(),
+                message = tr.message(state.actionErrorMessage.orEmpty()),
                 isDanger = true,
                 onDismiss = viewModel::dismissError,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
@@ -295,8 +297,8 @@ fun FilesBrowserScreen(
                     state.isSearching -> Column(modifier = Modifier.padding(16.dp)) {
                         GoatStateCard(
                             icon = Icons.Rounded.Search,
-                            headline = "Searching files",
-                            detail = "Querying \"${state.searchQuery}\".",
+                            headline = tr("Searching files"),
+                            detail = tr("Querying \"${state.searchQuery}\"."),
                             isLoading = true,
                         )
                     }
@@ -304,7 +306,7 @@ fun FilesBrowserScreen(
                         GoatStateCard(
                             icon = Icons.Rounded.Search,
                             headline = stringResource(R.string.label_no_files),
-                            detail = "Try a different search.",
+                            detail = tr("Try a different search."),
                             primaryLabel = stringResource(R.string.fleet_clear),
                             onPrimaryClick = { viewModel.updateSearchQuery("") },
                         )
@@ -374,16 +376,16 @@ fun FilesBrowserScreen(
                     is FilesBrowserLoadState.Idle, is FilesBrowserLoadState.Loading -> Column(modifier = Modifier.padding(16.dp)) {
                         GoatStateCard(
                             icon = Icons.Rounded.Folder,
-                            headline = "Loading workspace tree",
-                            detail = "Reading directory listing.",
+                            headline = tr("Loading workspace tree"),
+                            detail = tr("Reading directory listing."),
                             isLoading = true,
                         )
                     }
                     is FilesBrowserLoadState.Failed -> Column(modifier = Modifier.padding(16.dp)) {
                         GoatStateCard(
                             icon = Icons.Rounded.Warning,
-                            headline = "Files unavailable",
-                            detail = tState.message,
+                            headline = tr("Files unavailable"),
+                            detail = tr.message(tState.message),
                             primaryLabel = stringResource(R.string.bot_roster_retry),
                             onPrimaryClick = viewModel::load,
                         )
@@ -433,7 +435,7 @@ fun FilesBrowserScreen(
                                 is FilePreviewLoadState.Loading -> item(key = "preview-loading") {
                                     GoatStateCard(
                                         icon = Icons.Rounded.Description,
-                                        headline = "Loading file preview",
+                                        headline = tr("Loading file preview"),
                                         detail = state.selectedFilePath.orEmpty(),
                                         isLoading = true,
                                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -442,8 +444,8 @@ fun FilesBrowserScreen(
                                 is FilePreviewLoadState.Failed -> item(key = "preview-error") {
                                     GoatStateCard(
                                         icon = Icons.Rounded.Warning,
-                                        headline = "Preview failed",
-                                        detail = pState.message,
+                                        headline = tr("Preview failed"),
+                                        detail = tr.message(pState.message),
                                         primaryLabel = stringResource(R.string.library_rn_1c79d42e902ff431),
                                         onPrimaryClick = viewModel::retryFilePreview,
                                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
