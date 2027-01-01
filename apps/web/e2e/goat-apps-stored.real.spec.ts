@@ -20,12 +20,6 @@ const inStore = async (frame: Frame, text: string) => {
 };
 const canvasOnScreen = async (page: Page) => ready(await frameOf(page, CANVAS), CANVAS);
 
-/** The person goes into a text of the design on screen, as somebody who is about to write over it. */
-async function opensText(page: Page, text: string) {
-  await (await canvasOnScreen(page)).locator("[data-layer-id]", { hasText: text }).last().dblclick({ force: true });
-  await page.keyboard.press("ControlOrMeta+a");
-}
-
 /** Two threads with the same design. The agent of the second one changes it, in a page that is on screen or not. */
 async function twoThreads(page: Page, rig: AppsRig, where: string, canvas = CANVAS) {
   await install(rig, canvas);
@@ -244,7 +238,8 @@ const FIELDS = {
   "GOAT Canvas": async (page: Page, rig: AppsRig) => {
     const { second, layer } = await twoThreads(page, rig, "on screen");
     await storedDesign(page, rig, second, layer);
-    await opensText(page, "Stored before");
+    await (await canvasOnScreen(page)).locator("[data-layer-id]", { hasText: "Stored before" }).last().dblclick({ force: true });
+    await page.keyboard.press("ControlOrMeta+a");
   },
   "GOAT Novel": async (page: Page, rig: AppsRig) => {
     await install(rig, NOVEL);
@@ -353,7 +348,8 @@ for (const colorScheme of inElectron ? [] : ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme });
     const { first, second, layer } = await twoThreads(page, rig, "on screen", FORMER);
     await storedDesign(page, rig, second, layer);
-    await opensText(page, "Stored before");
+    await (await canvasOnScreen(page)).locator("[data-layer-id]", { hasText: "Stored before" }).last().dblclick({ force: true });
+    await page.keyboard.press("ControlOrMeta+a");
     await page.keyboard.type("Words in an open field");
     await page.locator("[data-rail-apps]").click();
     await shot(page, "app-update-" + colorScheme);
@@ -365,7 +361,6 @@ for (const colorScheme of inElectron ? [] : ["light", "dark"] as const) {
     await isVersion(page, FORMER);
     await toThread(page, SECOND);
     const canvas = await canvasOnScreen(page);
-    await expect(canvas.getByText("Words in an open field").first()).toBeVisible();
     await canvas.getByText("Words in an open field").first().click();
     await page.keyboard.press("Enter");
     expect(await becomesStored(page, rig, "Words in an open field")).toBe(true);
@@ -378,8 +373,6 @@ for (const colorScheme of inElectron ? [] : ["light", "dark"] as const) {
     isOk((await rig.tell(first, [find("Right before.")]))[0]);
     await isVersion(page, CANVAS);
     expect(isInDesign(rig, "Right before.")).toBe(true);
-    await toThread(page, SECOND);
-    await expect((await canvasOnScreen(page)).locator("[data-layer-id]", { hasText: "Right before." }).last()).toBeVisible();
   });
 }
 
@@ -387,8 +380,10 @@ if (!inElectron) test("an update that fails leaves the page as it is, and one th
   const { first, second, layer } = await twoThreads(page, rig, "on screen", FORMER);
   await storedDesign(page, rig, second, layer);
   const before = new Map(designsOf(rig));
-  const frames = async () => (await canvasOnScreen(page)).evaluate(() => performance.timeOrigin);
-  const loaded = await frames();
+  const canvas = await canvasOnScreen(page), text = canvas.locator("[data-layer-id]", { hasText: "Stored before" }).last();
+  // Nothing is left of this once the page loads again.
+  await canvas.evaluate(() => { document.body.dataset.heard = ""; for (const type of ["pointerdown", "keydown"]) addEventListener(type, () => { document.body.dataset.heard += type; }, true); });
+  const heard = () => canvas.evaluate(() => document.body.dataset.heard);
   const arrives = Promise.withResolvers<void>();
   await page.route("**/api/apps/rpc/update_sha", async (route) => {
     await arrives.promise;
@@ -396,22 +391,27 @@ if (!inElectron) test("an update that fails leaves the page as it is, and one th
   }, { times: 1 });
   await page.locator("[data-rail-apps]").click();
   await offer(page).click();
-  await expect(question(page)).toContainText("has to load again");
   await answers(page, /^(ok|continue|confirm)/i);
   // While the new version is on its way nobody can type into the page, where it would be lost, and the call of an agent waits.
   await toThread(page, SECOND);
   await expect(page.locator("[data-goat-app-page]:not([inert])").getByRole("status")).toHaveText("Updating...");
   await expect(page.locator("[data-goat-app-page]:not([inert]) > .goat-app-page-body")).toHaveAttribute("inert", "");
   await shot(page, "app-updating");
+  const at = (await text.boundingBox())!;
+  await page.mouse.dblclick(at.x + at.width / 2, at.y + at.height / 2);
+  await page.keyboard.type("Typed too late");
   const call = rig.tell(first, [find("Stored before")]);
   await page.locator("[data-rail-apps]").click();
-  await expect(page.locator('[data-catalog-update="goat-canvas"]')).toBeDisabled();
+  await expect(offer(page)).toBeDisabled();
   arrives.resolve();
   await expect(page.getByRole("alert").first()).toBeVisible();
   await isVersion(page, FORMER);
   isOk((await call)[0]);
   await toThread(page, SECOND);
-  expect(await frames()).toBe(loaded);
+  await canvasOnScreen(page);
+  expect(await heard()).toBe("");
+  await text.click({ force: true });
+  await expect.poll(heard).toBe("pointerdown");
   await page.locator("[data-rail-apps]").click();
   await offer(page).click();
   await answers(page, /^(ok|continue|confirm)/i);

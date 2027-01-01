@@ -135,7 +135,7 @@ export function askForAppPage(place: string, appId: string): void {
   // A page that ends goes on then.
   if (use && use.endingAt !== null) settle();
   // An agent that asks shows that the host is there again.
-  if (use?.isUnheard) void saysGoesOn(id, use);
+  if (use?.isUnheard) void saysFinishing(id, use, false);
   if (useAppPages.getState().pages[id]) return;
   const app = goatAppsStore.getSnapshot().installed.find((each) => each.manifest.id === appId);
   if (!app?.manifest.ui) return;
@@ -216,7 +216,7 @@ export function noteAppPageHost(id: string, load: number, tellHost: (finishing: 
   const use = uses.get(id);
   if (!use || !isLoaded(id, load)) return;
   use.tellHost = tellHost;
-  if (use.endingAt !== null) void tellHost(true);
+  if (use.endingAt !== null) void saysFinishing(id, use, true);
 }
 
 export function noteAppPageVisibility(id: string, load: number, tellPage: (hidden: boolean) => void): void {
@@ -256,10 +256,10 @@ function hides(use: Use): void {
 /** Quiet means stored, or that there was nothing to store. An app that stores all the time is never quiet. */
 const isStored = (use: Use, now: number) => use.lastChange === "stored" || (use.lastChange === "open" && use.settlesAt <= now);
 
-function onlyFinishes(use: Use, now: number): void {
+function onlyFinishes(id: string, use: Use, now: number): void {
   if (use.endingAt !== null) return;
   use.endingAt = now;
-  void use.tellHost?.(true);
+  void saysFinishing(id, use, true);
   hides(use);
 }
 
@@ -268,7 +268,7 @@ function finishOf(id: string, now: number): "runs" | "stored" | "lost" {
   const use = uses.get(id);
   if (!use) return "stored";
   if (now < finishedAt(use, now)) {
-    onlyFinishes(use, now);
+    onlyFinishes(id, use, now);
     return "runs";
   }
   if (isStored(use, now)) return "stored";
@@ -285,19 +285,20 @@ function finishOf(id: string, now: number): "runs" | "stored" | "lost" {
 function goesOn(id: string, use: Use): void {
   Object.assign(use, { endingAt: null, beginsBy: 0, tellLost: null, isTelling: false, wasShown: false });
   use.tellPage?.(false);
-  void saysGoesOn(id, use);
+  void saysFinishing(id, use, false);
 }
 
-async function saysGoesOn(id: string, use: Use): Promise<void> {
+/** Until the host heard it: it gives calls to a page that it does not know to be finishing, and none to one that goes on. */
+async function saysFinishing(id: string, use: Use, finishing: boolean): Promise<void> {
   const turn = ++use.turn, load = useAppPages.getState().pages[id]?.load;
-  const isLast = () => use.turn === turn && use.endingAt === null && useAppPages.getState().pages[id]?.load === load;
+  const isLast = () => use.turn === turn && (use.endingAt !== null) === finishing && useAppPages.getState().pages[id]?.load === load;
   for (const wait of SAYS_AGAIN_MS) {
     if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
     if (!isLast() || !use.tellHost) return;
     // A host that was started again has no such page until the page renewed its session. It says by its events when a page has ended.
-    const isThere = await use.tellHost(false);
+    const isThere = await use.tellHost(finishing);
     if (!isLast()) return;
-    use.isUnheard = !isThere;
+    use.isUnheard = !finishing && !isThere;
     if (isThere) return;
   }
 }
@@ -471,7 +472,7 @@ function lookAtPlace(look: Look, page: AppPage): void {
   const next = hasPlace ? afterChange(page, app, agreed.get(id) ?? 0) : null;
   const use = uses.get(page.id);
   if ((isAway || isChanging(id)) && next && use) {
-    onlyFinishes(use, look.now);
+    onlyFinishes(page.id, use, look.now);
     look.finishing.add(page.id);
   }
   if (next !== page) look.pages = next ? { ...look.pages, [page.id]: next } : without(look.pages, page.id);

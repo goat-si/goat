@@ -262,13 +262,20 @@ export async function installLocalApp(
   );
 }
 
+/** Longer than the host itself waits for GitHub, which is 30 seconds for the address and 120 for the archive. */
+const UPDATE_MS = 180_000;
+
 export async function updateAppSha(
   input: { readonly appId: string; readonly commitSha: string },
   transport?: AppsHttpTransport | null,
 ): Promise<AppsApiResult<InstalledGoatApp>> {
   if (!isValidCommitSha(input.commitSha)) return invalidSha;
   const body = { appId: input.appId, commitSha: input.commitSha.trim().toLowerCase() };
-  return callAppsRpc("update_sha", body, json => readApp(json, input.appId), { transport });
+  // Nobody can work in the open pages until this is over, so a host that hangs must not hold it for good.
+  const limit = new AbortController(), timer = setTimeout(() => limit.abort(), UPDATE_MS);
+  const res = await callAppsRpc("update_sha", body, json => readApp(json, input.appId), { transport, signal: limit.signal });
+  clearTimeout(timer);
+  return res.ok || !limit.signal.aborted ? res : { ok: false, code: "no_answer", message: "GOAT host did not answer in time. The update may still finish." };
 }
 
 export function uninstallGoatApp(appId: string, transport?: AppsHttpTransport | null) {
