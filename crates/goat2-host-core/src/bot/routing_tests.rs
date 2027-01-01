@@ -149,17 +149,22 @@ async fn a_worker_question_rings_once_and_only_when_its_parent_can_no_longer_ans
     use crate::core::{commands::ask, test_hosts::make_host_with};
     use crate::push::{doorbell::Doorbell, sign::PushKind};
     use tokio::time::{Duration, timeout};
-    for change in [
-        Some(serde_json::json!({"archivedAt":"2026-01-01T00:00:00Z"})),
-        Some(serde_json::json!({"runtimeMode":"approval-required"})),
-        None,
+    let archived = serde_json::json!({"archivedAt":"2026-01-01T00:00:00Z"});
+    let lowered = serde_json::json!({"runtimeMode":"approval-required"});
+    for (change, joins) in [
+        (Some(archived), false),
+        (Some(lowered), false),
+        (None, false),
+        (None, true),
     ] {
         let script = FakeScript {
             auto_finish: false,
             ..FakeScript::default()
         };
         let (host, _dir, fake) = make_host_with(|_| {}, script).await;
-        fake.without_steering();
+        if !joins {
+            fake.without_steering();
+        }
         host.bot_admission().stall.set(Stall::Receipt).unwrap();
         let parent = host.bots_snapshot()[0].session_thread_id.clone();
         let worker = create_thread(
@@ -212,6 +217,20 @@ async fn a_worker_question_rings_once_and_only_when_its_parent_can_no_longer_ans
         let mut asking = Box::pin(opened(host.clone(), worker.id.clone(), request));
         let sent = std::future::poll_fn(|cx| std::task::Poll::Ready(asking.as_mut().poll(cx)));
         assert!(sent.await.is_pending());
+        let noted = || route(&host, &id).is_some_and(|r| r.wake.is_some());
+        let rung = || *recorded.lock().unwrap() == [PushKind::NeedsYou];
+        if joins {
+            // The parent takes the question into the turn at work, which then ends without an answer.
+            tokio::spawn(asking);
+            until("the wake is noted", &noted).await;
+            assert!(is_parents() && recorded.lock().unwrap().is_empty());
+            assert_eq!(fake.turn_inputs(&parent).len(), 1);
+            assert!(fake.finish_turn(&parent, "done"));
+            until("a ring", &rung).await;
+            assert!(!is_parents());
+            host.shutdown().await;
+            continue;
+        }
         let fold = || host.store().fold(&parent).unwrap();
         until("queued", &|| !fold().queued_inputs.is_empty()).await;
         assert!(fake.finish_turn(&parent, "done"));
@@ -224,16 +243,12 @@ async fn a_worker_question_rings_once_and_only_when_its_parent_can_no_longer_ans
             assert!(fake.finish_turn(&parent, "done"));
             until("third turn", &|| fake.turn_inputs(&parent).len() == 3).await;
             tokio::spawn(asking);
-            until("a ring", &|| {
-                *recorded.lock().unwrap() == [PushKind::NeedsYou]
-            })
-            .await;
+            until("a ring", &rung).await;
             assert!(!is_parents());
             host.shutdown().await;
             continue;
         };
         tokio::spawn(asking);
-        let noted = || route(&host, &id).is_some_and(|r| r.wake.is_some());
         until("the wake is noted", &noted).await;
         assert!(is_parents() && recorded.lock().unwrap().is_empty());
         let changed: Box<goat2_contracts::ThreadChanged> = serde_json::from_value(change).unwrap();
