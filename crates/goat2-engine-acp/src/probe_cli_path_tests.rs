@@ -1,4 +1,5 @@
 //! Exercise discovery through the real probe dispatch with an instance-specific PATH.
+// discipline-allow: test-bloat-ratio these cover the checks of five agents, whose code is in files of their own
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;

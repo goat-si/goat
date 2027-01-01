@@ -3978,40 +3978,19 @@ async fn provider_instance_settings_survive_a_restart() {
 
 #[tokio::test]
 async fn a_provider_sign_in_flow_is_shown_and_settles() {
-    let fake = FakeEngine::new(manual());
+    let t = setup(manual()).await;
     let method: goat2_contracts::ProviderAuthMethod = serde_json::from_value(serde_json::json!({
         "id": "chatgpt", "name": "Sign in with ChatGPT", "description": null, "type": "agent"
     }))
     .unwrap();
-    fake.set_provider_setup(
+    t.fake.set_provider_setup(
         Some((
             vec![method],
             auth_state("codex", "waiting", Some("https://auth.example.invalid/x")),
         )),
         None,
     );
-    fake.set_probe(Ok(ready_probe("0.167.0")));
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().to_path_buf();
-    // A check leaves it alone while macOS asks a person about its program.
-    let program = path.join("codex");
-    fake.set_checked_program(&program);
-    let asks = goat2_engine_api::macos_asks::test_support::ask_about(&program);
-    let t = open_at(&path, Some(dir), fake, 1).await;
-    t.command_ok(refresh("auth-asks", None)).await;
-    let held = eventually_provider(&t, |e| e.probe.binary_path.is_some()).await;
-    assert!(goat2_engine_api::macos_asks::is_held(&held.probe));
-    assert_eq!(
-        held.probe.status,
-        goat2_contracts::ServerProviderState::Warning,
-        "a person can still start it"
-    );
-    assert_eq!(t.fake.probes(), 0);
-    assert!(
-        held.auth_flow.is_none(),
-        "asking for the ways to sign in starts it too"
-    );
-    drop(asks);
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
     t.command_ok(refresh("auth-0", None)).await;
     let idle = eventually_provider(&t, |e| e.auth_flow.is_some()).await;
     assert!(idle.setup.as_ref().unwrap().can_authenticate);

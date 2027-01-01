@@ -12,7 +12,6 @@ use goat2_contracts::{
     MediaEditImageArgs, MediaGenerateImageArgs, MediaProviderChoice, MediaRouteKind, RuntimeMode,
     ThreadId,
 };
-use goat2_engine_api::macos_asks::test_support::ask_about;
 use goat2_host_assets::assets::AssetService;
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use serde_json::json;
@@ -936,50 +935,6 @@ async fn a_hung_cli_does_not_hide_another_signed_in_cli() {
         .map(|m| m.provider.as_str())
         .collect();
     assert_eq!(configured, ["antigravity_cli"]);
-}
-
-/// A session asks for the tools that are ready when it starts, so a check must not bring up the question of macOS.
-#[tokio::test]
-async fn a_cli_that_macos_asks_about_is_not_started() {
-    use goat2_contracts::MediaCliAuthState::{NotSignedIn, SignedIn};
-
-    let (_tmp, assets, data_dir) = make_assets_and_dir();
-    let programs = ["codex", "agy", "grok"].map(|name| (name.to_owned(), data_dir.join(name)));
-    let asks = programs.each_ref().map(|(_, path)| ask_about(path));
-    let runner = MockCliRunner::new(MockCliState {
-        installed: HashMap::from(programs),
-        agy_logged_in: true,
-        grok_logged_in: true,
-        ..Default::default()
-    });
-    let states = || async {
-        let service = MediaGenService::with_byos_runtime(
-            assets.clone(),
-            data_dir.clone(),
-            ProviderEndpoints::default(),
-            false,
-            ByosRuntime {
-                cli_runner: runner.clone(),
-                grok_home: Some(data_dir.join("terminal-grok-home")),
-                ..ByosRuntime::default()
-            },
-        );
-        // Kept for a while for every service of a data folder.
-        service.invalidate_live_capabilities_cache().await;
-        let caps = service.capabilities_live().await;
-        ["codex_cli", "antigravity_cli", "grok_cli"].map(|name| {
-            let row = caps.providers.iter().find(|row| row.provider == name);
-            let row = row.expect("a row for each CLI");
-            (row.cli_auth.clone(), row.ready)
-        })
-    };
-    let asked_about = [NotSignedIn, NotSignedIn, NotSignedIn].map(|state| (Some(state), false));
-    assert_eq!(states().await, asked_about);
-    assert!(runner.state.lock().await.specs.is_empty());
-
-    drop(asks);
-    let allowed = [SignedIn, SignedIn].map(|state| (Some(state), true));
-    assert_eq!(states().await[1..], allowed);
 }
 
 #[tokio::test]

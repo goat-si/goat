@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio one case covers the checks of three CLIs, whose code is in files of their own
 //! Subscription CLIs run in bounded process trees with closed stdin and teardown on drop.
 //! Use the native Codex lookup on Windows. Confine output reads with anchored `openat`
 //! and `O_NOFOLLOW` on Unix or canonical root and reparse checks on Windows.
@@ -376,4 +377,54 @@ pub(crate) fn contains_http_status_code(text: &str, code: &str) -> bool {
 
 pub(crate) fn user_home_dir() -> Option<PathBuf> {
     goat2_engine_api::home::home_dir()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    /// How often a check started one of the CLIs, which are all installed and signed in.
+    #[derive(Default)]
+    struct Starts(AtomicUsize);
+
+    #[async_trait]
+    impl ByosCliRunner for Starts {
+        fn which(&self, program: &str) -> Option<PathBuf> {
+            Some(Path::new("/byos-checks").join(program))
+        }
+
+        async fn run(&self, _: CliCommandSpec) -> Result<CliCommandOutput, MediaGenError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(CliCommandOutput {
+                exit_code: Some(0),
+                stdout: "Logged in".into(),
+                stderr: String::new(),
+            })
+        }
+    }
+
+    /// A session asks for the tools that are ready when it starts, so a check must not bring up the question of macOS.
+    #[tokio::test]
+    async fn a_check_starts_no_cli_that_macos_asks_about() {
+        use goat2_engine_api::macos_asks::test_support::ask_about;
+
+        let starts = Starts::default();
+        let grok = grok_launch::GrokCliLaunch::resolve(Path::new("/byos-checks/data"), None);
+        let check = || async {
+            let states = [
+                codex_cli::probe(&starts).await,
+                antigravity_cli::probe(&starts).await,
+                grok_launch::probe(&starts, &grok).await,
+            ];
+            (states, starts.0.swap(0, Ordering::SeqCst))
+        };
+        let asks = ["codex", "agy", "grok"].map(|name| ask_about(&starts.which(name).unwrap()));
+        let (states, started) = check().await;
+        assert_eq!(states, [const { MediaCliAuthState::NotSignedIn }; 3]);
+        assert_eq!(started, 0);
+        drop(asks);
+        assert!(check().await.1 >= 3);
+    }
 }

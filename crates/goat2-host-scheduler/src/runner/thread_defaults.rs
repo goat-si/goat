@@ -238,3 +238,7 @@ pub(crate) fn resolve_gate_context(
         .unwrap_or(goat2_contracts::RuntimeMode::ApprovalRequired);
     Ok((cwd, mode))
 }
+
+#[cfg(test)]
+#[path = "thread_defaults_tests.rs"]
+mod tests;

@@ -1,5 +1,6 @@
 //! Which account new work starts on (docs/design/devlog/2026-12-23-multi-account-mcp-cli-remote.md, decisions 2 to 4):
 //! the machine that runs it checks a named account and chooses an omitted one.
+// discipline-allow: test-bloat-ratio the case of macOS's question covers four crates on two machines
 
 use super::*;
 use goat2_host::api::SurfaceError;
@@ -381,19 +382,41 @@ async fn named_work_is_refused_on_a_closed_or_signed_out_account() {
     b.host.shutdown().await;
 }
 
-/// Nobody may be at the screen of that machine, and the run would wait there for an answer.
+/// Nobody may be at the screen of that machine, where a check or a run would wait for an answer.
 #[tokio::test]
-async fn an_agent_starts_no_program_that_macos_asks_about() {
+async fn only_a_person_starts_a_program_that_macos_asks_about() {
+    use goat2_engine_api::macos_asks;
+
     let (a, b, _dialer) = two_peers().await;
     let (_, me) = a.active_thread("me", "Me", RuntimeMode::FullAccess).await;
     let mcp = a.host.mcp();
     let none = serde_json::Value::Null;
     let named = serde_json::json!({"instanceId": "codex", "model": "gpt-6.1-terra"});
+    let sign_in = serde_json::json!([
+        [{"id": "chatgpt", "name": "ChatGPT", "description": null, "type": "agent"}],
+        {"instanceId": "codex", "phase": "waiting", "flowId": "flow-1", "authorizationUrl": null,
+            "expiresAt": null, "message": null},
+    ]);
     for (to, machine) in [(None, &a), (Some("peer-b"), &b)] {
+        let row = || {
+            let list = machine.host.provider_registry().current().unwrap();
+            let row = list.iter().find(|row| row.instance_id.as_str() == "codex");
+            row.unwrap().clone()
+        };
         let program = machine.host.options().data_dir.join("codex");
         machine.fake.set_checked_program(&program);
-        let asks = goat2_engine_api::macos_asks::test_support::ask_about(&program);
+        let sign_in = serde_json::from_value(sign_in.clone()).unwrap();
+        machine.fake.set_provider_setup(Some(sign_in), None);
+        let asks = macos_asks::test_support::ask_about(&program);
+        let probes = machine.fake.probes();
         check(machine, "codex", Some("authenticated")).await;
+        assert!(macos_asks::is_held(&row().probe));
+        assert_eq!(machine.fake.probes(), probes);
+        assert!(
+            row().auth_flow.is_none(),
+            "asking for the ways to sign in starts it"
+        );
+
         let threads = machine.host.store().cards().len();
         for error in [
             refused(mcp.thread_launch(&me, launch(to, none.clone(), None)).await),
@@ -411,8 +434,10 @@ async fn an_agent_starts_no_program_that_macos_asks_about() {
         let mut empty = launch(to, none.clone(), None);
         empty.message = None;
         unwrap_ok(mcp.thread_launch(&me, empty).await);
+
         drop(asks);
         check(machine, "codex", Some("authenticated")).await;
+        assert!(row().auth_flow.is_some());
         unwrap_ok(mcp.thread_launch(&me, launch(to, none.clone(), None)).await);
     }
     a.host.shutdown().await;

@@ -412,16 +412,11 @@ serve) echo serve >> calls; exit 3 ;;
 esac
 "#,
         );
-        let probe = check(
-            root,
-            launch(root, &["missing", "broken", "alias", "asks", "working"]),
-        )
-        .await;
+        let copies = ["missing", "broken", "alias", "asks", "working"];
+        let probe = check(root, launch(root, &copies)).await;
         assert_eq!(probe.version.as_deref(), Some("1.2.3"));
-        assert_eq!(
-            std::fs::read_to_string(root.join("calls")).unwrap(),
-            "broken\nversion\nrefresh\nserve\n"
-        );
+        let calls = std::fs::read_to_string(root.join("calls")).unwrap();
+        assert_eq!(calls, "broken\nversion\nrefresh\nserve\n");
     }
 
     #[tokio::test]
@@ -499,10 +494,8 @@ esac
             .await
             .unwrap_err()
             .to_string();
-        assert_eq!(
-            std::fs::read_to_string(root.join("calls")).unwrap(),
-            "first\nasked\nchecked\nsecond\n"
-        );
+        let calls = std::fs::read_to_string(root.join("calls")).unwrap();
+        assert_eq!(calls, "first\nasked\nchecked\nsecond\n");
         assert!(error.contains("Cannot find package"));
         assert!(!error.contains("private-input"));
     }

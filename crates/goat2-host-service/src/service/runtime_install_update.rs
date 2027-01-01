@@ -1,7 +1,7 @@
 //! Build runtime update and version commands.
 
 use super::*;
-use goat2_engine_api::macos_asks::MACOS_ASKS;
+pub(crate) use goat2_engine_api::macos_asks::MACOS_ASKS;
 
 // ---------------------------------------------------------------------------------------------
 // Updates
