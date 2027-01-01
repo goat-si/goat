@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio only a program started again shows what a test has before main, its code is src/lib.rs
 //! Guard: no test process reaches the user's Pen node or ssh files (P0 2026-12-22,
 //! docs/design/devlog/2026-12-22-pen-ssh-config-isolation.md), nor their home folder (2027-01-01: tests held their
 //! update and install locks, and on Linux asked their running hosts to end fenced agent sessions). The testkit sets
