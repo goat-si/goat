@@ -144,6 +144,9 @@ import { startTimelinePositionRestore } from "./useTimelinePositionRestore";
 import {
   attachTimelineViewport,
   nextListOpening,
+  resolveTimelineEndMaintenance,
+  shouldPreserveTimelineReadingPosition,
+  useTimelineViewportSelection,
   type TimelineListOpening,
   type TimelineViewport,
 } from "./timelineViewport";
@@ -1358,15 +1361,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
   const registerTimeline = canvas?.registerTimeline;
   const [timelineViewport, setTimelineViewport] = useState<TimelineViewport | null>(null);
+  const timelineSelectionActive = useTimelineViewportSelection(timelineViewport);
   // Stable so the list attaches once per mount. A re-attach reports no overflow for a frame,
   // which flips the resting composer, resizes it, and re-renders this list again.
-  const shouldPreserveReadingPosition = useStableCallback(
-    () =>
-      !liveFollowEnabled &&
-      !anchoredEndSpace &&
-      !findActive &&
-      !citationPositioning &&
-      !restoringThreadPosition,
+  const shouldPreserveReadingPosition = useStableCallback(() =>
+    shouldPreserveTimelineReadingPosition({ liveFollowEnabled, selectionActive: timelineSelectionActive, anchoredEndSpace, findActive, citationPositioning, restoringThreadPosition }),
   );
   const setTimelineList = useStableCallback((list: LegendListRef | null) => {
     listRef.current = list;
@@ -1541,17 +1540,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
     </TimelineRowCtx>
   );
   const listExtraData = { identity: listIdentityKey, rowCount: rows.length, sharedState };
-  const endMaintenance =
-    citationPositioning ||
-    (restoringThreadPosition && rememberedPosition?.atEnd === false) ||
-    anchoredEndSpace ||
-    !liveFollowEnabled ||
-    fullscreenAppRowId !== null ||
-    disclosureToggleSettling
-      ? false
-      : isWorking && !syncing && !prefersReducedMotion && settlingListIdentity === null
-        ? TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH
-        : TIMELINE_MAINTAIN_SCROLL_AT_END;
+  const endMaintenance = resolveTimelineEndMaintenance({
+    citationPositioning, restoringThreadPosition, rememberedAtEnd: rememberedPosition?.atEnd, anchoredEndSpace, liveFollowEnabled, selectionActive: timelineSelectionActive, fullscreenAppRowId, disclosureToggleSettling, isWorking, syncing, prefersReducedMotion, settlingListIdentity, smooth: TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH, instant: TIMELINE_MAINTAIN_SCROLL_AT_END,
+  });
   useTimelineEndPin({
     listRef,
     scrollNode: timelineViewport?.scrollNode ?? null,

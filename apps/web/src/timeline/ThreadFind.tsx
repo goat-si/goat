@@ -16,11 +16,75 @@ import { ThreadFindTimelineContext } from "../components/chat/ThreadFindProvider
 import { closeThreadFind, setThreadFindQuery, useThreadFindStore } from "../components/chat/threadFindStore.ts";
 import { stepThreadFindIndex } from "../components/chat/threadFind.ts";
 import { useWindowListener } from "../hooks/useGlobalListener.ts";
+import { escapeOwnedAbove } from "../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import type { HostThreadFindResult, MergedThreadFindMatch, SelectedFind } from "./threadFindHostMerge.ts";
 import type { ThreadFindContextValue } from "./LazyThreadFind.tsx";
 
 export type { HostThreadFindResult, MergedThreadFindMatch };
+
+const THREAD_FIND_ESCAPE_EXEMPT_SELECTOR = [
+  '[role="dialog"]',
+  '[role="alertdialog"]',
+  '[role="menu"]',
+  '[role="listbox"]',
+  '[data-slot="popover-popup"]',
+  '[data-slot="menu-popup"]',
+  '[data-slot="select-popup"]',
+  "[data-terminal-surface]",
+  ".xterm",
+  "[data-ghostty-terminal]",
+  "[data-terminal-focus]",
+  "[data-terminal-owner]",
+  "[data-thread-terminal-drawer]",
+  "[data-terminals-workspace]",
+  "[data-diff-comment-annotation]",
+  "[data-diff-comment-editor]",
+  "[data-review-comment-editor]",
+  "[data-file-markdown-wysiwyg]",
+  "[data-file-editor]",
+  "[data-code-editor]",
+  ".cm-editor",
+  ".monaco-editor",
+  '.ProseMirror:not([data-goat2-composer-editor="true"]):not(.composer-tiptap)',
+].join(", ");
+
+const THREAD_FIND_EDITABLE_SURFACE_SELECTOR = "[data-files-surface], [data-diff-annotatable-surface]";
+
+export function shouldThreadFindIgnoreEscape(event: KeyboardEvent): boolean {
+  if (event.defaultPrevented || isImeComposingEvent(event) || escapeOwnedAbove(event.target)) {
+    return true;
+  }
+  const path = typeof event.composedPath === "function" ? event.composedPath() : [];
+  const targets: EventTarget[] = path.length > 0 ? path : event.target ? [event.target] : [];
+  let sawShadowContent = false;
+  for (const node of targets) {
+    if (!(node instanceof Element)) continue;
+    if (node.closest("[data-thread-find-bar]") !== null) {
+      return false;
+    }
+    if (node.closest(THREAD_FIND_ESCAPE_EXEMPT_SELECTOR) !== null) {
+      return true;
+    }
+    if (node.hasAttribute("data-content")) {
+      sawShadowContent = true;
+    }
+    if (
+      node.tagName === "DIFFS-CONTAINER" &&
+      (sawShadowContent || node.shadowRoot?.activeElement?.hasAttribute("data-content") === true)
+    ) {
+      return true;
+    }
+    const tag = node.tagName;
+    if (
+      (tag === "INPUT" || tag === "TEXTAREA" || (node as HTMLElement).isContentEditable) &&
+      node.closest(THREAD_FIND_EDITABLE_SURFACE_SELECTOR) !== null
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 const HOST_FIND_DEBOUNCE_MS = 120;
 interface HostRead { readonly key: string; readonly controller: AbortController; readonly timer: number }
@@ -194,7 +258,7 @@ export function ThreadFind({
   }, [open, query, trimmed, connected, hostKey, hostFind.key, hostFind.status, hasHost, stored.start, needOlder, needStart, foldRun, active?.entryId, active?.runId, active?.occurrence, navigationId, oldestLoadedSeq, inheritedCursorKey, loading, pageError]);
 
   useWindowListener("keydown", (e) => {
-    if (e.key === "Escape" && !isImeComposingEvent(e) && !(e.target instanceof Element && e.target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot="popover-popup"], [data-slot="menu-popup"], [data-slot="select-popup"]'))) {
+    if (e.key === "Escape" && !shouldThreadFindIgnoreEscape(e)) {
       e.preventDefault(); e.stopPropagation(); closeThreadFind();
     }
   }, { capture: true, enabled: open });

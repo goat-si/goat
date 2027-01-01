@@ -1,5 +1,5 @@
 import { subscribeToSet } from "../lib/subscribeToSet.ts";
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { isAbsoluteWorkspacePath, stripWorkspaceDirectoryPrefix } from "@goat2/client/workspace-file-read";
 
 /** True when `path` is an absolute POSIX/Windows/UNC path or a `~`-prefixed home path. */
@@ -281,6 +281,171 @@ export function useFilesBrowseRoot(scopeKey: string): string | null {
     () => threadRootOverrides.get(scopeKey) ?? null,
     () => null,
   );
+}
+
+// Per-surface selected file store (React Compiler safe via useSyncExternalStore; survives tab switches).
+
+export interface FilesSurfaceSelection {
+  readonly path: string;
+  readonly line: number | null;
+  readonly revealId: number;
+  readonly folderTrail?: string | undefined;
+}
+
+export interface StoredSurfaceSelection {
+  readonly selection: FilesSurfaceSelection | null;
+  readonly lastHandledRevealKey: string | null;
+}
+
+const MAX_SURFACE_SELECTIONS = 128;
+const surfaceSelectionsByClient = new WeakMap<object, Map<string, StoredSurfaceSelection>>();
+const selectionListenersByClient = new WeakMap<object, Set<() => void>>();
+
+function selectionMapFor(client: object): Map<string, StoredSurfaceSelection> {
+  let map = surfaceSelectionsByClient.get(client);
+  if (!map) {
+    map = new Map();
+    surfaceSelectionsByClient.set(client, map);
+  }
+  return map;
+}
+
+function selectionListenersFor(client: object): Set<() => void> {
+  let listeners = selectionListenersByClient.get(client);
+  if (!listeners) {
+    listeners = new Set();
+    selectionListenersByClient.set(client, listeners);
+  }
+  return listeners;
+}
+
+function emitSelectionsChanged(client: object): void {
+  const listeners = selectionListenersByClient.get(client);
+  if (!listeners) return;
+  for (const listener of [...listeners]) listener();
+}
+
+export function filesRevealKey(
+  initialPath: string | null | undefined,
+  initialLine: number | null | undefined,
+  initialRevealId: number | undefined,
+): string | null {
+  return initialPath ? `${initialPath}\0${initialLine ?? ""}\0${initialRevealId ?? 1}` : null;
+}
+
+export function useFilesSurfaceSelectionEntry(
+  client: object,
+  scopeKey: string,
+): StoredSurfaceSelection | undefined {
+  return useSyncExternalStore(
+    (listener) => {
+      const listeners = selectionListenersFor(client);
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    () => surfaceSelectionsByClient.get(client)?.get(scopeKey),
+    () => undefined,
+  );
+}
+
+/** Pure derivation: never mutates the store during render. */
+export function resolveFilesSurfaceSelection(
+  stored: StoredSurfaceSelection | undefined,
+  initialPath: string | null | undefined,
+  initialLine: number | null | undefined,
+  initialRevealId: number | undefined,
+): FilesSurfaceSelection | null {
+  const revealKey = filesRevealKey(initialPath, initialLine, initialRevealId);
+  if (initialPath && revealKey !== null && stored?.lastHandledRevealKey !== revealKey) {
+    return {
+      path: initialPath,
+      line: initialLine ?? null,
+      revealId: initialRevealId ?? 1,
+    };
+  }
+  return stored?.selection ?? null;
+}
+
+export function setFilesSurfaceSelection(
+  client: object,
+  scopeKey: string,
+  selection: FilesSurfaceSelection | null,
+  handledRevealKey?: string | null,
+): void {
+  const surfaceSelections = selectionMapFor(client);
+  const existing = surfaceSelections.get(scopeKey);
+  const nextRevealKey =
+    handledRevealKey !== undefined ? handledRevealKey : (existing?.lastHandledRevealKey ?? null);
+  if (selection === null && nextRevealKey === null) {
+    if (!existing) return;
+    surfaceSelections.delete(scopeKey);
+    emitSelectionsChanged(client);
+    return;
+  }
+  surfaceSelections.delete(scopeKey);
+  surfaceSelections.set(scopeKey, { selection, lastHandledRevealKey: nextRevealKey });
+  while (surfaceSelections.size > MAX_SURFACE_SELECTIONS) {
+    const oldest = surfaceSelections.keys().next().value;
+    if (oldest === undefined) break;
+    surfaceSelections.delete(oldest);
+  }
+  emitSelectionsChanged(client);
+}
+
+export function usePersistedFilesSurfaceSelection(options: {
+  readonly client: object;
+  readonly rootScopeKey: string;
+  readonly initialPath: string | null | undefined;
+  readonly initialLine: number | null | undefined;
+  readonly initialRevealId: number | undefined;
+  readonly isCustomRoot: boolean;
+  readonly activeRoot: string;
+  readonly subRel: string | null;
+}) {
+  const {
+    client,
+    rootScopeKey,
+    initialPath,
+    initialLine,
+    initialRevealId,
+    isCustomRoot,
+    activeRoot,
+    subRel,
+  } = options;
+  const storedSelectionEntry = useFilesSurfaceSelectionEntry(client, rootScopeKey);
+  const incomingRevealKey = filesRevealKey(initialPath, initialLine, initialRevealId);
+  const selected = resolveFilesSurfaceSelection(
+    storedSelectionEntry,
+    initialPath,
+    initialLine,
+    initialRevealId,
+  );
+  const updateSelected = (
+    next:
+      | FilesSurfaceSelection
+      | null
+      | ((previous: FilesSurfaceSelection | null) => FilesSurfaceSelection | null),
+  ) => {
+    const resolved = typeof next === "function" ? next(selected) : next;
+    setFilesSurfaceSelection(client, rootScopeKey, resolved, incomingRevealKey);
+  };
+  const [revealSource, setRevealSource] = useState({ scope: rootScopeKey, key: incomingRevealKey });
+  if (revealSource.scope !== rootScopeKey || revealSource.key !== incomingRevealKey) {
+    setRevealSource({ scope: rootScopeKey, key: incomingRevealKey });
+    if (
+      initialPath &&
+      incomingRevealKey !== null &&
+      storedSelectionEntry?.lastHandledRevealKey !== incomingRevealKey &&
+      isCustomRoot &&
+      !isHostFilePath(initialPath) &&
+      !isPathInsideBrowseRoot(initialPath, activeRoot, subRel)
+    ) {
+      queueMicrotask(() => setFilesBrowseRoot(rootScopeKey, null));
+    }
+  }
+  return { selected, updateSelected };
 }
 
 // ---------------------------------------------------------------------------

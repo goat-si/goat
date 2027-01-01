@@ -660,13 +660,11 @@ function PresentRightPanel(
   // the others close through terminalSurfaceCloses (terminal tabs close their host terminals; other kinds use v1's own
   // store closes). Without a side chat among them, closeOthers is the whole close (a single terminal tab asks first).
   const closeSurfaces = (closed: readonly RightPanelSurface[], closeOthers: () => void) => {
-    const sideChats = props.onCloseSideChats ? closed.flatMap((surface) => sideChatThreadId(surface) ?? []) : [];
-    if (sideChats.length === 0) {
+    if (!props.onCloseSideChats || !closed.some((surface) => sideChatThreadId(surface) !== null)) {
       closeOthers();
       return;
     }
-    closes.closeListed(closed.filter((surface) => sideChatThreadId(surface) === null));
-    props.onCloseSideChats?.(sideChats);
+    closes.closeSideChatsAfter(closed, props.onCloseSideChats);
   };
   const indexOf = (surface: RightPanelSurface) => state.surfaces.findIndex((entry) => entry.id === surface.id);
   const addTerminal = () => {

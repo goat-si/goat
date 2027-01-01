@@ -123,7 +123,7 @@ it("refreshes a posted thread reply across Timeline and Code", async () => {
   await page.getByRole("button", { name: "Reply to thread" }).click();
   await page.getByLabelText("Reply to review thread").fill("New authoritative reply");
   await page.getByRole("button", { name: "Send reply" }).click();
-  await expect.element(page.getByText("New authoritative reply")).toBeVisible();
+  await expect.element(page.getByRole("article").getByText("New authoritative reply")).toBeVisible();
   await page.getByRole("tab", { name: "Code" }).click();
   await expect.element(page.getByRole("treeitem", { name: /^a\.ts(?:,|$)/ })).toBeVisible();
   document.querySelector<HTMLButtonElement>('[aria-label="Expand all files"]')?.click();
