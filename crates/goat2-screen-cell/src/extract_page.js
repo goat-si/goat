@@ -205,7 +205,7 @@
   // wrapper, one can stand for many rows, some have words, and they can come before the rows in the document or inside the wrapper of
   // one. So all that is no row counts, by where it shows, except a heading right above rows and what most other rows have as well. What
   // is the same in all of them says nothing, such as "Loading", unless a person can use it.
-  const standsIn = (rows, { edge, low, usual }, { others, loose, kinds, most, half }, gaps) => {
+  const standsIn = (rows, { edge, low, usual }, { others, loose, kinds, most, half }, closed) => {
     if (low >= edge - 1) return false;
     const used = new Set();
     const belongs = (other) => {
@@ -220,7 +220,7 @@
     let end = low;
     const left = others.filter((other) => {
       const { el, box } = other;
-      if (box.top >= edge - 1 || box.height < 1 || box.bottom <= low + 2 || gaps.includes(other)) return false;
+      if (box.top >= edge - 1 || box.height < 1 || box.bottom <= low + 2 || closed.includes(other)) return false;
       if ((loose && box.height >= usual * 2 && whatOf(el) !== '') || getComputedStyle(el).visibility === 'hidden') return false;
       if (!belongs(other) && !isHeading(other)) return true;
       end = Math.max(end, box.bottom);
@@ -235,8 +235,8 @@
   const isShorter = (shown) => {
     if (known === 0 || first.length === 0) return false;
     const now = shown.slice(0, 50).map(wordsOf);
-    const at = first.findIndex((words) => now.includes(words));
-    return at < 0 || now.indexOf(first[at]) < at;
+    const there = first.filter((words) => now.includes(words));
+    return there.length < first.length - 1 || there.some((words) => now.indexOf(words) < first.indexOf(words));
   };
   const repeated = new Set();
   const placeOf = (shown, lossy) => {
@@ -286,12 +286,12 @@
       const beside = besides(rows, view);
       const gaps = gapsIn(rows, start, beside);
       gapped = gaps.length > 0;
-      if (standsIn(rows, view, beside, gaps)) loading = true;
+      // Of a kind that stayed empty for a whole wait, no more is waited for.
+      const open = gaps.filter(({ kind: sort }) => !dull.includes(lettersOf(sort)));
+      empty = open.filter(({ box }) => box.top < edge - 1).map(({ kind: sort }) => lettersOf(sort));
+      if (standsIn(rows, view, beside, gaps.filter((gap) => !open.includes(gap)))) loading = true;
       // A list that keeps its rows in the page shows a late one to a later read. Many pages leave room for advertisements there.
       if (lossy) {
-        // Of a kind that stayed empty for a whole wait, no more is waited for.
-        const open = gaps.filter(({ kind: sort }) => !dull.includes(lettersOf(sort)));
-        empty = open.filter(({ box }) => box.top < edge - 1).map(({ kind: sort }) => lettersOf(sort));
         if (empty.length > 0) loading = true;
         // The next scroll brings one that is further down into view.
         reach = Math.min(reach, ...open.map(({ box }) => box.top).filter((from) => from >= edge - 1));
