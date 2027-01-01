@@ -43,12 +43,14 @@ the person lost 3 of 3, closing by the agent 3 of 3, and a quit 2 of 3.
   desktop app looks at the window itself. Until then the pages get no calls, and an agent that asks for an app gets no answer from this window. The
   host asks again after 3 seconds, and then finds the window on screen or none.
 - Once it is certain that GOAT quits, no window stays on screen, whether the Dock, a link, a notification, a second start or macOS shows it. It is
-  put away again within 50 ms, until GOAT ends. Before this, a click in the Dock brought the window back for about 5.5 seconds. It looked as usual,
+  put away again at once, until GOAT ends. On macOS it can be seen for about 125 ms, and a minimized one for about 550 ms, because the system fades
+  it out. Nothing can be typed in that time. Before this, a click in the Dock brought the window back for about 5.5 seconds. It looked as usual,
   and an open text field that somebody wrote in then was lost 2 of 2, because its page had already heard that it is hidden. What was asked for in
   that time is dropped. GOAT does not start again by itself, because an update may be replacing it just then. If the quit fails, every window that
   was on screen or asked for comes back.
 - A popup of a website with unsaved input can still stop a quit after the host has ended, because Electron asks its question that late. When the
-  person answers Cancel, GOAT's windows may be shown again. The host is not started again then, as before this change.
+  person answers Cancel, GOAT's windows may be shown again. The host is not started again then, and the popup goes with the main window, so its text
+  is lost all the same. This was so before by reading. Next, such popups have to be asked before anything is hidden, closed or stopped.
 - An update tells the apps once no draft can stop it any more, and before it stops the host. Its windows stay on screen until GOAT quits, so this is
   the only place where GOAT says that it is saving. If the update does not come after all, the pages go on.
 - A window that does not answer holds the quit for 4.5 seconds once.
