@@ -75,7 +75,7 @@
   };
   if (!spec.list) return readFrom(shownRows(), 0);
   // A list that scrolls. Its rows can change at any time, so the text and links of all rows before a place make a print.
-  const { known, print, before, waitMs, expected, box: boxSelector, kept, first, drops } = spec.list;
+  const { known, print, before, waitMs, expected, box: boxSelector, kept, first, drops, dull } = spec.list;
   const lettersOf = (text) => {
     let [a, b] = [5381, 52711];
     for (const char of text) [a, b] = [(a * 33 ^ char.codePointAt(0)) | 0, (b * 31 + char.codePointAt(0)) | 0];
@@ -229,6 +229,15 @@
     // Short ones count by how far they reach together, from below the lines of the last row or beside them.
     return left.some(({ box }) => (box.top >= low && box.height > half) || Math.min(box.bottom, edge) - (box.top >= end - 2 ? end : low) > half);
   };
+  // Whether the list took its first rows out of the page. One of them that stands further up than it did tells it. A changed text
+  // does not, such as a count, and new rows above do not.
+  const wordsOf = (row) => lettersOf(flat(raw(row.textContent)));
+  const isShorter = (shown) => {
+    if (known === 0 || first.length === 0) return false;
+    const now = shown.slice(0, 50).map(wordsOf);
+    const at = first.findIndex((words) => now.includes(words));
+    return at < 0 || now.indexOf(first[at]) < at;
+  };
   const repeated = new Set();
   const placeOf = (shown, lossy) => {
     const [scroller, kind, early] = scrollerOf(shown);
@@ -271,6 +280,7 @@
     if (Array.from(seen).some((sign) => repeated.has(sign))) loading = true;
     const low = Math.max(start, ...inView.map(({ box }) => box.bottom)) - 1;
     let gapped = false;
+    let empty = [];
     if (rows.length > 0 || inner) {
       const view = { start, edge, low, usual, scroller, inner, inView };
       const beside = besides(rows, view);
@@ -279,9 +289,12 @@
       if (standsIn(rows, view, beside, gaps)) loading = true;
       // A list that keeps its rows in the page shows a late one to a later read. Many pages leave room for advertisements there.
       if (lossy) {
-        if (gaps.some(({ box }) => box.top < edge - 1)) loading = true;
+        // Of a kind that stayed empty for a whole wait, no more is waited for.
+        const open = gaps.filter(({ kind: sort }) => !dull.includes(lettersOf(sort)));
+        empty = open.filter(({ box }) => box.top < edge - 1).map(({ kind: sort }) => lettersOf(sort));
+        if (empty.length > 0) loading = true;
         // The next scroll brings one that is further down into view.
-        reach = Math.min(reach, ...gaps.map(({ box }) => box.top).filter((from) => from >= edge - 1));
+        reach = Math.min(reach, ...open.map(({ box }) => box.top).filter((from) => from >= edge - 1));
       }
     }
     // A field that is empty in every row can be one that loads later. Waited for once, because it can be really empty.
@@ -289,7 +302,7 @@
     // Not named top: the host takes that for the window and refuses the script.
     const offset = scroller.scrollTop;
     return { below: Math.round(reach - edge), height, inner, offset: Math.round(offset), room: scroller.scrollHeight - scroller.clientHeight - offset > 1,
-      ahead: boxes.length > 0 && boxes.at(-1).bottom > edge + 1, loading, blank, kind, gapped };
+      ahead: boxes.length > 0 && boxes.at(-1).bottom > edge + 1, loading, blank, kind, gapped, empty };
   };
   const pause = () => new Promise((resolve) => setTimeout(resolve, 60));
   return (async () => {
@@ -297,8 +310,7 @@
     let was;
     for (;;) {
       const shown = shownRows();
-      const head = shown.length > 0 ? lettersOf(flat(raw(shown[0].textContent))) : '';
-      const gone = drops || (known > 0 && (shown.length < known || head !== first));
+      const gone = drops || isShorter(shown);
       const place = placeOf(shown, before === null || gone);
       const same = known === 0 || (shown.length >= known && printOf(shown.slice(0, known)) === print);
       const changed = !same || shown.length > known;
@@ -307,9 +319,9 @@
       if (performance.now() >= end || (place.offset === was && !place.loading && !place.blank && (changed || moved))) {
         const from = same ? known : 0;
         const read = readFrom(shown, from);
-        const { below, height, inner, offset, room, loading, kind, gapped } = place;
+        const { below, height, inner, offset, room, loading, kind, gapped, empty } = place;
         // The break keeps Desktop from masking the rest after a row that ends in "password=".
-        return [...read, '\n', [below, height, inner, offset, room, loading, kind, gapped, gone, head], from, printOf(shown.slice(0, from + read[3].length))];
+        return [...read, '\n', [below, height, inner, offset, room, loading, kind, gapped, gone, empty.slice(0, 9), shown.slice(0, 3).map(wordsOf)], from, printOf(shown.slice(0, from + read[3].length))];
       }
       was = place.offset;
       await pause();
