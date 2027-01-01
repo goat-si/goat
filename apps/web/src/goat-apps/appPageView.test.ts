@@ -167,6 +167,12 @@ it("takes the person into the page by Tab, and by nothing else", () => {
   expect(goesBack()).toBe(1);
   expect(views.tabIn).not.toHaveBeenCalled();
   slot.blur();
+  // A press into GOAT brings its window back first, which tells what was active there, and then goes to what was pressed.
+  window.dispatchEvent(new Event("focus"));
+  slot.focus();
+  vi.advanceTimersByTime(900);
+  expect(goesBack(), "the person left the app").toBe(1);
+  slot.blur();
   tab(true);
   slot.focus();
   expect(views.tabIn).toHaveBeenCalledExactlyOnceWith("p", true);

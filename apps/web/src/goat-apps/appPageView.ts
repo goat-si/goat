@@ -29,6 +29,40 @@ function frameOf(slot: HTMLElement) {
   return { frame: frame as unknown as HTMLIFrameElement, source };
 }
 
+/**
+ * How the focus of GOAT's document comes to the slot. Tab goes through it into the page, to its edge. After any other way, such as
+ * a dialog that gives the focus back, the person goes on where they were in the page.
+ */
+function watchFocus(slot: HTMLElement, onTab: (backward: boolean) => void, onReturn: () => void) {
+  let tab: { readonly backward: boolean } | null = null, isOwnMove = false, isComingBack = false;
+  const controller = new AbortController(), early = { capture: true, signal: controller.signal };
+  window.addEventListener("keydown", (event) => {
+    if (event.key !== "Tab") return;
+    tab = { backward: event.shiftKey };
+    setTimeout(() => { tab = null; }, 0);
+  }, early);
+  // When the person presses into GOAT after the page, its window comes back first. It tells the slot that it has the focus, which
+  // it had all the time, and only then does the press move it.
+  window.addEventListener("focus", ({ target }) => {
+    if (target instanceof Node) return;
+    isComingBack = true;
+    setTimeout(() => { isComingBack = false; }, 0);
+  }, early);
+  slot.addEventListener("focus", () => {
+    if (isOwnMove || isComingBack) return;
+    if (tab) onTab(tab.backward);
+    else onReturn();
+  }, early);
+  return {
+    move: () => {
+      isOwnMove = true;
+      slot.focus({ preventScroll: true });
+      isOwnMove = false;
+    },
+    stop: () => controller.abort(),
+  };
+}
+
 export function attachAppPageView(views: AppPageViews, slot: HTMLElement, request: Request, attachFrame: (frame: HTMLIFrameElement) => (() => void) | undefined, failed: () => void = () => {}): () => void {
   const { page } = request;
   const { frame, source } = frameOf(slot);
@@ -87,38 +121,22 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     event.ports[0]?.addEventListener("close", () => { if (!ended) failed(); });
     window.dispatchEvent(new MessageEvent("message", { source, origin: "null", data: { type: "goat.bridge.hello", bridges: data.bridges }, ports: [...event.ports] }));
   };
-  // Tab goes through the slot into the page, to its edge. After any other way to the slot, such as a dialog that gives the
-  // focus back, the person goes on where they were in the page.
-  let isOwnMove = false;
-  const focusSlot = () => {
-    isOwnMove = true;
-    slot.focus({ preventScroll: true });
-    isOwnMove = false;
-  };
-  let tab: { readonly backward: boolean } | null = null;
-  const onKey = (event: KeyboardEvent) => {
-    if (event.key !== "Tab") return;
-    tab = { backward: event.shiftKey };
-    setTimeout(() => { tab = null; }, 0);
-  };
-  const onFocus = () => {
-    if (isOwnMove) return;
-    if (!tab) goesBack = true;
-    else if (free) views.tabIn(page, tab.backward);
-    if (goesBack && free) place();
-  };
+  const focus = watchFocus(slot, (backward) => { if (free) views.tabIn(page, backward); }, () => {
+    goesBack = true;
+    if (free) place();
+  });
   const stopEvents = views.onEvent((event) => {
     if (event.page !== page) return;
     if (event.type === "gone") failed();
     // Main alone knows that the person went into the page. An iframe would have the focus of this document now.
     if (event.type === "focus") {
-      focusSlot();
+      focus.move();
       goesBack = false;
       forgetMoves();
     }
     if (event.type === "load") frame.dispatchEvent(new Event("load"));
     if (event.type === "tabOut") {
-      focusSlot();
+      focus.move();
       views.tabOn(page, event.backward);
     }
     if (event.type === "picture" && !free) slot.style.backgroundImage = event.picture ? "url(" + event.picture + ")" : "";
@@ -146,8 +164,6 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     if (free) place();
   } });
   window.addEventListener("message", onPort);
-  window.addEventListener("keydown", onKey, true);
-  slot.addEventListener("focus", onFocus);
   void views.open(request).catch(() => false).then((isOpen) => {
     if (ended) return;
     if (isOpen) seen.observe(slot);
@@ -163,8 +179,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     moved.disconnect();
     stopEvents();
     window.removeEventListener("message", onPort);
-    window.removeEventListener("keydown", onKey, true);
-    slot.removeEventListener("focus", onFocus);
+    focus.stop();
     views.close(page);
     detach?.();
   };
