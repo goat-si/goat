@@ -4,7 +4,7 @@ use std::sync::Arc;
 use goat2_contracts::{
     EngineConfig, ItemId, LaunchLineage, LaunchLineageKind, LaunchLineageVia, LogEvent,
     ModelSelection, ParentRef, ProjectText, ProviderInstanceId, RequestId, RequestOrigin,
-    ThreadKind,
+    RuntimeMode, ThreadKind,
 };
 
 use super::*;

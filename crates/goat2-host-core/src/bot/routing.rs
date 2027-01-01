@@ -14,14 +14,16 @@
 //! tool names) and `orchestration-v2/DispatchModeLimit.ts` (runtime mode ranks). The route table is
 //! `<dataDir>/decision-routes.json` (v1 `decision_routes` in SQLite).
 
+pub use goat2_host_ports::core::cross_thread::{
+    runtime_mode_exceeds as exceeds, runtime_mode_rank_known as rank,
+};
 use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    DecisionEscalation, DecisionRoute, InputId, RequestKind, RequestOpened, RunId, RuntimeMode,
-    ThreadId,
+    DecisionEscalation, DecisionRoute, InputId, RequestKind, RequestOpened, RunId, ThreadId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -114,26 +116,6 @@ fn asked(host: &Host, id: &str, taken: Option<&InputAck>) {
     });
     save_and_tell(host);
     ring_if_person(host, id);
-}
-
-/// v1 runtimeModeRank. A mode this host does not know has no rank (None).
-pub fn rank(mode: &RuntimeMode) -> Option<u8> {
-    match mode {
-        RuntimeMode::ApprovalRequired => Some(0),
-        RuntimeMode::AutoAcceptEdits => Some(1),
-        RuntimeMode::Auto => Some(2),
-        RuntimeMode::FullAccess => Some(3),
-        RuntimeMode::Unknown(_) => None,
-    }
-}
-
-/// v1 exceededDispatchModeLimit (runtime mode; GOAT 2 threads have no interaction mode yet). An
-/// unknown mode on either side counts as exceeding: it never lets an agent answer for the person.
-pub fn exceeds(limit: &RuntimeMode, mode: &RuntimeMode) -> bool {
-    match (rank(limit), rank(mode)) {
-        (Some(limit), Some(mode)) => mode > limit,
-        _ => true,
-    }
 }
 
 /// Parent thread that started `card`: direct `parent`, or `launched_by` when the launcher
