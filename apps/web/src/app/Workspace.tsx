@@ -1,6 +1,6 @@
 import { useLatestRef, useStableCallback } from "../lib/useLatest.ts";
 // The GOAT 2 workspace: rail, sidebar, top bar, the screen for the open mode, the command palette and the auth gates.
-import { openPaletteProject, startWorkspaceFocus, openArtifactInThreadPanel, useThreadRightPanel, V1ThreadRightPanel, appendArtifactRevisionDraft, closeShortcutsHelp, isDefaultKeybindingCommand, isGoat2RailCustomized, KeyboardShortcutsDialog, openCommandPalette, ProviderUpdatesSidebarAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, toggleShortcutsHelp, toggleThreadRightPanel, useForgeCapability, usePublishHostProjects, useRailJumpShortcutLabels, useShortcutsHelpOpen, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1InboxSummary, V1Boundary, V1CommandPalette, type RailMoreDestinationEntry } from "../surfaces.shell.ts";
+import { openPaletteProject, startWorkspaceFocus, openArtifactInThreadPanel, useThreadRightPanel, V1ThreadRightPanel, appendArtifactRevisionDraft, closeShortcutsHelp, isDefaultKeybindingCommand, isGoat2RailCustomized, KeyboardShortcutsDialog, openCommandPalette, ProviderUpdatesSidebarAction, RailAccountMenu, RailHostPressureWarning, RailMorePopover, resolveGoat2RailDestinations, resolveHostThreadSearcher, setV1Location, setV1Navigator, toggleShortcutsHelp, toggleThreadRightPanel, UpdateRecoveryBanner, useForgeCapability, usePublishHostProjects, useRailJumpShortcutLabels, useShortcutsHelpOpen, useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadSidebarWidth, useV1InboxSummary, V1Boundary, V1CommandPalette, type RailMoreDestinationEntry } from "../surfaces.shell.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { threadKey } from "../host/threadIdentity.ts";
@@ -59,7 +59,6 @@ import { BotPanelDock } from "../bot-home/BotPanelDock.tsx";
 import { restoreSplitFocus } from "../bot-home/splitFocus.ts";
 import { providersSearch, setProvidersOpener } from "../providers/navigation.ts";
 import { ConfirmUpdateWorkspace } from "../desktop/ConfirmUpdateWorkspace.tsx";
-import { UpdateRecoveryBanner } from "../desktop/RestartCoordinators.tsx";
 import { t as webTForLocale, useWebLocale, useWebT } from "../i18n/index.ts";
 import { SETTINGS_ABOUT_PATH, SETTINGS_CHANNELS_PATH, SETTINGS_COMPUTER_USE_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_KEYBINDINGS_PATH, SETTINGS_MACHINES_PATH, SETTINGS_MEMORY_PATH, SETTINGS_PROJECTS_GIT_PATH, SETTINGS_PROVIDERS_PATH, SETTINGS_SECRETS_PATH, withPreservedScope } from "../settings/SettingsMode.tsx";
 import { onOpenMediaStudio } from "../media-gen/studio.ts";

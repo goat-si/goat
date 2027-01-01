@@ -15,7 +15,7 @@ import { UpdateButton } from "./UpdateButton.tsx";
 import { cn } from "../lib/utils";
 import { AutoUpdateDesktopSync } from "./AutoUpdateDesktopSync.tsx";
 import type { UpdateEverythingDialogProps } from "./UpdateEverythingDialog.tsx";
-import { countFleetUpdateMachines, type FleetUpdateTab } from "./updateEverything.logic.ts";
+import { countFleetUpdateMachines, type FleetUpdateTab } from "./fleetUpdateCount.ts";
 import { deferredSurface } from "../deferredSurface.ts";
 import { DeferredLoadFailedToast } from "../DeferredLoadFailed.tsx";
 

@@ -11,7 +11,7 @@ import {
   RestartActiveWorkDialog,
   RestartProgressOverlay,
   UpdateRecoveryBanner,
-} from "./RestartCoordinators.tsx";
+} from "../updates/RestartCoordinators.tsx";
 
 function makeState(overrides: Partial<DesktopUpdateState> = {}): DesktopUpdateState {
   return {
