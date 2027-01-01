@@ -337,6 +337,20 @@ async fn diagnostics_and_revoke_flow_strips_secrets_and_validates_traversal() {
         let here = "/api/providers/aside/goat-tools?instanceId=here";
         let listed = call_app(&mut app, request("GET", here, true, "")).await.2;
         assert_eq!(listed["account"], "Team (u0)");
+        assert_eq!(listed["keys"][0]["id"], grant.token_id);
+        assert!(!listed.to_string().contains("goat_mcp_"));
+        // A page lists its own keys, and those of an account that no provider here has.
+        tokens.create_aside_key(Some("u7")).expect("key");
+        for (page, own) in [("here", "u0"), ("second", "u1")] {
+            let page = tools.replace("=aside", &format!("={page}"));
+            let listed = call_app(&mut app, request("GET", &page, true, "")).await.2;
+            let keys = listed["keys"].as_array().expect("keys").iter();
+            let keys: Vec<_> = keys.map(|key| (&key["account"], &key["isOwn"])).collect();
+            assert_eq!(
+                keys,
+                [(&json!("u7"), &json!(false)), (&json!(own), &json!(true))]
+            );
+        }
         assert_eq!(revoke(&mut app, &grant.token_id).await["revoked"], true);
         assert!(!tokens.is_active(&grant.token_id));
         let (_, _, made) =
@@ -349,6 +363,15 @@ async fn diagnostics_and_revoke_flow_strips_secrets_and_validates_traversal() {
             json!({ "revoked": false, "used": true })
         );
         assert!(tokens.is_active(&used.token_id));
+        let even_used = |id: &str| format!("{id}&evenUsed=true");
+        assert_eq!(
+            revoke(&mut app, &even_used(&other.summary.id)).await["revoked"],
+            false
+        );
+        assert_eq!(
+            revoke(&mut app, &even_used(&used.token_id)).await["revoked"],
+            true
+        );
     } else {
         // macOS and Windows look whether the Aside of this computer is open.
         assert!(

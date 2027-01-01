@@ -52,6 +52,9 @@ pub(super) struct StoredClientToken {
     pub(super) last_used_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) revoked_at: Option<String>,
+    /// The key that ends when this one is used first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) replaces: Option<serde_json::Value>,
     /// The Aside account a key of Aside was made for. Like the kind, it is kept as it is when it is no text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) account: Option<serde_json::Value>,
@@ -276,6 +279,9 @@ impl ClientTokenStore {
             now + chrono::Duration::seconds(ttl_secs_i64),
         ));
 
+        let replaces = is_aside
+            .then(|| ending_aside_key(&store_file.tokens, account, now))
+            .flatten();
         let record = StoredClientToken {
             id: uuid::Uuid::new_v4().to_string(),
             label,
@@ -292,6 +298,7 @@ impl ClientTokenStore {
             expires_at,
             last_used_at: None,
             revoked_at: None,
+            replaces: replaces.map(Into::into),
             account: account.map(Into::into),
         };
         let summary = record.to_summary();
@@ -352,6 +359,28 @@ impl ClientTokenStore {
         let mut keys = self.list().unwrap_or_default();
         keys.retain(|key| key.mode == ClientTokenMode::AsideConnection);
         keys
+    }
+
+    /// Whether Aside signed in lately with a key of this account that still counts.
+    pub fn is_aside_key_in_use(&self, account: Option<&str>) -> bool {
+        let now = Utc::now();
+        let keys = self.aside_keys();
+        let mut keys = keys.iter().filter(|key| key.account.as_deref() == account);
+        keys.any(|key| {
+            let used = key
+                .last_used_at
+                .as_deref()
+                .map(DateTime::parse_from_rfc3339);
+            let Some(Ok(used)) = used else { return false };
+            let age = now - used.with_timezone(&Utc);
+            (chrono::Duration::minutes(-1)..ASIDE_KEY_IN_USE).contains(&age)
+        })
+    }
+
+    /// Whether the key Aside uses for this account ends soon.
+    pub fn is_aside_key_ending(&self, account: Option<&str>) -> bool {
+        let tokens = self.load_cached_tokens().ok().flatten();
+        tokens.is_some_and(|tokens| ending_aside_key(&tokens, account, Utc::now()).is_some())
     }
 
     /// Verifies a token of a program that signs in and saves the use.
@@ -489,6 +518,12 @@ impl ClientTokenStore {
         };
 
         record.last_used_at = Some(format_rfc3339(now));
+        if let Some(replaced) = record.replaces.take()
+            && let Some(old) =
+                (store_file.tokens.iter_mut()).find(|old| replaced == old.id.as_str())
+        {
+            old.revoked_at.get_or_insert_with(|| format_rfc3339(now));
+        }
 
         if let Ok(stamp) = write_tokens_file_atomic(&self.inner.tokens_path, &store_file) {
             self.update_cache(stamp, store_file.tokens);
@@ -665,6 +700,26 @@ fn format_rfc3339(dt: DateTime<Utc>) -> String {
 
 /// A key made for Aside ends when Aside does not use it in this time.
 const UNUSED_ASIDE_KEY_TTL: chrono::Duration = chrono::Duration::minutes(10);
+
+/// How long a sign-in shows that Aside has an entry. After that a person who removed the entry can connect again.
+const ASIDE_KEY_IN_USE: chrono::Duration = chrono::Duration::minutes(10);
+
+/// How long before its end a key of Aside gets a new one.
+const ASIDE_KEY_RENEWAL: chrono::Duration = chrono::Duration::days(14);
+
+/// The key Aside used last for this account, when it ends soon.
+fn ending_aside_key(
+    tokens: &[StoredClientToken],
+    account: Option<&str>,
+    now: DateTime<Utc>,
+) -> Option<String> {
+    let used = tokens.iter().filter(|key| {
+        key.is_of(account) && key.last_used_at.is_some() && is_record_active(key, now)
+    });
+    let last = used.max_by(|a, b| a.last_used_at.cmp(&b.last_used_at))?;
+    let ends = DateTime::parse_from_rfc3339(last.expires_at.as_deref()?).ok()?;
+    (ends.with_timezone(&Utc) - ASIDE_KEY_RENEWAL <= now).then(|| last.id.clone())
+}
 
 fn is_record_active(record: &StoredClientToken, now: DateTime<Utc>) -> bool {
     if record.revoked_at.is_some() {

@@ -75,6 +75,14 @@ fn non_empty_trimmed(raw: Option<&String>) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The ids of the Aside providers in Settings. None when the settings cannot be read.
+pub fn aside_instance_ids(data_dir: &Path) -> Option<Vec<String>> {
+    let mut disk = saved::read(data_dir).ok()?;
+    saved::add_default_slots(&mut disk.instances, ["aside"]);
+    let aside = disk.instances.into_iter().filter(|i| i.driver == "aside");
+    Some(aside.map(|i| i.instance_id).collect())
+}
+
 /// Resolve an Aside provider instance's effective non-secret config and server-side-only token
 /// from `data_dir` without modifying any files on disk.
 pub fn resolve_aside_instance(

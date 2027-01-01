@@ -209,6 +209,20 @@ fn restart_persistence_across_new_store_instances() {
         assert!(let_in != is_cancelled && signs_in(&store2, &key) == let_in);
     }
     let next = create(&store2, "Aside", ASIDE, None);
+    // One that ends soon works until the key made in its place is used.
+    assert!(store2.sign_in(&next.token).is_some() && !store2.is_aside_key_ending(None));
+    let soon = (Utc::now() + chrono::Duration::days(13)).to_rfc3339();
+    change_last(&store2, |last| last.expires_at = Some(soon));
+    let renewed = create(&store2, "Aside", ASIDE, None);
+    assert!(store2.is_aside_key_ending(None) && signs_in(&store2, &next));
+    assert!(store2.sign_in(&renewed.token).is_some() && !store2.is_aside_key_ending(None));
+    assert!(!signs_in(&store2, &next));
+    // A use counts as a sign of an entry for ten minutes, and not after the key was revoked.
+    for key in store2.aside_keys() {
+        assert!(store2.is_aside_key_in_use(None) && store2.revoke(&key.id).unwrap());
+    }
+    assert!(!store2.is_aside_key_in_use(None));
+    let renewed = create(&store2, "Aside", ASIDE, None);
     // Unused for ten minutes it ends by itself, and once used it stays.
     for (is_used, age, stays) in [
         (true, 11, true),
@@ -220,12 +234,13 @@ fn restart_persistence_across_new_store_instances() {
             last.created_at = (Utc::now() - chrono::Duration::minutes(age)).to_rfc3339();
             last.last_used_at = is_used.then(|| last.created_at.clone());
         });
-        assert_eq!(signs_in(&store2, &next), stays);
+        assert_eq!(signs_in(&store2, &renewed), stays);
+        assert!(!store2.is_aside_key_in_use(None));
         assert_eq!(
             store2
                 .aside_keys()
                 .iter()
-                .any(|key| key.id == next.summary.id),
+                .any(|key| key.id == renewed.summary.id),
             stays
         );
     }
@@ -253,7 +268,8 @@ fn an_account_of_another_shape_stops_no_token() {
     for shape in [serde_json::json!(7), serde_json::json!(["u1"])] {
         let saved = fs::read(store.tokens_path()).unwrap();
         let mut file: serde_json::Value = serde_json::from_slice(&saved).unwrap();
-        file["tokens"][1]["account"] = shape;
+        file["tokens"][1]["account"] = shape.clone();
+        file["tokens"][1]["replaces"] = shape;
         fs::write(store.tokens_path(), file.to_string()).unwrap();
         assert!(signs_in(&store, &full) && signs_in(&store, &aside));
         assert_eq!(store.aside_keys()[0].account, None);
@@ -284,6 +300,14 @@ fn keys_of_an_aside_account_leave_those_of_another_alone() {
         let renewed = store.create_aside_key(other).unwrap();
         assert!(store.sign_in(&renewed.token).is_some() && !store.is_aside_key_refused(other));
         assert!(signs_in(&store, &second) && signs_in(&store, &newest));
+        // The same for a use, and for a new key in place of one that ends soon.
+        let soon = (Utc::now() + chrono::Duration::days(13)).to_rfc3339();
+        change_last(&store, |last| last.expires_at = Some(soon));
+        assert!(store.is_aside_key_ending(other) && !store.is_aside_key_ending(mine));
+        let third = store.create_aside_key(mine).unwrap();
+        assert!(store.sign_in(&third.token).is_some() && signs_in(&store, &renewed));
+        assert!(store.is_aside_key_in_use(other) && store.revoke(&renewed.summary.id).unwrap());
+        assert!(!store.is_aside_key_in_use(other) && store.is_aside_key_in_use(mine));
     }
 }
 

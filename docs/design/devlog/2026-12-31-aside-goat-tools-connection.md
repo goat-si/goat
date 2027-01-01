@@ -55,6 +55,20 @@ Baseline `31e4a6814f`, CLI 2.26.1224.1830 on macOS.
    - When Aside signs in with a key of an account that ended or was revoked, Settings says so until one works. A key that GOAT does not
      know changes nothing, and neither does an old one beside a newer key that is in use, such as from a second entry.
    - Entries GOAT did not make are never changed.
+   - When the person leaves the page, it forgets the key and the host keeps it. Back on the page, a key that Aside has not used yet is named
+     first with the time it ends, and a new one is the second choice, as it ends the waiting one. The host never sends a key again.
+   - After a revoke Aside still lists the entry, so Settings offers a new key at once. An entry may also have a key made by hand. So the text
+     says that only if the entry still has the revoked key it needs a new one, and when GOAT has no key of its own for a listed entry,
+     Details offers one without calling the entry broken. The page says "connected" after a press only once the new key was used.
+   - Details lists the keys of the account, and those of an account that no other provider in Settings has, with
+     their dates, and can revoke one after a question. Only this ends a key in use. Another machine gets no list.
+   - 14 days before the key in use ends, Settings offers a new one. The old one works until Aside signs in with the new one, and is
+     revoked then.
+   - An entry that Aside has already is edited, not added again, so only the header line is shown for it.
+   - A sign-in with a key that counts proves more than a look that found no entry, such as one with another name for this computer. For 10
+     minutes after it Settings says only that Aside has used its key, with the keys and without the button. After that, or once
+     the key is revoked, the button is back. The notice in a thread does not know about the sign-in.
+   - A task that still runs in Aside may bring the old key. That is no sign of a wrong entry once a newer key is in use.
 7. A look that comes too late is kept for up to 10 minutes and is told before the first text of the next turn. This replaces the last
    part of 4. At worst a person who has just added the entry reads one notice too many.
 
@@ -73,10 +87,12 @@ Baseline `31e4a6814f`, CLI 2.26.1224.1830 on macOS.
 - The button on a throwaway host with a fake CLI and a real browser: the copied line signed in at the host's MCP address and listed
   goat_call, Settings changed to connected by itself, and the clipboard was empty. After the key was revoked the same line got 401, and
   Settings said so. After Cancel no key counted. The key was neither in the page nor in the log of the host.
+- Two accounts of a fake CLI on a throwaway host, in a real browser with sign-ins at the host's MCP address: making, using and revoking a key
+  of one changed neither the key nor the page of the other. Leaving the page and coming back named the waiting key, a new key for the
+  other account left it alone, and its first use changed the page by itself.
 - NOT RUN: a real Aside turn, Aside's own form, "Show Aside", Linux, Windows, web tests that need a Playwright browser.
 
 ## Known limits
 - That a key was refused is known only until the host restarts, and again when Aside signs in the next time.
-- Settings does not list the keys yet, and a key is not renewed before its 90 days end. Both come next.
 - A slow computer that needs more than 2 s for the first questions shows nothing until the next look.
 - A session on another machine (`--host`) is not checked.

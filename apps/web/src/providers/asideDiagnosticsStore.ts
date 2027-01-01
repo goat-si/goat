@@ -9,6 +9,7 @@ import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { hostedHttp } from "../hosted/hostedHttp.ts";
 import { webT } from "../i18n/index.ts";
 import { createScopedStore } from "../lib/scopedStore.ts";
+import { GOAT_TOOLS_UNKNOWN, KEY_MS, waitingAsideKey, type AsideGoatTools } from "./asideGoatToolsState.ts";
 
 export interface AsideConfigDiagnostics {
   readonly apiUrl: string;
@@ -201,6 +202,9 @@ function asideDiagnosticsKey(
 
 /** Drop stale cached entries for `instanceId` and refresh any open panel after a config write. */
 export function invalidateAsideDiagnostics(instanceId: string): void {
+  for (const entry of goatToolsStore.entries.values()) {
+    if (entry.meta.instanceId === instanceId) void loadGoatTools(entry);
+  }
   for (const [key, entry] of [...entries]) {
     if (entry.meta.instanceId !== instanceId) continue;
     if (entry.listeners.size === 0) {
@@ -406,24 +410,13 @@ export function useAsideDiagnostics(
   return { key, snapshot };
 }
 
-/** Whether Aside has this GOAT's MCP server. "state" is null while GOAT does not know. */
-export interface AsideGoatTools {
-  readonly state: "connected" | "missing" | "off" | "no_tools" | "other_goat" | "wrong_address" | "key_refused" | null;
-  readonly address: string | null;
-  readonly canShow: boolean;
-  /** The key made by the last press, until Aside has the entry or the person cancels. */
-  readonly made: { readonly id: string; readonly header: string; readonly at: number } | null;
-  readonly step: "making" | "closed" | "failed" | "done" | "used" | null;
-}
-
-const GOAT_TOOLS_UNKNOWN: AsideGoatTools = { state: null, address: null, canShow: false, made: null, step: null };
 const goatToolsStore = createScopedStore<AsideGoatTools, { readonly instanceId: string; readonly remoteMachineId: string | null }>({ initialSnapshot: GOAT_TOOLS_UNKNOWN });
 type GoatToolsEntry = ReturnType<typeof goatToolsStore.getOrCreateEntry>;
 const goatToolsLookers = new WeakMap<GoatToolsEntry, object>();
+/** The look that is under way, by its generation. */
+const goatToolsLooks = new WeakMap<GoatToolsEntry, number>();
 /** While a key waits for its first use. */
 const LOOK_EVERY_MS = 3_000;
-/** The host ends an unused key then. */
-const KEY_MS = 600_000;
 const CLIPBOARD_MS = 120_000;
 
 /** Empties the clipboard when it still holds the key and the page may read it. */
@@ -437,10 +430,10 @@ async function forgetCopied(header: string): Promise<void> {
   }
 }
 
-async function askGoatTools(entry: GoatToolsEntry, path: "goat-tools" | "goat-tools/key" | "goat-tools/show-aside", method: string, id?: string): Promise<Response | null> {
+async function askGoatTools(entry: GoatToolsEntry, path: "goat-tools" | "goat-tools/key" | "goat-tools/show-aside", method: string, id?: string, evenUsed = false): Promise<Response | null> {
   const endpoint = resolveEndpoint();
   if (!endpoint || isDemoAsideScene()) return null;
-  const url = buildAsideUrl(endpoint.base, path, entry.meta.instanceId, entry.meta.remoteMachineId) + (id ? `&id=${encodeURIComponent(id)}` : "");
+  const url = buildAsideUrl(endpoint.base, path, entry.meta.instanceId, entry.meta.remoteMachineId) + (id ? `&id=${encodeURIComponent(id)}` : "") + (evenUsed ? "&evenUsed=true" : "");
   try {
     return await endpoint.fetchFn(url, { method, headers: buildAuthHeaders(endpoint.token, false), signal: entry.controller?.signal ?? null });
   } catch {
@@ -450,17 +443,27 @@ async function askGoatTools(entry: GoatToolsEntry, path: "goat-tools" | "goat-to
 
 async function loadGoatTools(entry: GoatToolsEntry): Promise<void> {
   const generation = ++entry.generation;
+  goatToolsLooks.set(entry, generation);
   const res = await askGoatTools(entry, "goat-tools", "GET");
   // Not known shows nothing. A host without the route answers so too.
   const found = res?.ok ? ((await res.json().catch(() => ({}))) as Partial<AsideGoatTools>) : {};
+  if (goatToolsLooks.get(entry) === generation) goatToolsLooks.delete(entry);
   if (entry.generation !== generation || entry.listeners.size === 0) return;
-  const { step } = entry.snapshot;
-  const made = entry.snapshot.made && Date.now() - entry.snapshot.made.at < KEY_MS ? entry.snapshot.made : null;
-  const isDone = made !== null && found.state === "connected";
-  if (isDone) void forgetCopied(made.header);
+  const { step, made } = entry.snapshot;
+  const { state = null, account = null } = found;
+  const keys = found.keys ?? entry.snapshot.keys;
+  const isUsed = (id: string | undefined) => keys.some((key) => key.id === id && key.lastUsedAt !== null);
+  // An entry that is listed can still have the old key, so only the first use counts.
+  const isDone = state === "connected" && isUsed(made?.id ?? waitingAsideKey(entry.snapshot)?.id);
+  // The key was used, or it is none of this account's keys any more. The name of an account can be missing from a slow look.
+  const isOver = isDone || (state === "key_used" && isUsed(made?.id)) || (account !== null && !keys.some((key) => key.isOwn && key.id === made?.id));
+  if (made && isOver) void forgetCopied(made.header);
+  const open = made && !isOver && Date.now() - made.at < KEY_MS ? made : null;
+  // The steps of an open form stay the same until a look knows better.
+  const known = open ? entry.snapshot : null;
   goatToolsStore.emit(entry, {
-    state: found.state ?? null, address: found.address ?? null, canShow: found.canShow ?? false,
-    made: isDone ? null : made, step: isDone ? "done" : step,
+    state: state ?? known?.state ?? null, address: found.address ?? known?.address ?? null, canShow: found.canShow ?? false, account, keys,
+    made: open, step: isDone ? "done" : step,
   });
 }
 
@@ -473,7 +476,9 @@ export function useAsideGoatTools(instanceId: string, remoteMachineId: string | 
     if (entry.listeners.size === 1) void loadGoatTools(entry);
     const stopLooking = visibleInterval(() => {
       if (!goatToolsLookers.has(entry)) goatToolsLookers.set(entry, me);
-      if (entry.snapshot.made && goatToolsLookers.get(entry) === me) void loadGoatTools(entry);
+      // A new look would throw away the answer of a slow one.
+      if (goatToolsLooks.get(entry) === entry.generation) return;
+      if ((entry.snapshot.made || entry.snapshot.keys.some((listed) => !listed.lastUsedAt)) && goatToolsLookers.get(entry) === me) void loadGoatTools(entry);
     }, LOOK_EVERY_MS);
     const stop = subscribeDesktopHostEndpoint(() => void loadGoatTools(entry));
     return () => {
@@ -496,10 +501,12 @@ export async function connectAsideGoatTools(key: string): Promise<void> {
   if (!entry || entry.snapshot.step === "making") return;
   goatToolsStore.emit(entry, { ...entry.snapshot, made: null, step: "making" });
   const res = await askGoatTools(entry, "goat-tools/key", "POST");
-  const made = res?.ok ? ((await res.json().catch(() => null)) as { id: string; key: string; address: string } | null) : null;
+  const made = res?.ok ? ((await res.json().catch(() => null)) as { id: string; key: string; address: string; account: string | null } | null) : null;
+  // A look from before the press does not list this key.
+  entry.generation++;
   if (made) {
     const header = `Authorization=Bearer ${made.key}`;
-    goatToolsStore.emit(entry, { ...entry.snapshot, address: made.address, made: { id: made.id, header, at: Date.now() }, step: null });
+    goatToolsStore.emit(entry, { ...entry.snapshot, address: made.address, made: { id: made.id, header, at: Date.now(), account: made.account }, account: made.account ?? entry.snapshot.account, step: null });
   } else {
     goatToolsStore.emit(entry, { ...entry.snapshot, step: res?.status === 503 ? "closed" : "failed" });
   }
@@ -509,11 +516,30 @@ export async function cancelAsideGoatTools(key: string): Promise<void> {
   const entry = goatToolsEntry(key);
   const made = entry?.snapshot.made;
   if (!entry || !made) return;
-  goatToolsStore.emit(entry, { ...entry.snapshot, made: null, step: null });
+  // A look that is under way still lists the key.
+  entry.generation++;
+  goatToolsStore.emit(entry, { ...entry.snapshot, keys: entry.snapshot.keys.filter((listed) => listed.id !== made.id), made: null, step: null });
   void forgetCopied(made.header);
   const res = await askGoatTools(entry, "goat-tools/key", "DELETE", made.id);
   const { used } = res?.ok ? ((await res.json().catch(() => ({}))) as { used?: boolean }) : {};
-  if (used && !entry.snapshot.made) goatToolsStore.emit(entry, { ...entry.snapshot, step: "used" });
+  if (entry.snapshot.made) return;
+  if (used) goatToolsStore.emit(entry, { ...entry.snapshot, state: "key_used", step: "used" });
+  await loadGoatTools(entry);
+}
+
+/** Whether the key is gone. */
+export async function revokeAsideKey(key: string, id: string): Promise<boolean> {
+  const entry = goatToolsEntry(key);
+  if (!entry) return false;
+  const res = await askGoatTools(entry, "goat-tools/key", "DELETE", id, true);
+  // What the page said about the key before is over.
+  if (res?.ok) {
+    const { made } = entry.snapshot;
+    if (made?.id === id) void forgetCopied(made.header);
+    goatToolsStore.emit(entry, { ...entry.snapshot, made: made?.id === id ? null : made, step: null });
+  }
+  await loadGoatTools(entry);
+  return res?.ok === true;
 }
 
 export async function showAside(key: string): Promise<void> {
