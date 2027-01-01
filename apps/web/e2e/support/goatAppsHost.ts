@@ -88,7 +88,6 @@ export class AppsRig {
     this.token = token;
     this.ws = await HostSocket.connect(this.port, token);
     await this.ws.command({ type: "client_settings_update", patch: { onboardingCompletedAt: new Date().toISOString() } });
-    await this.desktop.evaluate(({ app, BrowserWindow }) => { app.focus({ steal: true }); BrowserWindow.getAllWindows()[0]?.focus(); });
     return page;
   }
 

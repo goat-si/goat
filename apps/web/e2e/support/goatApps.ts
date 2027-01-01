@@ -19,7 +19,11 @@ export const test = base.extend<{ rig: AppsRig }>({
     await use(rig);
     await rig.stop();
   },
-  ...(inElectron && { page: async ({ rig }: { rig: AppsRig }, use: (page: Page) => Promise<void>) => use(await rig.desktop!.firstWindow()) }),
+  ...(inElectron && { page: async ({ rig }: { rig: AppsRig }, use: (page: Page) => Promise<void>) => {
+    const window = await rig.desktop?.firstWindow();
+    if (!window) throw new Error("the desktop app has no window");
+    await use(window);
+  } }),
 });
 
 export async function install(rig: AppsRig, ...apps: readonly App[]) {
