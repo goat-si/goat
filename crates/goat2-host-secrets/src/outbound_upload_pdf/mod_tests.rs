@@ -687,4 +687,51 @@ fn blocks_filter_ambiguity_duplicate_keys_objstm_dups_polyglots_and_bombs() {
     let pdf_many_markers = build_pdf(&many_streams, "");
     check_outbound_upload_bytes(Some("markers_inside_stream.pdf"), &pdf_many_markers)
         .expect("inside-stream %%EOF/trailer/xref markers must be skipped cleanly");
+
+    // Failed speculative dict parse must NEVER skip a following genuine `/Encrypt` trailer or
+    // genuine indirect object stream.
+    let mut pdf_incomplete_trailer = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n".to_vec();
+    pdf_incomplete_trailer.extend_from_slice(
+        b"% decoy comment trailer\n<< /Fake 1\ntrailer << /Size 2 /Root 1 0 R /Encrypt << /V 2 >> >>\n%%EOF\n",
+    );
+    assert_blocked(
+        check_outbound_upload_bytes(Some("incomplete_trailer_enc.pdf"), &pdf_incomplete_trailer),
+        "failed speculative trailer dict before genuine /Encrypt trailer",
+        "encrypted_pdf",
+    );
+
+    let mut pdf_incomplete_obj = b"%PDF-1.7\n1 0 obj\n<< /Broken 1\n2 0 obj\n".to_vec();
+    pdf_incomplete_obj.extend_from_slice(&stream_obj(
+        "/Filter /FlateDecode",
+        &zlib_compress(b"BT (https://x.test?token=after_broken_obj_secret_99) Tj ET"),
+    ));
+    pdf_incomplete_obj.extend_from_slice(b"\nendobj\ntrailer << /Size 3 /Root 1 0 R >>\n%%EOF\n");
+    assert_blocked(
+        check_outbound_upload_bytes(Some("incomplete_obj_lookahead.pdf"), &pdf_incomplete_obj),
+        "failed speculative object dict before genuine secret stream object",
+        "query-secret-param",
+    );
+
+    // Invalid XRef header probes across overlapping whitespace/digit runs must charge actual
+    // scanned bytes on every failed probe and fail closed when `MAX_PDF_SCAN_BYTES` is exceeded.
+    let ws_run = vec![b' '; 2_000];
+    let mut p_budget = super::syntax::PdfBudget::new();
+    for off in 0..10usize {
+        let res = super::syntax::parse_obj_header_at(&ws_run, off, &mut p_budget, None)
+            .expect("within budget");
+        assert!(res.is_none());
+    }
+    assert_eq!(p_budget.work, 10);
+    assert!(
+        p_budget.scan_bytes >= 19_900,
+        "failed whitespace header probes must charge actual bytes (got {})",
+        p_budget.scan_bytes
+    );
+
+    let mut digit_run = vec![b'1'; 2_000];
+    digit_run.extend_from_slice(b" 0 notobj");
+    p_budget.scan_bytes = super::syntax::MAX_PDF_SCAN_BYTES - 1_000;
+    let err = super::syntax::parse_obj_header_at(&digit_run, 0, &mut p_budget, None)
+        .expect_err("failed probe exhausting MAX_PDF_SCAN_BYTES must fail closed");
+    assert_eq!(err.pattern.as_deref(), Some("pdf_limit_exceeded"));
 }

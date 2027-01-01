@@ -49,8 +49,12 @@ Eliminate false-positive `outbound_upload_secret_blocked` (`query-secret-param`,
 - C-Gate Security Review R7 (`gpt-6.3-astra`, `REQUEST_CHANGES` on `cf059239d1`): surfaced 1 P1, closed in `39b3780b71`:
   1. Replace linear per-candidate stream membership scans for `trailer`, classic `xref`, and `%%EOF` with sorted/merged complementary non-stream spans (`non_stream_spans` + `for_each_match_outside_ranges` in `syntax.rs`) charging `PdfBudget` per outside-range candidate and skipping stream bodies completely.
 
-- C-Gate Security Review R8 (`gpt-6.3-astra`, `REQUEST_CHANGES` on `39b3780b71`): surfaced 1 P1, closed in the next commit:
-  1. Add aggregate `scan_bytes` budget (`MAX_PDF_SCAN_BYTES = 256 MiB`) across `for_each_match_outside_ranges`, `parse_object_at`, `trailer`/`xref` lexing, and `find_endstream_for_indirect_length`; advance `for_each_match_outside_ranges` and `parse_object_at` monotonically past skipped comment/whitespace runs; make `find_endstream_for_indirect_length` comment-aware (`Lexer::skip_ws`) with a monotone `no_endstream_endobj_from` latch so commented or missing `endobj` streams never rescan the file suffix (verified with exact `work` + `scan_bytes` operation-count tests for 2,000-line `trailer`/`xref` comment runs and 500 commented/missing-`endobj` indirect-length streams).
+- C-Gate Security Review R8 (`gpt-6.3-astra`, `REQUEST_CHANGES` on `39b3780b71`): surfaced 1 P1, closed in `61130b7f64`:
+  1. Add aggregate `scan_bytes` budget (`MAX_PDF_SCAN_BYTES = 256 MiB`) across `for_each_match_outside_ranges`, `parse_object_at`, `trailer`/`xref` lexing, and `find_endstream_for_indirect_length`; advance `for_each_match_outside_ranges` and `parse_object_at` monotonically past skipped comment/whitespace runs; make `find_endstream_for_indirect_length` comment-aware (`Lexer::skip_ws`) with a monotone `no_endstream_endobj_from` latch.
+
+- C-Gate Security Review R9 (`gpt-6.3-astra`, `REQUEST_CHANGES` on `61130b7f64`): surfaced 2 P1s, both closed in the next commit:
+  1. Preserve the pre-parse cursor (`after_ws` / `resume_after_ws`) on failed speculative `parse_value` calls in `trailer` parsing and `parse_object_at` while still charging the full attempted traversal to `PdfBudget::scan_bytes` (verified with `incomplete_trailer_enc.pdf` and `incomplete_obj_lookahead.pdf` regression tests).
+  2. Charge `PdfBudget::work` and exact `scan_bytes` inside `parse_obj_header_at` and `next_top_level_obj_header` on both success and failure, and record every probed XRef offset in `parsed_obj_offsets` before probing so invalid overlapping XRef offsets cannot bypass `MAX_PDF_SCAN_BYTES` (verified with whitespace/digit run accounting & exhaustion tests).
 
 ## Decisions
 

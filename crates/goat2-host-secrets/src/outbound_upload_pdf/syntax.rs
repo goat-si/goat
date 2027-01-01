@@ -473,9 +473,16 @@ pub(crate) fn parse_value(
     }
 }
 
-/// Parses an indirect object header `N G obj` anchored at `pos`, returning `((obj_num, gen), hdr_end)`.
-pub(crate) fn parse_obj_header_at(b: &[u8], pos: usize) -> Option<(ObjId, usize)> {
-    let mut i = pos;
+/// Parses an indirect object header `N G obj` anchored at `pos`, charging work and exact scanned
+/// bytes to `budget` on both success and failure.
+pub(crate) fn parse_obj_header_at(
+    b: &[u8],
+    pos: usize,
+    budget: &mut PdfBudget,
+    member: Option<&str>,
+) -> Result<Option<(ObjId, usize)>, OutboundUploadViolation> {
+    budget.spend(1, member)?;
+    let mut i = pos.min(b.len());
     while i < b.len() && is_ws(b[i]) {
         i += 1;
     }
@@ -484,7 +491,8 @@ pub(crate) fn parse_obj_header_at(b: &[u8], pos: usize) -> Option<(ObjId, usize)
         i += 1;
     }
     if i == start {
-        return None;
+        budget.charge_scan_bytes(i.saturating_sub(pos), member)?;
+        return Ok(None);
     }
     let num_end = i;
     let ws1 = i;
@@ -492,7 +500,8 @@ pub(crate) fn parse_obj_header_at(b: &[u8], pos: usize) -> Option<(ObjId, usize)
         i += 1;
     }
     if i == ws1 || i >= b.len() || !b[i].is_ascii_digit() {
-        return None;
+        budget.charge_scan_bytes(i.saturating_sub(pos), member)?;
+        return Ok(None);
     }
     let gen_start = i;
     while i < b.len() && b[i].is_ascii_digit() {
@@ -503,7 +512,7 @@ pub(crate) fn parse_obj_header_at(b: &[u8], pos: usize) -> Option<(ObjId, usize)
     while i < b.len() && is_ws(b[i]) {
         i += 1;
     }
-    if i > ws2
+    let matched = if i > ws2
         && b.get(i..i + 3) == Some(b"obj")
         && b.get(i + 3)
             .is_none_or(|&next| is_ws(next) || is_delim(next))
@@ -514,20 +523,30 @@ pub(crate) fn parse_obj_header_at(b: &[u8], pos: usize) -> Option<(ObjId, usize)
             .unwrap_or("")
             .parse::<u16>()
     {
-        return Some(((num, gen_num), i + 3));
-    }
-    None
+        i += 3;
+        Some(((num, gen_num), i))
+    } else {
+        None
+    };
+    budget.charge_scan_bytes(i.saturating_sub(pos), member)?;
+    Ok(matched)
 }
 
-/// Finds the next `N G obj` header starting at `from`. Does NOT skip `(` or `%` comments so
-/// an attacker cannot wrap a real compressed stream inside a stray `(` or `%` line while relying
-/// on the PDF xref table to jump directly into it.
-pub(crate) fn next_top_level_obj_header(b: &[u8], from: usize) -> Option<(ObjId, usize, usize)> {
-    let mut i = from;
+/// Finds the next `N G obj` header starting at `from`, charging scanned bytes to `budget`.
+/// Does NOT skip `(` or `%` comments so an attacker cannot wrap a real compressed stream inside
+/// a stray `(` or `%` line while relying on the PDF xref table to jump directly into it.
+pub(crate) fn next_top_level_obj_header(
+    b: &[u8],
+    from: usize,
+    budget: &mut PdfBudget,
+    member: Option<&str>,
+) -> Result<Option<(ObjId, usize, usize)>, OutboundUploadViolation> {
+    let mut i = from.min(b.len());
     while i < b.len() {
         if b[i].is_ascii_digit() && (i == 0 || is_ws(b[i - 1]) || is_delim(b[i - 1])) {
-            if let Some((obj_id, hdr_end)) = parse_obj_header_at(b, i) {
-                return Some((obj_id, i, hdr_end));
+            if let Some((obj_id, hdr_end)) = parse_obj_header_at(b, i, budget, member)? {
+                budget.charge_scan_bytes(i.saturating_sub(from), member)?;
+                return Ok(Some((obj_id, i, hdr_end)));
             }
             while i < b.len() && b[i].is_ascii_digit() {
                 i += 1;
@@ -536,7 +555,8 @@ pub(crate) fn next_top_level_obj_header(b: &[u8], from: usize) -> Option<(ObjId,
         }
         i += 1;
     }
-    None
+    budget.charge_scan_bytes(i.saturating_sub(from), member)?;
+    Ok(None)
 }
 
 pub(crate) fn find_endstream_for_indirect_length(

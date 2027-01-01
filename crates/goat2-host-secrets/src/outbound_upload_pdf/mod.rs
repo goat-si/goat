@@ -145,7 +145,7 @@ fn parse_object_at(
     let after_val = lx.pos;
     let Some(val) = parsed else {
         budget.charge_scan_bytes(lx.pos.saturating_sub(hdr_end), archive_member)?;
-        return Ok(lx.pos.max(hdr_end));
+        return Ok(resume_after_ws.max(hdr_end));
     };
     let next_tok = lx.next();
     budget.charge_scan_bytes(lx.pos.saturating_sub(hdr_end), archive_member)?;
@@ -324,7 +324,9 @@ pub(crate) fn try_inspect_pdf(
 
     // Linear pass over all top-level indirect objects and streams (every incremental revision).
     let mut cursor = pdf_offset;
-    while let Some((obj_id, hdr_start, hdr_end)) = next_top_level_obj_header(body, cursor) {
+    while let Some((obj_id, hdr_start, hdr_end)) =
+        next_top_level_obj_header(body, cursor, &mut budget, archive_member)?
+    {
         parsed_obj_offsets.insert(hdr_start);
         cursor = parse_object_at(
             body,
@@ -348,7 +350,8 @@ pub(crate) fn try_inspect_pdf(
     let initial_spans = non_stream_spans(pdf_offset, body.len(), &initial_ranges);
 
     // Parse all trailer dictionaries inside non-stream spans (advancing monotonically past
-    // skipped comments/parsed dicts so comment runs never rescan quadratically).
+    // skipped comments/parsed dicts, while preserving `after_ws` on failed speculative dict
+    // parses so a genuine `trailer` after an incomplete dict is never skipped).
     for_each_match_outside_ranges(
         body,
         b"trailer",
@@ -359,13 +362,19 @@ pub(crate) fn try_inspect_pdf(
             let start = pos + 7;
             let mut lx = Lexer::new(body, start);
             lx.skip_ws();
-            if body[lx.pos.min(body.len())..].starts_with(b"<<")
-                && let Some(Pv::Dict(d)) = parse_value(&mut lx, 0, None, b, archive_member)?
-            {
-                trailers.push(d);
-            }
+            let after_ws = lx.pos;
+            let resume = if body[after_ws.min(body.len())..].starts_with(b"<<") {
+                if let Some(Pv::Dict(d)) = parse_value(&mut lx, 0, None, b, archive_member)? {
+                    trailers.push(d);
+                    lx.pos
+                } else {
+                    after_ws
+                }
+            } else {
+                after_ws
+            };
             b.charge_scan_bytes(lx.pos.saturating_sub(start), archive_member)?;
-            Ok(lx.pos)
+            Ok(resume)
         },
     )?;
 
@@ -389,11 +398,12 @@ pub(crate) fn try_inspect_pdf(
 
         let to_visit: Vec<usize> = pending_xref_offsets.drain().collect();
         for off in to_visit {
-            if parsed_obj_offsets.contains(&off) {
+            if !parsed_obj_offsets.insert(off) {
                 continue;
             }
-            if let Some((obj_id, hdr_end)) = parse_obj_header_at(body, off) {
-                parsed_obj_offsets.insert(off);
+            if let Some((obj_id, hdr_end)) =
+                parse_obj_header_at(body, off, &mut budget, archive_member)?
+            {
                 progressed = true;
                 let _ = parse_object_at(
                     body,
