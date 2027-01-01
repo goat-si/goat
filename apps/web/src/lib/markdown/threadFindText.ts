@@ -28,6 +28,8 @@ import {
 import { parseAssistantCitationHref } from "@goat2/client/runtime/shared/assistantCitations";
 import type { OrchestrationV2ConversationMessage } from "@goat2/contracts";
 import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "@goat2/client/proposed-plan-text";
+import { resolveUserMessagePresentation } from "@goat2/client/runtime/userMessage";
+import { parseRemoteReports } from "@goat2/client/remote-reports";
 import { unified } from "unified";
 import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";
@@ -89,15 +91,14 @@ function assistantTextProcessor(lineBreaks = false, renderInsights = false) {
     .use(remarkRehype, { allowDangerousHtml: true })
     .use(CHAT_MARKDOWN_REHYPE_PLUGINS);
 }
-const assistantProcessor = assistantTextProcessor();
-const assistantBreaksProcessor = assistantTextProcessor(true);
-const insightProcessor = assistantTextProcessor(false, true);
-const insightBreaksProcessor = assistantTextProcessor(true, true);
-const userProcessor = unified()
-  .use(remarkParse)
-  .use(CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS)
-  .use(CHAT_USER_MARKDOWN_REMARK_PLUGINS)
-  .use(remarkRehype, { allowDangerousHtml: true });
+const literalMarkdown = unified().use(remarkParse).use(CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS);
+const processors = {
+  plan: assistantTextProcessor(),
+  assistant: assistantTextProcessor(false, true),
+  assistantBreaks: assistantTextProcessor(true, true),
+  report: literalMarkdown().use(remarkRehype, { allowDangerousHtml: true }),
+  user: literalMarkdown().use(CHAT_USER_MARKDOWN_REMARK_PLUGINS).use(remarkRehype, { allowDangerousHtml: true }),
+};
 
 interface TextTree {
   readonly type: string;
@@ -113,22 +114,12 @@ interface TextTree {
 
 function markdownThreadFindText(
   markdown: string,
-  userMessage = false,
+  kind: keyof typeof processors,
   cwd?: string,
   skills: readonly InlineSkill[] = [],
-  lineBreaks = false,
-  renderInsights = false,
 ): string[] {
-  const processor = userMessage
-    ? userProcessor
-    : lineBreaks
-      ? assistantBreaksProcessor
-      : assistantProcessor;
-  const renderer = renderInsights
-    ? lineBreaks
-      ? insightBreaksProcessor
-      : insightProcessor
-    : processor;
+  const renderer = processors[kind];
+  const literalHtml = kind === "user" || kind === "report";
   const tree = renderer.runSync(renderer.parse(markdown), markdown);
   const paths = [
     ...extractMarkdownLinkHrefs(renderCodexInlineDirectivesAsMarkdown(markdown)).map(
@@ -148,7 +139,7 @@ function markdownThreadFindText(
   };
   const visit = (node: TextTree, inPre = false, inlineSkills = false) => {
     const href = node.properties?.href ?? node.properties?.src;
-    if (userMessage && typeof href === "string" && parseComposerContextHref(href)) {
+    if (kind === "user" && typeof href === "string" && parseComposerContextHref(href)) {
       flush();
       return;
     }
@@ -195,7 +186,7 @@ function markdownThreadFindText(
     }
     const block = THREAD_FIND_BLOCK_TAGS.has(node.tagName ?? "");
     if (block) flush();
-    if (node.type === "text" || (userMessage && node.type === "raw")) {
+    if (node.type === "text" || (literalHtml && node.type === "raw")) {
       let value = node.value ?? "";
       if (inlineSkills) {
         let cursor = 0;
@@ -230,28 +221,36 @@ function markdownThreadFindText(
 export function searchablePlanSegments(markdown: string, cwd?: string): readonly string[] {
   return [
     proposedPlanTitle(markdown) ?? "Proposed plan",
-    ...markdownThreadFindText(stripDisplayedPlanMarkdown(markdown), false, cwd, []),
+    ...markdownThreadFindText(stripDisplayedPlanMarkdown(markdown), "plan", cwd),
   ];
 }
 
 export function searchableMessageSegments(
-  message: Pick<OrchestrationV2ConversationMessage, "role" | "text" | "streaming" | "context">,
+  message: Pick<OrchestrationV2ConversationMessage, "role" | "text" | "streaming" | "context"> &
+    Partial<Pick<OrchestrationV2ConversationMessage, "id" | "createdBy" | "creationSource" | "scheduledTaskId">>,
   cwd?: string,
   skills: readonly InlineSkill[] = [],
 ): readonly string[] | null {
   if (message.role === "user") {
     // Clients hide this prompt, so find must not match text nobody can see.
     if (isAttachmentOnlyBootstrapPrompt(message.text)) return [];
+    if (message.createdBy === "agent") {
+      const { attribution, text } = resolveUserMessagePresentation(message);
+      const frame = attribution === "agent" || attribution === "goat2" ? parseRemoteReports(text) : null;
+      if (frame) {
+        return [...frame.reports.map((report) => report.body), frame.outside].flatMap((body) =>
+          markdownThreadFindText(body, "report"),
+        );
+      }
+    }
     const text = message.context ? message.text : upgradeLegacyContextMessage(message.text).text;
-    return markdownThreadFindText(text, true, cwd, skills);
+    return markdownThreadFindText(text, "user", cwd, skills);
   }
   if (message.role !== "assistant") return null;
   return markdownThreadFindText(
     message.text || (message.streaming ? "" : "(empty response)"),
-    false,
+    shouldPreserveAssistantLineBreaks(message.text) ? "assistantBreaks" : "assistant",
     cwd,
     skills,
-    shouldPreserveAssistantLineBreaks(message.text),
-    true,
   );
 }

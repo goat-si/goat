@@ -2135,6 +2135,7 @@
   "src/timeline/CheckpointRollbackDialog.browser.test.tsx",
   "src/timeline/CheckpointRollbackDialog.safety.test.tsx",
   "src/timeline/CheckpointRollbackDialog.tsx",
+  "src/timeline/CrossThreadRow.tsx",
   "src/timeline/MarkdownTableLightbox.tsx",
   "src/timeline/OutputLoadError.test.tsx",
   "src/timeline/RemoteReplayPaint.browser.test.tsx",

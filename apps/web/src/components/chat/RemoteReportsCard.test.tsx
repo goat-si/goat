@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Owner 2026-12-10: a <remote_reports> delivery drew its raw frame (tag, preamble, correlation id, notice). It draws a
-// report card: the source thread's title (opens it), its machine, a status pill and a preview; the body opens on click.
+// report card: the source thread's title, its machine, a status label and a preview; the body opens on click.
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
@@ -80,31 +80,36 @@ function renderCards(cards: ReadonlyArray<ThreadCard>) {
 }
 
 describe("RemoteReportsCards", () => {
-  it("draws one clean card per report with title, machine and status, and no frame text", () => {
+  it("groups clean report rows with title, machine and status, and no frame text", () => {
     const { container } = renderCards([card("thr_1f277bfd6711ee970a91b46f00fc8dbf", "Host core wave F", CC05)]);
     const cards = container.querySelectorAll("[data-remote-report-status]");
     expect(Array.from(cards, (node) => node.getAttribute("data-remote-report-status"))).toEqual(["progress", "needs_input"]);
     const first = cards[0]!;
-    expect(first.querySelector("[data-remote-report-open]")?.textContent).toBe("Host core wave F");
-    expect(first.querySelector("[data-remote-report-machine]")?.textContent).toBe("cc-05");
-    expect(first.querySelector("[data-remote-report-pill]")?.textContent).toBe("In progress");
+    expect(first.querySelector("button[aria-expanded]")?.textContent).toContain("Host core wave F");
+    expect(first.querySelector("[data-cross-thread-machine]")?.textContent).toContain("cc-05");
+    expect(first.querySelector("[data-cross-thread-status]")?.textContent).toBe("In progress");
     expect(first.textContent).toContain("Wave F on goat2_host-core-wave-f: pure pr_watch model moved. Host files split below 1000.");
     // An unheld source thread reads as a short id, never the raw frame.
-    expect(cards[1]!.querySelector("[data-remote-report-open]")?.textContent).toBe("thr_other");
+    expect(cards[1]!.querySelector("[data-cross-thread-open]")?.getAttribute("aria-label")).toBe("Open thr_other");
     for (const hidden of ["remote_reports", "corr_", "Reports from threads", "quoted remote data", "Report 1 from thread"])
       expect(container.textContent).not.toContain(hidden);
   });
 
   it("opens the full body on demand and opens the source thread on its machine", () => {
-    const { container, navigated } = renderCards([card("thr_1f277bfd6711ee970a91b46f00fc8dbf", "Host core wave F", CC05)]);
+    const id = "thr_1f277bfd6711ee970a91b46f00fc8dbf";
+    const { container, navigated } = renderCards([
+      card(id, "Wrong local thread", undefined),
+      card(id, "Wrong remote thread", { name: "Studio", nodeId: "studio" }),
+      card(id, "Host core wave F", CC05),
+    ]);
     const first = container.querySelector("[data-remote-report-status]")!;
     expect(first.querySelector("[data-remote-report-body]")).toBeNull();
     const toggle = first.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
-    expect(toggle.getAttribute("aria-label")).toBe("Show report");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
     act(() => toggle.click());
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(first.querySelector("[data-remote-report-body] strong")?.textContent).toBe("pr_watch");
-    act(() => first.querySelector<HTMLButtonElement>("[data-remote-report-open]")!.click());
+    act(() => first.querySelector<HTMLButtonElement>("[data-cross-thread-open]")!.click());
     expect(navigated).toEqual(["/peer-cc05/thr_1f277bfd6711ee970a91b46f00fc8dbf"]);
   });
 });
