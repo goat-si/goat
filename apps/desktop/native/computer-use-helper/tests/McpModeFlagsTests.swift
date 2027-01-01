@@ -72,6 +72,11 @@ struct McpModeFlagsTests {
       (McpReadOnlyPolicy.sanitizedMenuBarExtrasArguments(rawArguments: cleanList)?["operation"]
         as? String) == "list")
 
+    // 5. NativeManifest refuses excluded macOS script-runner bundle IDs even if listed in YAML.
+    let parsed = NativeManifest(text: "# Written by GOAT at each driver start. See ADR-0022.\nversion: 3\nresources:\n  desktop:\n    display: true\n  apps:\n    - bundle_id: \"com.apple.ScriptEditor2\"\n    - bundle_id: \"com.apple.Automator\"\n    - bundle_id: \"com.apple.shortcuts\"\n    - bundle_id: \"com.apple.TextEdit\"\nallow:\n  tools:\n    - \"get_window_state\"\n")
+    check("NativeManifest refuses listed script runners and permits TextEdit",
+      parsed != nil && ["com.apple.ScriptEditor2", "com.apple.Automator", "com.apple.shortcuts"].allSatisfy { parsed?.permits(bundleID: $0) == false } && parsed?.permits(bundleID: "com.apple.TextEdit") == true)
+
     exit(failed ? 1 : 0)
   }
 }

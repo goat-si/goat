@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio Pure checks of HelperSafety.swift, whose production lines live in the parent directory.
 // Pure checks of HelperSafety.swift, compiled and run by
 // scripts/test-computer-use-helper.sh on macOS.
 
@@ -248,6 +249,7 @@ struct HelperSafetyTests {
       "com.agilebits.onepassword7",
       "com.apple.authkitui",
       "com.apple.authorizationhost",
+      "com.apple.automator",
       "com.apple.coreauthd",
       "com.apple.coreauthentication",
       "com.apple.ctkahp",
@@ -261,8 +263,10 @@ struct HelperSafetyTests {
       "com.apple.screentimesettingsagent",
       "com.apple.screentimeviewservice",
       "com.apple.screentimewidgetapplication",
+      "com.apple.scripteditor2",
       "com.apple.security.authorizationhost",
       "com.apple.securityagent",
+      "com.apple.shortcuts",
       "com.apple.systempreferences",
       "com.apple.tccd",
       "com.apple.usernotificationcenter",
@@ -300,7 +304,7 @@ struct HelperSafetyTests {
       "si.goat.goat2.nightly.computer-use",
     ]
     check(
-      "defaultExcludedBundleIds matches 3-way manifest/private_mode/helper SSOT (55 entries)",
+      "defaultExcludedBundleIds matches 3-way manifest/private_mode/helper SSOT (58 entries)",
       DisplayMaskPolicy.defaultExcludedBundleIds == expectedSyncedExcluded)
     for vault in [
       "com.keepersecurity.passwordmanager",
@@ -636,6 +640,27 @@ struct HelperSafetyTests {
     } else {
       check("checkDesktopTargetSafe fails closed on unreadable browser title", false)
     }
+
+    // macOS script-execution/automation hosts: refused for observation, focus, and input without narrower rules.
+    for runner in ["com.apple.scripteditor2", "com.apple.ScriptEditor2", "com.apple.automator", "com.apple.Automator", "com.apple.shortcuts", "com.apple.Shortcuts"] {
+      check("script runner \(runner) blocked without narrower rules",
+        HelperSafety.isScriptRunnerApp(bundleId: runner) && HelperSafety.isBlockedApp(bundleId: runner, extraBlocked: []) && HelperSafety.frameAppBlocked(runner, ownerView: false))
+      check("script runner \(runner) refused for frame/post-capture/watch",
+        HelperSafety.frameWindowRefusal(ownerBundleId: runner, approvedApps: nil, isOwnedByHost: false, sessionInfo: [:], focus: .none, targetPid: 42, windowTitle: "Untitled", privateModeEnabled: false) == "appNotApproved"
+          && HelperSafety.postCaptureWindowRefusal(windowInfo: [kCGWindowNumber as String: 9, kCGWindowOwnerPID as String: 42], expectedPid: 42, expectedWindowId: 9, ownerBundleId: runner, privateMode: false, sessionInfo: [:], isOwnedByHost: { _ in false }) == "appNotApproved"
+          && HelperSafety.evaluatePrivateWatch(privateModeEnabled: true, focus: .none, frontmostPid: 80, frontmostBundleId: runner, frontmostWindowId: 40, frontmostWindowTitle: "Workflow", frontmostWindowRect: winRect, allowedPids: [], excludedBundleIds: []) == PrivateWatchDecision(pid: 80, windowId: 40, redactRects: [winRect]))
+      let runnerWin = LiveWindowEntry(windowId: 88, pid: 800, bundleId: runner, title: "Untitled", titleReadable: true, bounds: CGRect(x: 0, y: 0, width: 800, height: 600), layer: 0, zOrder: 0, isOnScreen: true, alpha: 1.0, isHostOwned: false)
+      let v1 = HelperSafety.checkDesktopTargetSafe(targetPid: 800, targetWindowId: 88, targetBundleId: runner, liveWindows: [runnerWin], points: [CGPoint(x: 100, y: 100)], privateModeEnabled: false)
+      let v2 = HelperSafety.checkDesktopTargetSafe(targetPid: 800, targetWindowId: 88, targetBundleId: nil, liveWindows: [runnerWin], points: [CGPoint(x: 100, y: 100)], privateModeEnabled: false)
+      let msg = HelperSafety.excludedAppRefusalMessage(bundleId: runner, defaultMessage: "Target app is excluded.")
+      check("script runner \(runner) checkDesktopTargetSafe and guidance",
+        v1 == .unsafe(code: "app_excluded", detail: HelperSafety.scriptRunnerExcludedDetail, redactedOccluder: nil)
+          && { if case .unsafe(let c, let d, _) = v2 { return c == "app_excluded" && d == HelperSafety.scriptRunnerExcludedDetail } else { return false } }()
+          && msg.contains("sandboxed shell") && msg.contains("user action"))
+    }
+    check("ordinary app and 'shortcuts' word stay non-excluded",
+      !HelperSafety.isScriptRunnerApp(bundleId: "com.apple.Notes") && !HelperSafety.isScriptRunnerApp(bundleId: "shortcuts") && !HelperSafety.isBlockedApp(bundleId: "shortcuts")
+        && HelperSafety.excludedAppRefusalMessage(bundleId: "com.apple.keychainaccess", defaultMessage: "Target app is excluded.") == "Target app is excluded.")
 
     exit(failures == 0 ? 0 : 1)
   }

@@ -198,7 +198,11 @@ pub fn evaluate_capture_privacy(
     if policy.should_mask_window(pid, bundle_id) {
         return CapturePrivacyVerdict::Refused {
             code: "appNotApproved",
-            reason: "window is excluded by display mask policy",
+            reason: if bundle_id.is_some_and(super::manifest::is_script_runner_bundle) {
+                super::manifest::SCRIPT_RUNNER_EXCLUDED_DETAIL
+            } else {
+                "window is excluded by display mask policy"
+            },
         };
     }
     if secure_input_active {

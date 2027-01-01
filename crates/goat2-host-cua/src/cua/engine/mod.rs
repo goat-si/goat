@@ -174,9 +174,9 @@ pub const COMPUTER_USE_DISABLED_NEXT_STEP: &str = "Only a person can turn it bac
 /// Single-line message and next step for disabled computer use.
 pub const COMPUTER_USE_DISABLED_TEXT: &str = "Computer use is turned off in Settings > Computer use. Only a person can turn it back on, in Settings > Computer use. Ask them if you need desktop apps, and stop desktop app work until they do.";
 use self::errors_redaction::{
-    collect_bound_window_secure_state, extract_capture_reply_secure_state, not_sent,
-    permission_declined, push_unique_redact_rect, redaction_failed_refusal,
-    screenshot_redact_coord_space, secure_refusal,
+    app_excluded_error, collect_bound_window_secure_state, extract_capture_reply_secure_state,
+    not_sent, permission_declined, push_unique_redact_rect, redaction_failed_refusal,
+    screenshot_redact_coord_space, script_runner_excluded_error, secure_refusal,
 };
 use self::guards::{
     CallSpan, CaptureOverlayGuard, InFlightGuard, OverlayActingGuard, OverlayToolGuard,

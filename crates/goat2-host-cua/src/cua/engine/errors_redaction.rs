@@ -83,6 +83,10 @@ pub(super) fn static_detail_text(detail: &str) -> Option<(&'static str, &'static
         "automation_pending" => {
             crate::cua::refusal_routing::static_app_error_text("automation_pending")
         }
+        crate::cua::manifest::SCRIPT_RUNNER_EXCLUDED_DETAIL => Some((
+            crate::cua::manifest::SCRIPT_RUNNER_EXCLUDED_MESSAGE,
+            crate::cua::manifest::SCRIPT_RUNNER_EXCLUDED_NEXT_STEP,
+        )),
         _ => None,
     }
 }
@@ -235,6 +239,35 @@ pub(super) fn not_sent(
     next_step: &'static str,
 ) -> AppError {
     AppError::new(code, message, Effect::NotSent).with_next_step(next_step)
+}
+
+/// Structured refusal for excluded macOS script-execution and automation hosts.
+pub(super) fn script_runner_excluded_error() -> AppError {
+    let error = not_sent(
+        "app_excluded",
+        crate::cua::manifest::SCRIPT_RUNNER_EXCLUDED_MESSAGE,
+        crate::cua::manifest::SCRIPT_RUNNER_EXCLUDED_NEXT_STEP,
+    )
+    .with_refused("appNotAllowed")
+    .with_recovery_action(crate::cua::refusal_routing::RecoveryAction::AskUser.as_str());
+    match SafeRefusalCode::parse(crate::cua::manifest::SCRIPT_RUNNER_EXCLUDED_DETAIL) {
+        Some(detail) => error.with_detail(detail),
+        None => error,
+    }
+}
+
+/// Structured refusal for an excluded application. Script-execution and automation hosts receive
+/// an explicit refusal code detail and guidance directing the agent to sandboxed shell tools or
+/// direct user action.
+pub(super) fn app_excluded_error(app: Option<&str>) -> AppError {
+    if app.is_some_and(crate::cua::manifest::is_script_runner_bundle) {
+        return script_runner_excluded_error();
+    }
+    not_sent(
+        "app_excluded",
+        "GOAT never controls this app.",
+        "Do this step another way, or ask the person to do it.",
+    )
 }
 
 pub(super) fn permission_declined() -> AppError {

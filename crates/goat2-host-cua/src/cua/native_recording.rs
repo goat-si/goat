@@ -11,7 +11,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::cua::manifest::is_sensitive_application;
+use crate::cua::manifest::{is_script_runner_bundle, is_sensitive_application};
 use crate::cua::pid_ownership::is_host_owned_pid;
 
 pub const HARD_MAX_DURATION_SEC: u32 = 300;
@@ -83,7 +83,15 @@ pub fn validate_start_request(
     {
         return Err(NativeRecordingPolicyError {
             code: "app_excluded",
-            message: "This application is excluded from native recording by safety policy.",
+            message: if req
+                .bundle_id
+                .as_deref()
+                .is_some_and(is_script_runner_bundle)
+            {
+                "macOS script-execution and automation apps (Script Editor, Automator, Shortcuts) are excluded from native recording. Use sandboxed shell tools or ask the person to run the script directly."
+            } else {
+                "This application is excluded from native recording by safety policy."
+            },
         });
     }
     let duration = req.max_duration_sec.clamp(1, HARD_MAX_DURATION_SEC);

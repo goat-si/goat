@@ -69,7 +69,7 @@ run_multi_check "AXClosedMenuTests.swift" \
   "$SRC/AXDropdownSelector.swift" "$SRC/AXClosedMenu.swift" "$SRC/tests/AXClosedMenuTests.swift"
 
 run_multi_check "McpModeFlagsTests.swift" \
-  "$SRC/NativeManifest.swift" "$SRC/WindowSettle.swift" "$SRC/McpObject.swift" "$SRC/McpNativeToolContract.swift" \
+  "$SRC/HelperSafety.swift" "$SRC/NativeManifest.swift" "$SRC/WindowSettle.swift" "$SRC/McpObject.swift" "$SRC/McpNativeToolContract.swift" \
   "$SRC/OverlayOrder.swift" "$SRC/tests/McpModeFlagsTests.swift"
 
 run_multi_check "NativeRecordingTests.swift" \
@@ -102,11 +102,11 @@ run_fixture WindowSettleFixture \
   "$SRC/WindowSettle.swift"
 run_fixture WindowAXFixture \
   "manifest filter attribution destruction coverage privacy no-focus calculator resize page-load sample-gate admission lifetime revision-count revision-doubt revision-ends revision-runloop" \
-  "$SRC/WindowAXObserver.swift" "$SRC/NativeManifest.swift" "$SRC/WindowAXSystem.swift" "$SRC/AXRevision.swift" \
+  "$SRC/HelperSafety.swift" "$SRC/WindowAXObserver.swift" "$SRC/NativeManifest.swift" "$SRC/WindowAXSystem.swift" "$SRC/AXRevision.swift" \
   "$SRC/McpDeltaReads.swift" "$SRC/McpObject.swift" "$SRC/WindowAXWindowMatch.swift" "$SRC/AXReliability.swift" "$SRC/AXWatchdog.swift"
 run_fixture McpNativeFixture \
   "fresh dirty-final attribution deadline deadline-recovery cancel-recovery cancellation session-bytes busy observer-checks delayed-check interrupts sample-errors unsupported admission arguments noisy-ceiling degraded-recovery collisions opaque numeric-identity discovery delta-fast delta-refusals delta-overlap delta-silent delta-windows delta-held delta-order delta-teardown delta-discovery" \
-  "$SRC/McpNativeSession.swift" "$SRC/McpDeltaReads.swift" "$SRC/McpNativeToolContract.swift" "$SRC/McpObject.swift" "$SRC/McpJsonSyntax.swift" \
+  "$SRC/HelperSafety.swift" "$SRC/McpNativeSession.swift" "$SRC/McpDeltaReads.swift" "$SRC/McpNativeToolContract.swift" "$SRC/McpObject.swift" "$SRC/McpJsonSyntax.swift" \
   "$SRC/McpWire.swift" "$SRC/McpFraming.swift" "$SRC/NativeManifest.swift" "$SRC/WindowSettle.swift" \
   "$SRC/AXReliability.swift" "$SRC/AXWatchdog.swift"
 

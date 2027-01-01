@@ -351,7 +351,21 @@ final class McpNativeSession {
         else {
           return try refusal(id, code: "invalid_arguments", message: "Expected a single positive pid.")
         }
-        guard let app = runtime.bundleID(pid), manifest?.permits(bundleID: app) == true else {
+        guard let app = runtime.bundleID(pid) else {
+          return try refusal(
+            id, code: "app_not_approved",
+            message: "The native AX read is outside this helper's approved app ceiling.")
+        }
+        if HelperSafety.isBlockedApp(
+          bundleId: app, extraBlocked: Set(DisplayMaskPolicy.defaultExcludedBundleIds))
+        {
+          return try refusal(
+            id, code: "app_excluded",
+            message: HelperSafety.excludedAppRefusalMessage(
+              bundleId: app,
+              defaultMessage: "Target app is excluded from native AX reads."))
+        }
+        guard (readManifest.map { $0() } ?? manifest)?.permits(bundleID: app) == true else {
           return try refusal(
             id, code: "app_not_approved",
             message: "The native AX read is outside this helper's approved app ceiling.")
@@ -371,7 +385,19 @@ final class McpNativeSession {
         guard active == nil, samples.isEmpty, recovery == nil, deliveries.isEmpty,
           !pending.values.contains(where: { $0.toolCall })
         else { return try refusal(id, code: "busy", message: "Another observation or tool call is outstanding. Finish it before waiting for notifications.") }
-        guard let app = runtime.bundleID(request.pid), manifest?.permits(bundleID: app) == true else {
+        guard let app = runtime.bundleID(request.pid) else {
+          return try refusal(id, code: "app_not_approved", message: "The native observation is outside this helper's app or observation ceiling.")
+        }
+        if HelperSafety.isBlockedApp(
+          bundleId: app, extraBlocked: Set(DisplayMaskPolicy.defaultExcludedBundleIds))
+        {
+          return try refusal(
+            id, code: "app_excluded",
+            message: HelperSafety.excludedAppRefusalMessage(
+              bundleId: app,
+              defaultMessage: "Target app is excluded from native observation."))
+        }
+        guard (readManifest.map { $0() } ?? manifest)?.permits(bundleID: app) == true else {
           return try refusal(id, code: "app_not_approved", message: "The native observation is outside this helper's app or observation ceiling.")
         }
         let op = SettleOperation(id: id, request: request, app: app, now: runtime.now())
@@ -385,6 +411,27 @@ final class McpNativeSession {
       }
       var recovering = false
       if method == "tools/call" {
+        if let rawArgs = params?.raw("arguments"),
+          let args = try? JSONSerialization.jsonObject(with: rawArgs) as? [String: Any]
+        {
+          let excludedSet = Set(DisplayMaskPolicy.defaultExcludedBundleIds)
+          let argBundles = ["bundle_id", "bundleId", "app_id", "appId", "app"].compactMap {
+            args[$0] as? String
+          }
+          let pidBundle: [String] =
+            ((args["pid"] as? NSNumber)?.int32Value)
+            .flatMap { $0 > 0 ? runtime.bundleID($0) : nil }
+            .map { [$0] } ?? []
+          if let blocked = (argBundles + pidBundle).first(where: {
+            HelperSafety.isBlockedApp(bundleId: $0, extraBlocked: excludedSet)
+          }) {
+            return try refusal(
+              id, code: "app_excluded",
+              message: HelperSafety.excludedAppRefusalMessage(
+                bundleId: blocked,
+                defaultMessage: "Target app is excluded from computer use."))
+          }
+        }
         guard active == nil, samples.isEmpty else {
           return try refusal(id, code: "busy", message: "A notification observation is still in flight; this call did not run.")
         }

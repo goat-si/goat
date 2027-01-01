@@ -355,7 +355,14 @@ private final class NativeRecordingImpl15: NSObject, SCRecordingOutputDelegate {
         windowTitle: window.title,
         privateModeEnabled: privateMode)
       {
-        box.result = .failure(HelperError(code: refusal, message: "Window refused for recording."))
+        box.result = .failure(
+          HelperError(
+            code: refusal,
+            message: refusal == "appNotApproved"
+              ? HelperSafety.excludedAppRefusalMessage(
+                bundleId: owner.bundleIdentifier,
+                defaultMessage: "Window refused for recording.")
+              : "Window refused for recording."))
         return
       }
       box.result = .success((window, owner.bundleIdentifier))

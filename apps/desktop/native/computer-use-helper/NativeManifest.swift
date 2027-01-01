@@ -44,7 +44,11 @@ struct NativeManifest {
   }
 
   func permits(bundleID: String, tool: String = "get_window_state") -> Bool {
-    apps.contains(Data(bundleID.utf8)) && tools.contains(Data(tool.utf8))
+    guard
+      !HelperSafety.isBlockedApp(
+        bundleId: bundleID, extraBlocked: Set(DisplayMaskPolicy.defaultExcludedBundleIds))
+    else { return false }
+    return apps.contains(Data(bundleID.utf8)) && tools.contains(Data(tool.utf8))
   }
 
   private static func scalar(_ text: String) -> String? {

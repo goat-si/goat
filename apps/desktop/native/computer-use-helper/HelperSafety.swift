@@ -218,13 +218,38 @@ enum HelperSafety {
     role == "AXSecureTextField" || subrole == (kAXSecureTextFieldSubrole as String)
   }
 
-  /// OS security/authentication prompts, TCC/Screen Time surfaces, and credential vaults that
-  /// are always denied to computer use regardless of user allowlists. Combined with password
-  /// managers and GOAT/driver bundles in `DisplayMaskPolicy.defaultExcludedBundleIds`, this forms
-  /// the exact 3-way SSOT with Rust `manifest::EXCLUDED_BUNDLE_IDS` and `private_mode.rs`.
+  /// macOS script-execution and automation hosts excluded from computer use so agents cannot
+  /// bypass shell sandboxing via GUI script runners. Kept in sync with Rust
+  /// `manifest::SCRIPT_RUNNER_BUNDLE_IDS`.
+  static let scriptRunnerBundleIds: Set<String> = [
+    "com.apple.automator",
+    "com.apple.scripteditor2",
+    "com.apple.shortcuts",
+  ]
+
+  static let scriptRunnerExcludedDetail = "script_runner_app_excluded"
+  static let scriptRunnerExcludedMessage =
+    "macOS script-execution and automation apps (Script Editor, Automator, Shortcuts) are excluded from computer use. Use sandboxed shell tools or request direct user action instead."
+
+  static func isScriptRunnerApp(bundleId: String?) -> Bool {
+    guard let raw = bundleId?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+      return false
+    }
+    return scriptRunnerBundleIds.contains(raw.lowercased())
+  }
+
+  static func excludedAppRefusalMessage(bundleId: String?, defaultMessage: String) -> String {
+    isScriptRunnerApp(bundleId: bundleId) ? scriptRunnerExcludedMessage : defaultMessage
+  }
+
+  /// OS security/auth prompts, TCC/Screen Time surfaces, credential vaults, and macOS
+  /// script-execution/automation hosts always denied regardless of user allowlists. Combined
+  /// with `DisplayMaskPolicy.defaultExcludedBundleIds`, this stays in 3-way sync with Rust
+  /// `manifest::EXCLUDED_BUNDLE_IDS` and `private_mode.rs`.
   static let alwaysBlockedBundleIds: Set<String> = [
     "com.apple.authkitui",
     "com.apple.authorizationhost",
+    "com.apple.automator",
     "com.apple.coreauthd",
     "com.apple.coreauthentication",
     "com.apple.ctkahp",
@@ -236,8 +261,10 @@ enum HelperSafety {
     "com.apple.screentimesettingsagent",
     "com.apple.screentimeviewservice",
     "com.apple.screentimewidgetapplication",
+    "com.apple.scripteditor2",
     "com.apple.security.authorizationhost",
     "com.apple.securityagent",
+    "com.apple.shortcuts",
     "com.apple.systempreferences",
     "com.apple.tccd",
     "com.apple.usernotificationcenter",
@@ -606,7 +633,9 @@ extension HelperSafety {
     }
     let excludedSet = Set(DisplayMaskPolicy.defaultExcludedBundleIds)
     if isBlockedApp(bundleId: targetBundleId, extraBlocked: excludedSet) {
-      return .unsafe(code: "app_excluded", detail: "target_app_excluded", redactedOccluder: nil)
+      let detail = isScriptRunnerApp(bundleId: targetBundleId)
+        ? scriptRunnerExcludedDetail : "target_app_excluded"
+      return .unsafe(code: "app_excluded", detail: detail, redactedOccluder: nil)
     }
     guard !liveWindows.isEmpty else {
       return .unsafe(
@@ -634,8 +663,10 @@ extension HelperSafety {
         samePid: win.pid == targetPid)
     }
     if targetWin.isHostOwned || isBlockedApp(bundleId: targetWin.bundleId, extraBlocked: excludedSet) {
+      let detail = isScriptRunnerApp(bundleId: targetWin.bundleId)
+        ? scriptRunnerExcludedDetail : "target_window_excluded"
       return .unsafe(
-        code: "app_excluded", detail: "target_window_excluded", redactedOccluder: redact(targetWin))
+        code: "app_excluded", detail: detail, redactedOccluder: redact(targetWin))
     }
     if privateModeEnabled && isPrivateBrowsingTitle(targetWin.title, bundleId: targetWin.bundleId) {
       return .unsafe(

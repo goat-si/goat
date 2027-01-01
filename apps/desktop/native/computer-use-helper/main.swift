@@ -500,9 +500,7 @@ final class DriverService {
       case "windowFrame", "placeWindow": result = try stageWindow(params, method: method)
       case "axWatchdogStats": result = AXWatchdog.shared.stats().toDictionary()
       case "menubarShortcuts":
-        guard let pid = params["pid"] as? Int, pid > 0, let pid32 = Int32(exactly: pid) else {
-          throw HelperError(code: "bad_request", message: "menubarShortcuts needs positive pid.")
-        }
+        let (pid, pid32) = try admittedAXTarget(params, method: "menubarShortcuts")
         switch AXMenubarShortcuts.list(pid: pid32) {
         case .success(let items):
           result = ["pid": pid, "items": items.map { $0.toDictionary() }, "count": items.count]
@@ -1220,7 +1218,10 @@ func admittedAXTarget(_ params: [String: Any], method: String) throws -> (pid: I
     || HelperSafety.isBlockedApp(
       bundleId: targetBundle, extraBlocked: Set(DisplayMaskPolicy.defaultExcludedBundleIds))
   {
-    throw HelperError(code: "app_excluded", message: "Target app is excluded from \(method).")
+    throw HelperError(
+      code: "app_excluded",
+      message: HelperSafety.excludedAppRefusalMessage(
+        bundleId: targetBundle, defaultMessage: "Target app is excluded from \(method)."))
   }
   guard let approved = params["apps"] as? [String], !approved.isEmpty else {
     throw HelperError(

@@ -22,11 +22,23 @@ impl CuaAppEngine {
         key: &(ThreadId, String),
         pid: u64,
     ) {
-        let needs_refresh = inner
-            .bound
-            .get(key)
-            .is_some_and(|b| b.menubar_shortcuts.is_none());
-        if !needs_refresh || pid <= 1 {
+        let Some((needs_refresh, target_app)) = inner.bound.get(key).map(|b| {
+            (
+                b.menubar_shortcuts.is_none(),
+                b.bundle_id.as_deref().unwrap_or(&b.app_id).to_owned(),
+            )
+        }) else {
+            return;
+        };
+        if !needs_refresh
+            || pid <= 1
+            || u32::try_from(pid).is_ok_and(is_host_owned_pid)
+            || is_excluded_application(&target_app)
+        {
+            return;
+        }
+        let admitted_apps: Vec<String> = inner.admitted.iter().cloned().collect();
+        if admitted_apps.is_empty() {
             return;
         }
         let helper_bundle = inner.driver.as_ref().and_then(|d| {
@@ -43,7 +55,7 @@ impl CuaAppEngine {
             .call_active_service_rpc(
                 &bundle_id,
                 "menubarShortcuts",
-                json!({ "pid": pid }),
+                json!({ "pid": pid, "apps": admitted_apps }),
                 Duration::from_millis(500),
             )
             .await
@@ -63,7 +75,7 @@ impl CuaAppEngine {
         thread: &ThreadId,
         target_id: &str,
     ) -> Result<usize, AppError> {
-        let (pid, helper_bundle) = {
+        let (pid, target_app, helper_bundle, admitted_apps) = {
             let inner = self.inner.lock().await;
             let bound = inner
                 .bound
@@ -74,16 +86,46 @@ impl CuaAppEngine {
                 .as_ref()
                 .and_then(|d| d.helper())
                 .map(|h| h.bundle_id.clone());
-            (bound.pid, bundle)
+            let app = bound
+                .bundle_id
+                .as_deref()
+                .unwrap_or(&bound.app_id)
+                .to_owned();
+            let admitted: Vec<String> = inner.admitted.iter().cloned().collect();
+            (bound.pid, app, bundle, admitted)
         };
+        if u32::try_from(pid).is_ok_and(is_host_owned_pid) {
+            return Err(not_sent(
+                "app_excluded",
+                "GOAT's own processes are excluded from menubar shortcut reads.",
+                "Target an approved external application window.",
+            ));
+        }
+        if is_excluded_application(&target_app) {
+            if crate::cua::manifest::is_script_runner_bundle(&target_app) {
+                return Err(script_runner_excluded_error());
+            }
+            return Err(not_sent(
+                "app_excluded",
+                "This application is excluded from menubar shortcut reads by safety policy.",
+                "Target an approved external application window.",
+            ));
+        }
         let Some(bundle_id) = helper_bundle else {
             return Ok(0);
         };
+        if admitted_apps.is_empty() {
+            return Err(not_sent(
+                "app_not_approved",
+                "Target application is not approved for menubar shortcut reads.",
+                "Bind and approve the application before reading menubar shortcuts.",
+            ));
+        }
         let reply = crate::cua::helper::HelperServiceManager::global()
             .call_active_service_rpc(
                 &bundle_id,
                 "menubarShortcuts",
-                json!({ "pid": pid }),
+                json!({ "pid": pid, "apps": admitted_apps }),
                 Duration::from_millis(1500),
             )
             .await
@@ -130,6 +172,9 @@ impl CuaAppEngine {
             ));
         }
         if bundle_id_hint.is_some_and(is_excluded_application) {
+            if bundle_id_hint.is_some_and(crate::cua::manifest::is_script_runner_bundle) {
+                return Err(script_runner_excluded_error());
+            }
             return Err(not_sent(
                 "app_excluded",
                 "This application is excluded from structured text reads by safety policy.",

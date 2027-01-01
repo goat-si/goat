@@ -3,7 +3,11 @@
 //! bundle IDs or foreign PIDs.
 
 use super::frames::Rect;
-use crate::cua::manifest::{is_excluded_application, is_sensitive_application};
+use crate::cua::manifest::{
+    SCRIPT_RUNNER_EXCLUDED_DETAIL, SCRIPT_RUNNER_EXCLUDED_MESSAGE,
+    SCRIPT_RUNNER_EXCLUDED_NEXT_STEP, is_excluded_application, is_script_runner_bundle,
+    is_sensitive_application,
+};
 use crate::cua::private_mode::is_private_browsing_title;
 use serde_json::{Map, Value, json};
 
@@ -279,6 +283,19 @@ pub fn check_target_baseline_safe(target: &WindowStackTarget) -> DesktopTargetSa
         .as_deref()
         .is_some_and(is_excluded_application)
     {
+        if target
+            .bundle_id
+            .as_deref()
+            .is_some_and(is_script_runner_bundle)
+        {
+            return DesktopTargetSafetyOutcome::Unsafe(DesktopTargetUnsafeRefusal {
+                code: "app_excluded",
+                detail: SCRIPT_RUNNER_EXCLUDED_DETAIL,
+                message: SCRIPT_RUNNER_EXCLUDED_MESSAGE,
+                next_step: SCRIPT_RUNNER_EXCLUDED_NEXT_STEP,
+                redacted_occluder: None,
+            });
+        }
         return DesktopTargetSafetyOutcome::Unsafe(DesktopTargetUnsafeRefusal {
             code: "app_excluded",
             detail: "target_app_excluded",
@@ -389,11 +406,27 @@ pub fn check_desktop_target_safe(
     };
 
     if is_blocked_target_window(target_win) {
+        let is_script_runner = target_win
+            .bundle_id
+            .as_deref()
+            .is_some_and(is_script_runner_bundle);
         return DesktopTargetSafetyOutcome::Unsafe(DesktopTargetUnsafeRefusal {
             code: "app_excluded",
-            detail: "target_window_excluded",
-            message: "This window is excluded from desktop automation by safety policy.",
-            next_step: "Target an approved non-excluded application window instead.",
+            detail: if is_script_runner {
+                SCRIPT_RUNNER_EXCLUDED_DETAIL
+            } else {
+                "target_window_excluded"
+            },
+            message: if is_script_runner {
+                SCRIPT_RUNNER_EXCLUDED_MESSAGE
+            } else {
+                "This window is excluded from desktop automation by safety policy."
+            },
+            next_step: if is_script_runner {
+                SCRIPT_RUNNER_EXCLUDED_NEXT_STEP
+            } else {
+                "Target an approved non-excluded application window instead."
+            },
             redacted_occluder: Some(redact_peer_window_metadata(
                 target_win,
                 target.pid,
