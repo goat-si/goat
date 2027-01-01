@@ -377,16 +377,7 @@ public struct ThreadPullRequestsSheetView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button {
-                    closeSheet()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(palette.icon.color)
-                }
-                .accessibilityLabel(locale.sourceText("Close linked pull requests"))
-            }
+            GoatSheetCloseItem(label: locale.sourceText("Close linked pull requests")) { closeSheet() }
         }
         .task(id: thread) {
             if !hasLoadedOnce {

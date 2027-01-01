@@ -237,3 +237,18 @@ waits for the owner.
   From the same review, the new folder sheet now stays until the new path is ready, and a diff comment cannot be closed while it is sent. A disabled X
   looks disabled on iOS and in the Android pull request forms. The tests in `Build33IntegrationTests` and `Wave12CFolderBrowserViewModelTests` failed
   before the fix.
+
+## PR 3 follow-up: sheets
+Stacked on `b9a1be582fe`.
+- **New folder (iOS):** the sheet closed itself on the first try after a path was typed, and stayed on the second. Reproduced on `b9a1be582fe` with a
+  paired scratch host. The sheet was attached to the `Section`, so it belonged to rows that move when the keyboard closes. It is on the form now, for
+  Local folder and Clone destination, and stayed open in two out of two tries.
+- **Skills (iOS):** a search for the same shape found `SettingsSkillsSection`. Filtering and then tapping a skill closed its sheet in the same way,
+  reproduced too. It is on the page now, for Agent behavior and for a computer's page. MOB-CRAFT-06 says where a sheet goes.
+- Six sections carry an alert or a confirmation instead. None was reproduced, and none sits under a search field, so they are unchanged.
+- **Diff comment (iOS):** swipe stays off while a comment is sent, also after its text is cleared (design audit P2 on `b9a1be582fe`).
+- **Headers (iOS):** linked pull requests, pull request filter search and custom snooze use the shared close button or header. The header's action can be
+  filled, for the check mark of custom snooze.
+- **Add project (Android):** GitHub publishing cannot be switched on, or started, while an ordinary add runs (design audit P2 on PR 5). The new test in
+  `Beta25NewTaskTest` failed before the fix.
+- The sheet fixes have no automated test: the fault needs a real keyboard and presentation. The live runs are the proof.
