@@ -90,7 +90,15 @@ pub struct Account {
 
 /// Whether the settings name the account by a word. The CLI takes only a number, such as 1 or u1, and refuses every command then.
 pub fn has_wrong_account(cfg: &AsideAcpConfig) -> bool {
-    (cfg.account_selector()).is_some_and(|name| selected_account_id(name.trim()).is_none())
+    (cfg.account_selector()).is_some_and(|name| selected_account_id(name).is_none())
+}
+
+/// The id of [account], without a question to the CLI when the settings name the number.
+pub async fn account_id(cfg: &AsideAcpConfig) -> Option<String> {
+    match cfg.account_selector().and_then(selected_account_id) {
+        Some(number) => Some(format!("u{number}")),
+        None => account(cfg).await.map(|account| account.id),
+    }
 }
 
 /// The account whose settings [check] looks at. None beside an API token, which names its own account, and when the CLI does
@@ -99,9 +107,7 @@ pub async fn account(cfg: &AsideAcpConfig) -> Option<Account> {
     if !cfg.on_this_machine() || cfg.active_token().is_some() || has_wrong_account(cfg) {
         return None;
     }
-    let selected = cfg
-        .account_selector()
-        .and_then(|name| selected_account_id(name.trim()));
+    let selected = cfg.account_selector().and_then(selected_account_id);
     let asked = tokio::time::timeout(TIMEOUT, cli::list_accounts(cfg)).await;
     let accounts = asked.ok().and_then(Result::ok).unwrap_or_default();
     let found = accounts.into_iter().find(|account| match selected {
