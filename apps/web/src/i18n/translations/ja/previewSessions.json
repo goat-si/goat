@@ -53,6 +53,7 @@
   "previewSessions.stopAllSessionsHint": "アクティブなデスクトップおよびブラウザーセッションを停止します",
   "previewSessions.stopEsc": "停止 · Esc",
   "previewSessions.stopped": "停止中",
+  "previewSessions.tabNumber": "タブ {number}",
   "previewSessions.title": "画面上のエージェント",
   "previewSessions.unpin": "ピン留めを解除",
   "previewSessions.unresolvedTarget": "画面のアクティビティ",

@@ -1,4 +1,5 @@
 // The browser card in a thread conversation shows the agent's live tab (owner report 2026-12-05: it stayed blank).
+// discipline-allow: test-bloat-ratio covers NativeBrowserPicture.tsx, agentCardsPlacement.ts and PreviewSessionStackSurface.tsx, whose layout exists only in a browser
 // In Chromium with a fake window.goat2Desktop.preview (the shared contract with apps/desktop): the real started-thread
 // canvas with its Details card pinned and tall, the real Goat2BrowserHost hosting the agent's tab, the right panel
 // closed. The guest page is a canvas inside the hosted <webview> that paints fake, changing frames; a person must see
@@ -100,9 +101,9 @@ function world(options: MountOptions) {
   return { base, id, otherId };
 }
 
-function openAgentTab(threadKey: string) {
+function openAgentTab(threadKey: string, tabId = "agent-tab", url = "https://agent.test/") {
   for (const listener of agentTabListeners) {
-    listener({ action: "open", threadKey, tabId: "agent-tab", url: "https://agent.test/" });
+    listener({ action: "open", threadKey, tabId, url });
   }
 }
 
@@ -133,7 +134,7 @@ async function mount(options: MountOptions = {}) {
           <V1StartedThreadCanvas threadId={id} card={card} cards={{ [id]: card }} agents={<div data-thread-relationships-panel="" style={{ height: detailsHeight }}>Agents slot</div>}>
             <div style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>
               <div style={{ flex: 1 }}>Timeline</div>
-              <div style={{ height: 80 }}>Composer</div>
+              <div data-chat-composer-area="" style={{ height: 80 }}><div data-chat-composer-stack="" style={{ height: 80, margin: "0 auto", maxWidth: 700 }}>Composer</div></div>
             </div>
           </V1StartedThreadCanvas>
         </V1StartedThreadDetailsProvider>
@@ -472,4 +473,38 @@ it("a replay remains visible while owners arrive", async () => {
   send({ type: "browser_tab_owner", subId, threadId: id, tabId: "other", generation: 1, owner: "person", sequence: 11 });
   send({ type: "browser_tab_owners_caught_up", subId, threadId: id });
   await expect.poll(shotMask).toBeNull();
+});
+
+it("keeps a partly visible card live inside the stack, and an expanded card above the composer", async () => {
+  const { threadKey, ref } = await mountLive({ height: 640, detailsHeight: 40 });
+  await page.viewport(1300, 640);
+  openAgentTab(threadKey, "second-tab", "https://agent.test/inputs");
+  const secondId = goat2RuntimeTabId(ref, "second-tab");
+  const secondView = () => document.querySelector<HTMLElement>(`webview[data-preview-tab="${CSS.escape(secondId)}"]`);
+  await expect.poll(secondView).not.toBeNull();
+  secondView()!.style.background = "rgb(20, 160, 90)";
+  const stack = () => document.querySelector<HTMLElement>("[data-agent-cards-scroll]")!;
+  const box = (selector: string) => document.querySelector<HTMLElement>(selector)!.getBoundingClientRect();
+  const well = () => document.querySelector<HTMLElement>('article[aria-label^="agent.test, /inputs"] [data-native-browser-picture]')!.getBoundingClientRect();
+  const surfaceAt = (x: number, y: number) => document.elementsFromPoint(x, y).some((element) => element === secondView() || element.closest("[data-agent-card-overlay]") !== null);
+  const middle = () => well().left + well().width / 2;
+
+  await expect.poll(() => well().top < stack().getBoundingClientRect().bottom - 20 && well().bottom > stack().getBoundingClientRect().bottom + 20).toBe(true);
+  const edge = () => stack().getBoundingClientRect().bottom;
+  await expect.poll(() => surfaceAt(middle(), (well().top + edge()) / 2)).toBe(true);
+  expect(surfaceAt(middle(), edge() + 4)).toBe(false);
+  await page.screenshot({ path: "../../../.vitest/browser-preview-card-partial.png" });
+
+  await page.viewport(1300, 720);
+  await userEvent.click(overlayControl("Expand")!);
+  await expect.poll(() => article()?.dataset.expanded).toBe("true");
+  const composer = box("[data-chat-composer-stack]");
+  expect(article()!.getBoundingClientRect().left).toBeLessThan(composer.right);
+  await expect.poll(edge).toBeLessThanOrEqual(composer.top);
+  expect(article()!.getBoundingClientRect().bottom).toBeLessThanOrEqual(edge() + 1);
+  expect(document.elementFromPoint(composer.right - 8, composer.top + 8)?.closest("[data-chat-composer-stack]")).not.toBeNull();
+
+  stack().scrollTop = stack().scrollHeight;
+  await expect.poll(() => surfaceAt(middle(), well().top + well().height / 2)).toBe(true);
+  expect(well().bottom).toBeLessThanOrEqual(edge() + 1);
 });

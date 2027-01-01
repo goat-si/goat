@@ -1,147 +1,30 @@
-// The shell's side of a sandboxed GOAT App frame (M0 Contracts 2 and 2.3): storage calls with their conflicts, the
-// storage events long-poll that marks a Level 1 frame as open on the host, and the relay of its tool calls.
+// The shell's side of a sandboxed GOAT App frame (M0 Contracts 2 and 2.3): storage calls with their conflicts, the wait for
+// events (appEvents.ts) and the relay of its tool calls.
 import type { ArtifactRender } from "@goat2/contracts-rs";
-import { attachArtifactBridge, forwardStorageCall, type ArtifactBridgeOptions } from "../artifacts/ArtifactFrame.tsx";
+import { attachArtifactBridge, forwardStorageCall, type ArtifactBridgeOptions, type BridgeMessage, type StorageReply } from "../artifacts/ArtifactFrame.tsx";
+import { isSessionLost, listenForAppEvents, type FrameSession } from "./appEvents.ts";
 import { submitAppToolResult, type AppsHttpTransport } from "./appsApi.ts";
 import { attachAppComposerChip } from "./composerAppChips.ts";
 import {
-  readHostAppToolCall,
   sharedGoatAppToolRelay,
   type GoatAppToolRelay,
   type ToolResultSubmitter,
 } from "./toolRelay.ts";
-import type { AppToolCallEvent, ComposerAppChip, KvChangedEvent } from "./types.ts";
+import type { ComposerAppChip, KvChangedEvent } from "./types.ts";
+import { UnsavedInput, type Unsaved } from "./unsavedInput.ts";
 
-function readKvChangedEvent(raw: unknown): KvChangedEvent | null {
-  if (!raw || typeof raw !== "object") return null;
-  const ev = raw as Record<string, unknown>;
-  if (ev.type !== "kv_changed" && ev.event !== "kv_changed") return null;
-  if (typeof ev.key !== "string" || typeof ev.rev !== "number") return null;
-  const op = ev.op === "delete" ? "delete" : "set";
-  const source = typeof ev.source === "string" ? ev.source : "host";
-  return { key: ev.key, rev: ev.rev, op, source };
-}
-
-/** The host ends a session when it starts again, after an hour, and when the app changes. Only the last one ends the page. */
-const isSessionLost = (code: unknown) => code === "forbidden" || code === "stale_frame";
-
-/** What lets this window speak to the host for one page. */
-export interface FrameSession {
-  readonly bridgeHandle: string;
-  readonly frameGeneration: number;
-}
-
-export interface StorageEventsLoopOptions extends FrameSession {
-  readonly base: string;
-  /** Asks for a new session after the host refused this one. Null: the page has ended. It fails while nobody can tell. */
-  readonly renew?: ((unknown: FrameSession) => Promise<FrameSession | null>) | undefined;
-  readonly fetcher?: typeof fetch | undefined;
-  /** The host ended the page, and nothing more is heard. */
-  readonly onEnd?: (() => void) | undefined;
-  readonly onKvChanged: (ev: KvChangedEvent) => void;
-  readonly onAppToolCall: (call: AppToolCallEvent) => void;
-  readonly retryDelayMs?: number | undefined;
-}
-
-/**
- * Starts the abortable live events long-poll loop required by Track A-Core:
- * `POST /api/artifacts/storage/events` with `{ frameGeneration, since }` (Bearer bridgeHandle).
- * Keeps the Level 1 frame registered as "open" on the host, forwarding `kv_changed` and `app_tool_call`.
- */
-export function startAppStorageEventsLoop(options: StorageEventsLoopOptions): () => void {
-  const fetcher = options.fetcher ?? fetch.bind(globalThis);
-  const controller = new AbortController();
-  let stopped = false;
-  let since = 0;
-  let session: FrameSession = options;
-  const retryDelayMs = options.retryDelayMs ?? 750;
-
-  const wait = (ms: number): Promise<void> =>
-    new Promise((resolve) => {
-      if (stopped || controller.signal.aborted) {
-        resolve();
-        return;
-      }
-      const timer = setTimeout(resolve, ms);
-      controller.signal.addEventListener(
-        "abort",
-        () => {
-          clearTimeout(timer);
-          resolve();
-        },
-        { once: true },
-      );
-    });
-
-  const run = async () => {
-    while (!stopped && !controller.signal.aborted) {
-      try {
-        const response = await fetcher(`${options.base}/api/artifacts/storage/events`, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            authorization: `Bearer ${session.bridgeHandle}`,
-          },
-          body: JSON.stringify({ frameGeneration: session.frameGeneration, since }),
-          credentials: "omit",
-          cache: "no-store",
-          signal: controller.signal,
-        });
-        if (stopped || controller.signal.aborted) return;
-        if (response.status === 401 || response.status === 403 || response.status === 404) {
-          const refusal = (await response.json().catch(() => null)) as { readonly code?: unknown } | null;
-          const next = isSessionLost(refusal?.code) ? await options.renew?.(session) : null;
-          if (!next) return options.onEnd?.();
-          session = next;
-          since = 0;
-          continue;
-        }
-        if (!response.ok) {
-          await wait(retryDelayMs);
-          continue;
-        }
-        const json = (await response.json().catch(() => null)) as Record<string, unknown> | null;
-        const payload =
-          json?.value && typeof json.value === "object"
-            ? (json.value as Record<string, unknown>)
-            : json;
-        if (payload) {
-          if (typeof payload.seq === "number" && Number.isFinite(payload.seq)) {
-            since = payload.seq;
-          }
-          const events = Array.isArray(payload.events) ? payload.events : [];
-          for (const rawEv of events) {
-            if (stopped || controller.signal.aborted) return;
-            const kv = readKvChangedEvent(rawEv);
-            if (kv) {
-              options.onKvChanged(kv);
-              continue;
-            }
-            const toolCall = readHostAppToolCall(rawEv);
-            if (toolCall) {
-              options.onAppToolCall(toolCall);
-            }
-          }
-        }
-      } catch {
-        if (stopped || controller.signal.aborted) return;
-        await wait(retryDelayMs);
-      }
-    }
-  };
-
-  void run();
-  return () => {
-    stopped = true;
-    controller.abort();
-  };
-}
+/** The host waits 15 seconds for an answer (FRAME_PATIENCE in tools.rs). */
+const CALL_MS = 16_000;
 
 export interface AttachGoatAppBridgeOptions {
   readonly appId: string;
+  /** Tells the pages of one app apart. */
+  readonly pageId: string;
   readonly storageAllowed: boolean;
   readonly composerChipAllowed: boolean;
   readonly toolsAllowed?: boolean | undefined;
+  /** The host holds one request for all pages of a window. */
+  readonly waitsTogether?: boolean | undefined;
   readonly base: string | null;
   readonly bridgeHandle: string;
   readonly frameGeneration: number;
@@ -153,6 +36,12 @@ export interface AttachGoatAppBridgeOptions {
   readonly toolRelay?: GoatAppToolRelay | undefined;
   readonly onToolResultSubmit?: ToolResultSubmitter | undefined;
   readonly onComposerChip?: ((chip: ComposerAppChip) => void | Promise<void>) | undefined;
+  /** Told at every input of the person, and when it is stored. */
+  readonly onUnsavedInput?: ((unsaved: Unsaved) => void) | undefined;
+  /** The host ended the page, and no session replaces the old one. */
+  readonly onEnd?: (() => void) | undefined;
+  /** An agent's call reached the page. The answer is called when the page is done with it. */
+  readonly onCall?: (() => () => void) | undefined;
   readonly subscribeKvChanged?: ((listener: (ev: KvChangedEvent) => void) => () => void) | undefined;
   /** Enables the abortable `/api/artifacts/storage/events` long-poll while mounted (default: true when base & handle set). */
   readonly enableEventsLongPoll?: boolean | undefined;
@@ -161,7 +50,7 @@ export interface AttachGoatAppBridgeOptions {
 
 /**
  * Attaches the full GOAT Apps v2 bridge (storage v2, HTTP 409 conflicts, composer.attachChip, tools relay)
- * AND runs the abortable `/api/artifacts/storage/events` long-poll loop while the frame is mounted.
+ * and waits for the events of the page while the frame is mounted.
  */
 export function attachGoatAppBridge(
   iframe: HTMLIFrameElement,
@@ -189,26 +78,43 @@ export function attachGoatAppBridge(
     return asked;
   };
 
+  const calls = new Map<string, ReturnType<typeof setTimeout>>();
+  const clearCall = (id: string) => { clearTimeout(calls.get(id)); return calls.delete(id); };
+  const unsaved = new UnsavedInput((is) => options.onUnsavedInput?.(is));
   let stopEventsPoll: (() => void) | null = null;
   const shouldPoll =
     options.enableEventsLongPoll !== false &&
     Boolean(options.base) &&
     Boolean(options.bridgeHandle) &&
-    (options.storageAllowed || options.toolsAllowed !== false);
+    (options.storageAllowed || options.toolsAllowed !== false || options.waitsTogether === true);
 
   const startPollIfNeeded = ({ bridgeHandle, frameGeneration }: FrameSession = options) => {
     if (!shouldPoll || stopEventsPoll !== null || !options.base) return;
-    stopEventsPoll = startAppStorageEventsLoop({
-      base: options.base,
+    const host = { base: options.base, token: options.rpcTransport?.token ?? null, fetcher, retryDelayMs: options.pollRetryDelayMs };
+    stopEventsPoll = listenForAppEvents(host, options.waitsTogether === true, {
       bridgeHandle,
       frameGeneration,
       renew,
-      onEnd: () => { stopEventsPoll = null; },
-      fetcher,
-      retryDelayMs: options.pollRetryDelayMs,
+      onEnd: () => {
+        stopEventsPoll = null;
+        options.onEnd?.();
+      },
       onKvChanged: dispatchKv,
       onAppToolCall: (call) => {
-        void relay.dispatchToolCall(call, submitToolResult);
+        const done = options.onCall?.();
+        unsaved.callStarts();
+        // Runs once: with the answer, or when the host has stopped waiting for it. An app that never answers would
+        // otherwise be busy for good, and no limit could end its page.
+        const over = () => {
+          if (!clearCall(call.callId)) return;
+          done?.();
+          unsaved.callEnds();
+        };
+        calls.set(call.callId, setTimeout(() => { relay.forgetCall(options.pageId, call.callId); over(); }, CALL_MS));
+        void relay.dispatchToolCall(options.pageId, call, async (result) => {
+          over();
+          await submitToolResult(result);
+        });
       },
     });
   };
@@ -225,19 +131,28 @@ export function attachGoatAppBridge(
     bridgeHandle: options.bridgeHandle,
   };
 
+  const forwardStorage = async (message: BridgeMessage): Promise<StorageReply> => {
+    const send = ({ bridgeHandle, frameGeneration }: FrameSession) => forwardStorageCall(fetcher, options.base, bridgeHandle, frameGeneration, message);
+    const now = await session;
+    const answer = await send(now);
+    // The host refuses a lost session before it reads or writes anything, so the same call can come again.
+    if (answer.ok || !isSessionLost(answer.code)) return answer;
+    const next = await renew(now).catch(() => null);
+    if (!next) return answer;
+    startPollIfNeeded(next);
+    return send(next);
+  };
+
   const bridgeOptions: ArtifactBridgeOptions = {
     appId: options.appId,
     composerChipAllowed: options.composerChipAllowed,
-    forwardStorage: async (message) => {
-      const send = ({ bridgeHandle, frameGeneration }: FrameSession) => forwardStorageCall(fetcher, options.base, bridgeHandle, frameGeneration, message);
-      const now = await session;
-      const answer = await send(now);
-      // The host refuses a lost session before it reads or writes anything, so the same call can come again.
-      if (answer.ok || !isSessionLost(answer.code)) return answer;
-      const next = await renew(now).catch(() => null);
-      if (!next) return answer;
-      startPollIfNeeded(next);
-      return send(next);
+    onInput: (changed) => unsaved.input(changed),
+    // An older host does not say what the person does, so anything may have happened.
+    onInputUnknown: () => unsaved.input(true),
+    forwardStorage: (message) => {
+      const answer = forwardStorage(message);
+      if (message.op === "set" || message.op === "delete") unsaved.write(String(message.args.key), answer);
+      return answer;
     },
     subscribeKvChanged: (listener) => {
       kvListeners.add(listener);
@@ -245,6 +160,7 @@ export function attachGoatAppBridge(
         kvListeners.delete(listener);
       };
     },
+    onLeft: () => options.onEnd?.(),
     onComposerChip: (chip) => {
       if (options.onComposerChip) return options.onComposerChip(chip);
       attachAppComposerChip(chip);
@@ -253,7 +169,7 @@ export function attachGoatAppBridge(
       options.toolsAllowed === false
         ? undefined
         : (port) => {
-            const unregister = relay.registerFrame(options.appId, port);
+            const unregister = relay.registerFrame(options.pageId, port);
             startPollIfNeeded();
             return () => {
               stopEventsPoll?.();
@@ -265,7 +181,7 @@ export function attachGoatAppBridge(
       options.toolsAllowed === false
         ? undefined
         : (result) => {
-            relay.handleToolResult(options.appId, result, submitToolResult);
+            relay.handleToolResult(options.pageId, result, submitToolResult);
           },
   };
 

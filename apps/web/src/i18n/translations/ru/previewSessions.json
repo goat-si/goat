@@ -53,6 +53,7 @@
   "previewSessions.stopAllSessionsHint": "Останавливает активные сессии рабочего стола и браузера",
   "previewSessions.stopEsc": "Стоп · Esc",
   "previewSessions.stopped": "Остановлено",
+  "previewSessions.tabNumber": "Вкладка {number}",
   "previewSessions.title": "Агенты на экране",
   "previewSessions.unpin": "Открепить",
   "previewSessions.unresolvedTarget": "Активность на экране",

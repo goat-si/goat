@@ -595,3 +595,18 @@ fn remote_launch_input_matching_is_exact_colon_safe_and_waived_only_in_started_s
         RunInputProvenance::Unauthorized
     );
 }
+
+/// The control gates take a run for the person's by its inputs: what they typed in the app or on the phone,
+/// never a merge-back, although that is logged as theirs.
+#[test]
+fn a_phone_message_is_a_persons_and_a_merge_back_is_not() {
+    let is_persons = |extra: serde_json::Value| {
+        let from = serde_json::json!({"kind": "user"});
+        let events = [accepted("in_1", from, "k", extra), started("r1", &["in_1"])];
+        run_inputs_authorized_in(&events, &RunId::new("r1"), &Default::default())
+    };
+    assert!(is_persons(serde_json::json!({})));
+    assert!(is_persons(serde_json::json!({"creationSource": "mobile"})));
+    assert!(!is_persons(serde_json::json!({"kind": "merge_back"})));
+    assert!(!is_persons(serde_json::json!({"creationSource": "mcp"})));
+}

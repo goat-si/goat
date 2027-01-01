@@ -157,6 +157,7 @@ impl ShotOptions {
             }),
             quality: self.quality,
             max_edge: None,
+            always_encode: false,
         }
     }
 }

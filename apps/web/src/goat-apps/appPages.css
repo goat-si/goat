@@ -1,0 +1,27 @@
+.goat-app-page {
+  background: var(--surface-code-well);
+  overflow: hidden;
+  position: fixed;
+}
+.goat-app-page-body {
+  display: flex;
+  height: 100%;
+  width: 100%;
+}
+.goat-app-iframe {
+  border: 0;
+  display: block;
+  flex: 1 1 0%;
+  height: 100%;
+  opacity: 0;
+  transition: opacity 140ms ease-out;
+  width: 100%;
+}
+.goat-app-iframe[data-shown="true"] {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .goat-app-iframe {
+    transition: none;
+  }
+}

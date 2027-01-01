@@ -3,7 +3,6 @@
 import { useState } from "react";
 import "../i18n/groups/goatApps.ts";
 import { useWebT } from "../i18n/index.ts";
-import { composerDraftKeyForThread } from "../composer/composerDraftStore.ts";
 import { AppPermissionsPanel } from "./AppPermissionsPanel.tsx";
 import { OFFICIAL_APPS_CATALOG } from "./catalog.ts";
 import { GoatAppFrame } from "./GoatAppFrame.tsx";
@@ -14,7 +13,9 @@ import "./goatApps.css";
 export function GoatAppDockSurface(props: {
   readonly appId: string;
   readonly title: string;
-  readonly threadId: string | null;
+  /** The key of the panel, and with it of its thread. */
+  readonly panelId: string;
+  readonly visible: boolean;
 }) {
   const t = useWebT();
   const snap = useGoatAppsState();
@@ -24,8 +25,6 @@ export function GoatAppDockSurface(props: {
 
   const installedApp = snap.installed.find((entry) => entry.manifest.id === props.appId) ?? null;
   const catalogFallback = !installedApp ? (OFFICIAL_APPS_CATALOG.find((entry) => entry.id === props.appId) ?? null) : null;
-  const targetDraftKey = composerDraftKeyForThread(props.threadId);
-
   const noPage = (
     <div className="goat-app-dock-empty" data-right-panel="goat-app" data-goat-app-missing={props.appId}>
       <p className="goat-app-dock-empty-title">{props.title}</p>
@@ -60,11 +59,12 @@ export function GoatAppDockSurface(props: {
   return (
     <div className="goat-app-dock-root" data-right-panel="goat-app" data-goat-app-dock={props.appId}>
       <GoatAppFrame
-        key={installedApp.manifest.id}
+        key={props.panelId + installedApp.manifest.id}
         app={installedApp}
+        place={props.panelId}
         slot="right_dock"
+        visible={props.visible}
         noPage={noPage}
-        targetDraftKey={targetDraftKey}
         onOpenPermissions={() => setShowPermissions((prev) => !prev)}
         onOpenFullTab={() => {
           goatAppsStore.openTab(installedApp.manifest.id);

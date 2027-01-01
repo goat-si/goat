@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import si.goat.mobile.designsystem.components.UnsentText
 import si.goat.mobile.features.devtools.CoreValueResult
 
 private const val SEARCH_DELAY_MS = 250L
@@ -253,32 +254,32 @@ class IssuesViewModel(
         }
     }
 
-    fun postComment(body: String, onSuccess: () -> Unit = {}) {
+    internal fun postComment(comment: UnsentText) {
         val detail = _uiState.value.selectedDetail ?: return
-        val trimmed = body.trim()
-        if (trimmed.isEmpty() || _uiState.value.isSubmittingWrite) return
+        if (comment.text.isBlank() || comment.isSending || _uiState.value.isSubmittingWrite) return
         _uiState.update { it.copy(isSubmittingWrite = true, bannerMessage = null) }
         activeScope.launch {
-            val accountId = when (val capsRes = ensureCapabilities(detail.ref)) {
-                is CoreValueResult.Failure -> {
-                    _uiState.update { it.copy(isSubmittingWrite = false, bannerMessage = capsRes.message) }
-                    return@launch
+            val isPosted = try {
+                comment.send { text ->
+                    val account = when (val capabilities = ensureCapabilities(detail.ref)) {
+                        is CoreValueResult.Failure -> capabilities
+                        is CoreValueResult.Success -> capabilities.value.accountId.takeIf { it.isNotBlank() }?.let { CoreValueResult.Success(it) }
+                            ?: CoreValueResult.Failure(IssuesStrings.writeAccountUnavailable())
+                    }
+                    val result = when (account) {
+                        is CoreValueResult.Failure -> account
+                        is CoreValueResult.Success ->
+                            hostCalls.writeIssue(environmentId, cwd, detail.ref, IssueWriteInput.Comment(text.trim()), account.value, threadId)
+                    }
+                    _uiState.update { it.copy(bannerMessage = (result as? CoreValueResult.Failure)?.message) }
+                    result is CoreValueResult.Success
                 }
-                is CoreValueResult.Success -> capsRes.value.accountId.takeIf { it.isNotBlank() } ?: run {
-                    _uiState.update { it.copy(isSubmittingWrite = false, bannerMessage = IssuesStrings.writeAccountUnavailable()) }
-                    return@launch
-                }
+            } finally {
+                _uiState.update { it.copy(isSubmittingWrite = false) }
             }
-            when (val res = hostCalls.writeIssue(environmentId, cwd, detail.ref, IssueWriteInput.Comment(trimmed), accountId, threadId)) {
-                is CoreValueResult.Failure -> _uiState.update {
-                    it.copy(isSubmittingWrite = false, bannerMessage = res.message)
-                }
-                is CoreValueResult.Success -> {
-                    _uiState.update { it.copy(isSubmittingWrite = false) }
-                    IssuesRefreshSignals.bump()
-                    onSuccess()
-                    openIssue(detail.ref)
-                }
+            if (isPosted) {
+                IssuesRefreshSignals.bump()
+                openIssue(detail.ref)
             }
         }
     }

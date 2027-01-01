@@ -35,7 +35,7 @@ export function captchaTab(entry: Goat2DockHandoffEntry, thread: string, machine
 
 /**
  * Shows the tab as it is. Nothing loads again, because that would replace the CAPTCHA. The person gets no lasting hold on the
- * tab: the desktop app returns such a tab to the agent only when the agent claims it, and until then the host refuses Done.
+ * tab, because the host refuses Done until such a hold is handed back.
  */
 export function showCaptchaTab({ threadId, tabId }: { readonly threadId: string; readonly tabId: string }): void {
   const ref = panelRef(threadId);

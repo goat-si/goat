@@ -30,8 +30,6 @@
     <string name="label_dismiss_suggestions">关闭建议</string>
     <string name="label_opens_agent">打开此智能体的会话</string>
     <string name="label_use_suggestion">使用建议：%1$s</string>
-    <string name="label_photos_of">照片 %1$d / %2$d</string>
-    <string name="label_preview_file">预览 %1$s，%2$s</string>
     <string name="label_copy_prompt">复制提示词</string>
     <string name="label_subagents">%1$d 个子智能体</string>
     <string name="label_voice_provider">使用自有密钥的语音服务商</string>

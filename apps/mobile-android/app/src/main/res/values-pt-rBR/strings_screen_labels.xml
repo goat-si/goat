@@ -30,8 +30,6 @@
     <string name="label_dismiss_suggestions">Dispensar sugestões</string>
     <string name="label_opens_agent">Abre a conversa deste agente</string>
     <string name="label_use_suggestion">Usar sugestão: %1$s</string>
-    <string name="label_photos_of">%1$d / %2$d fotos</string>
-    <string name="label_preview_file">Pré-visualizar %1$s, %2$s</string>
     <string name="label_copy_prompt">Copiar prompt</string>
     <string name="label_subagents">%1$d subagentes</string>
     <string name="label_voice_provider">Provedor de voz com sua chave</string>

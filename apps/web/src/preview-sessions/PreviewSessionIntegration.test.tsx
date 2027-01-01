@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// discipline-allow: test-bloat-ratio covers previewCardIdentity.ts, previewSessionStackStore.ts and useComputerUseSessions.ts together, where pins were lost
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
@@ -15,7 +16,7 @@ import { openGoat2BrowserTab } from "../previewStateStore.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { useAgentBrowserSessions } from "./agentBrowserSessions.ts";
-import { reloadPersonHoldsForTests, usePersonHeldBrowserTabs } from "../browser/personHold.ts";
+import { noteBrowserOwner, noteExplicitBrowserTakeover, reloadPersonHoldsForTests, usePersonHeldBrowserTabs } from "../browser/personHold.ts";
 import { toastManager } from "../components/ui/toast";
 import { resetDeviceStateStoreForTests } from "../state/device.ts";
 
@@ -84,13 +85,14 @@ async function mountHost(
 ) {
   let snapshot = { state, connection: "open", computerUseState: { emergencyStopped: opts.emergencyStopped ?? false } };
   const listeners = new Set<() => void>();
-  let onCursor: ((ev: { threadId: string; snapshot: { identity: { targetId: string; runId: string }; phase: string; label?: string } }) => void) | undefined;
+  type OnCursor = (ev: { threadId: string; snapshot: { identity: { targetId: string; runId: string }; phase: string; label?: string } }) => void;
+  const cursorListeners = new Set<OnCursor>();
   const client = {
     setDocumentHidden: () => {},
     getSnapshot: () => snapshot,
     subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); },
     watchThread: () => () => {},
-    subscribeAgentCursor: (fn: typeof onCursor) => { onCursor = fn; return () => { onCursor = undefined; }; },
+    subscribeAgentCursor: (fn: OnCursor) => { cursorListeners.add(fn); return () => cursorListeners.delete(fn); },
     subscribeAgentCursorReset: () => () => {},
     command: opts.command ?? vi.fn().mockResolvedValue({ ok: true }),
     stopComputerUse: opts.stopComputerUse ?? vi.fn().mockResolvedValue({ ok: true }),
@@ -115,7 +117,7 @@ async function mountHost(
     snapshot = { ...snapshot, ...next };
     await act(async () => { for (const listener of listeners) listener(); });
   };
-  const emitCursor = (ev: Parameters<NonNullable<typeof onCursor>>[0]) => onCursor?.(ev);
+  const emitCursor: OnCursor = (ev) => { for (const listener of cursorListeners) listener(ev); };
   return { container, client, publish, emitCursor };
 }
 
@@ -181,8 +183,48 @@ it("renders host sessions, stops each surface without killing the thread, and ta
 
   await publish({ computerUseState: { emergencyStopped: true } });
   expect(container.textContent).toContain("Paused, you’re in control");
+  const heldTab = JSON.stringify([GOAT2_ENVIRONMENT_ID, "app-thread", null, "tab-two"]);
+  await act(async () => noteExplicitBrowserTakeover("app-thread", heldTab, true));
   await act(async () => app.querySelector<HTMLButtonElement>('[aria-label="Resume"]')!.click());
   expect(client.resumeComputerUse).toHaveBeenCalledOnce();
+  // A browser tab the person holds in the same thread stays with the person.
+  expect(usePersonHeldBrowserTabs.getState().explicitTakeovers[heldTab]).toBe("app-thread");
+  expect(setExplicitHumanTakeover.mock.calls.filter(([tabId]) => tabId === heldTab)).toEqual([]);
+});
+
+it("offers Resume for a held popup after its call ended and after its card expired, until the popup closes", async () => {
+  reloadPersonHoldsForTests();
+  const popup = JSON.stringify([GOAT2_ENVIRONMENT_ID, "t", null, "tab-one"]) + ":popup:1";
+  const at = new Date().toISOString();
+  const state = emptyState();
+  state.cards.t = makeCard("t");
+  // The host names the popup without the environment and the thread.
+  const call = screenRunItem("t", "run", "call", at, [{ kind: "tab", label: "login.test", tabId: "tab-one:popup:1" }]);
+  const view = { ...emptyThread("t", null), caughtUp: true };
+  state.threads.t = { ...view, running: { call } };
+  const setExplicitHumanTakeover = stubDesktopTakeover();
+  const { container, publish } = await mountHost(state, <PreviewSessionStack threadId="t" onOpenThread={() => {}} />, { reloadHolds: true });
+  const button = (name: string) => container.querySelector<HTMLButtonElement>('article [aria-label="' + name + '"]');
+  await act(async () => button("Stop")!.click());
+  expect(setExplicitHumanTakeover).toHaveBeenLastCalledWith(popup, true);
+
+  // The pinned copy of an ended card is enough to hand the popup back. Without it a plain card takes its place.
+  await act(async () => button("Pin")!.click());
+  await publish({ state: { ...state, threads: { t: view } } });
+  expect(container.querySelectorAll("article")).toHaveLength(1);
+  expect(container.textContent).toContain("login.test");
+  expect(button("Resume")).not.toBeNull();
+  await act(async () => button("Unpin")!.click());
+  expect(container.querySelectorAll("article")).toHaveLength(1);
+  expect(container.textContent).not.toContain("login.test");
+  await act(async () => button("Resume")!.click());
+  expect(setExplicitHumanTakeover).toHaveBeenLastCalledWith(popup, false, true);
+  expect(container.querySelector("article")).toBeNull();
+
+  await act(async () => noteExplicitBrowserTakeover("t", popup, true));
+  expect(button("Resume")).not.toBeNull();
+  await act(async () => noteBrowserOwner({ type: "browser_tab_owner", threadId: "t", tabId: popup, owner: "person", sequence: 9, closed: true } as never));
+  expect(container.querySelector("article")).toBeNull();
 });
 
 it("expires completed targets after 60 seconds, isolates runs, and preserves their latest image while another cell runs", () => {
@@ -440,7 +482,7 @@ it("keeps multiple agent tabs on the same host separate instead of matching by h
     useAgentBrowserSessions.getState().open({ environmentId: GOAT2_ENVIRONMENT_ID, threadId: "t", tabId: "tab-a", runtimeTabId: "runtime-tab-a", url: "https://example.test/a" });
     useAgentBrowserSessions.getState().open({ environmentId: GOAT2_ENVIRONMENT_ID, threadId: "t", tabId: "tab-b", runtimeTabId: "runtime-tab-b", url: "https://example.test/b" });
   });
-  expect(container.querySelectorAll('article[aria-label="example.test: Working"]')).toHaveLength(3);
+  expect([...container.querySelectorAll('article[aria-label^="example.test"]')].map((article) => article.getAttribute("aria-label"))).toEqual(["example.test, Tab 1: Working", "example.test, /a: Working", "example.test, /b: Working"]);
 });
 
 it("BR-PAUSE-02: browser Take over sets sticky takeover, flips to Resume, and Resume clears takeover + resolves handoff + surfaces errors", async () => {
@@ -631,4 +673,48 @@ it("stops and resumes physical iOS, physical Android, iOS Simulator, and Android
   expect(calls.some((c) => c.url.endsWith("/api/device/android/resume") && (c.body as { serial: string }).serial === "R5CT1-AND")).toBe(true);
   expect(calls.filter((c) => c.url.endsWith("/api/device/resume")).map((c) => (c.body as { deviceId: string }).deviceId)).toEqual(["SIM-IOS-1", "emulator-5554"]);
   expect(client.command).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stop_thread" }));
+});
+
+it("keeps a pinned tab card on its tab while a cell works on several tabs, and names the page of each tab on a shared site", async () => {
+  const now = new Date().toISOString();
+  const runtimeId = (tabId: string) => JSON.stringify([GOAT2_ENVIRONMENT_ID, "t-pin", null, tabId]);
+  const openTab = (tabId: string, url: string, title: string) => {
+    useAgentBrowserSessions.getState().open({ environmentId: GOAT2_ENVIRONMENT_ID, threadId: "t-pin", tabId, runtimeTabId: runtimeId(tabId), url, title });
+  };
+  const state = emptyState();
+  state.cards["t-pin"] = makeCard("t-pin");
+  state.threads["t-pin"] = { ...emptyThread("t-pin", "s-pin"), caughtUp: true };
+  const { container, publish } = await mountHost(state, <PreviewSessionStack threadId="t-pin" onOpenThread={() => {}} />, { closeRuntimeTabs: ["a", "b", "c"].map(runtimeId) });
+  const names = () => [...container.querySelectorAll("article")].map((article) => article.getAttribute("aria-label"));
+  await act(async () => openTab("a", "https://www.selenium.dev/selenium/web/web-form.html", "Web form"));
+  expect(names()).toEqual(["selenium.dev: Working"]);
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Pin"]')!.click());
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Expand"]')!.click());
+
+  await act(async () => { openTab("b", "https://www.selenium.dev/selenium/web/inputs.html", ""); openTab("c", "https://example.com/", "Example Domain"); });
+  const cell = screenRunItem("t-pin", "run", "cell", now, ["a", "b", "c"].map((tabId) => ({ kind: "tab", label: tabId === "c" ? "example.com" : "selenium.dev", tabId: runtimeId(tabId) })));
+  await publish({ state: { ...state, threads: { "t-pin": { ...state.threads["t-pin"]!, lines: [completedLine(1, now, "run", cell)] } } } });
+  expect(names()).toEqual(["selenium.dev, Web form: Working", "selenium.dev, /selenium/web/inputs.html: Working", "example.com: Working"]);
+  const pinned = container.querySelector('article[data-expanded="true"]');
+  expect(pinned?.getAttribute("aria-label")).toBe("selenium.dev, Web form: Working");
+  expect(pinned?.querySelector('[aria-label="Unpin"]')).not.toBeNull();
+});
+
+it("keeps a tab card pinned or closed while a cursor names its tab and then rests", async () => {
+  const now = new Date().toISOString();
+  const state = emptyState();
+  state.cards["t-rest"] = makeCard("t-rest");
+  const call = screenRunItem("t-rest", "run", "call", now, [{ kind: "tab", label: "example.test" }]);
+  state.threads["t-rest"] = { ...emptyThread("t-rest", "s-rest"), caughtUp: true, lines: [completedLine(1, now, "run", call)] };
+  const { container, emitCursor } = await mountHost(state, <PreviewSessionStack threadId="t-rest" onOpenThread={() => {}} />);
+  const cursor = (phase: string) => act(async () => emitCursor({ threadId: "t-rest", snapshot: { identity: { targetId: "tab:one", runId: "run" }, phase } }));
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Pin"]')!.click());
+  for (const phase of ["acting", "resting"]) {
+    await cursor(phase);
+    expect(container.querySelectorAll("article")).toHaveLength(1);
+    expect(container.querySelector('[aria-label="Unpin"]')).not.toBeNull();
+  }
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
+  await cursor("acting");
+  expect(container.querySelector("article")).toBeNull();
 });
