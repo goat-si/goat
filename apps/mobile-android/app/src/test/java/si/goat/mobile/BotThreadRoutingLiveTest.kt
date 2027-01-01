@@ -53,6 +53,7 @@ import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.bots.chat.*
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.threads.detail.ThreadPendingJumps
+import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -228,6 +229,86 @@ class BotThreadRoutingLiveTest {
     }
 
     @Test
+    fun aLinkWithoutABotNeverPicksAMember() = appTest {
+        attach()
+        emitMember()
+        val chat = linkedChat(bot = null)
+        assertNull(chat.loadSnapshot().shown().activeThreadId)
+        assertTrue("This computer has named no main bot", chat.sendMessage("For GOAT") is M4CResult.Failure)
+        assertEquals(emptyList<String>(), writes())
+
+        emitRemoteMain()
+        assertNull(chat.loadSnapshot().shown().activeThreadId)
+        chat.sendMessage("For GOAT").shown()
+        assertEquals("The main bot's computer takes it", listOf("start_thread other goat"), writes())
+        assertTrue(bridge.outbox.isEmpty())
+    }
+
+    @Test
+    fun aLinkWithoutABotDropsAMainThatBecameAMember() = appTest {
+        attach()
+        emitMember(id = "goat", role = "main")
+        val unnamed = linkedChat(bot = null)
+        unnamed.sendMessage("For GOAT").shown()
+        assertEquals(listOf("send_input local thr-goat"), writes())
+        // The main becomes a member before the status names the computer that took its place.
+        emitMember(id = "goat")
+        assertTrue(unnamed.sendMessage("For the new main") is M4CResult.Failure)
+        assertEquals(1, writes().size)
+        assertTrue(bridge.outbox.isEmpty())
+    }
+
+    @Test
+    fun aLinkToTheMainBotNeverWritesToThisComputerWhenTheMainIsElsewhere() = appTest {
+        attach()
+        emitRemoteMain()
+        emitMember()
+        emitMember(id = "studio-main", role = "main")
+        linkedChat("goat").sendMessage("For GOAT").shown()
+        assertEquals(listOf("start_thread other goat"), writes())
+        val former = linkedChat("studio-main")
+        assertFalse(former.loadSnapshot().shown().isOnline)
+        assertTrue(former.sendMessage("For the former main") is M4CResult.Failure)
+        assertEquals(1, writes().size)
+        assertTrue(bridge.outbox.isEmpty())
+    }
+
+    @Test
+    fun aLinkToAnUnknownBotWritesToNobody() = appTest {
+        attach()
+        emitRemoteMain()
+        emitMember()
+        val chat = linkedChat("ghost")
+        val shown = chat.loadSnapshot().shown()
+        assertFalse(shown.isOnline)
+        assertNull(shown.activeThreadId)
+        assertTrue(chat.sendMessage("Anyone there?") is M4CResult.Failure)
+        assertEquals(emptyList<String>(), writes())
+        assertTrue(bridge.outbox.isEmpty())
+    }
+
+    @Test
+    fun aLinkToAMemberWritesOnlyWhileThisComputerListsIt() = appTest {
+        attach()
+        emitRemoteMain()
+        val chat = linkedChat("ops")
+        val links = mutableListOf<GoatBotLink>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { chat.observeLink().collect(links::add) }
+        assertTrue("The bot list has not arrived", chat.sendMessage("Too early") is M4CResult.Failure)
+        assertEquals(0L, links.last().connection)
+        emitMember()
+        assertTrue("An open chat hears that the member can be reached", links.last().connection > 0L)
+        assertTrue(chat.loadSnapshot().shown().isOnline)
+        chat.sendMessage("Check the rollout").shown()
+        assertEquals(listOf("send_input local thr-ops"), writes())
+
+        emit("""{"type":"bot_removed","subId":"sub-cards","botId":"ops"}""")
+        assertTrue("The bot is gone", chat.sendMessage("Still there?") is M4CResult.Failure)
+        assertEquals(1, writes().size)
+        assertTrue(bridge.outbox.isEmpty())
+    }
+
+    @Test
     fun aMessageGoesToTheChatOnScreen() = appTest {
         attach()
         val chat = client.goatBotFull("goat", ENV)
@@ -316,6 +397,28 @@ class BotThreadRoutingLiveTest {
     }
 
     private fun emit(json: String) = bridge.emitInboundFrame(ENV, socketId, json)
+
+    /** Opens the chat that a link to [bot] on this computer opens. Without [bot] the link names only the computer. */
+    private fun linkedChat(bot: String?): GoatBotFullService {
+        val link = GoatDeepLink.parse("goat2://bot?" + (bot?.let { "botId=$it&" } ?: "") + "rosterEnvironmentId=$ENV")
+        assertEquals(GoatDeepLink.Detail(GoatRoute.GoatBot(bot, ENV)), link)
+        return client.goatBotFull(bot, ENV)
+    }
+
+    /** The main bot moved to the computer "other". The status of this computer says so. */
+    private fun emitRemoteMain() = emit("""{"type":"host_status","contractsVersion":2,"poolMain":{"nodeId":"other","botId":"goat"}}""")
+
+    private fun emitMember(id: String = "ops", role: String = "member") {
+        emit("""{"type":"bot_changed","subId":"sub-cards","bot":{"botId":"$id","role":"$role","name":"$id","sessionThreadId":"thr-$id"}}""")
+        emit("""{"type":"cards_caught_up","subId":"sub-cards"}""")
+    }
+
+    /** Every message sent, as its method, the computer it is for and the chat or bot it names. */
+    private fun writes() = bridge.sentRpcs.filter { it.method == "send_input" || it.method == "start_thread" }.map { rpc ->
+        val params = JSONObject(rpc.paramsJson)
+        val machine = params.optJSONObject("machine")?.getString("nodeId") ?: "local"
+        "${rpc.method} $machine ${params.optString("threadId").ifEmpty { params.optString("botId") }}"
+    }
 
     private fun emitBot() {
         val tabs = JSONArray().put(JSONObject().put("threadId", "thr-second"))

@@ -123,14 +123,20 @@ internal class LiveGoatBotFullService(
         val socket = route.transportEnvId?.let { runtime.attachedSockets[it] }
         val currentStatus = socket != null && route.hostStatus?.sourceSocketId == socket.socketId
         if (currentStatus) lastPoolRoute = route.takeIf { it.isRemoteHub || it.hostStatus?.poolOwner != null }
-        return LiveGoatBotRouting.withConfirmedOwner(route, lastPoolRoute, socket != null, currentStatus, runtime)
+        val listedMember = botId?.let { currentBotList(route)?.profiles?.get(it) }?.entry?.isMain == false
+        return LiveGoatBotRouting.withConfirmedOwner(route, lastPoolRoute, socket != null, currentStatus, listedMember, runtime)
+    }
+
+    /** The bots the computer named on the connection that is open now. */
+    private fun currentBotList(route: BotTargetRoute): BotMachine? = route.transportEnvId?.let { environment ->
+        runtime.frames.botRoster.machines.value[environment]?.takeIf { it.socket == runtime.attachedSockets[environment]?.socketId }
     }
 
     private fun directProfile(route: BotTargetRoute): LiveBotProfile? {
         val envId = route.transportEnvId ?: return null
         val profiles = runtime.frames.botRoster.machines.value[envId]?.profiles?.values.orEmpty()
         if (!botId.isNullOrBlank()) return profiles.firstOrNull { it.entry.id == botId }
-        return profiles.firstOrNull { it.entry.isMain } ?: profiles.firstOrNull()
+        return profiles.firstOrNull { it.entry.isMain }
     }
 
     private fun cachedRemoteProfile(route: BotTargetRoute): LiveBotProfile? {
@@ -175,7 +181,6 @@ internal class LiveGoatBotFullService(
             val poolMainId = route.hostStatus?.poolMain?.botId
             list.firstOrNull { it.entry.isMain }
                 ?: poolMainId?.let { id -> list.firstOrNull { it.entry.id == id } }
-                ?: list.firstOrNull()
         } else {
             list.firstOrNull { it.entry.id == botId }
         }
@@ -193,6 +198,8 @@ internal class LiveGoatBotFullService(
 
     private fun currentRawThreadId(route: BotTargetRoute, profile: LiveBotProfile?): String? {
         namedRawThreadId(route, profile)?.let { return it }
+        // A computer that lists its bots and no main has none. Its former main may be a member now.
+        if (botId.isNullOrBlank() && profile == null && !route.isRemoteHub && currentBotList(route)?.ready == true) return null
         val ws = runtime.workspaceFlow.value
         // The thread list may name another chat of the bot first, so the one that was open wins.
         lastThread?.takeIf { profile == null && it.first == route.effectiveEnvId }?.let { return it.second }
@@ -495,9 +502,14 @@ internal class LiveGoatBotFullService(
     private suspend fun sendMessageInternal(text: String, attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext? = null): M4CResult<GoatBotFullSnapshot> {
         val route = resolveRoute()
         val profile = resolveProfile(route, refreshRemote = route.isRemoteHub && cachedRemoteProfile(route) == null)
+        val rawTid = activeRawThreadId(route, profile)
+        if (rawTid == null && profile == null && botId.isNullOrBlank() && route.hostStatus?.poolMain == null) {
+            // A former main keeps its id as a member, so the usual id of a main names nobody until the computer does.
+            return M4CResult.Failure(M4CServiceError.ValidationFailed("Bot session thread is not ready yet."))
+        }
         return LiveGoatBotSendAndProactive.sendMessage(
             text = text, attachments = attachments, route = route, profile = profile,
-            botKey = resolvedBotId(route, profile), rawTid = activeRawThreadId(route, profile),
+            botKey = resolvedBotId(route, profile), rawTid = rawTid,
             runtime = runtime, uploadedAttachments = uploadedAttachments,
             optimisticMessages = optimisticMessages, freshCid = ::freshCid,
             buildResult = { buildSnapshot(route, profile) },
@@ -780,8 +792,8 @@ internal class LiveGoatBotFullService(
     }
 
     override fun observeLink(): Flow<GoatBotLink> =
-        // A new socket may be up before its status confirms the computer that carries this chat.
-        combine(runtime.fastRecovery.isForeground, runtime.fastRecovery.connections, runtime.frames.fleetVersion) { isForeground, connections, _ ->
+        // A new socket may be up before its status and its bot list confirm the computer that carries this chat.
+        combine(runtime.fastRecovery.isForeground, runtime.fastRecovery.connections, runtime.frames.fleetVersion, runtime.frames.botRoster.machines) { isForeground, connections, _, _ ->
             GoatBotLink(isForeground, resolveRoute().transportEnvId?.let(connections::get) ?: 0L)
         }.distinctUntilChanged()
 
