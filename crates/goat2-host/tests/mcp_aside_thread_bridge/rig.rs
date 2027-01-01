@@ -126,7 +126,8 @@ impl Rig {
         host.set_mcp_url(url.clone());
         host.start(&[]).await.unwrap();
         host.sandbox_probe().wait_settled().await; // Windows lists goat_run only after it.
-        let app = goat2_host::mcp::router(Arc::new(McpSurface(host.clone())));
+        let app = goat2_host::mcp::router(Arc::new(McpSurface(host.clone())))
+            .into_make_service_with_connect_info::<std::net::SocketAddr>();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         Self {
             host,
@@ -155,6 +156,25 @@ impl Rig {
             .unwrap()
             .token_id;
         (made.token, id)
+    }
+
+    /// The saved setting that lets Aside act as its thread.
+    pub fn shares(&self) -> Option<String> {
+        let account = self.host.provider_registry().instance("aside").unwrap();
+        account.config.get("shareActiveThreadMcp").cloned()
+    }
+
+    /// Waits until Settings shows it as on or off.
+    pub async fn shown(&self, on: bool) {
+        eventually("the setting is shown", || {
+            let list = self.host.current_providers();
+            let entry = list.and_then(|list| list.into_iter().find(|e| e.driver == "aside"));
+            entry.is_some_and(|entry| {
+                let named = entry.config.iter().any(|key| key == "shareActiveThreadMcp");
+                (entry.share_active_thread_mcp, named) == (on, on)
+            })
+        })
+        .await;
     }
 
     pub async fn share(&self, value: Option<&str>) {

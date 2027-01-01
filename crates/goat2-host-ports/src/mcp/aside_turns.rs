@@ -94,7 +94,7 @@ impl AsideTurns {
             (named.grant.clone(), turn)
         };
         let shared = grant.provider_instance_id.as_deref().is_some_and(shares);
-        if !shared || !is_unrestricted(client) {
+        if !shared || !may_act_as_a_thread(client) {
             return AsideTurnMatch::NotAllowed;
         }
         grant.aside_turn = Some(turn);
@@ -119,12 +119,14 @@ impl AsideTurns {
     }
 }
 
-/// A full-access token that was not narrowed by scope: acting as the thread gives it nothing it was denied by name.
-pub fn is_unrestricted(client: &ClientTokenGrant) -> bool {
-    client.mode == ClientTokenMode::FullAccess
-        && AUTH_STANDARD_CLIENT_SCOPES
-            .iter()
-            .all(|scope| client.has_scope(scope))
+/// Aside's own connection, or a full-access token that was not narrowed by scope: acting as the thread gives it nothing
+/// it was denied by name.
+pub fn may_act_as_a_thread(client: &ClientTokenGrant) -> bool {
+    client.is_aside_connection()
+        || client.mode == ClientTokenMode::FullAccess
+            && AUTH_STANDARD_CLIENT_SCOPES
+                .iter()
+                .all(|scope| client.has_scope(scope))
 }
 
 #[cfg(test)]

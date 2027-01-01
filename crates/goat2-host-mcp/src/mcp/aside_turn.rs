@@ -56,6 +56,12 @@ pub(super) struct CallAs {
     pub(super) note: Option<&'static str>,
 }
 
+/// Aside's own connection may do nothing by itself, not even read.
+const NAME_THE_TURN: &str = "This connection acts only for a GOAT turn: put the goatTurn of the most recent GOAT message next to path \
+     and args. Nothing was run.";
+const NOT_SHARED: &str =
+    "The person turned off sharing the active GOAT thread with Aside. Nothing was run.";
+
 fn not_running(message: &str) -> Box<SurfaceResult> {
     Box::new(SurfaceResult::err(
         ErrorCode::InvalidRequest,
@@ -84,7 +90,11 @@ pub(super) fn call_as(
             "goatTurn belongs next to path and args, not inside args. Nothing was run.",
         ));
     }
+    let is_connection = client.is_aside_connection();
     let Some(named) = named else {
+        if is_connection {
+            return Err(not_running(NAME_THE_TURN));
+        }
         let note = (local && host.aside_turn_open_to(&client) && is_write(tool, args))
             .then_some(RAN_OUTSIDE);
         return Ok(CallAs { grant, note });
@@ -97,6 +107,9 @@ pub(super) fn call_as(
             grant: *thread,
             note: None,
         }),
+        AsideTurnMatch::Thread(_) | AsideTurnMatch::NotAllowed if is_connection => {
+            Err(not_running(NOT_SHARED))
+        }
         AsideTurnMatch::Thread(_) | AsideTurnMatch::NotAllowed => Ok(CallAs {
             note: is_write(tool, args).then_some(NOT_ALLOWED),
             grant,

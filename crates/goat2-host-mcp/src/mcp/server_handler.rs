@@ -272,7 +272,11 @@ impl ServerHandler for CircuitGuardedService {
         let parts = ctx.extensions.get::<axum::http::request::Parts>();
         let grant = parts.and_then(|p| p.extensions.get::<McpGrant>()).cloned();
         let aside = parts
-            .filter(|p| aside_turn::is_opened_by_aside(&p.headers))
+            .filter(|p| {
+                let client = grant.as_ref().and_then(|grant| grant.client.as_ref());
+                client.is_some_and(|client| client.is_aside_connection())
+                    || aside_turn::is_opened_by_aside(&p.headers)
+            })
             .and_then(|_| {
                 self.inner
                     .host

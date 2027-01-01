@@ -162,7 +162,7 @@ fn execute_client_list(data_dir: &Path, command: &AuthCommand, json_mode: bool) 
             [
                 token.id.clone(),
                 format!("  label: {}", token.label),
-                format!("  mode: {}", token.mode),
+                format!("  mode: {}", mode_in_words(token.mode)),
                 format!("  scopes: {scopes}"),
                 format!("  created: {}", token.created_at),
                 format!("  last used: {last_used}"),
@@ -176,6 +176,16 @@ fn execute_client_list(data_dir: &Path, command: &AuthCommand, json_mode: bool) 
         stdout: scrub_text_strict(&blocks.join("\n\n")),
         stderr: String::new(),
         exit_code: EXIT_OK,
+    }
+}
+
+fn mode_in_words(mode: ClientTokenMode) -> String {
+    match mode {
+        ClientTokenMode::AsideConnection => {
+            format!("{mode} (Aside on this computer loses GOAT's tools when you revoke it)")
+        }
+        ClientTokenMode::Unknown => format!("{mode} (from a newer GOAT, allows nothing here)"),
+        _ => mode.to_string(),
     }
 }
 

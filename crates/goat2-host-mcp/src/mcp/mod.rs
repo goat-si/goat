@@ -56,6 +56,7 @@ pub mod thread_search;
 pub mod tool_approval_policy;
 pub(crate) use goat2_host_ports::mcp::workspace_path;
 use goat2_host_ports::mcp::{remote_dispatch, schedule};
+mod aside_connection;
 mod aside_turn;
 mod call_pipeline;
 #[cfg(test)]
@@ -528,9 +529,12 @@ impl Service {
             return *refused;
         }
         let outside_client = grant.client.clone();
+        let aside_token = (grant.aside_turn.as_ref()).map(|turn| turn.client_token_id.clone());
         let (reader, asked) = (grant.clone(), args.clone());
+        let run = self.call_inner(breaker, grant, path, args);
+        let run = crate::auth::ACTIVE_ASIDE_TOKEN.scope(aside_token, run);
         let mut result = crate::auth::ACTIVE_OUTSIDE_CLIENT
-            .scope(outside_client, self.call_inner(breaker, grant, path, args))
+            .scope(outside_client, run)
             .await;
         // Every answer passes here, replays and code cells' own calls included. The two containers
         // return what their inner calls already had screened.
