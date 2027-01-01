@@ -374,18 +374,10 @@ async fn key_account(cfg: &AsideAcpConfig, instance_id: &str) -> Option<Account>
 }
 
 /// What a look found, together with what GOAT knows about the keys of the account.
-fn tools_state(
-    found: Value,
-    account: Option<&str>,
-    instance_id: &str,
-    tokens: Option<&ClientTokenStore>,
-) -> Value {
+fn tools_state(found: Value, account: Option<&str>, tokens: Option<&ClientTokenStore>) -> Value {
     // Without the account nobody can tell whether its key still counts.
     if account.is_none() {
         return Value::Null;
-    }
-    if let Some(tokens) = tokens {
-        tokens.forget_refused(account, instance_id);
     }
     // Aside keeps its last list of tools, so its entry alone does not show this.
     if matches!(found.as_str(), Some("connected" | "no_tools"))
@@ -416,10 +408,7 @@ async fn get_goat_tools(
     let account_id = account.as_ref().map(|account| account.id.as_str());
     let found = match goat_tools::has_wrong_account(&cfg) {
         true => json!("wrong_account"),
-        false => {
-            let tokens = state.host.client_tokens();
-            tools_state(json!(found), account_id, &instance_id, tokens)
-        }
+        false => tools_state(json!(found), account_id, state.host.client_tokens()),
     };
     // Only the window of this computer can end one.
     let keys = match state.host.client_tokens().filter(|_| !state.is_peer) {

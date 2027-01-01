@@ -1,7 +1,7 @@
 //! Disk-backed persistence, locking, atomic `0600` writes, and constant-time verification
 //! for [`ClientTokenStore`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -143,10 +143,8 @@ struct ClientTokenStoreInner {
     write_mutex: Mutex<()>,
     cache: Mutex<CachedTokens>,
     last_used_writes: Mutex<HashMap<String, Instant>>,
-    /// The Aside accounts whose key was refused, and when, each until one of the same account works.
-    refused_aside: Mutex<BTreeMap<Option<String>, Instant>>,
-    /// When a full token last acted for a turn of an Aside provider.
-    full_token_turns: Mutex<HashMap<String, Instant>>,
+    /// The Aside accounts whose key was refused, each until one of the same account works.
+    refused_aside: Mutex<BTreeSet<Option<String>>>,
 }
 
 /// Thread-safe, disk-backed store for external MCP client bearer tokens.
@@ -178,7 +176,6 @@ impl ClientTokenStore {
                 cache: Mutex::new(CachedTokens::default()),
                 last_used_writes: Mutex::new(HashMap::new()),
                 refused_aside: Mutex::default(),
-                full_token_turns: Mutex::default(),
             }),
         }
     }
@@ -434,34 +431,14 @@ impl ClientTokenStore {
         tracing::info!(token_id = %known.id, "the key in Aside's entry no longer counts");
         let refused = self.inner.refused_aside.lock();
         let account = known.account().map(str::to_owned);
-        let mut refused = refused.unwrap_or_else(|p| p.into_inner());
-        refused.insert(account, Instant::now());
-    }
-
-    /// Notes that Aside's entry works with a full token, which names no account. The provider of the turn is known.
-    pub fn note_full_token_turn(&self, provider: &str) {
-        let turns = self.inner.full_token_turns.lock();
-        let mut turns = turns.unwrap_or_else(|p| p.into_inner());
-        turns.insert(provider.to_owned(), Instant::now());
-    }
-
-    /// Forgets that a key of this account was refused when a full token worked for its provider since.
-    pub fn forget_refused(&self, account: Option<&str>, provider: &str) {
-        let turns = self.inner.full_token_turns.lock();
-        let worked = (turns.unwrap_or_else(|p| p.into_inner()).get(provider)).copied();
-        let account = account.map(str::to_owned);
-        let refused = self.inner.refused_aside.lock();
-        let mut refused = refused.unwrap_or_else(|p| p.into_inner());
-        if worked > refused.get(&account).copied() {
-            refused.remove(&account);
-        }
+        refused.unwrap_or_else(|p| p.into_inner()).insert(account);
     }
 
     /// Whether the key in the entry of this account ended or was revoked, as far as this host saw it.
     pub fn is_aside_key_refused(&self, account: Option<&str>) -> bool {
         let refused = self.inner.refused_aside.lock();
         let refused = refused.unwrap_or_else(|p| p.into_inner());
-        refused.contains_key(&account.map(str::to_owned))
+        refused.contains(&account.map(str::to_owned))
     }
 
     /// Returns `true` if `token_id` exists in the store and is neither revoked nor expired.
@@ -543,7 +520,7 @@ impl ClientTokenStore {
         record.last_used_at = Some(format_rfc3339(now));
         if let Some(replaced) = record.replaces.take()
             && let Some(old) = (store_file.tokens.iter_mut())
-                .find(|old| old.is_aside() && replaced == old.id.as_str())
+                .find(|old| old.is_aside() && old.id != token_id && replaced == old.id.as_str())
         {
             old.revoked_at.get_or_insert_with(|| format_rfc3339(now));
         }

@@ -138,7 +138,7 @@ fn window_router(dir: &Path) -> Router {
 fn a_state_needs_the_account_and_a_revoked_key_asks_for_a_new_one_at_once() {
     let dir = tempfile::tempdir().expect("tempdir");
     let tokens = ClientTokenStore::new(dir.path());
-    let state = |account| tools_state(json!("connected"), account, "aside", Some(&tokens));
+    let state = |account| tools_state(json!("connected"), account, Some(&tokens));
     let key = tokens.create_aside_key(Some("u0")).expect("key");
     assert!(tokens.sign_in(&key.token).is_some());
     assert_eq!(
@@ -151,11 +151,6 @@ fn a_state_needs_the_account_and_a_revoked_key_asks_for_a_new_one_at_once() {
         (json!("key_refused"), json!("connected"))
     );
     assert_eq!(state(None), Value::Null);
-    // A key made by hand that works for this provider is as good as a new one.
-    tokens.note_full_token_turn("other");
-    assert_eq!(state(Some("u0")), "key_refused");
-    tokens.note_full_token_turn("aside");
-    assert_eq!(state(Some("u0")), "connected");
 }
 
 #[tokio::test]
