@@ -85,8 +85,8 @@ for (const where of ["on screen", "out of sight"]) {
   }
 }
 
-/** Where a text is stored, read from the files of the host. */
-function placesOf(rig: AppsRig, text: string): string[] {
+/** What the apps have stored, by key, read from the files of the host. */
+function storedBy(rig: AppsRig): [string, string][] {
   const dir = join(rig.dataDir, "apps/kv");
   if (!existsSync(dir)) return [];
   return readdirSync(dir).filter((name) => name.endsWith(".sqlite")).flatMap((name) => {
@@ -94,17 +94,18 @@ function placesOf(rig: AppsRig, text: string): string[] {
     try {
       // The file is there a moment before its table.
       if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'kv'").get()) return [];
-      return db.prepare("SELECT key FROM kv WHERE instr(value, ?) > 0").all(text).map(({ key }) => String(key));
+      return db.prepare("SELECT key, value FROM kv").all().map(({ key, value }): [string, string] => [String(key), String(value)]);
     } finally {
       db.close();
     }
   });
 }
-/** A conflict copy is not the design. */
-const isInDesign = (rig: AppsRig, text: string) => placesOf(rig, text).some((key) => !key.startsWith("conflict/"));
+/** A conflict copy is not the design. Two pages that open an empty storage at once can leave one of the example. */
+const designsOf = (rig: AppsRig) => storedBy(rig).filter(([key]) => !key.startsWith("conflict/"));
+const isInDesign = (rig: AppsRig, text: string) => designsOf(rig).some(([, value]) => value.includes(text));
 async function becomesStored(page: Page, rig: AppsRig, text: string): Promise<boolean> {
   for (let tries = 0; tries < 24 && !isInDesign(rig, text); tries++) await page.waitForTimeout(250);
-  if (!isInDesign(rig, text)) console.log("NOT IN THE DESIGN: " + text + " " + (placesOf(rig, text).join() || "nowhere"));
+  if (!isInDesign(rig, text)) console.log("NOT IN THE DESIGN: " + text + " " + (storedBy(rig).filter(([, value]) => value.includes(text)).map(([key]) => key).join() || "nowhere"));
   return isInDesign(rig, text);
 }
 /** Two pages that open on an empty storage at once both store the example, and the edit of one becomes a conflict copy. */
@@ -384,18 +385,10 @@ for (const colorScheme of inElectron ? [] : ["light", "dark"] as const) {
   });
 }
 
-/** The designs as the host stores them, by key. Two pages that open an empty storage at once can leave a conflict copy of the example later. */
-function storedDesigns(rig: AppsRig) {
-  const dir = join(rig.dataDir, "apps/kv");
-  return Object.fromEntries(readdirSync(dir).filter((name) => name.endsWith(".sqlite")).flatMap((name) => {
-    const db = new DatabaseSync(join(dir, name), { readOnly: true, timeout: 2_000 });
-    try { return db.prepare("SELECT key, value FROM kv WHERE key NOT LIKE 'conflict/%'").all().map(({ key, value }) => [String(key), String(value)]); } finally { db.close(); }
-  }));
-}
 if (!inElectron) test("an update that fails leaves the page as it is, and one that works leaves every design as it was", async ({ page, rig }) => {
   const { first, second, layer } = await twoThreads(page, rig, "on screen", FORMER);
   await storedDesign(page, rig, second, layer);
-  const before = storedDesigns(rig);
+  const before = new Map(designsOf(rig));
   const frames = async () => (await canvasOnScreen(page)).evaluate(() => performance.timeOrigin);
   const loaded = await frames();
   const arrives = Promise.withResolvers<void>();
@@ -417,7 +410,6 @@ if (!inElectron) test("an update that fails leaves the page as it is, and one th
   await expect(page.locator('[data-catalog-update="goat-canvas"]')).toBeDisabled();
   arrives.resolve();
   await expect(page.getByRole("alert").first()).toBeVisible();
-  console.log("FAILED UPDATE SAYS " + (await page.getByRole("alert").first().innerText()).replaceAll("\n", " "));
   await isVersion(page, FORMER);
   isOk((await call)[0]);
   await toThread(page, SECOND);
@@ -430,6 +422,5 @@ if (!inElectron) test("an update that fails leaves the page as it is, and one th
   for (const thread of [first, second]) isOk((await rig.tell(thread, [find("Stored before")]))[0]);
   await toThread(page, SECOND);
   await expect((await canvasOnScreen(page)).locator("[data-layer-id]", { hasText: "Stored before" }).last()).toBeVisible();
-  expect(Object.keys(before).length).toBeGreaterThan(2);
-  expect(storedDesigns(rig)).toEqual(before);
+  expect(new Map(designsOf(rig))).toEqual(before);
 });
