@@ -16,6 +16,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.secrets.SecretWarningDialog
 import si.goat.mobile.features.threads.ThreadFeedInputIntent
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.detail.ThreadBranchController
@@ -266,6 +267,16 @@ class Beta23ConversationBranchingTest : Beta23BranchingHarness() {
             press("Cancel")
             assertEquals("Cancel asks first", "Use Kotlin 2", controls.edit?.draft?.text)
         }
+    }
+
+    /** Finding a key needs the Rust library, so this shows the warning by itself. */
+    @Test
+    fun theWarningAboutAKeyCanBeCancelled() {
+        val answers = mutableListOf<String>()
+        shown({ SecretWarningDialog(onHide = { answers += "hide" }, onSend = { answers += "send" }, onCancel = { answers += "cancel" }) }) {
+            listOf("Cancel", "Send anyway", "Hide key").forEach { press(it) }
+        }
+        assertEquals(listOf("cancel", "send", "hide"), answers)
     }
 
     @Test

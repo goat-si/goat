@@ -466,5 +466,6 @@ final class Build21NotesPrsIssuesTests: XCTestCase {
         await detailVM.loadAll()
         XCTAssertNotNil(detailVM.detail)
         XCTAssertNotNil(detailVM.actionErrorMessage, "P1 #4: comment load error must be surfaced, not swallowed")
+        XCTAssertFalse(detailVM.hasLoadedComments, "a failed load does not say that there are no comments")
     }
 }

@@ -33,6 +33,8 @@ data class IssuesUiState(
     val commentsPage: Int? = null,
     val hasOlderComments: Boolean = false,
     val isLoadingComments: Boolean = false,
+    /** False until the computer has answered, so that an empty list does not pass for an issue without comments. */
+    val hasLoadedComments: Boolean = false,
     val capabilities: IssueWriteResult.Capabilities? = null,
     val isSubmittingWrite: Boolean = false,
     val bannerMessage: String? = null,
@@ -189,6 +191,7 @@ class IssuesViewModel(
                 detailErrorMessage = null,
                 capabilities = capabilitiesByRef[ref],
                 comments = emptyList(),
+                hasLoadedComments = false,
                 commentsPage = null,
                 hasOlderComments = false,
             )
@@ -210,6 +213,7 @@ class IssuesViewModel(
                     _uiState.update {
                         it.copy(
                             comments = commentsRes.value.items.distinctBy { comment -> comment.id },
+                            hasLoadedComments = true,
                             commentsPage = commentsRes.value.page,
                             hasOlderComments = commentsRes.value.hasOlder,
                         )

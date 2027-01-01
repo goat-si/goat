@@ -9,6 +9,10 @@ extension Build25BotsVoiceTests {
         let look = Build25Look()
         let model = newBot(look)
         await model.loadModels()
+        XCTAssertFalse(model.hasUnsavedText, "a new sheet closes when the computer changes")
+        model.purpose = "Watch the release"
+        XCTAssertTrue(model.hasUnsavedText, "and one with words in it stays")
+        model.purpose = ""
         model.modelChoiceID = "codex::fast-env-1"
         await model.uploadPhoto(Data("p".utf8), unreadable: "")
         let late = try XCTUnwrap(model.makeGenerator())

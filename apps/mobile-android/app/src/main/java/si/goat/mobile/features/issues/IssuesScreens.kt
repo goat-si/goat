@@ -506,7 +506,7 @@ internal fun IssueDetailScreen(
                         }
                     }
                     if (state.comments.isEmpty()) {
-                        item(key = "no-comments") {
+                        if (state.hasLoadedComments) item(key = "no-comments") {
                             Text(
                                 text = IssuesStrings.noComments(locale),
                                 style = MaterialTheme.typography.bodySmall,

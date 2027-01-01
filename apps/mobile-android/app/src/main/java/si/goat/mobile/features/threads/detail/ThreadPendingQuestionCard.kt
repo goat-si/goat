@@ -165,43 +165,21 @@ internal fun ThreadPendingQuestionCard(
                 si.goat.mobile.features.secrets.ComposerSecretScanner.detect(drafts.customAnswer(q.id)).isNotEmpty()
             }
             if (confirmSecretSubmit.value) {
-                val isKo = ComposerCopy.isKorean()
-                androidx.compose.material3.AlertDialog(
-                    onDismissRequest = { confirmSecretSubmit.value = false },
-                    containerColor = colors.card,
-                    titleContentColor = colors.foreground,
-                    textContentColor = colors.foreground,
-                    title = { Text(if (isKo) "답변에 비밀 키가 포함되어 있습니다" else "Secret key detected in answer") },
-                    text = {
-                        Text(
-                            if (isKo) {
-                                "제출하기 전에 감지된 API 키나 토큰을 숨길 수 있습니다."
-                            } else {
-                                "You can remove detected API keys or tokens before submitting."
-                            },
-                        )
-                    },
-                    confirmButton = {
-                        TextButton(onClick = {
-                            request.questions.forEach { q ->
-                                val raw = drafts.customAnswer(q.id)
-                                if (si.goat.mobile.features.secrets.ComposerSecretScanner.detect(raw).isNotEmpty()) {
-                                    onChangeCustomAnswer(q.id, si.goat.mobile.features.secrets.ComposerSecretScanner.redactDetected(raw))
-                                }
+                si.goat.mobile.features.secrets.SecretWarningDialog(
+                    onHide = {
+                        request.questions.forEach { q ->
+                            val raw = drafts.customAnswer(q.id)
+                            if (si.goat.mobile.features.secrets.ComposerSecretScanner.detect(raw).isNotEmpty()) {
+                                onChangeCustomAnswer(q.id, si.goat.mobile.features.secrets.ComposerSecretScanner.redactDetected(raw))
                             }
-                            confirmSecretSubmit.value = false
-                        }) {
-                            Text(if (isKo) "키 숨기기" else "Hide key")
                         }
+                        confirmSecretSubmit.value = false
                     },
-                    dismissButton = {
-                        TextButton(onClick = {
-                            confirmSecretSubmit.value = false
-                            onSubmit()
-                        }) {
-                            Text(if (isKo) "그대로 보내기" else "Send anyway", color = colors.danger)
-                        }
+                    onSend = {
+                        confirmSecretSubmit.value = false
+                        onSubmit()
                     },
+                    onCancel = { confirmSecretSubmit.value = false },
                 )
             }
             PendingActionButton(
@@ -306,20 +284,19 @@ private fun CustomAnswerField(questionId: String, value: String, enabled: Boolea
             minLines = 2,
         )
         if (hasSecret) {
-            val isKo = ComposerCopy.isKorean()
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = if (isKo) "답변에 비밀 키가 포함되어 있습니다." else "Secret key detected in answer.",
+                    text = stringResource(R.string.secret_warning_title),
                     style = PendingNoteStyle,
                     color = GoatTheme.colors.warning,
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    text = if (isKo) "키 숨기기" else "Hide key",
+                    text = stringResource(R.string.secret_warning_hide),
                     style = PendingNoteStyle.copy(fontWeight = FontWeight.Medium),
                     color = GoatTheme.colors.focus,
                     modifier = Modifier

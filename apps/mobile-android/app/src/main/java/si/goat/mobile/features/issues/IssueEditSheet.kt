@@ -82,6 +82,7 @@ internal fun IssueEditForm(editor: IssueEditorState, isSaving: Boolean, locale: 
                 onValueChange = { text -> viewModel.updateEditor { copy(title = text.take(IssueEditorState.MAX_TITLE)) } },
                 label = { Text(IssuesStrings.titleLabel(locale)) },
                 enabled = !isSaving,
+                singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
             if (editor.canEditBody) {
