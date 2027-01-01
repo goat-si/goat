@@ -43,7 +43,15 @@ async fn on_by_default_and_turning_off_persists_false_until_re_enabled() {
     // Default-on issues a goatTurn id and lets calls carrying that goatTurn act as the thread.
     let worker = rig.worker("default-on").await;
     let id = rig.goat_turn(&worker);
+    // A full token that works for the thread ends what was said about a key of Aside.
+    let tokens = rig.host.client_tokens();
+    let key = tokens.create_aside_key(Some("u0")).unwrap();
+    assert!(tokens.sign_in(&key.token).is_some() && tokens.revoke(&key.summary.id).unwrap());
+    tokens.forget_refused(Some("u0"), "aside");
+    assert!(tokens.is_aside_key_refused(Some("u0")));
     rig.reports(&token, &id, "default-on").await;
+    tokens.forget_refused(Some("u0"), "aside");
+    assert!(!tokens.is_aside_key_refused(Some("u0")));
     assert_eq!(rig.reported(&worker).as_deref(), Some("default-on"));
 
     // Turning off via Settings persists "false", stops sharing immediately, and new turns get no goatTurn.

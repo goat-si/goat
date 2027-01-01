@@ -3,6 +3,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use goat2_engine_api::aside_skills::named_account;
 use goat2_secret_redaction::{redact_diagnostic, redact_exact_needles, replacement};
 use serde::Deserialize;
 
@@ -192,7 +193,7 @@ impl AsideAcpConfig {
     /// The account the CLI is told to use. None beside a token, which names its own account: the CLI
     /// refuses the two together. A person may write U1 for u1, and the CLI is known to take the number alone.
     pub fn account_selector(&self) -> Option<&str> {
-        let account = self.account.as_deref().map(str::trim);
+        let account = named_account(self.account.as_deref());
         let account = account.filter(|_| self.active_token().is_none())?;
         let number = account.strip_prefix('U');
         let number = number.filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
@@ -208,7 +209,7 @@ impl AsideAcpConfig {
 
     /// Names the account and profile in the recovery journal.
     pub fn profile_key(&self) -> String {
-        let acct = self.account.as_deref().unwrap_or("default");
+        let acct = named_account(self.account.as_deref()).unwrap_or("default");
         match self.profile.as_deref() {
             Some(prof) => format!("{acct}__{prof}"),
             None => acct.to_owned(),

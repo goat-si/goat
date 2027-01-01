@@ -47,6 +47,7 @@
   "providers.aside.goatTools.keyEndsSoon": "Der Schlüssel, den Aside für dieses GOAT nutzt, läuft bald ab. Erstelle einen neuen und trage ihn in Aside beim Eintrag von GOAT ein. Bis dahin gilt der alte.",
   "providers.aside.goatTools.keyInUse": "Aside hat den Schlüssel dieses Kontos für dieses GOAT benutzt. Hat der Agent trotzdem keine GOAT-Tools, steht der Eintrag vielleicht in einem anderen Aside-Konto.",
   "providers.aside.goatTools.keyNoAccount": "Schlüssel ohne Aside-Konto",
+  "providers.aside.goatTools.keyOldToken": "Schlüssel aus einer früheren API-Token-Einrichtung ({provider})",
   "providers.aside.goatTools.keyOther": "Schlüssel für das Aside-Konto {account}",
   "providers.aside.goatTools.keyRefused": "Der Schlüssel, den Aside für dieses GOAT benutzt hat, gilt nicht mehr. Wenn er noch in GOATs Eintrag in Aside steht, erstelle einen neuen und trage ihn dort ein.",
   "providers.aside.goatTools.keyUnused": "Erstellt am {made}, noch nicht genutzt",

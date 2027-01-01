@@ -26,6 +26,13 @@ impl McpSurface {
             {
                 AsideTurnMatch::NotAllowed
             }
+            AsideTurnMatch::Thread(grant) => {
+                let provider = grant.provider_instance_id.as_deref();
+                if let Some(provider) = provider.filter(|_| !client.is_aside_connection()) {
+                    self.client_tokens().note_full_token_turn(provider);
+                }
+                AsideTurnMatch::Thread(grant)
+            }
             named => named,
         }
     }

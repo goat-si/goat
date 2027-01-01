@@ -278,6 +278,10 @@ fn an_account_of_another_shape_stops_no_token() {
         assert!(signs_in(&store, &full) && signs_in(&store, &aside));
         assert_eq!(store.aside_keys()[0].account, None);
     }
+    // Only a key of Aside ends with the first use of another one.
+    let id = full.summary.id.as_str().into();
+    change_last(&store, |aside| aside.replaces = Some(id));
+    assert!(store.sign_in(&aside.token).is_some() && signs_in(&store, &full));
 }
 
 /// What happens to the key of one Aside account changes nothing for another, whichever came first.

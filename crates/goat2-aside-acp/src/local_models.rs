@@ -630,10 +630,7 @@ pub fn load_local_models(config: &AsideAcpConfig) -> LocalAsideModels {
 
 /// The name of the account's folder below <home>/u.
 pub(crate) fn account_folder(home: &Path, selector: Option<&str>) -> Option<String> {
-    let selected = selector
-        .map(str::trim)
-        .filter(|account| !account.is_empty() && *account != "default");
-    let id = match selected {
+    let id = match goat2_engine_api::aside_skills::named_account(selector) {
         Some(account) => goat2_engine_api::aside_skills::selected_account_id(account)?,
         None => read_metadata::<AccountsFile>(home, &["accounts.json"])
             .and_then(|file| file.current_account_id)
