@@ -797,6 +797,15 @@ final class Build20NotesPrsArtifactsGitTests: XCTestCase {
         ]
         await vm.refreshOnReturn(client: client, outbox: outbox)
         XCTAssertEqual(vm.rows.map(\.path), ["brand-new.md"], "S1-P0-6: deleted note must disappear on return")
+
+        // Only a hub that answered has no notes.
+        client.currentFeedNotes = []
+        await vm.refreshOnReturn(client: client, outbox: outbox)
+        XCTAssertTrue(vm.rows.isEmpty && vm.hasAnswer)
+        vm.hubs = [NotesHubOption(id: "studio", label: "Studio", isConnected: false, canEdit: false)]
+        await vm.refreshOnReturn(client: client, outbox: outbox)
+        XCTAssertTrue(vm.rows.isEmpty)
+        XCTAssertFalse(vm.hasAnswer)
     }
 
     func testBuild19LiveQAAccessStatesPreventFalseReadOnlyBannerOnEmptyNotes() async throws {

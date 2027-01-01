@@ -463,6 +463,8 @@ dialogs with a text field.
 - **Memory history, both:** a filter that hides everything says "No results". On Android nothing is claimed before the first answer or after a failed load.
   Another filter clears the list at once, so a failed load no longer leaves the runs of the filter before. It loads again when the computer is back. iOS
   reads the history with the whole page, so it has no such state.
+- **Notes, iOS:** "No notes yet" showed for a hub that is offline and after a failed load. It now needs an answer of the hub, as on Android. Found on the
+  simulator.
 - **Account ID, Android:** its two buttons are 48dp. They were 36dp.
 - Left alone: raising the budget of a cloud agent, where Done on the keyboard should not agree to spend money.
 - Checked and fine: the other "none yet" texts that were read, and Android has no text set under 12sp.
