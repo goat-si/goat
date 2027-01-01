@@ -422,6 +422,7 @@ async fn a_silent_remote_control_hands_over_to_the_cli_within_seventeen_seconds(
 async fn an_aside_without_goat_tools_is_noticed_once_and_never_inside_an_answer() {
     for (is_late, printed, state, exit, at, next) in [
         (false, "missing", json!("missing"), 0, Some(0), None),
+        // The look that came too late is told in the next turn, without waiting for another one.
         (true, "off", json!("off"), 0, None, Some(0)),
         // A turn that fails has told it too.
         (false, "no_tools", json!("no_tools"), 1, Some(0), None),
@@ -432,7 +433,7 @@ async fn an_aside_without_goat_tools_is_noticed_once_and_never_inside_an_answer(
         // The look and the answer wait for each other, so that a slow computer keeps their order.
         let script = format!(
             "cd '{}'; after() {{ until [ -e $1 ]; do sleep 0.02; done; sleep 0.3; }}
-            case $1 in repl) case $* in *127.0.0.1:2/mcp*) if {is_late} && [ ! -e again ]; then after begun; fi; echo '{printed}'; touch looked ;; esac ;;
+            case $1 in repl) case $* in *127.0.0.1:2/mcp*) if {is_late} && [ ! -e again ]; then after begun; fi; [ -e slow ] && sleep 9; echo '{printed}'; touch looked ;; esac ;;
             exec|session) echo 'created new session: ses_1' >&2
             if {is_late} && [ ! -e again ]; then printf 'The first '; touch begun; after looked; else after looked; printf 'The first '; fi
             sleep 0.1; printf 'half.'; exit {exit} ;; esac",
@@ -460,13 +461,18 @@ async fn an_aside_without_goat_tools_is_noticed_once_and_never_inside_an_answer(
         assert_eq!(place(first), at, "{state}");
         let found = goat2_aside_acp::goat_tools::check(&cfg).await;
         assert_eq!(json!(found), state);
-        client.shutdown().await;
         std::fs::write(dir.path().join("again"), "").expect("again");
+        if is_late {
+            std::fs::write(dir.path().join("slow"), "").expect("slow");
+            let same = client.call("session/prompt", prompt.clone()).await.1;
+            assert_eq!(place(same), next, "{state}");
+        }
+        client.shutdown().await;
         let mut client = TestClient::start(cfg);
         let load = json!({"sessionId": session, "cwd": "", "mcpServers": []});
         client.call("session/resume", load).await;
         let second = client.call("session/prompt", prompt).await.1;
-        assert_eq!(place(second), next, "{state}");
+        assert_eq!(place(second), None, "{state}");
         client.shutdown().await;
     }
 }

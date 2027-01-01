@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 mod client_token_store;
 
 #[cfg(test)]
-#[path = "client_tokens_tests.rs"]
+#[path = "client_token_store_tests.rs"]
 mod tests;
 
 pub use client_token_store::ClientTokenStore;
@@ -303,6 +303,9 @@ pub struct ClientTokenSummary {
     pub last_used_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revoked_at: Option<String>,
+    /// The Aside account a key of Aside was made for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 /// Result returned once on token creation, carrying the raw bearer token.

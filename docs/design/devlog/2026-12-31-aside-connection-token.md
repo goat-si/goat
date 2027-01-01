@@ -17,7 +17,7 @@ can do nothing but that.
    when it commits. This holds for full-access tokens too. An approval is not waited for inside a call: the agent calls again after
    the answer, and that call is checked as a new one.
 6. Other machines and child threads go the normal way of the thread. The token is not passed on.
-7. The command line lists and revokes the kind and cannot make one. Nothing makes one yet. The button in Settings will.
+7. The command line lists and revokes the kind and cannot make one. The button in Settings does (2026-12-31-aside-goat-tools-connection.md).
 8. Full-access tokens work as before.
 9. One function answers which turn a call belongs to (aside_turn_grant), so another proof can replace the ID there.
 

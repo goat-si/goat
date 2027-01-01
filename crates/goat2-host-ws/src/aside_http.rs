@@ -11,7 +11,7 @@
 //!   `X-Content-Type-Options: nosniff`, and Origin-matched CORS headers.
 //! - Never returns `apiToken`, raw emails, userIds, or unredacted profile paths.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -24,13 +24,13 @@ use axum::routing::{get, post};
 use goat2_aside_acp::config::{AsideAcpConfig, DEFAULT_ASIDE_API_URL};
 use goat2_aside_acp::errors::AsideError;
 use goat2_aside_acp::ext::{self, RevokeFolderGrantRequest};
-use goat2_aside_acp::goat_tools;
-use goat2_engine_api::verbatim::simplify_verbatim;
+use goat2_aside_acp::goat_tools::{self, Account};
 use goat2_host_engines::providers::aside_config::{
     AsideConfigError, ResolvedAsideInstance, resolve_aside_instance,
 };
+use goat2_host_kit::auth::ClientTokenStore;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::account_http::json_response;
 use crate::api::WsHost;
@@ -48,6 +48,9 @@ const LOCAL_REVOKE_BUDGET: Duration = Duration::from_secs(15);
 
 const PATH_DIAGNOSTICS: &str = "/api/providers/aside/diagnostics";
 const PATH_GOAT_TOOLS: &str = "/api/providers/aside/goat-tools";
+/// Only for the window of this computer, never for another machine.
+const PATH_GOAT_TOOLS_KEY: &str = "/api/providers/aside/goat-tools/key";
+const PATH_SHOW_ASIDE: &str = "/api/providers/aside/goat-tools/show-aside";
 const PATH_REVOKE_GRANT: &str = "/api/providers/aside/folder-grants/revoke";
 
 static REVOKE_LOCK: LazyLock<tokio::sync::Mutex<()>> =
@@ -112,17 +115,28 @@ pub fn peer_router(host: Arc<dyn WsHost>, data_dir: PathBuf) -> Router {
 }
 
 fn build_router(state: AsideHttpState) -> Router {
-    Router::new()
+    let own = Router::new()
         .route(
-            PATH_DIAGNOSTICS,
-            get(get_diagnostics).options(preflight_get),
+            PATH_GOAT_TOOLS_KEY,
+            post(post_goat_tools_key)
+                .delete(delete_goat_tools_key)
+                .options(preflight_key),
         )
-        .route(PATH_GOAT_TOOLS, get(get_goat_tools).options(preflight_get))
         .route(
-            PATH_REVOKE_GRANT,
-            post(post_revoke_grant).options(preflight_post),
-        )
-        .with_state(state)
+            PATH_SHOW_ASIDE,
+            post(post_show_aside).options(preflight_post),
+        );
+    let own = if state.is_peer { Router::new() } else { own };
+    own.route(
+        PATH_DIAGNOSTICS,
+        get(get_diagnostics).options(preflight_get),
+    )
+    .route(PATH_GOAT_TOOLS, get(get_goat_tools).options(preflight_get))
+    .route(
+        PATH_REVOKE_GRANT,
+        post(post_revoke_grant).options(preflight_post),
+    )
+    .with_state(state)
 }
 
 async fn preflight_get(State(state): State<AsideHttpState>, headers: HeaderMap) -> Response {
@@ -141,6 +155,11 @@ async fn preflight_post(State(state): State<AsideHttpState>, headers: HeaderMap)
         "POST, OPTIONS",
         "Authorization, Content-Type",
     )
+}
+
+async fn preflight_key(State(state): State<AsideHttpState>, headers: HeaderMap) -> Response {
+    let methods = "POST, DELETE, OPTIONS";
+    preflight(&state, &headers, methods, "Authorization, Content-Type")
 }
 
 const PEER_POLICY: PeerPolicy<'static> = PeerPolicy {
@@ -312,29 +331,31 @@ async fn get_diagnostics(
     ))
 }
 
-/// What a person runs on this computer to make a key for this GOAT, in PowerShell on Windows and in any shell elsewhere.
-fn key_command(program: &Path, data_dir: &Path, windows: bool) -> String {
-    let quoted = |path: &Path| {
-        let mut path = path.to_string_lossy().into_owned();
-        if windows {
-            path = simplify_verbatim(&path).unwrap_or(path);
-            // PowerShell takes the curly ones for quotes too.
-            for quote in ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'] {
-                path = path.replace(quote, &format!("{quote}{quote}"));
-            }
-        } else {
-            path = path.replace('\'', r"'\''");
-        }
-        format!("'{path}'")
-    };
-    let (run, program, data_dir) = (
-        if windows { "& " } else { "" },
-        quoted(program),
-        quoted(data_dir),
-    );
-    format!(
-        "{run}{program} auth client create --label Aside --mode full-access --data-dir {data_dir}"
-    )
+/// The account a key is made for. An API token names its own account and nobody tells GOAT which, so the provider itself
+/// stands for it.
+async fn key_account(cfg: &AsideAcpConfig, instance_id: &str) -> Option<Account> {
+    if cfg.active_token().is_none() {
+        return goat_tools::account(cfg).await;
+    }
+    Some(Account {
+        id: format!("provider:{instance_id}"),
+        name: None,
+    })
+}
+
+/// What a look found, together with what GOAT knows about the keys of the account.
+fn tools_state(found: Value, account: Option<&str>, tokens: Option<&ClientTokenStore>) -> Value {
+    // Without the account nobody can tell whether its key still counts.
+    if account.is_none() {
+        return Value::Null;
+    }
+    // Aside keeps its last list of tools, so its entry alone does not show this.
+    if matches!(found.as_str(), Some("connected" | "no_tools"))
+        && tokens.is_some_and(|tokens| tokens.is_aside_key_refused(account))
+    {
+        return json!("key_refused");
+    }
+    found
 }
 
 async fn get_goat_tools(
@@ -344,24 +365,111 @@ async fn get_goat_tools(
 ) -> HttpAnswer {
     let named = aside_config(&state, &headers, raw_query.as_deref(), PATH_GOAT_TOOLS).await;
     let (instance_id, cfg) = named?;
-    let found = goat_tools::check(&cfg).await;
-    // Another GOAT on this computer may own the goat2 of the PATH.
-    let program = goat2_engine_api::process::current_exe_dir()
-        .map(|dir| dir.join(format!("goat2{}", std::env::consts::EXE_SUFFIX)))
-        .filter(|program| program.is_file())
-        .unwrap_or_else(|| "goat2".into());
+    let (found, account) = tokio::join!(goat_tools::check(&cfg), key_account(&cfg, &instance_id));
+    let account_id = account.as_ref().map(|account| account.id.as_str());
+    let found = match goat_tools::has_wrong_account(&cfg) {
+        true => json!("wrong_account"),
+        false => tools_state(json!(found), account_id, state.host.client_tokens()),
+    };
+    let body = json!({
+        "instanceId": instance_id,
+        "state": found,
+        "address": cfg.goat_mcp_url,
+        "canShow": goat_tools::CAN_SHOW_APP,
+        "account": account.and_then(|account| account.name),
+    });
     Ok(finish_no_store(
         &state,
         &headers,
-        json_response(
-            StatusCode::OK,
-            json!({
-                "instanceId": instance_id,
-                "state": found,
-                "address": cfg.goat_mcp_url,
-                "keyCommand": key_command(&program, &state.data_dir, cfg!(windows)),
-            }),
-        ),
+        json_response(StatusCode::OK, body),
+    ))
+}
+
+/// The settings for a step that only this computer's own window may take.
+async fn own_config(
+    state: &AsideHttpState,
+    headers: &HeaderMap,
+    raw_query: Option<&str>,
+) -> Result<AsideAcpConfig, Refused> {
+    check_bearer_auth(state, headers)?;
+    let refuse = |why| {
+        let status = StatusCode::FORBIDDEN;
+        Refused::from(error_json(state, headers, status, "not_this_computer", why))
+    };
+    let elsewhere = "Connect GOAT's tools on the computer where this GOAT and Aside run.";
+    if !matches!(extract_remote_machine(&*state.host, raw_query), Ok(None)) {
+        return Err(refuse(elsewhere));
+    }
+    let (_, cfg) = aside_config(state, headers, raw_query, PATH_GOAT_TOOLS).await?;
+    match goat_tools::app_open(&cfg).await {
+        None => Err(refuse(elsewhere)),
+        Some(Ok(())) => Ok(cfg),
+        Some(Err(error)) => {
+            let (status, code) = map_aside_err(&error);
+            Err(error_json(state, headers, status, code, &error.to_string()).into())
+        }
+    }
+}
+
+/// Makes the key for Aside's entry. It is in this one answer and nowhere else.
+async fn post_goat_tools_key(
+    State(state): State<AsideHttpState>,
+    RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
+) -> HttpAnswer {
+    let cfg = own_config(&state, &headers, raw_query.as_deref()).await?;
+    let account = key_account(&cfg, &query_instance_id(raw_query.as_deref())).await;
+    // A key that belongs to no account would never end with the others of its account.
+    let made = (state.host.client_tokens().zip(account.as_ref()))
+        .map(|(tokens, account)| tokens.create_aside_key(Some(&account.id)));
+    let Some(Ok(made)) = made else {
+        let (status, why) = (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "GOAT could not save a key for Aside.",
+        );
+        return Ok(error_json(&state, &headers, status, "key_not_made", why));
+    };
+    let body = json!({ "id": made.summary.id, "key": made.token, "address": cfg.goat_mcp_url });
+    Ok(finish_no_store(
+        &state,
+        &headers,
+        json_response(StatusCode::OK, body),
+    ))
+}
+
+/// Ends a key nobody used yet. No other key can be named here.
+async fn delete_goat_tools_key(
+    State(state): State<AsideHttpState>,
+    RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
+) -> HttpAnswer {
+    check_bearer_auth(&state, &headers)?;
+    let query = raw_query.unwrap_or_default();
+    let id = url::form_urlencoded::parse(query.as_bytes()).find(|(name, _)| name == "id");
+    let (mut is_ended, mut is_used) = (false, false);
+    if let (Some(tokens), Some((_, id))) = (state.host.client_tokens(), id) {
+        is_ended = tokens.cancel_aside_key(&id).unwrap_or(false);
+        is_used = !is_ended && tokens.aside_keys().iter().any(|key| key.id == id);
+    }
+    let body = json!({ "revoked": is_ended, "used": is_used });
+    Ok(finish_no_store(
+        &state,
+        &headers,
+        json_response(StatusCode::OK, body),
+    ))
+}
+
+async fn post_show_aside(
+    State(state): State<AsideHttpState>,
+    RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
+) -> HttpAnswer {
+    let _open = own_config(&state, &headers, raw_query.as_deref()).await?;
+    let body = json!({ "shown": goat_tools::show_app().await });
+    Ok(finish_no_store(
+        &state,
+        &headers,
+        json_response(StatusCode::OK, body),
     ))
 }
 

@@ -427,11 +427,15 @@ describe("Aside diagnostics & folder grants panel", () => {
     expect(container.querySelector('[data-aside-folder-grant="/Users/dev/docs"]')).not.toBeNull();
   });
 
-  it("shows token guidance without an apiToken, and that Aside lacks GOAT's tools", async () => {
+  it("shows token guidance without an apiToken, and connects GOAT's tools without showing the key", async () => {
+    const goatTools = { state: "missing", id: "k1", key: "goat_mcp_secret", address: "http://127.0.0.1:4242/mcp", canShow: true, used: true };
     serveAside(
       () => report({ grantsAvailable: false }, { hasApiToken: false, onThisMachine: true, preferredTransport: "cli_fallback" }),
-      { state: "missing", address: "http://127.0.0.1:4242/mcp", keyCommand: "'/A b/goat2' auth client create" },
+      goatTools,
     );
+    const clipboard = { text: "", writeText: async (text: string) => void (clipboard.text = text), readText: async () => clipboard.text };
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard }));
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
 
     const config: string[] = [];
     const { container } = view.mount(
@@ -441,9 +445,29 @@ describe("Aside diagnostics & folder grants panel", () => {
       </>,
     );
     await act(async () => {});
-    const goatTools = container.querySelector('section[aria-label="GOAT tools in Aside"]');
-    expect(goatTools?.textContent).toContain("In the MCP settings of Aside, add the address http://127.0.0.1:4242/mcp.For the key");
-    expect(goatTools?.querySelector("code")?.textContent).toBe("'/A b/goat2' auth client create");
+    const section = () => container.querySelector('section[aria-label="GOAT tools in Aside"]');
+    const press = async (label: string) => {
+      const button = [...(section()?.querySelectorAll("button") ?? [])].find((b) => (b.getAttribute("aria-label") ?? b.textContent) === label);
+      await act(async () => button?.click());
+    };
+    expect(section()?.textContent).toContain("Aside has no entry for this GOAT");
+    await press("Connect GOAT tools");
+    const lines = [...(section()?.querySelectorAll("code") ?? [])].map((line) => line.textContent);
+    expect(lines).toEqual(["goat", goatTools.address, "Authorization=Bearer ••••••••"]);
+    expect(container.textContent).not.toContain(goatTools.key);
+    await press("Copy: HTTP headers");
+    expect(clipboard.text).toBe("Authorization=Bearer goat_mcp_secret");
+    await press("Cancel");
+    expect(section()?.textContent).toContain("Aside already uses this key");
+    expect(section()?.querySelector("code")).toBeNull();
+    await press("Connect GOAT tools");
+    goatTools.state = "connected";
+    await act(async () => vi.advanceTimersByTime(3_000));
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(section()?.textContent).toContain("Connected. The tools are there from your next message.");
+    expect(clipboard.text).toBe("");
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
 
     await toggleDiagnostics(container);
     expect(container.textContent).toContain("Local CLI");

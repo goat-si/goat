@@ -3,6 +3,8 @@
 
 use std::time::{Duration, Instant};
 
+use goat2_engine_api::aside_skills::selected_account_id;
+use goat2_engine_api::spawn_guard::NoConsoleWindow as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -10,21 +12,23 @@ use url::Url;
 
 use crate::cli;
 use crate::config::AsideAcpConfig;
+use crate::errors::AsideError;
 use crate::server::ServerContext;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
-/// How long a found entry counts without another look.
+/// How long a look counts. A found problem counts until a thread was told, so one look too late is said in the next turn.
 const FOUND_FOR: Duration = Duration::from_secs(600);
 
 /// Compares the entries with GOAT's address and prints one state. Nothing of another server leaves Aside: its address
 /// may hold a secret.
 const FIND_ENTRY: &str = r"const goat = new URL('GOAT_ADDRESS');
 const mcp = aside.settings.get('mcp') ?? {};
-const states = Object.entries(mcp.servers ?? {}).map(([name, { enabled, url }]) => {
+const states = Object.entries(mcp.servers ?? {}).map(([name, entry]) => {
+  const { enabled, url } = entry ?? {};
   if (!URL.canParse(url)) return '';
   const to = new URL(url);
   const on = enabled !== false;
-  const lists = (mcp.inventories?.[name]?.tools ?? []).some((tool) => (tool.name ?? tool) === 'goat_call');
+  const lists = [].concat(mcp.inventories?.[name]?.tools ?? []).some((tool) => (tool?.name ?? tool) === 'goat_call');
   const host = to.hostname.replace('localhost', '127.0.0.1');
   const here = to.protocol === goat.protocol && [goat.hostname, '[::1]'].includes(host);
   const exact = here && host === goat.hostname && to.pathname === goat.pathname;
@@ -67,19 +71,91 @@ pub async fn check(cfg: &AsideAcpConfig) -> Option<GoatTools> {
     tokio::time::timeout(TIMEOUT, ask).await.ok().flatten()
 }
 
-/// What a thread that was not told yet has to hear about its agent's GOAT tools.
-pub(crate) async fn look(ctx: &ServerContext, session_id: &str) -> Option<Value> {
-    let found = |at: Instant| at.elapsed() < FOUND_FOR;
-    if ctx.goat_tools_found.lock().await.is_some_and(found)
-        || (ctx.sessions.lock().await.get(session_id)).is_none_or(|live| live.told_goat_tools)
-    {
+/// An error when Aside is closed or GOAT cannot tell. None when the settings name an Aside of another machine.
+pub async fn app_open(cfg: &AsideAcpConfig) -> Option<Result<(), AsideError>> {
+    if !cfg.on_this_machine() {
         return None;
     }
-    let (title, description) = match check(&ctx.config).await? {
-        GoatTools::Connected => {
-            *ctx.goat_tools_found.lock().await = Some(Instant::now());
-            return None;
+    Some(crate::status::app_open(cfg).await)
+}
+
+/// One account of Aside on this computer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    /// The number the CLI gives it, such as u1. Its settings, and so its MCP servers, go by that number, whoever is signed in.
+    pub id: String,
+    /// What a person reads.
+    pub name: Option<String>,
+}
+
+/// Whether the settings name the account by a word. The CLI takes only a number, such as 1 or u1, and refuses every command then.
+pub fn has_wrong_account(cfg: &AsideAcpConfig) -> bool {
+    (cfg.account_selector()).is_some_and(|name| selected_account_id(name).is_none())
+}
+
+/// The id of [account], without a question to the CLI when the settings name the number.
+pub async fn account_id(cfg: &AsideAcpConfig) -> Option<String> {
+    match cfg.account_selector().and_then(selected_account_id) {
+        Some(number) => Some(format!("u{number}")),
+        None => account(cfg).await.map(|account| account.id),
+    }
+}
+
+/// The account whose settings [check] looks at. None beside an API token, which names its own account, and when the CLI does
+/// not say it. Call it only while the app runs.
+pub async fn account(cfg: &AsideAcpConfig) -> Option<Account> {
+    if !cfg.on_this_machine() || cfg.active_token().is_some() || has_wrong_account(cfg) {
+        return None;
+    }
+    let selected = cfg.account_selector().and_then(selected_account_id);
+    let asked = tokio::time::timeout(TIMEOUT, cli::list_accounts(cfg)).await;
+    let accounts = asked.ok().and_then(Result::ok).unwrap_or_default();
+    let found = accounts.into_iter().find(|account| match selected {
+        Some(id) => selected_account_id(&account.selector) == Some(id),
+        None => account.active,
+    });
+    let id = selected.or_else(|| selected_account_id(&found.as_ref()?.selector))?;
+    let id = format!("u{id}");
+    let label = found.map(|account| account.label);
+    let name = match label.filter(|label| *label != id) {
+        Some(label) => format!("{label} ({id})"),
+        None => id.clone(),
+    };
+    let name = Some(name);
+    Some(Account { id, name })
+}
+
+/// Whether [show_app] can do anything here.
+pub const CAN_SHOW_APP: bool = cfg!(target_os = "macos");
+
+/// Brings the running Aside to the front. Ask [app_open] before, because this opens a closed one.
+pub async fn show_app() -> bool {
+    let mut open = tokio::process::Command::new("/usr/bin/open");
+    open.args(["-a", "Aside"]).kill_on_drop(true);
+    open.no_console_window();
+    let Ok(mut child) = goat2_engine_api::spawn_guard::spawn_locked(|| open.spawn()) else {
+        return false;
+    };
+    let ended = tokio::time::timeout(TIMEOUT, child.wait()).await;
+    ended.is_ok_and(|status| status.is_ok_and(|status| status.success()))
+}
+
+/// What a thread that was not told yet has to hear about its agent's GOAT tools.
+pub(crate) async fn look(ctx: &ServerContext, session_id: &str) -> Option<Value> {
+    if (ctx.sessions.lock().await.get(session_id)).is_none_or(|live| live.told_goat_tools) {
+        return None;
+    }
+    let kept = *ctx.goat_tools_found.lock().await;
+    let state = match kept {
+        Some((at, state)) if at.elapsed() < FOUND_FOR => state,
+        _ => {
+            let state = check(&ctx.config).await?;
+            *ctx.goat_tools_found.lock().await = Some((Instant::now(), state));
+            state
         }
+    };
+    let (title, description) = match state {
+        GoatTools::Connected => return None,
         GoatTools::Missing => (
             "Aside has no entry for this GOAT, so this agent cannot use its tools. Settings > Providers > Aside says how to add it.",
             "The tools are there from the first message after that.",
@@ -118,6 +194,8 @@ pub(crate) async fn tell(ctx: &ServerContext, session_id: &str, notice: &Mutex<O
     if let Some(live) = ctx.sessions.lock().await.get_mut(session_id) {
         live.told_goat_tools = true;
     }
+    // The person may add the entry now.
+    *ctx.goat_tools_found.lock().await = None;
     // A turn that fails saves nothing else.
     let _ = ctx.persist_session(session_id).await;
     ctx.send_session_update(session_id, notice);

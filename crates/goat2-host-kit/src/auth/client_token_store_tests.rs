@@ -3,8 +3,18 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 
-use super::client_token_store::{ClientTokensFile, inspect_tokens_file, write_tokens_file_atomic};
+use super::client_token_store::{
+    ClientTokensFile, StoredClientToken, inspect_tokens_file, write_tokens_file_atomic,
+};
 use super::*;
+
+const ASIDE: Option<ClientTokenMode> = Some(ClientTokenMode::AsideConnection);
+
+fn open() -> (tempfile::TempDir, ClientTokenStore) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ClientTokenStore::new(dir.path());
+    (dir, store)
+}
 
 /// A token without scopes of its own.
 fn create(
@@ -23,11 +33,24 @@ fn create(
     store.create(request).unwrap()
 }
 
+/// Whether a token signs in, which has to be the same as whether it is active.
+fn signs_in(store: &ClientTokenStore, created: &CreatedClientToken) -> bool {
+    let is_active = store.is_active(&created.summary.id);
+    assert_eq!(store.verify(&created.token).is_some(), is_active);
+    is_active
+}
+
+/// Changes the last token in the file, whose permissions stay 0600.
+fn change_last(store: &ClientTokenStore, change: impl FnOnce(&mut StoredClientToken)) {
+    let saved = fs::read(store.tokens_path()).unwrap();
+    let mut file: ClientTokensFile = serde_json::from_slice(&saved).unwrap();
+    change(file.tokens.last_mut().unwrap());
+    write_tokens_file_atomic(store.tokens_path(), &file).unwrap();
+}
+
 #[test]
 fn create_verify_and_defaults() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = ClientTokenStore::new(dir.path());
-
+    let (_dir, store) = open();
     let created = create(&store, "  Claude Desktop  ", None, None);
 
     assert!(created.token.starts_with(CLIENT_TOKEN_PREFIX));
@@ -36,22 +59,15 @@ fn create_verify_and_defaults() {
     assert_eq!(created.summary.mode, ClientTokenMode::ApprovalRequired);
     assert_eq!(
         created.summary.scopes,
-        vec![
-            SCOPE_ORCHESTRATION_READ.to_owned(),
-            SCOPE_ORCHESTRATION_OPERATE.to_owned(),
-        ]
+        [SCOPE_ORCHESTRATION_READ, SCOPE_ORCHESTRATION_OPERATE]
     );
     assert!(created.summary.revoked_at.is_none());
     assert!(created.summary.last_used_at.is_none());
 
     // Default expiry is ~90 days.
-    let created_dt = DateTime::parse_from_rfc3339(&created.summary.created_at)
-        .unwrap()
-        .with_timezone(&Utc);
-    let expires_dt = DateTime::parse_from_rfc3339(created.summary.expires_at.as_ref().unwrap())
-        .unwrap()
-        .with_timezone(&Utc);
-    let diff_secs = (expires_dt - created_dt).num_seconds();
+    let time = |text: &str| DateTime::parse_from_rfc3339(text).unwrap();
+    let expires_at = time(created.summary.expires_at.as_ref().unwrap());
+    let diff_secs = (expires_at - time(&created.summary.created_at)).num_seconds();
     assert_eq!(diff_secs, (DEFAULT_CLIENT_TOKEN_TTL_DAYS * 86_400) as i64);
 
     let grant = store.verify(&created.token).expect("valid token verifies");
@@ -69,20 +85,15 @@ fn create_verify_and_defaults() {
     assert!(store.is_active(&created.summary.id));
 
     // Unknown / malformed tokens fail closed.
-    assert!(store.verify("not-a-goat-token").is_none());
-    assert!(store.verify("goat_mcp_wrongtokenvalue").is_none());
-    assert!(
-        store
-            .verify(&format!("{CLIENT_TOKEN_PREFIX}{}", "a".repeat(300)))
-            .is_none()
-    );
+    let long = format!("{CLIENT_TOKEN_PREFIX}{}", "a".repeat(300));
+    for wrong in ["not-a-goat-token", "goat_mcp_wrongtokenvalue", &long] {
+        assert!(store.verify(wrong).is_none());
+    }
 }
 
 #[test]
 fn list_never_exposes_token_salt_or_hash() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = ClientTokenStore::new(dir.path());
-
+    let (_dir, store) = open();
     let created = create(
         &store,
         "Audit Client",
@@ -97,35 +108,30 @@ fn list_never_exposes_token_salt_or_hash() {
     let stored_hash = disk_val["tokens"][0]["tokenHash"].as_str().unwrap();
 
     let listed = store.list().unwrap();
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].id, created.summary.id);
-    assert_eq!(listed[0].label, "Audit Client");
-    assert_eq!(listed[0].mode, ClientTokenMode::ReadOnly);
-    assert_eq!(listed[0].created_at, created.summary.created_at);
-    assert_eq!(listed[0].expires_at, created.summary.expires_at);
+    assert_eq!(listed, [created.summary]);
     assert_eq!(listed[0].last_used_at, None);
-
     let listed_json = serde_json::to_string(&listed).unwrap();
-    assert!(!listed_json.contains(&created.token));
-    assert!(!listed_json.contains(stored_salt));
-    assert!(!listed_json.contains(stored_hash));
-    assert!(!listed_json.contains("tokenHash"));
-    assert!(!listed_json.contains("salt"));
+    for secret in [
+        &created.token,
+        stored_salt,
+        stored_hash,
+        "tokenHash",
+        "salt",
+    ] {
+        assert!(!listed_json.contains(secret));
+    }
 }
 
 #[test]
 fn revoke_invalidates_token_and_is_idempotent() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = ClientTokenStore::new(dir.path());
-
+    let (_dir, store) = open();
     let created = create(&store, "Revocable", None, None);
 
     assert!(store.verify(&created.token).is_some());
     assert_eq!(store.list().unwrap().len(), 1);
 
     assert!(store.revoke(&created.summary.id).unwrap());
-    assert!(store.verify(&created.token).is_none());
-    assert!(!store.is_active(&created.summary.id));
+    assert!(!signs_in(&store, &created));
     assert!(store.list().unwrap().is_empty());
 
     // Second revoke returns Ok(false).
@@ -135,19 +141,13 @@ fn revoke_invalidates_token_and_is_idempotent() {
 
 #[test]
 fn expired_token_fails_verify_and_disappears_from_list() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = ClientTokenStore::new(dir.path());
-
+    let (_dir, store) = open();
     let created = create(&store, "Expiring", None, Some(60));
 
-    // Rewrite expiresAt to the past using an atomic replacement so file permissions stay 0600.
-    let mut parsed: ClientTokensFile =
-        serde_json::from_slice(&fs::read(store.tokens_path()).unwrap()).unwrap();
-    parsed.tokens[0].expires_at = Some("2020-01-01T00:00:00.000Z".to_owned());
-    write_tokens_file_atomic(store.tokens_path(), &parsed).unwrap();
+    let past = "2020-01-01T00:00:00.000Z".to_owned();
+    change_last(&store, |token| token.expires_at = Some(past));
 
-    assert!(store.verify(&created.token).is_none());
-    assert!(!store.is_active(&created.summary.id));
+    assert!(!signs_in(&store, &created));
     assert!(store.list().unwrap().is_empty());
     assert!(!store.revoke(&created.summary.id).unwrap());
 }
@@ -170,12 +170,7 @@ fn restart_persistence_across_new_store_instances() {
     assert_eq!(store2.list().unwrap().len(), 1);
 
     // Aside's connection is saved as a token that an older GOAT, which does not know its kind, gives nothing.
-    let aside = create(
-        &store2,
-        "Aside",
-        Some(ClientTokenMode::AsideConnection),
-        None,
-    );
+    let aside = create(&store2, "Aside", ASIDE, None);
     let grant = store1.verify(&aside.token).unwrap();
     assert!(grant.is_aside_connection() && grant.scopes.is_empty());
     let saved = std::fs::read_to_string(store2.tokens_path()).unwrap();
@@ -185,6 +180,56 @@ fn restart_persistence_across_new_store_instances() {
         (&last["mode"], &last["scopes"]),
         (&"read-only".into(), &serde_json::json!([]))
     );
+    // The next key ends an unused one, and Aside is told apart from others when it comes with an old key.
+    let next = create(&store2, "Aside", ASIDE, None);
+    // Both may be made in one millisecond.
+    change_last(&store2, |last| {
+        last.created_at = aside.summary.created_at.clone()
+    });
+    assert!(store2.sign_in("goat_mcp_unknown").is_none() && !store2.is_aside_key_refused(None));
+    assert!(store2.sign_in(&aside.token).is_none() && store2.is_aside_key_refused(None));
+    assert!(store2.sign_in(&next.token).is_some() && !store2.is_aside_key_refused(None));
+    // An older entry that comes again and again beside it asks for nothing.
+    assert!(store2.sign_in(&aside.token).is_none() && !store2.is_aside_key_refused(None));
+    // Cancel ends no key in use, and one of the two comes first when both come at once.
+    assert!(!store2.cancel_aside_key(&next.summary.id).unwrap() && signs_in(&store2, &next));
+    assert!(!store2.cancel_aside_key(&active.summary.id).unwrap());
+    for _ in 0..40 {
+        let key = create(&store2, "Aside", ASIDE, None);
+        let start = std::sync::Barrier::new(2);
+        let (let_in, is_cancelled) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                start.wait();
+                store2.sign_in(&key.token).is_some()
+            });
+            start.wait();
+            let is_cancelled = store2.cancel_aside_key(&key.summary.id).unwrap();
+            (first.join().unwrap(), is_cancelled)
+        });
+        assert!(let_in != is_cancelled && signs_in(&store2, &key) == let_in);
+    }
+    let next = create(&store2, "Aside", ASIDE, None);
+    // Unused for ten minutes it ends by itself, and once used it stays.
+    for (is_used, age, stays) in [
+        (true, 11, true),
+        (false, 11, false),
+        (false, 9, true),
+        (false, -5, false),
+    ] {
+        change_last(&store2, |last| {
+            last.created_at = (Utc::now() - chrono::Duration::minutes(age)).to_rfc3339();
+            last.last_used_at = is_used.then(|| last.created_at.clone());
+        });
+        assert_eq!(signs_in(&store2, &next), stays);
+        assert_eq!(
+            store2
+                .aside_keys()
+                .iter()
+                .any(|key| key.id == next.summary.id),
+            stays
+        );
+    }
+    write_tokens_file_atomic(store2.tokens_path(), &serde_json::from_str(&saved).unwrap()).unwrap();
     // A kind of a newer GOAT signs in nowhere, can be revoked, and is still there after another token was made.
     for newer in [r#"{"name":1}"#, "\"made-later\""] {
         let newer = saved.replace("\"aside-connection\"", newer);
@@ -198,6 +243,48 @@ fn restart_persistence_across_new_store_instances() {
             .unwrap()
             .contains("made-later")
     );
+}
+
+#[test]
+fn an_account_of_another_shape_stops_no_token() {
+    let (_dir, store) = open();
+    let full = create(&store, "Full", Some(ClientTokenMode::FullAccess), None);
+    let aside = store.create_aside_key(Some("u1")).unwrap();
+    for shape in [serde_json::json!(7), serde_json::json!(["u1"])] {
+        let saved = fs::read(store.tokens_path()).unwrap();
+        let mut file: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        file["tokens"][1]["account"] = shape;
+        fs::write(store.tokens_path(), file.to_string()).unwrap();
+        assert!(signs_in(&store, &full) && signs_in(&store, &aside));
+        assert_eq!(store.aside_keys()[0].account, None);
+    }
+}
+
+/// What happens to the key of one Aside account changes nothing for another, whichever came first.
+#[test]
+fn keys_of_an_aside_account_leave_those_of_another_alone() {
+    for (mine, other) in [
+        (Some("u0"), Some("u1")),
+        (Some("u1"), Some("u0")),
+        (Some("u1"), None),
+    ] {
+        let (_dir, store) = open();
+        let theirs = store.create_aside_key(other).unwrap();
+        let first = store.create_aside_key(mine).unwrap();
+        assert_eq!(first.summary.account.as_deref(), mine);
+        let second = store.create_aside_key(mine).unwrap();
+        assert!(signs_in(&store, &theirs) && !signs_in(&store, &first));
+        assert!(store.sign_in(&theirs.token).is_some() && store.sign_in(&second.token).is_some());
+        // A newer key of one account does not hide that Aside brings an ended one in the other.
+        assert!(!store.is_aside_key_refused(other) && store.revoke(&theirs.summary.id).unwrap());
+        assert!(store.is_aside_key_refused(other) && !store.is_aside_key_refused(mine));
+        let newest = store.create_aside_key(mine).unwrap();
+        assert!(store.sign_in(&theirs.token).is_none() && store.sign_in(&newest.token).is_some());
+        assert!(store.is_aside_key_refused(other) && !store.is_aside_key_refused(mine));
+        let renewed = store.create_aside_key(other).unwrap();
+        assert!(store.sign_in(&renewed.token).is_some() && !store.is_aside_key_refused(other));
+        assert!(signs_in(&store, &second) && signs_in(&store, &newest));
+    }
 }
 
 #[test]
@@ -219,8 +306,7 @@ fn cross_instance_live_reload_without_restart() {
 
     // Instance B revokes t1; instance A immediately rejects it without restart.
     assert!(store_b.revoke(&t1.summary.id).unwrap());
-    assert!(store_a.verify(&t1.token).is_none());
-    assert!(!store_a.is_active(&t1.summary.id));
+    assert!(!signs_in(&store_a, &t1));
 }
 
 #[cfg(unix)]
@@ -228,23 +314,16 @@ fn cross_instance_live_reload_without_restart() {
 fn unix_permissions_and_symlink_fail_closed() {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
-    let dir = tempfile::tempdir().unwrap();
-    let store = ClientTokenStore::new(dir.path());
-
+    let (dir, store) = open();
     let created = create(&store, "Perm Check", None, None);
 
-    let mode = fs::symlink_metadata(store.tokens_path())
-        .unwrap()
-        .permissions()
-        .mode()
-        & 0o777;
-    assert_eq!(mode, 0o600);
+    let file = fs::symlink_metadata(store.tokens_path()).unwrap();
+    assert_eq!(file.permissions().mode() & 0o777, 0o600);
     assert!(store.verify(&created.token).is_some());
 
     // Loosening permissions to 0644 fails closed even after cache warm-up.
     fs::set_permissions(store.tokens_path(), fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(store.verify(&created.token).is_none());
-    assert!(!store.is_active(&created.summary.id));
+    assert!(!signs_in(&store, &created));
 
     // Restoring 0600 restores verification.
     fs::set_permissions(store.tokens_path(), fs::Permissions::from_mode(0o600)).unwrap();
@@ -254,15 +333,12 @@ fn unix_permissions_and_symlink_fail_closed() {
     let real_copy = dir.path().join("real-client-tokens.json");
     fs::rename(store.tokens_path(), &real_copy).unwrap();
     symlink(&real_copy, store.tokens_path()).unwrap();
-    assert!(store.verify(&created.token).is_none());
-    assert!(!store.is_active(&created.summary.id));
+    assert!(!signs_in(&store, &created));
 }
 
 #[test]
 fn mark_used_sets_timestamp_and_throttles_within_interval() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = ClientTokenStore::new(dir.path());
-
+    let (_dir, store) = open();
     let created = create(&store, "Usage Tracking", None, None);
     assert!(store.list().unwrap()[0].last_used_at.is_none());
 

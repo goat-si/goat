@@ -31,12 +31,32 @@ Baseline `31e4a6814f`, CLI 2.26.1224.1830 on macOS.
    "connected", as a list does not prove that the key may act in a thread. No button is shown before it works.
    The key is a local client token with full access from `goat2 auth client create`. A token of Remote MCP Connect is for the
    gateway and does not work at this address.
-   Each GOAT on a computer has its own data folder, and `goat2` alone means the one of Nightly. So the host sends the whole
+   Until the button was there: each GOAT on a computer has its own data folder, and `goat2` alone means the one of Nightly. So the host sends the whole
    command, with the program beside itself and its own folder, quoted for the shell of its computer. The key works for 90 days.
 5. Next, a client token of a new kind for this one purpose. Alone it lists GOAT's tools. With the ID of a running Aside turn it
    has the rights of that thread. Today only a full-access token can act as an Aside thread.
-6. Then the button. GOAT opens Aside's settings, shows the values to copy, and the person adds the entry. It is not reachable for an agent.
-   A token that is never used is revoked. Entries GOAT did not make are never changed.
+6. The button. It replaces the command, and nothing sends the person to a terminal.
+   - A press makes the key (5). Settings shows the name, the address and the header line, each with a copy button, in the order and with
+     the words of Aside's public help (https://docs.aside.com/help/connectors-and-skills#add-a-custom-mcp-server). The key is shown
+     masked and is in the answer to that press only. The person adds the entry, and GOAT looks every 3 s until it is there.
+   - Only the window of this computer reaches the routes. The router for other machines does not have them, and no tool of an agent
+     calls them. For an Aside of another machine the host refuses, and the text says where to do it.
+   - Aside must be open. "Show Aside" brings the running app of macOS to the front. GOAT opens no closed Aside and no page in it.
+   - Aside keeps its MCP servers for each of its accounts, so a key belongs to the account it was made for. All rules below count for
+     one account. GOAT saves the number the CLI gives the account, such as u1, and no name or mail address. That number stays when somebody
+     signs out or signs in with another login, and so do the settings below it, where the entry is. An API token names its
+     own account and the CLI does not say which, so there the provider in GOAT stands for the account. When the CLI does not answer with the
+     account, nothing is known and nothing is shown. The CLI refuses a word in place of the number, so Settings says that.
+   - At most one unused key counts. It ends on Cancel, with the next press, or after 10 minutes. Leaving the page does not end it,
+     as the person may be in Aside by then. Cancel, the time and the next press end only a key nobody signed in with. The host decides that
+     and saves the first use under one lock. For a key in use the page says that Aside uses it.
+   - The clipboard is emptied when the entry is seen, on Cancel or after 2 minutes, and only when it still holds the line with the key.
+     A page can read it only with the focus, so it waits until the person is back in GOAT.
+   - When Aside signs in with a key of an account that ended or was revoked, Settings says so until one works. A key that GOAT does not
+     know changes nothing, and neither does an old one beside a newer key that is in use, such as from a second entry.
+   - Entries GOAT did not make are never changed.
+7. A look that comes too late is kept for up to 10 minutes and is told before the first text of the next turn. This replaces the last
+   part of 4. At worst a person who has just added the entry reads one notice too many.
 
 ## Verification
 - The script in Node with 16 lists of made-up entries, among them two for one address, a slash at the end, other ports and hosts.
@@ -50,9 +70,13 @@ Baseline `31e4a6814f`, CLI 2.26.1224.1830 on macOS.
 - A throwaway host with a fake CLI: the notice came once in two turns, the route and the settings row said missing. The first run
   showed no notice, because the engine drops one without a severity. The bridge test now asks for it.
 - Tests and clippy with `--all-targets` of the changed crates on macOS, web tests of the providers, typecheck, translations.
-- NOT RUN: a real Aside turn, Linux, Windows, web tests that need a Playwright browser.
+- The button on a throwaway host with a fake CLI and a real browser: the copied line signed in at the host's MCP address and listed
+  goat_call, Settings changed to connected by itself, and the clipboard was empty. After the key was revoked the same line got 401, and
+  Settings said so. After Cancel no key counted. The key was neither in the page nor in the log of the host.
+- NOT RUN: a real Aside turn, Aside's own form, "Show Aside", Linux, Windows, web tests that need a Playwright browser.
 
 ## Known limits
-- A key that GOAT refuses is not told apart yet. Aside keeps its last list of tools, so such an entry can still count as connected.
+- That a key was refused is known only until the host restarts, and again when Aside signs in the next time.
+- Settings does not list the keys yet, and a key is not renewed before its 90 days end. Both come next.
 - A slow computer that needs more than 2 s for the first questions shows nothing until the next look.
 - A session on another machine (`--host`) is not checked.

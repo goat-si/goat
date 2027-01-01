@@ -82,7 +82,7 @@ pub(crate) struct ServerContext {
     pub(crate) writer_tx: mpsc::UnboundedSender<Value>,
     pub(crate) open_prompts: OpenPrompts,
     /// When Aside was last seen with GOAT's tools.
-    pub(crate) goat_tools_found: Mutex<Option<std::time::Instant>>,
+    pub(crate) goat_tools_found: Mutex<Option<(std::time::Instant, crate::goat_tools::GoatTools)>>,
     /// Until when nobody asks for the size of a context, after a question took too long.
     pub(crate) context_pause: std::sync::Mutex<Option<tokio::time::Instant>>,
 }

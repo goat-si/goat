@@ -1,6 +1,8 @@
 // External store for Settings > Providers > Aside diagnostics, read-only CLI discovery, and
 // Remote Control folder grants (`/api/providers/aside/*`).
 // Zero useEffect hooks: subscribe-driven fetch with AbortController cleanup and scope isolation.
+import { writeClipboardText } from "../bot-home/useCopyFeedback.ts";
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import { useSyncExternalStore } from "react";
 import { subscribeDesktopHostEndpoint } from "../host/desktopHostEndpoint.ts";
 import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
@@ -156,7 +158,7 @@ function demoDiagnosticsFor(instanceId: string): AsideDiagnosticsReport {
   };
 }
 
-function buildAsideUrl(base: string, path: "diagnostics" | "goat-tools", instanceId: string, remoteMachineId: string | null): string {
+function buildAsideUrl(base: string, path: "diagnostics" | "goat-tools" | "goat-tools/key" | "goat-tools/show-aside", instanceId: string, remoteMachineId: string | null): string {
   const params = new URLSearchParams({ instanceId });
   if (remoteMachineId) params.set("machine", remoteMachineId);
   return `${base}/api/providers/aside/${path}?${params.toString()}`;
@@ -406,35 +408,122 @@ export function useAsideDiagnostics(
 
 /** Whether Aside has this GOAT's MCP server. "state" is null while GOAT does not know. */
 export interface AsideGoatTools {
-  readonly state: "connected" | "missing" | "off" | "no_tools" | "other_goat" | "wrong_address" | null;
+  readonly state: "connected" | "missing" | "off" | "no_tools" | "other_goat" | "wrong_address" | "key_refused" | null;
   readonly address: string | null;
-  /** Makes a key for this GOAT on its own computer. */
-  readonly keyCommand: string | null;
+  readonly canShow: boolean;
+  /** The key made by the last press, until Aside has the entry or the person cancels. */
+  readonly made: { readonly id: string; readonly header: string; readonly at: number } | null;
+  readonly step: "making" | "closed" | "failed" | "done" | "used" | null;
 }
 
-const goatToolsStore = createScopedStore<AsideGoatTools, undefined>({ initialSnapshot: { state: null, address: null, keyCommand: null } });
+const GOAT_TOOLS_UNKNOWN: AsideGoatTools = { state: null, address: null, canShow: false, made: null, step: null };
+const goatToolsStore = createScopedStore<AsideGoatTools, { readonly instanceId: string; readonly remoteMachineId: string | null }>({ initialSnapshot: GOAT_TOOLS_UNKNOWN });
+type GoatToolsEntry = ReturnType<typeof goatToolsStore.getOrCreateEntry>;
+const goatToolsLookers = new WeakMap<GoatToolsEntry, object>();
+/** While a key waits for its first use. */
+const LOOK_EVERY_MS = 3_000;
+/** The host ends an unused key then. */
+const KEY_MS = 600_000;
+const CLIPBOARD_MS = 120_000;
 
-export function useAsideGoatTools(instanceId: string, remoteMachineId: string | null, configSignature: string): AsideGoatTools {
-  const key = asideDiagnosticsKey(instanceId, remoteMachineId, configSignature);
-  const subscribe = goatToolsStore.getStableSubscribe(key, undefined, (entry) => {
-    const load = async () => {
-      const endpoint = resolveEndpoint();
-      if (!endpoint || isDemoAsideScene()) return;
-      entry.controller?.abort();
-      const { signal } = (entry.controller = new AbortController());
-      try {
-        const res = await endpoint.fetchFn(buildAsideUrl(endpoint.base, "goat-tools", instanceId, remoteMachineId), {
-          headers: buildAuthHeaders(endpoint.token, false),
-          signal,
-        });
-        const found = res.ok ? ((await res.json()) as Partial<AsideGoatTools>) : {};
-        if (!signal.aborted) goatToolsStore.emit(entry, { state: found.state ?? null, address: found.address ?? null, keyCommand: found.keyCommand ?? null });
-      } catch {
-        // Not known, which shows nothing. A host without the route answers so too.
-      }
-    };
-    void load();
-    return subscribeDesktopHostEndpoint(() => void load());
+/** Empties the clipboard when it still holds the key and the page may read it. */
+async function forgetCopied(header: string): Promise<void> {
+  // The person is in Aside. A page without the focus cannot read the clipboard.
+  if (!document.hasFocus()) return window.addEventListener("focus", () => void forgetCopied(header), { once: true });
+  try {
+    if ((await navigator.clipboard.readText()) === header) await navigator.clipboard.writeText("");
+  } catch {
+    // The page may not read it.
+  }
+}
+
+async function askGoatTools(entry: GoatToolsEntry, path: "goat-tools" | "goat-tools/key" | "goat-tools/show-aside", method: string, id?: string): Promise<Response | null> {
+  const endpoint = resolveEndpoint();
+  if (!endpoint || isDemoAsideScene()) return null;
+  const url = buildAsideUrl(endpoint.base, path, entry.meta.instanceId, entry.meta.remoteMachineId) + (id ? `&id=${encodeURIComponent(id)}` : "");
+  try {
+    return await endpoint.fetchFn(url, { method, headers: buildAuthHeaders(endpoint.token, false), signal: entry.controller?.signal ?? null });
+  } catch {
+    return null;
+  }
+}
+
+async function loadGoatTools(entry: GoatToolsEntry): Promise<void> {
+  const generation = ++entry.generation;
+  const res = await askGoatTools(entry, "goat-tools", "GET");
+  // Not known shows nothing. A host without the route answers so too.
+  const found = res?.ok ? ((await res.json().catch(() => ({}))) as Partial<AsideGoatTools>) : {};
+  if (entry.generation !== generation || entry.listeners.size === 0) return;
+  const { step } = entry.snapshot;
+  const made = entry.snapshot.made && Date.now() - entry.snapshot.made.at < KEY_MS ? entry.snapshot.made : null;
+  const isDone = made !== null && found.state === "connected";
+  if (isDone) void forgetCopied(made.header);
+  goatToolsStore.emit(entry, {
+    state: found.state ?? null, address: found.address ?? null, canShow: found.canShow ?? false,
+    made: isDone ? null : made, step: isDone ? "done" : step,
   });
-  return useSyncExternalStore(subscribe, goatToolsStore.getStableSnapshot(key), goatToolsStore.noopSnapshot);
+}
+
+export function useAsideGoatTools(instanceId: string, remoteMachineId: string | null, configSignature: string) {
+  const key = asideDiagnosticsKey(instanceId, remoteMachineId, configSignature);
+  const subscribe = goatToolsStore.getStableSubscribe(key, { instanceId, remoteMachineId }, (entry) => {
+    if (!entry.controller) entry.controller = new AbortController();
+    // One part of the page looks for all of them.
+    const me = {};
+    if (entry.listeners.size === 1) void loadGoatTools(entry);
+    const stopLooking = visibleInterval(() => {
+      if (!goatToolsLookers.has(entry)) goatToolsLookers.set(entry, me);
+      if (entry.snapshot.made && goatToolsLookers.get(entry) === me) void loadGoatTools(entry);
+    }, LOOK_EVERY_MS);
+    const stop = subscribeDesktopHostEndpoint(() => void loadGoatTools(entry));
+    return () => {
+      stopLooking();
+      if (goatToolsLookers.get(entry) === me) goatToolsLookers.delete(entry);
+      stop();
+    };
+  });
+  const snapshot = useSyncExternalStore(subscribe, goatToolsStore.getStableSnapshot(key), goatToolsStore.noopSnapshot);
+  return { ...snapshot, key };
+}
+
+function goatToolsEntry(key: string): GoatToolsEntry | undefined {
+  return goatToolsStore.entries.get(key);
+}
+
+/** Makes a key for Aside. The host revokes one that an earlier press made and nobody used. */
+export async function connectAsideGoatTools(key: string): Promise<void> {
+  const entry = goatToolsEntry(key);
+  if (!entry || entry.snapshot.step === "making") return;
+  goatToolsStore.emit(entry, { ...entry.snapshot, made: null, step: "making" });
+  const res = await askGoatTools(entry, "goat-tools/key", "POST");
+  const made = res?.ok ? ((await res.json().catch(() => null)) as { id: string; key: string; address: string } | null) : null;
+  if (made) {
+    const header = `Authorization=Bearer ${made.key}`;
+    goatToolsStore.emit(entry, { ...entry.snapshot, address: made.address, made: { id: made.id, header, at: Date.now() }, step: null });
+  } else {
+    goatToolsStore.emit(entry, { ...entry.snapshot, step: res?.status === 503 ? "closed" : "failed" });
+  }
+}
+
+export async function cancelAsideGoatTools(key: string): Promise<void> {
+  const entry = goatToolsEntry(key);
+  const made = entry?.snapshot.made;
+  if (!entry || !made) return;
+  goatToolsStore.emit(entry, { ...entry.snapshot, made: null, step: null });
+  void forgetCopied(made.header);
+  const res = await askGoatTools(entry, "goat-tools/key", "DELETE", made.id);
+  const { used } = res?.ok ? ((await res.json().catch(() => ({}))) as { used?: boolean }) : {};
+  if (used && !entry.snapshot.made) goatToolsStore.emit(entry, { ...entry.snapshot, step: "used" });
+}
+
+export async function showAside(key: string): Promise<void> {
+  const entry = goatToolsEntry(key);
+  const res = entry && (await askGoatTools(entry, "goat-tools/show-aside", "POST"));
+  if (entry && res?.status === 503) goatToolsStore.emit(entry, { ...entry.snapshot, step: "closed" });
+}
+
+/** Copies the line with the key, and takes it out of the clipboard later. */
+export async function copyAsideKey(header: string): Promise<void> {
+  await writeClipboardText(header);
+  setTimeout(() => void forgetCopied(header), CLIPBOARD_MS);
 }

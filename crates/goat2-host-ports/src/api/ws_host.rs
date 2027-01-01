@@ -53,6 +53,10 @@ pub trait WsHost: Send + Sync + 'static {
     fn mcp_url(&self) -> Option<String> {
         None
     }
+    /// The keys programs outside GOAT sign in with.
+    fn client_tokens(&self) -> Option<&crate::auth::ClientTokenStore> {
+        None
+    }
     /// Host-owned root for local storage measurement.
     fn storage_measure_dir(&self) -> Option<PathBuf> {
         None
