@@ -109,6 +109,20 @@ const buttonLabels = () => buttons().map((b) => b.textContent);
 const press = async () => { await act(async () => { buttons()[0]!.click(); await Promise.resolve(); }); };
 
 describe("this machine", () => {
+  it("says above its models why Aside may list too few, and leads to the next step", () => {
+    const message = "Aside CLI 1.26.906.1630 is too old for GOAT. Update the CLI in Aside under Settings > Developers, then check again.";
+    const list = entries.map((e): ServerProviderEntry => (e.instanceId === "opencode" ? {
+      ...e, driver: "aside", setup: { canAuthenticate: false, canInstall: false },
+      probe: { ...e.probe, status: "warning", auth: { status: "unknown" }, message },
+    } : e));
+    picker({ list });
+    act(() => document.querySelector<HTMLButtonElement>('[data-rail-provider="aside"]')!.click());
+    expect(document.querySelector("[data-model-note] span")?.textContent).toBe(message);
+    expect(document.querySelectorAll("[data-model-row]").length).toBeGreaterThan(0);
+    act(() => document.querySelector<HTMLButtonElement>("[data-model-note-action]")!.click());
+    expect(opened).toEqual([expect.objectContaining({ instanceId: "opencode" })]);
+  });
+
   it("shows one sentence and one button, with no second Sign in label in the header", () => {
     picker();
     expect(copy()).toBe("Sign in to Claude to use these models.");

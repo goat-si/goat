@@ -42,6 +42,21 @@ function blockedSentence(t: Translate, setup: MachineSetup, need: NeedsYou, name
   }
 }
 
+/** Why this provider may list fewer models than it has, above those it does list. */
+export function ModelPickerNote({ note, onOpen }: { readonly note: string; readonly onOpen: (() => void) | null }) {
+  const t = useWebT();
+  return (
+    <div data-model-note="" role="status" style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 4, paddingBottom: 8, paddingInline: 8, ...text(12, MUTED) }}>
+      <span style={{ overflowWrap: "anywhere" }}>{note}</span>
+      {onOpen ? (
+        <button type="button" data-model-note-action="" onClick={onOpen} style={{ all: "unset", cursor: "pointer", textDecoration: "underline", ...text(12, INK, 500) }}>
+          {t("providers.modelChip.openProviders")}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 export function ModelPickerSetup({ entry, need, machine, remote, onOpen }: {
   readonly entry: ServerProviderEntry;
   readonly need: NeedsYou;

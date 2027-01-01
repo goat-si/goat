@@ -253,10 +253,12 @@ impl<'de> Deserialize<'de> for NonNullValue {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct ThinkingMap {
     non_empty: bool,
     enabled: Vec<&'static str>,
+    /// Levels the map names as null.
+    absent: Vec<&'static str>,
 }
 
 struct LossyThinkingMap(Option<ThinkingMap>);
@@ -272,6 +274,7 @@ impl<'de> Deserialize<'de> for LossyThinkingMap {
             fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
                 let mut non_empty = false;
                 let mut enabled = Vec::new();
+                let mut absent = Vec::new();
                 while let Some(key) = map.next_key::<String>()? {
                     let present = map.next_value::<NonNullValue>()?.0;
                     non_empty = true;
@@ -282,12 +285,18 @@ impl<'de> Deserialize<'de> for LossyThinkingMap {
                             if !enabled.contains(&level) {
                                 enabled.push(level);
                             }
+                            absent.retain(|&existing| existing != level);
                         } else {
                             enabled.retain(|&existing| existing != level);
+                            absent.push(level);
                         }
                     }
                 }
-                Ok(LossyThinkingMap(Some(ThinkingMap { non_empty, enabled })))
+                Ok(LossyThinkingMap(Some(ThinkingMap {
+                    non_empty,
+                    enabled,
+                    absent,
+                })))
             }
             ignore_json!(unit, bool, num, str, seq => LossyThinkingMap(None));
         }
@@ -345,6 +354,8 @@ fn collect_lossy_strings(items: Vec<LossyString>) -> Vec<String> {
     items.into_iter().filter_map(|item| item.0).collect()
 }
 
+mod connected;
+
 #[derive(Default)]
 struct AccountsFile {
     current_account_id: Option<u32>,
@@ -375,6 +386,9 @@ lossy_map_deserialize!(ModelsFile, "a models file object", |file, key, map| {
 struct ProviderMetadata {
     name: Option<String>,
     models: Vec<ModelMetadata>,
+    /// The person disconnected it. Aside keeps its settings.
+    disconnected: bool,
+    access: Option<connected::ModelAccess>,
 }
 
 lossy_map_deserialize!(
@@ -384,6 +398,10 @@ lossy_map_deserialize!(
         match key.as_str() {
             "name" => meta.name = map.next_value::<LossyString>()?.0,
             "models" => meta.models = map.next_value::<LossyVec<ModelMetadata>>()?.0,
+            "asideDisconnected" => {
+                meta.disconnected = map.next_value::<LossyBool>()?.0 == Some(true);
+            }
+            "accountModelCatalog" => meta.access = Some(map.next_value()?),
             _ => {
                 let _ = map.next_value::<IgnoredAny>()?;
             }
@@ -391,7 +409,7 @@ lossy_map_deserialize!(
     }
 );
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct ModelMetadata {
     id: Option<String>,
     name: Option<String>,
@@ -583,8 +601,9 @@ pub fn load_local_models(config: &AsideAcpConfig) -> LocalAsideModels {
     let providers = read_metadata::<ModelsFile>(home, &["u", &account, "models.json"])
         .map(|file| file.providers)
         .unwrap_or_default();
+    let connected = connected::connected_models(home, &account, &providers);
     for (slug, provider) in providers {
-        if !is_valid_provider_slug(&slug) {
+        if !is_valid_provider_slug(&slug) || provider.disconnected {
             continue;
         }
         let provider_label = clean_label(provider.name.as_deref());
@@ -598,6 +617,12 @@ pub fn load_local_models(config: &AsideAcpConfig) -> LocalAsideModels {
             {
                 models.push(entry);
             }
+        }
+    }
+
+    for entry in connected {
+        if seen_ids.insert(entry.id.clone()) {
+            models.push(entry);
         }
     }
 
@@ -628,6 +653,12 @@ pub fn load_local_models(config: &AsideAcpConfig) -> LocalAsideModels {
     }
 }
 
+/// Whether Aside has kept no account here yet, as on a machine where nobody has opened it.
+pub(crate) fn never_opened(config: &AsideAcpConfig) -> bool {
+    let home = config.aside_home.as_deref();
+    home.is_some_and(|home| !home.join("accounts.json").exists() && !home.join("u").exists())
+}
+
 /// The name of the account's folder below <home>/u.
 pub(crate) fn account_folder(home: &Path, selector: Option<&str>) -> Option<String> {
     let selected = selector
@@ -644,18 +675,20 @@ pub(crate) fn account_folder(home: &Path, selector: Option<&str>) -> Option<Stri
 }
 
 fn read_metadata<T: DeserializeOwned>(home: &Path, below: &[&str]) -> Option<T> {
+    read_json(home, below, MAX_FILE_BYTES)
+}
+
+fn read_json<T: DeserializeOwned>(home: &Path, below: &[&str], max_bytes: u64) -> Option<T> {
     let file = open_below(home, below)?;
     if !file
         .metadata()
-        .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_FILE_BYTES)
+        .is_ok_and(|meta| meta.is_file() && meta.len() <= max_bytes)
     {
         return None;
     }
     let mut content = Vec::new();
-    file.take(MAX_FILE_BYTES + 1)
-        .read_to_end(&mut content)
-        .ok()?;
-    if content.len() as u64 > MAX_FILE_BYTES {
+    file.take(max_bytes + 1).read_to_end(&mut content).ok()?;
+    if content.len() as u64 > max_bytes {
         return None;
     }
     blank_comments_and_trailing_commas(&mut content);

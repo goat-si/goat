@@ -13,7 +13,7 @@ use crate::cli;
 use crate::commands::{self, AsideSkill};
 use crate::config::{AsideAcpConfig, load_user_models_file};
 use crate::errors::{AsideDiagnostic, AsideError};
-use crate::local_models::load_local_models;
+use crate::local_models::{load_local_models, never_opened};
 use crate::remote::RemoteControlClient;
 use crate::session_delete::admit_and_spawn_delete;
 use crate::session_options::{handle_set_config_option, handle_set_mode};
@@ -171,7 +171,7 @@ impl ServerContext {
             if catalog.transport_mode == TransportMode::CliFallback {
                 let remote_error = catalog.remote_error.take();
                 let cli_version = catalog.cli_version.take();
-                catalog = self.local_catalog(catalog.usage, catalog.diagnostic);
+                catalog = self.local_catalog(catalog.usage, catalog.diagnostic, catalog.account);
                 catalog.remote_error = remote_error;
                 catalog.cli_version = cli_version;
                 *self.catalog.lock().await = Some((host_id.clone(), catalog.clone()));
@@ -196,11 +196,12 @@ impl ServerContext {
 
     /// The catalog of the CLI transport, with the reason when the CLI gave no usage.
     async fn cli_catalog(&self) -> AsideCatalog {
-        let (usage, diagnostic) = match status::check_account(&self.config).await {
+        let check = status::check_account(&self.config).await;
+        let (usage, diagnostic) = match check.usage {
             Ok(usage) => (Some(usage), None),
             Err(error) => (None, Some(error.diagnostic())),
         };
-        let mut catalog = self.local_catalog(usage, diagnostic);
+        let mut catalog = self.local_catalog(usage, diagnostic, check.account);
         catalog.cli_version = status::cli(&self.config).await.ok().map(|cli| cli.version);
         catalog
     }
@@ -209,11 +210,22 @@ impl ServerContext {
         &self,
         usage: Option<AsideUsageSummary>,
         diagnostic: Option<AsideDiagnostic>,
+        account: Option<String>,
     ) -> AsideCatalog {
         let user_file = load_user_models_file(&self.config.models_config_path);
-        let local = load_local_models(&self.config);
+        // `aside account use` can choose another account than the one the app shows.
+        let mut config = self.config.clone();
+        config.account = account.clone().or(config.account);
+        let local = load_local_models(&config);
         let mut catalog = AsideCatalog::fallback(usage, user_file.as_ref(), local);
-        catalog.diagnostic = diagnostic;
+        catalog.diagnostic = diagnostic.map(|found| match found.kind {
+            "browser_closed" if never_opened(&self.config) => AsideDiagnostic {
+                kind: "not_set_up",
+                ..found
+            },
+            _ => found,
+        });
+        catalog.account = account;
         catalog
     }
 

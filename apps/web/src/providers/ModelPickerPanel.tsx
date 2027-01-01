@@ -7,9 +7,9 @@ import { useMinuteNow } from "../mux/minuteNow.ts";
 import { favoriteKey, toggleFavorite, useFavorites } from "./favorites.ts";
 import { canOpenProviders, openProviders } from "./navigation.ts";
 import type { MachineRef } from "@goat2/contracts-rs";
-import { addedProviders, providerState, title, titleParts, iconOf } from "./view.ts";
+import { addedProviders, pickerNote, providerState, title, titleParts, iconOf } from "./view.ts";
 import { useAction, useProviderCall } from "./context.tsx";
-import { ModelPickerSetup, setupFirstLabel } from "./ModelPickerSetup.tsx";
+import { ModelPickerNote, ModelPickerSetup, setupFirstLabel } from "./ModelPickerSetup.tsx";
 import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
 import { findCatalogModel, type Selection } from "./defaultSelection.ts";
 import { Button, ErrorLine, FAINT, INK, MUTED, Logo, text } from "./ui.tsx";
@@ -310,6 +310,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
                     <div data-needs-you-account="" style={{ ...headerStyle, paddingBottom: 2, paddingInline: 8, paddingTop: 4 }}>{title(b.entry)}</div>
                   ) : null}
                   {b.need ? <ModelPickerSetup entry={b.entry} need={b.need} machine={machine} remote={remote} onOpen={() => leaveFor({ instanceId: b.entry.instanceId })} /> : null}
+                  {s.key !== "favorites" && pickerNote(b.entry) ? <ModelPickerNote note={pickerNote(b.entry) ?? ""} onOpen={!remote && canOpenProviders() ? () => leaveFor({ instanceId: b.entry.instanceId }) : null} /> : null}
                   {b.rows.length > 0 ? (
                     <div role="list" aria-label={t("providers.modelChip.sectionModels", { name: s.key === "favorites" ? [...new Set(b.rows.map((r) => title(r.entry)))].join(", ") : s.title })} style={{ display: "flex", flexDirection: "column", gap: 1 }}>
                       {b.rows.map(({ entry, model }) => {

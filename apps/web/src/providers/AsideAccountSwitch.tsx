@@ -1,0 +1,43 @@
+// Settings > Providers > Aside: the account in use is signed out and another one is signed in, so one click takes that one.
+// GOAT never switches by itself. Another Aside account is another browser, with its own sign-ins.
+import "../i18n/groups/providers.ts";
+import { useWebT } from "../i18n/index.ts";
+import { useSettingsMachineScope } from "../settings/settingsScope.tsx";
+import { invalidateAsideDiagnostics, useAsideDiagnostics } from "./asideDiagnosticsStore.ts";
+import { useAction, useProviderCall, useProvidersMachine } from "./context.tsx";
+import { wireInstance } from "./providerInstance.ts";
+import { Button, ErrorLine } from "./ui.tsx";
+import type { ServerProviderEntry } from "./wire.ts";
+
+/** `u0:<profile>`, `u0` and `0` name the same account. */
+const accountId = (selector: string) => (selector.split(":")[0] ?? "").trim().replace(/^u/i, "");
+
+export function AsideAccountSwitch({ e }: { e: ServerProviderEntry }) {
+  const tr = useWebT();
+  const call = useProviderCall();
+  const act = useAction();
+  const scope = useSettingsMachineScope()?.scope;
+  const ownMachine = useProvidersMachine()?.nodeId ?? null;
+  const machine = scope?.kind === "environment" && !scope.isLocal ? (scope.remoteMachine?.nodeId ?? null) : ownMachine;
+  const offered = e.driver === "aside" && e.enabled && e.probe.status === "warning"
+    && /^This Aside account is signed out(?: \(u\d+\))?, but another/.test(e.probe.message ?? "");
+  const { snapshot } = useAsideDiagnostics(e.instanceId, machine, [...(e.config ?? [])].sort().join(","), offered);
+  const data = snapshot.data;
+  if (!offered || !data) return null;
+  const used = data.config.account ?? data.accounts.find((a) => a.active)?.selector;
+  const others = data.accounts.filter((a) => a.hasSession && (used === undefined || accountId(a.selector) !== accountId(used)));
+  const choose = (selector: string) => act.run("aside-account", async () => {
+    await call("goat2.setProviderInstance", { ...wireInstance(e, {}), config: { asideAccount: selector } });
+    invalidateAsideDiagnostics(e.instanceId);
+  });
+  return (
+    <div data-aside-account-switch="" style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 10 }}>
+      {others.map((a) => (
+        <Button key={a.selector} primary disabled={act.busy !== null} onClick={() => void choose(a.selector)}>
+          {tr("providers.aside.diagnostics.applySelection", { value: a.label === a.selector ? a.selector : a.label + " (" + a.selector + ")" })}
+        </Button>
+      ))}
+      <ErrorLine error={act.error} />
+    </div>
+  );
+}

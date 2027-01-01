@@ -27,6 +27,7 @@ import { useSettingsMachineScope } from "../settings/settingsScope.tsx";
 import { INSTALLING, wireInstance } from "./providerInstance.ts";
 import { UsageSection } from "./UsageSection.tsx";
 import { ProviderDetailsSection } from "./ProviderDetailsSection.tsx";
+import { AsideAccountSwitch } from "./AsideAccountSwitch.tsx";
 import { InstallCard, InstallProgress, RepairCard } from "./ProviderSetupCards.tsx";
 
 export { UsageSection } from "./UsageSection.tsx";
@@ -277,6 +278,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
       {warningNote(e) ? <div data-provider-warning-note="" role="status" style={{ marginTop: 10, ...text(13, MUTED) }}>{warningNote(e)}</div> : null}
       {state.need === "repair" && !state.busy ? <RepairCard e={e} onReinstall={e.setup?.canInstall ? install : null} busy={act.busy === "install"} /> : null}
       {state.need === "install" && !state.busy && e.enabled ? <InstallCard e={e} onInstall={e.setup?.canInstall ? install : null} busy={act.busy === "install"} /> : null}
+      <AsideAccountSwitch e={e} />
       {e.install && (INSTALLING.has(e.install.phase) || e.install.phase === "failed") ? <InstallProgress e={e} onCancel={cancelInstall} onRetry={install} /> : null}
       {cards ? <AccountCardList accounts={accounts} view={providerOrder} current={e.instanceId} now={now} busy={act.busy !== null || (kept !== null && editHost === null)} actions={accountActions} /> : null}
       {kept && e.driver !== "acpRegistry" && e.probe.installed ? <AccountPolicyRows driver={e.driver} several={several} policy={kept.policy}

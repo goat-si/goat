@@ -158,39 +158,73 @@ pub(crate) async fn context_usage(ctx: &ServerContext, session_id: &str) -> Opti
     asked.ok().flatten()
 }
 
-/// The plan of the account that turns use, or why it is not known.
-pub(crate) async fn check_account(cfg: &AsideAcpConfig) -> Result<AsideUsageSummary, AsideError> {
+/// The account of local turns, when Aside named it, with its plan or why that is not known.
+pub(crate) struct AccountCheck {
+    pub(crate) account: Option<String>,
+    pub(crate) usage: Result<AsideUsageSummary, AsideError>,
+}
+
+impl From<Result<AsideUsageSummary, AsideError>> for AccountCheck {
+    fn from(usage: Result<AsideUsageSummary, AsideError>) -> Self {
+        Self {
+            account: None,
+            usage,
+        }
+    }
+}
+
+pub(crate) async fn check_account(cfg: &AsideAcpConfig) -> AccountCheck {
     let check = async {
-        current_cli(cfg).await?;
+        if let Err(error) = current_cli(cfg).await {
+            return Err(error).into();
+        }
         // A token and a remote host do not use the app on this machine.
         if cfg.active_token().is_some() || !cfg.on_this_machine() || cfg.local_app.is_none() {
-            return cli::probe_usage(cfg, cfg.account_selector()).await;
+            return cli::probe_usage(cfg, cfg.account_selector()).await.into();
         }
-        app_open(cfg).await?;
+        if let Err(error) = app_open(cfg).await {
+            return Err(error).into();
+        }
         check_local_account(cfg).await
     };
     let late = || AsideError::internal("The Aside CLI did not answer in time.");
     let checked = tokio::time::timeout(CHECK_TIMEOUT, check).await;
-    checked.unwrap_or_else(|_| Err(late()))
+    checked.unwrap_or_else(|_| Err(late()).into())
 }
 
 /// Without `--account`, `aside usage` prefers the account of `aside login`, which local turns do not
 /// use. With it, the CLI reads that account from the running app.
-async fn check_local_account(cfg: &AsideAcpConfig) -> Result<AsideUsageSummary, AsideError> {
+async fn check_local_account(cfg: &AsideAcpConfig) -> AccountCheck {
     let (account, known) = match cfg.account_selector() {
         Some(account) => (account.to_owned(), None),
         None => {
-            let accounts = cli::list_accounts(cfg).await?;
+            let accounts = match cli::list_accounts(cfg).await {
+                Ok(accounts) => accounts,
+                Err(error) => return Err(error).into(),
+            };
             let active = accounts.iter().find(|account| account.active);
             let Some(account) = active.map(|account| account.selector.clone()) else {
                 return Err(AsideError::internal(
                     "Aside did not say which of its accounts it uses.",
-                ));
+                ))
+                .into();
             };
             (account, Some(accounts))
         }
     };
-    let error = match cli::probe_usage(cfg, Some(&account)).await {
+    let usage = local_usage(cfg, &account, known).await;
+    AccountCheck {
+        account: Some(account),
+        usage,
+    }
+}
+
+async fn local_usage(
+    cfg: &AsideAcpConfig,
+    account: &str,
+    known: Option<Vec<DiscoveredAccount>>,
+) -> Result<AsideUsageSummary, AsideError> {
+    let error = match cli::probe_usage(cfg, Some(account)).await {
         Err(error) => error,
         usage => return usage,
     };
@@ -207,7 +241,7 @@ async fn check_local_account(cfg: &AsideAcpConfig) -> Result<AsideUsageSummary, 
         None => cli::list_accounts(cfg).await.unwrap_or_default(),
     };
     Err(AsideError::AccountSignedOut {
-        another: another_is_signed_in(&accounts, &account),
+        another: another_is_signed_in(&accounts, account),
     })
 }
 

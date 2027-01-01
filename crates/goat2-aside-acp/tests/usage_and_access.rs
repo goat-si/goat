@@ -239,6 +239,22 @@ esac"#,
         let meta = new_session_model_meta(cfg.clone()).await;
         assert_eq!(meta["diagnostic"]["kind"], kind, "{meta}");
         assert_eq!(meta["cliVersion"], version, "{meta}");
+        // Only a question about the account names it.
+        let named = asked.rsplit_once("--account ").map(|(_, account)| account);
+        assert_eq!(meta["account"].as_str(), named, "{meta}");
+        if app == closed {
+            // Nobody has opened Aside here, so "closed" alone would not say what to do.
+            let home = dir.path().join("aside-home");
+            let cfg = AsideAcpConfig {
+                aside_home: Some(home.clone()),
+                ..cfg.clone()
+            };
+            let meta = new_session_model_meta(cfg.clone()).await;
+            assert_eq!(meta["diagnostic"]["kind"], "not_set_up", "{meta}");
+            std::fs::create_dir_all(home.join("u/0")).expect("account");
+            let meta = new_session_model_meta(cfg).await;
+            assert_eq!(meta["diagnostic"]["kind"], "browser_closed", "{meta}");
+        }
         let calls = std::fs::read_to_string(&log).unwrap_or_default();
         // The skills are asked for beside the account.
         let counts = |call: &&str| !call.starts_with("skills");
