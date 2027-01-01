@@ -76,7 +76,7 @@ function attachChip({ id, place }: AppPage, chip: ComposerAppChip): void {
 function attachBridge(iframe: HTMLIFrameElement, page: AppPage, render: AppOpenRender, session: PageSession, documentLoads: number): () => void {
   const { id, app, load } = page;
   const transport = resolveAppsHttpTransport();
-  let told = Promise.resolve(true);
+  let told = Promise.resolve<boolean | null>(true);
   noteAppPageHost(id, load, (finishing) => {
     // One after the other: the person can open the page again while the host still hears that it ends.
     told = told.then(() => session.generation === null || finishGoatAppRender(app.manifest.id, session.generation, finishing, transport));

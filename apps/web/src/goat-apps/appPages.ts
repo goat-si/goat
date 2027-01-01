@@ -32,6 +32,8 @@ const BEGINS_MS = 300;
 const HEARS_MS = 1_000;
 /** A wait that nobody notices needs no word. */
 const UNNOTICED_MS = 300;
+/** When a host that did not answer hears again that a page goes on. A host that is started again is back within that time. */
+const SAYS_AGAIN_MS = [0, 300, 1_000, 3_000, 10_000];
 
 export interface AppPage {
   readonly id: string;
@@ -98,7 +100,9 @@ interface Use {
   lastChange: LastChange;
   endingAt: number | null;
   /** Tells the host whether the page only finishes, which then gives it no more calls. */
-  tellHost: ((finishing: boolean) => Promise<boolean>) | null;
+  tellHost: ((finishing: boolean) => Promise<boolean | null>) | null;
+  /** The page goes on, and the host never heard it. It works for the person, and only another load brings it its calls. */
+  isUnheard: boolean;
   /** Tells the page whether anybody sees it. Many apps store an open text field only once nobody does. */
   tellPage: ((hidden: boolean) => void) | null;
   /** Until when it may begin to store something because of that. */
@@ -110,7 +114,7 @@ interface Use {
   wasShown: boolean;
 }
 const uses = new Map<string, Use>();
-const newUse = (): Use => ({ pressedAt: 0, askedAt: Date.now(), usedAt: Date.now(), run: null, unsaved: "no", hadCard: false, archivedAt: null, isDead: false, isGone: false, settlesAt: 0, lastChange: "stored", endingAt: null, tellHost: null, tellPage: null, beginsBy: 0, tellLost: null, isTelling: false, wasShown: false });
+const newUse = (): Use => ({ pressedAt: 0, askedAt: Date.now(), usedAt: Date.now(), run: null, unsaved: "no", hadCard: false, archivedAt: null, isDead: false, isGone: false, settlesAt: 0, lastChange: "stored", endingAt: null, tellHost: null, isUnheard: false, tellPage: null, beginsBy: 0, tellLost: null, isTelling: false, wasShown: false });
 let loads = 0;
 
 type Cards = Readonly<Record<string, { readonly activeRunId?: unknown; readonly status?: string; readonly archivedAt?: string | null; readonly machine?: unknown } | undefined>>;
@@ -139,7 +143,7 @@ export function askForAppPage(place: string, appId: string): void {
 
 function loadsAgain(id: string): void {
   const use = uses.get(id);
-  if (use) Object.assign(use, { unsaved: "no", isDead: false, isGone: false, settlesAt: 0, lastChange: "stored" });
+  if (use) Object.assign(use, { unsaved: "no", isDead: false, isGone: false, isUnheard: false, settlesAt: 0, lastChange: "stored" });
 }
 
 /** Loads a page again with the app as it is now. */
@@ -193,7 +197,7 @@ export function noteAppPageSettles(id: string, load: number, at: number, lastCha
   if (use.endingAt !== null) settle();
 }
 
-export function noteAppPageHost(id: string, load: number, tellHost: (finishing: boolean) => Promise<boolean>): void {
+export function noteAppPageHost(id: string, load: number, tellHost: (finishing: boolean) => Promise<boolean | null>): void {
   const use = uses.get(id);
   if (!use || !isLoaded(id, load)) return;
   use.tellHost = tellHost;
@@ -264,7 +268,19 @@ function finishOf(id: string, now: number): "runs" | "stored" | "lost" {
 function goesOn(id: string, use: Use): void {
   Object.assign(use, { endingAt: null, beginsBy: 0, tellLost: null, isTelling: false, wasShown: false });
   use.tellPage?.(false);
-  void use.tellHost?.(false).then((isThere) => { if (!isThere && uses.get(id) === use) use.isDead = true; });
+  void saysGoesOn(id, use, useAppPages.getState().pages[id]?.load ?? 0);
+}
+
+async function saysGoesOn(id: string, use: Use, load: number): Promise<void> {
+  const goes = () => uses.get(id) === use && use.endingAt === null && isLoaded(id, load);
+  for (const wait of SAYS_AGAIN_MS) {
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    if (!goes() || !use.tellHost) return;
+    const isThere = await use.tellHost(false);
+    if (!goes()) return;
+    if (isThere !== null) return void Object.assign(use, { isUnheard: false, isDead: use.isDead || !isThere });
+  }
+  use.isUnheard = true;
 }
 
 /** The window goes: it was closed, or GOAT quits or updates. It can still stay after that. */
@@ -309,11 +325,12 @@ export function noteAppPageDead(id: string, load: number): void {
   if (use && isLoaded(id, load)) use.isDead = true;
 }
 
-/** Whether a page is of no use to an agent, because its app changed or the host ended it. Loading it again helps. */
+/** Whether a page is of no use to an agent, because its app changed, or the host ended it or takes it for one that ends. Loading it again helps. */
 export function isAppPageOutdated(id: string): boolean {
   const page = useAppPages.getState().pages[id];
   const app = goatAppsStore.getSnapshot().installed.find((each) => each.manifest.id === page?.app.manifest.id);
-  return page !== undefined && (uses.get(id)?.isDead === true || (app !== undefined && pageKey(app) !== pageKey(page.app)));
+  const use = uses.get(id);
+  return page !== undefined && (use?.isDead === true || use?.isUnheard === true || (app !== undefined && pageKey(app) !== pageKey(page.app)));
 }
 
 /** An agent's call reached the page. */

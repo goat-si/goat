@@ -54,6 +54,9 @@ the person lost 3 of 3, closing by the agent 3 of 3, and a quit 2 of 3.
 - An update tells the apps once no draft can stop it any more, and before it stops the host. Its windows stay on screen until GOAT quits, so this is
   the only place where GOAT says that it is saving. If the update does not come after all, the pages go on.
 - A window that does not answer holds the quit for 4.5 seconds once.
+- A page that goes on after all tells the host so, and until the host heard it, it gives the page no calls. One missed request was enough to refuse
+  every call to that page after 20 seconds. The window now says it again after 0.3, 1, 3 and 10 seconds. If the host never hears it, the next agent
+  gets the page loaded again with what it stored. The page does not count as dead meanwhile: it works for the person, and a quit still waits for it.
 - A press in the last 2.5 seconds counts at a quit too. Nobody sees the windows any more, so waiting for it costs only the end of the process.
 - An older host does not know `finish`. The page still stores its change there, but can get a call until it ends.
 
