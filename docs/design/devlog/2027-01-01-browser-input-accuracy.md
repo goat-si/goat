@@ -32,7 +32,7 @@ its own input path has to follow it.
 2. `set_value` into an editable element: `{phase: "looks"}` before the click, the click, then `{phase: "marks"}`, one input
    over the selection, then `{phase: "took"}`. Every step carries the same `{key, text, first, set: true}`. `first` is what the
    first input puts in. In an editor it is the text up to the first line break or tab. When that is nothing, the first input
-   is a delete. Before the rest goes out as keys, `{phase: "going"}` has to answer `ok`.
+   is a delete. Before the rest goes out as keys, `{phase: "going"}` has to answer `ok`: the old text is gone and the field has the focus.
 3. `set_value` into an input or textarea on the direct path: `set_value_by_id.js` with `key` writes the value in the page,
    then `{phase: "took", set: true}` with the same `key` reads it back. Nothing is clicked.
 

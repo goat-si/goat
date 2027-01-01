@@ -5,7 +5,7 @@
   // node is the element itself when the host resolved it (a closed shadow root's element has no walker id).
   // "ends" is a call on its own: it puts the caret behind all that the focused field holds, for text that is typed on.
   // args.set is a set_value: it writes a secret field too, and sends an editor its lines one by one. "going" says whether
-  // the first input, which replaces the selection, went in, so that no line follows into text that was not replaced.
+  // the first input replaced the text and left the focus, so that no line goes into old text or presses a button.
   var PIN_KEY = "__goat2_replace_pin__";
   // An editor with one of these inside would lose it without a word.
   var FIELDS = "input,textarea,select,iframe,object,embed,[contenteditable='']," +
@@ -116,7 +116,11 @@
   }
   if (!pin) return "gone";
   var el = pin.field;
-  if (args.phase === "going") return pin.stopped ? "not_replaced" : isLive(el) ? "ok" : "gone";
+  if (args.phase === "going") {
+    if (!isLive(el)) return "gone";
+    if (pin.stopped || (textOf(el) === pin.before && pin.before !== plain(args.first))) return "not_replaced";
+    return holdsFocus(el) ? "ok" : "focus_mismatch";
+  }
 
   if (args.phase === "marks") {
     var check = function() {

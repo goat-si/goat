@@ -11,6 +11,7 @@ const PAGES: Record<string, string> = {
     <input id="upper"><input id="phone"><input id="day" type="date"><input id="range" type="range" min="0" max="100">
     <input id="pass" type="password" value="before"><input id="loose" value="0123456789"><input id="kept" value="old">
     <input id="slips"><div class="CodeMirror"><textarea id="code"></textarea></div><span id="wrap"><input id="wrapped" value="old"></span><x-field id="part"></x-field><div id="slides" contenteditable>old</div>
+    <div id="hands" contenteditable oninput="send.focus()">old</div><button id="send" onclick="this.textContent = 'pressed'">Send</button><div id="returns" contenteditable oninput="this.textContent = 'old'">old</div><input id="dayGoes" type="date" onchange="this.remove()">
     <div id="hint" contenteditable><span contenteditable="false" style="user-select:none">Type here</span><br></div><input id="goes" oninput="this.remove()"><input id="leaves" oninput="location = '/next'">
     <script>
       addEventListener("beforeinput", (e) => { if (e.target === slides) getSelection().collapseToEnd(); }, true);
@@ -58,10 +59,12 @@ describe("set_value on real Chrome", { skip: TEST_CHROME === undefined ? "no Chr
       assert.equal(await tab.evaluate(id + ".value"), holds, id);
     }
     // A selection that is gone stops the first input, and no line follows it into the old text.
-    for (const [id, text] of [["loose", "new"], ["slides", "new"], ["slides", "a\nb"], ["slides", "\nb"]] as const) {
+    for (const [id, text] of [["loose", "new"], ["slides", "new"], ["slides", "a\nb"], ["slides", "\nb"], ["returns", "a\nb"]] as const) {
       assert.deepEqual(await tab.run("set_value", { target: css("#" + id), text }), { kind: "unknown", reason: "lost_channel" }, id + text);
     }
-    assert.equal(await tab.evaluate("slides.innerText"), "old");
+    assert.notEqual((await tab.run("set_value", { target: css("#hands"), text: "a\nb" })).kind, "ok");
+    assert.equal(await tab.evaluate("[slides, send, returns].map((e) => e.innerText).join()"), "old,Send,old");
+    assert.deepEqual(verdictOf(await tab.run("set_value", { target: css("#dayGoes"), text: "2027-01-01" })), ["ok", undefined, undefined]);
     assert.deepEqual(verdictOf(await tab.run("set_value", { target: css("#hint"), text: "a\nb" })), ["ok", true, "confirmed"]);
     for (const [id, read] of [["wrap", "wrapped.value"], ["part", "part.shadowRoot.querySelector('input').value"]] as const) {
       assert.deepEqual(verdictOf(await tab.run("set_value", { target: css("#" + id), text: "new" })), ["ok", true, "confirmed"], id);

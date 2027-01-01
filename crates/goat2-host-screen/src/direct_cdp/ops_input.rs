@@ -25,7 +25,7 @@ pub(crate) use {
     landing::HOLDS_FOCUS_FN, target::FRAMES_OF_ELEMENT_FN,
 };
 
-use dispatch::{click_at, dispatch, expired, mouse, press_combo};
+use dispatch::{check_focus, click_at, dispatch, expired, mouse, press_combo};
 use landing::{Element, HitTest, Landing, resolve_point};
 #[cfg(test)]
 pub(crate) use target::parse_role_selector;
@@ -260,6 +260,7 @@ async fn replace_field(
         keyboard.translation = Some((true, true));
         // A dialog that one of the lines opens keeps the ones after it out.
         if step("going").await != "ok"
+            || check_focus(&on, Some(element)).await.is_err()
             || !matches!(
                 race_with_dialog(&on, keyboard.insert(rest)).await,
                 Ok(Some(()))

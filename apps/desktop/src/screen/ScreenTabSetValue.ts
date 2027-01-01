@@ -125,11 +125,11 @@ export async function serveSetValueOp({ port, id, tabRef, request, deadline, now
     if (dialog) return note(dialog);
     // A page may put its own value back a moment later.
     await waitForPostActionSettle({ deadline, now });
+    // A field that left the page still has a value, which says nothing about the page.
+    const probed = await port.actionProbe?.(tabRef, { backendNodeId: node.backendNodeId, ...inFrame });
+    if (probed === undefined || isRefusal(probed) || probed.target?.exists !== true) return note(wrote);
     const held = await port.matchElementValue?.(tabRef, node.backendNodeId, text, node.frameId);
-    if (held === undefined || isRefusal(held)) return note(wrote);
-    const probed = held.matches ? undefined : await port.actionProbe?.(tabRef, { backendNodeId: node.backendNodeId, ...inFrame });
-    const gone = probed !== undefined && !isRefusal(probed) && probed.target?.exists === false;
-    return note(gone ? wrote : toldOf(wrote, held.matches));
+    return note(held === undefined || isRefusal(held) ? wrote : toldOf(wrote, held.matches));
   }
   const rich = spec?.inputKind === "rich_editor";
   const write = { port, id, tabRef, target, text };

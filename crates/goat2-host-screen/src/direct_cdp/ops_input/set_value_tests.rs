@@ -8,6 +8,7 @@ const ACCURACY: &str = r#"<!doctype html><style>input,textarea,div[contenteditab
 <input id="long"><div id="edit" contenteditable>old</div><input id="upper" oninput="this.value = this.value.toUpperCase()"><input id="range" type="range" max="100">
 <input id="pass" type="password" value="before"><input id="kept" value="old" oninput="this.value = 'old'"><input id="mixes" value="0123456789" oninput="this.value = '01234' + this.value + '56789'">
 <input id="goes" oninput="this.remove()"><input id="asks" onchange="confirm('Sure?')"><div id="slides" contenteditable>old</div>
+<div id="hands" contenteditable oninput="send.focus()">old</div><button id="send" onclick="this.textContent = 'pressed'">Send</button><div id="returns" contenteditable oninput="this.textContent = 'old'">old</div>
 <div id="hint" contenteditable><span contenteditable="false" style="user-select:none">Type here</span><br></div><script>addEventListener('beforeinput', (e) => { if (e.target === slides) getSelection().collapseToEnd(); }, true);</script>
 <div class="CodeMirror"><textarea id="code"></textarea></div><input id="leaves" oninput="location = '/next'">"#;
 
@@ -78,6 +79,8 @@ async fn typed_text_goes_to_the_end_and_a_set_value_is_confirmed_by_what_the_fie
         ("#mixes", "new", "lost_channel"),
         ("#slides", "a\nb", "lost_channel"),
         ("#slides", "\nb", "lost_channel"),
+        ("#hands", "a\nb", "lost_channel"),
+        ("#returns", "a\nb", "lost_channel"),
         ("#asks", "new", "ok"),
     ]
     .map(|(id, text, said)| {
@@ -85,8 +88,8 @@ async fn typed_text_goes_to_the_end_and_a_set_value_is_confirmed_by_what_the_fie
         (op, said)
     });
     assert_outcomes(&port, &tab, cases).await;
-    let read = json!({"op": "evaluate", "expression": "slides.innerText + asks.value"});
+    let read = json!({"op": "evaluate", "expression": "[slides, send, returns].map((e) => e.innerText) + asks.value"});
     let held = ok_parts(run_op(&port, &tab, read).await).1.unwrap();
-    assert_eq!(held["result"], "oldnew");
+    assert_eq!(held["result"], "old,Send,oldnew");
     port.shutdown().await;
 }

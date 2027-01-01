@@ -126,6 +126,9 @@ pub(super) async fn run(
             )
         } else {
             let args = [value];
+            if handle.with_tab(|t| t.dialog.is_some()) == Some(true) {
+                return refused("dialog_open");
+            }
             let write = handle.call_world(scripts::SET_VALUE_BY_ID_FN, &args);
             let wrote = match race_with_dialog(handle, write).await {
                 // The page asks about the value it was just given.
