@@ -312,7 +312,8 @@ export function createWorkspaceFocusController(doc: Document) {
           ((lost.id && element.id === lost.id) ||
             (label && element.getAttribute("aria-label") === label)) &&
           isWorkspaceElementVisible(element) &&
-          !element.matches(":disabled"),
+          // The same app in another thread is another page, and a place where the next keys leave GOAT.
+          !element.matches(":disabled, .goat-app-view"),
       );
       if (remounted) remounted.focus({ preventScroll: true });
       else if (!recoveryArea || !focus(recoveryArea)) focus("content");

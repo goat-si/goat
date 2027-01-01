@@ -450,7 +450,7 @@ export interface Goat2DesktopBridge {
   readonly appPages?: {
     readonly open: (request: { readonly page: string; readonly app: string; readonly name: string; readonly thread: string | null; readonly url: string; readonly allowForms: boolean }) => Promise<boolean>;
     readonly close: (page: string) => void;
-    readonly place: (place: { readonly page: string; readonly rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }; readonly free: boolean; readonly keyboard: boolean }) => void;
+    readonly place: (place: { readonly page: string; readonly rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }; readonly free: boolean; readonly keyboard: boolean; readonly back?: boolean }) => void;
     readonly tabIn: (page: string, backward: boolean) => void;
     readonly tabOn: (page: string, backward: boolean) => void;
     readonly onEvent: (listener: (event: { readonly page: string; readonly type: "load" | "gone" | "focus" } | { readonly page: string; readonly type: "tabOut"; readonly backward: boolean } | { readonly page: string; readonly type: "picture"; readonly picture: string | null }) => void) => () => void;

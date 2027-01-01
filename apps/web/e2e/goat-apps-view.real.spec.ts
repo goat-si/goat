@@ -30,6 +30,8 @@ async function middle(frame: Frame, text: RegExp) {
   const box = (await layer(frame, text).last().boundingBox())!;
   return JSON.stringify({ x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) });
 }
+/** Playwright lets every page say that it has the focus. GOAT asks its window whether the person is there or in the app. */
+const withoutPretence = async (page: Page) => { await (await page.context().newCDPSession(page)).send("Emulation.setFocusEmulationEnabled", { enabled: false }); };
 /** Canvas fits its view some time after it opened, which moves everything. */
 const still = (frame: Frame, text: RegExp) => expect(async () => {
   const before = await middle(frame, text);
@@ -45,6 +47,7 @@ test("agents work in the page of an app while the person types, and the person g
   const rig = new AppsRig("view");
   const page = await rig.startDesktop({ GOAT2_APP_PAGE_VIEWS: "1", ...(process.env.DISPLAY && { DISPLAY: process.env.DISPLAY }) });
   const app = rig.desktop!;
+  await withoutPretence(page);
   try {
     await page.getByRole("button", { name: /Continue without signing in|로그인 없이/ }).click();
     await hub(page);
@@ -192,6 +195,33 @@ test("agents work in the page of an app while the person types, and the person g
     await expect.poll(async () => (await drawn(app)).length).toBe(1);
     await expect.poll(() => keyboardAt(app), "the person goes on in the app").toContain("/app-page?");
 
+    // What a command of GOAT opened gets the keys, also when the palette gives the focus back to the app after that.
+    await field.fill("");
+    await intoField();
+    await expect.poll(() => keyboardAt(app)).toContain("/app-page?");
+    await pressKey("ControlOrMeta+k");
+    await expect(page.locator('[data-command-palette="true"] input')).toBeFocused();
+    await typeText("Find in thread", 28);
+    await expect(page.locator('[data-command-palette="true"]').getByText("Find in thread").first()).toBeVisible();
+    await pressKey("Enter");
+    await typeText("words for the search", 60);
+    await page.waitForTimeout(600);
+    await typeText(" and more", 60);
+    expect(await field.inputValue(), "nothing of it goes to the app").toBe("");
+    await expect(page.locator("[data-thread-find-bar] input").first()).toHaveValue(/for the search and more$/);
+    await pressKey("Escape");
+
+    // A jump to another thread takes the page away, and the person goes on in the message there.
+    await intoField();
+    await expect.poll(() => keyboardAt(app)).toContain("/app-page?");
+    await pressKey("ControlOrMeta+1");
+    await page.waitForTimeout(600);
+    await typeText("for the other thread", 28);
+    await expect(message).toHaveText("for the other thread");
+    expect(await field.inputValue()).toBe("");
+    await page.getByText("Agent A", { exact: true }).first().click();
+    await expect.poll(async () => (await drawn(app)).length).toBe(1);
+
     // An agent's reload does nothing to GOAT, also right after the person typed there. Only macOS shows the menu such a key.
     await page.evaluate(() => { Object.assign(window, { isSameWindow: true }); });
     await intoField();
@@ -254,6 +284,7 @@ test("the full tab of an app passes GOAT's shortcuts, and says when the app stop
   const rig = new AppsRig("view");
   const page = await rig.startDesktop({ GOAT2_APP_PAGE_VIEWS: "1", ...(process.env.DISPLAY && { DISPLAY: process.env.DISPLAY }) });
   const app = rig.desktop!;
+  await withoutPretence(page);
   try {
     await page.getByRole("button", { name: /Continue without signing in|로그인 없이/ }).click();
     await hub(page);

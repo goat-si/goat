@@ -2,6 +2,7 @@
 // discipline-allow: test-bloat-ratio The slot decides when the page of an app may cover GOAT's window, and who gets the keyboard.
 // The slot of an app's page: when it says that its place is free, and how Tab goes through it.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { requestWorkspaceFocus } from "../lib/workspaceFocus.ts";
 import { attachAppPageView, type AppPageViews } from "./appPageView.ts";
 
 const desktop = vi.hoisted(() => {
@@ -21,8 +22,12 @@ let views: { [Name in keyof AppPageViews]: ReturnType<typeof vi.fn> };
 let slot: HTMLElement;
 let detach: () => void;
 
+vi.mock("../lib/workspaceFocus.ts", () => ({ requestWorkspaceFocus: vi.fn() }));
+
 beforeEach(async () => {
   vi.useFakeTimers();
+  // While the person is in the page, the document around its slot has no focus.
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
   watched = 0;
   vi.stubGlobal("IntersectionObserver", class {
     constructor(tell: (entries: Seen[]) => void) { sees = (entry) => tell([entry]); }
@@ -41,6 +46,7 @@ afterEach(() => {
   detach();
   slot.remove();
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -134,6 +140,63 @@ it("gives the keyboard to what a command moved the focus to before anybody else 
   desktop.heard.forEach((listener) => listener());
   expect(views.place.mock.calls.at(-1)?.[0].keyboard).toBe(true);
   answer.remove();
+});
+
+it("leaves the keyboard where a command put it when the palette gives the focus back after that", () => {
+  const goesBack = () => views.place.mock.calls.filter(([said]) => said.back).length;
+  const palette = document.createElement("div"), search = document.createElement("input"), find = document.createElement("input");
+  palette.setAttribute("role", "dialog");
+  palette.append(search);
+  document.body.append(palette, find);
+  hears({ page: PAGE.page, type: "focus" } as Event);
+  sees({ isVisible: false, intersectionRatio: 1 });
+  // Closed by Escape, it gives the focus back from itself.
+  search.focus();
+  slot.focus();
+  sees({ isVisible: true, intersectionRatio: 1 });
+  expect(goesBack()).toBe(1);
+  // A command moved the focus first.
+  search.focus();
+  find.focus();
+  slot.focus();
+  vi.advanceTimersByTime(900);
+  expect(document.activeElement).toBe(find);
+  expect(goesBack()).toBe(1);
+  // One that moves it only after the person is back takes them out again.
+  search.focus();
+  slot.focus();
+  vi.advanceTimersByTime(300);
+  expect(goesBack()).toBe(2);
+  find.focus();
+  vi.advanceTimersByTime(50);
+  expect(views.place.mock.calls.at(-1)?.[0].keyboard).toBe(true);
+  palette.remove();
+  find.remove();
+});
+
+it("does not take the focus from the message when main's word comes late", () => {
+  const message = document.createElement("input");
+  document.body.append(message);
+  message.focus();
+  vi.mocked(document.hasFocus).mockReturnValue(true);
+  hears({ page: PAGE.page, type: "focus" } as Event);
+  vi.advanceTimersByTime(1_000);
+  expect(document.activeElement, "the person is there already").toBe(message);
+  hears({ page: PAGE.page, type: "focus" } as Event);
+  vi.mocked(document.hasFocus).mockReturnValue(false);
+  vi.advanceTimersByTime(100);
+  expect(document.activeElement, "the document only hears a little later that it lost the focus").toBe(slot);
+  message.remove();
+});
+
+it("asks GOAT for a place to type when the page goes away under the person", () => {
+  hears({ page: PAGE.page, type: "focus" } as Event);
+  slot.blur();
+  slot.setAttribute("inert", "");
+  desktop.heard.forEach((listener) => listener());
+  expect(views.place.mock.calls.at(-1)?.[0].keyboard).toBe(true);
+  expect(requestWorkspaceFocus).toHaveBeenCalledExactlyOnceWith({ area: "composer" });
+  slot.removeAttribute("inert");
 });
 
 it("keeps the person in the app when a notice covers it long after GOAT moved its own focus", () => {

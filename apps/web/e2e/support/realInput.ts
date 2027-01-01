@@ -28,7 +28,7 @@ export async function clickAt(x: number, y: number) {
 /** One of Playwright's names, such as ControlOrMeta+a, Shift+Tab or Escape. */
 export async function pressKey(name: string) {
   const parts = name.split("+");
-  await (onMac ? run(macInput(), ["key", ...parts]) : run("xdotool", ["key", parts.map((part) => ({ ControlOrMeta: "ctrl", Shift: "shift", "/": "slash", "=": "equal" })[part] ?? part).join("+")]));
+  await (onMac ? run(macInput(), ["key", ...parts]) : run("xdotool", ["key", parts.map((part) => ({ ControlOrMeta: "ctrl", Shift: "shift", "/": "slash", "=": "equal", Enter: "Return" })[part] ?? part).join("+")]));
 }
 export async function typeText(text: string, delayMs: number) {
   await (onMac ? run(macInput(), ["type", String(delayMs), text]) : run("xdotool", ["type", "--delay", String(delayMs), text]));

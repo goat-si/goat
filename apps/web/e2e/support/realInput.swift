@@ -1,6 +1,6 @@
 // discipline-allow: test-bloat-ratio The macOS side of realInput.ts, for the suites that drive apps/desktop, apps/web and crates/goat2-host together.
 // The keys and the mouse of a person on macOS, for realInput.ts:
-//   click <x> <y> | key [ControlOrMeta] [Shift] <a|l|0|=|/|Tab|Escape> | type <delay in ms> <text>
+//   click <x> <y> | key [ControlOrMeta] [Shift] <a|k|l|0|1|=|/|Tab|Enter|Escape> | type <delay in ms> <text>
 import ApplicationServices
 import Foundation
 
@@ -28,7 +28,7 @@ case "click" where words.count == 3:
     usleep(20_000)
   }
 case "key" where words.count >= 2:
-  let codes: [String: CGKeyCode] = ["a": 0, "/": 44, "0": 29, "=": 24, "l": 37, "Tab": 48, "Escape": 53]
+  let codes: [String: CGKeyCode] = ["a": 0, "/": 44, "0": 29, "=": 24, "l": 37, "k": 40, "1": 18, "Enter": 36, "Tab": 48, "Escape": 53]
   guard let code = codes[words[words.count - 1]] else { fail("unknown key " + words[words.count - 1]) }
   var flags: CGEventFlags = []
   if words.contains("ControlOrMeta") { flags.insert(.maskCommand) }
