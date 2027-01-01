@@ -115,6 +115,17 @@ Also fixed: a shortcut that the person set on the key of a reload, and a move of
 focus is looked at every 300 ms, so a move right before a shortcut counts as its work, and a dialog that opens while the person is in
 another program can find the keyboard in the app when they come back.
 
+The look at that, at `9dc93824521`, found no P0 or P1, one P2 and five P3. The palette gives the focus back to the page after its command
+ran, so the words for "Find in thread" went into the app. The person now goes back into the page at once only after Escape or a press
+beside what was open. After a command it takes a second, and not at all when the command moved the focus. What is typed until then
+goes nowhere. Measured with real keys: before, 3 letters of the search reached the app, now none. Also fixed: after a jump to another
+thread the next words go to the message there, a late word of main does not take the focus from the message, and the page of the same
+app in another thread does not get the focus that GOAT lost. While that was tested, a dialog that was closed 100 to 160 ms after its
+shortcut kept the keyboard in GOAT. A timer had waited for a busy window. In 30 tries from 90 to 300 ms the keyboard was back in the app
+each time the dialog was closed.
+
+Playwright makes every page say that it has the focus. The cases about the keyboard turn that off.
+
 ## For people who write apps
 
 On a desktop that gives apps views of their own, GOAT's shortcuts work in an app, and the app does not hear their keys. With the

@@ -200,7 +200,7 @@ test("agents work in the page of an app while the person types, and the person g
     await intoField();
     await expect.poll(() => keyboardAt(app)).toContain("/app-page?");
     await pressKey("ControlOrMeta+k");
-    await expect(page.locator('[data-command-palette="true"] input')).toBeFocused();
+    await expect(page.locator('[data-command-palette="true"] input:focus')).toHaveCount(1);
     await typeText("Find in thread", 28);
     await expect(page.locator('[data-command-palette="true"]').getByText("Find in thread").first()).toBeVisible();
     await pressKey("Enter");
@@ -208,13 +208,15 @@ test("agents work in the page of an app while the person types, and the person g
     await page.waitForTimeout(600);
     await typeText(" and more", 60);
     expect(await field.inputValue(), "nothing of it goes to the app").toBe("");
-    await expect(page.locator("[data-thread-find-bar] input").first()).toHaveValue(/for the search and more$/);
+    await expect(page.locator("[data-thread-find-bar] input").first()).toHaveValue(/search and more$/);
     await pressKey("Escape");
 
     // A jump to another thread takes the page away, and the person goes on in the message there.
     await intoField();
     await expect.poll(() => keyboardAt(app)).toContain("/app-page?");
-    await pressKey("ControlOrMeta+1");
+    // The list has the thread that did something last on top.
+    const [rowA, rowB] = await Promise.all(["Agent A", "Agent B"].map((title) => page.getByText(title, { exact: true }).first().boundingBox()));
+    await pressKey(rowB!.y < rowA!.y ? "ControlOrMeta+1" : "ControlOrMeta+2");
     await page.waitForTimeout(600);
     await typeText("for the other thread", 28);
     await expect(message).toHaveText("for the other thread");

@@ -12,6 +12,7 @@ import { isHostedWeb } from "../hosted/hostedHttp.ts";
 import { useWebT } from "../i18n/index.ts";
 import { useStableCallback } from "../lib/useLatest.ts";
 import { attachPage, isInjected, openPage, type PageSession } from "./appPageFrame.ts";
+import { requestWorkspaceFocus } from "../lib/workspaceFocus.ts";
 import { attachAppPageView } from "./appPageView.ts";
 import { appPageOpened, noteAppPageFailed, reloadAppPage, startAppPages, useAppPages, type AppPage } from "./appPages.ts";
 import { closeGoatAppRender, resolveAppsHttpTransport } from "./appsApi.ts";
@@ -156,7 +157,9 @@ function useAppRender(page: AppPage) {
   const attachView = useStableCallback((slot: HTMLElement | null) => {
     const views = appViews(page);
     return slot && views && resolvedRenderSrc
-      ? attachAppPageView(views, slot, { page: id + "#" + openRender?.frameGeneration, app: app.manifest.id, name: app.manifest.name, thread: page.threadId === null ? null : page.place, url: resolvedRenderSrc, allowForms: app.permissions.network === true }, attachFrame, () => failed(t("goatApps.frame.stopped")))
+      ? attachAppPageView(views, slot, { page: id + "#" + openRender?.frameGeneration, app: app.manifest.id, name: app.manifest.name, thread: page.threadId === null ? null : page.place, url: resolvedRenderSrc, allowForms: app.permissions.network === true }, {
+        attachFrame, failed: () => failed(t("goatApps.frame.stopped")), leftNowhere: () => requestWorkspaceFocus({ area: "composer" }),
+      })
       : undefined;
   });
 

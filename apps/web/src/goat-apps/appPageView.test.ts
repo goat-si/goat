@@ -2,7 +2,6 @@
 // discipline-allow: test-bloat-ratio The slot decides when the page of an app may cover GOAT's window, and who gets the keyboard.
 // The slot of an app's page: when it says that its place is free, and how Tab goes through it.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { requestWorkspaceFocus } from "../lib/workspaceFocus.ts";
 import { attachAppPageView, type AppPageViews } from "./appPageView.ts";
 
 const desktop = vi.hoisted(() => {
@@ -12,6 +11,7 @@ const desktop = vi.hoisted(() => {
 });
 
 const PAGE = { page: "p", app: "notes", name: "Notes", thread: null, url: "http://127.0.0.1:1/api/artifacts/render/a", allowForms: false };
+const GOAT = { attachFrame: () => undefined, failed: () => undefined, leftNowhere: () => undefined };
 type Seen = { readonly isVisible?: boolean; readonly intersectionRatio: number };
 type Event = Parameters<Parameters<AppPageViews["onEvent"]>[0]>[0];
 
@@ -21,8 +21,6 @@ let hears: (event: Event) => void;
 let views: { [Name in keyof AppPageViews]: ReturnType<typeof vi.fn> };
 let slot: HTMLElement;
 let detach: () => void;
-
-vi.mock("../lib/workspaceFocus.ts", () => ({ requestWorkspaceFocus: vi.fn() }));
 
 beforeEach(async () => {
   vi.useFakeTimers();
@@ -39,7 +37,7 @@ beforeEach(async () => {
   slot = document.createElement("div");
   slot.tabIndex = 0;
   document.body.append(slot);
-  detach = attachAppPageView(views as unknown as AppPageViews, slot, PAGE, () => undefined);
+  detach = attachAppPageView(views as unknown as AppPageViews, slot, PAGE, GOAT);
   await Promise.resolve();
 });
 afterEach(() => {
@@ -52,7 +50,7 @@ afterEach(() => {
 
 it("watches its place no more when it ended while the page opened", async () => {
   expect(watched).toBe(1);
-  attachAppPageView(views as unknown as AppPageViews, slot, PAGE, () => undefined)();
+  attachAppPageView(views as unknown as AppPageViews, slot, PAGE, GOAT)();
   await Promise.resolve();
   expect(watched).toBe(1);
   expect(views.close).toHaveBeenCalledTimes(1);
@@ -60,13 +58,13 @@ it("watches its place no more when it ended while the page opened", async () => 
 
 it("says when main did not open the page, and when its process is gone", async () => {
   const failed = vi.fn();
-  const stop = attachAppPageView({ ...views, open: async () => false } as unknown as AppPageViews, slot, PAGE, () => undefined, failed);
+  const stop = attachAppPageView({ ...views, open: async () => false } as unknown as AppPageViews, slot, PAGE, { ...GOAT, failed });
   await Promise.resolve();
   await Promise.resolve();
   expect(failed).toHaveBeenCalledTimes(1);
   stop();
   detach();
-  detach = attachAppPageView(views as unknown as AppPageViews, slot, PAGE, () => undefined, failed);
+  detach = attachAppPageView(views as unknown as AppPageViews, slot, PAGE, { ...GOAT, failed });
   hears({ page: PAGE.page, type: "gone" } as Event);
   expect(failed).toHaveBeenCalledTimes(2);
   // The process of the app is not the one of the document around it. Its port closes with it.
@@ -150,8 +148,10 @@ it("leaves the keyboard where a command put it when the palette gives the focus 
   document.body.append(palette, find);
   hears({ page: PAGE.page, type: "focus" } as Event);
   sees({ isVisible: false, intersectionRatio: 1 });
+  const press = (key: string) => window.dispatchEvent(new KeyboardEvent("keydown", { key }));
   // Closed by Escape, it gives the focus back from itself.
   search.focus();
+  press("Escape");
   slot.focus();
   sees({ isVisible: true, intersectionRatio: 1 });
   expect(goesBack()).toBe(1);
@@ -162,14 +162,21 @@ it("leaves the keyboard where a command put it when the palette gives the focus 
   vi.advanceTimersByTime(900);
   expect(document.activeElement).toBe(find);
   expect(goesBack()).toBe(1);
-  // One that moves it only after the person is back takes them out again.
+  // What the command opens can take a moment, and until then nothing that the person types may go into the app.
   search.focus();
+  press("Enter");
   slot.focus();
-  vi.advanceTimersByTime(300);
-  expect(goesBack()).toBe(2);
+  vi.advanceTimersByTime(600);
+  expect(goesBack()).toBe(1);
   find.focus();
-  vi.advanceTimersByTime(50);
-  expect(views.place.mock.calls.at(-1)?.[0].keyboard).toBe(true);
+  vi.advanceTimersByTime(3_000);
+  expect(goesBack()).toBe(1);
+  // One that opened nothing lets them go on in the app.
+  search.focus();
+  press("Enter");
+  slot.focus();
+  vi.advanceTimersByTime(1_500);
+  expect(goesBack()).toBe(2);
   palette.remove();
   find.remove();
 });
@@ -190,12 +197,15 @@ it("does not take the focus from the message when main's word comes late", () =>
 });
 
 it("asks GOAT for a place to type when the page goes away under the person", () => {
+  const leftNowhere = vi.fn();
+  detach();
+  detach = attachAppPageView(views as unknown as AppPageViews, slot, PAGE, { attachFrame: () => undefined, failed: () => undefined, leftNowhere });
   hears({ page: PAGE.page, type: "focus" } as Event);
   slot.blur();
   slot.setAttribute("inert", "");
   desktop.heard.forEach((listener) => listener());
   expect(views.place.mock.calls.at(-1)?.[0].keyboard).toBe(true);
-  expect(requestWorkspaceFocus).toHaveBeenCalledExactlyOnceWith({ area: "composer" });
+  expect(leftNowhere).toHaveBeenCalledTimes(1);
   slot.removeAttribute("inert");
 });
 
@@ -222,19 +232,28 @@ it("takes the person into the page by Tab, and by nothing else", () => {
   vi.advanceTimersByTime(1);
   // A dialog that closes gives the focus back, and the person goes on where they were in the app.
   const goesBack = () => views.place.mock.calls.filter(([said]) => said.back).length;
+  const escape = () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
   sees({ isVisible: false, intersectionRatio: 1 });
+  escape();
   slot.focus();
   expect(goesBack(), "still covered").toBe(0);
   sees({ isVisible: true, intersectionRatio: 1 });
   vi.advanceTimersByTime(900);
   expect(goesBack()).toBe(1);
   expect(views.tabIn).not.toHaveBeenCalled();
-  slot.blur();
   // A press into GOAT brings its window back first, which tells what was active there, and then goes to what was pressed.
   window.dispatchEvent(new Event("focus"));
-  slot.focus();
+  slot.dispatchEvent(new FocusEvent("focus"));
   vi.advanceTimersByTime(900);
   expect(goesBack(), "the person left the app").toBe(1);
+  // A dialog that took the focus can be closed before GOAT is done with drawing it, and before any timer.
+  const dialog = document.createElement("input");
+  document.body.append(dialog);
+  dialog.focus();
+  window.dispatchEvent(new Event("focus"));
+  dialog.remove();
+  slot.focus();
+  expect(goesBack()).toBe(2);
   slot.blur();
   tab(true);
   slot.focus();
@@ -252,7 +271,7 @@ it("gives the keyboard away as soon as a command of GOAT wants it, and not befor
   const command = () => desktop.heard.forEach((listener) => listener());
   const listening = desktop.heard.size;
   detach();
-  detach = attachAppPageView(views as unknown as AppPageViews, slot, PAGE, () => undefined);
+  detach = attachAppPageView(views as unknown as AppPageViews, slot, PAGE, GOAT);
   const box = document.createElement("input");
   document.body.append(box);
   sees({ isVisible: true, intersectionRatio: 1 });
