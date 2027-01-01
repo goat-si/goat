@@ -61,7 +61,7 @@ changed that window. Observe before acting again, especially after
 
 ### KakaoTalk (`com.kakao.kakaotalkmac`, macOS)
 
-- Open a chat by double-clicking its row in the chat list by number or handle: `await app.click(row, { count: 2 })`, then observe that the chat window opened (check `res.note` `"windows opened [...]"`, cell `windowsOpened`, or next `observe().otherWindows` — `Done` has NO `windows` property) and bind it before continuing. Enter is refused here except as a requested send, and point clicks are refused, so neither opens a chat.
+- Open a chat by double-clicking its row in the chat list by number or handle: `await app.click(row, { count: 2 })`, then observe that the chat window opened (check `res.note` `"windows opened [...]"`, cell `windowsOpened`, or next `observe().otherWindows` — `Done` has NO `windows` property) and bind it before continuing. Never use Enter or a point click to open a chat: Enter can send a message, and strict input guards refuse both (Enter except as a requested send).
 - Opening a chat marks its messages read for the sender. When only reading, inspect the chat list previews and do not open the chat.
 - Inside a chat window, locate the composer with `await app.observe({ query: { role: "AXTextArea" } })` (labelled "Enter a message", "Enter public message", or a localized equivalent) and read its accessibility `id` to distinguish it from message bubbles.
 - Type drafts with `await app.type(text, { id })` and read the draft back. Element numbers shift as messages arrive and the field's name changes as you type, so always address the composer by `{ id }`.
