@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -28,6 +29,8 @@ import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.SettingsEnvironment
 import si.goat.mobile.features.settings.SettingsEnvironmentKind
 import si.goat.mobile.features.settings.memory.SettingsMemoryPresentation
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2HistoryFilter
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2HistoryRun
 import si.goat.mobile.features.settings.pages.SettingsMicrophoneModel
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.SettingsNotificationPermission
@@ -333,5 +336,33 @@ class Wave12F2InterfaceTest {
         advanceUntilIdle()
         assertTrue(failVm.uiState.value.memoryUndo!!.failed)
         assertEquals("Try again", SettingsMemoryPresentation.undoPrimaryLabel(failVm.uiState.value.memoryUndo!!))
+    }
+
+    @Test
+    fun memoryHistoryIsOnlyEmptyWhenTheComputerSaysSo() = runTest(dispatcher) {
+        var answer: M4CResult<List<SettingsMemoryV2HistoryRun>> = M4CResult.Failure(M4CServiceError.Offline("offline"))
+        var held: CompletableDeferred<Unit>? = null
+        val service = object : SettingsSuiteService by PreviewSettingsSuiteService() {
+            override suspend fun loadMemoryHistoryRuns(environmentId: String, filter: SettingsMemoryV2HistoryFilter) =
+                answer.also { held?.await() }
+        }
+        val vm = SettingsSuiteViewModel(service)
+        fun load() {
+            vm.loadMemoryHistory("env-studio", SettingsMemoryV2HistoryFilter.ALL)
+            advanceUntilIdle()
+        }
+        load()
+        assertFalse("a failed load", vm.uiState.value.memoryV2HistoryLoaded)
+        answer = M4CResult.Success(emptyList())
+        load()
+        assertTrue("an empty answer", vm.uiState.value.memoryV2HistoryLoaded)
+        vm.selectMemoryV2HistoryFilter(SettingsMemoryV2HistoryFilter.ALL)
+        assertTrue("the same filter keeps its answer", vm.uiState.value.memoryV2HistoryLoaded)
+        held = CompletableDeferred()
+        load()
+        vm.selectMemoryV2HistoryFilter(SettingsMemoryV2HistoryFilter.DREAMING)
+        held.complete(Unit)
+        advanceUntilIdle()
+        assertFalse("another filter has no answer yet", vm.uiState.value.memoryV2HistoryLoaded)
     }
 }

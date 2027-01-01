@@ -109,6 +109,21 @@ final class NewTaskMemoryBotParityTests: XCTestCase {
         XCTAssertNil(vm.createNote())
     }
 
+    func testOnlyAHubThatAnsweredHasNoNotes() async {
+        let outbox = GoatNotesOutboxStore(backend: nil)
+        let vm = NotesRouteViewModel(hubs: [NotesHubOption(id: "a", label: "First", isConnected: true)])
+        XCTAssertFalse(vm.hasAnswer, "not asked yet")
+        await vm.loadSelectedHubNotes(client: PreviewGoatCoreClient(), outbox: outbox)
+        XCTAssertTrue(vm.hasAnswer)
+        await vm.loadSelectedHubNotes(client: UnconfiguredGoatCoreClient(), outbox: outbox)
+        XCTAssertNotNil(vm.hostError)
+        XCTAssertFalse(vm.hasAnswer, "a failed load")
+        await vm.loadSelectedHubNotes(client: PreviewGoatCoreClient(), outbox: outbox)
+        vm.hubs = [NotesHubOption(id: "a", label: "First", isConnected: false)]
+        await vm.loadSelectedHubNotes(client: PreviewGoatCoreClient(), outbox: outbox)
+        XCTAssertFalse(vm.hasAnswer, "offline")
+    }
+
     func testNotesRouteViewModelCreatesNoteAndRegistersDestination() {
         let vm = NotesRouteViewModel(
             hubs: [NotesHubOption(id: "demo-mac", label: "Demo Mac", isConnected: true, canEdit: true)],

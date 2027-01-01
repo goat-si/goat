@@ -36,7 +36,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
-import si.goat.mobile.designsystem.components.GoatRosterTextInput
+import si.goat.mobile.designsystem.components.GoatDialogField
 import si.goat.mobile.designsystem.l10n.describedAs
 import si.goat.mobile.designsystem.theme.GoatTheme
 
@@ -128,21 +128,22 @@ internal fun GoatBotChatTabStrip(
 private fun RenameChatDialog(title: String, onDismiss: () -> Unit, onRename: (String) -> Unit) {
     var draft by remember(title) { mutableStateOf(title) }
     val next = draft.trim()
+    val canRename = next.isNotEmpty() && next != title
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = GoatTheme.colors.card,
         title = { Text(stringResource(R.string.b25_bot_chat_rename), color = GoatTheme.colors.foreground) },
         text = {
-            GoatRosterTextInput(
+            GoatDialogField(
                 value = draft,
                 onValueChange = { draft = it.take(MAX_CHAT_TITLE_LENGTH) },
+                onDone = { if (canRename) onRename(next) },
                 label = stringResource(R.string.b25_bot_chat_name),
-                enabled = true,
             )
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.b21_bot_cancel), color = GoatTheme.colors.foregroundMuted) } },
         confirmButton = {
-            TextButton(enabled = next.isNotEmpty() && next != title, onClick = { onRename(next) }) {
+            TextButton(enabled = canRename, onClick = { onRename(next) }) {
                 Text(stringResource(R.string.b21_bot_save), color = GoatTheme.colors.foreground)
             }
         },

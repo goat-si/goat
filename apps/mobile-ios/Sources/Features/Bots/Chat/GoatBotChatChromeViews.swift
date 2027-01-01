@@ -286,6 +286,7 @@ private struct GoatBotRenameChatTabSheet: View {
     @State private var title: String
     @State private var error: String?
     @State private var saving = false
+    @FocusState private var isFocused: Bool
 
     init(chat: GoatBotChat, onSave: @escaping @MainActor (String) async -> String?) {
         self.chat = chat
@@ -304,6 +305,11 @@ private struct GoatBotRenameChatTabSheet: View {
                         .textInputAutocapitalization(.sentences)
                         #endif
                         .autocorrectionDisabled()
+                        .submitLabel(.done)
+                        .focused($isFocused)
+                        .onAppear { isFocused = true }
+                        .onSubmit(save)
+                        .disabled(saving)
                         .accessibilityLabel(GoatBotHomeL10n.chatTabNamePlaceholder(effectiveLocale))
                 } footer: {
                     Text("\(title.count)/\(GoatBotChatTabRename.maxTitleCharacters)")
@@ -325,18 +331,24 @@ private struct GoatBotRenameChatTabSheet: View {
                         .disabled(saving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(GoatBotHomeL10n.save(locale: effectiveLocale)) {
-                        saving = true
-                        Task {
-                            let failure = await onSave(title)
-                            saving = false
-                            if let failure { error = failure } else { dismiss() }
-                        }
-                    }
-                    .disabled(saving)
+                    Button(GoatBotHomeL10n.save(locale: effectiveLocale), action: save)
+                        .disabled(!canSave)
                 }
             }
         }
-        .presentationDetents([.medium])
+        .interactiveDismissDisabled(saving)
+        .presentationDetents([.medium, .large])
+    }
+
+    private var canSave: Bool { !saving && GoatBotChatTabRename.validation(for: title) == .valid }
+
+    private func save() {
+        guard canSave else { return }
+        saving = true
+        Task {
+            let failure = await onSave(title)
+            saving = false
+            if let failure { error = failure } else { dismiss() }
+        }
     }
 }

@@ -449,3 +449,34 @@ Stacked on `7c5fc1987cb` (#8320), which has not landed yet.
   opens its editor. With the host frozen, New bot keeps the typed name, says that the computer is offline and turns Create off.
 - NOT RUN: the iOS tests that need the Rust library, an Android emulator or device, a test of the mask gesture, and renaming an artifact in the app.
   Create coming back with the computer is only in a unit test: the phone did not reconnect to the thawed host while it was watched.
+
+## Sheet heights and empty history (part of S14 to S25 and F8 to F15)
+Stacked on `2bbaabc570` (#8323). Read file by file: the iOS sheets with one height, the texts that say "none yet" on both platforms, and the Android
+dialogs with a text field.
+
+- **One height, iOS:** the sheets for a link in a note and for a deployment review had a fixed height and did not scroll, so large text or an error could
+  be cut off. They scroll and can be pulled up. Session status, forgetting a memory file, renaming a chat and the two review comment sheets can be pulled
+  up too. The snooze sheet keeps its height, because it is measured and scrolls.
+- **Renaming a bot chat, both:** missed in the section above. It starts with the cursor and Done saves. iOS could try to save an empty name, and the sheet
+  could be swiped away or edited while it saved.
+- **Link in a note, iOS:** the cursor is in the first empty field. Next goes to the address, and Done inserts the link.
+  An address that is still only "https://" cannot be inserted.
+- **Memory history, both:** a filter that hides everything says "No results". On Android nothing is claimed before the first answer or after a failed load.
+  Another filter clears the list at once, so a failed load no longer leaves the runs of the filter before. It loads again when the computer is back. iOS
+  reads the history with the whole page, so it has no such state.
+- **Notes, iOS:** "No notes yet" showed for a hub that is offline and after a failed load. It now needs an answer of the hub, as on Android. Found on the
+  simulator.
+- **Account ID, Android:** its two buttons are 48dp. They were 36dp.
+- Left alone: raising the budget of a cloud agent, where Done on the keyboard should not agree to spend money.
+- Checked and fine: the other "none yet" texts that were read, and Android has no text set under 12sp.
+- Review of `980c7f7283` by another model approved it. Fixed from it: a spinner on iOS that could never show, the runs of the filter before, the missing
+  reload after a reconnect, and the rename sheet while it saves.
+- Review of `0b15f55d90` approved it. Fixed from it, Android: a late answer for the filter before could fill the list of the new one.
+- Observed on the iOS simulator with a paired scratch host: a filter without runs says "No results", renaming a chat starts with the cursor and Done saves
+  it, and an offline hub only says that it is offline. The link sheet was opened from a temporary page that is not in this change, because the scratch
+  host has no Notes.
+- Tests, Android: 4,590 unit (22 skipped) and 557 Compose, no failures. Tests, iOS: of 3,864 XCTest tests (13 skipped) the two known ones of #8317 failed.
+  An earlier run also lost `testThePageTalksWebRTCWithTheSystemWebView` to a timeout under heavy load. It passed five times of five alone.
+- Found on the way, not touched: `Beta15InboxLibraryProvidersP0Test.p0_s5_02` fails when its class runs alone, and passes in the whole suite.
+- NOT RUN: the deployment review sheet and the sheets that only got a second height in the app, the iOS tests that need the Rust library, and an Android
+  emulator or device.

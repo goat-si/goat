@@ -497,28 +497,29 @@ public struct PullRequestDeploymentsTabView: View {
 
     private func reviewConfirmationSheet(_ selection: PendingReviewSelection) -> some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(selection.environment.name)
-                    .font(GoatTokens.Typography.sectionTitle)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(selection.environment.name)
+                        .font(GoatTokens.Typography.sectionTitle)
+                        .foregroundStyle(palette.foreground.color)
+                    if let reviewErrorMessage {
+                        Text(reviewErrorMessage)
+                            .font(GoatTokens.Typography.caption)
+                            .foregroundStyle(palette.danger.color)
+                    }
+                    TextField(
+                        PullRequestExtendedL10n.reviewCommentPlaceholder(locale: effectiveLocale),
+                        text: $reviewComment,
+                        axis: .vertical
+                    )
+                    .font(GoatTokens.Typography.body)
                     .foregroundStyle(palette.foreground.color)
-                if let reviewErrorMessage {
-                    Text(reviewErrorMessage)
-                        .font(GoatTokens.Typography.caption)
-                        .foregroundStyle(palette.danger.color)
+                    .lineLimit(3...6)
+                    .padding(12)
+                    .goatCardStyle(palette)
                 }
-                TextField(
-                    PullRequestExtendedL10n.reviewCommentPlaceholder(locale: effectiveLocale),
-                    text: $reviewComment,
-                    axis: .vertical
-                )
-                .font(GoatTokens.Typography.body)
-                .foregroundStyle(palette.foreground.color)
-                .lineLimit(3...6)
-                .padding(12)
-                .goatCardStyle(palette)
-                Spacer(minLength: 0)
+                .padding(GoatTokens.Layout.screenHorizontalPadding)
             }
-            .padding(GoatTokens.Layout.screenHorizontalPadding)
             .background(palette.sheet.color.ignoresSafeArea())
             .navigationTitle(
                 selection.approve
@@ -547,7 +548,7 @@ public struct PullRequestDeploymentsTabView: View {
             }
         }
         #if os(iOS)
-        .presentationDetents([.height(280)])
+        .presentationDetents([.height(280), .large])
         .presentationDragIndicator(.visible)
         #endif
     }
