@@ -22,12 +22,15 @@ Baseline `aee688e6c9e`. `cargo test -p goat2-host-cua --lib`: 841 passed, 8 igno
    check. The origin thread approved that edit because another lane owns the file.
 2. Saved secrets still never reach a browser window. A desktop window has no verified site, so a fill there could hand a
    password to any page. The refusal now covers the whole window, a browser's own dialogs included, which the guard allowed.
-   It also covers windows whose program is unknown. It runs before the vault is read.
+   It also covers windows known only by a name or a pid. It runs before the vault is read.
 3. `desktop/browser_identity.rs` names the browsers, by bundle, program path, app id or name. A browser missing from its
    lists is treated as an ordinary app, secrets included.
 4. Browser windows are still read whole, because a quiet answer has no fresh title for the private window check. Their
    batches still go one step at a time, because focus can move into a password field between keys.
 5. Guidance prefers `screen.tab()` for web pages. The Browser chip still asks for GOAT's built-in browser only.
+
+6. The retired code is also gone from `packages/contracts/src/screenCode.ts`, a schema only its own test decodes. Rust
+   keeps unknown codes as text, so stored results and answers from older machines still read.
 
 ## Known limits
 

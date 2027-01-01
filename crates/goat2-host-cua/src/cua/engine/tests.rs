@@ -2,7 +2,7 @@ use super::*;
 use crate::cua::driver_setup::DriverMissingCause;
 use crate::cua::manifest::capability_manifest;
 use crate::screen::app_port::{AppBinding, AppLimits};
-include!("../browser_input_tests.rs");
+include!("../browser_surface_tests.rs");
 
 #[cfg(unix)]
 impl CuaAppEngine {
