@@ -285,35 +285,27 @@ fn begin_webhook_post_claims_a_pending_admission_once() {
 }
 
 #[test]
-fn quarantine_requires_main_before_moving_sidecars() {
-    let dir = tempfile::tempdir().unwrap();
-    let wal = dir.path().join("db-wal");
-    std::fs::write(&wal, b"committed").unwrap();
-    assert!(quarantine_corrupt_schedule_db(&dir.path().join("db")).is_err());
-    assert_eq!(std::fs::read(&wal).unwrap(), b"committed");
-}
-
-#[test]
 fn schedule_store_open_quarantines_corrupt_db_and_recreates_clean_store() {
     let dir = tempfile::tempdir().unwrap();
-    let path = |name: &str| dir.path().join(name);
+    let db = dir.path().join(SCHEDULED_TASKS_DB_FILE);
+    let wal = schedule_sidecar(&db, "-wal");
     let corrupt = b"corrupt scheduled-tasks sqlite header";
-    std::fs::write(path(SCHEDULED_TASKS_DB_FILE), corrupt).unwrap();
-    std::fs::write(path("scheduled-tasks.sqlite-wal"), b"stale wal").unwrap();
-    std::fs::write(path("scheduled-tasks.sqlite-shm"), b"stale shm").unwrap();
+    std::fs::write(&wal, b"stale wal").unwrap();
+    std::fs::write(schedule_sidecar(&db, "-shm"), b"stale shm").unwrap();
+    assert!(quarantine_corrupt_schedule_db(&db).is_err());
+    assert_eq!(std::fs::read(&wal).unwrap(), b"stale wal");
+    std::fs::write(&db, corrupt).unwrap();
 
     let mut store = ScheduleStore::open(dir.path()).unwrap();
+    let prefix = "scheduled-tasks.sqlite.corrupt-";
     assert!(std::fs::read_dir(dir.path()).unwrap().any(|entry| {
         let file = entry.unwrap();
-        file.file_name()
-            .to_string_lossy()
-            .starts_with("scheduled-tasks.sqlite.corrupt-")
+        file.file_name().to_string_lossy().starts_with(prefix)
             && std::fs::read(file.path()).unwrap() == corrupt
     }));
-    let wal = std::fs::read(path("scheduled-tasks.sqlite-wal")).unwrap_or_default();
-    assert_ne!(wal, b"stale wal");
+    assert_ne!(std::fs::read(wal).unwrap_or_default(), b"stale wal");
     store
-        .insert_task(&sample_due_task("recovered-task", 1000))
+        .insert_task(&sample_due_task("recovered", 1000))
         .unwrap();
-    assert!(store.get_task("recovered-task").unwrap().is_some());
+    assert!(store.get_task("recovered").unwrap().is_some());
 }
