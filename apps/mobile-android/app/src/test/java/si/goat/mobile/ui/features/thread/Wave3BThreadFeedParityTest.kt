@@ -7,13 +7,16 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.Beta25TestScreen
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.ThreadRunBoundary
 import si.goat.mobile.features.threads.ToolCallPayload
 import si.goat.mobile.features.threads.ToolCallStatus
 import si.goat.mobile.features.threads.detail.ThreadFeedPresentationRow
+import si.goat.mobile.features.threads.detail.ThreadWorkActivityRow
 import si.goat.mobile.features.threads.detail.WorkLogMicroGlyphKind
 import si.goat.mobile.features.threads.detail.buildThreadFeedPresentation
 
@@ -63,6 +66,15 @@ class Wave3BThreadFeedParityTest {
         assertEquals("check demo", failedRow.label)
         assertTrue(failedRow.failed)
         assertTrue(failedRow.canExpand)
+        // TalkBack says collapsed only for a row that opens.
+        listOf(true to "Collapsed", false to null).forEach { (canExpand, state) ->
+            val screen = Beta25TestScreen {
+                GoatNativeTheme { ThreadWorkActivityRow(failedRow.copy(canExpand = canExpand), expanded = false, onToggleExpanded = {}) }
+            }
+            assertTrue(screen.has("check demo, tool call failed"))
+            assertEquals(state, screen.stateDescriptionOf("check demo, tool call failed"))
+            screen.close()
+        }
     }
 
     // ---- C-Gate regression tests: steered turn keys, runless prefix split, reasoning separation, folded subagent reveal ----

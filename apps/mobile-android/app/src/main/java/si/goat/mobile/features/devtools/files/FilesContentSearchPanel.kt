@@ -253,7 +253,7 @@ internal fun FilesContentSearchPanel(
         if (state.result.truncated) {
             item(key = "content-truncated") {
                 Text(
-                    text = "There may be more matches. Type more to narrow the search.",
+                    text = stringResource(R.string.label_more_matches),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundMuted,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),

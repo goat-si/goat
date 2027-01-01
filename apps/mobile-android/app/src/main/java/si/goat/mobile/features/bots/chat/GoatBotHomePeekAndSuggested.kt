@@ -2,6 +2,7 @@ package si.goat.mobile.features.bots.chat
 
 import androidx.compose.material.icons.outlined.PushPin
 import si.goat.mobile.designsystem.components.GoatSwitchRow
+import si.goat.mobile.designsystem.l10n.describedAs
 import si.goat.mobile.features.bots.tab.BotPinSwitch
 import si.goat.mobile.features.bots.tab.LocalBotPinSwitch
 import si.goat.mobile.features.bots.tab.pinsFullText
@@ -326,7 +327,7 @@ internal fun GoatBotTaskPeekOverlay(
             modifier = Modifier
                 .heightIn(min = GoatTokens.MinTouchTarget)
                 .clickable(role = Role.Button, onClick = onBack)
-                .semantics { contentDescription = "Back to home. ${task.title}" },
+                .describedAs(stringResource(R.string.label_back_home, task.title)),
             contentAlignment = Alignment.CenterStart,
         ) {
             Surface(
@@ -420,7 +421,7 @@ internal fun GoatBotTaskPeekOverlay(
                                 .clickable(role = Role.Button) {
                                     onOpenThread?.invoke(thread.environmentId, thread.threadId)
                                 }
-                                .semantics { contentDescription = "Open $title" },
+                                .describedAs(stringResource(R.string.b22_attachment_open_a11y, title)),
                             contentAlignment = Alignment.CenterStart,
                         ) {
                             Text(

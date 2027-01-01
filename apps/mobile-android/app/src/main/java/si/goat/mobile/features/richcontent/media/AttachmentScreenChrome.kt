@@ -30,7 +30,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
@@ -39,6 +38,7 @@ import si.goat.mobile.designsystem.components.GoatMenu
 import si.goat.mobile.designsystem.components.GoatMenuAction
 import si.goat.mobile.designsystem.components.GoatMenuGroup
 import si.goat.mobile.designsystem.components.GoatMenuItem
+import si.goat.mobile.designsystem.l10n.describedAs
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatType
@@ -242,7 +242,7 @@ internal fun AttachmentOverflowMenu(
             icon = Icons.Rounded.MoreHoriz,
             contentDescription = menuTitle,
             onClick = { onExpandedChange(true) },
-            modifier = Modifier.semantics { stateDescription = "Menu" },
+            modifier = Modifier.describedAs(state = stringResource(R.string.b25_a4_menu)),
         )
         GoatMenu(
             expanded = expanded,

@@ -33,11 +33,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatRosterTextInput
+import si.goat.mobile.designsystem.l10n.describedAs
 import si.goat.mobile.designsystem.theme.GoatTheme
 
 /** Horizontally scrollable chat-tab switcher supporting >32 bot chat tabs with zero client cap and close affordance (`S3-04`). */
@@ -107,7 +107,7 @@ internal fun GoatBotChatTabStrip(
                                 .clickable(enabled = !switching, role = Role.Button) {
                                     onCloseTab?.invoke(tab.threadId)
                                 }
-                                .semantics { contentDescription = "Close ${tab.title}" },
+                                .describedAs(stringResource(R.string.rich_live_visual_close_a11y, tab.title)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(

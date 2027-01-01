@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="l10n_diff_text">
+        <item>作業ツリー</item>
+        <item>ステージ済み</item>
+        <item>ベースブランチ</item>
+        <item>ターン</item>
+        <item>コミット</item>
+        <item>レビュー</item>
+        <item>変更なし</item>
+        <item>リポジトリではありません</item>
+        <item>{0}件変更</item>
+        <item>{0}件先行</item>
+        <item>{0}件遅れ</item>
+        <item>Gitを利用できません</item>
+        <item>このワークスペースはGitリポジトリではありません。</item>
+        <item>プル</item>
+        <item>プッシュ</item>
+        <item>この接続ではソース管理を変更できません。</item>
+        <item>プッシュやPRの作成の前に「origin」リモートを追加してください。</item>
+        <item>すべて最新です。</item>
+        <item>ターンごとの差分と作業ツリーの変更</item>
+        <item>コミット、ファイル、ブランチ</item>
+        <item>ターン</item>
+        <item>ターン {0}</item>
+        <item>コミット</item>
+        <item>すべて</item>
+        <item>未レビュー</item>
+        <item>レビュー済み</item>
+        <item>テストファイルを隠す</item>
+        <item>行を折り返す</item>
+        <item>ファイル検索を隠す</item>
+        <item>ステージ済み、未ステージ、未追跡のファイル</item>
+        <item>コミットできるステージ済みの変更はありません</item>
+        <item>ベースブランチからの変更はありません</item>
+        <item>このターンで記録されたファイルの変更はありません</item>
+        <item>このコミットで記録されたファイルの変更はありません</item>
+        <item>コメント{0}件</item>
+        <item>コメント{0}件</item>
+        <item>変更ファイルを絞り込む</item>
+        <item>差分を読み込み中</item>
+        <item>変更ファイルを読み込み中: {0}</item>
+        <item>レビューを利用できません</item>
+        <item>フィルターに一致するファイルはありません</item>
+        <item>検索またはレビューのフィルターをリセットすると、{0}件のファイルがすべて表示されます。</item>
+        <item>フィルターをリセット</item>
+        <item>ファイルの変更箇所を読み込み中</item>
+        <item>ファイルの差分を読み込めませんでした</item>
+        <item>バイナリファイルの差分は表示できません</item>
+        <item>バイナリファイルの差分はテキストとして表示できません。</item>
+        <item>スマートフォンで遅くならないよう、差分の一部だけを表示しています。</item>
+        <item>ファイルの差分がサイズの上限（{0}バイト）を超えました</item>
+        <item>ファイルの差分が行数の上限（{0}行）を超えました</item>
+        <item>{0}～{1}行目にコメント</item>
+        <item>{0}行にコメント</item>
+        <item>ファイルにコメント</item>
+        <item>{0}行目にコメント</item>
+        <item>範囲の終わりの行を選択</item>
+        <item>変更ファイル（{0}/{1}レビュー済み）</item>
+        <item>テスト1件を非表示</item>
+        <item>テスト{0}件を非表示</item>
+        <item>{0}行目</item>
+        <item>{0}-{1}行目</item>
+        <item>{0}行を選択中</item>
+        <item>ファイルへのコメント</item>
+        <item>レビューコメント</item>
+        <item>下書きにあり</item>
+        <item>コメントを追加するには、スレッドからこのレビューを開いてください。</item>
+        <item>クリップボードに画像がありません。</item>
+        <item>コメントごとに{0}件までファイルを添付できます。</item>
+        <item>画像を保存できませんでした。</item>
+        <item>対応していない画像形式です。</item>
+        <item>画像を貼り付けられませんでした。</item>
+        <item>選択した画像のうち{0}件を読み込めませんでした。</item>
+        <item>{0}をレビュー済みにしました。</item>
+        <item>{0}を未レビューにしました。</item>
+        <item>{0}の差分をコピーしました。</item>
+        <item>変更箇所 {0}→{1} をコピーしました。</item>
+        <item>メッセージの下書きに追加しました。</item>
+        <item>コメントの添付ファイル1件を追加できませんでした。メッセージに添付できるのは{0}件までです。</item>
+        <item>コメントの添付ファイル{0}件を追加できませんでした。メッセージに添付できるのは{1}件までです。</item>
+        <item>この範囲ではコミット範囲の差分を利用できません。</item>
+        <item>確認できるコミットはありません。</item>
+    </string-array>
+</resources>

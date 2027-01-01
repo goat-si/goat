@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.l10n.describedAs
 import si.goat.mobile.features.threads.ProviderNativeReadOnlyBadge
 import si.goat.mobile.features.threads.ThreadChildKind
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -54,7 +55,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -314,7 +314,7 @@ private fun ThreadAgentRow(
                 .weight(1f)
                 .clickable(
                     role = Role.Button,
-                    onClickLabel = "Opens this agent's thread",
+                    onClickLabel = stringResource(R.string.label_opens_agent),
                     onClick = onOpen,
                 )
                 .padding(vertical = 14.dp)
@@ -529,7 +529,7 @@ private fun ThreadAgentRow(
                 onClick = onStop,
                 modifier = Modifier
                     .size(GoatTokens.MinTouchTarget)
-                    .semantics { contentDescription = "Stop ${presentation.title}" },
+                    .describedAs(stringResource(R.string.b29_stop_thread, presentation.title)),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Stop,

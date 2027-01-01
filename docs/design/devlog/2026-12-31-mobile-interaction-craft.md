@@ -264,3 +264,40 @@ Stacked on `b9a1be582fe`.
   was made, and the path moved to it) and in Project overview, the skill sheet and New page. Custom snooze was only rendered headless.
 - NOT RUN: the iOS tests that need the Rust library (no macOS build of it here, and no change near them), `Build26NewTaskListInboxTests`, an Android
   emulator, and a live look at linked pull requests, the filter search, the diff comment sheet and Choose photo.
+
+## Touch targets on iOS: measured, no change
+The expanded audit listed small touch targets on iOS as P1 (T1, T2, T3, T7, T9, T10). It had read the code and nothing was run. A temporary probe page on
+the iOS Simulator (iOS 27.3), driven with real taps on `dc142678a6d`, does not support it:
+- A 20pt high text button with no frame takes taps up to 26pt above and below its center, and misses at 30pt. So does one with a 44pt frame inside or
+  outside. iOS adds this margin itself, so T1, T2, T3 and most of T7 already have more than 44pt.
+- The margin is lost where something else takes the tap. A 22pt button on a tappable card misses at 16pt, and the card opens. With its content shape
+  grown by 11pt it takes that tap.
+- The places where that can happen were read one by one. The badges in a thread row, Retry on a pending draft and the clear buttons of search fields
+  already have a larger shape or frame.
+- The X on an attachment (T10) is small on purpose on both platforms. A 44pt one covered the center of the tile and removed a photo on a real device.
+- A click test on macOS gave the opposite result for the same views. Hit testing for iOS has to be checked on iOS.
+- Not checked: a finger on a real device, and the frames that VoiceOver and Voice Control use, which stay small for the plain text buttons.
+
+## Android text that stayed English (T4, T5)
+Stacked on `dc142678a6d`. Android only. The same words on iOS were not checked in this change.
+- **Screen reader labels:** about 45 labels and states, such as "Expanded", "Sent at" and "Copy prompt", were English in every language. They are string
+  resources in nine languages now. `Modifier.describedAs` takes the finished text, because a semantics block cannot read a resource.
+- **Diff review:** a Korean render of the page showed English that the search for literals had missed: "Working tree", "Changed files (0/1 reviewed)",
+  "LINE 2". The logic builds these sentences, so they use a `CopyTranslator` table (`l10n_diff_source`, 80 sentences), like pull requests. It covers
+  the page, both menus, the comment sheet and its messages. What the agent reads in the draft stays English, and the new test in
+  `Beta21DiffReviewP0AndFilesTest` checks both.
+- "2줄" says "two lines". A line number is "2번째 줄", as on the pull request page. Japanese had the same fault in the comment button.
+- Tests: 4,559 unit (22 skipped), no failures. 557 Compose with the four failures that `goat2` has since #8129. Both ran on the code after the
+  review.
+- Review of `b69acc7f3b` by another model, no P0/P1. Fixed from it: a work log row that cannot open had started to say "Collapsed" (P2, now checked in
+  `Wave3BThreadFeedParityTest`, which fails without the fix). The banner of the diff page no longer matches short patterns against errors from the
+  computer (P2). The summary of a work log row and the automation label were still English (P3). The zoom state of the image viewer was too.
+- Round 2 on `8719b51147` approved. Two P3 fixed after it: the image viewer said "Hide controls" in English, and the Russian zoom label had one plural for
+  every number.
+- Deleted: `DiffScopeSegmentedBar` and `DiffReviewFilterDropdown`. Nothing called them.
+- After an edit, a running Gradle daemon sometimes tested the old classes. `--no-watch-fs` avoids it.
+- Two tests of `Beta21DiffReviewP0AndFilesTest` (`p1_22_…`, links in Markdown) fail when the class runs alone, on `dc142678a6d` too. They pass in the
+  full suite.
+- Open: the file browser, the photo picker, the key buttons of Live Voice and possibly the thread menu still have English. That is the next change.
+- The translations were written by a model. No native speaker has read them.
+- NOT RUN: TalkBack, an Android emulator or device.

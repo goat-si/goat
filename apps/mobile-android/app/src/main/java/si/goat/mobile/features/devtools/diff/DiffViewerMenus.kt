@@ -29,6 +29,7 @@ import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatMenuAction
 import si.goat.mobile.designsystem.components.GoatMenuGroup
 import si.goat.mobile.designsystem.components.GoatMenuItem
+import si.goat.mobile.designsystem.l10n.diffCopy
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.devtools.DiffCommitItem
@@ -52,17 +53,17 @@ internal fun reviewWireScopeId(scope: DiffScope): String = when (scope) {
     DiffScope.COMMIT -> "commit"
 }
 
-internal fun compactReviewGitStatus(status: GitThreadStatusSnapshot?): String {
-    if (status == null) return "Clean"
-    if (!status.isRepo) return "Not a repo"
+internal fun compactReviewGitStatus(status: GitThreadStatusSnapshot?, tr: (String) -> String): String {
+    if (status == null) return tr("Clean")
+    if (!status.isRepo) return tr("Not a repo")
     val parts = mutableListOf<String>()
     if (status.hasWorkingTreeChanges) {
-        parts += "${status.workingTreeFiles.size} changed"
+        parts += tr("${status.workingTreeFiles.size} changed")
     } else if (status.aheadCount == 0 && status.behindCount == 0) {
-        parts += "Clean"
+        parts += tr("Clean")
     }
-    if (status.aheadCount > 0) parts += "${status.aheadCount} ahead"
-    if (status.behindCount > 0) parts += "${status.behindCount} behind"
+    if (status.aheadCount > 0) parts += tr("${status.aheadCount} ahead")
+    if (status.behindCount > 0) parts += tr("${status.behindCount} behind")
     if (status.pr?.state == "open") parts += "PR #${status.pr.number}"
     return parts.joinToString(" · ")
 }
@@ -71,6 +72,7 @@ private data class ReviewQuickActionSpec<A, B, C, D>(val first: A, val second: B
 
 internal fun buildReviewGitControlsMenuItems(
     status: GitThreadStatusSnapshot?,
+    tr: (String) -> String,
     commitLabel: String,
     reviewChangesLabel: String,
     moreLabel: String,
@@ -129,15 +131,15 @@ internal fun buildReviewGitControlsMenuItems(
         GoatMenuAction(
             id = "git-status",
             title = branchTitle,
-            subtitle = compactReviewGitStatus(status),
+            subtitle = compactReviewGitStatus(status, tr),
             icon = Icons.AutoMirrored.Rounded.CallSplit,
             enabled = false,
             onClick = {},
         ),
         GoatMenuAction(
             id = "git-quick-action",
-            title = quickTitle,
-            subtitle = quickSubtitle,
+            title = tr(quickTitle),
+            subtitle = tr(quickSubtitle),
             icon = quickIcon,
             enabled = quickEnabled,
             onClick = { onOpenGitOverview?.invoke() },
@@ -145,7 +147,7 @@ internal fun buildReviewGitControlsMenuItems(
         GoatMenuAction(
             id = "git-review",
             title = reviewChangesLabel,
-            subtitle = "Turn diffs and worktree changes",
+            subtitle = tr("Turn diffs and worktree changes"),
             icon = Icons.Rounded.RateReview,
             enabled = isRepo,
             onClick = onRefreshReview,
@@ -153,7 +155,7 @@ internal fun buildReviewGitControlsMenuItems(
         GoatMenuAction(
             id = "git-more",
             title = moreLabel,
-            subtitle = "Commit, files, branches",
+            subtitle = tr("Commit, files, branches"),
             icon = Icons.Rounded.MoreHoriz,
             enabled = onOpenGitOverview != null,
             onClick = { onOpenGitOverview?.invoke() },
@@ -162,6 +164,7 @@ internal fun buildReviewGitControlsMenuItems(
 }
 
 internal fun buildReviewSectionMenuItems(
+    tr: (String) -> String,
     selectedScope: DiffScope,
     selectedRunId: String?,
     selectedCommitSha: String?,
@@ -192,7 +195,7 @@ internal fun buildReviewSectionMenuItems(
             items = DiffScope.entries.map { scope ->
                 GoatMenuAction(
                     id = "scope:${scope.name}",
-                    title = reviewScopeTitle(scope),
+                    title = tr(reviewScopeTitle(scope)),
                     selected = scope == selectedScope,
                     onClick = { onSelectScope(scope) },
                 )
@@ -203,13 +206,13 @@ internal fun buildReviewSectionMenuItems(
         add(
             GoatMenuGroup(
                 id = "turns",
-                title = "Turns",
+                title = tr("Turns"),
                 inline = true,
                 items = turns.mapNotNull { checkpoint ->
                     val runId = checkpoint.runId?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                     GoatMenuAction(
                         id = "turn:$runId",
-                        title = checkpoint.label,
+                        title = if (checkpoint.label == "Turn ${checkpoint.turn}") tr(checkpoint.label) else checkpoint.label,
                         selected = selectedScope == DiffScope.TURN && selectedRunId == runId,
                         onClick = { onSelectTurn(runId) },
                     )
@@ -221,7 +224,7 @@ internal fun buildReviewSectionMenuItems(
         add(
             GoatMenuGroup(
                 id = "commits",
-                title = "Commits",
+                title = tr("Commits"),
                 inline = true,
                 items = commits.take(10).map { commit ->
                     val label = if (commit.subject.isNotBlank()) "${commit.shortSha} · ${commit.subject}" else commit.shortSha
@@ -243,13 +246,13 @@ internal fun buildReviewSectionMenuItems(
             items = DiffReviewFilter.entries.map { filter ->
                 GoatMenuAction(
                     id = "filter:${filter.name}",
-                    title = filter.label,
+                    title = tr(filter.label),
                     selected = filter == reviewFilter,
                     onClick = { onSelectReviewFilter(filter) },
                 )
             } + GoatMenuAction(
                 id = "hide-tests",
-                title = "Hide test files",
+                title = tr("Hide test files"),
                 icon = Icons.Rounded.FilterList,
                 selected = hideTestFiles,
                 onClick = onToggleHideTestFiles,
@@ -259,7 +262,7 @@ internal fun buildReviewSectionMenuItems(
     add(
         GoatMenuAction(
             id = "word-wrap",
-            title = "Wrap lines",
+            title = tr("Wrap lines"),
             icon = Icons.AutoMirrored.Rounded.WrapText,
             selected = wordWrap,
             onClick = onToggleWordWrap,
@@ -268,7 +271,7 @@ internal fun buildReviewSectionMenuItems(
     add(
         GoatMenuAction(
             id = "search-files",
-            title = if (searchVisible) "Hide file search" else searchFilesLabel,
+            title = if (searchVisible) tr("Hide file search") else searchFilesLabel,
             icon = Icons.Rounded.Search,
             onClick = onToggleSearch,
         ),
@@ -324,7 +327,7 @@ fun ReviewEmptyChangesBanner(
                 color = colors.foreground,
             )
             Text(
-                text = detail,
+                text = diffCopy()(detail),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
             )

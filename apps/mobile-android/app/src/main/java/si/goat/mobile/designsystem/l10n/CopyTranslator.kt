@@ -169,6 +169,10 @@ internal fun capsuleStatusCopy(): CopyTranslator = copyTable(R.array.l10n_capsul
 @Composable
 internal fun capsuleStopCopy(): CopyTranslator = copyTable(R.array.l10n_capsule_stop_source, R.array.l10n_capsule_stop_text)
 
+/** The review of changed files and its comment sheet. */
+@Composable
+internal fun diffCopy(): CopyTranslator = copyTable(R.array.l10n_diff_source, R.array.l10n_diff_text)
+
 /** The approval and proposal cards of a bot. */
 @Composable
 internal fun botApprovalCopy(): CopyTranslator = copyTable(R.array.l10n_bot_approval_source, R.array.l10n_bot_approval_text)

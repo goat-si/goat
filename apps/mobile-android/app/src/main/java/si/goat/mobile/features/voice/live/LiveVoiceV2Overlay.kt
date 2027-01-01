@@ -448,7 +448,7 @@ private fun LiveVoiceByokSection(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
-            text = "BYOK Voice Provider",
+            text = stringResource(R.string.label_voice_provider),
             style = LiveVoiceV2OverlayTokens.CaptionRoleStyle,
             color = colors.foreground,
         )
@@ -515,7 +515,7 @@ private fun LiveVoiceByokSection(
             ),
             label = {
                 Text(
-                    text = "${selected.displayName} API key",
+                    text = stringResource(R.string.a8_media_provider_api_key_a11y, selected.displayName),
                     style = LiveVoiceV2OverlayTokens.SubtitleStyle,
                 )
             },
