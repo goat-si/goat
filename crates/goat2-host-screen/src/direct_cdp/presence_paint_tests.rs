@@ -306,7 +306,7 @@ async fn unpainted_tab_guard_rejects_unpainted_hidden_discarded_and_zero_viewpor
             title: None,
             status: Some("complete".to_owned()),
             discarded: false,
-            minimized,
+            minimized: Some(minimized),
         };
         handle_transport_event(&browser, event);
     };
@@ -363,7 +363,7 @@ async fn unpainted_tab_guard_rejects_unpainted_hidden_discarded_and_zero_viewpor
                     title: None,
                     status: Some("complete".to_owned()),
                     discarded: false,
-                    minimized: false,
+                    minimized: Some(false),
                 };
                 return handle_transport_event(&browser, event);
             }
@@ -393,7 +393,7 @@ async fn human_input_allows_recovery_reload_and_key_release_on_discarded_tab_but
         pinned: false,
         incognito: false,
         discarded: true,
-        window_minimized: false,
+        window_minimized: Some(false),
         group_id: None,
         agent_owned: true,
     });

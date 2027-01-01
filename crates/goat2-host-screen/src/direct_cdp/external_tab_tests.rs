@@ -110,7 +110,7 @@ fn summary() -> ExternalTabSummary {
         pinned: false,
         incognito: false,
         discarded: false,
-        window_minimized: false,
+        window_minimized: Some(false),
         group_id: None,
         agent_owned: false,
     }
@@ -164,7 +164,7 @@ fn updated(url: Option<&str>, title: &str, status: &str) -> TransportEvent {
         title: Some(title.to_owned()),
         status: Some(status.to_owned()),
         discarded: false,
-        minimized: false,
+        minimized: Some(false),
     }
 }
 
@@ -295,7 +295,7 @@ async fn a_loaded_background_tab_takes_input_but_blank_unloaded_and_minimized_on
                 title: None,
                 status: Some("complete".into()),
                 discarded,
-                minimized,
+                minimized: Some(minimized),
             },
         );
         assert_eq!(
