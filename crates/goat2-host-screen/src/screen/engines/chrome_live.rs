@@ -61,14 +61,17 @@ impl LiveTabs {
         }
     }
 
-    /// When the next picture of the tab may be taken. That time is then taken.
-    fn reserve(&self, tab_id: &str) -> Instant {
+    /// When the next picture of the tab may be taken. That time is then taken, unless it is too late for `deadline`.
+    fn reserve(&self, tab_id: &str, deadline: Instant) -> Option<Instant> {
         let now = Instant::now();
         let mut next = self.next_picture.lock().unwrap_or_else(|e| e.into_inner());
         next.retain(|_, at| *at > now);
         let at = next.get(tab_id).copied().unwrap_or(now);
+        if at >= deadline {
+            return None;
+        }
         next.insert(tab_id.to_owned(), at + PICTURE_EVERY);
-        at
+        Some(at)
     }
 
     fn rest(&self, tab_id: &str) {
@@ -118,10 +121,9 @@ impl ChromeExtensionEngine {
         request: ScreenTabRequest,
         deadline: Instant,
     ) -> TabSend {
-        let at = self.live.reserve(tab.tab_id.as_str());
-        if at >= deadline {
+        let Some(at) = self.live.reserve(tab.tab_id.as_str(), deadline) else {
             return TabSend::NotSent;
-        }
+        };
         tokio::time::sleep_until(at).await;
         let sent = watching(self.send(thread_key, request, deadline)).await;
         self.live.rest(tab.tab_id.as_str());
@@ -132,6 +134,18 @@ impl ChromeExtensionEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_that_would_come_too_late_takes_no_time_from_the_next_one() {
+        let live = LiveTabs::default();
+        let now = Instant::now();
+        let taken = live.reserve("7", now + PICTURE_EVERY).expect("free");
+        for _ in 0..20 {
+            assert_eq!(live.reserve("7", now + PICTURE_EVERY), None);
+        }
+        let later = live.reserve("7", now + 10 * PICTURE_EVERY);
+        assert_eq!(later, Some(taken + PICTURE_EVERY));
+    }
 
     #[test]
     fn a_consent_read_while_a_turn_ended_is_asked_for_again() {

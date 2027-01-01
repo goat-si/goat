@@ -57,7 +57,8 @@ async fn capture_running(handle: &TabHandle) -> Result<DynamicImage, Value> {
     // The rest of the page may move as it likes.
     let hidden = mask_rects(&before);
     let (c, now) = (&before.collection, &after.collection);
-    if hidden != mask_rects(&after) || c.origin != now.origin || c.dpr != now.dpr {
+    let is_same_view = c.origin == now.origin && c.dpr == now.dpr && c.page_scale == now.page_scale;
+    if !is_same_view || hidden != mask_rects(&after) {
         return Err(moved());
     }
     let hides_all = [&before, &after]

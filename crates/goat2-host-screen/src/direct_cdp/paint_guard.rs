@@ -370,30 +370,6 @@ pub(crate) async fn wait_first_paint(handle: &TabHandle) -> Result<u64, Value> {
     }
 }
 
-/// Chrome tells the extension nothing when a window is restored, and the extension reports a window's state only with a
-/// change of the tab. So a window last seen minimized is asked about again, or its tab would never come back.
-async fn recheck_minimized(handle: &TabHandle) {
-    let Some(external_tab_id) = handle.external_tab_id else {
-        return;
-    };
-    if handle.with_tab(|t| t.paint_state.window_minimized) != Some(true) {
-        return;
-    }
-    let until = handle
-        .deadline
-        .min(tokio::time::Instant::now() + std::time::Duration::from_secs(1));
-    let Ok(tabs) = handle.browser.lifecycle().list_tabs(until).await else {
-        return;
-    };
-    let seen = tabs.iter().find(|t| t.external_tab_id == external_tab_id);
-    if let Some(seen) = seen.filter(|seen| !seen.window_minimized) {
-        handle.with_tab(|t| {
-            t.paint_state.update_external_flags(seen.discarded, false);
-            t.changed.notify_waiters();
-        });
-    }
-}
-
 /// Checks whether a tab is painted and visible before executing interactive input or capture.
 ///
 /// Fails closed with `{"kind": "refused", "reason": "unpainted_tab"}` when discarded, hidden,
@@ -407,7 +383,6 @@ async fn recheck_minimized(handle: &TabHandle) {
 /// brought to the front first ([probe_when_visible]). Minimized windows and discarded tabs are refused
 /// before the probe.
 pub(crate) async fn verify_tab_painted(handle: &TabHandle) -> Result<(), Value> {
-    recheck_minimized(handle).await;
     let Some((mut snapshot, has_dialog, doc_generation, window_minimized)) = handle.with_tab(|t| {
         (
             t.paint_state.snapshot(t.nav_phase),

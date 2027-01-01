@@ -20,9 +20,12 @@ use tokio::io::{ReadHalf, WriteHalf};
 const SHOP: &str = "https://shop.test/";
 
 /// A page of 200x100 with a password field, in a window that can be minimized. Each picture of it is another red.
+/// While somebody pinches it, its zoom is another one each time it is read.
 struct Chrome {
     writer: tokio::sync::Mutex<WriteHalf<IpcStream>>,
     minimized: AtomicBool,
+    pinched: AtomicBool,
+    reads: AtomicU64,
     shots: AtomicU64,
     asked: Mutex<Vec<Value>>,
 }
@@ -33,6 +36,8 @@ impl Chrome {
         let chrome = Arc::new(Self {
             writer: tokio::sync::Mutex::new(writer),
             minimized: AtomicBool::new(false),
+            pinched: AtomicBool::new(false),
+            reads: AtomicU64::new(0),
             shots: AtomicU64::new(0),
             asked: Mutex::default(),
         });
@@ -98,10 +103,16 @@ impl Chrome {
                 json!({"data": base64::engine::general_purpose::STANDARD.encode(jpeg)})
             }
             "Runtime.callFunctionOn" => {
+                let reads = self.reads.fetch_add(1, Ordering::AcqRel);
+                let zoom = if self.pinched.load(Ordering::Acquire) {
+                    1 + reads
+                } else {
+                    1
+                };
                 json!({"result": {"value": match asked["scriptId"].as_str() {
                     Some("sensitive_values") => json!({"values": ["hunter2-zebra"], "complete": true}),
                     Some("collect_redaction") => json!({
-                        "ok": true, "origin": "https://shop.test", "dpr": 1.0, "viewportWidth": 200.0, "viewportHeight": 100.0,
+                        "ok": true, "origin": "https://shop.test", "dpr": 1.0, "pageScale": zoom, "viewportWidth": 200.0, "viewportHeight": 100.0,
                         "scrollX": 0.0, "scrollY": 0.0, "docWidth": 200.0, "docHeight": 100.0, "texts": [], "opaque": [], "overflow": false,
                         "fields": [{"index": 0, "type": "password", "autocomplete": null, "name": "pw", "id": null, "ariaLabel": null, "placeholder": null,
                             "title": null, "labelTexts": [], "value": "hunter2-zebra", "maskedByCss": false, "rects": [{"x": 0.0, "y": 0.0, "width": 60.0, "height": 40.0}]}],
@@ -232,10 +243,15 @@ async fn a_tab_in_the_persons_chrome_moves_in_the_live_view_masked_and_only_whil
     let taken = hub.take_control(1, alive, &thread, Some(tab.tab_id.as_str()), None);
     assert!(taken.await.is_err());
 
-    // Chrome tells nobody that the window is back.
     chrome.show(SHOP, true).await;
     until(&mut viewer, Some(CaptureFailed)).await;
-    chrome.minimized.store(false, Ordering::Release);
+    chrome.show(SHOP, false).await;
+    until(&mut viewer, None).await;
+
+    // The covers are placed by the zoom, so there is no picture of a page whose zoom changed meanwhile.
+    chrome.pinched.store(true, Ordering::Release);
+    until(&mut viewer, Some(CaptureFailed)).await;
+    chrome.pinched.store(false, Ordering::Release);
     until(&mut viewer, None).await;
 
     for hidden in [

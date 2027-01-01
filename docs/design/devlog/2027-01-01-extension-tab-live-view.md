@@ -15,8 +15,8 @@ Aside the host answered `windowGone`, and the card hid itself. The live view onl
 - **Only while the owner's consent holds**, which ends with the run. So a view that stays open does not attach the debugger again after the turn.
 - **Watching only.** Control, navigation and close from a live view still reach tabs of GOAT browser alone. "The newest tab" is one of GOAT
   browser when there is one, as for whoever takes control of it.
-- **A restored window is asked about.** Chrome tells the extension nothing when a window is restored, so the host kept the tab as minimized
-  until its page changed. Now it asks the extension again before it refuses. The agent's own clicks profit from that too.
+- **Coming back from a minimized window is left to #8234.** Its check in `verify_tab_painted` also runs before each picture for a live view.
+  Without it, the picture comes back only once the extension reports the tab again.
 - **A capture for a live view says so** (`effect: "read"`). The extension then leaves its control bar visible, and the agent still has to look at
   the page itself after a hand-back. An older extension hides the bar for each picture, so it blinks in a tab that is in front.
 - **The cursor of such a tab is named `tab:chrome:...`.** Clients read an unknown id as a desktop app.
