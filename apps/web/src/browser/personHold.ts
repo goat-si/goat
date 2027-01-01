@@ -115,19 +115,21 @@ export function setDesktopExplicitHumanTakeover(
   runtimeTabId: string,
   active: boolean,
   onError?: (error: unknown) => void,
+  handedBack?: boolean,
 ): Promise<void> {
   const fn = typeof window !== "undefined" ? window.goat2Desktop?.preview?.setExplicitHumanTakeover : undefined;
   if (typeof fn !== "function") return Promise.resolve();
-  return Promise.resolve(fn(runtimeTabId, active)).catch((error) => {
+  return Promise.resolve(handedBack ? fn(runtimeTabId, active, true) : fn(runtimeTabId, active)).catch((error) => {
     onError?.(error);
   });
 }
 
+/** The person hands the tab back. When the app ends a takeover by itself, it calls setDesktopExplicitHumanTakeover instead. */
 export function clearDesktopExplicitHumanTakeover(
   runtimeTabId: string,
   onError?: (error: unknown) => void,
 ): Promise<void> {
-  return setDesktopExplicitHumanTakeover(runtimeTabId, false, onError);
+  return setDesktopExplicitHumanTakeover(runtimeTabId, false, onError, true);
 }
 
 export function reloadPersonHoldsForTests(): void { usePersonHeldBrowserTabs.setState(EMPTY); }

@@ -377,7 +377,7 @@ const handlers = (
       (payload) => {
         const channel = Channels.PREVIEW_SET_EXPLICIT_HUMAN_TAKEOVER_CHANNEL;
         const input = record(channel, payload);
-        return manager.setExplicitHumanTakeover?.(tabIdOf(channel, input), booleanOf(channel, "active", input["active"]));
+        return manager.setExplicitHumanTakeover?.(tabIdOf(channel, input), booleanOf(channel, "active", input["active"]), input["handedBack"] === true);
       },
     ],
     tabMethod(Channels.PREVIEW_OPEN_DEVTOOLS_CHANNEL, manager.openDevTools),

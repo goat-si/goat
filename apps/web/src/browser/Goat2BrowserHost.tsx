@@ -48,13 +48,13 @@ import { updateAgentCursorSettings } from "./agentCursorSettings";
 import { subscribeHostAgentCursorSettings } from "./agentCursorSettings";
 import { clearThreadAgentCursors, subscribeHostAgentCursors } from "./agentCursorStore";
 import {
-  clearDesktopExplicitHumanTakeover,
   explicitTakeoverTabIdsForThread,
   noteBrowserOwner,
   noteExplicitBrowserTakeover,
   notePersonInput,
   releasePersonHolds,
   usePersonHeldBrowserTabs,
+  setDesktopExplicitHumanTakeover,
 } from "./personHold";
 import { BROWSER_REQUEST_GRACE_MS, browserWarmLimits, selectWarmBrowserTabIds } from "./browserWarmSet";
 import { browserMemoryToneStore } from "./browserMemoryPressure";
@@ -117,7 +117,7 @@ function forgetShown(runtimeTabIds: ReadonlyArray<string>): void {
   const { explicitTakeovers } = usePersonHeldBrowserTabs.getState();
   for (const tabId of runtimeTabIds) {
     if (tabId in explicitTakeovers) {
-      void clearDesktopExplicitHumanTakeover(tabId);
+      void setDesktopExplicitHumanTakeover(tabId, false);
     }
   }
   // A closed tab's person hold ends whether or not this window showed it (a hold can come from another window, personHold.ts).
@@ -319,7 +319,7 @@ function useBrowserHostLifetime(): void {
     const releaseThreadTakeovers = (threadId: string) => {
       for (const tabId of explicitTakeoverTabIdsForThread(threadId)) {
         noteExplicitBrowserTakeover(threadId, tabId, false);
-        void clearDesktopExplicitHumanTakeover(tabId);
+        void setDesktopExplicitHumanTakeover(tabId, false);
       }
     };
     const syncTakeoverWatches = () => {
@@ -486,7 +486,7 @@ function useBrowserHostLifetime(): void {
             clearThreadAgentCursors(closedThreadRef.threadId);
             for (const tabId of explicitTakeoverTabIdsForThread(closedThreadRef.threadId)) {
               noteExplicitBrowserTakeover(closedThreadRef.threadId, tabId, false);
-              void clearDesktopExplicitHumanTakeover(tabId);
+              void setDesktopExplicitHumanTakeover(tabId, false);
             }
           }
         }
