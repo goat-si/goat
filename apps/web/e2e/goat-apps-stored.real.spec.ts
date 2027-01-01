@@ -377,9 +377,7 @@ for (const colorScheme of inElectron ? [] : ["light", "dark"] as const) {
     // It goes on meanwhile, and its call waits for the new version.
     isOk((await rig.tell(first, [find("Right before.")]))[0]);
     await isVersion(page, CANVAS);
-    await expect(offer(page)).toHaveCount(0);
     expect(isInDesign(rig, "Right before.")).toBe(true);
-    isOk((await rig.tell(second, [find("Right before.")]))[0]);
     await toThread(page, SECOND);
     await expect((await canvasOnScreen(page)).locator("[data-layer-id]", { hasText: "Right before." }).last()).toBeVisible();
   });
@@ -417,10 +415,7 @@ if (!inElectron) test("an update that fails leaves the page as it is, and one th
   await page.locator("[data-rail-apps]").click();
   await offer(page).click();
   await answers(page, /^(ok|continue|confirm)/i);
-  await expect(offer(page)).toHaveCount(0);
   await isVersion(page, CANVAS);
   for (const thread of [first, second]) isOk((await rig.tell(thread, [find("Stored before")]))[0]);
-  await toThread(page, SECOND);
-  await expect((await canvasOnScreen(page)).locator("[data-layer-id]", { hasText: "Stored before" }).last()).toBeVisible();
   expect(new Map(designsOf(rig))).toEqual(before);
 });

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { APPS_PAGE, appPageId, askForAppPage, isAppPageOutdated, noteAppPageHost, noteAppPageSettles, noteUnsavedInput, reloadAppPage, startAppPages, storesBeforeChange, unsavedInputOfApp, useAppPages } from "./appPages.ts";
 import { finishGoatAppRender, setAppsHttpTransportForTest } from "./appsApi.ts";
 import { goatAppsStore } from "./GoatAppsStore.ts";
+import { updateApp } from "./updateApp.ts";
 
 const id = appPageId(APPS_PAGE, "notes");
 const app = {
@@ -97,4 +98,20 @@ it("lets the pages of an app store what was done in them last before its version
   ends.resolve();
   await other;
   expect(isChanging()).toBe(false);
+});
+
+it("asks before an update, and once more for a change that was not stored, also of somebody who agreed to lose other words", async () => {
+  const questions: string[] = [], answers = [true, false, false];
+  vi.spyOn(window, "confirm").mockImplementation((question) => { questions.push(question!); return answers.shift()!; });
+  const fetcher = vi.fn();
+  setAppsHttpTransportForTest({ base: "http://127.0.0.1:4567", token: "t", fetcher });
+  const [installed] = goatAppsStore.getSnapshot().installed;
+  noteUnsavedInput(id, load(), "yes");
+  noteAppPageSettles(id, load(), 0, "refused");
+  expect(await updateApp(installed!, "b".repeat(40))).toBeNull();
+  noteUnsavedInput(id, load(), "no");
+  noteAppPageSettles(id, load(), 0, "stored");
+  expect(await updateApp(installed!, "b".repeat(40))).toBeNull();
+  expect(questions).toEqual([expect.stringContaining("text that is not saved yet"), expect.stringContaining("could not save its last change"), expect.stringContaining("has to load again")]);
+  expect(fetcher).not.toHaveBeenCalled();
 });
