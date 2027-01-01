@@ -165,7 +165,7 @@
     for (;;) {
       const shown = shownRows();
       const place = placeOf(shown);
-      const same = shown.length >= known && printOf(shown.slice(0, known)) === print;
+      const same = known === 0 || (shown.length >= known && printOf(shown.slice(0, known)) === print);
       const changed = !same || shown.length > known;
       // Rows below the edge are read already. Without them, rows may still come.
       const moved = before !== null && place.offset !== before && place.ahead;
