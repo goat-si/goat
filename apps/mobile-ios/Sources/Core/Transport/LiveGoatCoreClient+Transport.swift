@@ -253,11 +253,18 @@ extension LiveGoatCoreClient {
             if candidate.hasPrefix("pen-\(environmentID)-") {
                 let returning = previous == nil && candidate == interruptedSocketIDByEnv[environmentID] && reconnectTokenByEnv[environmentID] != nil
                 guard candidate == currentPending || candidate == previous || returning else { return (nil, nil, nil, [], nil) }
-            } else if candidate != currentPending,
-                      supersededSocketIDsByEnv[environmentID]?.contains(candidate) == true {
-                // Reject late connected/hello from a previously superseded or explicitly closed unmanaged socket
-                // unconditionally, even after its replacement disconnects (`previous == nil`).
-                return (nil, nil, nil, [], nil)
+            } else if candidate != currentPending {
+                if supersededSocketIDsByEnv[environmentID]?.contains(candidate) == true {
+                    // Reject late connected/hello from a previously superseded or explicitly closed unmanaged socket
+                    // unconditionally, even after its replacement disconnects (`previous == nil`).
+                    return (nil, nil, nil, [], nil)
+                }
+                if candidate == interruptedSocketIDByEnv[environmentID],
+                   reconnectTokenByEnv[environmentID] == nil || previous != nil {
+                    interruptedSocketIDByEnv.removeValue(forKey: environmentID)
+                    recordSupersededSocketLocked(environmentID: environmentID, socketID: candidate)
+                    return (nil, nil, nil, [], nil)
+                }
             }
             if let interrupted = interruptedSocketIDByEnv.removeValue(forKey: environmentID), interrupted != candidate {
                 recordSupersededSocketLocked(environmentID: environmentID, socketID: interrupted)
@@ -453,8 +460,14 @@ extension LiveGoatCoreClient {
         let (wasActive, wasPending, keptLiveSocket, shouldRetry, allOffline) = lock.withLock { () -> (Bool, Bool, Bool, Bool, Bool) in
             let activeMatch = (socketIDByEnv[envID] == socketID || socketID.isEmpty)
             let pendingMatch = (pendingSocketIDByEnv[envID] == socketID)
-            if pendingMatch { pendingSocketIDByEnv.removeValue(forKey: envID) }
+            if pendingMatch {
+                pendingSocketIDByEnv.removeValue(forKey: envID)
+                if !activeMatch { recordSupersededSocketLocked(environmentID: envID, socketID: socketID) }
+            }
             if activeMatch {
+                if let prevInterrupted = interruptedSocketIDByEnv.removeValue(forKey: envID), prevInterrupted != socketID {
+                    recordSupersededSocketLocked(environmentID: envID, socketID: prevInterrupted)
+                }
                 interruptedSocketIDByEnv[envID] = closeCode == 1006 && wasGoverned ? socketID : nil
                 let closedActive = socketIDByEnv.removeValue(forKey: envID)
                 if let closedActive, interruptedSocketIDByEnv[envID] != closedActive {
@@ -472,6 +485,9 @@ extension LiveGoatCoreClient {
             invalidateOfflineShellSummaryLocked(); workspaceStateGeneration &+= 1
             if isRevoked {
                 revokedEnvIDs.insert(envID)
+                if let interrupted = interruptedSocketIDByEnv.removeValue(forKey: envID) {
+                    recordSupersededSocketLocked(environmentID: envID, socketID: interrupted)
+                }
                 reconnectWorkItemByEnv.removeValue(forKey: envID)?.cancel()
                 reconnectTokenByEnv.removeValue(forKey: envID); reconnectAttemptByEnv.removeValue(forKey: envID)
                 return (activeMatch, pendingMatch, false, false, socketIDByEnv.isEmpty)

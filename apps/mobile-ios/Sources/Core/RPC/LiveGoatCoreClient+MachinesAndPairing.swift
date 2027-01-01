@@ -48,15 +48,29 @@ extension LiveGoatCoreClient {
             return found
         }
         resetReconnectBackoff(for: id)
-        if let oldSocket = lock.withLock({
-            let sock = socketIDByEnv.removeValue(forKey: id) ?? pendingSocketIDByEnv.removeValue(forKey: id)
+        let oldSockets: [String] = lock.withLock {
+            var socks: [String] = []
+            if let activeSock = socketIDByEnv.removeValue(forKey: id) {
+                recordSupersededSocketLocked(environmentID: id, socketID: activeSock)
+                socks.append(activeSock)
+            }
+            if let pendingSock = pendingSocketIDByEnv.removeValue(forKey: id) {
+                recordSupersededSocketLocked(environmentID: id, socketID: pendingSock)
+                socks.append(pendingSock)
+            }
+            if let interrupted = interruptedSocketIDByEnv.removeValue(forKey: id) {
+                recordSupersededSocketLocked(environmentID: id, socketID: interrupted)
+            }
             lastDrainedSocketIDByEnv.removeValue(forKey: id)
             invalidateOfflineShellSummaryLocked()
             workspaceStateGeneration &+= 1
-            return sock
-        }) {
-            socketGovernor.releaseSocket(environmentID: id, socketID: oldSocket)
-            bridge.closeManagedSocket(socketID: oldSocket, reason: "reconnect")
+            return socks
+        }
+        if !oldSockets.isEmpty {
+            for oldSocket in oldSockets {
+                socketGovernor.releaseSocket(environmentID: id, socketID: oldSocket)
+                bridge.closeManagedSocket(socketID: oldSocket, reason: "reconnect")
+            }
             lock.withLock { _ = subscribedThreadsByEnv.removeValue(forKey: id) }
         }
         try connectMachineSocket(machine, demand: .explicitDirect)
@@ -98,12 +112,17 @@ extension LiveGoatCoreClient {
             if lastConnectorsEnvironmentID == id { lastConnectorsEnvironmentID = nil }
             var socks: [String] = []
             if let activeSock = socketIDByEnv.removeValue(forKey: id) {
+                recordSupersededSocketLocked(environmentID: id, socketID: activeSock)
                 socks.append(activeSock)
                 _ = pushCoalesceSentSocketIDs.remove(activeSock)
             }
             if let pendingSock = pendingSocketIDByEnv.removeValue(forKey: id) {
+                recordSupersededSocketLocked(environmentID: id, socketID: pendingSock)
                 socks.append(pendingSock)
                 _ = pushCoalesceSentSocketIDs.remove(pendingSock)
+            }
+            if let interrupted = interruptedSocketIDByEnv.removeValue(forKey: id) {
+                recordSupersededSocketLocked(environmentID: id, socketID: interrupted)
             }
             workspaceStateGeneration &+= 1
             return socks
@@ -355,12 +374,30 @@ extension LiveGoatCoreClient {
                                             self.reconnectTokenByEnv.removeValue(forKey: oldEnv)
                                             self.reconnectAttemptByEnv.removeValue(forKey: oldEnv)
                                             self.revokedEnvIDs.remove(oldEnv)
-                                            if let oldActive = self.socketIDByEnv.removeValue(forKey: oldEnv) { closedSockets.append(oldActive) }
-                                            if let oldPending = self.pendingSocketIDByEnv.removeValue(forKey: oldEnv) { closedSockets.append(oldPending) }
+                                            if let oldActive = self.socketIDByEnv.removeValue(forKey: oldEnv) {
+                                                self.recordSupersededSocketLocked(environmentID: oldEnv, socketID: oldActive)
+                                                closedSockets.append(oldActive)
+                                            }
+                                            if let oldPending = self.pendingSocketIDByEnv.removeValue(forKey: oldEnv) {
+                                                self.recordSupersededSocketLocked(environmentID: oldEnv, socketID: oldPending)
+                                                closedSockets.append(oldPending)
+                                            }
+                                            if let interrupted = self.interruptedSocketIDByEnv.removeValue(forKey: oldEnv) {
+                                                self.recordSupersededSocketLocked(environmentID: oldEnv, socketID: interrupted)
+                                            }
                                         }
                                         if self.pairedMachines[record.environmentID] != nil {
-                                            if let oldActive = self.socketIDByEnv.removeValue(forKey: record.environmentID) { closedSockets.append(oldActive) }
-                                            if let oldPending = self.pendingSocketIDByEnv.removeValue(forKey: record.environmentID) { closedSockets.append(oldPending) }
+                                            if let oldActive = self.socketIDByEnv.removeValue(forKey: record.environmentID) {
+                                                self.recordSupersededSocketLocked(environmentID: record.environmentID, socketID: oldActive)
+                                                closedSockets.append(oldActive)
+                                            }
+                                            if let oldPending = self.pendingSocketIDByEnv.removeValue(forKey: record.environmentID) {
+                                                self.recordSupersededSocketLocked(environmentID: record.environmentID, socketID: oldPending)
+                                                closedSockets.append(oldPending)
+                                            }
+                                        }
+                                        if let interrupted = self.interruptedSocketIDByEnv.removeValue(forKey: record.environmentID) {
+                                            self.recordSupersededSocketLocked(environmentID: record.environmentID, socketID: interrupted)
                                         }
                                         let priorDirect: [String] = {
                                             var seen = Set<String>()

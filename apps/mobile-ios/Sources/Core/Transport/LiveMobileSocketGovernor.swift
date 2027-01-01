@@ -751,6 +751,7 @@ extension LiveGoatCoreClient {
             reconnectWorkItemByEnv.removeValue(forKey: machine.environmentID)?.cancel()
             reconnectTokenByEnv.removeValue(forKey: machine.environmentID)
             let prev = pendingSocketIDByEnv[machine.environmentID]
+            if let prev, prev != req.socketID { recordSupersededSocketLocked(environmentID: machine.environmentID, socketID: prev) }
             if let interrupted = interruptedSocketIDByEnv.removeValue(forKey: machine.environmentID), interrupted != req.socketID {
                 recordSupersededSocketLocked(environmentID: machine.environmentID, socketID: interrupted)
             }
@@ -772,7 +773,7 @@ extension LiveGoatCoreClient {
             let wasGoverned = socketGovernor.shouldAutoReconnect(environmentID: machine.environmentID)
             socketGovernor.releaseSocket(environmentID: machine.environmentID, socketID: req.socketID)
             let shouldRetry = lock.withLock { () -> Bool in
-                if pendingSocketIDByEnv[machine.environmentID] == req.socketID { pendingSocketIDByEnv.removeValue(forKey: machine.environmentID) }
+                if pendingSocketIDByEnv[machine.environmentID] == req.socketID { pendingSocketIDByEnv.removeValue(forKey: machine.environmentID); recordSupersededSocketLocked(environmentID: machine.environmentID, socketID: req.socketID) }
                 connectionStatusByEnv[machine.environmentID] = .offline
                 workspaceStateGeneration &+= 1
                 return wasGoverned && pairedMachines[machine.environmentID] != nil && !revokedEnvIDs.contains(machine.environmentID)
