@@ -5684,17 +5684,16 @@ async fn a_mention_id_two_messages_share_is_refused_and_the_tab_id_still_works()
         .await
         .unwrap_err();
     assert_eq!(reply["error"]["code"], "unsupported", "{reply}");
-    let got = tab_request_for(&hints, SelectTab, json!({"tabId": "second"})).await;
-    assert!(
-        matches!(
-            got,
-            Ok(ScreenTabRequest::SelectTab {
-                mention_id: Some(_),
-                ..
-            })
-        ),
-        "{got:?}"
-    );
+    assert!(reply.to_string().contains("first, second"), "{reply}");
+    for args in [
+        json!({"tabId": "second"}),
+        json!({"tabId": "second", "mentionId": "tab_1"}),
+    ] {
+        let sent = tab_request_for(&hints, SelectTab, args).await;
+        let sent = serde_json::to_value(sent.unwrap()).unwrap();
+        assert_eq!(sent["tabId"], "second", "{sent}");
+        assert!(sent["mentionId"].is_string(), "{sent}");
+    }
 }
 
 /// Without an engine the id says where the tab is.
