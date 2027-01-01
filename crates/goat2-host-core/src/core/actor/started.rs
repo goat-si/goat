@@ -12,7 +12,7 @@ pub(super) use turn_model::discover_personal_skill_roots;
 
 /// After so many starts in a row the person hears about it.
 const MOST_FENCE_RESTARTS: u8 = 4;
-const FENCE_CHANGED: &str =
+const ACCESS_CHANGED: &str =
     "What this session may access changed while it started. Ask for the goal again.";
 const FENCE_DOES_NOT_HOLD: &str = "This session was started several times, and its Vault fence did not hold each time. Send the message again, or turn the Vault fence off.";
 
@@ -78,15 +78,19 @@ impl Actor {
                         .await;
                     return;
                 }
-                // External MCP servers are registered once when the provider process starts. If a
-                // server write raced that start, never admit a process built from the older epoch.
-                if !mcp_server_snapshot_is_current(
-                    &self.host,
-                    capabilities.mcp_servers_epoch,
-                    capabilities.mcp_servers_fingerprint,
-                ) {
+                // External MCP servers and the bot's skills are given once when the provider process starts. If a
+                // write raced that start, never admit a process built from the older state.
+                if self.skills_outdated(&capabilities.skill_scope)
+                    || !mcp_server_snapshot_is_current(
+                        &self.host,
+                        capabilities.mcp_servers_epoch,
+                        capabilities.mcp_servers_fingerprint,
+                    )
+                {
                     handle.session.shutdown().await;
                     drop(permit);
+                    // Only messages start a session again by themselves.
+                    self.fail_pending_goal_control(Reason::NotAvailable, ACCESS_CHANGED);
                     self.maybe_start();
                     return;
                 }
@@ -102,7 +106,7 @@ impl Actor {
                     // Only messages start a session again by themselves.
                     if self.pending_goal_control.is_some() {
                         self.workspace_hold = None;
-                        self.fail_pending_goal_control(Reason::NotAvailable, FENCE_CHANGED);
+                        self.fail_pending_goal_control(Reason::NotAvailable, ACCESS_CHANGED);
                     }
                     self.fence_restarts += 1;
                     if self.fence_restarts >= MOST_FENCE_RESTARTS {
@@ -148,7 +152,7 @@ impl Actor {
                     drop(policy_fence);
                     handle.session.shutdown().await;
                     drop(permit);
-                    self.fail_pending_goal_control(Reason::NotAvailable, FENCE_CHANGED);
+                    self.fail_pending_goal_control(Reason::NotAvailable, ACCESS_CHANGED);
                     self.maybe_start();
                     return;
                 }
@@ -234,6 +238,7 @@ impl Actor {
                         mcp_servers_epoch: capabilities.mcp_servers_epoch,
                         mcp_servers_fingerprint: capabilities.mcp_servers_fingerprint,
                         injected_caps: capabilities.initial_caps,
+                        skill_scope: capabilities.skill_scope,
                         _secret_guards: approval_guards,
                         capability_policy: capabilities.policy,
                         memory_policy: memory_policy.filter(|_| frozen_l1.is_some()),

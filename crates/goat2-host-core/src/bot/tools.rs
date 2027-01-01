@@ -113,18 +113,6 @@ pub async fn stop_running(host: &Host, bot: &BotProfile) -> Vec<goat2_contracts:
     stopped
 }
 
-/// B-14: stops the idle sessions of `bot`'s work so the next run starts under its current skills.
-pub async fn retire_idle_sessions(host: &Host, bot: &BotProfile) {
-    let owned: Vec<ThreadCard> = (host.inner.store.cards().into_iter())
-        .filter(|c| owner(host, c).is_some_and(|b| b.bot_id == bot.bot_id))
-        .collect();
-    for card in owned {
-        if host.runtime_of(&card.id).is_some_and(|rt| rt.session_alive) {
-            let _ = host.stop_idle_session_for_workspace(&card.id).await;
-        }
-    }
-}
-
 /// Retire active and idle provider sessions when the owning bot's capabilities narrow.
 pub async fn stop_for_capabilities(host: &Host, bot: &BotProfile) -> Result<(), String> {
     let reason = format!("Stopped: {}'s capabilities changed", bot.name);

@@ -357,10 +357,13 @@ impl Actor {
                 )
                 .await;
         let mode_changed = !next_input_is_continuation && self.modes_outdated();
+        let live = self.session.as_ref();
+        let skills_changed = live.is_some_and(|s| self.skills_outdated(&s.skill_scope));
         if (rotate.is_some()
             || pending_handoff_fresh
             || fence_changed
             || mode_changed
+            || skills_changed
             || session_cwd_changed
             || memory_withdrawn
             || memory_forced_withdrawn
@@ -379,6 +382,7 @@ impl Actor {
                 None if mcp_servers_changed => "MCP server settings changed".to_owned(),
                 None if fence_changed => "the Vault fence changed".to_owned(),
                 None if mode_changed => "the access mode changed".to_owned(),
+                None if skills_changed => "the bot's skills changed".to_owned(),
                 None if stale_interrupt => STALE_INTERRUPT_RESTART.to_owned(),
                 None => "workspace changed".to_owned(),
             };

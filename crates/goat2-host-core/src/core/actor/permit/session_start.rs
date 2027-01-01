@@ -253,6 +253,7 @@ pub(super) async fn finish_and_send_started(
     if let Some(card) = host.inner.store.card(&spec.thread_id) {
         session_skills.skill_scope = crate::bot::tools::skill_scope(&host, &card);
         session_skills.keep_to_scope();
+        started_caps.skill_scope = session_skills.skill_scope.clone();
     }
     // P0-01.8: the memory policy this session's memory is gathered under; checked
     // again right before the engine starts.
