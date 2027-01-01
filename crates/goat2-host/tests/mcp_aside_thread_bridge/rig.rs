@@ -66,6 +66,14 @@ impl Rig {
         Self::open(Arc::new(tempfile::tempdir_in(root).unwrap())).await
     }
 
+    /// A host whose Aside account shares its threads, and a full token.
+    pub async fn shared() -> (Self, String) {
+        let rig = Self::new().await;
+        let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
+        rig.share(Some("true")).await;
+        (rig, token)
+    }
+
     /// The host again, with what the last one saved.
     pub async fn restart(self) -> Self {
         self.host.shutdown().await;
@@ -356,6 +364,18 @@ impl Rig {
     pub async fn call_in(&self, token: &str, goat_turn: &str, path: &str, args: Value) -> Value {
         let arguments = json!({ "path": path, "args": args, "goatTurn": goat_turn });
         self.tool(token, "goat_call", arguments, &[]).await.value
+    }
+
+    /// [Self::call_in] for a call that works.
+    pub async fn ok_in(&self, token: &str, goat_turn: &str, path: &str, args: Value) -> Value {
+        let ok = self.call_in(token, goat_turn, path, args).await;
+        assert_eq!(ok["status"], "ok", "{path}: {ok}");
+        ok
+    }
+
+    pub async fn reports(&self, token: &str, goat_turn: &str, summary: &str) {
+        self.ok_in(token, goat_turn, "thread.report_result", report(summary))
+            .await;
     }
 
     /// Opens a connection as this client and answers the session id GOAT gave it.

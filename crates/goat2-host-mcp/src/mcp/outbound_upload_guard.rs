@@ -207,6 +207,9 @@ mod tests {
             Err(other) => panic!("{other:?}"),
         };
 
+        std::fs::write(&path, goat2_engine_api::goat_turn::new_goat_turn()).unwrap();
+        let refused = admit(path.to_str().unwrap(), &roots, None).unwrap_err();
+        assert_eq!(refused.reason(), "attachment_holds_goat_turn");
         std::fs::write(&path, "minutes").unwrap();
         assert!(check_mcp_call_outbound_upload("attachment.deliver", &call).is_none());
         let mut fine = [open()];

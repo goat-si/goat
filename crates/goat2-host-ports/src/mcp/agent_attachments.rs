@@ -164,6 +164,7 @@ pub fn admit_refusal(raw: &str, error: AdmitError) -> SurfaceResult {
         | AdmitError::Symlink
         | AdmitError::Secret
         | AdmitError::HostFile
+        | AdmitError::TurnId
         | AdmitError::Fence(_) => ErrorCode::PermissionDenied,
         AdmitError::Unreadable => ErrorCode::FailedPrecondition,
     };
@@ -394,6 +395,12 @@ fn upload_error(error: UploadError) -> SurfaceResult {
             "attachment_unreadable",
             "an attachment changed while it was sent; nothing was sent",
             true,
+        ),
+        UploadError::TurnId => refusal(
+            ErrorCode::PermissionDenied,
+            "attachment_holds_goat_turn",
+            error.to_string(),
+            false,
         ),
         UploadError::Storage => refusal(
             ErrorCode::Internal,

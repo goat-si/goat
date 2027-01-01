@@ -8,6 +8,7 @@
 use std::fmt;
 use std::io;
 
+use goat2_engine_api::goat_turn::{remove_goat_turns, without_goat_turns};
 use serde::{Deserialize, Serialize};
 
 #[path = "client_token_store.rs"]
@@ -349,10 +350,11 @@ fn is_client_token_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
 }
 
-/// Scrub every bare `goat_mcp_<16+ base64url chars>` token from `text`.
+/// Scrub every bare `goat_mcp_<16+ base64url chars>` token and the id of every GOAT turn from `text`.
 pub fn redact_client_tokens(text: &str) -> String {
+    let text = without_goat_turns(text);
     if !text.contains(CLIENT_TOKEN_PREFIX) {
-        return text.to_owned();
+        return text.into_owned();
     }
     let bytes = text.as_bytes();
     let prefix_len = CLIENT_TOKEN_PREFIX.len();
@@ -378,15 +380,20 @@ pub fn redact_client_tokens(text: &str) -> String {
     out
 }
 
-/// Recursively scrub every bare `goat_mcp_...` token from a JSON value (strings, arrays, objects).
+/// [redact_client_tokens] for a JSON value (strings, arrays, objects).
 pub fn redact_client_tokens_value(value: &mut serde_json::Value) {
+    remove_goat_turns(value);
+    redact_token_values(value);
+}
+
+fn redact_token_values(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::String(s) if s.contains(CLIENT_TOKEN_PREFIX) => {
             *s = redact_client_tokens(s);
         }
         serde_json::Value::Array(items) => {
             for item in items {
-                redact_client_tokens_value(item);
+                redact_token_values(item);
             }
         }
         serde_json::Value::Object(map) => {
@@ -394,12 +401,12 @@ pub fn redact_client_tokens_value(value: &mut serde_json::Value) {
             if any_key_dirty {
                 let old = std::mem::take(map);
                 for (k, mut v) in old {
-                    redact_client_tokens_value(&mut v);
+                    redact_token_values(&mut v);
                     map.insert(redact_client_tokens(&k), v);
                 }
             } else {
                 for v in map.values_mut() {
-                    redact_client_tokens_value(v);
+                    redact_token_values(v);
                 }
             }
         }

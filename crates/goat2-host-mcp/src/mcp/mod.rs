@@ -371,6 +371,25 @@ impl Service {
         }
     }
 
+    /// Puts a short name in the place of each id of a turn in arguments. True when there was one.
+    ///
+    /// Arguments are compared: as keys for repeats, names, paths, and by other MCP servers in fields GOAT does not know.
+    /// So two ids never become equal and one id always gives the same name, also after a restart. The name comes from a
+    /// hash with the secret of the store of keys. It names no turn, and it fits where the longer id did.
+    fn replace_turns(&self, args: &mut Value) -> bool {
+        goat2_engine_api::goat_turn::replace_goat_turns(args, &|id| {
+            static THIS_START: std::sync::LazyLock<String> =
+                std::sync::LazyLock::new(|| uuid::Uuid::new_v4().simple().to_string());
+            let hash = match self.keys() {
+                Keys::Durable(store) => store.digest(&json!({ "goatTurn": id })),
+                Keys::Memory | Keys::Unavailable => {
+                    keys::hex_digest(THIS_START.as_bytes(), id.as_bytes())
+                }
+            };
+            format!("turnref-{}", &hash[..24])
+        })
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_test(host: Arc<dyn McpHost>) -> Self {
         Self {
@@ -500,8 +519,10 @@ impl Service {
         breaker: &circuit_breaker::McpCircuitBreaker,
         grant: McpGrant,
         path: &str,
-        args: Value,
+        mut args: Value,
     ) -> SurfaceResult {
+        // Every call passes here, those of code cells included, before anything is stored or sent on.
+        self.replace_turns(&mut args);
         let (path, mut args) = goat2_host_ports::mcp::goat_apps::one_path(path, args);
         if let Err(refused) = thread_links::resolve(path, &mut args) {
             return *refused;
@@ -521,6 +542,7 @@ impl Service {
             *value = (self.host)
                 .screen_tool_result(&reader, path, &asked, whole)
                 .await;
+            aside_turn::note_hidden_text(path, value);
         }
         redact_surface_result_client_tokens(&mut result);
         remote_mcp_policy::redact_surface_result_remote_tokens(&mut result);

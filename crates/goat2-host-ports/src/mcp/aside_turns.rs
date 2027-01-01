@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use goat2_contracts::RunId;
-use goat2_engine_api::goat_turn::new_goat_turn;
+use goat2_engine_api::goat_turn::RunningGoatTurn;
 
 use crate::api::{AsideTurnMatch, AsideTurnRef, McpGrant};
 use crate::auth::{AUTH_STANDARD_CLIENT_SCOPES, ClientTokenGrant, ClientTokenMode};
@@ -35,13 +35,13 @@ struct RunningTurn {
 pub struct AsideTurnLease {
     turns: Arc<AsideTurns>,
     lease_id: u64,
-    goat_turn: String,
+    goat_turn: RunningGoatTurn,
 }
 
 impl AsideTurnLease {
     /// The id for the messages of this turn.
     pub fn goat_turn(&self) -> &str {
-        &self.goat_turn
+        self.goat_turn.id()
     }
 }
 
@@ -59,10 +59,10 @@ impl AsideTurns {
     /// Notes a turn before its message goes out, so its first call finds it.
     pub fn begin(self: &Arc<Self>, run_id: &RunId, grant: McpGrant) -> AsideTurnLease {
         let lease_id = self.next_lease.fetch_add(1, Ordering::Relaxed);
-        let goat_turn = new_goat_turn();
+        let goat_turn = RunningGoatTurn::begin();
         self.locked().push(RunningTurn {
             lease_id,
-            goat_turn: goat_turn.clone(),
+            goat_turn: goat_turn.id().to_owned(),
             run_id: run_id.clone(),
             grant,
         });

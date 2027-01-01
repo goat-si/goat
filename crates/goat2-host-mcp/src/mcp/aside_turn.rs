@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::http::{HeaderMap, HeaderValue};
 use goat2_contracts::tool_output::compact_tool_output;
-use goat2_engine_api::goat_turn::GOAT_TURN_KEY;
+use goat2_engine_api::goat_turn::{GOAT_TURN_KEY, without_goat_turns};
 use goat2_host_ports::mcp::aside_answers::AsideAnswer;
 use rmcp::model::CallToolResult;
 use serde_json::{Map, Value, json};
@@ -32,6 +32,23 @@ const RAN_OUTSIDE: &str = "GOAT note: this call named no goatTurn, so it ran as 
      current message gives a goatTurn, pass it as the top-level goatTurn argument of every GOAT tool call.";
 const NOT_ALLOWED: &str = "GOAT note: this call ran as a client outside GOAT threads. Its token or its account may not act \
      as the GOAT thread of the goatTurn it named.";
+
+/// Code or text that needed an id must not fail in silence.
+pub(super) const TAKEN_OUT: &str = "GOAT note: a goatTurn inside the arguments was replaced by a turnref- name, which calls \
+     nothing. It belongs only in the top-level goatTurn argument. Calls inside goat_run code already run as the thread \
+     of the call and need none. GOAT threads and tasks get their own.";
+
+/// Says in the answer of a read that the file holds something else than the text shown. Saving that text is refused.
+pub(super) fn note_hidden_text(path: &str, value: &mut Value) {
+    if path == "workspace.read"
+        && let Some(contents) = value["contents"].as_str()
+        && without_goat_turns(contents) != contents
+    {
+        value["note"] = json!(
+            "[goatTurn] stands for text of the file that has the form of a goatTurn. workspace.write refuses to save it so."
+        );
+    }
+}
 
 /// Who a call acts as, and what its answer tells the caller about that.
 pub(super) struct CallAs {

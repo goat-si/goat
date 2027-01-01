@@ -61,10 +61,7 @@ async fn on_by_default_and_turning_off_persists_false_until_re_enabled() {
     // Default-on issues a goatTurn id and lets calls carrying that goatTurn act as the thread.
     let worker = rig.worker("default-on").await;
     let id = rig.goat_turn(&worker);
-    let ok = rig
-        .call_in(&token, &id, "thread.report_result", report("default-on"))
-        .await;
-    assert_eq!(ok["status"], "ok", "{ok}");
+    rig.reports(&token, &id, "default-on").await;
     assert_eq!(rig.reported(&worker).as_deref(), Some("default-on"));
 
     // Turning off via Settings persists "false", stops sharing immediately, and new turns get no goatTurn.
@@ -82,10 +79,7 @@ async fn on_by_default_and_turning_off_persists_false_until_re_enabled() {
     rig.share(Some("true")).await;
     assert_eq!(saved_value().as_deref(), Some("true"));
     eventually("true is shown as on", || shown(true)).await;
-    let ok = rig
-        .call_in(&token, &id, "thread.report_result", report("re-enabled"))
-        .await;
-    assert_eq!(ok["status"], "ok", "{ok}");
+    rig.reports(&token, &id, "re-enabled").await;
     assert_eq!(rig.reported(&worker).as_deref(), Some("re-enabled"));
     rig.finish(&second).await;
     rig.finish(&worker).await;
@@ -114,15 +108,7 @@ async fn default_on_without_goat_turn_stays_outside_client() {
     assert_eq!(rig.reported(&worker), None);
 
     // Passing the running turn's goatTurn acts as that thread.
-    let ok = rig
-        .call_in(
-            &token,
-            &id,
-            "thread.report_result",
-            report("with-goat-turn"),
-        )
-        .await;
-    assert_eq!(ok["status"], "ok", "{ok}");
+    rig.reports(&token, &id, "with-goat-turn").await;
     assert_eq!(rig.reported(&worker).as_deref(), Some("with-goat-turn"));
     rig.finish(&worker).await;
 }
@@ -154,10 +140,7 @@ async fn legacy_null_toggle_off_persists_false_and_stops_sharing() {
 
     let worker = rig.worker("legacy-null").await;
     let id = rig.goat_turn(&worker);
-    let ok = rig
-        .call_in(&token, &id, "thread.report_result", report("before-null"))
-        .await;
-    assert_eq!(ok["status"], "ok", "{ok}");
+    rig.reports(&token, &id, "before-null").await;
     assert_eq!(rig.reported(&worker).as_deref(), Some("before-null"));
 
     // Older Web/Home clients (e.g. v0.1.2-nightly.20261229.1) send null when toggling off.
@@ -173,15 +156,7 @@ async fn legacy_null_toggle_off_persists_false_and_stops_sharing() {
     rig.share(Some("true")).await;
     assert_eq!(saved_value().as_deref(), Some("true"));
     eventually("re-enabled after legacy null", || shown(true)).await;
-    let ok = rig
-        .call_in(
-            &token,
-            &id,
-            "thread.report_result",
-            report("after-re-enable"),
-        )
-        .await;
-    assert_eq!(ok["status"], "ok", "{ok}");
+    rig.reports(&token, &id, "after-re-enable").await;
     assert_eq!(rig.reported(&worker).as_deref(), Some("after-re-enable"));
     rig.finish(&while_off).await;
     rig.finish(&worker).await;
@@ -194,21 +169,18 @@ async fn a_call_that_names_its_turn_is_the_thread_until_the_turn_ends() {
     rig.is_outside(&token, "no turn runs").await;
     let thread = rig.start("aside", "on").await;
     let id = rig.goat_turn(&thread);
-    let listed = rig.call_in(&token, &id, "provider.list", json!({})).await;
-    assert_eq!(listed["status"], "ok", "{listed}");
+    rig.ok_in(&token, &id, "provider.list", json!({})).await;
     let task = json!({
         "task": "look",
         "target": { "providerInstanceId": "codex", "model": "test-model" },
         "clientRequestId": "child-1",
     });
-    let child = rig.call_in(&token, &id, "task.create", task).await;
-    assert_eq!(child["status"], "ok", "{child}");
+    let child = rig.ok_in(&token, &id, "task.create", task).await;
     let child = ThreadId::from(child["value"]["childThreadId"].as_str().unwrap());
     let card = rig.host.store().card(&child).unwrap();
     assert_eq!(card.parent.expect("a child").thread_id, thread);
     let read = json!({ "taskId": child });
-    let read = rig.call_in(&token, &id, "task.read", read).await;
-    assert_eq!(read["status"], "ok", "{read}");
+    rig.ok_in(&token, &id, "task.read", read).await;
 
     rig.finish(&thread).await;
     rig.is_no_turn(&token, json!(id), "the turn ended").await;
@@ -217,14 +189,10 @@ async fn a_call_that_names_its_turn_is_the_thread_until_the_turn_ends() {
 
 #[tokio::test]
 async fn an_aside_worker_reports_its_own_result() {
-    let rig = Rig::new().await;
-    let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
-    rig.share(Some("true")).await;
+    let (rig, token) = Rig::shared().await;
     let worker = rig.worker("reports").await;
     let id = rig.goat_turn(&worker);
-    let args = report("from Aside");
-    let ok = rig.call_in(&token, &id, "thread.report_result", args).await;
-    assert_eq!(ok["status"], "ok", "{ok}");
+    rig.reports(&token, &id, "from Aside").await;
     assert_eq!(rig.reported(&worker).as_deref(), Some("from Aside"));
 }
 
@@ -275,18 +243,13 @@ async fn weaker_tokens_proxied_requests_and_other_engines_are_never_upgraded() {
         .await
         .unwrap();
     assert_eq!(elsewhere.status().as_u16(), 403);
-    let local = rig
-        .call_in(&full, &id, "thread.report_result", report("local"))
-        .await;
-    assert_eq!(local["status"], "ok", "{local}");
+    rig.reports(&full, &id, "local").await;
 }
 
 /// Aside sends the same bytes for every conversation, so the output of one turn says nothing about who is calling.
 #[tokio::test]
 async fn a_silent_turn_never_gets_the_grant_of_the_turn_with_output() {
-    let rig = Rig::new().await;
-    let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
-    rig.share(Some("true")).await;
+    let (rig, token) = Rig::shared().await;
     let talking = rig.worker("talking").await;
     let silent = rig.worker("silent").await;
     let kind = ContentStreamKind::AssistantText;
@@ -306,10 +269,8 @@ async fn a_silent_turn_never_gets_the_grant_of_the_turn_with_output() {
         // discipline-allow: test-fixed-sleep spaces 50 negative checks; no fake child or deadline under test
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    let args = report("named");
     let id = rig.goat_turn(&silent);
-    let ok = rig.call_in(&token, &id, "thread.report_result", args).await;
-    assert_eq!(ok["status"], "ok", "{ok}");
+    rig.reports(&token, &id, "named").await;
     assert_eq!(rig.reported(&silent).as_deref(), Some("named"));
     assert_eq!(rig.reported(&talking), None);
 }
@@ -317,9 +278,7 @@ async fn a_silent_turn_never_gets_the_grant_of_the_turn_with_output() {
 /// A person's own Aside conversation uses the same server and token as the turn GOAT runs.
 #[tokio::test]
 async fn an_aside_conversation_outside_goat_never_gets_the_grant_of_a_running_turn() {
-    let rig = Rig::new().await;
-    let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
-    rig.share(Some("true")).await;
+    let (rig, token) = Rig::shared().await;
     let worker = rig.worker("inside").await;
     rig.is_outside(&token, "one turn runs").await;
     assert_eq!(rig.reported(&worker), None);
@@ -401,27 +360,23 @@ async fn a_thread_changes_it_and_an_outside_client_does_not() {
     assert_eq!(saved().as_deref(), Some("true"));
     let aside_on = rig.start("aside", "after-on").await;
     let id = rig.goat_turn(&aside_on);
-    let listed = rig
-        .call_in(
-            &token,
-            &id,
-            "task.create",
-            json!({
-                "task": "after-re-enable",
-                "target": { "providerInstanceId": "codex", "model": "test-model" },
-                "clientRequestId": "re-enabled-child",
-            }),
-        )
-        .await;
-    assert_eq!(listed["status"], "ok", "{listed}");
+    rig.ok_in(
+        &token,
+        &id,
+        "task.create",
+        json!({
+            "task": "after-re-enable",
+            "target": { "providerInstanceId": "codex", "model": "test-model" },
+            "clientRequestId": "re-enabled-child",
+        }),
+    )
+    .await;
     rig.finish(&aside_on).await;
 }
 
 #[tokio::test]
 async fn a_stopped_or_crashed_turn_ends_it_too() {
-    let rig = Rig::new().await;
-    let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
-    rig.share(Some("true")).await;
+    let (rig, token) = Rig::shared().await;
 
     let crashed = rig.worker("crash").await;
     let id = rig.goat_turn(&crashed);
@@ -533,8 +488,7 @@ async fn outside_client_provider_list_succeeds_while_preserving_thread_and_scope
     // Thread-scoped behavior preserved when a valid goatTurn IS present (and invalid goatTurn still rejected).
     let worker = rig.worker("aside-provider-list").await;
     let id = rig.goat_turn(&worker);
-    let in_thread = rig.call_in(&full, &id, "provider.list", json!({})).await;
-    assert_eq!(in_thread["status"], "ok", "{in_thread}");
+    let in_thread = rig.ok_in(&full, &id, "provider.list", json!({})).await;
     assert_eq!(
         in_thread["value"]["parentThreadId"],
         worker.as_str(),

@@ -371,7 +371,8 @@ impl ServerHandler for CircuitGuardedService {
             Ok(called) => called,
             Err(refused) => return Ok(outbound::tool_result(*refused)?.into()),
         };
-        let args = Value::Object(args);
+        let mut args = Value::Object(args);
+        let taken_out = self.inner.replace_turns(&mut args);
         let (name, args) = goat2_host_ports::mcp::goat_apps::one_path(req.name.as_ref(), args);
         let headers = grant.client.as_ref().and_then(|_| {
             let parts = ctx.extensions.get::<axum::http::request::Parts>()?;
@@ -614,7 +615,8 @@ impl ServerHandler for CircuitGuardedService {
         if let Some(path) = ran {
             aside_turn::note_answer(host, &caller_grant, &req.name, path, &output);
         }
-        if let Some(note) = note {
+        let taken_out = taken_out.then_some(aside_turn::TAKEN_OUT);
+        for note in [note, taken_out].into_iter().flatten() {
             output.content.push(rmcp::model::ContentBlock::text(note));
         }
         Ok(output.into())
