@@ -46,8 +46,9 @@ use self::plan::build_roles_and_content_plan;
 use self::syntax::{
     Lexer, MAX_PDF_OBJECTS, MAX_PDF_STREAMS, ObjId, PdfBudget, Pv, Tok, check_filespec_filenames,
     collect_classic_xref_offsets, collect_xref_stream_offsets, find_endstream_for_indirect_length,
-    find_pdf_header_offset, find_subslice, is_ws, next_top_level_obj_header, parse_obj_header_at,
-    parse_value, resolve_int, resolve_name, resolve_strict, rfind_subslice, scan_pdf_value_strings,
+    find_pdf_header_offset, for_each_match_outside_ranges, is_ws, next_top_level_obj_header,
+    non_stream_spans, parse_obj_header_at, parse_value, resolve_int, resolve_name, resolve_strict,
+    rfind_subslice, scan_pdf_value_strings,
 };
 use self::text::{ToUnicodeMap, parse_tounicode_cmap, scan_content_stream_sequence};
 
@@ -325,34 +326,38 @@ pub(crate) fn try_inspect_pdf(
         )?;
     }
 
-    // Parse all trailer dictionaries outside stream ranges.
-    let mut t_at = pdf_offset;
-    while let Some(pos) = find_subslice(body, b"trailer", t_at) {
-        t_at = pos + 7;
-        if streams
-            .iter()
-            .any(|s| pos >= s.raw_start && pos < s.raw_end)
-        {
-            continue;
-        }
-        let mut lx = Lexer::new(body, t_at);
-        lx.skip_ws();
-        if !body[lx.pos.min(body.len())..].starts_with(b"<<") {
-            continue;
-        }
-        if let Some(Pv::Dict(d)) = parse_value(&mut lx, 0, None, &mut budget, archive_member)? {
-            trailers.push(d);
-        }
-    }
-
-    // Seed pending XRef offsets from classic `xref` tables.
-    let mut pending_xref_offsets: HashSet<usize> = HashSet::new();
+    // Build complementary non-stream spans once so trailer and classic `xref` searches never scan
+    // stream payloads or perform per-candidate linear stream membership checks.
     let initial_ranges: Vec<(usize, usize)> =
         streams.iter().map(|s| (s.raw_start, s.raw_end)).collect();
+    let initial_spans = non_stream_spans(pdf_offset, body.len(), &initial_ranges);
+
+    // Parse all trailer dictionaries inside non-stream spans.
+    for_each_match_outside_ranges(
+        body,
+        b"trailer",
+        &initial_spans,
+        &mut budget,
+        archive_member,
+        |pos, b| {
+            let mut lx = Lexer::new(body, pos + 7);
+            lx.skip_ws();
+            if !body[lx.pos.min(body.len())..].starts_with(b"<<") {
+                return Ok(());
+            }
+            if let Some(Pv::Dict(d)) = parse_value(&mut lx, 0, None, b, archive_member)? {
+                trailers.push(d);
+            }
+            Ok(())
+        },
+    )?;
+
+    // Seed pending XRef offsets from classic `xref` tables inside non-stream spans.
+    let mut pending_xref_offsets: HashSet<usize> = HashSet::new();
     collect_classic_xref_offsets(
         body,
         pdf_offset,
-        &initial_ranges,
+        &initial_spans,
         &mut pending_xref_offsets,
         &mut budget,
         archive_member,
@@ -555,26 +560,17 @@ pub(crate) fn try_inspect_pdf(
         ));
     }
 
-    // Scan every non-stream byte range in [pdf_offset, pdf_end) with AllText.
-    let mut non_stream_cursor = pdf_offset;
-    for s in &streams {
-        if s.raw_start > non_stream_cursor {
-            scan_bytes_in_scope(
-                &body[non_stream_cursor..s.raw_start],
-                SecretMatchScope::AllText,
-                archive_member,
-                non_stream_cursor as u64,
-                true,
-            )?;
-        }
-        non_stream_cursor = non_stream_cursor.max(s.raw_end);
-    }
-    if non_stream_cursor < pdf_end {
+    // Build final sorted/merged complementary non-stream spans once for AllText scanning and
+    // `%%EOF` revision discovery.
+    let final_ranges: Vec<(usize, usize)> =
+        streams.iter().map(|s| (s.raw_start, s.raw_end)).collect();
+    let final_spans = non_stream_spans(pdf_offset, pdf_end, &final_ranges);
+    for &(span_start, span_end) in &final_spans {
         scan_bytes_in_scope(
-            &body[non_stream_cursor..pdf_end],
+            &body[span_start..span_end],
             SecretMatchScope::AllText,
             archive_member,
-            non_stream_cursor as u64,
+            span_start as u64,
             true,
         )?;
     }
@@ -593,14 +589,14 @@ pub(crate) fn try_inspect_pdf(
     // Enforce incremental revision limit BEFORE planning so pathological revision chains cannot
     // amplify resource/role expansion.
     let mut revision_ends: Vec<usize> = Vec::new();
-    let mut eof_at = pdf_offset;
-    while let Some(pos) = find_subslice(body, b"%%EOF", eof_at) {
-        eof_at = pos + 5;
-        if !streams
-            .iter()
-            .any(|s| pos >= s.raw_start && pos < s.raw_end)
-        {
-            revision_ends.push(eof_at);
+    for_each_match_outside_ranges(
+        body,
+        b"%%EOF",
+        &final_spans,
+        &mut budget,
+        archive_member,
+        |pos, _b| {
+            revision_ends.push(pos + 5);
             if revision_ends.len() > MAX_PDF_REVISIONS {
                 return Err(pdf_violation(
                     "pdf_limit_exceeded",
@@ -608,8 +604,9 @@ pub(crate) fn try_inspect_pdf(
                     "PDF incremental revision count exceeds safe scan limit",
                 ));
             }
-        }
-    }
+            Ok(())
+        },
+    )?;
     if revision_ends.last().copied() != Some(pdf_end) {
         revision_ends.push(pdf_end);
     }

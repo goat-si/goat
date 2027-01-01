@@ -478,4 +478,81 @@ fn blocks_filter_ambiguity_duplicate_keys_objstm_dups_polyglots_and_bombs() {
         "PDF+ZIP polyglot",
         "github-token",
     );
+
+    // Complementary non-stream span search: 1,000 unsorted/overlapping stream ranges plus 10,000
+    // inside-stream `%%EOF` markers must perform ZERO work on inside-stream candidates and return
+    // exact absolute offsets for outside markers only.
+    let mut buf = b"%%EOF ".to_vec();
+    let expected_first = 0usize;
+    let mut ranges = Vec::new();
+    for i in 0..1_000usize {
+        let s = buf.len();
+        buf.extend_from_slice(b"xxxx");
+        let e = buf.len();
+        ranges.push((s, e));
+        if i == 500 {
+            ranges.push((s.saturating_sub(1), e + 1)); // overlapping range
+            buf.extend_from_slice(b"  ");
+        }
+        buf.push(b' ');
+    }
+    let expected_mid = buf.len();
+    buf.extend_from_slice(b"%%EOF ");
+    let big_start = buf.len();
+    for _ in 0..10_000 {
+        buf.extend_from_slice(b"%%EOF");
+    }
+    let big_end = buf.len();
+    ranges.push((big_start, big_end));
+    let expected_last = buf.len();
+    buf.extend_from_slice(b"%%EOF");
+    ranges.reverse();
+
+    let spans = super::syntax::non_stream_spans(0, buf.len(), &ranges);
+    let mut budget = super::syntax::PdfBudget::new();
+    let mut found = Vec::new();
+    super::syntax::for_each_match_outside_ranges(
+        &buf,
+        b"%%EOF",
+        &spans,
+        &mut budget,
+        None,
+        |pos, _b| {
+            found.push(pos);
+            Ok(())
+        },
+    )
+    .expect("complementary span search must succeed");
+    assert_eq!(found, vec![expected_first, expected_mid, expected_last]);
+    assert_eq!(
+        budget.work, 3,
+        "only outside-range candidates may be scanned and charged"
+    );
+
+    // End-to-end check: raw uncompressed image stream containing 200 `%%EOF`/`trailer`/`xref`
+    // markers must NOT trip MAX_PDF_REVISIONS or quadratic range checks.
+    let marker_pixels = b"%%EOF trailer xref\n ".repeat(200);
+    let pixel_len = marker_pixels.len();
+    let mut many_streams: Vec<(u64, Vec<u8>)> = vec![(1, b"<< /Type /Catalog >>".to_vec())];
+    for id in 2..=65u64 {
+        many_streams.push((
+            id,
+            stream_obj(
+                "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode",
+                &zlib_compress(&[0x7Fu8]),
+            ),
+        ));
+    }
+    many_streams.push((
+        66,
+        stream_obj(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width {pixel_len} /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8"
+            ),
+            &marker_pixels,
+        ),
+    ));
+    let pdf_many_markers = build_pdf(&many_streams, "");
+    check_outbound_upload_bytes(Some("markers_inside_stream.pdf"), &pdf_many_markers)
+        .expect("inside-stream %%EOF/trailer/xref markers must be skipped cleanly");
 }

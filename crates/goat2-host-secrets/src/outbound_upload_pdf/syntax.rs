@@ -522,7 +522,11 @@ pub(crate) fn next_top_level_obj_header(b: &[u8], from: usize) -> Option<(ObjId,
 
 pub(crate) fn find_endstream_for_indirect_length(b: &[u8], start: usize) -> Option<(usize, usize)> {
     let mut from = start;
+    let mut first_pos = None;
     while let Some(pos) = find_subslice(b, b"endstream", from) {
+        if first_pos.is_none() {
+            first_pos = Some(pos);
+        }
         let after = pos + 9;
         let mut k = after;
         while k < b.len() && is_ws(b[k]) {
@@ -533,7 +537,7 @@ pub(crate) fn find_endstream_for_indirect_length(b: &[u8], start: usize) -> Opti
         }
         from = pos + 9;
     }
-    let pos = find_subslice(b, b"endstream", start)?;
+    let pos = first_pos?;
     Some((strip_stream_eol(b, start, pos), pos + 9))
 }
 
@@ -550,26 +554,84 @@ fn strip_stream_eol(b: &[u8], start: usize, pos: usize) -> usize {
     data_end
 }
 
-/// Collects in-use object byte offsets from classic `xref` tables outside parsed streams.
+/// Builds sorted, merged complementary `[start, end)` non-stream spans within `[from, body_len)`
+/// given arbitrary stream `[raw_start, raw_end)` ranges.
+pub(crate) fn non_stream_spans(
+    from: usize,
+    body_len: usize,
+    ranges: &[(usize, usize)],
+) -> Vec<(usize, usize)> {
+    let mut sorted: Vec<(usize, usize)> = ranges
+        .iter()
+        .copied()
+        .filter(|&(s, e)| e > from && s < body_len && s < e)
+        .collect();
+    sorted.sort_unstable();
+    let mut spans = Vec::new();
+    let mut cursor = from.min(body_len);
+    for (s, e) in sorted {
+        let s = s.max(from).min(body_len);
+        let e = e.max(from).min(body_len);
+        if s > cursor {
+            spans.push((cursor, s));
+        }
+        cursor = cursor.max(e);
+    }
+    if cursor < body_len {
+        spans.push((cursor, body_len));
+    }
+    spans
+}
+
+/// Invokes `f(abs_pos, budget)` for every occurrence of `needle` inside the complementary
+/// non-stream `spans` of `body`, charging `PdfBudget` per candidate match and never scanning
+/// bytes inside excluded stream bodies.
+pub(crate) fn for_each_match_outside_ranges<F>(
+    body: &[u8],
+    needle: &[u8],
+    spans: &[(usize, usize)],
+    budget: &mut PdfBudget,
+    member: Option<&str>,
+    mut f: F,
+) -> Result<(), OutboundUploadViolation>
+where
+    F: FnMut(usize, &mut PdfBudget) -> Result<(), OutboundUploadViolation>,
+{
+    if needle.is_empty() {
+        return Ok(());
+    }
+    for &(span_start, span_end) in spans {
+        if span_end.saturating_sub(span_start) < needle.len() {
+            continue;
+        }
+        let slice = &body[span_start..span_end];
+        let mut rel = 0;
+        while let Some(found) = find_subslice(slice, needle, rel) {
+            rel = found + needle.len();
+            budget.spend(1, member)?;
+            f(span_start + found, budget)?;
+        }
+    }
+    Ok(())
+}
+
+/// Collects in-use object byte offsets from classic `xref` tables inside complementary non-stream
+/// spans.
 pub(crate) fn collect_classic_xref_offsets(
     body: &[u8],
     pdf_offset: usize,
-    stream_ranges: &[(usize, usize)],
+    spans: &[(usize, usize)],
     out: &mut HashSet<usize>,
     budget: &mut PdfBudget,
     member: Option<&str>,
 ) -> Result<(), OutboundUploadViolation> {
-    let mut at = pdf_offset;
-    while let Some(pos) = find_subslice(body, b"xref", at) {
-        at = pos + 4;
-        if stream_ranges.iter().any(|&(s, e)| pos >= s && pos < e) {
-            continue;
-        }
+    for_each_match_outside_ranges(body, b"xref", spans, budget, member, |pos, b| {
+        let at = pos + 4;
         if pos > 0 && !is_ws(body[pos - 1]) && !is_delim(body[pos - 1]) {
-            continue;
+            return Ok(());
         }
         if !body.get(at).is_some_and(|&c| c == b'\n' || c == b'\r') {
-            continue;
+            return Ok(());
         }
         let mut lx = Lexer::new(body, at);
         while let Tok::Int(_first_obj) = lx.next() {
@@ -578,7 +640,7 @@ pub(crate) fn collect_classic_xref_offsets(
                 break;
             }
             for _ in 0..count {
-                budget.spend(1, member)?;
+                b.spend(1, member)?;
                 let Tok::Int(off) = lx.next() else { break };
                 let Tok::Int(_gen) = lx.next() else { break };
                 let Tok::Kw(flag) = lx.next() else { break };
@@ -591,8 +653,8 @@ pub(crate) fn collect_classic_xref_offsets(
                 }
             }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// Collects type-1 object byte offsets from a decompressed `/Type /XRef` cross-reference stream.

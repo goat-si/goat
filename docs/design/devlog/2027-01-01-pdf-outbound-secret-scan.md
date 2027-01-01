@@ -42,9 +42,12 @@ Eliminate false-positive `outbound_upload_secret_blocked` (`query-secret-param`,
   1. Intern active CMap snapshots once per `(res_idx, cutoff)` into compact `u32` IDs (`res_cutoff_sig` + `sig_interner`) with deduplicated offsets and full `PdfBudget` accounting; enforce `MAX_FONT_CMAP_FANOUT` directly inside `collect_tounicode_refs`.
   2. Scan unchanged Form XObjects / remaining streams across every applicable `%%EOF` cutoff via the same deduplicated `(offsets, res_idx, sig_id)` cache (verified with 3-revision Form XObject CMap test), and aggregate inherited `/Parent /Resources` across all parent revisions.
 
-- C-Gate Security Review R6 (`gpt-6.3-astra`, `REQUEST_CHANGES` on `074f61ab95`): surfaced 1 P1 + 1 P2, both closed in the next commit:
+- C-Gate Security Review R6 (`gpt-6.3-astra`, `REQUEST_CHANGES` on `074f61ab95`): surfaced 1 P1 + 1 P2, both closed in `cf059239d1`:
   1. Track Form/stream `/Resources` per `(ObjId, raw_start)` (`stream_rev_res`) and resolve `res_idx` per selected Form revision inside the cutoff loop so revised Form XObjects rebinding `/F1` from Font A to Font B scan with Font B's CMap (verified with `form_rebind_font.pdf` regression test).
   2. Compact interned `offsets` via `shrink_to_fit()` and charge `offsets.capacity() * size_of::<usize>() + 32` in `mod.rs`.
+
+- C-Gate Security Review R7 (`gpt-6.3-astra`, `REQUEST_CHANGES` on `cf059239d1`): surfaced 1 P1, closed in the next commit:
+  1. Replace linear per-candidate stream membership scans for `trailer`, classic `xref`, and `%%EOF` with sorted/merged complementary non-stream spans (`non_stream_spans` + `for_each_match_outside_ranges` in `syntax.rs`) charging `PdfBudget` per outside-range candidate and skipping stream bodies completely (verified with 1,000-range / 10,000-inside-marker exact operation-count test and end-to-end marker-in-stream PDF test).
 
 ## Decisions
 
