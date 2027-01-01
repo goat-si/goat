@@ -132,8 +132,8 @@ mod tests {
     };
     use serde_json::json;
 
-    #[test]
-    fn extension_access_tracks_live_runs_and_bots_not_input_sources() {
+    #[tokio::test]
+    async fn extension_access_tracks_live_runs_and_bots_not_input_sources() {
         let dir = tempfile::tempdir().unwrap();
         let opts = host_options(dir.path(), "test");
         let engine = codex_engine("test", RuntimeMode::FullAccess, opts.default_cwd.clone());
@@ -434,5 +434,6 @@ mod tests {
         })
         .unwrap();
         check_bot(false);
+        host.shutdown().await;
     }
 }
