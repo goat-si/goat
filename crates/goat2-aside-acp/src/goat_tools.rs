@@ -3,6 +3,7 @@
 
 use std::time::{Duration, Instant};
 
+use goat2_engine_api::aside_skills::selected_account_id;
 use goat2_engine_api::spawn_guard::NoConsoleWindow as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -76,6 +77,42 @@ pub async fn app_open(cfg: &AsideAcpConfig) -> Option<Result<(), AsideError>> {
         return None;
     }
     Some(crate::status::app_open(cfg).await)
+}
+
+/// One account of Aside on this computer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    /// The number the CLI gives it, such as u1. Its settings, and so its MCP servers, go by that number, whoever is signed in.
+    pub id: String,
+    /// What a person reads.
+    pub name: String,
+}
+
+/// The account whose settings [check] looks at. None beside an API token, which names its own account, and when the CLI does
+/// not say it. Call it only while the app runs.
+pub async fn account(cfg: &AsideAcpConfig) -> Option<Account> {
+    if !cfg.on_this_machine() || cfg.active_token().is_some() {
+        return None;
+    }
+    let selector = cfg.account_selector().map(str::trim);
+    let selected = match selector.filter(|name| !name.is_empty() && *name != "default") {
+        Some(selector) => Some(selected_account_id(selector)?),
+        None => None,
+    };
+    let asked = tokio::time::timeout(TIMEOUT, cli::list_accounts(cfg)).await;
+    let accounts = asked.ok().and_then(Result::ok).unwrap_or_default();
+    let found = accounts.into_iter().find(|account| match selected {
+        Some(id) => selected_account_id(&account.selector) == Some(id),
+        None => account.active,
+    });
+    let id = selected.or_else(|| selected_account_id(&found.as_ref()?.selector))?;
+    let id = format!("u{id}");
+    let label = found.map(|account| account.label);
+    let name = match label.filter(|label| *label != id) {
+        Some(label) => format!("{label} ({id})"),
+        None => id.clone(),
+    };
+    Some(Account { id, name })
 }
 
 /// Whether [show_app] can do anything here.

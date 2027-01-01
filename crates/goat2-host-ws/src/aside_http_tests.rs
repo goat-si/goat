@@ -5,7 +5,7 @@ use std::path::Path;
 use axum::extract::Path as AxumPath;
 use axum::http::Request;
 use goat2_contracts::{BotProfile, MachineRef};
-use goat2_host_kit::auth::ClientTokenStore;
+use goat2_host_kit::auth::{ClientTokenStore, CreateClientTokenRequest};
 use serde_json::Value;
 #[cfg(unix)]
 use tokio::net::TcpListener;
@@ -203,14 +203,18 @@ async fn diagnostics_and_revoke_flow_strips_secrets_and_validates_traversal() {
             "config": { "apiUrl": api_url, "asideAccount": "u0", "asideProfile": "prof-a", "asideHost": "host-1" },
             "secretConfig": ["apiToken"],
             "environment": ["ASIDE_BIN"]
-        }, { "instanceId": "here", "driver": "aside", "enabled": true, "config": {} }]))
+        },
+        { "instanceId": "here", "driver": "aside", "enabled": true, "config": {}, "environment": ["ASIDE_BIN"] },
+        { "instanceId": "second", "driver": "aside", "enabled": true, "config": { "asideAccount": "u1" }, "environment": ["ASIDE_BIN"] }]))
         .expect("json"),
     )
     .expect("write instances");
     std::fs::write(
         dir.path().join("provider-secrets.json"),
         serde_json::to_vec(&json!({
-            "aside": { "__config__:apiToken": token, "ASIDE_BIN": cli.to_string_lossy() }
+            "aside": { "__config__:apiToken": token, "ASIDE_BIN": cli.to_string_lossy() },
+            "here": { "ASIDE_BIN": cli.to_string_lossy() },
+            "second": { "ASIDE_BIN": cli.to_string_lossy() }
         }))
         .expect("json"),
     )
@@ -279,6 +283,19 @@ async fn diagnostics_and_revoke_flow_strips_secrets_and_validates_traversal() {
             .verify(made["key"].as_str().expect("key"))
             .expect("grant");
         assert!(grant.is_aside_connection());
+        // The key of another account ends none of this one.
+        let second = request("POST", &format!("{key}second"), true, "");
+        assert_eq!(call_app(&mut app, second).await.0, StatusCode::OK);
+        assert!(tokens.is_active(&grant.token_id));
+        let accounts: Vec<_> = tokens
+            .aside_keys()
+            .into_iter()
+            .map(|key| key.account)
+            .collect();
+        assert_eq!(accounts, [Some("u1".to_owned()), Some("u0".to_owned())]);
+        let here = "/api/providers/aside/goat-tools?instanceId=here";
+        let listed = call_app(&mut app, request("GET", here, true, "")).await.2;
+        assert_eq!(listed["account"], "Team (u0)");
         assert_eq!(revoke(&mut app, &grant.token_id).await["revoked"], true);
         assert!(!tokens.is_active(&grant.token_id));
         let (_, _, made) =

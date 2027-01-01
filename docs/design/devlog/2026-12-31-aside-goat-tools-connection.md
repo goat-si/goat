@@ -42,12 +42,16 @@ Baseline `31e4a6814f`, CLI 2.26.1224.1830 on macOS.
    - Only the window of this computer reaches the routes. The router for other machines does not have them, and no tool of an agent
      calls them. For an Aside of another machine the host refuses, and the text says where to do it.
    - Aside must be open. "Show Aside" brings the running app of macOS to the front. GOAT opens no closed Aside and no page in it.
+   - Aside keeps its MCP servers for each of its accounts, so a key belongs to the account it was made for. All rules below count for
+     one account. GOAT saves the number the CLI gives the account, such as u1, and no name or mail address. That number stays when somebody
+     signs out or signs in with another login, and so do the settings below it, where the entry is. Without a number, as with an API
+     token that names its own account, the key has no account and only touches others without one.
    - At most one unused key counts. It ends on Cancel, with the next press, or after 10 minutes. Leaving the page does not end it,
      as the person may be in Aside by then. Cancel, the time and the next press end only a key nobody signed in with. The host decides that
      and saves the first use under one lock. For a key in use the page says that Aside uses it.
    - The clipboard is emptied when the entry is seen, on Cancel or after 2 minutes, and only when it still holds the line with the key.
      A page can read it only with the focus, so it waits until the person is back in GOAT.
-   - When Aside signs in with a key of this kind that ended or was revoked, Settings says so until one works. A key that GOAT does not
+   - When Aside signs in with a key of an account that ended or was revoked, Settings says so until one works. A key that GOAT does not
      know changes nothing, and neither does an old one beside a newer key that is in use, such as from a second entry.
    - Entries GOAT did not make are never changed.
 7. A look that comes too late is kept for up to 10 minutes and is told before the first text of the next turn. This replaces the last

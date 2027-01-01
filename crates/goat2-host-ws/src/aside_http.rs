@@ -28,7 +28,6 @@ use goat2_aside_acp::goat_tools;
 use goat2_host_engines::providers::aside_config::{
     AsideConfigError, ResolvedAsideInstance, resolve_aside_instance,
 };
-use goat2_host_kit::auth::{ClientTokenMode, CreateClientTokenRequest};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -338,11 +337,13 @@ async fn get_goat_tools(
 ) -> HttpAnswer {
     let named = aside_config(&state, &headers, raw_query.as_deref(), PATH_GOAT_TOOLS).await;
     let (instance_id, cfg) = named?;
-    let mut found = json!(goat_tools::check(&cfg).await);
+    let (found, account) = tokio::join!(goat_tools::check(&cfg), goat_tools::account(&cfg));
+    let mut found = json!(found);
+    let account_id = account.as_ref().map(|account| account.id.as_str());
     let tokens = state.host.client_tokens();
     // Aside keeps its last list of tools, so its entry alone does not show this.
     if matches!(found.as_str(), Some("connected" | "no_tools"))
-        && tokens.is_some_and(|tokens| tokens.is_aside_key_refused())
+        && tokens.is_some_and(|tokens| tokens.is_aside_key_refused(account_id))
     {
         found = json!("key_refused");
     }
@@ -351,6 +352,7 @@ async fn get_goat_tools(
         "state": found,
         "address": cfg.goat_mcp_url,
         "canShow": goat_tools::CAN_SHOW_APP,
+        "account": account.map(|account| account.name),
     });
     Ok(finish_no_store(
         &state,
@@ -392,14 +394,12 @@ async fn post_goat_tools_key(
     headers: HeaderMap,
 ) -> HttpAnswer {
     let cfg = own_config(&state, &headers, raw_query.as_deref()).await?;
-    let made = state.host.client_tokens().map(|tokens| {
-        tokens.create(CreateClientTokenRequest {
-            label: "Aside".to_owned(),
-            mode: Some(ClientTokenMode::AsideConnection),
-            scopes: None,
-            ttl_secs: None,
-        })
-    });
+    let account = goat_tools::account(&cfg).await;
+    // A key that belongs to no account would never end with the others of its account.
+    let is_known = account.is_some() || cfg.active_token().is_some();
+    let tokens = state.host.client_tokens().filter(|_| is_known);
+    let made = tokens
+        .map(|tokens| tokens.create_aside_key(account.as_ref().map(|account| account.id.as_str())));
     let Some(Ok(made)) = made else {
         let (status, why) = (
             StatusCode::INTERNAL_SERVER_ERROR,
