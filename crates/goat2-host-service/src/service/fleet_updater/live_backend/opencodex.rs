@@ -214,14 +214,12 @@ impl LiveFleetBackend {
         install: &RuntimeInstall,
         login_path: Option<&str>,
     ) -> RoleRead {
-        let (read, timed_out) = if self.windows_local(target) {
-            let res = self.opencodex_role_windows(install, login_path).await;
-            let timed_out = matches!(&res, RoleRead::Unknown(why) if why.contains("in time"));
-            (res, timed_out)
+        let read = if self.windows_local(target) {
+            self.opencodex_role_windows(install, login_path).await
         } else {
             self.opencodex_role_sh(target, install, login_path).await
         };
-        if !matches!(read, RoleRead::Unknown(_)) || timed_out || !is_role_fallback_eligible(&read) {
+        if !is_role_fallback_eligible(&read) {
             return read;
         }
         // Fail closed under Vault fence (agent-writable home) and over SSH (where daemon
@@ -241,7 +239,7 @@ impl LiveFleetBackend {
         target: &FleetTarget,
         install: &RuntimeInstall,
         login_path: Option<&str>,
-    ) -> (RoleRead, bool) {
+    ) -> RoleRead {
         let command = runtime_install::sh_quote(&install.command);
         let path = login_path
             .map(|p| format!("PATH={}; export PATH\n", runtime_install::sh_quote(p)))
@@ -254,16 +252,14 @@ impl LiveFleetBackend {
                 Ok(out) => {
                     last = read_opencodex_role(out.code == Some(0), &out.stdout);
                     if !is_role_fallback_eligible(&last) {
-                        return (last, false);
+                        return last;
                     }
                 }
-                Err(err) => {
-                    let timed_out = err.contains("timed out");
-                    return (RoleRead::Unknown(err), timed_out);
-                }
+                Err(err) if err.contains("timed out") => return RoleRead::Silent,
+                Err(err) => return RoleRead::Unknown(err),
             }
         }
-        (last, false)
+        last
     }
 }
 

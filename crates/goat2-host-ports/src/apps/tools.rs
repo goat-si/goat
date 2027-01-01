@@ -39,6 +39,32 @@ struct Unknown {
     tool: String,
 }
 
+/// Who uses an app in one call.
+#[derive(Debug, Clone, Copy)]
+pub struct AppUser {
+    pub caller: GoatAppCaller,
+    /// Whether `caller` was judged by the stricter rule for an app with a secret of the owner
+    /// ([AppsHub::touches_secrets]).
+    pub with_secrets: bool,
+}
+
+impl AppUser {
+    /// Under the lock of `app`, before it gets the call or a secret: whether it is still open to this user. The owner can
+    /// have bound its first secret since the caller was judged. Then the call comes again and the caller is judged anew.
+    pub(super) fn check(self, app: &AppRecord) -> Result<(), Box<SurfaceError>> {
+        if !app.permissions.allows(self.caller) {
+            return Err(not_available(self.caller));
+        }
+        if self.with_secrets || app.secret_bindings().is_empty() {
+            return Ok(());
+        }
+        let message =
+            "The app got a secret while this call was on its way, so nothing was done. Call again.";
+        let (code, reason) = (ErrorCode::Conflict, "app_changed");
+        Err(Box::new(SurfaceError::new(code, reason, message, true)))
+    }
+}
+
 /// Who a call is for. An agent works for whoever started its thread, however far back and through every fork: a client
 /// from outside GOAT, a bot, or the person. A thread whose start cannot be read here, because another machine
 /// started it or a thread before it is gone, counts as from outside.
@@ -84,11 +110,12 @@ impl AppsHub {
     /// page of the app, and in no other.
     pub async fn dispatch(
         self: &Arc<Self>,
-        caller: GoatAppCaller,
+        user: AppUser,
         thread: Option<&str>,
         path: &str,
         args: Value,
     ) -> Result<(Value, Vec<AppImage>), Box<SurfaceError>> {
+        let caller = user.caller;
         let (path, mut args) = one_path(path, args);
         if path == DISCOVER {
             let DiscoverArgs { query } = serde_json::from_value(args).map_err(invalid)?;
@@ -98,7 +125,7 @@ impl AppsHub {
             let (mut found, unknown) = found.await?;
             if let Some(Unknown { app_id, tool }) = unknown {
                 let line = &mut found["apps"][0]["tools"][0];
-                match self.ask_server(caller, &app_id, &tool).await {
+                match self.ask_server(user, &app_id, &tool).await {
                     Ok(Some(said)) => say(line, said),
                     Ok(None) => line["note"] = json!("The app's server does not offer this now."),
                     Err(error) => line["note"] = json!(error.message),
@@ -108,7 +135,7 @@ impl AppsHub {
         }
         let (app, tool) = self.open_tool(caller, &args).await?;
         let args = args["args"].take();
-        let mut answer = self.call(caller, thread, &app, &tool, args).await?;
+        let mut answer = self.call(user, thread, &app, &tool, args).await?;
         self.blocking(move |_| {
             let pictures = pictures::take(&mut answer);
             Ok((answer, pictures))
@@ -171,17 +198,21 @@ impl AppsHub {
         if app.runner() == Runner::Page && !is_open(app.app_id()) {
             self.ask_for_page(app.app_id(), None, Want::Ready).await?;
         }
-        let answer = self.call(GoatAppCaller::Person, None, &app, &tool, args);
+        let person = AppUser {
+            caller: GoatAppCaller::Person,
+            with_secrets: true,
+        };
+        let answer = self.call(person, None, &app, &tool, args);
         let mut answer = answer.await?;
         // A tool that says it failed has failed, although it answered.
         answer["ok"] = json!(answer["result"]["isError"] != true);
         Ok(answer)
     }
 
-    /// Runs a tool that `app` declares and that is open to `caller`.
+    /// Runs a tool that `app` declares and that is open to `user`.
     async fn call(
         self: &Arc<Self>,
-        caller: GoatAppCaller,
+        user: AppUser,
         thread: Option<&str>,
         app: &AppRecord,
         tool: &str,
@@ -194,11 +225,11 @@ impl AppsHub {
         };
         let result = match app.runner() {
             Runner::Page => {
-                let called = self.call_page(caller, thread, app, tool, args);
+                let called = self.call_page(user, thread, app, tool, args);
                 return Ok(answer(app, called.await?));
             }
-            Runner::Program => self.call_sidecar(caller, app.app_id(), tool, args).await?,
-            Runner::Server => self.call_server(caller, app.app_id(), tool, args).await?,
+            Runner::Program => self.call_sidecar(user, app.app_id(), tool, args).await?,
+            Runner::Server => self.call_server(user, app.app_id(), tool, args).await?,
         };
         Ok(answer(app, self.keep_rows(app, result).await))
     }
@@ -329,7 +360,7 @@ impl AppsHub {
     /// Runs a tool in the page of the caller's own thread, which [Self::prepare] has opened there.
     async fn call_page(
         self: &Arc<Self>,
-        caller: GoatAppCaller,
+        user: AppUser,
         thread: Option<&str>,
         app: &AppRecord,
         tool: &str,
@@ -337,21 +368,21 @@ impl AppsHub {
     ) -> Result<Value, Box<SurfaceError>> {
         let render = self.render()?;
         let app_id = app.app_id();
-        let place = match caller {
+        let place = match user.caller {
             GoatAppCaller::Person => AppPlace::Person,
             _ => place(thread),
         };
         let called = {
             let lock = self.lock(app_id);
             let _unchanged = lock.read().await;
-            // The owner can have closed the app to this caller while its page opened.
             let (id, name) = (app_id.to_owned(), tool.to_owned());
             let still = move |hub: &Self| {
-                let app = hub.store.get(&id).map_err(|_| not_available(caller))?;
-                let is_open_to = caller == GoatAppCaller::Person || app.permissions.allows(caller);
+                let gone = || not_available(user.caller);
+                let app = hub.store.get(&id).map_err(|_| gone())?;
+                user.check(&app)?;
                 let has_tool = app.manifest.tools().iter().any(|tool| tool.name == name);
-                let may = is_open_to && has_tool && app.runner() == Runner::Page;
-                may.then_some(()).ok_or_else(|| not_available(caller))
+                let may = has_tool && app.runner() == Runner::Page;
+                may.then_some(()).ok_or_else(gone)
             };
             self.blocking(still).await?;
             render.call_app_tool(app_id, place, tool, args, FRAME_PATIENCE)
@@ -383,7 +414,7 @@ impl AppsHub {
 
     async fn call_sidecar(
         self: &Arc<Self>,
-        caller: GoatAppCaller,
+        user: AppUser,
         app_id: &str,
         tool: &str,
         args: Value,
@@ -405,7 +436,7 @@ impl AppsHub {
             let lock = self.lock(app_id);
             let _unchanged = lock.read().await;
             let id = app_id.to_owned();
-            let program = self.blocking(move |hub| hub.program(caller, &id));
+            let program = self.blocking(move |hub| hub.program(user, &id));
             let (app, spec) = program.await?;
             let has_secrets = !spec.env.is_empty();
             let store = self.store.clone();
@@ -428,13 +459,14 @@ impl AppsHub {
     /// The program of an app and how to start it, with the secrets the owner bound for it.
     fn program(
         &self,
-        caller: GoatAppCaller,
+        user: AppUser,
         app_id: &str,
     ) -> Result<(AppRecord, SidecarSpec), Box<SurfaceError>> {
-        let app = self.store.get(app_id).map_err(|_| not_available(caller))?;
+        let gone = || not_available(user.caller);
+        let app = self.store.get(app_id).map_err(|_| gone())?;
+        user.check(&app)?;
         let sidecar = app.manifest.runtime.sidecar.as_ref();
-        let sidecar = sidecar.filter(|_| app.permissions.allows(caller));
-        let sidecar = sidecar.ok_or_else(|| not_available(caller))?;
+        let sidecar = sidecar.ok_or_else(gone)?;
         if !app.sidecar_consented() {
             return Err(refusal(
                 ErrorCode::FailedPrecondition,

@@ -1061,31 +1061,31 @@ fn diagnose_providers(home: &Path, cmd: &str) -> Vec<ProviderCliDiagnosis> {
 #[cfg(unix)]
 #[test]
 fn provider_diagnosis_finds_clis_outside_the_non_interactive_path() {
-    use std::os::unix::fs::PermissionsExt as _;
     let cmd = build_provider_diagnosis_command();
-    assert!(
-        cmd.starts_with(
-            "PATH=\"$HOME/.local/bin:$HOME/.bun/bin:/usr/local/bin:/opt/homebrew/bin:$PATH\"\n"
-        ),
-        "{cmd}"
-    );
+    let path = "PATH=\"$HOME/.local/bin:$HOME/.bun/bin:/usr/local/bin:/opt/homebrew/bin:$PATH\"\n";
+    assert!(cmd.starts_with(path), "{cmd}");
+    assert!(cmd.contains("\ngoat_round \"$(goat_secs 8)\"\n"), "{cmd}");
     let home = tempfile::tempdir().unwrap();
-    let fake = |dir: &str, name: &str, version: &str| {
-        let dir = home.path().join(dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let cli = dir.join(name);
-        std::fs::write(&cli, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let fake = |at: &str, script: &str| {
+        let script = format!("#!/bin/sh\necho $0 >>\"$HOME/log\"\n{script}\n");
+        crate::service::runtime_install::tests::exe(&home.path().join(at), &script);
     };
     // Every other CLI is found first in ~/.local/bin, so no real program on this machine runs.
     for name in PROVIDER_CLIS.iter().filter(|n| **n != "ocx") {
-        fake(".local/bin", name, "fake 1.0.0");
+        fake(&format!(".local/bin/{name}"), "echo fake 1.0.0");
     }
-    fake(".bun/bin", "ocx", "ocx 9.9.9");
+    fake(".bun/bin/ocx", "echo ocx 9.9.9");
+    // One never answers. A second is over when all six and sleep itself have run, so its time is over soon after that.
+    fake(".local/bin/claude", "exec /bin/sleep 99");
+    let all = "until [ $(sort -u \"$HOME/log\" | wc -l) = 7 ]; do /bin/sleep 0.1; done";
+    let sleep = format!("[ $1 = 1 ] || exec /bin/sleep $1\n{all}");
+    fake(".local/bin/sleep", &sleep);
     let diagnosed = diagnose_providers(home.path(), &cmd);
-    let ocx = diagnosed.iter().find(|d| d.provider == "ocx").unwrap();
-    assert!(ocx.installed && ocx.healthy, "{ocx:?}");
-    assert_eq!(ocx.version.as_deref(), Some("ocx 9.9.9"));
+    let of = |name: &str| diagnosed.iter().find(|d| d.provider == name).unwrap();
+    assert!(of("ocx").installed && of("ocx").healthy, "{diagnosed:?}");
+    assert_eq!(of("ocx").version.as_deref(), Some("ocx 9.9.9"));
+    let silent = of("claude").detail.as_deref();
+    assert_eq!(silent, Some("no answer in time"));
 }
 
 #[cfg(unix)]

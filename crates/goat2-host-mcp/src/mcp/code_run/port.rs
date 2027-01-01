@@ -1,6 +1,8 @@
+// discipline-allow: test-bloat-ratio end-to-end redaction tests cover shared goat2-host-kit::util sanitizer
 //! The calls a code cell makes: each goes through the same Service::call pipeline as an outside call.
 
 use super::*;
+use goat2_host_ports::mcp::secret_save::takes_secret_value;
 
 struct ReadInflightGuard<'a>(&'a AtomicU32);
 impl Drop for ReadInflightGuard<'_> {
@@ -34,35 +36,12 @@ pub(super) struct ServiceGoatCallPort {
 }
 
 impl ServiceGoatCallPort {
-    fn sanitize_single_line(&self, raw: &str, max_chars: usize) -> Option<String> {
-        let redacted = self.redact_text(raw);
-        let collapsed: String = redacted
-            .chars()
-            .map(|c| {
-                if matches!(
-                    c,
-                    '\r' | '\n' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
-                ) {
-                    ' '
-                } else {
-                    c
-                }
-            })
-            .collect();
-        let trimmed = collapsed.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let clipped: String = trimmed.chars().take(max_chars).collect();
-        (!clipped.is_empty()).then_some(clipped)
-    }
-
     fn format_inner_args_summary(&self, args: &Value) -> Option<String> {
         let raw = canonical_json(args);
         if raw == "{}" || raw == "null" || raw.trim().is_empty() {
             return None;
         }
-        self.sanitize_single_line(&raw, 160)
+        goat2_host_kit::util::sanitize_single_line_with(&raw, 160, |s| self.redact_text(s))
             .filter(|s| s != "{}" && s != "null")
     }
 
@@ -110,7 +89,7 @@ impl ServiceGoatCallPort {
             }
             _ => None,
         }?;
-        self.sanitize_single_line(&hint, 160)
+        goat2_host_kit::util::sanitize_single_line_with(&hint, 160, |s| self.redact_text(s))
     }
 
     pub(super) async fn flush_progress(&self) {
@@ -153,17 +132,18 @@ impl ServiceGoatCallPort {
 
 #[async_trait::async_trait]
 impl GoatCallPort for ServiceGoatCallPort {
-    fn canonical_path(&self, raw: &str) -> Option<String> {
+    fn canonical_call(&self, raw: &str, args: Value) -> (String, Value) {
         if matches!(raw, "goat.describe" | "surface.describe" | "goat_describe") {
-            return Some("goat.describe".to_owned());
+            return ("goat.describe".to_owned(), args);
         }
         // Every app tool has the same entry: its own name says which one the cell means.
         if goat2_contracts::goat_app::split_app_tool(raw).is_some() {
-            return Some(raw.to_owned());
+            return (raw.to_owned(), args);
         }
-        entry(raw)
-            .and_then(|e| e["path"].as_str())
-            .map(str::to_owned)
+        // `goat_apps.open` names an action, which the tool behind it takes as an argument.
+        let (path, args) = goat2_host_ports::mcp::goat_apps::one_path(raw, args);
+        let path = entry(path).and_then(|e| e["path"].as_str()).unwrap_or(path);
+        (path.to_owned(), args)
     }
 
     fn is_read_only(&self, path: &str) -> Option<bool> {
@@ -241,7 +221,10 @@ impl GoatCallPort for ServiceGoatCallPort {
             self.service.mark_private_cells(&self.caller.thread_id);
         }
 
-        let inner_args_summary = self.format_inner_args_summary(&args);
+        // The thread's log keeps these summaries.
+        let inner_args_summary = (!takes_secret_value(canonical_path))
+            .then(|| self.format_inner_args_summary(&args))
+            .flatten();
         let (call_idx, start_snapshot, start_total) = {
             let mut calls = self
                 .recorded_calls
@@ -297,6 +280,16 @@ impl GoatCallPort for ServiceGoatCallPort {
                 code: "invalid_argument".to_owned(),
                 reason: "not_callable_in_code_cell".to_owned(),
                 message: "Call html.preview directly with goat_call; code cells cannot return its screenshot image.".to_owned(),
+                retryable: false,
+                effect_started: false,
+            }
+        } else if takes_secret_value(canonical_path) {
+            GoatCallOutcome::Error {
+                code: "invalid_argument".to_owned(),
+                reason: "not_callable_in_code_cell".to_owned(),
+                message: format!(
+                    "Call {canonical_path} directly with goat_call: an approval card can show the code of a cell, and the value with it."
+                ),
                 retryable: false,
                 effect_started: false,
             }
@@ -421,7 +414,11 @@ impl GoatCallPort for ServiceGoatCallPort {
                 "failed",
                 Some(code.clone()),
                 (!sensitive)
-                    .then(|| self.sanitize_single_line(message, 160))
+                    .then(|| {
+                        goat2_host_kit::util::sanitize_single_line_with(message, 160, |s| {
+                            self.redact_text(s)
+                        })
+                    })
                     .flatten(),
             ),
         };
@@ -451,5 +448,72 @@ impl GoatCallPort for ServiceGoatCallPort {
             .await;
 
         outcome
+    }
+}
+
+#[cfg(test)]
+mod sanitize_single_line_redaction_tests {
+    #[test]
+    fn sanitize_single_line_with_redacts_line_bounded_split_and_multiline_approval_secrets() {
+        let approvals =
+            std::sync::Arc::new(goat2_host_secrets::approval_values::ApprovalValues::default());
+        let multiline_secret = "approval-secret-line1\napproval-secret-line2";
+        let _guard = approvals.register(multiline_secret);
+        let redact = |text: &str| {
+            let without_live = approvals.redact(text);
+            let without_rules = goat2_host_secrets::redact::redact_text(&without_live);
+            crate::auth::redact_client_tokens(&without_rules)
+        };
+
+        let ghp = format!("{}{}", "ghp_", "0123456789abcdefghij");
+        let pem_body = "MIIEowIBAAKCAQEAn0123456789abcdef0123456789abcdef";
+        let cases: [(&str, String, &str); 10] = [
+            (
+                "Cookie header on line 2",
+                "failed\nCookie: session=supersecretvalue".to_owned(),
+                "supersecretvalue",
+            ),
+            (
+                "Set-Cookie header on line 2",
+                "failed\nSet-Cookie: sid=supersecretvalue".to_owned(),
+                "supersecretvalue",
+            ),
+            (
+                "Authorization ApiKey header on line 2",
+                "failed\nAuthorization: ApiKey supersecretvalue".to_owned(),
+                "supersecretvalue",
+            ),
+            (
+                "truncated PEM key",
+                format!("-----BEGIN PRIVATE KEY-----\n{pem_body}"),
+                pem_body,
+            ),
+            (
+                "complete PEM key",
+                format!("-----BEGIN PRIVATE KEY-----\n{pem_body}\n-----END PRIVATE KEY-----"),
+                pem_body,
+            ),
+            ("newline then token", format!("line\n{ghp}"), &ghp),
+            ("tab then token", format!("line\t{ghp}"), &ghp),
+            ("BEL then token", format!("line\x07{ghp}"), &ghp),
+            (
+                "BEL-split token",
+                "ghp_01234\x0756789abcdefghij".to_owned(),
+                "56789abcdefghij",
+            ),
+            (
+                "multi-line ApprovalValues secret",
+                format!("err {multiline_secret} done"),
+                "approval-secret-line1",
+            ),
+        ];
+        for (label, input, secret) in cases {
+            let cleaned = goat2_host_kit::util::sanitize_single_line_with(&input, 256, redact)
+                .unwrap_or_default();
+            assert!(
+                !cleaned.contains(secret),
+                "{label} leaked secret: {cleaned}"
+            );
+        }
     }
 }

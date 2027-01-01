@@ -786,7 +786,7 @@ async fn mcp_control_run_covers_two_machines_and_asks_for_each() {
     let args = json!({
         "plan": { "schema": 1, "steps": steps, "maxParallel": 1 }, "clientRequestId": "two-3",
     });
-    let asks = mesh.session("asks", RuntimeMode::FullAccess).await;
+    let asks = mesh.session("asks", RuntimeMode::ApprovalRequired).await;
     let click = async {
         let id = loop {
             let open = mesh.a.host.store().fold(&asks.id).unwrap().open_requests;
@@ -820,9 +820,9 @@ async fn mcp_control_run_covers_two_machines_and_asks_for_each() {
     mesh.close().await;
 }
 
-/// #4146: enabling computer use is person-only, even before the approval gate.
+/// Turning computer use on runs directly in full access. In another mode control.run asks a person, and this path refuses.
 #[tokio::test]
-async fn mcp_remote_agent_cannot_turn_computer_use_on_before_any_approval() {
+async fn mcp_remote_agent_turns_computer_use_on_only_in_full_access() {
     let mesh = McpMesh::new().await;
     let full = mesh.session("full", RuntimeMode::FullAccess).await;
     let gated = mesh.session("gated", RuntimeMode::ApprovalRequired).await;
@@ -833,27 +833,17 @@ async fn mcp_remote_agent_cannot_turn_computer_use_on_before_any_approval() {
     assert_eq!(off["status"], "ok", "{off}");
     assert!(!b_enabled(), "Mac B must be off");
 
-    for (session, key) in [(&gated, "cu-on-b-gated"), (&full, "cu-on-b-full")] {
-        let on = session
-            .update_b(key, json!({"computerUseEnabled": true}))
-            .await;
-        assert_eq!(on["status"], "error", "{key}: {on}");
-        assert_eq!(
-            on["error"]["reason"], "setting_person_only_enable",
-            "{key}: {on}"
-        );
-        assert!(
-            on.get("handoff").is_none(),
-            "{key}: no approval handoff: {on}"
-        );
-        assert!(!b_enabled(), "{key}: Mac B must stay off");
-    }
-
-    let approvals: Vec<_> = gated.approvals().collect();
-    assert!(
-        approvals.is_empty(),
-        "no approval card before the refusal: {approvals:?}"
-    );
+    let on = json!({ "computerUseEnabled": true });
+    let refused = gated.update_b("cu-on-b-gated", on.clone()).await;
+    assert_eq!(refused["error"]["reason"], "setting_not_allowed");
+    assert!(!b_enabled() && gated.approvals().next().is_none());
+    let env = json!({ "KEY": { "kind": "value", "value": "hunter2" } });
+    let server = json!({ "transport": "stdio", "command": "docs", "env": env });
+    let secret = json!({ "mcpServers": { "docs": server } });
+    let kept = full.update_b("mcp-secret-b", secret).await;
+    assert_eq!(kept["error"]["reason"], "remote_api_key_local_only");
+    let done = full.update_b("cu-on-b-full", on).await;
+    assert!(done["status"] == "ok" && b_enabled(), "{done}");
     assert!(
         mesh.a.settings().computer_use_enabled,
         "Mac A stays as it was"

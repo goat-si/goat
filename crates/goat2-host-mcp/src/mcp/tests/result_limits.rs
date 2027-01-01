@@ -304,7 +304,7 @@ async fn control_plane_paths_are_discoverable_via_describe() {
         ),
         ("mcp_server", vec!["mcp_server.list", "mcp_server.status"]),
         ("skill", vec!["skill.list", "skill.set_enabled"]),
-        ("secret", vec!["secret.list", "secret.fetch", "secret.locate_peer_vault"]),
+        ("secret", vec!["secret.list", "secret.fetch", "secret.set", "secret.create", "secret.rotate", "secret.delete", "secret.locate_peer_vault"]),
         ("channel", vec!["channel.list", "channel.status"]),
         ("control", goat2_host_ports::mcp::control_plane::PATHS.to_vec()),
     ] {
@@ -363,7 +363,7 @@ async fn control_write_needs_human_does_not_burn_client_request_id() {
 #[tokio::test]
 async fn control_settings_update_allowlist_refusal_runs_before_auth_and_never_echoes_secret() {
     let (url, host) = serve().await;
-    // Even when writes require approval, disallowed settings must fail before auth or key use.
+    // Even when writes require approval, refused values must fail before auth or key use.
     host.control_write_needs_human.store(true, Ordering::SeqCst);
     let secret = "sk-live-never-echo-control-secret-987654";
 
@@ -388,7 +388,7 @@ async fn control_settings_update_allowlist_refusal_runs_before_auth_and_never_ec
     .await;
     assert_eq!(refused["status"], "error", "{refused}");
     assert_eq!(
-        refused["error"]["reason"], "setting_not_allowed",
+        refused["error"]["reason"], "invalid_setting_value",
         "{refused}"
     );
     assert!(

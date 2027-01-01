@@ -26,7 +26,10 @@ its server wakes the bot or the thread the owner chose. This entry covers the ho
 
 ## Decisions
 
-The plan was audited three times by a reviewer who did not write it (3 P1, then 1 P1, then PASS). What decides:
+The plan was audited three times by a reviewer who did not write it (3 P1, then 1 P1, then PASS). Two entries of
+2027-01-01 changed some of it since, and where they differ they are right:
+[who may use an app in a full-access run](2027-01-01-goat-app-use-authorization.md) and
+[an app belongs to its thread](2027-01-01-goat-apps-own-thread.md). What decides:
 
 - **Secrets and webhooks are off for now.** The owner has not decided yet who may use a bound secret without being asked.
   Until then one gate, `AppVault::refuse_closed`, refuses everything apps do with them, for people and agents alike and
@@ -56,8 +59,14 @@ The plan was audited three times by a reviewer who did not write it (3 P1, then 
 - **A signed request counts at one webhook.** The signature does not say which one it was made for. Where two webhooks
   share a key, a request that one of them took is refused at the other with 409. GOAT cannot tell a server that means
   both from somebody who passes on what they saw, and this way the server hears of it.
-- **A sender that hangs up changes nothing.** The part from the look at the remembered deliveries to the new entry runs
-  in a task of its own, one delivery of a key at a time.
+- **Once a request has proven itself, a sender that hangs up changes nothing.** The part from the look at the remembered
+  deliveries to the new entry runs in a task of its own, one delivery of a key at a time. Before that, the request ends
+  with its sender.
+- **Only a proven request leaves a trace.** The key is read and the signature checked first. A request that was not taken
+  before then adds one line to the Vault's history, and only after that it wakes somebody. The history holds 16 MB, so a
+  line for each forged request would push the real ones out. Requests are checked one at a time for each webhook, and a
+  sender that hangs up before its turn waits no longer. Forged ones cost little that way and hold up no other webhook.
+  No number of them closes the webhook, because then any stranger could silence it.
 - **A webhook speaks for nobody.** Its text reaches the thread in the frame for outside data, as a run of its own that
   no rule counts as a person's. Managing an app from such a run asks with a card, also in full access.
 - **One owner.** Bots of the owner and agents of the owner have the same rights (CTRL-1). Two things are outside, see an
@@ -92,10 +101,11 @@ The plan was audited three times by a reviewer who did not write it (3 P1, then 
   rights for apps too. A key without that right starts sessions that have no GOAT tools at all.
 - **Window events are not part of the mobile contract.** `goat_apps.changed` and `goat_apps.window` go only to the
   windows of this machine, as a type of their own.
-- **A Vault value is read for one use.** `resolve_for_app` is the only function that gives one to an app, and
-  `scripts/secret-access.tsv` pins its one caller. It refuses entries that ask before a use or are never shared, logins and
-  cards, values under 8 bytes, and an entry saved for a site when the use does not provably go there. The site of an
-  entry is authenticated with its ciphertext.
+- **A Vault value is read for one use.** `resolve_for_app` is the only function that gives one to an app, and writes that
+  use into the history first. `inspect_for_app` reads one that stays in the host: to bind it, to check a signature and to
+  scrub. `scripts/secret-access.tsv` pins the callers of both. They refuse entries that ask before a use or are never
+  shared, logins and cards, and values under 8 bytes. A server gets a value only when it is the site the entry is saved
+  for, and a program gets none that is saved for a site. The site of an entry is authenticated with its ciphertext.
 - **What an app says is scrubbed.** The values it was given are taken out of results, errors, sidebar rows and the bodies
   of webhooks, raw, escaped, URL-encoded, hex and base64, before anything is cut to length, stored or shown.
 - **A call ends.** Program and server have 60 seconds for a whole call, the start included. An answer without a result
@@ -147,9 +157,12 @@ of a page holds the addresses its window was told by `open`, also when the app c
 
 - The server speaks MCP over Streamable HTTP with `initialize`, and gets `Authorization: Bearer <secret>` with each request.
   A tool has 60 seconds, an answer 1 MiB. Rows for the sidebar go into `_meta["goat/sidebarItems"]` of a result.
-- A webhook is `POST /api/apps/webhooks/{appId}/{hookId}` with at most 64 KiB and 60 times a minute. `<name>-Signature`
-  holds the HMAC-SHA256 in hex, with or without `sha256=`. The key is the text of the secret as it is shown, a
-  `whsec_` included.
+- A webhook is `POST /v1/apps/{appId}/{hookId}` with at most 64 KiB and 60 times a minute. One that GOAT could not take
+  counts, a repeated one does not. `<name>-Signature` holds the HMAC-SHA256 in hex, with or without `sha256=`. The key is
+  the text of the secret as it is shown, a `whsec_` included.
+- A server on the same computer sends it to GOAT's own port. A server elsewhere needs the listener for webhooks, which the
+  owner opens with `GOAT2_WEBHOOK_LISTEN_ADDR` and publishes, for example with a tunnel. Besides webhooks it answers
+  only `/healthz`.
 - Send `<name>-Timestamp` in Unix seconds and sign `<timestamp>.<body>`. It may be five minutes old and one minute
   ahead. Without it the body is signed alone and has to be a JSON object with an id of its own, because the same body
   counts as a repetition for 72 hours.
@@ -216,15 +229,40 @@ NOT RUN:
 
 ## Before secrets and webhooks are turned on
 
-These are P1. The gate keeps them out of reach.
+The gate (`refuse_closed` in `apps/secrets.rs`) keeps apps from both. It opens when all of this is true.
 
-1. App tools use a bound secret without asking the person outside full access, and in runs that nobody watches
-   (`apps/remote.rs`, `registry.rs`). The owner has to decide when a card is needed.
-2. An agent can bind an entry that has no saved site and send its value to a server the agent names
-   (`vault/for_app.rs`).
-3. A webhook opens the Vault, and once `goat2` has its history of uses also writes to it, before the signature is checked
-   (`apps/webhooks.rs`, `prove`).
-4. `resolve_for_app` has to write its line into that history (gap 10).
+1. **A value goes only to the site it is saved for.** True since 2027-01-01 (`vault/for_app.rs`). Before, an agent could
+   bind an entry without a saved site and send its value to a server the agent named.
+
+2. **A person confirms each binding to a program.** A program on this machine can write its value to a file, and then an
+   agent can read it. No site can limit that. Open: whether this asks in full access too. The owner decides.
+
+3. **It is settled who is asked when an app uses a secret.** Today nobody is, in any mode (`apps/remote.rs`,
+   `registry.rs`). An app with a bound secret is closed to a run that somebody from outside has a part in (`user_of` in
+   `goat2-host-mcp-dispatch/src/goat_apps.rs`). That holds under the lock of the app too, where the secret is read
+   (`AppUser::check`): when the owner binds the first secret while such a run already calls the app, the call is judged
+   again. Proposed: no card only in full access, and only when both `secret.fetch` and the check for apps find the owner
+   behind the run. Otherwise one card for each run, which names the app, the entry and the server. Open: whether the owner
+   may answer "always for this app". The owner decides.
+
+4. **A webhook proves itself before it leaves a trace.** True since 2027-01-01 (`apps/webhooks.rs`, `proven`). Before,
+   anybody who claimed a signature made the host write a line into the Vault's history of uses.
+
+5. **A webhook sets off only what the owner chose.** Its text is a stranger's. Today the run it wakes has every right of
+   the bot and may use the tools of every app. Proposed: an upper limit on the mode of the bot, as for the guests of a
+   channel, and only the tools of the app that sent it. Open: whether a bot in full access may be woken without the owner
+   allowing it for that webhook. The owner decides.
+
+6. **A server elsewhere reaches webhooks without the rest of GOAT's API.** True since 2027-01-01. The listener for
+   webhooks takes those of apps too (`isolated_webhook_listener.rs`). Before, they were on GOAT's own port alone, so a
+   tunnel to them published everything.
+
+7. **People and agents can do it.** The window shows no controls for secrets and webhooks today (`BridgeSettings.tsx`).
+   When it saves a secret for an app's server it has to save the site with it, and it has to show the address of a
+   webhook. An agent that needs a new secret cannot bring it into the Vault: `handoff.create` asks the person and
+   answers with a reference for one use.
+
+8. **A real bridge ran from end to end** on macOS, Linux and Windows, and a security review covered all of the above.
 
 ## Open Gaps
 
@@ -233,18 +271,19 @@ These are P1. The gate keeps them out of reach.
 3. The web client does not know `goat_apps.window` yet, so an agent that opens an app asks a window that does not
    answer. An app that declares `ui.sidebar` is written into the client's own frame page. That page's policy and lockdown
    come first, so there the allowlist, WebAssembly and `fetch` of bundle files do not work.
-4. A server elsewhere reaches the webhook route only through a tunnel that keeps the local Host name. The isolated
-   listener and the Pen relay serve `/v1/hooks` only. `GOAT2_ALLOWED_HOSTS` can name the Host of a tunnel.
+4. The listener for webhooks opens only with the variable `GOAT2_WEBHOOK_LISTEN_ADDR`. No setting in the window does it.
+   The Pen relay serves `/v1/hooks` only, so it has no public address for the webhooks of apps.
 5. MCP servers that speak only revision 2026-07-28, which has no `initialize`, are refused.
 6. A server can hand a secret it was given back in pieces. Scrubbing covers whole values only.
 7. The bot or thread a webhook wakes reads a stranger's words with the rights it has. The frame around them and the card
    for managing apps do not stop an agent in full access from following them with its other tools. The owner should
    choose a bot with few rights for a bridge that strangers can write to.
-8. A crash between the wake and the new entry in the store lets the same delivery wake once more.
+8. A crash between the wake and the new entry in the store lets the same delivery wake once more, because a thread does
+   not look for the key of a wake. For the same reason a wake has no time limit: one that ends late and comes again
+   would count twice. While a thread takes long to accept one, the other requests with that key wait.
 9. A page that is on screen keeps the network policy it came with after `set_bridge` until its window loads it again. It
    loses storage and tools at once.
-10. `goat2` writes a history of the uses of Vault entries since 2026-12-31 (`vault/audit.rs`). The baseline of this branch
-    has none, so `resolve_for_app` has to write its line there when the branches meet.
+10. Closed. `resolve_for_app` writes each use into the Vault's history (`vault/audit.rs`) before it gives out a value.
 11. The window takes public https addresses only (`BridgeSettings.tsx`). It shows an app that an agent connected to a
     server on this computer as blocked, although it works.
 12. Other tools that manage this machine use `authorize_local_owner` alone. It looks neither at who started a thread nor
@@ -276,7 +315,6 @@ Follow-ups of low priority, from the reviews:
 - A program that crashes between its handshake and a call is not tried again. The caller is told so.
 - A program whose call ran out of time goes on until its idle time ends it. Stopping it also has to take it off the list
   of running programs, or every later call would fail.
-- Calls by the name `goat_apps.<action>` are not offered in code cells (`code_run/port.rs`). `goat_apps.manage` is.
 - The unpacked folder of a program stays on disk over a restart until the app starts or goes.
 - The store cleans up unused files at its start and holds the start up meanwhile.
 - The kept session of an app's server stays in memory after the app is gone.

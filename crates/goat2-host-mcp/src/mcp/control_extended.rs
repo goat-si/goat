@@ -1,10 +1,6 @@
-//! Router half of the extended control-plane MCP paths (`environment.settings_schema`, `bot.*`,
-//! `mcp_server.*`, `skill.*`, `secret.*`, `channel.*`): argument decoding, semantic
-//! pre-validation, the write-path list and gate targets, and dispatch into `McpHost::dispatch_extra`.
-//! The host-backed handlers and `precheck_write` stay in goat2-host `mcp/control_extended.rs` (PART_HOT
-//! Wave 2 W2-mcp), which re-exports this module.
+//! Router half of the extended control-plane MCP paths: decoding, validation before any effect, and dispatch.
 
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, Error};
 use serde_json::Value;
 
 use goat2_host_ports::mcp::control_plane;
@@ -18,11 +14,13 @@ pub use goat2_host_ports::mcp::control_extended::*;
 pub fn is_write_path(path: &str) -> bool {
     matches!(
         path,
-        "bot.create"
+        "environment.settings_update"
+            | "bot.create"
             | "bot.update"
             | "skill.set_enabled"
             | "workflow.run"
             | "secret.fetch"
+            | "secret.delete"
             | "control.run"
     )
 }
@@ -76,6 +74,12 @@ pub fn validate(path: &str, args: &Value) -> Option<Result<(), serde_json::Error
         "skill.set_enabled" => Some(check_decode::<SkillSetEnabledArgs>(args)),
         "secret.list" => Some(check_decode::<SecretListArgs>(args)),
         "secret.fetch" => Some(check_decode::<SecretFetchArgs>(args)),
+        _ if takes_secret_value(path) => Some(
+            decode_secret_save(path, args)
+                .map(drop)
+                .map_err(Error::custom),
+        ),
+        "secret.delete" => Some(decode_secret_delete(args).map(drop).map_err(Error::custom)),
         "secret.locate_peer_vault" => Some(check_decode::<
             goat2_host_ports::mcp::remote_vault::LocatePeerVaultArgs,
         >(args)),

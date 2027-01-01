@@ -18,6 +18,7 @@ import {
   type InboxFilter,
 } from "./inboxModel";
 import { InboxRowsLoading } from "./InboxSidebarLoading";
+import { usePendingCleanup } from "./inboxSummary.ts";
 import { inboxSourceAtom } from "./source";
 import "./inbox.css";
 import "../motion/microMotion.css";
@@ -174,12 +175,13 @@ export function InboxSidebar({
   const unknown = loading || !source.connected;
   const items = orderDecisionQueue(snapshot.items, skipOrder);
   const cardRows = inboxCardRows(source);
-  const { entries, totalRequests } = buildInboxEntries(items, cardRows, source, filter, query, t);
+  const cleanup = usePendingCleanup();
+  const { entries, totalRequests, counts } = buildInboxEntries(items, cardRows, source, filter, query, t, cleanup);
 
   const effectiveSelectedKey =
     selectedKey && entries.some((entry) => entry.key === selectedKey)
       ? selectedKey
-      : (entries.find((entry) => entry.kind === "item" || !entry.row.outdated)?.key ?? null);
+      : (entries.find((entry) => entry.kind !== "card" || !entry.row.outdated)?.key ?? null);
 
   const filterPairs = [
     [
@@ -193,7 +195,6 @@ export function InboxSidebar({
   ] as const;
 
   const hasActiveFilter = filter !== "all" || query.trim().length > 0;
-  const totalUnfiltered = items.length + cardRows.length;
 
   return (
     <aside
@@ -280,7 +281,19 @@ export function InboxSidebar({
         {entries.length > 0 ? (
           <ul aria-label={t("inbox.listAria")} className="m-0 flex flex-col gap-0.5 p-0">
             {entries.map((entry) =>
-              entry.kind === "item" ? (
+              entry.kind === "cleanup" ? (
+                <li key={entry.key} className="list-none">
+                  <button type="button" className="goat2-inbox-row" data-inbox-item={entry.key}
+                    aria-current={entry.key === effectiveSelectedKey || undefined}
+                    data-selected={entry.key === effectiveSelectedKey}
+                    onClick={() => onSelectKey(entry.key)}>
+                    <span className="goat2-inbox-row-top">
+                      <span aria-hidden className="goat2-inbox-dot" />
+                      <span className="goat2-inbox-row-title">{entry.title}</span>
+                    </span>
+                  </button>
+                </li>
+              ) : entry.kind === "item" ? (
                 <InboxSidebarItemRow
                   key={entry.key}
                   item={entry.item}
@@ -299,7 +312,7 @@ export function InboxSidebar({
               ),
             )}
           </ul>
-        ) : !loading && hasActiveFilter && totalUnfiltered > 0 ? (
+        ) : !loading && hasActiveFilter && counts.all > 0 ? (
           <div className="flex flex-col items-start gap-2 px-2 py-4 text-xs">
             <p className="m-0 font-medium text-foreground">{t("inbox.filteredEmptyTitle")}</p>
             <button

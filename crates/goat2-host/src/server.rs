@@ -678,6 +678,7 @@ async fn start_inner(
     ));
 
     let apps = goat2_host_mcp_dispatch::goat_apps::start(&host);
+    let app_webhooks = goat2_host_ws::goat_apps_http::webhook_router(apps.clone());
     let lifecycle = crate::lifecycle::Lifecycle::new(snapshots.clone(), cfg.owner);
     let health = json!({
         "ok": true,
@@ -851,6 +852,7 @@ async fn start_inner(
                 goat2_host_bot::bot::auto_hub::webhook_transfer::start_webhook_ingress(
                     &recovering,
                     gateway_store,
+                    app_webhooks,
                 );
             }
             Err(err) => tracing::error!(%err, "recovery failed: writes and new runs stay closed"),

@@ -1,6 +1,7 @@
 //! Remote commands: probe, upload, install, health, activation, Pen join and provider diagnosis.
 
 use super::*;
+use crate::service::runtime_install::{MACOS_ASKS, WITHIN_SH};
 
 /// Runs one remote command: an ssh exit 255 becomes a transport error, built here with the join
 /// code redacted before the text is bounded (GOAT 1 #3262, review R2). A leading UTF-8 byte order
@@ -799,15 +800,14 @@ fi\n\
 pub(super) const PROVIDER_PATH_PREFIX: &str =
     "$HOME/.local/bin:$HOME/.bun/bin:/usr/local/bin:/opt/homebrew/bin";
 
-/// Each probe (a CLI's --version, an external volume's listing) gets 5 s. GOAT2_PROVIDER_PROBE_SECS (digits only)
-/// overrides it for tests, whose freshly written fake CLIs can wait on macOS's first-run scan under CI load (exit 124
-/// in ci:full 49013330795).
-pub(super) fn build_provider_diagnosis_command() -> String {
+/// The CLIs have 8 s together to say their version, and an external volume has 5 s to list itself ([WITHIN_SH]).
+pub(crate) fn build_provider_diagnosis_command() -> String {
     let cli_list = PROVIDER_CLIS.join(" ");
     format!(
         "PATH=\"{PROVIDER_PATH_PREFIX}:$PATH\"\n\
-probe_secs=\"${{GOAT2_PROVIDER_PROBE_SECS:-5}}\"\n\
-case \"$probe_secs\" in ''|*[!0-9]*) probe_secs=5 ;; esac\n\
+{WITHIN_SH}\
+tmp=$(mktemp -d 2>/dev/null) && trap 'rm -rf \"$tmp\"' EXIT || tmp=\n\
+trap 'exit 1' HUP INT PIPE TERM\n\
 check_codex_state() {{\n\
   codex_home=\"${{CODEX_HOME:-$HOME/.codex}}\"\n\
   sqlite_home=\"${{CODEX_SQLITE_HOME:-}}\"\n\
@@ -839,16 +839,7 @@ check_codex_state() {{\n\
         fi\n\
         if [ -n \"$vol_name\" ]; then\n\
           vol_rc=0\n\
-          if command -v timeout >/dev/null 2>&1; then\n\
-            timeout \"$probe_secs\" ls \"$vol_root\" >/dev/null 2>&1 || vol_rc=$?\n\
-          else\n\
-            ls \"$vol_root\" >/dev/null 2>&1 &\n\
-            ls_pid=$!\n\
-            (sleep \"$probe_secs\"; kill \"$ls_pid\" 2>/dev/null) >/dev/null 2>&1 &\n\
-            wd_pid=$!\n\
-            wait \"$ls_pid\" 2>/dev/null || vol_rc=$?\n\
-            kill \"$wd_pid\" 2>/dev/null; wait \"$wd_pid\" 2>/dev/null || true\n\
-          fi\n\
+          goat_within \"$(goat_secs 5)\" ls \"$vol_root\" >/dev/null 2>&1 || vol_rc=$?\n\
           if [ \"$vol_rc\" -ne 0 ]; then\n\
             printf 'state volume inaccessible from SSH session: %s (unlock volume or check macOS Privacy & Security > Removable Volumes / Full Disk Access)' \"$dir\"\n\
             return 1\n\
@@ -865,18 +856,19 @@ check_codex_state() {{\n\
   done\n\
   return 0\n\
 }}\n\
+goat_round \"$(goat_secs 8)\"\n\
+for cli in {cli_list}; do\n\
+  p=$(command -v \"$cli\" 2>/dev/null) && goat_ask \"$tmp\" \"$p\" --version\n\
+done\n\
+wait\n\
 for cli in {cli_list}; do\n\
   p=$(command -v \"$cli\" 2>/dev/null || true)\n\
   if [ -n \"$p\" ]; then\n\
-    rc=0\n\
-    if command -v timeout >/dev/null 2>&1; then\n\
-      out=$(timeout \"$probe_secs\" \"$p\" --version </dev/null 2>&1) || rc=$?\n\
-    else\n\
-      out=$(\"$p\" --version </dev/null 2>&1) || rc=$?\n\
-    fi\n\
-    line=$(printf '%s\\n' \"$out\" | head -n 1 | tr '\\t\\r\\n' '   ')\n\
+    goat_ask \"$tmp\" \"$p\" --version\n\
+    rc=$(cat \"$ga_f.code\" 2>/dev/null)\n\
+    line=$(cat \"$ga_f.out\" \"$ga_f.err\" 2>/dev/null | head -n 1 | tr '\\t\\r\\n' '   ')\n\
     clean_p=$(printf '%s' \"$p\" | tr '\\t\\r\\n' '   ')\n\
-    if [ \"$rc\" -eq 0 ]; then\n\
+    if [ \"$rc\" = 0 ]; then\n\
       if [ \"$cli\" = \"codex\" ]; then\n\
         state_rc=0\n\
         state_err=$(check_codex_state 2>/dev/null) || state_rc=$?\n\
@@ -888,7 +880,14 @@ for cli in {cli_list}; do\n\
       fi\n\
       printf 'PROVIDER\\t%s\\t1\\t%s\\t1\\t%s\\n' \"$cli\" \"$clean_p\" \"$line\"\n\
     else\n\
-      printf 'PROVIDER\\t%s\\t1\\t%s\\t0\\texit %s: %s\\n' \"$cli\" \"$clean_p\" \"$rc\" \"$line\"\n\
+      case \"$rc\" in\n\
+        late) line='no answer in time' ;;\n\
+        busy) line='another version check of it still runs' ;;\n\
+        held) line='{MACOS_ASKS}' ;;\n\
+        '') line='its answer could not be saved' ;;\n\
+        *) line=\"exit $rc: $line\" ;;\n\
+      esac\n\
+      printf 'PROVIDER\\t%s\\t1\\t%s\\t0\\t%s\\n' \"$cli\" \"$clean_p\" \"$line\"\n\
     fi\n\
   else\n\
     printf 'PROVIDER\\t%s\\t0\\t\\t0\\tnot installed\\n' \"$cli\"\n\

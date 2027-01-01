@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
-// Notification, clone-formatting, cleanup toast, artifact error, accessibility announcement, and terminal-close helpers.
+// discipline-allow: test-bloat-ratio covers inbox/inboxSummary.ts, InboxDecisionDetail.tsx, WorktreeCleanupNotice.tsx and worktreeCleanupStore.ts across folders
+// Notification, clone-formatting, cleanup preview, artifact error, accessibility announcement, and terminal-close helpers.
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ArtifactFrame } from "./artifacts/ArtifactFrame.tsx";
-import { WorktreeCleanupNotice } from "./components/WorktreeCleanupNotice";
-import { toastManager } from "./components/ui/toast";
+import { InboxScreen, useInboxSummary } from "./inbox/InboxScreen.tsx";
+import { setGoat2InboxSource } from "./inbox/source.ts";
+import { setGoat2Navigator } from "./npm-shims/tanstack-react-router.tsx";
+import { withPreservedScope } from "./settings/SettingsMode.tsx";
+import { installCleanupPort, type CleanupFeed } from "./worktreeCleanupStore.ts";
 import type { HostClient } from "./host/client.ts";
 import { ClipboardWriteError } from "./hooks/useCopyToClipboard";
 import { loadWebLocale, setWebLocaleForTest } from "./i18n/index.ts";
@@ -28,21 +32,6 @@ vi.mock("./state/environments", async (original) => {
     useEnvironment: () => environment,
   };
 });
-vi.mock("./state/server", async (original) => {
-  const { Atom, AsyncResult } = await import("effect/reactivity");
-  const actual = await original<{ serverEnvironment: object }>();
-  const report = Atom.make(AsyncResult.success({ worktreePreview: { id: "p", plannedCount: 3, seenAt: null } }));
-  const allowed = Atom.make(true);
-  return {
-    ...actual,
-    serverEnvironment: {
-      ...actual.serverEnvironment,
-      storageCleanupReport: () => report,
-      respondWorktreeCleanupPreview: { label: "respond", permissionAtom: () => allowed, run: async () => AsyncResult.success(undefined) },
-    },
-  };
-});
-
 const cleanups: Array<() => void> = [];
 async function mount(node: ReactNode): Promise<HTMLElement> {
   const host = document.createElement("div");
@@ -63,11 +52,66 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("app shell formatting, cleanup toast, artifact error, accessibility and dialog helpers", () => {
-  it("announces a planned worktree cleanup", async () => {
-    const add = vi.spyOn(toastManager, "add").mockReturnValue("cleanup");
-    await mount(<WorktreeCleanupNotice />);
-    expect(add.mock.calls[0]?.[0]).toMatchObject({ title: "GOAT이 워크트리 3개를 정리할 예정이에요", actionProps: { children: "열기" } });
+describe("app shell formatting, cleanup preview, artifact error, accessibility and dialog helpers", () => {
+  it("marks only the visible Inbox preview explicitly opened for local review", async () => {
+    const answers: string[] = [];
+    let publish!: (feed: CleanupFeed) => void;
+    const feed = (id: string, ready = true): CleanupFeed => ({
+      ready,
+      report: {
+        trigger: "automatic", startedAt: "2026-12-30", finishedAt: "2026-12-30",
+        counts: { removed: 0, kept: 0, failed: 0 }, entries: [], bytesFreed: 0, omittedCount: 0,
+        worktreePreview: { id, plannedCount: 3, startedAt: "2026-12-30", seenAt: null, activatesAt: null, requiresConfirmation: false },
+      },
+    });
+    let scope = "remote";
+    setGoat2Navigator(({ to, search, hash }) => {
+      if (to === "/settings/storage" && hash === "storage-cleanup" && typeof search === "object") {
+        scope = withPreservedScope({ scopeMachine: scope }, { scopeMachine: String(search.scopeMachine) }).scopeMachine!;
+      }
+    });
+    installCleanupPort({
+      watch: (cb) => { publish = cb; cb(feed("first")); return () => {}; },
+      respond: async ({ previewId, response }) => { answers.push(previewId + ":" + response); },
+    });
+    setGoat2InboxSource({ connected: true, waiting: [], cards: {}, threads: {} });
+    cleanups.push(() => act(() => { installCleanupPort(null); setGoat2InboxSource(null); setGoat2Navigator(() => {}); }));
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    function Inbox() {
+      return <><output>{useInboxSummary().count}</output><InboxScreen onOpenThread={() => {}} /></>;
+    }
+    const host = await mount(<Inbox />);
+    const review = () => host.querySelector<HTMLButtonElement>("main button")!;
+    expect(host.querySelector("output")?.textContent).toBe("1");
+    expect(host.querySelector("main")?.textContent).toContain("GOAT이 워크트리 3개를 정리할 예정이에요");
+    const first = review();
+    expect(first.textContent).toBe("열기");
+    await act(async () => first.click());
+    focus.mockReturnValue(true);
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    await act(async () => first.click());
+    visibility.mockRestore();
+    await act(async () => publish(feed("second")));
+    await act(async () => first.click());
+    expect(answers).toEqual([]);
+    expect(scope).toBe("remote");
+    const previous = review();
+    const previousFeed = publish;
+    await act(async () => installCleanupPort({
+      watch: (cb) => { publish = cb; cb(feed("second")); return () => {}; },
+      respond: async ({ previewId, response }) => { answers.push(previewId + ":" + response); },
+    }));
+    await act(async () => previousFeed(feed("old-host")));
+    await act(async () => previous.click());
+    expect(answers).toEqual([]);
+    await act(async () => review().click());
+    expect(answers).toEqual(["second:seen"]);
+    expect(scope).toBe("");
+    await act(async () => publish(feed("third", false)));
+    expect(host.querySelector("output")?.textContent).toBe("0");
+    await act(async () => publish(feed("third")));
+    expect(host.querySelector("output")?.textContent).toBe("1");
+    expect(answers).toEqual(["second:seen"]);
   });
 
   it("says why an artifact did not open", async () => {

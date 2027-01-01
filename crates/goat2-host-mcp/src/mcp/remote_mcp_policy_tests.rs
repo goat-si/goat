@@ -17,6 +17,10 @@ fn permanent_local_only_control_plane_hard_blocked_even_for_mcp_full() {
         "remote_mcp.settings",
         "secret.list",
         "secret.fetch",
+        "secret.set",
+        "secret.create",
+        "secret.rotate",
+        "secret.delete",
         "secret.locate_peer_vault",
         "secret.read",
         "handoff.create",
@@ -242,6 +246,25 @@ fn remote_policy_intersects_outside_client_allowlist_fail_closed() {
             check_remote_external_mcp_policy(&remote(RemoteMcpScope::Full), path, e, None).is_ok(),
             "legitimate write {path} must remain allowed under mcp:full"
         );
+    }
+}
+
+/// A new remote client's token is readable once: in the step that made it, in the answer of control.run.
+#[test]
+fn only_the_run_that_made_a_remote_token_shows_it() {
+    let token = "g2mcp_new.secret-0123456789";
+    let made = json!({"fleetRouting": {"token": token, "note": token}});
+    let steps = json!([
+        {"control": "fleet_routing", "result": made},
+        {"control": "fleet_update_apply", "result": made},
+    ]);
+    for (path, shown) in [("control.run", 1), ("control.status", 0)] {
+        let mut result = SurfaceResult::ok(json!({"message": token, "steps": steps}));
+        redact_answer_remote_tokens(path, &mut result);
+        let answer = json!(result);
+        assert_eq!(answer.to_string().matches(token).count(), shown, "{answer}");
+        let kept = answer.pointer("/value/steps/0/result/fleetRouting/token");
+        assert_eq!(kept.unwrap() == token, shown == 1, "{answer}");
     }
 }
 

@@ -45,11 +45,14 @@ fn matches_remote_blocked_token(raw: &str) -> bool {
                 .is_some_and(|base| base != lower && is_blocked_name(base)))
 }
 
-/// True if `app` is excluded or an admin/terminal/shell/system-config app blocked remotely.
+/// True if `app` is excluded or an admin/terminal/shell/system-config app blocked remotely. Remote callers
+/// are the owner's own machines, so a protected app the owner allows on this platform is open to them too.
 pub fn is_remote_blocked_app(app: &str) -> bool {
-    crate::cua::approvals::is_excluded(app)
-        || matches_remote_blocked_token(app)
-        || matches_remote_blocked_token(&app_key(app))
+    if crate::cua::approvals::is_excluded(app) {
+        return true;
+    }
+    let allowed = cfg!(windows) && crate::cua::manifest::is_windows_allowed_program(app);
+    !allowed && (matches_remote_blocked_token(app) || matches_remote_blocked_token(&app_key(app)))
 }
 
 /// True unless a remote caller may name `tool_name`: a driver tool the host sends, or a method of the app API. So

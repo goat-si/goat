@@ -11,8 +11,9 @@ use goat2_contracts::fleet_update::{
 };
 
 use super::{MemberReader, MemberReport, UPDATE_ON_MACHINE};
+use crate::service::fleet_updater::test_support::mk_cli;
 use crate::service::fleet_updater::{
-    ApplyStepOutcome, FleetBackend, FleetTarget, FleetUpdater, FleetUpdaterConfig,
+    ApplyStepOutcome, FleetBackend, FleetTarget, FleetUpdater, FleetUpdaterConfig, RoleRead,
     RuntimeProbeSnapshot, ServerProbeSnapshot,
 };
 
@@ -24,6 +25,8 @@ enum Ssh {
     NoRoute,
     Fails,
     Works,
+    /// Reads everything; its OpenCodex says nothing.
+    SilentOpenCodex,
     /// Reads the server; its runtime check fails.
     ServerOnly,
 }
@@ -48,7 +51,7 @@ impl Backend {
             Ssh::Fails | Ssh::NoRoute => {
                 Err("ssh: connect to host pen2-box port 22: Connection refused".into())
             }
-            Ssh::Works | Ssh::ServerOnly => Ok(()),
+            Ssh::Works | Ssh::SilentOpenCodex | Ssh::ServerOnly => Ok(()),
         }
     }
 }
@@ -78,7 +81,16 @@ impl FleetBackend for Backend {
         if matches!(self.ssh, Ssh::ServerOnly) {
             return Err("the runtime probe on pen2-box exited with code 127: sh: not found".into());
         }
-        Ok(Vec::new())
+        let mut rows = vec![mk_cli("codex", "0.1.0", "0.2.0")];
+        if matches!(self.ssh, Ssh::SilentOpenCodex) {
+            rows.push(RuntimeProbeSnapshot {
+                kind: FleetRuntimeKind::Opencodex,
+                open_codex_role: Some(RoleRead::Silent),
+                selectable: false,
+                ..mk_cli("opencodex", "", "")
+            });
+        }
+        Ok(rows)
     }
     async fn apply_server_update(
         &self,
@@ -339,14 +351,18 @@ async fn a_relayed_member_that_does_not_answer_says_the_relay_may_be_slow() {
     );
 }
 
+/// A silent OpenCodex there is named, and it costs no other row.
 #[tokio::test]
 async fn a_member_reached_over_ssh_keeps_its_updates_selectable_here() {
-    let backend = Backend::new(Ssh::Works);
-    let reader = Reader::new(None, vec![report("linux-x64", false)]);
-    let result = updater(backend, reader).check(true, None).await;
-    assert!(result.errors.is_empty(), "{result:?}");
-    let server = &result.app_and_servers[0];
-    assert!(server.selectable && server.reason.is_none(), "{server:?}");
+    for (ssh, errors) in [(Ssh::Works, 0), (Ssh::SilentOpenCodex, 1)] {
+        let reader = Reader::new(None, vec![report("linux-x64", false)]);
+        let result = updater(Backend::new(ssh), reader).check(true, None).await;
+        assert_eq!(result.errors.len(), errors, "{result:?}");
+        let server = &result.app_and_servers[0];
+        assert!(server.selectable && server.reason.is_none(), "{server:?}");
+        let codex = &result.runtimes[0];
+        assert!(codex.selectable && codex.reason.is_none(), "{codex:?}");
+    }
 }
 
 #[tokio::test]

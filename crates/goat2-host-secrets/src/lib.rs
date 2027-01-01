@@ -154,8 +154,9 @@ pub use state_seal::{
 };
 pub use store::{FileSecretStore, SecretStore, StoreError};
 pub use vault::{
-    CreateManagedSecretInput, MAX_MANAGED_SECRETS, ManagedSecretsVault, ResolveSecretError,
-    VaultError, VaultStatus, saved_for_origin,
+    AgentSaveMode, AgentSaveOutcome, AgentVaultError, CreateManagedSecretInput,
+    MAX_MANAGED_SECRETS, ManagedSecretsVault, ResolveSecretError, VaultError, VaultStatus,
+    saved_for_origin,
 };
 
 /// Command input and output an engine reports are text an agent ran, and can quote a credential:

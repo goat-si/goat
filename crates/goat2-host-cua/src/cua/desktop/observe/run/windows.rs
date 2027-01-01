@@ -13,6 +13,10 @@ pub(super) async fn other_windows(
     call: &ObserveCall,
     expected_window_id: u64,
 ) -> Result<Vec<Value>, ObserveError> {
+    // The other windows of the shared frame host are other apps.
+    if bound.pinned {
+        return Ok(Vec::new());
+    }
     // Optional: bounded so it never spends the reserve the rest of the cell needs.
     let list_deadline_ms = call.deadline_ms - CELL_RESERVE_MS;
     let fresh = if list_deadline_ms - driver.now_ms() >= MIN_CALL_MS {

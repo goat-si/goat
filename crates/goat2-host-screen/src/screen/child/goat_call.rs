@@ -232,11 +232,7 @@ impl CellState<'_> {
         // Canonicalize aliases (e.g. `goat_thread_wait`, `goat_task_create`,
         // `goat_thread_read`) BEFORE all guards, counters, and journal fingerprints.
         let raw_path = parsed.path;
-        let canonical_path = ctx
-            .port
-            .canonical_path(&raw_path)
-            .unwrap_or_else(|| raw_path.clone());
-        parsed.path = canonical_path;
+        (parsed.path, parsed.args) = ctx.port.canonical_call(&raw_path, parsed.args);
         if parsed.path == "goat.describe" {
             parsed.is_describe = true;
         }

@@ -169,6 +169,11 @@ pub fn resolve_ghost_window(
         return GhostWindowResolution::NotGhost;
     }
     let candidates = live_replacement_candidates(bound.pid, bound.window_id, list);
+    if bound.pinned {
+        return GhostWindowResolution::WindowGone {
+            candidates: Vec::new(),
+        };
+    }
     if allow_window_replace && !bound.explicit_window_id && candidates.len() == 1 {
         return GhostWindowResolution::Rebind {
             replacement: candidates[0].clone(),
@@ -413,6 +418,13 @@ mod tests {
         assert!(matches!(
             resolve_ghost_window(&bound, &unresolved, Some(&windows), false),
             GhostWindowResolution::WindowGone { ref candidates } if candidates.len() == 1 && candidates[0].window_id == 99
+        ));
+        // The frame host's other window is another app's: it is neither followed nor named.
+        let mut frame = sample_bound(false);
+        frame.pinned = true;
+        assert!(matches!(
+            resolve_ghost_window(&frame, &unresolved, Some(&windows), true),
+            GhostWindowResolution::WindowGone { ref candidates } if candidates.is_empty()
         ));
     }
 

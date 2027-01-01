@@ -20,16 +20,20 @@ impl LiveFleetBackend {
         }
     }
 
-    /// This machine's `ocx` and the PATH it runs under. Ok(None) when none is installed; Err when the probe failed.
+    /// This machine's `ocx` and the PATH it runs under. Ok(None) when none is installed; Err when the probe failed
+    /// or macOS asks before it opens ocx.
     async fn local_ocx(&self) -> Result<Option<(String, Option<String>)>, ()> {
         let (facts, login_path) = self
             .runtime_facts(&self.local_target())
             .await
             .map_err(|_| ())?;
-        Ok(runtime_install::installs(&facts)
+        let ocx = runtime_install::installs(&facts)
             .into_iter()
-            .find(|i| i.row == OPENCODEX_RUNTIME && runs_ocx(i))
-            .map(|i| (i.command, login_path)))
+            .find(|i| i.row == OPENCODEX_RUNTIME && runs_ocx(i));
+        match ocx {
+            Some(ocx) if ocx.no_version == runtime_install::NoVersion::Held => Err(()),
+            ocx => Ok(ocx.map(|i| (i.command, login_path))),
+        }
     }
 
     async fn run_local_ocx_read(

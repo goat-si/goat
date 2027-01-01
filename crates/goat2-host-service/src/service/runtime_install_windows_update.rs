@@ -240,22 +240,23 @@ pub fn claude_direct_retry(
 /// `install`'s version now: its package's `package.json` for an npm install (while the command it
 /// was found by, npm's `.cmd` shim, is still there), else all of `--version`'s stdout.
 pub async fn current_version(install: &RuntimeInstall, login_path: &str) -> Result<String, String> {
+    let command = Path::new(&install.command);
     let text = match &install.kind {
         InstallKind::WindowsNpm {
             prefix, package, ..
         } => {
-            if !Path::new(&install.command).is_file() {
+            if !command.is_file() {
                 return Err(format!("{} is gone", install.command));
             }
             package_version(Path::new(prefix), package).unwrap_or_default()
         }
         InstallKind::BunGlobal { root, package, .. } => {
-            if !Path::new(&install.command).is_file() {
+            if !command.is_file() {
                 return Err(format!("{} is gone", install.command));
             }
             match package_version(&Path::new(root).join("install").join("global"), package) {
                 Some(ver) => ver,
-                None => native_output(Path::new(&install.command), OsStr::new(login_path))
+                None => native_output(command, OsStr::new(login_path), answer_by())
                     .await
                     .filter(|out| !out.trim().is_empty())
                     .unwrap_or_default(),
@@ -263,7 +264,7 @@ pub async fn current_version(install: &RuntimeInstall, login_path: &str) -> Resu
         }
         // All of stdout, as the POSIX version_command reads it: the version reader looks at every
         // line (a `{"version":..}` line, a version under a banner).
-        _ => native_output(Path::new(&install.command), OsStr::new(login_path))
+        _ => native_output(command, OsStr::new(login_path), answer_by())
             .await
             .filter(|out| !out.trim().is_empty())
             .unwrap_or_default(),

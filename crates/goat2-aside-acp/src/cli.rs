@@ -126,7 +126,9 @@ fn build_aside_command(cfg: &AsideAcpConfig, cwd: Option<&str>) -> Result<Comman
     cmd.env("ASIDE_CLI_UPDATE_CHECK", "0");
     if let Some(token) = cfg.active_token() {
         cmd.env("ASIDE_API_TOKEN", token);
-        // The CLI reads the selector from here too (AsideAcpConfig::account_selector).
+    }
+    // The CLI reads the selector from here too (AsideAcpConfig::account_selector).
+    if cfg.account_selector().is_none() {
         cmd.env_remove("ASIDE_ACCOUNT");
     }
     if cfg.api_url != crate::config::DEFAULT_ASIDE_API_URL {
@@ -906,5 +908,7 @@ mod tests {
         cfg.api_token = None;
         assert!(has_account(&cfg, None) && has_account(&cfg, Some("ses_1")));
         assert_eq!(account_env(&cfg), None, "left as inherited");
+        cfg.account = Some(" Default ".to_owned());
+        assert!(!has_account(&cfg, None) && account_env(&cfg) == Some(false));
     }
 }

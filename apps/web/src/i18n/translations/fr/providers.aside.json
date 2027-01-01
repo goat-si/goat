@@ -47,6 +47,7 @@
   "providers.aside.goatTools.keyEndsSoon": "La clé qu'Aside utilise pour ce GOAT expire bientôt. Créez-en une nouvelle et mettez-la dans l'entrée de GOAT dans Aside. L'ancienne fonctionne jusque-là.",
   "providers.aside.goatTools.keyInUse": "Aside a utilisé la clé de ce compte pour ce GOAT. Si l'agent n'a toujours pas les outils GOAT, l'entrée se trouve peut-être dans un autre compte Aside.",
   "providers.aside.goatTools.keyNoAccount": "Clé sans compte Aside",
+  "providers.aside.goatTools.keyOldToken": "Clé d’une ancienne configuration avec jeton d’API ({provider})",
   "providers.aside.goatTools.keyOther": "Clé pour le compte Aside {account}",
   "providers.aside.goatTools.keyRefused": "La clé qu'Aside utilisait pour ce GOAT n'est plus valable. Si elle est encore dans l'entrée de GOAT dans Aside, créez-en une nouvelle et mettez-la à cet endroit.",
   "providers.aside.goatTools.keyUnused": "Créée le {made}, pas encore utilisée",

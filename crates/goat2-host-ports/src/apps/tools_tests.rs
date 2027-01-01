@@ -105,8 +105,8 @@ async fn an_app_is_there_only_for_the_callers_a_person_let_in() {
     }
     let bots_off = json!({"appId": "goat-canvas", "permissions": {"bots": false}});
     r.rpc("set_permissions", bots_off).await.unwrap();
-    let missing = (r.hub).dispatch(Bot, None, "app.nowhere.read_layers", json!({}));
-    let closed = r.hub.dispatch(Bot, None, TOOL, json!({}));
+    let missing = (r.hub).dispatch(user(Bot), None, "app.nowhere.read_layers", json!({}));
+    let closed = r.hub.dispatch(user(Bot), None, TOOL, json!({}));
     assert_eq!(missing.await.unwrap_err(), closed.await.unwrap_err());
 
     for (grant, who, other) in [

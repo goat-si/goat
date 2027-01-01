@@ -13,9 +13,8 @@ import { useWebT } from "../i18n/index.ts";
 import { isMacPlatform } from "@goat2/client/runtime/shared/keybindings";
 import { useRemoteReadSync } from "../threads/useRemoteReadSync.ts";
 import { hasVisibleRunningThread, idleReclaimViewOf, useDesktopIdleReclaimSignals } from "../host/desktopIdleReclaim.ts";
-import { deriveStatusBanners, StatusBanners, useHostDiskCritical } from "../threads/StatusBanners.tsx";
+import { deriveStatusBanners, StatusBanners } from "../threads/StatusBanners.tsx";
 import { useWebLocale } from "../i18n/index.ts";
-import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { BootScreen } from "../shell/BootScreen.tsx";
 import { DesktopRestartCoordinator, V1Boundary, SidebarResizeHandle, type useThreadSidebarWidth } from "../surfaces.shell.ts";
 
@@ -97,21 +96,18 @@ export function WorkspaceStatusBannerFallback({ mode, hasBot }: { mode: string; 
 function WorkspaceStatusBanners() {
   const client = useClient();
   const locale = useWebLocale();
-  const navigate = useNavigate();
   const connection = useCardsSelector((s) => s.connection, Object.is);
   const everConnected = useCardsSelector((s) => s.everConnected, Object.is);
   const disconnectCount = useCardsSelector((s) => s.disconnectCount, Object.is);
   const intentionallyClosed = useCardsSelector((s) => s.intentionallyClosed, Object.is);
   const demo = useCardsSelector((s) => s.demo, Object.is);
-  const diskFull = useHostDiskCritical(client);
-  const input = { everConnected, disconnectCount, intentionallyClosed, demo, diskFull, locale };
+  const input = { everConnected, disconnectCount, intentionallyClosed, demo, locale };
   const items = deriveStatusBanners({ ...input, connection });
   if (items.length === 0) return null;
   const banners = (shown: typeof items) => (
     <StatusBanners
       items={shown}
       onReconnect={() => client.reconnectNow()}
-      onOpenStorage={() => void navigate({ to: "/settings/memory-storage", hash: "storage" })}
     />
   );
   const awayStates = connection !== "open" && everConnected ? (["closed", "connecting"] as const) : [];

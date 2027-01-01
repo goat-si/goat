@@ -54,7 +54,8 @@ pub async fn finish_cell_tracker(
         let now = driver.now_ms();
         let cap = cell_deadline_ms.unwrap_or(now + CELL_RESERVE_MS + 1500);
         let remain = 1500.min(cap - now - CELL_RESERVE_MS);
-        if remain < MIN_CALL_MS {
+        // The shared frame host's list says nothing about the windows one app opened.
+        if remain < MIN_CALL_MS || crate::cua::windows_hosted::is_frame_host(pid) {
             ends.insert(pid, None);
             continue;
         }

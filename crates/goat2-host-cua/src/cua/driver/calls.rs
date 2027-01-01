@@ -1,6 +1,23 @@
 //! Tool calls on a [CuaDriver]: typed calls, raw calls, envelopes and the reply they build.
 
 use super::*;
+use crate::cua::windows_hosted::{windows_of_call, windows_stay_bound};
+
+/// The refusal for a frame window that no longer shows the app it was bound as. Nothing of it is returned.
+fn frame_window_changed() -> EnvelopeReply {
+    let message = "This window no longer shows the app it was bound as; bind the window again.";
+    EnvelopeReply {
+        envelope: serde_json::json!({
+            "status": "not_started",
+            "result": {
+                "isError": true,
+                "content": [{"type": "text", "text": message}],
+                "structuredContent": {"refused": "unsupported", "detail": "frame_window_changed", "message": message},
+            },
+        }),
+        images: Vec::new(),
+    }
+}
 
 /// Arguments that tell the driver a person made this input. Agents choose arguments too, so every
 /// call loses these on its way out, except [CuaDriver::call_person_input].
@@ -86,6 +103,9 @@ impl CuaDriver {
             return Err(CuaError::NotAllowed { tool: tool.into() });
         }
         if tool == "menu_bar_extras" && !is_menu_bar_extras_read_only(&args) {
+            return Err(CuaError::NotAllowed { tool: tool.into() });
+        }
+        if !windows_stay_bound(&windows_of_call(&args)) {
             return Err(CuaError::NotAllowed { tool: tool.into() });
         }
         let Value::Object(mut arguments) = args else {
@@ -213,6 +233,10 @@ impl CuaDriver {
         } else {
             self.read_window_difference(args, deadline).await
         };
+        // The window can have gone to another app while the driver read it. Nothing of that read is kept.
+        if !windows_stay_bound(&windows_of_call(&asked)) {
+            return frame_window_changed();
+        }
         self.window_privacy.note_read(&asked, &reply.envelope);
         reply
     }
@@ -395,6 +419,7 @@ impl CuaDriver {
             );
         }
         let sent_args = (!host_only_type_secret).then(|| args.clone());
+        let named_windows = windows_of_call(&args);
         let window = window_liveness::target_of(tool, &args);
         let Value::Object(mut arguments) = args else {
             return refused(
@@ -436,6 +461,10 @@ impl CuaDriver {
                     };
                 }
             }
+        }
+        // Last, because the wait above is long enough for Windows to give the window to another app.
+        if !windows_stay_bound(&named_windows) {
+            return frame_window_changed();
         }
 
         let (content, structured_content, is_error) = match &self.backend {

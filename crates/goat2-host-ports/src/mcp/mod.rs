@@ -48,6 +48,7 @@ pub mod repo_map_policy;
 pub mod schedule;
 pub mod scheduler_status;
 pub mod secret_fetch;
+pub mod secret_save;
 pub mod start_account;
 pub mod workspace_path;
 

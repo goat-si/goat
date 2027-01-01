@@ -256,7 +256,6 @@ export const setV1Navigator: typeof Api.setV1Navigator = (navigate) =>
 export { installCleanupPort, installStorageCleanupSettingsWrite } from "./worktreeCleanupStore.ts";
 export { connectSnoozeSettings } from "./generalSnoozePrefs";
 export { installWorkspaceRestorePort } from "./workspaceRestore";
-export { WorktreeCleanupNotice as V1WorktreeCleanupNotice } from "./components/WorktreeCleanupNotice";
 export { installDiskUsagePort } from "./diskUsage";
 export { DiskPressureNotificationCoordinator as V1DiskPressureNotificationCoordinator } from "./components/DiskPressureNotificationCoordinator";
 export { useForgeCapability } from "./forge/forgePort.ts";

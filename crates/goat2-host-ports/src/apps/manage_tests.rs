@@ -7,7 +7,8 @@ use goat2_contracts::goat_app::GoatAppSource;
 use goat2_engine_api::goat_turn::{RunningGoatTurn, new_goat_turn};
 use goat2_host_assets::app_bundle::archive::{names_and_text, repository_zip};
 use goat2_host_kit::settings::SettingsStore;
-use goat2_host_secrets::{CreateManagedSecretInput, ManagedSecretsVault, system_clock};
+use goat2_host_secrets::vault::items::{ApiKeyPayload, VaultItem, VaultPayload};
+use goat2_host_secrets::{ManagedSecretsVault, system_clock};
 use goat2_host_store::apps::storage_id;
 use goat2_host_store::artifacts::{ArtifactStore, ArtifactStoreConfig};
 
@@ -21,6 +22,20 @@ pub(in crate::apps) const SHA_2: &str = "222222222222222222222222222222222222222
 /// What the bridge app is given from the Vault.
 pub(in crate::apps) const BEARER: &str = "canary-of-the-bridge";
 pub(in crate::apps) const KEY: &str = "canary-key-of-the-webhooks";
+
+/// An agent that was let in by the rule for apps without a secret, before the owner bound one.
+pub(in crate::apps) const LATE: AppUser = AppUser {
+    caller: GoatAppCaller::LocalAgent,
+    with_secrets: false,
+};
+
+/// A caller that was judged by the rule for apps with a secret.
+pub(in crate::apps) fn user(caller: GoatAppCaller) -> AppUser {
+    AppUser {
+        caller,
+        with_secrets: true,
+    }
+}
 
 /// GitHub with one repository per commit.
 pub(in crate::apps) struct Commits(pub(in crate::apps) HashMap<&'static str, Vec<u8>>);
@@ -162,17 +177,21 @@ impl Rig {
         self.hub.rpc(op, body).await.map_err(|e| e.reason)
     }
 
-    /// Saves a value in the Vault, as a window does it, and answers its id.
-    pub(in crate::apps) fn secret(&self, name: &str, value: &str) -> String {
+    /// Saves a key for these sites in the Vault, as a window does it, and answers its id.
+    pub(in crate::apps) fn secret(&self, name: &str, sites: &[&str], value: &str) -> String {
         let vault = ManagedSecretsVault::open(self.dir.path().join("secrets"), system_clock());
-        let entry = CreateManagedSecretInput {
-            name: name.into(),
-            scope: goat2_contracts::SecretScope::Global,
-            domain: None,
-            description: None,
+        let key = ApiKeyPayload {
             value: value.into(),
+            allowed_hosts: sites.iter().map(|site| (*site).into()).collect(),
         };
-        vault.unwrap().create(entry).unwrap().id
+        let item = VaultItem {
+            name: name.into(),
+            domain: None,
+            access: None,
+            payload: VaultPayload::ApiKey(key),
+        };
+        let scope = goat2_contracts::SecretScope::Global;
+        vault.unwrap().create_item(scope, None, item).unwrap().id
     }
 
     pub(in crate::apps) async fn install(&self) -> Value {
@@ -188,13 +207,13 @@ impl Rig {
         let (thread, args) = (Some("thr_1"), json!({}));
         let ready = self.hub.prepare(who, thread, path, &args).await;
         ready.map_err(|e| e.reason)?;
-        let done = self.hub.dispatch(who, thread, path, args).await;
+        let done = self.hub.dispatch(user(who), thread, path, args).await;
         done.map(|(v, _)| v["result"].clone()).map_err(|e| e.reason)
     }
 
     pub(in crate::apps) async fn seen(&self, who: GoatAppCaller, query: &str) -> Value {
         let args = json!({ "query": query });
-        let found = (self.hub).dispatch(who, Some("thr_1"), "goat_apps.discover", args);
+        let found = (self.hub).dispatch(user(who), Some("thr_1"), "goat_apps.discover", args);
         found.await.unwrap().0["apps"].clone()
     }
 
@@ -262,8 +281,11 @@ impl Rig {
         let path = folder(&self.dir.path().join("app"), &bridge_app(), "");
         let install = self.rpc("install_local", json!({"path": path}));
         install.await.unwrap();
-        for (slot, name, value) in [("token", "TOKEN", BEARER), ("key", "KEY", KEY)] {
-            self.secret(name, value);
+        for (slot, name, sites, value) in [
+            ("token", "TOKEN", &["a.example.com"][..], BEARER),
+            ("key", "KEY", &[], KEY),
+        ] {
+            self.secret(name, sites, value);
             let bind = json!({"slot": slot, "vaultKeyRef": name});
             self.set("bind_secret", bind).await.unwrap();
         }

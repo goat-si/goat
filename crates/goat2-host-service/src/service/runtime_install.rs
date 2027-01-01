@@ -96,7 +96,8 @@ pub use record::{
 
 #[path = "runtime_install_probe.rs"]
 mod probe;
-pub use probe::{fenced_probe_script, probe_script, sh_quote};
+pub(crate) use probe::WITHIN_SH;
+pub use probe::{ends_itself, fenced_probe_script, probe_script, sh_quote};
 
 /// Where a candidate binary was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,6 +157,30 @@ pub struct VitePlusFacts {
     pub package_name: String,
 }
 
+/// Why the probe has no version of a program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NoVersion {
+    /// It was not asked, it failed, or what it said holds no version.
+    #[default]
+    Unsaid,
+    /// It exited 0 with empty stdout and stderr (e.g. wrapper swallowed SIGKILL).
+    Empty,
+    /// It did not answer in time, and the probe ended it.
+    Late,
+    /// Another check of it does not end, so the probe started none.
+    Busy,
+    /// macOS asks a person on that machine before it opens it, so the probe did not start it.
+    Held,
+}
+
+impl NoVersion {
+    /// It gave no answer just now, so there is no use in asking it something else.
+    #[must_use]
+    pub fn is_silent(self) -> bool {
+        matches!(self, Self::Late | Self::Busy | Self::Held)
+    }
+}
+
 /// One binary the probe found, with what is known about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Candidate {
@@ -174,8 +199,7 @@ pub struct Candidate {
     pub vite_plus: Option<VitePlusFacts>,
     /// Absolute path to `brew` when the real path sits in Homebrew's Cellar or Caskroom.
     pub brew: Option<String>,
-    /// True when `<cmd> --version` exited 0 with empty stdout and stderr (e.g. wrapper swallowed SIGKILL).
-    pub empty_version_exit_zero: bool,
+    pub no_version: NoVersion,
     /// What an `ocx-child` answered to `status --json`; set only for an `ocx-child`.
     pub link_child: Option<LinkChildStatus>,
     /// Whether this user may write the binary and its owning directory in place (`None` when not
@@ -401,8 +425,7 @@ pub struct RuntimeInstall {
     /// The command's resolved real path (empty for an app bundle row).
     pub real: String,
     pub version_text: String,
-    /// True when `<command> --version` exited 0 with empty stdout and stderr.
-    pub empty_version_exit_zero: bool,
+    pub no_version: NoVersion,
     pub kind: InstallKind,
     /// Other copies of the same program on the login PATH, after this one (commands).
     pub shadowed: Vec<String>,
@@ -447,7 +470,7 @@ fn install_of(row: &str, cand: &Candidate) -> RuntimeInstall {
         command: cand.command.clone(),
         real: cand.real.clone(),
         version_text: cand.version_text.clone(),
-        empty_version_exit_zero: cand.empty_version_exit_zero,
+        no_version: cand.no_version,
         kind: classify(&cand.runtime, cand),
         shadowed: Vec::new(),
         first_on_path: true,
@@ -461,7 +484,7 @@ fn app_install(row: &str, app: &DesktopApp) -> RuntimeInstall {
         command: app.path.clone(),
         real: String::new(),
         version_text: app.version.clone().unwrap_or_default(),
-        empty_version_exit_zero: false,
+        no_version: NoVersion::Unsaid,
         kind: InstallKind::OpenCodexDesktop,
         shadowed: Vec::new(),
         first_on_path: true,

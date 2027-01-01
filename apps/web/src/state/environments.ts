@@ -18,7 +18,7 @@ import { useOptionalFleetFeed } from "../fleet/fleetFeedStore.ts";
 import { GOAT2_ENVIRONMENT_ID, localMachineLabel } from "../environment";
 import { serverEnvironment, type Goat2ServerConfig } from "./server";
 import { hostHttpBase } from "../timeline/assetUrl.ts";
-import { usePalettePort } from "../palette/palettePort";
+import { usePalettePort, usePalettePortConnected } from "../palette/palettePort";
 import { InCommandPalette } from "../palette/inCommandPalette.ts";
 import { InNewThreadHero } from "../inNewThreadHero";
 import { readNewThreadDraft, subscribeNewThreadDraft } from "../newThreadDraft";
@@ -74,8 +74,7 @@ function useLocal(enabled = true): EnvironmentPresentation {
   const serverConfig = useAtomValue(
     serverEnvironment.configValueAtom(enabled ? GOAT2_ENVIRONMENT_ID : null),
   );
-  const palettePort = usePalettePort();
-  const connectedOverride = palettePort === null ? null : palettePort.connected;
+  const connectedOverride = usePalettePortConnected(enabled);
   return presentation(serverConfig, connectedOverride);
 }
 

@@ -3,6 +3,7 @@
 
 pub mod decommission;
 pub mod decommission_opencodex;
+pub mod fleet_routing;
 pub mod machine;
 pub mod provider;
 pub mod settings;

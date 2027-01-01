@@ -519,8 +519,8 @@ impl ClientTokenStore {
 
         record.last_used_at = Some(format_rfc3339(now));
         if let Some(replaced) = record.replaces.take()
-            && let Some(old) =
-                (store_file.tokens.iter_mut()).find(|old| replaced == old.id.as_str())
+            && let Some(old) = (store_file.tokens.iter_mut())
+                .find(|old| old.is_aside() && old.id != token_id && replaced == old.id.as_str())
         {
             old.revoked_at.get_or_insert_with(|| format_rfc3339(now));
         }

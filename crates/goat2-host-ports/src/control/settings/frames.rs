@@ -1,4 +1,4 @@
-//! `ClientFrame::UpdateSettings` and MCP server frame builders for agent and human patches.
+//! `ClientFrame::UpdateSettings` and MCP server frame builders.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -17,7 +17,7 @@ use super::parse::{
     parse_standby_machines, parse_storage_cleanup, parse_string_list, parse_switch_policy,
     parse_title_instructions, parse_update_window, parse_worktree_cleanup,
 };
-use super::validate::{validate_human_patch, validate_patch};
+use super::validate::validate_human_patch;
 use crate::api::{ErrorCode, SurfaceError};
 
 /// Returns an empty `ClientFrame::UpdateSettings` with every optional setting field set to `None`.
@@ -102,115 +102,6 @@ fn empty_update_settings_frame(req_id: String, client_request_id: String) -> Cli
         claude_oauth_usage_checks: None,
         machine: None,
     }
-}
-
-/// Validates `patch` and builds a `ClientFrame::UpdateSettings` containing only the
-/// agent-writable fields.
-pub fn build_update_frame(
-    req_id: String,
-    client_request_id: String,
-    patch: &Map<String, Value>,
-) -> Result<ClientFrame, Box<SurfaceError>> {
-    validate_patch(patch)?;
-
-    let mut frame = empty_update_settings_frame(req_id, client_request_id);
-    let ClientFrame::UpdateSettings {
-        computer_use_enabled,
-        prompt_suggestions,
-        new_worktrees_start_from_origin,
-        text_generation_model_selection,
-        source_control_writing_style,
-        source_control_custom_instructions,
-        follow_change_request_templates,
-        thread_title_instructions,
-        disabled_global_skills,
-        disabled_built_in_skills,
-        agent_tool_listing,
-        mcp_lazy_start_servers,
-        mcp_eager_servers,
-        storage_cleanup,
-        worktree_cleanup,
-        snooze_presets,
-        snooze_limited_threads,
-        auto_resume_limited_threads,
-        automatic_git_fetch_interval,
-        sidebar_auto_settle_on_merge,
-        sidebar_auto_settle_keep_pull_requests,
-        ..
-    } = &mut frame
-    else {
-        unreachable!("empty_update_settings_frame always returns UpdateSettings");
-    };
-
-    for (key, value) in patch {
-        match key.as_str() {
-            "computerUseEnabled" => *computer_use_enabled = Some(parse_bool_value(key, value)?),
-            "newWorktreesStartFromOrigin" => {
-                *new_worktrees_start_from_origin = Some(parse_bool_value(key, value)?);
-            }
-            "textGenerationModelSelection" => {
-                *text_generation_model_selection = Some(parse_model_selection(key, value)?);
-            }
-            "sourceControlWritingStyle" => {
-                *source_control_writing_style = Some(
-                    serde_json::from_value(value.clone()).map_err(|_| invalid_value_error(key))?,
-                );
-            }
-            "sourceControlCustomInstructions" => {
-                *source_control_custom_instructions = Some(
-                    value
-                        .as_str()
-                        .ok_or_else(|| invalid_value_error(key))?
-                        .trim_matches(is_ecmascript_whitespace)
-                        .to_owned(),
-                );
-            }
-            "followChangeRequestTemplates" => {
-                *follow_change_request_templates = Some(parse_bool_value(key, value)?);
-            }
-            "threadTitleInstructions" => {
-                *thread_title_instructions = Some(parse_title_instructions(key, value)?);
-            }
-            "disabledGlobalSkills" => {
-                *disabled_global_skills = Some(parse_string_list(key, value)?);
-            }
-            "disabledBuiltInSkills" => {
-                *disabled_built_in_skills = Some(parse_string_list(key, value)?);
-            }
-            "mcpLazyStartServers" => {
-                *mcp_lazy_start_servers = Some(parse_mcp_lazy_servers(key, value)?);
-            }
-            "mcpEagerServers" => {
-                *mcp_eager_servers = Some(parse_mcp_lazy_servers(key, value)?);
-            }
-            "agentToolListing" => {
-                *agent_tool_listing = Some(parse_agent_tool_listing(key, value)?);
-            }
-            "storageCleanup" => *storage_cleanup = Some(parse_storage_cleanup(key, value)?),
-            "worktreeCleanup" => *worktree_cleanup = Some(parse_worktree_cleanup(key, value)?),
-            "snoozePresets" => *snooze_presets = Some(parse_snooze_presets(key, value)?),
-            "snoozeLimitedThreads" => {
-                *snooze_limited_threads = Some(parse_bool_value(key, value)?);
-            }
-            "autoResumeLimitedThreads" => {
-                *auto_resume_limited_threads = Some(parse_bool_value(key, value)?);
-            }
-            "automaticGitFetchInterval" => {
-                *automatic_git_fetch_interval =
-                    Some(parse_automatic_git_fetch_interval(key, value)?);
-            }
-            "sidebarAutoSettleOnMerge" => {
-                *sidebar_auto_settle_on_merge = Some(parse_bool_value(key, value)?);
-            }
-            "sidebarAutoSettleKeepPullRequests" => {
-                *sidebar_auto_settle_keep_pull_requests = Some(parse_bool_value(key, value)?);
-            }
-            "promptSuggestions" => *prompt_suggestions = Some(parse_bool_value(key, value)?),
-            _ => unreachable!("validate_patch enforces agent-writable allowlist"),
-        }
-    }
-
-    Ok(frame)
 }
 
 /// Builds a `ClientFrame::UpdateSettings` frame that updates only `textGenerationModelSelection`.

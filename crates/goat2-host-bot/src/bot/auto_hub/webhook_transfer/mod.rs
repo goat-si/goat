@@ -868,13 +868,18 @@ fn verify_activation_proof(
 /// first, then open the optional isolated listener (`GOAT2_WEBHOOK_LISTEN_ADDR`) and the connection to the relays, and
 /// only then start the runner's outbox consumer, so no consumer pass runs while a journal is still being reconciled.
 /// No relay is connected yet, so a quarantined journal is deferred here and recovered once one is.
-pub fn start_webhook_ingress(host: &crate::core::Host, gateway: Arc<GatewayStore>) {
+pub fn start_webhook_ingress(
+    host: &crate::core::Host,
+    gateway: Arc<GatewayStore>,
+    apps: goat2_host_core::gateway::isolated_webhook_listener::AppWebhooks,
+) {
     let data_dir = &host.options().data_dir;
     let relay = LivePenWebhookRelayControl::new(data_dir, gateway.clone());
     relay.recover();
     if let Some(listener) = goat2_host_core::gateway::isolated_webhook_listener::spawn_from_env(
         gateway.clone(),
         host.approval_values().clone(),
+        apps,
     ) {
         host.track(&listener);
     }

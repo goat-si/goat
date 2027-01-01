@@ -572,9 +572,9 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
             .get(key)
             .unwrap_or_else(|| panic!("missing person-only setting '{key}'"));
         assert_eq!(entry["writableBy"], "person_only", "{key}: {entry}");
-        assert_eq!(entry["readableByAgent"], false, "{key}: {entry}");
+        assert_eq!(entry["readableByAgent"], true, "{key}: {entry}");
         assert!(
-            entry["reason"].as_str().is_some_and(|s| !s.is_empty()),
+            entry["reason"].to_string().contains("control.run"),
             "person-only key '{key}' must explain why: {entry}"
         );
     }

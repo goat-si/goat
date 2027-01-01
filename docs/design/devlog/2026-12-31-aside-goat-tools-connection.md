@@ -54,6 +54,10 @@ Baseline `31e4a6814f`, CLI 2.26.1224.1830 on macOS.
      A page can read it only with the focus, so it waits until the person is back in GOAT.
    - When Aside signs in with a key of an account that ended or was revoked, Settings says so until one works. A key that GOAT does not
      know changes nothing, and neither does an old one beside a newer key that is in use, such as from a second entry.
+   - A full token made by hand names no account, so its use does not end the message that a key was refused. The text says "if GOAT's entry
+     still has it", and a new key ends it.
+   - "default" and a blank account are no selection, in flags, environment, folders and skills. The CLI gets neither.
+   - The first use of a key ends only another key of Aside, whatever id the file names.
    - Entries GOAT did not make are never changed.
    - When the person leaves the page, it forgets the key and the host keeps it. Back on the page, a key that Aside has not used yet is named
      first with the time it ends, and a new one is the second choice, as it ends the waiting one. The host never sends a key again.

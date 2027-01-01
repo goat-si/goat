@@ -1959,67 +1959,46 @@ const taskRes = await goat.task({ task: "Check Authorization: Bearer abcdefgh123
 const id = "goat-turn-0123456789abcdef0123456789abcdef", built = ["goat", "turn", "a".repeat(32)].join("-");
 console.log(id, built);
 await goat.call("thread.list", { cursor: built });
+try { await goat.call("secret.set", { name: "K", value: "abcdefgh12345678" }); } catch {}
 return {
-  id,
-  built,
-  described: Boolean(desc),
-  listed: list.threads.length,
-  readTitle: readRes.title,
-  hits: searchRes.hits.length,
-  taskId: taskRes.taskId
+  id, built, described: Boolean(desc), listed: list.threads.length,
+  readTitle: readRes.title, hits: searchRes.hits.length, taskId: taskRes.taskId
 };
 "#;
 
-    let res = svc
-        .call(
-            &breaker,
-            grant,
-            "code.run",
-            json!({
-                "title": "Inspect workspace",
-                "code": script
-            }),
-        )
-        .await;
-    let SurfaceResult::Ok { value, .. } = res else {
-        panic!("expected Ok result, got {res:?}");
+    let args = json!({ "title": "Inspect workspace", "code": script });
+    let SurfaceResult::Ok { value, .. } = svc.call(&breaker, grant, "code.run", args).await else {
+        panic!("expected Ok result");
     };
     assert_eq!(value["status"], "completed", "{value}");
     assert_eq!(value["title"], "Inspect workspace", "{value}");
-    assert_eq!(value["innerCallsTotal"], 6, "{value}");
+    assert_eq!(value["innerCallsTotal"], 7, "{value}");
     assert!(value["value"]["id"].to_string().contains("turnref-"));
     assert_eq!(value["value"]["built"], "[goatTurn]", "{value}");
     assert!(!value.to_string().contains("goat-turn-"), "{value}");
     // Model-facing MCP result intentionally omits the full `innerCalls` array to protect the
     // Antigravity 8 KiB outbound cap; the UI receives full `innerCalls` via Host progress/CellRecovery.
-    assert!(
-        value.get("innerCalls").is_none(),
-        "model-facing result must not bloat outbound payload with innerCalls: {value}"
-    );
+    assert!(value.get("innerCalls").is_none(), "bloated: {value}");
 
     let progress = host.progress_updates.lock().unwrap();
     assert!(
         progress.len() >= 10,
-        "expected start + completion progress updates for 5 inner calls, got {}",
+        "expected >=10 progress updates, got {}",
         progress.len()
     );
     assert!(
         progress
             .iter()
-            .any(|(_, cs, _)| cs.iter().any(|c| c.status == "running")),
-        "expected at least one live running progress snapshot"
+            .any(|(_, cs, _)| cs.iter().any(|c| c.status == "running"))
     );
     assert!(
         progress.iter().all(|(title, cs, _)| {
             title.as_deref() == Some("Inspect workspace")
-                && cs.iter().all(|c| {
-                    c.args_summary
-                        .as_deref()
-                        .is_none_or(|s| !s.contains("abcdefgh12345678"))
-                        && c.summary
-                            .as_deref()
-                            .is_none_or(|s| !s.contains("abcdefgh12345678"))
-                })
+                && (cs
+                    .iter()
+                    .flat_map(|c| [&c.args_summary, &c.summary])
+                    .flatten())
+                .all(|shown| !shown.contains("abcdefgh12345678"))
         }),
         "all live progress updates must preserve title and redact secrets"
     );
@@ -2027,26 +2006,37 @@ return {
     let finished = host.finished_progress.lock().unwrap();
     assert_eq!(finished.len(), 1);
     assert_eq!(finished[0].0.as_deref(), Some("Inspect workspace"));
-    assert_eq!(finished[0].1.len(), 6);
-    assert_eq!(finished[0].2, 6);
+    assert_eq!((finished[0].1.len(), finished[0].2), (7, 7));
     assert!(!format!("{finished:?}").contains("goat-turn-"));
 
     let calls = &finished[0].1;
     let paths: Vec<&str> = calls.iter().map(|c| c.path.as_str()).collect();
-    assert!(paths.contains(&"goat.describe"), "{paths:?}");
-    assert!(paths.contains(&"thread.list"), "{paths:?}");
-    assert!(paths.contains(&"thread.read"), "{paths:?}");
-    assert!(paths.contains(&"memory.search"), "{paths:?}");
-    assert!(paths.contains(&"task.create"), "{paths:?}");
+    for path in [
+        "goat.describe",
+        "thread.list",
+        "thread.read",
+        "memory.search",
+        "task.create",
+        "secret.set",
+    ] {
+        assert!(paths.contains(&path), "{path} not in {paths:?}");
+    }
 
     for call in calls {
+        let told = format!("{call:?}");
+        assert!(!told.contains("abcdefgh12345678"), "leaked: {told}");
+        if call.path == "secret.set" {
+            assert!(
+                call.status != "completed" && call.args_summary.is_none(),
+                "{call:?}"
+            );
+            continue;
+        }
         assert_eq!(call.status, "completed", "{call:?}");
         assert!(call.duration_ms.is_some(), "{call:?}");
         if matches!(call.path.as_str(), "thread.read" | "memory.search") {
             assert_eq!(call.parallel, Some(true), "parallel flag missing: {call:?}");
         }
-        let told = format!("{call:?}");
-        assert!(!told.contains("abcdefgh12345678"), "leaked: {told}");
     }
 }
 

@@ -124,7 +124,7 @@ fn mk_opencodex(
     RuntimeProbeSnapshot {
         runtime: OPENCODEX_RUNTIME.to_string(),
         kind: FleetRuntimeKind::Opencodex,
-        open_codex_role: role,
+        open_codex_role: role.map(RoleRead::Role),
         current_version: Some(current.to_string()),
         available_version: Some(available.to_string()),
         selectable: true,
@@ -1170,8 +1170,14 @@ async fn fleet_apply_child_only_fails_closed_when_home_missing_or_outdated_and_a
     assert_eq!(res3.runtimes[0].status, FleetApplyItemStatus::Updated);
 }
 
+/// A machine whose OpenCodex says nothing may be that Home, or a Child at work: the sync names it, and no check reads it as idle.
 #[tokio::test]
 async fn opencodex_sync_missing_or_probe_failed_home_fails_closed_without_syncing_children() {
+    let quiet = RuntimeProbeSnapshot {
+        open_codex_role: Some(RoleRead::Silent),
+        ..mk_opencodex(None, "", "")
+    };
+    let quiet_box = mk_target("quiet-box", "quiet-box", "Quiet Box", false, &[]);
     let backend = Arc::new(MockFleetBackend::new(vec![
         MockTargetBehavior {
             target: mk_target("home-box", "home-box", "Home Box", false, &["home-box"]),
@@ -1180,26 +1186,20 @@ async fn opencodex_sync_missing_or_probe_failed_home_fails_closed_without_syncin
             probe_delay: None,
             hang_probe: false,
         },
+        machine(quiet_box, vec![], vec![quiet]),
         opencodex_child("2.98.0"),
     ]));
     let updater = FleetUpdater::new(backend.clone());
     let res = updater.opencodex_sync(None).await;
     assert_eq!(res.home_host, None);
-    assert!(
-        res.synced_hosts.is_empty(),
-        "Children must not sync without confirmed Home"
-    );
+    assert!(res.synced_hosts.is_empty(), "Children wait for their Home");
     assert_eq!(res.models_loaded, 0);
-    assert!(
-        backend.trace().is_empty(),
-        "sync_opencodex must never be called on Children when Home probe failed"
-    );
-    assert!(
-        res.failed_hosts
-            .iter()
-            .any(|f| f.host == "child-1" && f.role == Some(OpenCodexRole::Child))
-    );
-    assert!(res.failed_hosts.iter().any(|f| f.host == "home-box"));
+    assert!(backend.trace().is_empty(), "no Child was asked to sync");
+    let failed = |host, role| (res.failed_hosts.iter()).any(|f| f.host == host && f.role == role);
+    assert!(failed("child-1", Some(OpenCodexRole::Child)));
+    assert!(failed("home-box", None) && failed("quiet-box", None));
+    let check = updater.check(true, None).await;
+    assert!(check.errors.iter().any(|e| e.host == "quiet-box"));
 }
 
 #[tokio::test]
@@ -2385,28 +2385,25 @@ fn extract_version_text_strips_ansi_escape_codes() {
 }
 
 #[test]
-fn opencode_empty_exit_zero_surfaces_damaged_or_unsigned_diagnostic() {
+fn a_row_without_a_version_says_why() {
     let output = "CAND\topencode\tpath\t/Users/junny/.bun/bin/opencode\t/Users/junny/.bun/install/global/node_modules/opencode-ai/bin/opencode\t\n\
                   BUN\t/Users/junny/.bun/bin/opencode\t/Users/junny/.bun\t/Users/junny/.bun\t/Users/junny/.bun/bin/bun\t../install/global/node_modules/opencode-ai/bin/opencode\topencode-ai\n\
-                  VEMPTY\t/Users/junny/.bun/bin/opencode\n";
-    let facts = runtime_install::parse_probe(output);
-    let install = runtime_install::installs(&facts)
-        .into_iter()
-        .find(|r| r.runtime == "opencode")
-        .unwrap();
-    let snap = install_snapshot(
-        &install,
-        None,
-        Ok("1.0.2".into()),
-        true,
-        &RoleRead::Standalone,
-    );
-    assert!(!snap.selectable);
-    let reason = snap.reason.unwrap();
-    assert!(
-        reason.contains("empty version output") && reason.contains("damaged or unsigned"),
-        "{reason}"
-    );
+                  MISS\t/Users/junny/.bun/bin/opencode\t";
+    for (why, said) in [
+        ("empty", ["empty version output", "damaged or unsigned"]),
+        ("held", ["will not update it", runtime_install::MACOS_ASKS]),
+    ] {
+        let facts = runtime_install::parse_probe(&format!("{output}{why}\n"));
+        let install = runtime_install::installs(&facts)
+            .into_iter()
+            .find(|r| r.runtime == "opencode")
+            .unwrap();
+        let latest = Ok("1.0.2".into());
+        let snap = install_snapshot(&install, None, latest, true, &RoleRead::Standalone);
+        assert!(!snap.selectable);
+        let reason = snap.reason.unwrap();
+        assert!(said.iter().all(|part| reason.contains(part)), "{reason}");
+    }
 }
 
 #[test]
@@ -2417,7 +2414,7 @@ fn runs_ocx_recognizes_unix_and_windows_npm_cmd_shims() {
         command: cmd.into(),
         real: cmd.into(),
         version_text: "2.100.12".into(),
-        empty_version_exit_zero: false,
+        no_version: crate::service::runtime_install::NoVersion::Unsaid,
         kind: runtime_install::InstallKind::OpenCodexDesktop,
         shadowed: Vec::new(),
         first_on_path: true,
@@ -2681,14 +2678,14 @@ async fn legacy_opencodex_2_5_4_standalone_unblocks_while_linked_stays_child() {
          exit 1\n",
     );
     let (live, target) = runtime_backend(home.clone(), data, &bin);
+    let opencodex = async || {
+        let mut rows = live.probe_runtimes(&target).await.unwrap().into_iter();
+        rows.find(|r| r.runtime == OPENCODEX_RUNTIME).unwrap()
+    };
 
     // Clean legacy 2.5.4 with no Remote Link artifacts resolves to Standalone (not blocked by role).
-    let rows = live.probe_runtimes(&target).await.unwrap();
-    let row = rows
-        .iter()
-        .find(|r| r.runtime == OPENCODEX_RUNTIME)
-        .unwrap();
-    assert_eq!(row.open_codex_role, None);
+    let row = opencodex().await;
+    assert_eq!(row.open_codex_role, Some(RoleRead::Standalone));
     assert!(
         !row.reason
             .as_deref()
@@ -2704,21 +2701,19 @@ async fn legacy_opencodex_2_5_4_standalone_unblocks_while_linked_stays_child() {
         r#"{"runtimeRole":"client","client":{"link":{"id":"lnk_1"}}}"#,
     )
     .unwrap();
-    let rows_child = live.probe_runtimes(&target).await.unwrap();
-    let row_child = rows_child
-        .iter()
-        .find(|r| r.runtime == OPENCODEX_RUNTIME)
-        .unwrap();
-    assert_eq!(row_child.open_codex_role, Some(OpenCodexRole::Child));
+    let row_child = opencodex().await;
+    assert_eq!(
+        row_child.open_codex_role,
+        Some(RoleRead::Role(OpenCodexRole::Child))
+    );
 
     // If ~/.opencodex/config.json is corrupt, fail closed (Unknown role).
     std::fs::write(home.join(".opencodex/config.json"), "{broken json").unwrap();
-    let rows_corrupt = live.probe_runtimes(&target).await.unwrap();
-    let row_corrupt = rows_corrupt
-        .iter()
-        .find(|r| r.runtime == OPENCODEX_RUNTIME)
-        .unwrap();
-    assert_eq!(row_corrupt.open_codex_role, None);
+    let row_corrupt = opencodex().await;
+    assert!(matches!(
+        row_corrupt.open_codex_role,
+        Some(RoleRead::Unknown(_))
+    ));
     assert!(
         row_corrupt
             .reason
@@ -3139,14 +3134,13 @@ fn ssh_host_alias_validation_rejects_at_sign_option_and_unicode_whitespace() {
 fn fleet_ssh_runtime_command_enforces_probe_floor_host_key_checking_and_env_scrub() {
     let live = LiveFleetBackend::new("local", "0.1.0", None, Arc::new(Vec::new));
     let remote = mk_target("peer", "user@peer-box", "Peer", false, &[]);
-    let cmd = live
-        .runtime_command(&remote, "echo ok")
-        .expect("valid remote ssh target");
-    let args: Vec<String> = cmd
-        .as_std()
-        .get_args()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
+    let cmd = live.reading_command(&remote, "echo ok", Duration::from_secs(45));
+    let cmd = cmd.expect("valid remote ssh target");
+    let args = cmd.as_std().get_args();
+    let args: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
+    // Nobody ends a script there when ssh stops here.
+    let script = args.last().unwrap();
+    assert!(script.contains("\ngoat_within 47 goat_main\n"), "{script}");
     for floor_arg in crate::ssh::host_key::PROBE_FLOOR {
         assert!(
             args.iter().any(|a| a == floor_arg),

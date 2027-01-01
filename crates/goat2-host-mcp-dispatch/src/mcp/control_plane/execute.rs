@@ -2,24 +2,37 @@
 
 use futures_util::future::join_all;
 use goat2_contracts::{
-    ActionStep, BotId, ClientFrame, ControlAction, ControlFrame, ControlRiskClass, HostSettings,
-    MachineRef, ProviderAccountEdit, ProviderConfigPatch, ProviderInstanceId, SettingUpdate,
-    ThreadId,
+    ActionStep, BotId, ClientFrame, ControlAction, ControlFrame, HostSettings, ListedFrame,
+    MachineRef, ManagedSecretEntry, ProviderAccountEdit, ProviderConfigPatch, ProviderInstanceId,
+    SettingUpdate, SshConnectOutcome, SshConnectResult, ThreadId, VaultAgentAccessPolicy,
+    VaultItemKind,
 };
 use serde_json::{Map, Value, json};
 
-use super::approval::{Approvals, Kept};
+use super::Refused;
+use super::approval::{Kept, Running};
 use super::receipts::{self, Receipt, ReceiptStep, StepState};
+use super::receipts_unavailable;
 use super::resolve::Resolved;
-use super::review::{private_value, settings_of, shown_value};
-use super::{Refused, receipts_unavailable};
-use crate::api::{ErrorCode, SurfaceError, SurfaceResult, WsHost};
-use crate::control::settings as rules;
+use super::review::shown_value;
+use crate::api::{ErrorCode, SurfaceError, SurfaceResult};
+use crate::control::settings::{self as rules, settings_of};
 use crate::control::{accounts, machine as machines, remote_settings};
 use crate::core::Host;
+use crate::mcp::refusal;
 use crate::providers::account_moves::default_account;
 
-pub(super) fn new_receipt(resolved: &Resolved, run_id: String, thread_id: String) -> Receipt {
+pub(super) fn new_receipt(
+    host: &Host,
+    resolved: &Resolved,
+    run_id: String,
+    thread_id: String,
+) -> Receipt {
+    let after = |step: &ActionStep| {
+        let mut after = step.action.after();
+        crate::control::redact_host_value(host, &mut after);
+        after
+    };
     let steps = resolved.plan.steps().iter().zip(&resolved.risks);
     Receipt {
         run_id,
@@ -32,7 +45,7 @@ pub(super) fn new_receipt(resolved: &Resolved, run_id: String, thread_id: String
                 control: class.control.id.to_owned(),
                 machine: resolved.machine(step).cloned(),
                 state: StepState::NotRun,
-                after: step.action.after(),
+                after: after(step),
                 before: None,
                 result: None,
                 reason: None,
@@ -54,22 +67,26 @@ pub(super) struct Finished {
 
 /// Sends the steps batch by batch and stops at the first one that fails. The caller holds no lock of the thread: a step
 /// takes the command lock, and Stop takes the two the other way round. stop is asked before each batch.
-pub(super) async fn run_steps(
+pub(super) async fn run_steps<F, Fut>(
     host: &Host,
-    approvals: &Approvals,
+    running: &Running,
     resolved: &Resolved,
     order: &[Vec<usize>],
     mut receipt: Receipt,
-    stop: impl Fn() -> Option<SurfaceError>,
-) -> Finished {
+    mut stop: F,
+) -> Finished
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Option<SurfaceError>>,
+{
     let store = receipts::store(host);
-    let _running = approvals.mark_running(&receipt.run_id);
+    let approvals = &running.approvals;
     // Every attempt is its own set of commands, so the host never answers one with the failure of another.
     let attempt = receipt.approval_id.clone().unwrap_or_default();
     let mut error: Option<SurfaceError> = None;
     let mut saved = true;
     for batch in order {
-        if let Some(stopped) = stop() {
+        if let Some(stopped) = stop().await {
             error = Some(stopped);
             break;
         }
@@ -87,23 +104,26 @@ pub(super) async fn run_steps(
         let sent = batch.iter().map(|index| {
             let step = &resolved.plan.steps()[*index];
             let key = crate::util::stable_id(&[&receipt.run_id, &attempt, &step.id]);
-            let routine = resolved.risks[*index].risk == ControlRiskClass::R0Routine;
-            apply(
-                host,
-                resolved.machine(step),
-                step,
-                routine,
-                format!("mcp_{key}"),
-            )
+            apply(host, resolved.machine(step), step, format!("mcp_{key}"))
         });
         for (index, outcome) in batch.iter().zip(join_all(sent).await) {
             let step = &mut receipt.steps[*index];
             step.state = outcome.state;
-            step.before = outcome.before;
-            step.result = outcome.result;
+            let shown = |value: &Option<Value>| {
+                let value = value.clone();
+                value.map(|value| rules::shown_setting(host, &step.control, value))
+            };
+            let (before, result) = (shown(&outcome.before), shown(&outcome.result));
+            let is_hidden = before != outcome.before || result != outcome.result;
+            let raw = (outcome.before.zip(outcome.result)).filter(|_| is_hidden);
+            let raw = raw.map(|(before, left)| Kept { before, left });
+            (step.before, step.result) = (before, result);
             step.reason = outcome.error.as_ref().map(|error| error.reason.clone());
-            if let Some(kept) = outcome.kept {
+            if let Some(kept) = outcome.kept.or(raw) {
                 approvals.keep(&receipt.run_id, &step.id, kept);
+            }
+            if let Some(answer) = outcome.answer {
+                approvals.hold_answer(&receipt.run_id, &step.id, answer);
             }
             if let Some(failed) = outcome.error {
                 error.get_or_insert(failed);
@@ -127,6 +147,8 @@ struct Outcome {
     result: Option<Value>,
     /// What only the person may see. It stays in memory, for the person's own Undo.
     kept: Option<Kept>,
+    /// What an action answered. The calling run sees it once.
+    answer: Option<Value>,
     error: Option<SurfaceError>,
 }
 
@@ -137,6 +159,7 @@ impl Outcome {
             before: None,
             result: None,
             kept: None,
+            answer: None,
             error: None,
         }
     }
@@ -167,35 +190,16 @@ impl Outcome {
     }
 }
 
-async fn send(
-    host: &Host,
-    machine: Option<&MachineRef>,
-    frame: ClientFrame,
-) -> Result<(), SurfaceResult> {
-    match machine {
-        Some(machine) => Box::pin(remote_settings::call_remote(host, machine, frame))
-            .await
-            .map(drop),
-        None => WsHost::command(host, frame)
-            .await
-            .map(drop)
-            .map_err(|error| crate::control::command_error_to_surface(host, error)),
-    }
-}
-
 async fn apply(
     host: &Host,
     machine: Option<&MachineRef>,
     step: &ActionStep,
-    routine: bool,
     key: String,
 ) -> Outcome {
     let req_id = "mcp".to_owned();
     let client_request_id = key;
     match &step.action {
-        ControlAction::UpdateSetting(update) => {
-            set(host, machine, update, routine, client_request_id).await
-        }
+        ControlAction::UpdateSetting(update) => set(host, machine, update, client_request_id).await,
         ControlAction::SetDefaultAccount {
             driver,
             instance_id,
@@ -245,8 +249,17 @@ async fn apply(
                 create_only: true,
                 machine: None,
             };
-            Outcome::of(send(host, machine, frame).await)
+            Outcome::of(rules::send(host, machine, frame).await.map(drop))
         }
+        ControlAction::InvokeControlFrame {
+            frame: ControlFrame::Listed(listed),
+        } => match invoke(host, machine, listed, &client_request_id).await {
+            Ok(answer) => Outcome {
+                answer: Some(shown_answer(host, answer)),
+                ..Outcome::new(StepState::Applied)
+            },
+            Err(refused) => Outcome::failed(None, refused),
+        },
         ControlAction::InvokeControlFrame { frame } => {
             let frame = match frame {
                 ControlFrame::SetMachineEnabled { node_id, enabled } => {
@@ -295,8 +308,9 @@ async fn apply(
                     thread_id: ThreadId::new(thread_id.as_str()),
                     machine: None,
                 },
+                ControlFrame::Listed(_) => unreachable!("sent above"),
             };
-            Outcome::of(send(host, machine, frame).await)
+            Outcome::of(rules::send(host, machine, frame).await.map(drop))
         }
     }
 }
@@ -318,12 +332,113 @@ async fn driver_of(
     })
 }
 
-/// Changes one setting. The value before and the value read back go to the receipt only for settings agents may read.
+async fn invoke(
+    host: &Host,
+    machine: Option<&MachineRef>,
+    listed: &ListedFrame,
+    key: &str,
+) -> Result<Value, SurfaceResult> {
+    let frame =
+        |key: &str| (listed.to_frame(key)).map_err(|error| super::invalid(error.to_string()));
+    let first = frame(key).map_err(|refused| *refused)?;
+    if let ClientFrame::RotateSecret { id, .. } | ClientFrame::RevokeSecret { id, .. } = &first {
+        check_secret(host, id, format!("{key}_kind")).await?;
+    }
+    let answer = rules::send(host, machine, first).await?;
+    if listed.id() != "ssh_connect" {
+        return Ok(answer);
+    }
+    let mut result = ssh_result(answer).map_err(|refused| *refused)?;
+    // Only a host nobody connected to before asks this. A key that changed is a failure.
+    if result.outcome == SshConnectOutcome::NeedsTrust {
+        let mut again = frame(&format!("{key}_trust")).map_err(|refused| *refused)?;
+        let first_review = result.trust_token.take();
+        if let ClientFrame::SshConnect { trust_token, .. } = &mut again {
+            trust_token.clone_from(&first_review);
+        }
+        let answer = rules::send(host, None, again).await;
+        let withdraw = |token: &String| host.ssh_connector().withdraw_review(token);
+        first_review.iter().for_each(withdraw);
+        result = ssh_result(answer?).map_err(|refused| *refused)?;
+        result.trust_token.iter().for_each(withdraw);
+    }
+    let is_linked = result.outcome == SshConnectOutcome::Connected;
+    let view = crate::mcp::ssh_connect::agent_view(result);
+    if is_linked {
+        return Ok(json!({ "sshConnect": view }));
+    }
+    Err(SurfaceResult::err(
+        ErrorCode::FailedPrecondition,
+        "ssh_connect_failed",
+        format!("The machine was not linked: {view}"),
+        false,
+    ))
+}
+
+fn ssh_result(answer: Value) -> Result<SshConnectResult, Refused> {
+    serde_json::from_value(answer["sshConnect"].clone()).map_err(|_| {
+        Box::new(SurfaceResult::err(
+            ErrorCode::UnknownOutcome,
+            "unknown_outcome",
+            "Linking the machine gave no result. Look at machine.list before trying again.",
+            false,
+        ))
+    })
+}
+
+/// An agent changes only plain values: never a login, a card or a code generator, and never what its owner shares with
+/// no agent.
+async fn check_secret(host: &Host, id: &str, key: String) -> Result<(), SurfaceResult> {
+    let list = ClientFrame::ListSecrets {
+        req_id: "mcp".to_owned(),
+        client_request_id: key,
+        machine: None,
+    };
+    let listed = rules::send(host, None, list).await?;
+    let entries: Vec<ManagedSecretEntry> =
+        serde_json::from_value(listed["secrets"].clone()).unwrap_or_default();
+    let Some(entry) = entries.into_iter().find(|entry| entry.id == id) else {
+        return Err(refusal::not_found(
+            "secret_not_found",
+            "There is no such saved secret.",
+        ));
+    };
+    let item = entry.vault.unwrap_or_default();
+    if item.agent_access == Some(VaultAgentAccessPolicy::NeverShare) {
+        return Err(refusal::denied(
+            "secret_never_shared",
+            "The owner shares this Vault item with no agent. Nothing changed.",
+        ));
+    }
+    match item.item_kind {
+        None | Some(VaultItemKind::Secret | VaultItemKind::ApiKey) => Ok(()),
+        Some(_) => Err(refusal::denied(
+            "not_allowed",
+            "Only a person changes a login, a card or a code generator. Nothing changed.",
+        )),
+    }
+}
+
+/// The answer without saved secrets. An invite or a new client token stays, because it exists only here.
+fn shown_answer(host: &Host, mut answer: Value) -> Value {
+    let once = ["/phoneInvite", "/machineInvite", "/fleetRouting/token"];
+    let once = once.map(|path| (path, answer.pointer_mut(path).map(Value::take)));
+    if let Some(server) = answer.get_mut("mcpServer") {
+        *server = goat2_contracts::mask_mcp_server(server.take());
+    }
+    crate::control::redact_host_value(host, &mut answer);
+    for (path, value) in once {
+        if let (Some(value), Some(slot)) = (value, answer.pointer_mut(path)) {
+            *slot = value;
+        }
+    }
+    answer
+}
+
 async fn set(
     host: &Host,
     machine: Option<&MachineRef>,
     update: &SettingUpdate,
-    routine: bool,
     key: String,
 ) -> Outcome {
     let (name, value) = (update.key(), update.value());
@@ -339,35 +454,14 @@ async fn set(
             ..Outcome::new(StepState::Unchanged)
         };
     }
-    let frame = match frame_for(update, routine, key) {
-        Ok(frame) => frame,
-        Err(refused) => return Outcome::failed(before, *refused),
-    };
-    if let Err(refused) = send(host, machine, frame).await {
+    let patch = Map::from_iter([(name.to_owned(), value.clone())]);
+    if let Err(refused) = rules::apply(host, machine, &key, &patch).await {
         return Outcome::failed(before, refused);
     }
     let now = settings_of(host, machine).await.ok();
-    let kept = || {
-        Some(Kept {
-            before: private_value(&settings, name)?,
-            left: private_value(now.as_ref()?, name)?,
-        })
-    };
     Outcome {
-        result: (now.as_ref()).and_then(|now| shown_value(now, name, Some(value))),
-        kept: if before.is_none() { kept() } else { None },
+        result: now.and_then(|now| shown_value(&now, name, Some(value))),
         before,
         ..Outcome::new(StepState::Applied)
     }
-}
-
-fn frame_for(update: &SettingUpdate, routine: bool, key: String) -> Result<ClientFrame, Refused> {
-    let patch = Map::from_iter([(update.key().to_owned(), update.value().clone())]);
-    let frame = if routine && rules::is_agent_writable(update.key()) {
-        rules::build_update_frame("mcp".to_owned(), key, &patch)
-    } else {
-        // A person approved it, or its safe direction is routine, such as finalConfirm on.
-        rules::build_human_update_frame("mcp".to_owned(), key, &patch)
-    };
-    frame.map_err(|error| Box::new((*error).into()))
 }

@@ -231,11 +231,21 @@ switch ($cpu) { 'AMD64' { $arch = 'x64' } 'ARM64' { $arch = 'arm64' } default { 
 $speechServerPieces = @('speech-engine/contract.json', 'speech-engine/transcribe.dll')
 if ($arch -eq 'x64') { $windowsServerPieces += $speechServerPieces }
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+function Enter-PrefixLock {
+  $until = [DateTime]::UtcNow.AddSeconds(60)
+  while ($true) {
+    $file = [IO.File]::Open((Join-Path $Prefix 'update.lock'), 'OpenOrCreate', 'ReadWrite', 'ReadWrite, Delete')
+    try { $file.Lock(0, [long]::MaxValue); return $file } catch { $file.Dispose() }
+    if ([DateTime]::UtcNow -gt $until) { Fail 'another update is running; try again when it ends' }
+    Start-Sleep -Milliseconds 200
+  }
+}
 $versions = Join-Path $Prefix 'versions'
 # Folders are made through .NET: -Path treats [ and ] in a user path as wildcards.
 [IO.Directory]::CreateDirectory($versions) | Out-Null
 $work = Join-Path $versions ('.i-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 [IO.Directory]::CreateDirectory($work) | Out-Null
+$prefixLock = $null
 try {
   if (-not ($Archive -or $Binary)) {
     if ($BaseUrl) {
@@ -372,6 +382,9 @@ try {
     # The archive folder is the version: hc and the Pen 2 node sit beside goat2-host.exe, where it looks for them.
     Get-ChildItem -LiteralPath $root -Force | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $stage -Recurse -Force }
   } else { Copy-Item -LiteralPath $built -Destination (Join-Path $stage 'goat2-host.exe') }
+  # An update removes old versions that nothing names, so this waits for it and keeps the next one out until the launchers
+  # name this version (crates/goat2-host-service/src/update/activation.rs).
+  $prefixLock = Enter-PrefixLock
   $target = Join-Path $versions $Version
   if (Test-Path -LiteralPath $target) {
     if ($Archive) {
@@ -453,6 +466,8 @@ try {
       } finally { if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Force } }
     }
   }
+  # The service command below takes the same lock.
+  $prefixLock.Dispose()
   # The user Path is read and written raw: [Environment]::GetEnvironmentVariable expands %VAR% entries and
   # SetEnvironmentVariable writes REG_SZ, which froze every %USERPROFILE%-style entry. A REG_EXPAND_SZ value
   # (the default for a new one) stays REG_EXPAND_SZ and a REG_SZ value stays REG_SZ.
@@ -589,4 +604,7 @@ try {
       Write-Host 'After installing Pen 2, run: goat2-pen join <code>'
     }
   }
-} finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+} finally {
+  if ($prefixLock) { $prefixLock.Dispose() }
+  Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+}

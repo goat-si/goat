@@ -476,7 +476,9 @@ fn ocx_home() -> RuntimeProbeSnapshot {
     RuntimeProbeSnapshot {
         runtime: "opencodex".into(),
         kind: FleetRuntimeKind::Opencodex,
-        open_codex_role: Some(OpenCodexRole::Home),
+        open_codex_role: Some(crate::service::fleet_updater::RoleRead::Role(
+            OpenCodexRole::Home,
+        )),
         current_version: Some("0.1.0".into()),
         available_version: Some("0.2.0".into()),
         selectable: true,

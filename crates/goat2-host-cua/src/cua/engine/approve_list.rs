@@ -216,6 +216,66 @@ impl CuaAppEngine {
         ))
     }
 
+    /// Refuses a frame window that no longer shows the app it was bound as, and keeps reads inside it.
+    #[allow(
+        clippy::result_large_err,
+        reason = "AppError is the crate-wide CUA error type"
+    )]
+    pub(super) fn check_frame_window(bound: &mut BoundWindow) -> Result<(), AppError> {
+        if !cfg!(windows) {
+            return Ok(());
+        }
+        let now = crate::cua::windows_hosted::resolve_hosted_window(bound.pid, bound.window_id);
+        bound.pinned |= now.is_some();
+        let app = bound.bundle_id.as_deref().unwrap_or(&bound.app_id);
+        if crate::cua::windows_hosted::binding_holds(app, now.as_ref()) {
+            return Ok(());
+        }
+        Err(not_sent(
+            "stale_reference",
+            "This window no longer shows the app it was bound as.",
+            "Restore the window if it is minimized. Otherwise call screen.discover() and bind it again.",
+        ))
+    }
+
+    /// Whether the thread's binding of this window still shows its app. Another conversation may have
+    /// bound the window again since, for the app that took it over.
+    pub(super) fn window_still_bound(
+        inner: &mut Inner,
+        thread: &ThreadId,
+        pid: Option<u32>,
+        window_id: u64,
+    ) -> bool {
+        let mut bound = inner
+            .bound
+            .iter_mut()
+            .filter(|((owner, _), bound)| {
+                owner == thread
+                    && bound.window_id == window_id
+                    && u32::try_from(bound.pid).ok() == pid
+            })
+            .map(|(_, bound)| bound)
+            .peekable();
+        bound.peek().is_none() || bound.any(|bound| Self::check_frame_window(bound).is_ok())
+    }
+
+    /// Admits one window of the shared frame host to the driver's manifest.
+    pub(super) async fn admit_frame_window(
+        &self,
+        inner: &mut Inner,
+        ctx: &AppCallCtx,
+        window: &str,
+        app_id: &str,
+    ) -> Result<(), AppError> {
+        crate::cua::windows_hosted::remember_frame_window(window, app_id);
+        if let Some((pid, window_id)) = crate::cua::manifest::parse_window_grant_key(window) {
+            self.drop_live_targets_of_other_apps(pid, window_id, app_id);
+        }
+        on_heap(|| self.driver_for_thread(inner, Some(window), Some(&ctx.thread), ctx.deadline))
+            .await?;
+        Ok(())
+    }
+
     pub(super) fn bound_key(ctx: &AppCallCtx) -> Option<(ThreadId, String)> {
         let id = ctx.target_ref.as_ref()?.get("id")?.as_str()?;
         Some((ctx.thread.clone(), id.to_owned()))
@@ -302,6 +362,7 @@ impl CuaAppEngine {
         let Some(bound) = inner.bound.get_mut(&key) else {
             return Err(stale(&inner.stale_targets));
         };
+        Self::check_frame_window(bound)?;
         if let Some(target_ref) = &ctx.target_ref
             && incoming_gen.is_none_or(|g| g >= bound.epoch)
         {

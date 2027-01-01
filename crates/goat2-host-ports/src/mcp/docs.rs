@@ -278,9 +278,9 @@ Agents can inspect host runtime characteristics, usage aggregates, and allowlist
 
 ## Host Settings and Global Instructions
 
-- `environment.settings_read`: Reads allowlisted non-secret host settings and reports which keys agents may modify versus person-only keys.
+- `environment.settings_read`: Reads host settings and reports which keys are a person's choice. Saved secrets are never shown.
 - `environment.settings_update`: Applies allowlisted settings patches with `clientRequestId` and `settings.write` authorization.
-- `control.find`, `control.plan`, `control.run`, `control.status`, `control.undo`: Find a setting or action with its risk, preview a plan, apply it on one or more machines, read what a run did, and build its reverse. For anything above routine, GOAT asks the person on one approval card and applies the plan when they approve.
+- `control.find`, `control.plan`, `control.run`, `control.status`, `control.undo`: Find a setting or action with its risk, preview a plan, apply it on one or more machines, read what a run did, and build its reverse. In full access a plan runs directly, except vaultFenceEnabled and identity_set. In other modes GOAT asks the person about anything above routine on one approval card and applies the plan when they approve.
 - **Global Instructions (`MEMORY.md`)**: Standing rules applied across all standard bots and threads live in `MEMORY.md` (not in `HostSettings`), editable in **Settings → General → Global Instructions** or by agents via `memory.remember` (`scope: "global"`) and `memory.edit` (`path: "MEMORY.md"`). See `bundled/global-instructions.md`.
 
 ## Usage Accounting

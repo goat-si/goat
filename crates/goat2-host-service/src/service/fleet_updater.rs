@@ -158,7 +158,7 @@ pub struct ServerProbeSnapshot {
 pub struct RuntimeProbeSnapshot {
     pub runtime: String,
     pub kind: FleetRuntimeKind,
-    pub open_codex_role: Option<OpenCodexRole>,
+    pub open_codex_role: Option<RoleRead>,
     pub current_version: Option<String>,
     pub available_version: Option<String>,
     pub selectable: bool,
@@ -602,6 +602,14 @@ pub(super) async fn probe_single_target(
         match runtime_res {
             Ok(snaps) => {
                 for snap in snaps {
+                    // A Home that updates itself must not read this machine as an idle one.
+                    if snap.open_codex_role == Some(RoleRead::Silent) {
+                        errors.push(FleetHostError {
+                            host: target.host.clone(),
+                            error: SILENT_OPENCODEX.to_owned(),
+                            reason: None,
+                        });
+                    }
                     runtimes.push(build_runtime_entry(target, snap));
                 }
             }
