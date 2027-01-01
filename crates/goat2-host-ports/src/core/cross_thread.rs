@@ -40,8 +40,8 @@ pub fn runtime_mode_rank_known(mode: &RuntimeMode) -> Option<u8> {
     }
 }
 
-/// v1 exceededDispatchModeLimit (runtime mode; GOAT 2 threads have no interaction mode yet). Fails closed: an unknown
-/// mode on either side counts as exceeding, so it never lets an agent answer for the person.
+/// v1 exceededDispatchModeLimit, for the runtime mode only. Fails closed: an unknown mode on either side counts as
+/// exceeding, so it never lets an agent answer for the person.
 pub fn runtime_mode_exceeds(limit: &RuntimeMode, mode: &RuntimeMode) -> bool {
     match (
         runtime_mode_rank_known(limit),
