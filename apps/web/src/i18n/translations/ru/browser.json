@@ -102,6 +102,7 @@
   "browser.recordingSaved": "Запись сохранена",
   "browser.remote.addressAria": "URL на {machine}",
   "browser.remote.addressPlaceholder": "Открыть URL на {machine}…",
+  "browser.remote.addressRefused": "Введите веб-адрес или поисковый запрос. Файлы, скрипты и адреса с паролем не открываются и не ищутся.",
   "browser.remote.anotherViewer": "Управляется другим зрителем",
   "browser.remote.back": "Назад",
   "browser.remote.captureFailed": "Не удалось захватить вкладку на {machine}",

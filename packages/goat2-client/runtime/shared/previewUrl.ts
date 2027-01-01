@@ -38,6 +38,20 @@ export const KNOWN_NON_WEB_SCHEMES: ReadonlySet<string> = new Set([
   "wss:",
 ]);
 
+const SEARCH_OPERATOR_PATTERN = /^(?:site|inurl|intitle|intext|filetype):/i;
+/** user:password@host. The password may hold spaces, which keeps the text from being read as an address. */
+const TYPED_PASSWORD_PATTERN = /^[^\s/?#@:]+:\S.*@[^\s@/?#]+(?:[/?#].*)?$/s;
+
+/** A local file, a script, page content or an address with a password. A search engine must never get it. */
+export function isPrivateAddressText(text: string): boolean {
+  const start = text.replace(/^[\p{C}\s]+/u, "");
+  const protocol = previewUrlProtocol(start);
+  if (protocol === "file:" || protocol === "javascript:" || /^[a-z]:[\\/]/i.test(start)) return true;
+  // "data: science" is a search. Without the space it is a data URL.
+  if (protocol !== undefined && KNOWN_NON_WEB_SCHEMES.has(protocol) && /^[^:]+:\S/.test(start)) return true;
+  return !SEARCH_OPERATOR_PATTERN.test(start) && TYPED_PASSWORD_PATTERN.test(start);
+}
+
 export interface PreviewUrlErrorFields {
   readonly inputLength: number;
   readonly reason: "empty" | "parse" | "unsupported-protocol";

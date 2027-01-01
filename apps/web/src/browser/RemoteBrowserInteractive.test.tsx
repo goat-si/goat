@@ -244,7 +244,10 @@ describe("interactive RemoteBrowserLiveView (remote + hosted)", () => {
 
     // Open a URL from browser:new.
     const addressInput = container.querySelector<HTMLInputElement>("[data-remote-browser-address-input]")!;
-    await submitAddress(addressInput, "https://github.com");
+    // A password is neither searched for nor sent along with its address.
+    await submitAddress(addressInput, "user:pa ss@github.com");
+    expect(fake.navigateCalls).toEqual([]);
+    await submitAddress(addressInput, "https://user:pass@github.com");
     expect(fake.navigateCalls[0]).toMatchObject({ threadId: "t-h", url: "https://github.com/" });
     expect(fake.navigateCalls[0]).not.toHaveProperty("machine");
 

@@ -3,6 +3,7 @@ import { normalizeBlockedBrowserHost } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 
 import {
+  isPrivateAddressText,
   KNOWN_NON_WEB_SCHEMES,
   normalizeWebPreviewUrl,
   previewUrlErrorMessage,
@@ -141,6 +142,9 @@ export function resolveAddressBarInput(
         return normalizePreviewUrl(trimmed);
       } catch {}
     }
+  }
+  if (isPrivateAddressText(trimmed)) {
+    throw new PreviewUrlNormalizationError({ inputLength: rawInput.length, reason: "unsupported-protocol" });
   }
   return stripPreviewUrlUserinfo(fillSearchUrlTemplate(searchUrlTemplate, trimmed));
 }

@@ -15,7 +15,9 @@ import { Button } from "../components/ui/button";
 import { RefreshIcon } from "../components/ui/refresh-icon";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { BrowserEnginePill } from "./BrowserEnginePill";
+import { SiteAddress } from "./SiteAddress.tsx";
 import type { BrowserEngineInfo } from "./browserEngineChoice";
+import { cn } from "../lib/utils";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 
@@ -76,6 +78,8 @@ export function RemoteBrowserToolbar({
 }: RemoteBrowserToolbarProps) {
   const t = useWebT();
   const imeForm = useImeSafeFormProps();
+  // An input always shows the start of its text, so the address of the page is drawn over it until the person edits it.
+  const drawnAddress = storedUrl && displayedAddress === storedUrl ? storedUrl : null;
 
   return (
     <>
@@ -194,8 +198,16 @@ export function RemoteBrowserToolbar({
                   ev.currentTarget.blur();
                 }
               }}
-              className="h-7 w-full min-w-0 rounded-md border border-border/70 bg-muted/40 pl-7 pr-2 text-xs text-foreground placeholder:text-placeholder focus:border-ring focus:bg-background focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+              className={cn(
+                "peer h-7 w-full min-w-0 rounded-md border border-border/70 bg-muted/40 pl-7 pr-2 text-xs text-foreground placeholder:text-placeholder focus:border-ring focus:bg-background focus:outline-none disabled:cursor-not-allowed disabled:opacity-50",
+                drawnAddress && "not-focus:text-transparent",
+              )}
             />
+            {drawnAddress ? (
+              <span aria-hidden="true" data-remote-browser-address="" className="pointer-events-none absolute inset-x-2 left-7 text-xs text-foreground peer-focus:hidden">
+                <SiteAddress address={drawnAddress} />
+              </span>
+            ) : null}
           </div>
         </form>
 

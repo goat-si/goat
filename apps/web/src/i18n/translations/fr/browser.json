@@ -102,6 +102,7 @@
   "browser.recordingSaved": "Enregistrement sauvegardé",
   "browser.remote.addressAria": "URL sur {machine}",
   "browser.remote.addressPlaceholder": "Ouvrir une URL sur {machine}…",
+  "browser.remote.addressRefused": "Saisissez une adresse web ou une recherche. Les fichiers, les scripts et les adresses avec mot de passe ne sont ni ouverts ni recherchés.",
   "browser.remote.anotherViewer": "Contrôlé par un autre observateur",
   "browser.remote.back": "Précédent",
   "browser.remote.captureFailed": "Impossible de capturer l’onglet sur {machine}",

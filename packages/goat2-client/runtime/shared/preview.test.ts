@@ -103,6 +103,20 @@ describe("resolveAddressBarInput", () => {
     expect(resolveAddressBarInput("devbox:8080")).toBe("https://devbox:8080/");
   });
 
+  it("never sends a password, a local file, a script or page content to a search engine", () => {
+    for (const input of [
+      "user:pa ss@example.com", "user:p@ss word@example.com/a b", "https:user:pa ss@example.com",
+      "file:/etc/my file.txt", "file: /etc/passwd", "C:\\Users\\me\\tax return.pdf",
+      "javascript:alert('a b')", "JavaScript: alert(1)", "\u200bjavascript:alert(1)",
+      "data:text/html,<b>a b</b>", "view-source:https://example.com/a b", "mailto:alice@example.com hello",
+    ]) expect(() => resolveAddressBarInput(input), input).toThrow(PreviewUrlNormalizationError);
+    for (const input of ["data: science", "note: mail bob@example.com", "site:example.com bob@example.com", "alice@intranet", "c: programming"]) {
+      expect(resolveAddressBarInput(input), input).toBe("https://duckduckgo.com/?q=" + encodeURIComponent(input));
+    }
+    expect(resolveAddressBarInput("https://user:pa ss@example.com/a")).toBe("https://example.com/a");
+    expect(resolveAddressBarInput("alice@example.com")).toBe("https://example.com/");
+  });
+
   it("searches with the given template and still opens addresses directly", () => {
     const google = resolveSearchUrlTemplate({
       browserSearchEngine: "google",

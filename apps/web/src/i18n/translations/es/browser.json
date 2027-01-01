@@ -102,6 +102,7 @@
   "browser.recordingSaved": "Grabación guardada",
   "browser.remote.addressAria": "URL en {machine}",
   "browser.remote.addressPlaceholder": "Abrir una URL en {machine}…",
+  "browser.remote.addressRefused": "Introduce una dirección web o una búsqueda. Los archivos, los scripts y las direcciones con contraseña no se abren ni se buscan.",
   "browser.remote.anotherViewer": "Controlado por otro visor",
   "browser.remote.back": "Atrás",
   "browser.remote.captureFailed": "No se pudo capturar la pestaña en {machine}",

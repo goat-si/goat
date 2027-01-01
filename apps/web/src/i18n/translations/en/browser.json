@@ -102,6 +102,7 @@
   "browser.recordingSaved": "Recording saved",
   "browser.remote.addressAria": "URL on {machine}",
   "browser.remote.addressPlaceholder": "Open a URL on {machine}…",
+  "browser.remote.addressRefused": "Enter a web address or a search. Files, scripts and addresses with a password are not opened or searched.",
   "browser.remote.anotherViewer": "Controlled by another viewer",
   "browser.remote.back": "Back",
   "browser.remote.captureFailed": "Could not capture the tab on {machine}",

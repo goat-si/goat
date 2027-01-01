@@ -102,6 +102,7 @@
   "browser.recordingSaved": "录制已保存",
   "browser.remote.addressAria": "{machine} 上的 URL",
   "browser.remote.addressPlaceholder": "在 {machine} 上打开 URL…",
+  "browser.remote.addressRefused": "请输入网址或搜索内容。文件、脚本和包含密码的地址不会被打开或搜索。",
   "browser.remote.anotherViewer": "正由其他查看者控制",
   "browser.remote.back": "后退",
   "browser.remote.captureFailed": "无法捕获 {machine} 上的标签页",
