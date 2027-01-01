@@ -264,3 +264,17 @@ Stacked on `b9a1be582fe`.
   was made, and the path moved to it) and in Project overview, the skill sheet and New page. Custom snooze was only rendered headless.
 - NOT RUN: the iOS tests that need the Rust library (no macOS build of it here, and no change near them), `Build26NewTaskListInboxTests`, an Android
   emulator, and a live look at linked pull requests, the filter search, the diff comment sheet and Choose photo.
+
+## Touch targets on iOS: measured, no change
+The expanded audit listed small touch targets on iOS as P1 (T1, T2, T3, T7, T9, T10). It had read the code and nothing was run. A temporary probe page on
+the iOS Simulator (iOS 27.3), driven with real taps on `dc142678a6d`, does not support it:
+- A 20pt high text button with no frame takes taps up to 26pt above and below its center, and misses at 30pt. So does one with a 44pt frame inside or
+  outside. iOS adds this margin itself, so T1, T2, T3 and most of T7 already have more than 44pt.
+- The margin is lost where something else takes the tap. A 22pt button on a tappable card misses at 16pt, and the card opens. With its content shape
+  grown by 11pt it takes that tap.
+- The places where that can happen were read one by one. The badges in a thread row, Retry on a pending draft and the clear buttons of search fields
+  already have a larger shape or frame.
+- The X on an attachment (T10) is small on purpose on both platforms. A 44pt one covered the center of the tile and removed a photo on a real device.
+- A click test on macOS gave the opposite result for the same views. Hit testing for iOS has to be checked on iOS.
+- Not checked: a finger on a real device, and the frames that VoiceOver and Voice Control use, which stay small for the plain text buttons.
+
