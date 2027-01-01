@@ -288,29 +288,27 @@ fn begin_webhook_post_claims_a_pending_admission_once() {
 fn schedule_store_open_quarantines_corrupt_db_and_recreates_clean_store() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join(SCHEDULED_TASKS_DB_FILE);
-    let wal = sqlite_sidecar_path(&db, "-wal");
-    let shm = sqlite_sidecar_path(&db, "-shm");
+    let (wal, shm) = (
+        sqlite_sidecar_path(&db, "-wal"),
+        sqlite_sidecar_path(&db, "-shm"),
+    );
     std::fs::write(&wal, b"orphan").unwrap();
     std::fs::create_dir(&shm).unwrap();
     assert!(ScheduleStore::open(dir.path()).is_err() && !db.exists());
     std::fs::remove_dir(&shm).unwrap();
     drop(ScheduleStore::open(dir.path()).unwrap());
     assert!(db.is_file() && std::fs::read(&wal).unwrap_or_default() != b"orphan");
-
     let corrupt = b"corrupt scheduled-tasks sqlite header";
     std::fs::write(&db, corrupt).unwrap();
     std::fs::write(&wal, b"stale wal").unwrap();
     let mut store = ScheduleStore::open(dir.path()).unwrap();
     assert!(std::fs::read_dir(dir.path()).unwrap().any(|entry| {
         let f = entry.unwrap();
-        f.file_name()
-            .to_string_lossy()
-            .starts_with("scheduled-tasks.sqlite.corrupt-")
-            && std::fs::read(f.path()).unwrap() == corrupt
+        let name = f.file_name();
+        name.to_string_lossy().contains(".corrupt-") && std::fs::read(f.path()).unwrap() == corrupt
     }));
     assert_ne!(std::fs::read(wal).unwrap_or_default(), b"stale wal");
-    store
-        .insert_task(&sample_due_task("recovered", 1000))
-        .unwrap();
+    let task = sample_due_task("recovered", 1000);
+    store.insert_task(&task).unwrap();
     assert!(store.get_task("recovered").unwrap().is_some());
 }

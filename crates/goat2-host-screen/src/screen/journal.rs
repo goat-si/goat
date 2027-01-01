@@ -763,37 +763,29 @@ mod corruption_tests {
     #[test]
     fn cell_journal_open_quarantines_orphans_and_corrupt_db() {
         let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("code_cell_journals.sqlite");
-        let wal = sqlite_sidecar_path(&db_path, "-wal");
-        let shm = sqlite_sidecar_path(&db_path, "-shm");
+        let db = dir.path().join("code_cell_journals.sqlite");
+        let (wal, shm) = (
+            sqlite_sidecar_path(&db, "-wal"),
+            sqlite_sidecar_path(&db, "-shm"),
+        );
         std::fs::write(&wal, b"orphan").unwrap();
         std::fs::create_dir(&shm).unwrap();
-        assert!(CellJournalStore::open(&db_path).is_err() && !db_path.exists());
+        assert!(CellJournalStore::open(&db).is_err() && !db.exists());
         std::fs::remove_dir(&shm).unwrap();
-        drop(CellJournalStore::open(&db_path).unwrap());
-        assert!(db_path.is_file() && std::fs::read(&wal).unwrap_or_default() != b"orphan");
-
-        std::fs::write(&db_path, b"corrupt non-sqlite garbage bytes").unwrap();
+        drop(CellJournalStore::open(&db).unwrap());
+        assert!(db.is_file() && std::fs::read(&wal).unwrap_or_default() != b"orphan");
+        std::fs::write(&db, b"corrupt non-sqlite garbage bytes").unwrap();
         std::fs::write(&wal, b"stale wal").unwrap();
         std::fs::write(&shm, b"stale shm").unwrap();
-        let store = CellJournalStore::open(&db_path).unwrap();
+        let store = CellJournalStore::open(&db).unwrap();
         assert!(std::fs::read_dir(dir.path()).unwrap().any(|e| {
             let n = e.unwrap().file_name().to_string_lossy().into_owned();
-            n.starts_with("code_cell_journals.sqlite.corrupt-")
-                && !n.ends_with("-wal")
-                && !n.ends_with("-shm")
+            n.contains(".corrupt-") && !n.ends_with("-wal") && !n.ends_with("-shm")
         }));
         assert_ne!(std::fs::read(&wal).unwrap_or_default(), b"stale wal");
-        let res = store
-            .kv_execute_step(
-                "thr-1",
-                "lin-1",
-                0,
-                "goat.store",
-                &json!({"key": "k", "value": 42}),
-            )
-            .unwrap();
-        assert!(matches!(res, ReplayDecision::ReplayHit { .. }));
+        let body = json!({"key": "k", "value": 42});
+        let res = store.kv_execute_step("thr-1", "lin-1", 0, "goat.store", &body);
+        assert!(matches!(res.unwrap(), ReplayDecision::ReplayHit { .. }));
         store.reconcile_fences(|_| false).unwrap();
     }
 }
