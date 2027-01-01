@@ -187,7 +187,7 @@ it("renders host sessions, stops each surface without killing the thread, and ta
   expect(client.resumeComputerUse).toHaveBeenCalledOnce();
   // A browser tab the person holds in the same thread stays with the person.
   expect(usePersonHeldBrowserTabs.getState().explicitTakeovers[heldTab]).toBe("app-thread");
-  expect(setExplicitHumanTakeover).not.toHaveBeenCalledWith(heldTab, false, true);
+  expect(setExplicitHumanTakeover.mock.calls.filter(([tabId]) => tabId === heldTab)).toEqual([]);
 });
 
 it("offers Resume for a held popup after its call ended and after its card expired, until the popup closes", async () => {
@@ -196,7 +196,7 @@ it("offers Resume for a held popup after its call ended and after its card expir
   const at = new Date().toISOString();
   const state = emptyState();
   state.cards.t = makeCard("t");
-  const call = screenRunItem("t", "run", "call", at, [{ kind: "tab", label: "login.test", tabId: popup }]);
+  const call = screenRunItem("t", "run", "call", at, [{ kind: "tab", label: "login.test", tabId: "tab-one:popup:1" }]);
   const cell = item("t", "run", "cell", at, { type: "screen_cell", cellStatus: "completed", action: "observe", durationMs: 1, images: [{ attachmentId: "pic", mimeType: "image/png", width: 10, height: 10, byteLen: 10 }] });
   state.threads.t = { ...emptyThread("t", null), caughtUp: true, lines: [completedLine(1, at, "run", call), completedLine(2, at, "run", cell)] };
   const setExplicitHumanTakeover = stubDesktopTakeover();
