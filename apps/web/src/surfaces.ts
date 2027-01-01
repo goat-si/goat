@@ -20,7 +20,7 @@ export {
   V1Alert, V1AlertDescription, V1AppRootOverlay, V1BotFace, V1BotFaceAt, V1Boundary, V1CommandPalette,
   V1DiskPressureNotificationCoordinator, V1DiskUsageSection, V1FleetScreen, V1FleetSidebar, V1I18n, V1InboxDetail,
   V1InboxScreen, V1InboxSidebar, v1Notifications, V1ProjectCloneToastCoordinator, V1ThreadRightPanel, V1TooltipProvider,
-  V1WorktreeCleanupNotice, V1WorktreeSettingsSection, V1WorktreeTableSection,
+  V1WorktreeSettingsSection, V1WorktreeTableSection,
 } from "./surfaces.shell.ts";
 import { createElement, lazy, Suspense } from "react";
 export { DEFAULT_SIDEBAR_ROW_LAYOUT, getSidebarRowLayout, setSidebarRowLayout, useSidebarRowLayout } from "./sidebar/sidebarRowLayout.ts";

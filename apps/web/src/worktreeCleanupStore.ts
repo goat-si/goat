@@ -32,17 +32,27 @@ const NO_FEED: CleanupFeed = { ready: false, report: null };
 const confirming = new Map<string, symbol>();
 let port: CleanupPort | null = null;
 let feed: CleanupFeed = NO_FEED;
+let generation = 0;
+export function currentCleanupKey(previewId: string): string | null {
+  const preview = feed.report?.worktreePreview;
+  return feed.ready && preview?.id === previewId && preview.seenAt === null ? `cleanup:${generation}:${preview.id}` : null;
+}
 let stopFeed = () => {};
 const listeners = new Set<() => void>();
 const notify = () => { for (const listener of listeners) listener(); };
 export function installCleanupPort(next: CleanupPort | null) {
   // A replaced or closed client may never answer a pending confirm; the new port starts with nothing running.
+  const owner = ++generation;
   confirming.clear();
   stopFeed();
   stopFeed = () => {};
   port = next;
   feed = NO_FEED;
-  if (next) stopFeed = next.watch((state) => { feed = state; notify(); });
+  if (next) stopFeed = next.watch((state) => {
+    if (generation !== owner) return;
+    feed = state;
+    notify();
+  });
   notify();
 }
 export function currentCleanupPort(): CleanupPort {
@@ -71,7 +81,10 @@ export const cleanupRunAtom = Atom.make((get): CleanupRunProgress | null => {
 });
 export async function respondToCleanupPreview(input: { previewId: string; response: "seen" | "confirm" }): Promise<void> {
   const current = currentCleanupPort();
-  if (input.response !== "confirm") return current.respond(input);
+  if (input.response === "seen") {
+    if (!currentCleanupKey(input.previewId)) return;
+    return current.respond(input);
+  }
   if (confirming.has(input.previewId)) return;
   const attempt = Symbol(input.previewId);
   confirming.set(input.previewId, attempt);

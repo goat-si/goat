@@ -513,7 +513,7 @@ describe("U-17 composer usage threshold & 1-click recovery", () => {
     const onOpenStorage = vi.fn();
     const h41Items = [
       ...deriveStatusBanners({ connection: "closed", everConnected: true, disconnectCount: 3 }),
-      ...deriveStatusBanners({ connection: "open", diskFull: true }),
+      ...deriveStatusBanners({ connection: "open", fenced: true, fencedReason: "disk_full" }),
     ];
     expect(h41Items.map((b) => b.kind)).toEqual(["host-crash", "disk-full"]);
     expect(h41Items[0]?.detail).toContain("3");

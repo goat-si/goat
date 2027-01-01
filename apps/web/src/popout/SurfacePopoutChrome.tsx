@@ -9,6 +9,7 @@ import { useWebT } from "../i18n/index.ts";
 import { useMacWindowChromeState, type MacWindowChromeState } from "../lib/windowControlsOverlay.ts";
 import "../motion/microMotion.css";
 import "./popoutWco.css";
+import { DiskPressureBanner } from "../threads/StatusBanners.tsx";
 import type { PopoutSurfaceKind } from "./threadPopoutLocation.ts";
 
 /** Space between the macOS window buttons and the title, in window points. */
@@ -80,6 +81,7 @@ export function PopoutWindowFrame({
           overflow: "clip",
         }}
       >
+        <DiskPressureBanner popout />
         {children}
       </div>
     </div>

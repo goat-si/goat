@@ -65,7 +65,7 @@ import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplay
 import { useManualCompaction } from "../threads/useManualCompaction.ts";
 import { isStandaloneClearCommand } from "@goat2/client/composer-trigger";
 import { hasCompactableConversation, isPlainCompactCommand, trimComposerMessage } from "../threads/compactAvailability.ts";
-import { deriveStatusBanners, StatusBanners, useHostDiskCritical } from "../threads/StatusBanners.tsx";
+import { deriveStatusBanners, StatusBanners } from "../threads/StatusBanners.tsx";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { useProviderUsage } from "../agents/useProviderUsage.ts";
 import { WorkspaceRefusal } from "../workspace-transfer/WorkspaceRefusal.tsx";
@@ -431,7 +431,6 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenThread 
   const usageLimit = usageLimitRecovery(thread.openRequests, view?.lines ?? []);
   const remoteCommands = useRemoteThreadCommands();
   const navigate = useNavigate();
-  const diskFull = useHostDiskCritical(client);
   const statusBanners = deriveStatusBanners({
     connection: snap.connection,
     everConnected: snap.everConnected,
@@ -440,7 +439,6 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenThread 
     demo: snap.demo,
     fenced,
     fencedReason: bot.card?.fenced?.reason ?? null,
-    diskFull,
     providerUsage,
     lines: view?.lines,
     usageLimitRecovery: usageLimit !== null,
@@ -814,7 +812,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenThread 
     <P.ChatColumn
       transcript={transcript}
       composer={<div style={{ alignItems: "center", backgroundColor: "var(--goat2-canvas, #FFFFFF)", color: "var(--goat2-ink, #0D0D0D)", containerType: "inline-size", display: "flex", flexDirection: "column", minWidth: 0, width: "100%" }}>
-        <StatusBanners items={statusBanners} onReconnect={() => client.reconnectNow()} onOpenStorage={() => void navigate({ to: "/settings/memory-storage", hash: "storage" })} workspace={bot.card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={bot.card.id} threadId={bot.card.id} worktreePath={bot.card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${bot.card.status}`} /> : null} />
+        <StatusBanners items={statusBanners} onReconnect={() => client.reconnectNow()} fenceMachine={bot.card?.machine?.nodeId} onOpenStorage={(scopeMachine) => void navigate({ to: "/settings/storage", search: { scopeMachine }, hash: "storage-disk-usage" })} workspace={bot.card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={bot.card.id} threadId={bot.card.id} worktreePath={bot.card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${bot.card.status}`} /> : null} />
         {bot.threadId && <PressureHoldBanner threadId={bot.threadId} machine={bot.card?.machine} />}
         {/* W2-Pool Step 3: the Pool's failover notice (only with host_status.poolBrain.failover). */}
         {bot.role === "main" ? <HostPoolFailoverBanner /> : null}

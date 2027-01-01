@@ -412,6 +412,7 @@ describe("Settings › Storage (Neon W8)", () => {
       const local: MachineRef = { nodeId: "node-mac-a", name: "Mac A" };
       const row = (machine: MachineRef, path: "direct" | null, state: "online" | "offline" = "online") =>
         ({ status: { machine, state, path, directRoute: null, lastSeenAt: null }, cached: false }) as FleetSnapshot["machines"][number];
+      const fleetWatchers = new Set<(value: object) => void>();
       const machines = [...(localOnline ? [row(local, null)] : []), row(MAC_B, "direct"), row(MAC_C, "direct")];
       const live = { ...DEFAULT_HOST_SETTINGS, storageCleanup: RULES, ...settings };
       const runs: Array<string> = [];
@@ -430,7 +431,11 @@ describe("Settings › Storage (Neon W8)", () => {
         watchHostStatus: (cb: (status: object) => void) => { cb({ remoteSettings: true, remoteStorage: true }); return () => {}; },
         watchStorageMeasureCapability: off,
         watchStorageCompactCapability: off,
-        watchFleet: (cb: (value: object) => void) => { cb({ snapshot: { machines }, unavailable: null }); return () => {}; },
+        watchFleet: (cb: (value: object) => void) => {
+          fleetWatchers.add(cb);
+          cb({ snapshot: { machines }, unavailable: null });
+          return () => fleetWatchers.delete(cb);
+        },
         watchSettings: (cb: (value: HostSettings) => void) => { cb(live); return () => {}; },
         watchMachineSettings: (_machine: MachineRef, cb: (value: object) => void) => { cb({ status: "live", settings: live, error: null }); return () => {}; },
         watchStorageCleanup: (cb: (value: object) => void) => { cb(feed); return () => {}; },
@@ -442,7 +447,14 @@ describe("Settings › Storage (Neon W8)", () => {
         await act(async () => { for (const cb of listeners) cb(); });
         await flushUi();
       };
-      return { client, runs, connection };
+      const publishDisk = (level: "critical" | "elevated" | "ok", offline = false) => act(() => {
+        const updated = machines.map((m) => m.status.machine.nodeId !== MAC_B.nodeId ? m : {
+          ...m, status: { ...m.status, state: offline ? "offline" : "online" },
+          sample: { disk: { level, availableBytes: 50, totalBytes: 100 } },
+        });
+        for (const cb of fleetWatchers) cb({ snapshot: { machines: updated }, unavailable: null });
+      });
+      return { client, runs, connection, publishDisk };
     }
 
     function mount(client: HostClient) {
@@ -465,14 +477,25 @@ describe("Settings › Storage (Neon W8)", () => {
     }
 
     it("names the selected machine, runs there, and stays closed after switching away and back", async () => {
-      const { client, runs } = scopedClient();
+      const { client, runs, publishDisk } = scopedClient();
       const { container, show } = mount(client);
+      const free = () => container.querySelector("[data-disk-usage-remote]")?.textContent ?? "";
       await show(MAC_B.nodeId);
+      publishDisk("elevated");
+      expect(free()).toContain("Running low");
+      publishDisk("critical");
+      expect(free()).toContain("Almost full");
+      publishDisk("critical", true);
+      expect(free()).not.toContain("Almost full");
+      publishDisk("ok");
+      expect(free()).not.toContain("Running low");
+      publishDisk("critical");
       await press(buttonIn(container, "Delete now"));
       expect(cleanupDialog()?.textContent).toContain("Clean up worktrees on Mac B?");
       expect([...cleanupDialog()!.querySelectorAll("li")].map((li) => li.textContent)).toContain("Days without activity: 30 or more");
 
       await show(MAC_C.nodeId);
+      expect(free()).not.toContain("Almost full");
       await vi.waitFor(() => expect(cleanupDialog()).toBeNull());
       await show(MAC_B.nodeId);
       expect(cleanupDialog()).toBeNull();
