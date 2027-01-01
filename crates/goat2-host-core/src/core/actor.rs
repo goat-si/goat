@@ -366,6 +366,8 @@ pub struct StartedSessionCapabilities {
     screen_capable: bool,
     provider_instance_id: String,
     initial_caps: crate::skills::builtin::SessionCapabilityMask,
+    /// The tools its bot had at the start: the driver keeps the session to the skills in them.
+    bot_tools: Option<goat2_contracts::BotTools>,
     /// The access mode it starts in ([Session::modes]).
     modes: Option<(goat2_contracts::RuntimeMode, bool)>,
     /// The servers this session was given, for MCP telemetry; published once it registers.
@@ -468,6 +470,8 @@ struct Session {
     mcp_servers_fingerprint: Option<u64>,
     /// Capability mask already announced to this live engine session (at start or via turn delta).
     injected_caps: crate::skills::builtin::SessionCapabilityMask,
+    /// See [StartedSessionCapabilities::bot_tools].
+    bot_tools: Option<goat2_contracts::BotTools>,
     /// Approval-redaction guards for resolved external MCP server secrets injected into this
     /// engine process; dropped automatically in [Actor::drop_session].
     _secret_guards: Vec<crate::secrets::approval_values::ApprovalValueRegistration>,
