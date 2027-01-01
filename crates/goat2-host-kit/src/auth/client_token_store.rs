@@ -544,6 +544,7 @@ impl ClientTokenStore {
         let now = Utc::now();
         let mut summaries: Vec<ClientTokenSummary> = tokens
             .iter()
+            .rev() // The last one saved is the newest, also of two made in one millisecond.
             .filter(|record| is_record_active(record, now))
             .map(StoredClientToken::to_summary)
             .collect();

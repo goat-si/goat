@@ -173,6 +173,10 @@ fn restart_persistence_across_new_store_instances() {
     let aside = create(&store2, "Aside", ASIDE, None);
     let grant = store1.verify(&aside.token).unwrap();
     assert!(grant.is_aside_connection() && grant.scopes.is_empty());
+    // All may be made in one millisecond, and the newest still comes first.
+    change_last(&store2, |last| {
+        last.created_at = active.summary.created_at.clone()
+    });
     let saved = std::fs::read_to_string(store2.tokens_path()).unwrap();
     let file: serde_json::Value = serde_json::from_str(&saved).unwrap();
     let last = file["tokens"].as_array().unwrap().last().unwrap();
