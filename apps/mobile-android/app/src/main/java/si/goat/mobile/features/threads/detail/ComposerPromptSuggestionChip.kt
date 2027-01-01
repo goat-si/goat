@@ -20,13 +20,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.R
 import si.goat.mobile.core.rpc.ComposerPromptSuggestion
+import si.goat.mobile.designsystem.l10n.describedAs
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
@@ -68,7 +70,7 @@ internal fun ComposerPromptSuggestionChip(
                         .height(PROMPT_SUGGESTION_CHIP_HEIGHT)
                         .clickable(role = Role.Button) { onFill(suggestion.text) }
                         .padding(start = 12.dp, end = 4.dp)
-                        .semantics { contentDescription = "Use suggestion: ${suggestion.text}" },
+                        .describedAs(stringResource(R.string.label_use_suggestion, suggestion.text)),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     Text(
@@ -84,7 +86,7 @@ internal fun ComposerPromptSuggestionChip(
                         .size(PROMPT_SUGGESTION_CHIP_HEIGHT)
                         .clip(CircleShape)
                         .clickable(role = Role.Button, onClick = onDismiss)
-                        .semantics { contentDescription = "Dismiss suggestion" },
+                        .describedAs(stringResource(R.string.label_dismiss_suggestions)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(

@@ -357,7 +357,6 @@
     <string name="b26_terminal_close_exited_body">기록이 지워집니다.</string>
     <string name="b26_terminal_close_exited_body_machines">%1$s에 있는 기록이 지워집니다.</string>
     <string name="b26_terminal_close_not_allowed">이 휴대전화는 %1$s의 터미널을 볼 수만 있어요. 닫으려면 그 컴퓨터에서 터미널 조작을 허용하세요.</string>
-    <string name="b26_terminal_close_not_allowed_here">이 휴대전화는 이 컴퓨터의 터미널을 볼 수만 있어요. 닫으려면 그 컴퓨터에서 터미널 조작을 허용하세요.</string>
     <string name="b26_terminal_close_failed">%1$s 터미널을 닫지 못했어요. %2$s</string>
     <string name="b26_terminal_close_some_failed">닫지 못한 터미널: %1$d개</string>
     <string name="b26_terminal_link_refused">터미널에 나온 페어링 링크나 승인 링크는 열지 않아요.</string>

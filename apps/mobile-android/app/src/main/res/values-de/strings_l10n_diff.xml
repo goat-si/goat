@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="l10n_diff_text">
+        <item>Arbeitsverzeichnis</item>
+        <item>Bereitgestellt</item>
+        <item>Basis-Branch</item>
+        <item>Durchgang</item>
+        <item>Commit</item>
+        <item>Review</item>
+        <item>Keine Änderungen</item>
+        <item>Kein Repository</item>
+        <item>{0} geändert</item>
+        <item>{0} voraus</item>
+        <item>{0} zurück</item>
+        <item>Git nicht verfügbar</item>
+        <item>Dieser Arbeitsbereich ist kein Git-Repository.</item>
+        <item>Pull</item>
+        <item>Push</item>
+        <item>Diese Verbindung kann die Versionsverwaltung nicht ändern.</item>
+        <item>Füge ein „origin“-Remote hinzu, bevor du pushst oder einen PR erstellst.</item>
+        <item>Alles ist aktuell.</item>
+        <item>Änderungen pro Durchgang und im Arbeitsverzeichnis</item>
+        <item>Commit, Dateien, Branches</item>
+        <item>Durchgänge</item>
+        <item>Durchgang {0}</item>
+        <item>Commits</item>
+        <item>Alle</item>
+        <item>Nicht geprüft</item>
+        <item>Geprüft</item>
+        <item>Testdateien ausblenden</item>
+        <item>Zeilen umbrechen</item>
+        <item>Dateisuche ausblenden</item>
+        <item>Bereitgestellte, nicht bereitgestellte und nicht verfolgte Dateien</item>
+        <item>Keine bereitgestellten Änderungen zum Committen</item>
+        <item>Keine Änderungen gegenüber dem Basis-Branch</item>
+        <item>Keine Dateiänderungen in diesem Durchgang</item>
+        <item>Keine Dateiänderungen in diesem Commit</item>
+        <item>{0} Kommentar</item>
+        <item>{0} Kommentare</item>
+        <item>Geänderte Dateien filtern</item>
+        <item>Änderungen werden geladen</item>
+        <item>Geänderte Dateien werden gelesen: {0}</item>
+        <item>Review nicht verfügbar</item>
+        <item>Keine Dateien entsprechen dem Filter</item>
+        <item>Setze die Suche oder die Review-Filter zurück, um alle Dateien ({0}) anzuzeigen.</item>
+        <item>Filter zurücksetzen</item>
+        <item>Änderungsblöcke werden geladen</item>
+        <item>Dateiänderungen konnten nicht geladen werden</item>
+        <item>Änderungen an Binärdatei nicht verfügbar</item>
+        <item>Änderungen an Binärdateien können nicht als Text angezeigt werden.</item>
+        <item>Die Änderungen werden gekürzt angezeigt, damit das Smartphone nicht langsam wird.</item>
+        <item>Dateiänderungen überschreiten die Größengrenze ({0} Bytes)</item>
+        <item>Dateiänderungen überschreiten die Zeilengrenze ({0} Zeilen)</item>
+        <item>{0} bis {1} kommentieren</item>
+        <item>{0} Zeilen kommentieren</item>
+        <item>Datei kommentieren</item>
+        <item>{0} kommentieren</item>
+        <item>Ende des Bereichs auswählen</item>
+        <item>Geänderte Dateien ({0}/{1} geprüft)</item>
+        <item>1 Test ausgeblendet</item>
+        <item>{0} Tests ausgeblendet</item>
+        <item>ZEILE {0}</item>
+        <item>ZEILEN {0}-{1}</item>
+        <item>{0} ZEILEN AUSGEWÄHLT</item>
+        <item>DATEIKOMMENTAR</item>
+        <item>REVIEW-KOMMENTAR</item>
+        <item>Im Entwurf</item>
+        <item>Öffne dieses Review aus einem Thread, um einen Kommentar hinzuzufügen.</item>
+        <item>Kein Bild in der Zwischenablage.</item>
+        <item>Du kannst bis zu {0} Dateien pro Kommentar anhängen.</item>
+        <item>Das Bild konnte nicht gespeichert werden.</item>
+        <item>Nicht unterstütztes Bildformat.</item>
+        <item>Das Bild konnte nicht eingefügt werden.</item>
+        <item>{0} der ausgewählten Bilder konnten nicht gelesen werden.</item>
+        <item>{0} als geprüft markiert.</item>
+        <item>{0} als nicht geprüft markiert.</item>
+        <item>Änderungen an {0} kopiert.</item>
+        <item>Änderungsblock {0}→{1} kopiert.</item>
+        <item>Zum Nachrichtenentwurf hinzugefügt.</item>
+        <item>1 Kommentaranhang wurde nicht hinzugefügt. Nachrichten können höchstens {0} Anhänge enthalten.</item>
+        <item>{0} Kommentaranhänge wurden nicht hinzugefügt. Nachrichten können höchstens {1} Anhänge enthalten.</item>
+        <item>Für diese Auswahl ist kein Commit-Bereich verfügbar.</item>
+        <item>Keine Commits vorhanden.</item>
+    </string-array>
+</resources>

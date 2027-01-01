@@ -272,9 +272,12 @@ impl PhoneSession {
         still_active(&self.gate, &self.phones, &self.temp_web, &self.client)
     }
 
-    /// This session as the sender of a sealed secret frame. A temporary web session has no device key.
+    /// This session as the sender of a secret frame. Only a paired phone has a device key.
     pub(in crate::ws) fn sealed_sender(&self) -> crate::api::SealedSender {
         match self.client.as_ref() {
+            PhoneDeliveryClient::Client(c) if c.account_verified => {
+                crate::api::SealedSender::AccountBrowser
+            }
             PhoneDeliveryClient::Client(c) => crate::api::SealedSender::Phone {
                 id: c.id.clone(),
                 noise_pub: c.noise_pub.clone(),

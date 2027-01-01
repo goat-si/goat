@@ -1,6 +1,5 @@
 package si.goat.mobile.features.threads.agents
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,17 +22,16 @@ import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.rounded.AccountTree
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.l10n.describedAs
 import si.goat.mobile.features.threads.ProviderNativeReadOnlyBadge
 import si.goat.mobile.features.threads.ThreadChildKind
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -57,8 +55,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.designsystem.components.GoatGlyphRenderingMode
 import si.goat.mobile.designsystem.components.GoatProviderGlyph
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -250,46 +247,7 @@ internal fun ThreadAgentsSheetContent(
             .background(colors.screen)
             .padding(bottom = 24.dp),
     ) {
-        // Header: centered bold localized title ("Agents" / "에이전트") + right circular bordered X close button.
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 52.dp)
-                .padding(horizontal = 16.dp),
-        ) {
-            Text(
-                text = sheetTitle,
-                fontSize = 18.sp,
-                lineHeight = 24.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.foreground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(horizontal = 56.dp)
-                    .semantics { heading() },
-            )
-            Surface(
-                onClick = onClose,
-                shape = CircleShape,
-                color = colors.card,
-                border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                shadowElevation = 1.dp,
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .size(GoatTokens.MinTouchTarget),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = stringResource(R.string.thread_agents_sheet_close),
-                        tint = colors.foreground,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-        }
+        GoatSheetHeader(sheetTitle, onClose = onClose, closeContentDescription = stringResource(R.string.thread_agents_sheet_close))
 
         if (agentsOnly.isEmpty()) {
             Text(
@@ -356,7 +314,7 @@ private fun ThreadAgentRow(
                 .weight(1f)
                 .clickable(
                     role = Role.Button,
-                    onClickLabel = "Opens this agent's thread",
+                    onClickLabel = stringResource(R.string.label_opens_agent),
                     onClick = onOpen,
                 )
                 .padding(vertical = 14.dp)
@@ -571,7 +529,7 @@ private fun ThreadAgentRow(
                 onClick = onStop,
                 modifier = Modifier
                     .size(GoatTokens.MinTouchTarget)
-                    .semantics { contentDescription = "Stop ${presentation.title}" },
+                    .describedAs(stringResource(R.string.b29_stop_thread, presentation.title)),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Stop,

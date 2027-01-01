@@ -117,26 +117,6 @@ private struct PRMultilineEditorBox: View {
     }
 }
 
-private struct PRSheetTitleHeader: View {
-    @Environment(\.goatPalette) private var palette
-    let title: String; let subtitle: String
-    var onCancel: (() -> Void)?
-    var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(GoatTokens.Typography.headerTitle).foregroundStyle(palette.foreground.color)
-                Text(subtitle).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits()
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if let onCancel {
-                Button(GoatL10n.string(.actionCancel, locale: GoatL10n.activeLocale), action: onCancel)
-                    .font(GoatTokens.Typography.pill).foregroundStyle(palette.foreground.color).goatMinTouchTarget()
-            }
-        }
-        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding).padding(.vertical, GoatTokens.Layout.sectionSpacing)
-    }
-}
-
 private struct PRReviewSheetModifier: ViewModifier {
     @Environment(\.goatPalette) private var palette
     let isDisabled: Bool
@@ -282,11 +262,12 @@ public struct PullRequestReviewRouteScreenView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            PRSheetTitleHeader(
+            GoatSheetHeader(
                 title: isReviewing ? PRReviewRules.submitSheetTitle : GoatL10n.sourceText("Add comment"),
                 subtitle: isReviewing ? PRReviewRules.reviewSubtitle(number: params.target.number, headSHA: detail?.entry.headSha, repository: params.target.repository) : PullRequestNumberFormatting.targetSubtitle(number: params.target.number, repository: params.target.repository),
-                onCancel: closeSheet
+                onClose: closeSheet
             )
+            .disabled(isSubmitting)
             ScrollView {
                 VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
                     if isReviewing && offeredVerdicts.count > 1 {
@@ -402,10 +383,10 @@ public struct PullRequestInlineCommentRouteScreenView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            PRSheetTitleHeader(
+            GoatSheetHeader(
                 title: PRReviewRules.inlineCommentTitle(isEditing: isEditing),
                 subtitle: PRReviewRules.inlineCommentSubtitle(number: params.target.number, position: position),
-                onCancel: { if hasUnsavedText { asksToDiscard = true } else { closeSheet() } }
+                onClose: { if hasUnsavedText { asksToDiscard = true } else { closeSheet() } }
             )
             ScrollView {
                 VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {

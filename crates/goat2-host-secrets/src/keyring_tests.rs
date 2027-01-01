@@ -467,8 +467,8 @@ fn real_vault_operations_surface_classified_keychain_failures_and_raii_wait_subs
 }
 
 /// The real macOS login keychain code, against a throwaway keychain. Run it with
-/// `scripts`-free steps: a HOME of its own whose default keychain is a new one, then
-/// `GOAT2_TEST_SCRATCH_KEYCHAIN=1 cargo test -p goat2-host-secrets --lib -- --ignored scratch_keychain`.
+/// `scripts`-free steps: a HOME of its own whose default keychain is a new one, GOAT2_TESTKIT_HOME naming the same
+/// folder, then `GOAT2_TEST_SCRATCH_KEYCHAIN=1 cargo test -p goat2-host-secrets --lib -- --ignored scratch_keychain`.
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "needs a HOME with a scratch default keychain"]

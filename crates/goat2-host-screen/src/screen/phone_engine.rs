@@ -293,7 +293,7 @@ impl Goat2PhoneEngine {
         match method {
             PhoneMethod::PhoneBind => {
                 self.require_readiness(&ctx.thread).await?;
-                self.handle_bind(&ctx, &args).await
+                budget::on_heap(|| self.handle_bind(&ctx, &args)).await
             }
             PhoneMethod::PhoneDescribe => {
                 self.require_readiness(&ctx.thread).await?;
@@ -352,7 +352,7 @@ impl Goat2PhoneEngine {
             PhoneMethod::PhoneObserve => {
                 self.require_readiness(&ctx.thread).await?;
                 let binding = self.require_binding(&ctx)?;
-                let reply = self.handle_observe(&ctx, binding, &args).await?;
+                let reply = budget::on_heap(|| self.handle_observe(&ctx, binding, &args)).await?;
                 if !is_unchanged(&reply.value) {
                     self.collab_observed(&binding.device_id);
                 }
@@ -363,7 +363,7 @@ impl Goat2PhoneEngine {
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
                 self.require_collab(&binding.device_id)?;
-                Box::pin(self.tap_within_budget(&ctx, binding, &args)).await
+                budget::on_heap(|| self.tap_within_budget(&ctx, binding, &args)).await
             }
             PhoneMethod::PhoneType => {
                 let binding = self.require_binding(&ctx)?;
@@ -371,7 +371,7 @@ impl Goat2PhoneEngine {
                     .await?;
                 self.require_collab(&binding.device_id)?;
                 self.require_input_budget(&ctx, &binding.device_id)?;
-                self.with_input_budget(&ctx, &binding.device_id, self.handle_type(binding, &args))
+                self.with_input_budget(&ctx, binding, || self.handle_type(binding, &args))
                     .await
             }
             PhoneMethod::PhoneSwipe => {
@@ -380,7 +380,7 @@ impl Goat2PhoneEngine {
                     .await?;
                 self.require_collab(&binding.device_id)?;
                 self.require_input_budget(&ctx, &binding.device_id)?;
-                self.with_input_budget(&ctx, &binding.device_id, self.handle_swipe(binding, &args))
+                self.with_input_budget(&ctx, binding, || self.handle_swipe(binding, &args))
                     .await
             }
             PhoneMethod::PhoneScrollUntilVisible => {
@@ -389,11 +389,9 @@ impl Goat2PhoneEngine {
                     .await?;
                 self.require_collab(&binding.device_id)?;
                 self.require_input_budget(&ctx, &binding.device_id)?;
-                self.with_input_budget(
-                    &ctx,
-                    &binding.device_id,
-                    self.handle_scroll_until_visible(binding, &args),
-                )
+                self.with_input_budget(&ctx, binding, || {
+                    self.handle_scroll_until_visible(binding, &args)
+                })
                 .await
             }
             PhoneMethod::PhonePinch => {
@@ -402,7 +400,7 @@ impl Goat2PhoneEngine {
                     .await?;
                 self.require_collab(&binding.device_id)?;
                 self.require_input_budget(&ctx, &binding.device_id)?;
-                self.with_input_budget(&ctx, &binding.device_id, self.handle_pinch(binding, &args))
+                self.with_input_budget(&ctx, binding, || self.handle_pinch(binding, &args))
                     .await
             }
             PhoneMethod::PhoneRotate => {
@@ -411,7 +409,7 @@ impl Goat2PhoneEngine {
                     .await?;
                 self.require_collab(&binding.device_id)?;
                 self.require_input_budget(&ctx, &binding.device_id)?;
-                self.with_input_budget(&ctx, &binding.device_id, self.handle_rotate(binding, &args))
+                self.with_input_budget(&ctx, binding, || self.handle_rotate(binding, &args))
                     .await
             }
             PhoneMethod::PhonePress => {
@@ -420,7 +418,7 @@ impl Goat2PhoneEngine {
                     .await?;
                 self.require_collab(&binding.device_id)?;
                 self.require_input_budget(&ctx, &binding.device_id)?;
-                self.with_input_budget(&ctx, &binding.device_id, self.handle_press(binding, &args))
+                self.with_input_budget(&ctx, binding, || self.handle_press(binding, &args))
                     .await
             }
             PhoneMethod::PhoneOpenApp => {
@@ -430,12 +428,8 @@ impl Goat2PhoneEngine {
                 self.require_collab(&binding.device_id)?;
                 self.screenshot_cache.evict_device(&binding.device_id);
                 self.require_input_budget(&ctx, &binding.device_id)?;
-                self.with_input_budget(
-                    &ctx,
-                    &binding.device_id,
-                    self.handle_open_app(&ctx, binding, &args),
-                )
-                .await
+                self.with_input_budget(&ctx, binding, || self.handle_open_app(&ctx, binding, &args))
+                    .await
             }
             PhoneMethod::PhoneOpenUrl => {
                 self.require_readiness(&ctx.thread).await?;
@@ -444,21 +438,15 @@ impl Goat2PhoneEngine {
                     .await?;
                 self.require_collab(&binding.device_id)?;
                 self.require_input_budget(&ctx, &binding.device_id)?;
-                self.with_input_budget(
-                    &ctx,
-                    &binding.device_id,
-                    self.handle_open_url(&ctx, binding, &args),
-                )
-                .await
+                self.with_input_budget(&ctx, binding, || self.handle_open_url(&ctx, binding, &args))
+                    .await
             }
             PhoneMethod::PhoneClipboard => {
                 self.require_readiness(&ctx.thread).await?;
                 let binding = self.require_binding(&ctx)?;
-                self.with_input_budget(
-                    &ctx,
-                    &binding.device_id,
-                    self.handle_clipboard(&ctx, binding, &args),
-                )
+                self.with_input_budget(&ctx, binding, || {
+                    self.handle_clipboard(&ctx, binding, &args)
+                })
                 .await
             }
             PhoneMethod::PhoneFillSecret => {
@@ -468,11 +456,9 @@ impl Goat2PhoneEngine {
                     .await?;
                 self.require_collab(&binding.device_id)?;
                 self.require_input_budget(&ctx, &binding.device_id)?;
-                self.with_input_budget(
-                    &ctx,
-                    &binding.device_id,
-                    self.handle_fill_secret(&ctx, binding, &args),
-                )
+                self.with_input_budget(&ctx, binding, || {
+                    self.handle_fill_secret(&ctx, binding, &args)
+                })
                 .await
             }
             PhoneMethod::PhoneFillLogin => {
@@ -482,22 +468,20 @@ impl Goat2PhoneEngine {
                     .await?;
                 self.require_collab(&binding.device_id)?;
                 self.require_input_budget(&ctx, &binding.device_id)?;
-                self.with_input_budget(
-                    &ctx,
-                    &binding.device_id,
-                    self.handle_fill_login(&ctx, binding, &args),
-                )
+                self.with_input_budget(&ctx, binding, || {
+                    self.handle_fill_login(&ctx, binding, &args)
+                })
                 .await
             }
             PhoneMethod::PhoneClaimControl => {
                 let binding = self.require_binding(&ctx)?;
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
-                self.handle_claim_control(&ctx, binding, &args).await
+                budget::on_heap(|| self.handle_claim_control(&ctx, binding, &args)).await
             }
             PhoneMethod::PhoneReleaseControl => {
                 let binding = self.require_binding(&ctx)?;
-                self.handle_release_control(&ctx, binding).await
+                budget::on_heap(|| self.handle_release_control(&ctx, binding)).await
             }
             PhoneMethod::PhonePressKey => {
                 let binding = self.require_binding(&ctx)?;
@@ -505,34 +489,32 @@ impl Goat2PhoneEngine {
                     .await?;
                 self.require_collab(&binding.device_id)?;
                 self.require_input_budget(&ctx, &binding.device_id)?;
-                self.with_input_budget(
-                    &ctx,
-                    &binding.device_id,
-                    self.handle_press_key(binding, &args),
-                )
-                .await
+                self.with_input_budget(&ctx, binding, || self.handle_press_key(binding, &args))
+                    .await
             }
             PhoneMethod::PhoneWaitFor | PhoneMethod::PhoneWaitGone => {
                 self.require_readiness(&ctx.thread).await?;
                 let binding = self.require_binding(&ctx)?;
-                self.handle_wait_text(&ctx, binding, &args, method == PhoneMethod::PhoneWaitFor)
-                    .await
+                budget::on_heap(|| {
+                    self.handle_wait_text(&ctx, binding, &args, method == PhoneMethod::PhoneWaitFor)
+                })
+                .await
             }
             PhoneMethod::PhoneWaitStable => {
                 self.require_readiness(&ctx.thread).await?;
                 let binding = self.require_binding(&ctx)?;
-                self.handle_wait_stable(&ctx, binding, &args).await
+                budget::on_heap(|| self.handle_wait_stable(&ctx, binding, &args)).await
             }
             PhoneMethod::PhoneListApps => {
                 self.require_readiness(&ctx.thread).await?;
                 let binding = self.require_binding(&ctx)?;
-                self.handle_list_apps(&ctx, binding, &args).await
+                budget::on_heap(|| self.handle_list_apps(&ctx, binding, &args)).await
             }
             PhoneMethod::PhoneAssert => {
                 self.require_readiness(&ctx.thread).await?;
                 let binding = self.require_binding(&ctx)?;
                 let assertion = assert::parse_assertion(&args)?;
-                Box::pin(self.handle_assert(&ctx, binding, &assertion)).await
+                budget::on_heap(|| self.handle_assert(&ctx, binding, &assertion)).await
             }
             PhoneMethod::PhoneSyslog
             | PhoneMethod::PhoneRecord
@@ -544,23 +526,25 @@ impl Goat2PhoneEngine {
                 let binding = self.require_binding(&ctx)?;
                 match method {
                     PhoneMethod::PhoneSyslog => {
-                        Box::pin(self.handle_syslog(&ctx, binding, &args)).await
+                        budget::on_heap(|| self.handle_syslog(&ctx, binding, &args)).await
                     }
                     PhoneMethod::PhoneRecord => {
-                        Box::pin(self.handle_record(&ctx, binding, &args)).await
+                        budget::on_heap(|| self.handle_record(&ctx, binding, &args)).await
                     }
                     PhoneMethod::PhoneDnd => {
-                        Box::pin(self.handle_setting(&ctx, binding, &args, DoNotDisturb)).await
+                        budget::on_heap(|| self.handle_setting(&ctx, binding, &args, DoNotDisturb))
+                            .await
                     }
                     PhoneMethod::PhoneVoiceover => {
-                        Box::pin(self.handle_setting(&ctx, binding, &args, ScreenReader)).await
+                        budget::on_heap(|| self.handle_setting(&ctx, binding, &args, ScreenReader))
+                            .await
                     }
-                    _ => Box::pin(self.handle_files(&ctx, binding, &args)).await,
+                    _ => budget::on_heap(|| self.handle_files(&ctx, binding, &args)).await,
                 }
             }
             PhoneMethod::PhoneReleaseHid => {
                 let binding = self.require_binding(&ctx)?;
-                self.handle_release_hid(binding).await
+                budget::on_heap(|| self.handle_release_hid(binding)).await
             }
             PhoneMethod::PhoneWaitAuth => {
                 self.require_readiness(&ctx.thread).await?;
@@ -568,12 +552,12 @@ impl Goat2PhoneEngine {
                 self.screenshot_cache.evict_device(&binding.device_id);
                 self.require_mutation(&ctx.thread, &binding.device_id)
                     .await?;
-                self.handle_wait_auth(&ctx, binding, &args).await
+                budget::on_heap(|| self.handle_wait_auth(&ctx, binding, &args)).await
             }
             PhoneMethod::PhoneBatch => {
                 self.require_readiness(&ctx.thread).await?;
                 let binding = self.require_binding(&ctx)?;
-                Box::pin(self.handle_batch(&ctx, binding, &args)).await
+                budget::on_heap(|| self.handle_batch(&ctx, binding, &args)).await
             }
             PhoneMethod::PhoneEmergencyStop => {
                 let stop_all = match args.get("all") {

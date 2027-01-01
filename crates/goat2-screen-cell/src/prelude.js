@@ -575,6 +575,7 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
   network: (options = {}) => __readNetwork(tab, call, options),
   waitForResponse: (options) => __waitForResponse(tab, call, options),
   extract: (options) => __extractRows(tab, call, options),
+  collect: (options) => __collectRows(tab, call, act, options),
   wsFrames: (options = {}) => {
     if (!tab) throw new ScreenError('unsupported', 'WebSocket inspection is only available on tabs.', true);
     return call('tab_ws_frames', __only('wsFrames options', options, ['url', 'direction', 'limit']));
@@ -1914,12 +1915,9 @@ const __target = (binding, note, owner, extraProps = {}) => {
           ...(direction === 'left' || direction === 'right' ? { deltaX: delta } : { deltaY: delta }),
         });
       }
-      const run = () => {
-        if (target === null || target === undefined)
-          return act('scroll', 'scroll', { scrollCenter: true, direction, amount });
-        return act('scroll', 'scroll', { ...aim(target), direction, amount });
-      };
-      return target !== null && target !== undefined && needsImplicitObserve(target) ? ensureObserved().then(run) : run();
+      const aimed = target !== null && target !== undefined;
+      const run = () => act('scroll', 'scroll', { ...(aimed ? aim(target) : { scrollCenter: true }), direction, amount });
+      return aimed && needsImplicitObserve(target) ? ensureObserved().then(run) : run();
     },
     setValue: (target, value, options = {}) => {
       if (value === undefined) return legacyInput('set_value', target);

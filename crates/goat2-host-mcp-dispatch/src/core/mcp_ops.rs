@@ -757,6 +757,9 @@ impl McpHost for McpSurface {
     fn screen_supervisor(&self) -> Option<Arc<Supervisor>> {
         Some(self.screen_state().supervisor().clone())
     }
+    fn engine_router(&self) -> Option<Arc<crate::screen::engines::RoutingTabPort>> {
+        Some(self.screen_state().engine_router().clone())
+    }
     fn cell_journals(&self) -> Option<Arc<CellJournalStore>> {
         Some(self.screen_state().cell_journals().clone())
     }

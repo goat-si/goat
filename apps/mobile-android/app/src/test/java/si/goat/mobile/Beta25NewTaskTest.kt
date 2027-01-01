@@ -396,6 +396,19 @@ class Beta25NewTaskTest {
     }
 
     @Test
+    fun publishingCannotStartWhileAProjectIsBeingAdded() {
+        val phone = Phone()
+        newProject(phone) {
+            settleUntil { has("Publish to GitHub") }
+            type("My App", "Project title")
+            phone.bridge.rpcResponder = null // The computer has not answered yet.
+            click("Add project")
+            assertEquals(1, phone.sent("create_project").size)
+            assertFalse("${texts()}", isEnabled("Publish to GitHub"))
+        }
+    }
+
+    @Test
     fun rp09_aFailedPublishSaysSoAndKeepsTheProject() {
         val phone = Phone().apply { publishAnswer = refuse("") }
         newProject(phone) {

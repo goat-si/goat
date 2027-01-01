@@ -4,7 +4,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -12,7 +11,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -48,20 +46,23 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import si.goat.mobile.R
 import si.goat.mobile.core.rpc.TurnItemRichMetadataStore
 import si.goat.mobile.designsystem.components.rememberBoundedClipboard
+import si.goat.mobile.designsystem.l10n.describedAs
+import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.features.threads.ThreadFeedCheckpoint
-import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -203,9 +204,9 @@ internal fun ThreadRunFoldRow(
                     .clip(RoundedCornerShape(6.dp))
                     .clickable(role = Role.Button, onClick = onToggle)
                     .padding(horizontal = 4.dp)
+                    .describedAs(state = stringResource(if (row.expanded) R.string.rich_details_expanded else R.string.rich_details_collapsed))
+                    .describedAs(pluralStringResource(R.plurals.label_work_items, row.hiddenItemCount, row.label, row.hiddenItemCount))
                     .semantics(mergeDescendants = true) {
-                        stateDescription = if (row.expanded) "Expanded" else "Collapsed"
-                        contentDescription = "${row.label}, ${row.hiddenItemCount} work ${if (row.hiddenItemCount == 1) "item" else "items"}"
                     },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -256,12 +257,13 @@ internal fun ThreadWorkGroupRow(
         label = "work-group-chevron",
     )
     val glyphTint = if (row.hasFailure) colors.danger.copy(alpha = 0.40f) else colors.foregroundMuted
+    val tr = threadCopy()
     val a11ySummary = buildString {
         append(row.summary)
         if (row.additions != null && row.deletions != null) {
-            append(", ${row.additions} lines added, ${row.deletions} removed")
+            append(", ").append(tr("${row.additions} lines added, ${row.deletions} removed"))
         }
-        if (row.hasFailure) append(", tool call failed")
+        if (row.hasFailure) append(", ").append(tr("tool call failed"))
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -272,8 +274,8 @@ internal fun ThreadWorkGroupRow(
                 .clip(RoundedCornerShape(6.dp))
                 .clickable(role = Role.Button, onClick = onToggleGroup)
                 .padding(horizontal = 2.dp)
+                .describedAs(state = stringResource(if (row.expanded) R.string.rich_details_expanded else R.string.rich_details_collapsed))
                 .semantics(mergeDescendants = true) {
-                    stateDescription = if (row.expanded) "Expanded" else "Collapsed"
                     contentDescription = a11ySummary
                 },
             verticalAlignment = Alignment.CenterVertically,
@@ -403,7 +405,7 @@ internal fun ThreadWorkActivityRow(
                 )
                 if (copied) {
                     Text(
-                        text = if (ComposerCopy.isKorean()) "복사됨" else "Copied",
+                        text = stringResource(R.string.common_copied),
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.statusOnline,
                     )
@@ -444,12 +446,13 @@ internal fun ThreadWorkActivityRow(
         animationSpec = tween(durationMillis = DISCLOSURE_DURATION_MS),
         label = "work-row-chevron",
     )
+    val tr = threadCopy()
     val a11yLabel = buildString {
         append(row.label)
         if (tool.additions != null && tool.deletions != null) {
-            append(", ${tool.additions} lines added, ${tool.deletions} removed")
+            append(", ").append(tr("${tool.additions} lines added, ${tool.deletions} removed"))
         }
-        if (row.failed) append(", tool call failed")
+        if (row.failed) append(", ").append(tr("tool call failed"))
     }
 
     val metaRev by TurnItemRichMetadataStore.revisionFlow.collectAsStateWithLifecycle()
@@ -489,12 +492,8 @@ internal fun ThreadWorkActivityRow(
                     },
                 )
                 .padding(horizontal = 2.dp)
-                .semantics(mergeDescendants = true) {
-                    if (effectiveCanExpand) {
-                        stateDescription = if (expanded) "Expanded" else "Collapsed"
-                    }
-                    contentDescription = a11yLabel
-                },
+                .describedAs(a11yLabel, if (effectiveCanExpand) stringResource(if (expanded) R.string.rich_details_expanded else R.string.rich_details_collapsed) else null)
+                .semantics(mergeDescendants = true) {},
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -514,7 +513,7 @@ internal fun ThreadWorkActivityRow(
             )
             if (copied) {
                 Text(
-                    text = if (ComposerCopy.isKorean()) "복사됨" else "Copied",
+                    text = stringResource(R.string.common_copied),
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.statusOnline,
                 )

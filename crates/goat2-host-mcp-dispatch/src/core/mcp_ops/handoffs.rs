@@ -9,7 +9,7 @@ impl McpSurface {
         row: goat2_contracts::ItemCompleted,
     ) -> Option<SurfaceResult> {
         let leases = &self.screen_state().engine_router().handoffs;
-        let cards = leases.pending(thread);
+        let cards = leases.pending(thread, row.item.id.as_str());
         let mut events = vec![LogEvent::ItemCompleted(Box::new(row))];
         events.extend(
             cards
@@ -18,6 +18,7 @@ impl McpSurface {
                 .map(|c| LogEvent::RequestOpened(c.request.clone())),
         );
         if let Err(error) = self.append(thread, events) {
+            tracing::warn!("Could not write the row of a cell: {error}");
             for c in cards.into_iter().filter(|c| c.watch.is_some()) {
                 leases.resolved(thread, &c.request.request_id);
             }
@@ -609,13 +610,16 @@ mod saved_login_tests;
 #[tokio::test]
 async fn caught_captcha_opens_one_card_that_done_answers_once_and_a_failed_stop_keeps() {
     use InputSource::{System, User};
-    for (from, stop) in [(User, false), (System, false), (User, true)] {
-        captcha_cell(from, stop).await;
+    for cell in ["screen", "code"] {
+        for (from, end) in [(User, ""), (System, ""), (User, "stop")] {
+            captcha_cell(cell, from, end).await;
+        }
     }
+    captcha_cell("code", User, "ended before its row").await;
 }
 
 #[cfg(test)]
-async fn captcha_cell(from: InputSource, stop: bool) {
+async fn captcha_cell(cell: &str, from: InputSource, end: &'static str) {
     use crate::mcp::extra_dispatch::test_support::*;
     use crate::screen::relay::{
         TabPort,
@@ -626,6 +630,7 @@ async fn captcha_cell(from: InputSource, stop: bool) {
         ScreenTabController, ScreenTabEventKind, ScreenTabRequest::*,
     };
     use goat2_contracts::{RunId, RuntimeMode};
+    use goat2_host_core::core::PeerToolSurface as _;
     use std::sync::atomic::AtomicBool;
     crate::screen::test_support::ensure_helper();
     let dir = tempfile::tempdir().unwrap();
@@ -675,12 +680,18 @@ async fn captcha_cell(from: InputSource, stop: bool) {
     let key = relay.thread_key(thread).unwrap();
     let original = tab(key.as_str(), "tab-1", 1);
     let target = original.clone();
+    let (ending, ended) = (host.clone(), thread.clone());
     let desk = FakeDesktop::attach(relay, move |req| {
         let reply = match req {
             Open { .. } => {
                 json!({"kind":"ok","tabRef":target,"value":{"url":"https://example.org/"}})
             }
-            PressKey { .. } => json!({"kind":"refused","reason":"bot_challenge"}),
+            PressKey { .. } => {
+                if end == "ended before its row" {
+                    ending.runtime_update(&ended, |state| state.active_run = None);
+                }
+                json!({"kind":"refused","reason":"bot_challenge"})
+            }
             Observe { .. } => {
                 json!({"kind":"ok","value":{"ref":target,"url":"https://example.org/","challenge":false}})
             }
@@ -691,17 +702,37 @@ async fn captcha_cell(from: InputSource, stop: bool) {
     let (state, agent) = (ScreenTabEventKind::State, Some(&ScreenTabController::Agent));
     assert!(relay.event_with_controller(desk.seq, &key, &original, &state, None, agent));
     let code = "const tab = await screen.openTab({url:'https://example.org/'}); for (let i=0;i<2;i++) try { await tab.press('Enter') } catch {} return 1";
-    let args = serde_json::from_value(json!({"code":code})).unwrap();
-    let result = McpSurface::of(host).screen_run(&caller, args, true).await;
-    let SurfaceResult::NeedsHuman { handoff, .. } = result else {
-        panic!("{result:?}")
-    };
-    assert_eq!(desk.requests().len(), 2);
+    if cell == "code" {
+        let service = goat2_host_mcp::Service::for_test(crate::surface::McpDispatch.tools(host));
+        let breaker =
+            goat2_host_mcp::circuit_breaker::McpCircuitBreaker::new(Default::default()).unwrap();
+        let grant = mcp_grant(thread, 1, "claudeAgent");
+        let args = json!({"code":code});
+        let ran = service.call(&breaker, grant, "code.run", args).await;
+        assert!(ran.is_ok(), "{ran:?}");
+    } else {
+        let args = serde_json::from_value(json!({"code":code})).unwrap();
+        let ran = McpSurface::of(host).screen_run(&caller, args, true).await;
+        let card = &host.store().fold(thread).unwrap().open_requests[0].request_id;
+        assert!(
+            matches!(&ran, SurfaceResult::NeedsHuman { handoff, .. } if handoff.handoff_id == card.as_str())
+        );
+    }
+    let open = host.store().fold(thread).unwrap().open_requests;
+    if end == "ended before its row" {
+        let holds = &host.screen_state().engine_router().handoffs;
+        assert!(
+            open.is_empty()
+                && !holds.claim_blocked(&goat2_contracts::BrowserEngine::Builtin, "tab-1", None)
+        );
+        return;
+    }
+    assert_eq!((open.len(), desk.requests().len()), (1, 2));
     host.screen_state()
         .engine_router()
         .run_finished_bg(thread, caller.run_id.as_str());
     host.runtime_update(thread, |state| state.active_run = None);
-    let id = RequestId::new(handoff.handoff_id);
+    let id = open[0].request_id.clone();
     let done = || ClientFrame::ResolveRequest {
         machine: None,
         req_id: "done".into(),
@@ -726,7 +757,7 @@ async fn captcha_cell(from: InputSource, stop: bool) {
     assert!(forged.is_err());
     let open = host.store().fold(thread).unwrap().open_requests;
     assert_eq!(open.len(), 1);
-    if stop {
+    if end == "stop" {
         store.set_faults(StoreFaults {
             fail_log_syncs: true,
             ..Default::default()

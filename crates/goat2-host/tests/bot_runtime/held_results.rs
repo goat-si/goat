@@ -14,7 +14,8 @@ fn fast(o: &mut HostOptions) {
     o.bot_guards.child_result_streaming_grace = Duration::from_millis(500);
     o.bot_guards.child_result_hold_max = Duration::from_secs(120);
     o.bot_guards.child_failure_hold_max = Duration::from_secs(60);
-    o.bot_guards.check_every = Duration::from_millis(50);
+    // A message that waits for its run through two looks counts as stuck, and a slow disk can hold up a run for a while.
+    o.bot_guards.check_every = Duration::from_millis(300);
 }
 
 /// The person asks in Korean and the bot hands the work to these workers.

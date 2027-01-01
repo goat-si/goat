@@ -51,7 +51,9 @@ pub(crate) fn command(
     let phone = match sender {
         SealedSender::Phone { id, noise_pub } => Some((id, noise_pub.as_str())),
         SealedSender::LocalWindow => None,
-        SealedSender::WebSession | SealedSender::Browser => return Err(not_allowed()),
+        SealedSender::WebSession | SealedSender::Browser | SealedSender::AccountBrowser => {
+            return Err(not_allowed());
+        }
     };
     let reply = match request {
         MachineCheckRequest::Start => {
@@ -125,6 +127,7 @@ mod tests {
         for sender in [
             SealedSender::Browser,
             SealedSender::WebSession,
+            SealedSender::AccountBrowser,
             SealedSender::LocalWindow,
             phone("removed", KEY_B),
             phone("a", KEY_B),

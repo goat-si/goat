@@ -40,26 +40,13 @@ public struct ThreadAgentsRouteScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
-            ToolbarItem(placement: closePlacement) {
-                // RN tints the header with the foreground ink (tintColorClassName "accent-foreground").
-                Button { navigator.goBack() } label: { Image(systemName: "xmark") }
-                    .tint(palette.foreground.color)
-                    .accessibilityLabel(GoatL10n.sourceText("Close agents", locale: effectiveLocale))
-            }
+            GoatSheetCloseItem(label: GoatL10n.sourceText("Close agents", locale: effectiveLocale)) { navigator.goBack() }
         }
         .task(id: model.retryID) { await model.listen() }
         .sheet(item: $transcript) { ThreadSubagentTranscriptSheet(model: $0).environment(\.goatPalette, palette) }
         .alert(model.stopFailureTitle, isPresented: Binding(get: { model.stopFailure != nil }, set: { if !$0 { model.stopFailure = nil } })) {
             Button(GoatL10n.sourceText("OK", locale: effectiveLocale)) { model.stopFailure = nil }
         } message: { Text(model.stopFailure ?? "") }
-    }
-
-    private var closePlacement: ToolbarItemPlacement {
-        #if os(iOS)
-        .topBarTrailing
-        #else
-        .confirmationAction
-        #endif
     }
 
     @ViewBuilder private var content: some View {

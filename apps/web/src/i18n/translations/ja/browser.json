@@ -1,4 +1,5 @@
 {
+  "browser.addressRefused": "ウェブアドレスか検索語を入力してください。ファイル、スクリプト、パスワードを含むアドレスは開いたり検索したりしません。",
   "browser.annotationAttached": "注釈を入力欄に添付しました",
   "browser.annotationOne": "注釈 {count} 件",
   "browser.annotationOther": "注釈 {count} 件",

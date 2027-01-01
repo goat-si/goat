@@ -104,7 +104,7 @@ internal fun SecretModalSheet(title: String, onDismiss: () -> Unit, content: @Co
         contentWindowInsets = { WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom) },
         properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn, shouldDismissOnBackPress = true),
     ) {
-        GoatSheetHeader(title = title)
+        GoatSheetHeader(title = title, onClose = onDismiss)
         content()
     }
 }

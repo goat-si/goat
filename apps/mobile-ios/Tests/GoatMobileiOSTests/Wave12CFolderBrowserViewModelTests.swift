@@ -158,8 +158,40 @@ final class Wave12CFolderBrowserViewModelTests: XCTestCase {
         vm.openNewFolder(pathInput: "/src/")
         let reopened = vm.newFolderDraft?.generation
         await fake.release()
-        _ = await first.value
+        let late = await first.value
+        XCTAssertNil(late)
         XCTAssertNotNil(vm.newFolderDraft)
         XCTAssertEqual(vm.newFolderDraft?.generation, reopened)
+    }
+
+    func testALateNewFolderNeverReplacesTheFolderChosenSince() async {
+        for (pinned, chosen) in [("", "/src/other/"), ("repo", "/src/other/repo")] {
+            for waitsForCreate in [true, false] {
+                let fake = FolderBrowsingFake()
+                let vm = makeVM(fake, pinned: pinned, cloning: !pinned.isEmpty)
+                var path = "/src/" + pinned
+                await vm.load(pathInput: path)
+                if waitsForCreate { await fake.hold() } else { await fake.holdBrowse("/src/one/") }
+                vm.openNewFolder(pathInput: path)
+                let first = Task {
+                    let next = await vm.submitNewFolder(name: "one")
+                    await fake.markCallFinished()
+                    return next
+                }
+                if waitsForCreate { await fake.waitUntilCreateEnteredOrCallFinished() } else { await fake.waitUntilHeldBrowseReachedOrCallFinished() }
+                XCTAssertTrue(vm.isCreatingFolder && vm.newFolderDraft != nil, "The sheet stays until the new path is ready")
+                vm.closeNewFolder()
+                if let next = await vm.navigate(browseDirectoryPath: "/src/", selectedDirectoryName: "other") { path = next }
+                await fake.release()
+                await fake.releaseBrowse()
+                let late = await first.value
+                XCTAssertNil(late)
+                XCTAssertEqual(path, chosen)
+                vm.openNewFolder(pathInput: path)
+                let next = await vm.submitNewFolder(name: "two")
+                XCTAssertEqual(next, "/src/other/two/" + pinned)
+                XCTAssertTrue(!vm.isCreatingFolder && vm.newFolderDraft == nil)
+            }
+        }
     }
 }

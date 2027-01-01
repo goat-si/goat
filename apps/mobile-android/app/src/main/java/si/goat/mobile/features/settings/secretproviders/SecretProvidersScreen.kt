@@ -104,6 +104,7 @@ internal fun SecretProvidersPage(machine: String, controller: SecretProvidersCon
             onDismissRequest = close,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             title = if (account == null) text.add else text.edit,
+            onClose = close,
         ) {
             SecretProviderEditor(machine, controller, account, onDone = close)
         }

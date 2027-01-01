@@ -50,6 +50,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.l10n.filesCopy
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
@@ -345,7 +346,7 @@ private fun LiveVoiceHeaderRow(
                     modifier = Modifier.size(36.dp).clip(CircleShape).background(if (showByokSettings) colors.primary else colors.groupedCard),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.Key, "Voice provider keys", tint = if (showByokSettings) colors.onPrimary else colors.foreground, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Key, filesCopy()("Voice provider keys"), tint = if (showByokSettings) colors.onPrimary else colors.foreground, modifier = Modifier.size(18.dp))
                 }
             }
             if (onDismiss != null) {
@@ -448,7 +449,7 @@ private fun LiveVoiceByokSection(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
-            text = "BYOK Voice Provider",
+            text = stringResource(R.string.label_voice_provider),
             style = LiveVoiceV2OverlayTokens.CaptionRoleStyle,
             color = colors.foreground,
         )
@@ -490,7 +491,7 @@ private fun LiveVoiceByokSection(
         }
 
         Text(
-            text = when {
+            text = filesCopy()(when {
                 hasLocalKey && hasHostKey ->
                     "Key stored in Keystore${maskedHint?.let { " ($it)" }.orEmpty()} and paired host vault. Consumer OAuth proxying is disabled."
                 hasLocalKey ->
@@ -499,7 +500,7 @@ private fun LiveVoiceByokSection(
                     "Key stored in paired host vault. Consumer OAuth proxying is disabled."
                 else ->
                     "Enter an explicit ${selected.displayName} API key (never OAuth tokens)."
-            },
+            }),
             style = LiveVoiceV2OverlayTokens.SubtitleStyle,
             color = colors.foregroundMuted,
         )
@@ -515,7 +516,7 @@ private fun LiveVoiceByokSection(
             ),
             label = {
                 Text(
-                    text = "${selected.displayName} API key",
+                    text = stringResource(R.string.a8_media_provider_api_key_a11y, selected.displayName),
                     style = LiveVoiceV2OverlayTokens.SubtitleStyle,
                 )
             },
@@ -528,14 +529,14 @@ private fun LiveVoiceByokSection(
         ) {
             if (hasKey) {
                 OverlayPillButton(
-                    label = "Remove key",
+                    label = filesCopy()("Remove key"),
                     icon = null,
                     prominent = false,
                     onClick = { onRemoveKey(selected) },
                 )
             }
             OverlayPillButton(
-                label = "Save key",
+                label = filesCopy()("Save key"),
                 icon = Icons.Rounded.Key,
                 prominent = true,
                 enabled = draftKey.trim().isNotEmpty(),

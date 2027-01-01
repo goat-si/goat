@@ -360,7 +360,6 @@
     <string name="b26_terminal_close_exited_body">Their history is cleared.</string>
     <string name="b26_terminal_close_exited_body_machines">Their history on %1$s is cleared.</string>
     <string name="b26_terminal_close_not_allowed">This phone may only look at terminals on %1$s. Allow terminal control there to close them.</string>
-    <string name="b26_terminal_close_not_allowed_here">This phone may only look at terminals on this computer. Allow terminal control there to close them.</string>
     <string name="b26_terminal_close_failed">%1$s could not be closed. %2$s</string>
     <string name="b26_terminal_close_some_failed">Terminals that could not be closed: %1$d</string>
     <string name="b26_terminal_link_refused">GOAT does not open pairing or approval links from a terminal.</string>

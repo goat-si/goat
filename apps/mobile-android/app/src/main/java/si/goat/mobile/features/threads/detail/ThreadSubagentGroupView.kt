@@ -21,6 +21,9 @@ import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+import si.goat.mobile.designsystem.l10n.describedAs
 import si.goat.mobile.features.threads.ProviderNativeReadOnlyBadge
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -34,7 +37,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -82,8 +84,8 @@ internal fun ThreadSubagentGroupView(
                     .clip(RoundedCornerShape(8.dp))
                     .clickable(role = Role.Button, onClick = onToggleExpanded)
                     .padding(vertical = 8.dp)
+                    .describedAs(state = stringResource(if (row.expanded) R.string.rich_details_expanded else R.string.rich_details_collapsed))
                     .semantics(mergeDescendants = true) {
-                        stateDescription = if (row.expanded) "Expanded" else "Collapsed"
                         contentDescription = "$label, $summary"
                     },
                 verticalAlignment = Alignment.CenterVertically,
@@ -307,7 +309,7 @@ private fun SubagentMemberRow(
                 if (openableChild != null) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                        contentDescription = "Opens this agent's thread",
+                        contentDescription = stringResource(R.string.label_opens_agent),
                         tint = colors.foregroundMuted,
                         modifier = Modifier.size(14.dp),
                     )
