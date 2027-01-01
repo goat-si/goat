@@ -73,14 +73,28 @@ it("tells apart a host that does not know the call, one that has no such page, a
 });
 
 it("lets the pages of an app store what was done in them last before its version changes, and go on when that fails", async () => {
-  const told: boolean[] = [], change = vi.fn(async () => { throw new Error("offline"); });
+  const told: boolean[] = [], change = vi.fn(async (_isAllStored: boolean) => { throw new Error("offline"); });
+  const isChanging = () => (useAppPages.getState().changing.notes ?? 0) > 0;
   noteAppPageHost(id, load(), async (finishing) => { told.push(finishing); return true; });
   noteUnsavedInput(id, load(), "maybe");
   expect([unsavedInputOfApp("notes"), unsavedInputOfApp("other")]).toEqual(["maybe", null]);
   noteAppPageSettles(id, load(), Date.now() + 3_000, "open");
   const before = load(), failed = storesBeforeChange("notes", change).catch(String);
   await vi.advanceTimersByTimeAsync(2_900);
-  expect([change.mock.calls.length, told]).toEqual([0, [true]]);
+  expect([change.mock.calls, told, isChanging()]).toEqual([[], [true], true]);
   await vi.advanceTimersByTimeAsync(200);
-  expect([await failed, told, load()]).toEqual(["Error: offline", [true, false], before]);
+  expect([await failed, change.mock.calls, told, load(), isChanging()]).toEqual(["Error: offline", [[true]], [true, false], before, false]);
+  // A write without an end holds it for 4 seconds, and a refused one is not stored either. Two changes at once end one by one.
+  noteAppPageSettles(id, load(), Infinity, "open");
+  const slow = vi.fn(async (isAllStored: boolean) => isAllStored), ends = Promise.withResolvers<void>();
+  const other = storesBeforeChange("notes", () => ends.promise), done = storesBeforeChange("notes", slow);
+  await vi.advanceTimersByTimeAsync(3_900);
+  expect(slow).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(200);
+  expect([await done, isChanging()]).toEqual([false, true]);
+  noteAppPageSettles(id, load(), 0, "refused");
+  expect(await storesBeforeChange("notes", slow)).toBe(false);
+  ends.resolve();
+  await other;
+  expect(isChanging()).toBe(false);
 });

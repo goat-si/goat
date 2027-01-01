@@ -132,5 +132,6 @@
   "goatApps.tabs.aria": "Geöffnete GOAT Apps",
   "goatApps.uninstall.confirm": "{name} deinstallieren?\n\nAlles, was die App in GOAT auf diesem Computer gespeichert hat, wird endgültig gelöscht. Das lässt sich nicht rückgängig machen.",
   "goatApps.update.reconsentNotice": "Update hat erweiterte Berechtigungen ({permissions}) angefordert und bis zur erneuten Freigabe deaktiviert.",
-  "goatApps.update.unsaved": "{name} enthält Text, der noch nicht gespeichert ist, zum Beispiel in einem noch geöffneten Textfeld. Beim Aktualisieren wird die App neu geladen, und dieser Text geht verloren. Fortfahren?"
+  "goatApps.update.unsaved": "{name} enthält Text, der noch nicht gespeichert ist, zum Beispiel in einem noch geöffneten Textfeld. Beim Aktualisieren wird die App neu geladen, und dieser Text geht verloren. Fortfahren?",
+  "goatApps.update.updating": "Wird aktualisiert..."
 }

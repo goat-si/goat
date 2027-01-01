@@ -86,11 +86,13 @@ field, unless they typed the 40 characters of another commit.
 
 - The card in the catalog offers an update to everybody who has a commit that GOAT had pinned before (`formerShas` in `catalog.ts`). Nobody who
   chose another commit is offered a step back, and nothing updates by itself. `AppsCatalog.test.tsx` fails when a pin changes without its
-  predecessor in that list.
+  predecessor in that list. A fork is not offered it, because it may not have the commit, and neither is an app whose files the person changed,
+  because those win over the new ones.
 - An open page loads again with the new version. GOAT asks before, and says so when it knows of text that is not stored. It may warn without need
   when the person typed within 5 seconds of an agent's call.
-- The pages first store what was done in them last, as before a close, and get no calls until the update is over. An agent's call waits and is
-  answered by the new version. `Update SHA` goes the same way.
+- The pages first store what was done in them last, as before a close, at most 4 seconds. If that was refused or took longer, GOAT asks once more.
+- Until the update is over they get no calls and no input, and say so. Words typed during the download would be lost with the page. An agent's call
+  waits up to 20 seconds, and is told to call again after that. `Update SHA` goes the same way.
 - The host downloads the new version before it ends a page. An update that fails leaves the pages as they are.
 - A page in another window of the same host is not asked. It stays on screen with the old version and can store nothing more, as with an update by
   an agent.

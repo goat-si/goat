@@ -132,5 +132,6 @@
   "goatApps.tabs.aria": "開いている GOAT アプリ",
   "goatApps.uninstall.confirm": "{name}をアンインストールしますか？\n\nこのコンピューターのGOATに保存されたアプリのデータはすべて完全に削除されます。元に戻せません。",
   "goatApps.update.reconsentNotice": "更新により権限({permissions})が拡大されたため、再承認されるまでオフにリセットされました。",
-  "goatApps.update.unsaved": "{name}に、まだ保存されていないテキストがあります（開いたままのテキスト欄など）。更新するとアプリが再読み込みされ、そのテキストは失われます。続けますか？"
+  "goatApps.update.unsaved": "{name}に、まだ保存されていないテキストがあります（開いたままのテキスト欄など）。更新するとアプリが再読み込みされ、そのテキストは失われます。続けますか？",
+  "goatApps.update.updating": "更新中..."
 }

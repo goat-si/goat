@@ -55,9 +55,12 @@ interface AppPagesState {
   readonly back: Readonly<Record<string, number>>;
   /** GOAT is about to update and waits for its apps. */
   readonly isSaving: boolean;
+  /** How many changes of an app are under way that load its pages again. Nobody works in them until then, or it would be lost. */
+  readonly changing: Readonly<Record<string, number>>;
 }
 
-export const useAppPages = create<AppPagesState>()(() => ({ pages: {}, ended: {}, left: {}, back: {}, isSaving: false }));
+export const useAppPages = create<AppPagesState>()(() => ({ pages: {}, ended: {}, left: {}, back: {}, isSaving: false, changing: {} }));
+const isChanging = (appId: string) => (useAppPages.getState().changing[appId] ?? 0) > 0;
 
 export const appPageId = (place: string, appId: string) => "goat-app:" + place + ":" + appId;
 
@@ -250,6 +253,9 @@ function hides(use: Use): void {
   use.tellPage?.(true);
 }
 
+/** Quiet means stored, or that there was nothing to store. An app that stores all the time is never quiet. */
+const isStored = (use: Use, now: number) => use.lastChange === "stored" || (use.lastChange === "open" && use.settlesAt <= now);
+
 function onlyFinishes(use: Use, now: number): void {
   if (use.endingAt !== null) return;
   use.endingAt = now;
@@ -265,8 +271,7 @@ function finishOf(id: string, now: number): "runs" | "stored" | "lost" {
     onlyFinishes(use, now);
     return "runs";
   }
-  // Quiet means stored, or that there was nothing to store. An app that stores all the time is never quiet.
-  if (use.lastChange === "stored" || (use.lastChange === "open" && use.settlesAt <= now)) return "stored";
+  if (isStored(use, now)) return "stored";
   use.endingAt ??= now;
   const { tellLost } = use;
   if (tellLost) {
@@ -300,8 +305,6 @@ async function saysGoesOn(id: string, use: Use): Promise<void> {
 /** The window goes: it was closed, or GOAT quits or updates. It can still stay after that. */
 let isAway = false;
 export const isWindowAway = () => isAway;
-/** Apps that are about to get another version. */
-const changing = new Set<string>();
 
 /** How long these pages still need at most. */
 const neededBy = (pages: Iterable<Use>) => Math.max(0, ...[...pages].map((use) => finishedAt(use, Date.now()) - Date.now()));
@@ -320,15 +323,18 @@ async function finishWindow(): Promise<void> {
   useAppPages.setState({ isSaving: false });
 }
 
-/** A change of an app that loads its pages again. They store first what was done in them last, and get no calls until it is over. */
-export async function storesBeforeChange<T>(appId: string, change: () => Promise<T>): Promise<T> {
-  changing.add(appId);
+/** A change of an app that loads its pages again. They store first what was done in them last, and get no calls and no input until it is over. */
+export async function storesBeforeChange<T>(appId: string, change: (isAllStored: boolean) => Promise<T>): Promise<T> {
+  const counts = (by: number) => useAppPages.setState(({ changing }) => ({ changing: { ...changing, [appId]: (changing[appId] ?? 0) + by } }));
+  counts(1);
   settle();
   try {
-    for (let left = neededBy(pagesOf(appId)); left > 0; left = neededBy(pagesOf(appId))) await waits(left);
-    return await change();
+    // An older host still gives them calls, which must not hold this up.
+    const until = Date.now() + FINISH_MS;
+    for (let left = neededBy(pagesOf(appId)); left > 0 && Date.now() < until; left = neededBy(pagesOf(appId))) await waits(left);
+    return await change(pagesOf(appId).every((use) => isStored(use, Date.now())));
   } finally {
-    changing.delete(appId);
+    counts(-1);
     settle();
   }
 }
@@ -464,7 +470,7 @@ function lookAtPlace(look: Look, page: AppPage): void {
   if (end === "lost") look.lost.push({ page, wasShown: uses.get(page.id)?.wasShown === true });
   const next = hasPlace ? afterChange(page, app, agreed.get(id) ?? 0) : null;
   const use = uses.get(page.id);
-  if ((isAway || changing.has(id)) && next && use) {
+  if ((isAway || isChanging(id)) && next && use) {
     onlyFinishes(use, look.now);
     look.finishing.add(page.id);
   }

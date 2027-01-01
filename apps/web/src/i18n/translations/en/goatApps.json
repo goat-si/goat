@@ -132,5 +132,6 @@
   "goatApps.tabs.aria": "Open GOAT Apps",
   "goatApps.uninstall.confirm": "Uninstall {name}?\n\nEverything it saved in GOAT on this computer is deleted for good. You cannot undo this.",
   "goatApps.update.reconsentNotice": "Update requested wider permissions ({permissions}). They were reset to OFF until you re-approve them.",
-  "goatApps.update.unsaved": "{name} has text that is not saved yet, for example in a text field that is still open. The update loads the app again, and that text is lost. Continue?"
+  "goatApps.update.unsaved": "{name} has text that is not saved yet, for example in a text field that is still open. The update loads the app again, and that text is lost. Continue?",
+  "goatApps.update.updating": "Updating..."
 }

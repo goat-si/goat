@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useWebT } from "../i18n/index.ts";
+import { useAppPages } from "./appPages.ts";
 import { OFFICIAL_APPS_CATALOG } from "./catalog.ts";
 import { AppKindIcon } from "./GoatAppsIcons.tsx";
 import { goatAppsStore } from "./GoatAppsStore.ts";
@@ -8,20 +9,17 @@ import { updateApp } from "./updateApp.ts";
 
 function CatalogActions({ entry, app }: { readonly entry: CatalogEntry; readonly app: InstalledGoatApp | undefined }) {
   const t = useWebT();
-  const [isBusy, setIsBusy] = useState(false);
-  const change = async () => {
-    const begins = () => setIsBusy(true);
-    if (app) await updateApp(app, entry.pinnedSha, begins);
-    else {
-      begins();
-      await goatAppsStore.install({ repoUrl: entry.repoUrl, commitSha: entry.pinnedSha });
-    }
-    setIsBusy(false);
-  };
+  const [isInstalling, setIsInstalling] = useState(false);
+  const isUpdating = useAppPages((state) => (state.changing[entry.id] ?? 0) > 0);
   if (!app) {
+    const install = async () => {
+      setIsInstalling(true);
+      await goatAppsStore.install({ repoUrl: entry.repoUrl, commitSha: entry.pinnedSha });
+      setIsInstalling(false);
+    };
     return (
-      <button type="button" className="goat-app-btn-primary" data-catalog-install={entry.id} disabled={isBusy} onClick={() => void change()}>
-        {t(isBusy ? "goatApps.import.installing" : "goatApps.actions.install")}
+      <button type="button" className="goat-app-btn-primary" data-catalog-install={entry.id} disabled={isInstalling} onClick={() => void install()}>
+        {t(isInstalling ? "goatApps.import.installing" : "goatApps.actions.install")}
       </button>
     );
   }
@@ -30,9 +28,9 @@ function CatalogActions({ entry, app }: { readonly entry: CatalogEntry; readonly
       <button type="button" className="goat-app-btn-secondary" data-catalog-open={entry.id} onClick={() => goatAppsStore.openTab(entry.id)}>
         {t("goatApps.actions.open")}
       </button>
-      {entry.formerShas.includes(app.source.commitSha ?? "") ? (
-        <button type="button" className="goat-app-btn-primary" data-catalog-update={entry.id} disabled={isBusy} onClick={() => void change()}>
-          {t(isBusy ? "goatApps.import.installing" : "goatApps.actions.update")}
+      {isOffered(entry, app) ? (
+        <button type="button" className="goat-app-btn-primary" data-catalog-update={entry.id} disabled={isUpdating} onClick={() => void updateApp(app, entry.pinnedSha)}>
+          {t(isUpdating ? "goatApps.update.updating" : "goatApps.actions.update")}
         </button>
       ) : null}
     </div>
@@ -71,3 +69,7 @@ export function AppsCatalog({ installed }: { installed: ReadonlyMap<string, Inst
     </section>
   );
 }
+/** Files that the person changed win over those of a new version, and a fork may not have its commit. */
+const isOffered = ({ formerShas, repoUrl }: CatalogEntry, { source, remix }: InstalledGoatApp) =>
+  formerShas.includes(source.commitSha ?? "") && source.repoUrl?.toLowerCase() === repoUrl.toLowerCase() && !remix?.modifiedFiles.length;
+

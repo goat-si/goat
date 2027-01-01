@@ -132,5 +132,6 @@
   "goatApps.tabs.aria": "GOAT Apps abiertas",
   "goatApps.uninstall.confirm": "¿Desinstalar {name}?\n\nTodo lo que guardó en GOAT en este ordenador se eliminará para siempre. No se puede deshacer.",
   "goatApps.update.reconsentNotice": "La actualización amplió permisos ({permissions}) y se desactivaron hasta nueva aprobación.",
-  "goatApps.update.unsaved": "{name} tiene texto que aún no se ha guardado, por ejemplo en un campo de texto que sigue abierto. La actualización vuelve a cargar la aplicación y ese texto se pierde. ¿Continuar?"
+  "goatApps.update.unsaved": "{name} tiene texto que aún no se ha guardado, por ejemplo en un campo de texto que sigue abierto. La actualización vuelve a cargar la app y ese texto se pierde. ¿Continuar?",
+  "goatApps.update.updating": "Actualizando..."
 }

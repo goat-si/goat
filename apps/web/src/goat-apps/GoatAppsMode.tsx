@@ -59,7 +59,8 @@ export function GoatAppsMode(props: GoatAppsModeProps) {
   const handleShaCommit = async () => {
     const app = shaEdit && installedById.get(shaEdit.appId);
     if (!app || !isValidCommitSha(shaEdit.value)) return;
-    const res = await updateApp(app, shaEdit.value, () => setBusyAppId(shaEdit.appId));
+    setBusyAppId(shaEdit.appId);
+    const res = await updateApp(app, shaEdit.value);
     setBusyAppId(null);
     if (res?.ok) setShaEdit(null);
   };

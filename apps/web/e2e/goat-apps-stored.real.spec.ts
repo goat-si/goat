@@ -398,15 +398,28 @@ if (!inElectron) test("an update that fails leaves the page as it is, and one th
   const before = storedDesigns(rig);
   const frames = async () => (await canvasOnScreen(page)).evaluate(() => performance.timeOrigin);
   const loaded = await frames();
-  await page.route("**/api/apps/rpc/update_sha", (route) => route.continue({ postData: JSON.stringify({ ...route.request().postDataJSON(), commitSha: "0123456789abcdef0123456789abcdef01234567" }) }), { times: 1 });
+  const arrives = Promise.withResolvers<void>();
+  await page.route("**/api/apps/rpc/update_sha", async (route) => {
+    await arrives.promise;
+    await route.continue({ postData: JSON.stringify({ ...route.request().postDataJSON(), commitSha: "0123456789abcdef0123456789abcdef01234567" }) });
+  }, { times: 1 });
   await page.locator("[data-rail-apps]").click();
   await offer(page).click();
   await expect(question(page)).toContainText("has to load again");
   await answers(page, /^(ok|continue|confirm)/i);
+  // While the new version is on its way nobody can type into the page, where it would be lost, and the call of an agent waits.
+  await toThread(page, SECOND);
+  await expect(page.locator("[data-goat-app-page]:not([inert])").getByRole("status")).toHaveText("Updating...");
+  await expect(page.locator("[data-goat-app-page]:not([inert]) > .goat-app-page-body")).toHaveAttribute("inert", "");
+  await shot(page, "app-updating");
+  const call = rig.tell(first, [find("Stored before")]);
+  await page.locator("[data-rail-apps]").click();
+  await expect(page.locator('[data-catalog-update="goat-canvas"]')).toBeDisabled();
+  arrives.resolve();
   await expect(page.getByRole("alert").first()).toBeVisible();
   console.log("FAILED UPDATE SAYS " + (await page.getByRole("alert").first().innerText()).replaceAll("\n", " "));
   await isVersion(page, FORMER);
-  isOk((await rig.tell(first, [find("Stored before")]))[0]);
+  isOk((await call)[0]);
   await toThread(page, SECOND);
   expect(await frames()).toBe(loaded);
   await page.locator("[data-rail-apps]").click();
