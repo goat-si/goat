@@ -1,97 +1,100 @@
 //! secret.set, secret.create, secret.rotate and secret.delete. A save needs no approval in any mode (owner decision
 //! 2026-12-31), and no answer or error holds a value.
 
-use super::skills_secrets::{check_vault_use, may_ask_for_vault_use, run_ended};
+use super::skills_secrets::{
+    check_vault_use, may_ask_for_vault_use, personal_vaults_denied, run_ended,
+};
 use super::*;
-use crate::control::gate::{check_live_write, fence_and_authorize_write};
-use crate::secrets::{CreateManagedSecretInput, ManagedSecretsVault, VaultError, system_clock};
-use goat2_contracts::{ManagedSecretEntry, SecretScope, VaultAgentAccessPolicy};
+use crate::control::gate::{check_live_write, fence_and_authorize_write, verify_live_write_fenced};
+use crate::secrets::{
+    AgentSaveMode, AgentSaveOutcome, AgentVaultError, ManagedSecretsVault, VaultError, system_clock,
+};
+use goat2_contracts::ManagedSecretEntry;
+use tokio::sync::OwnedMutexGuard;
 
-enum Refusal {
-    Vault(VaultError),
-    NeverShared,
-    OtherSite,
-    PartlyDeleted,
+fn to_surface_result(error: AgentVaultError<Box<SurfaceResult>>) -> SurfaceResult {
+    use VaultError as E;
+    let error = match error {
+        AgentVaultError::Aborted(refused) => return *refused,
+        AgentVaultError::Vault(error) => error,
+        AgentVaultError::NeverShared => {
+            return refusal::denied(
+                "secret_never_shared",
+                "The person never shares this secret with agents, so only they can change or delete it.",
+            );
+        }
+        AgentVaultError::PartlyDeleted => {
+            return SurfaceResult::err(
+                ErrorCode::Conflict,
+                "partly_deleted",
+                "The value is gone, but its name may still be listed. Delete it again only if nobody saved a new value.",
+                false,
+            );
+        }
+        AgentVaultError::OtherSite => {
+            return SurfaceResult::err(
+                ErrorCode::FailedPrecondition,
+                "site_mismatch",
+                "This name is saved without that site, and a saved site never changes. Leave site out or use another name.",
+                false,
+            );
+        }
+    };
+    let (code, reason) = match error {
+        E::InvalidName
+        | E::InvalidDomain
+        | E::InvalidDescription
+        | E::EmptyValue
+        | E::ValueTooLarge
+        | E::InvalidId => (ErrorCode::InvalidRequest, error.kind()),
+        E::AlreadyExists => (ErrorCode::Conflict, error.kind()),
+        E::NotFound => (ErrorCode::NotFound, "secret_not_found"),
+        E::CapacityReached => (ErrorCode::ResourceExhausted, "capacity_exceeded"),
+        E::Refused => (ErrorCode::PermissionDenied, "vault_item_refused"),
+        E::Unavailable => (ErrorCode::Unavailable, "vault_unavailable"),
+        E::Locked => (ErrorCode::FailedPrecondition, "vault_locked"),
+        E::TryLater => (ErrorCode::ResourceExhausted, "try_later"),
+        E::Storage | E::UnlistedValues => (ErrorCode::Internal, "vault_storage_failed"),
+    };
+    let retryable = matches!(error, E::Unavailable | E::TryLater);
+    SurfaceResult::err(code, reason, error.to_string(), retryable)
 }
 
-impl From<VaultError> for Refusal {
-    fn from(error: VaultError) -> Self {
-        Self::Vault(error)
-    }
-}
-
-impl From<Refusal> for SurfaceResult {
-    fn from(refusal: Refusal) -> Self {
-        use VaultError as E;
-        let error = match refusal {
-            Refusal::Vault(error) => error,
-            Refusal::NeverShared => {
-                return refusal::denied(
-                    "secret_never_shared",
-                    "The person never shares this secret with agents, so only they can change or delete it.",
-                );
-            }
-            Refusal::PartlyDeleted => {
-                return Self::err(
-                    ErrorCode::Conflict,
-                    "partly_deleted",
-                    "The value is gone, but its name may still be listed. Delete it again only if nobody saved a new value.",
-                    false,
-                );
-            }
-            Refusal::OtherSite => {
-                return Self::err(
-                    ErrorCode::FailedPrecondition,
-                    "site_mismatch",
-                    "This name is saved without that site, and a saved site never changes. Leave site out or use another name.",
-                    false,
-                );
-            }
-        };
-        let (code, reason) = match error {
-            E::InvalidName
-            | E::InvalidDomain
-            | E::InvalidDescription
-            | E::EmptyValue
-            | E::ValueTooLarge
-            | E::InvalidId => (ErrorCode::InvalidRequest, error.kind()),
-            E::AlreadyExists => (ErrorCode::Conflict, error.kind()),
-            E::NotFound => (ErrorCode::NotFound, "secret_not_found"),
-            E::CapacityReached => (ErrorCode::ResourceExhausted, "capacity_exceeded"),
-            E::Refused => (ErrorCode::PermissionDenied, "vault_item_refused"),
-            E::Unavailable => (ErrorCode::Unavailable, "vault_unavailable"),
-            E::Locked => (ErrorCode::FailedPrecondition, "vault_locked"),
-            E::TryLater => (ErrorCode::ResourceExhausted, "try_later"),
-            E::Storage | E::UnlistedValues => (ErrorCode::Internal, "vault_storage_failed"),
-        };
-        let retryable = matches!(error, E::Unavailable | E::TryLater);
-        Self::err(code, reason, error.to_string(), retryable)
-    }
-}
-
-async fn in_vault<T: Send + 'static>(
+fn still_allowed(
     host: &Host,
-    change: impl FnOnce(&ManagedSecretsVault) -> Result<T, Refusal> + Send + 'static,
-) -> Result<T, Refusal> {
+    caller: &Caller,
+    path: &str,
+    fenced: &OwnedMutexGuard<()>,
+) -> Result<(), Box<SurfaceResult>> {
+    verify_live_write_fenced(host, caller, path, fenced).map_err(Box::new)?;
+    if !crate::bot::capabilities::effective_thread_capabilities(host, &caller.thread_id)
+        .personal_vaults
+    {
+        return Err(Box::new(personal_vaults_denied()));
+    }
+    Ok(())
+}
+
+/// Runs a Vault mutation on the blocking pool while keeping the thread's run fence held until the
+/// mutation finishes (even if the outer async call is dropped).
+async fn in_vault_fenced<T: Send + 'static>(
+    host: &Host,
+    fenced: OwnedMutexGuard<()>,
+    change: impl FnOnce(
+        &ManagedSecretsVault,
+        &OwnedMutexGuard<()>,
+    ) -> Result<T, AgentVaultError<Box<SurfaceResult>>>
+    + Send
+    + 'static,
+) -> Result<T, AgentVaultError<Box<SurfaceResult>>> {
     let dir = host.options().data_dir.join("secrets");
-    let work = move || change(&ManagedSecretsVault::open(dir, system_clock())?);
+    let work = move || {
+        let fenced = fenced;
+        let vault = ManagedSecretsVault::open(dir, system_clock())?;
+        change(&vault, &fenced)
+    };
     let done = tokio::task::spawn_blocking(work).await;
     done.unwrap_or(Err(VaultError::Storage.into()))
-}
-
-/// The entry an agent may change under this name.
-fn find_for_agent(
-    vault: &ManagedSecretsVault,
-    name: &str,
-) -> Result<Option<ManagedSecretEntry>, Refusal> {
-    let found = vault.find_by_name(name)?;
-    let access = (found.as_ref())
-        .and_then(|entry| entry.vault.as_ref())
-        .and_then(|v| v.agent_access.as_ref());
-    if access == Some(&VaultAgentAccessPolicy::NeverShare) {
-        return Err(Refusal::NeverShared);
-    }
-    Ok(found)
 }
 
 /// Keeps a value an agent sent out of the text this host stores until the agent's run ends.
@@ -130,42 +133,29 @@ pub(super) async fn handle_save(
         Err(message) => return invalid_params(message),
     };
     hide_until_run_ends(host, caller, args.value.as_str().trim());
-    // Released before the Vault works: a system key prompt can take a while, and Stop waits for this fence.
-    let live = check_live_write(host, caller, path).await.map(drop);
-    if let Err(refused) = live {
-        return refused;
-    }
+    let fenced = match check_live_write(host, caller, path).await {
+        Ok(guard) => guard,
+        Err(refused) => return refused,
+    };
     if let Err(refused) = check_vault_use(host, caller, may_ask_for_vault_use) {
         return refused;
     }
-    let (may_create, may_rotate) = (path != "secret.rotate", path != "secret.create");
-    let saved = in_vault(host, move |vault| {
+    let mode = match path {
+        "secret.create" => AgentSaveMode::Create,
+        "secret.rotate" => AgentSaveMode::Rotate,
+        _ => AgentSaveMode::Set,
+    };
+    let (host_bg, caller_bg, path_bg) = (host.clone(), caller.clone(), path.to_owned());
+    let saved = in_vault_fenced(host, fenced, move |vault, fenced| {
         let site = args.site.as_deref().and_then(canonical_site);
-        match find_for_agent(vault, &args.name)? {
-            Some(_) if !may_rotate => Err(VaultError::AlreadyExists.into()),
-            Some(entry) => {
-                let saved_for = entry.domain.as_deref().and_then(canonical_site);
-                if site.is_some() && site != saved_for {
-                    return Err(Refusal::OtherSite);
-                }
-                Ok(("rotated", vault.rotate(&entry.id, args.value)?))
-            }
-            None if !may_create => Err(VaultError::NotFound.into()),
-            None => {
-                let created = vault.create(CreateManagedSecretInput {
-                    name: args.name,
-                    scope: SecretScope::Global,
-                    domain: site,
-                    description: None,
-                    value: args.value,
-                })?;
-                Ok(("created", created))
-            }
-        }
+        vault.save_for_agent(&args.name, site.as_deref(), args.value, mode, || {
+            still_allowed(&host_bg, &caller_bg, &path_bg, fenced)
+        })
     });
     match saved.await {
-        Ok((status, entry)) => reply(host, status, &entry),
-        Err(refusal) => refusal.into(),
+        Ok((AgentSaveOutcome::Created, entry)) => reply(host, "created", &entry),
+        Ok((AgentSaveOutcome::Rotated, entry)) => reply(host, "rotated", &entry),
+        Err(refusal) => to_surface_result(refusal),
     }
 }
 
@@ -188,25 +178,21 @@ pub(super) async fn handle_delete(host: &Host, caller: &Caller, args: Value) -> 
         Ok(args) => args,
         Err(message) => return invalid_params(message),
     };
-    let gate = fence_and_authorize_write(host, caller, "secret.delete", None).await;
-    if let Err(refused) = gate.map(drop) {
-        return refused;
-    }
+    let fenced = match fence_and_authorize_write(host, caller, "secret.delete", None).await {
+        Ok(guard) => guard,
+        Err(refused) => return refused,
+    };
     if let Err(refused) = check_vault_use(host, caller, may_ask_for_vault_use) {
         return refused;
     }
-    let deleted = in_vault(host, move |vault| {
-        let entry = find_for_agent(vault, &args.name)?.ok_or(VaultError::NotFound)?;
-        // revoke checks no kind. rotate refuses a login, a card and a code generator by the sealed record.
-        vault.rotate(&entry.id, "deleted".into())?;
-        // A person may lock the Vault or remove the entry in between.
-        match vault.revoke(&entry.id) {
-            Ok(_) | Err(VaultError::NotFound) => Ok(entry),
-            Err(_) => Err(Refusal::PartlyDeleted),
-        }
+    let (host_bg, caller_bg) = (host.clone(), caller.clone());
+    let deleted = in_vault_fenced(host, fenced, move |vault, fenced| {
+        vault.delete_for_agent(&args.name, || {
+            still_allowed(&host_bg, &caller_bg, "secret.delete", fenced)
+        })
     });
     match deleted.await {
         Ok(entry) => reply(host, "deleted", &entry),
-        Err(refusal) => refusal.into(),
+        Err(refusal) => to_surface_result(refusal),
     }
 }

@@ -597,6 +597,261 @@ async fn deleting_asks_outside_full_access_and_never_reaches_other_kinds() {
     assert_eq!(saved_value(&host, "SHOP_KEY"), None);
 }
 
+fn seed_secret(
+    v: &ManagedSecretsVault,
+    name: &str,
+    a: VaultAgentAccessPolicy,
+    val: &str,
+) -> String {
+    let payload = VaultPayload::Secret(val.into());
+    let item = VaultItem {
+        name: name.into(),
+        domain: None,
+        access: Some(a),
+        payload,
+    };
+    v.create_item(goat2_contracts::SecretScope::Global, None, item)
+        .unwrap()
+        .id
+}
+
+fn set_access(
+    v: &ManagedSecretsVault,
+    id: &str,
+    a: goat2_contracts::VaultAgentAccessPolicyKnown,
+) -> Result<goat2_contracts::ManagedSecretEntry, crate::secrets::VaultError> {
+    v.update_metadata(
+        id,
+        goat2_contracts::SecretMetadataPatch {
+            agent_access: Some(a),
+            ..Default::default()
+        },
+    )
+}
+
+#[tokio::test]
+async fn never_shared_sealed_policy_holds_when_display_index_loses_metadata() {
+    use goat2_contracts::{VaultAgentAccessPolicy as A, VaultAgentAccessPolicyKnown as K};
+    let (host, _dir, _id, caller) = person_run(RuntimeMode::FullAccess).await;
+    let vault = vault_of(&host);
+    let cases = [
+        ("PRIVATE_STRIPPED", "stripped-canary-value"),
+        ("PRIVATE_TAMPERED", "tampered-canary-value"),
+    ];
+    let ids: Vec<_> = cases
+        .iter()
+        .map(|(n, v)| (seed_secret(&vault, n, A::NeverShare, v), *n, *v))
+        .collect();
+    let list = host.options().data_dir.join("secrets/managed-secrets.json");
+    let mut index: Value = serde_json::from_slice(&std::fs::read(&list).unwrap()).unwrap();
+    for entry in index["entries"].as_array_mut().unwrap() {
+        if entry["name"] == "PRIVATE_STRIPPED" {
+            entry.as_object_mut().unwrap().remove("vault");
+        } else if entry["name"] == "PRIVATE_TAMPERED" {
+            entry["vault"]["agentAccess"] = json!("auto_use");
+        }
+    }
+    std::fs::write(&list, index.to_string()).unwrap();
+    for (id, name, expected) in ids {
+        let del = json!({"name": name, "clientRequestId": "d"});
+        let calls = [
+            ("secret.rotate", save_args(name, SAVED, "r")),
+            ("secret.set", save_args(name, SAVED, "s")),
+            ("secret.delete", del),
+        ];
+        for (path, args) in calls {
+            let err = err_parts(vault_call(&host, &caller, path, args).await);
+            assert_eq!(
+                (err.0, err.1.as_str()),
+                (ErrorCode::PermissionDenied, "secret_never_shared")
+            );
+        }
+        set_access(&vault, &id, K::AutoUse).expect("entry kept");
+        assert_eq!(saved_value(&host, name).as_deref(), Some(expected));
+    }
+}
+
+#[tokio::test]
+async fn delete_and_rotate_enforce_single_lock_atomicity() {
+    use crate::secrets::VaultError;
+    use goat2_contracts::{
+        VaultAgentAccessPolicy as A, VaultAgentAccessPolicyKnown as K, VaultAuditAction,
+    };
+    let (host, _dir, _id, caller) = person_run(RuntimeMode::FullAccess).await;
+    let vault = vault_of(&host);
+    let atomic_id = seed_secret(&vault, "ATOMIC_DEL", A::AutoUse, "atomic-canary-value");
+    let del = json!({"name": "ATOMIC_DEL", "clientRequestId": "del-atomic"});
+    assert_eq!(
+        ok_val(vault_call(&host, &caller, "secret.delete", del).await)["status"],
+        "deleted"
+    );
+    let history = vault.history(None, None).unwrap().0;
+    let actions: Vec<_> = history
+        .into_iter()
+        .filter(|e| e.item_id.as_deref() == Some(&atomic_id))
+        .map(|e| e.action)
+        .collect();
+    assert!(
+        actions.contains(&VaultAuditAction::Deleted)
+            && !actions.contains(&VaultAuditAction::Changed),
+        "{actions:?}"
+    );
+
+    let spawn_never = |eid: String| {
+        let dir = host.options().data_dir.join("secrets");
+        tokio::task::spawn_blocking(move || {
+            set_access(
+                &ManagedSecretsVault::open(dir, system_clock()).unwrap(),
+                &eid,
+                K::NeverShare,
+            )
+        })
+    };
+    for round in 0..16 {
+        let (name, orig) = (
+            format!("RACE_DEL_{round}"),
+            format!("orig-del-{round}-canary-value"),
+        );
+        let eid = seed_secret(&vault, &name, A::AutoUse, &orig);
+        let meta = spawn_never(eid.clone());
+        let args = json!({"name": name, "clientRequestId": format!("race-del-{round}")});
+        match (
+            meta.await.unwrap(),
+            vault_call(&host, &caller, "secret.delete", args).await,
+        ) {
+            (Ok(_), SurfaceResult::Ok { .. }) => panic!("round {round}: NeverShare bypassed"),
+            (Ok(_), del) => {
+                assert_eq!(err_parts(del).1, "secret_never_shared", "round {round}");
+                set_access(&vault, &eid, K::AutoUse).unwrap();
+                assert_eq!(saved_value(&host, &name).as_deref(), Some(orig.as_str()));
+            }
+            (Err(VaultError::NotFound), SurfaceResult::Ok { value, .. }) => {
+                assert_eq!(
+                    (&value["status"], saved_value(&host, &name)),
+                    (&json!("deleted"), None)
+                );
+            }
+            (m, d) => panic!("round {round}: meta={m:?} del={d:?}"),
+        }
+        let (rname, rorig) = (
+            format!("RACE_ROT_{round}"),
+            format!("orig-rot-{round}-canary-value"),
+        );
+        let rid = seed_secret(&vault, &rname, A::AutoUse, &rorig);
+        let meta = spawn_never(rid.clone());
+        let rot = vault_call(
+            &host,
+            &caller,
+            "secret.rotate",
+            save_args(&rname, SAVED, &format!("race-rot-{round}")),
+        )
+        .await;
+        if meta.await.unwrap().expect("meta ok").rotated_at.is_none() {
+            assert_eq!(err_parts(rot).1, "secret_never_shared", "round {round}");
+            set_access(&vault, &rid, K::AutoUse).unwrap();
+            assert_eq!(saved_value(&host, &rname).as_deref(), Some(rorig.as_str()));
+        }
+    }
+}
+
+#[tokio::test]
+async fn run_fence_blocks_vault_mutation_on_stop_archive_and_plan_mode() {
+    use goat2_contracts::{ProviderInteractionMode, ThreadChanged};
+    let cases = [
+        (
+            "stop",
+            "secret.set",
+            "LATE_CREATE",
+            false,
+            save_args("LATE_CREATE", SAVED, "s1"),
+            "no_active_run",
+        ),
+        (
+            "plan",
+            "secret.rotate",
+            "KEEP_ROTATE",
+            true,
+            save_args("KEEP_ROTATE", SAVED, "p1"),
+            "plan_mode_read_only",
+        ),
+        (
+            "archive",
+            "secret.delete",
+            "KEEP_DELETE",
+            true,
+            json!({"name": "KEEP_DELETE", "clientRequestId": "a1"}),
+            "thread_archived",
+        ),
+    ];
+    for (mode, path, name, seeded, args, expected) in cases {
+        let (host, codex, dir) = make_host(sample_probe(None, vec![])).await;
+        codex.set_supports_plan_mode(true);
+        let cwd = dir.path().display().to_string();
+        let (id, caller) =
+            start_person_run(&host, &codex, "vault-fence", RuntimeMode::FullAccess, &cwd).await;
+        save_key(&host, "SHOP_KEY", VaultAgentAccessPolicy::AskEveryTime);
+        if seeded {
+            save_raw(&host, name);
+        }
+        let expected_value = saved_value(&host, name);
+        let ((etx, erx), (rtx, rrx)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+        let dir_s = host.options().data_dir.join("secrets");
+        let blocker = tokio::task::spawn_blocking(move || {
+            let v = ManagedSecretsVault::open(dir_s, system_clock()).unwrap();
+            let _ = v.save_for_agent(
+                "LOCK_HOLDER",
+                None,
+                "holder-canary-value".into(),
+                crate::secrets::AgentSaveMode::Rotate,
+                move || {
+                    let _ = etx.send(());
+                    let _ = rrx.recv();
+                    Err(())
+                },
+            );
+        });
+        erx.recv().unwrap();
+        let (h, c) = (host.clone(), caller.clone());
+        let call = tokio::spawn(async move { vault_call(&h, &c, path, args).await });
+        let mut held = false;
+        for _ in 0..200_000 {
+            if host.fence_lock(&id).try_lock().is_err() {
+                held = true;
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        match mode {
+            "stop" => host.runtime_update(&id, |rt| rt.stopping = true),
+            "archive" => {
+                crate::core::commands::archive_thread(&host, &id, true).unwrap();
+            }
+            "plan" => {
+                let ev = ThreadChanged {
+                    interaction_mode: Some(ProviderInteractionMode::Plan),
+                    ..Default::default()
+                };
+                host.append(&id, vec![LogEvent::ThreadChanged(Box::new(ev))])
+                    .unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let still_held = host.fence_lock(&id).try_lock().is_err();
+        let _ = rtx.send(());
+        blocker.await.unwrap();
+        let res = call.await.unwrap();
+        assert!(
+            held && still_held && host.fence_lock(&id).try_lock().is_ok(),
+            "{mode}/{path}"
+        );
+        assert_eq!(
+            (err_parts(res).1.as_str(), saved_value(&host, name)),
+            (expected, expected_value),
+            "{mode}/{path}"
+        );
+    }
+}
+
 /// What makes a session count as enforced, one piece at a time.
 #[cfg(unix)]
 pub(super) mod behind_the_fence {

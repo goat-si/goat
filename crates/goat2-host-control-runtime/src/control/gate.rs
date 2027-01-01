@@ -49,6 +49,7 @@ const BOT_WRITE_SCOPE: &str = "bot.write";
 const SECRET_FETCH_SCOPE: &str = "secret.fetch";
 
 mod full_access;
+pub use full_access::verify_live_write_fenced;
 
 /// The runtime mode as the composer picker names it.
 fn runtime_mode_label(mode: &goat2_contracts::RuntimeMode) -> &'static str {
@@ -648,7 +649,10 @@ fn standing_in(
 }
 
 #[allow(clippy::result_large_err)]
-fn check_preconditions(host: &Host, caller: &Caller) -> Result<RuntimeMode, SurfaceResult> {
+pub(super) fn check_preconditions(
+    host: &Host,
+    caller: &Caller,
+) -> Result<RuntimeMode, SurfaceResult> {
     if !host.caller_live(caller) {
         return Err(no_active_run());
     }
@@ -790,10 +794,7 @@ pub async fn check_live_write(
     path: &str,
 ) -> Result<OwnedMutexGuard<()>, SurfaceResult> {
     let fenced = host.fence_lock(&caller.thread_id).lock_owned().await;
-    check_preconditions(host, caller)?;
-    if host.is_thread_in_plan_mode(&caller.thread_id) {
-        return Err(plan_mode_read_only(path));
-    }
+    verify_live_write_fenced(host, caller, path, &fenced)?;
     Ok(fenced)
 }
 
