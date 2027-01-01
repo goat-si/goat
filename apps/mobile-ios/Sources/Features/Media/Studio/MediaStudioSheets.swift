@@ -403,7 +403,6 @@ public struct MediaStudioProvidersSheet: View {
 
 private struct MediaStudioSheetContainer<Content: View>: View {
     @Environment(\.goatPalette) private var palette
-    @Environment(\.locale) private var locale
     let title: String
     let onClose: () -> Void
     @ViewBuilder let content: () -> Content
@@ -420,25 +419,10 @@ private struct MediaStudioSheetContainer<Content: View>: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                #if os(iOS)
-                ToolbarItem(placement: .topBarTrailing) { closeButton }
-                #else
-                ToolbarItem(placement: .confirmationAction) { closeButton }
-                #endif
+                GoatSheetCloseItem(action: onClose)
             }
         }
         .presentationDragIndicator(.visible)
-    }
-
-    private var closeButton: some View {
-        Button(action: onClose) {
-            Image(systemName: "xmark")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(palette.icon.color)
-                .goatMinTouchTarget()
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(MediaL10n.close(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
     }
 }
 

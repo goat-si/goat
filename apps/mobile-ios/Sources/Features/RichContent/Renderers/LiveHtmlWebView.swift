@@ -610,10 +610,7 @@ public struct LiveHtmlWebView: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(GoatL10n.sourceText("Done", locale: effectiveLocale)) { isExpandedSheetPresented = false }
-                        .accessibilityLabel(GoatL10n.sourceText("Close \(displayTitle)", locale: effectiveLocale))
-                }
+                GoatSheetCloseItem(label: GoatL10n.sourceText("Close \(displayTitle)", locale: effectiveLocale)) { isExpandedSheetPresented = false }
             }
         }
         .presentationSizing(.page)

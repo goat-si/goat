@@ -32,7 +32,7 @@ export const OFFICIAL_APPS_CATALOG = Object.freeze([
   {
     id: "goat-novel",
     repoUrl: "https://github.com/goat-si/goat-novel",
-    pinnedSha: "d2d4cca43c3be7733287c5f9def7b25bfa4e17ba",
+    pinnedSha: "f6771f11af89dc5630ec8436922c156a30ba5992",
     manifest: {
       schemaVersion: 1, id: "goat-novel", slug: "goat_novel", name: "GOAT Novel", version: "0.1.0", level: 1,
       description: "A Korean-first novel reader and writing studio with reading notes, a Story Bible and manuscript tools.",

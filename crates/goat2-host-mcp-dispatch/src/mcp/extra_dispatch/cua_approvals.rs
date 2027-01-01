@@ -185,19 +185,6 @@ pub(super) async fn current_always_allowed(host: &Host, thread_id: &ThreadId) ->
     }
 }
 
-pub(super) async fn caller_person_started(host: &Host, caller: &Caller) -> bool {
-    if let Some(desk) = host.cua_desk() {
-        return desk.person_started(&caller.thread_id, &caller.run_id).await;
-    }
-    let Some(card) = host.store().card(&caller.thread_id) else {
-        return false;
-    };
-    match read_thread_log_events(host, &caller.thread_id).await {
-        Ok(events) => person_started_in(&card, events.iter(), &caller.run_id),
-        Err(_) => false,
-    }
-}
-
 pub(super) async fn current_thread_mentioned_app(
     host: &Host,
     thread_id: &ThreadId,

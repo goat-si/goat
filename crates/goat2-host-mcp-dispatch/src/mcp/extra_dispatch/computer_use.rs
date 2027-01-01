@@ -78,7 +78,6 @@ pub(super) async fn handle_computer_use_request(
     let always_allowed = current_always_allowed(host, &caller.thread_id).await;
 
     let always_keys: HashSet<String> = always_allowed.iter().map(|a| app_key(a)).collect();
-    let person_started = caller_person_started(host, caller).await;
     // Owner policy: in `RuntimeMode::FullAccess`, Computer Use auto-admits all non-excluded apps
     // and actions with zero human approval prompts, whoever started the run (owner 2026-12-26),
     // with no explicit same-run denial, and retains
@@ -107,7 +106,7 @@ pub(super) async fn handle_computer_use_request(
             {
                 mention_admitted_apps.push(app.app.clone());
             }
-            None if person_started && always_keys.contains(&app_key(&app.app)) => {}
+            None if always_keys.contains(&app_key(&app.app)) => {}
             None => unapproved.push(app.clone()),
         }
     }
@@ -158,7 +157,7 @@ pub(super) async fn handle_computer_use_request(
                 current_app_answer(host, caller, &app.app).await,
                 Some(AppAnswer::AllowOnce | AppAnswer::AlwaysAllow)
             );
-            if !(explicit || person_started && always_keys.contains(&app_key(&app.app))) {
+            if !(explicit || always_keys.contains(&app_key(&app.app))) {
                 unapproved.push(app.clone());
             }
         }
@@ -508,7 +507,6 @@ pub(super) async fn handle_computer_use_update(
 
     let always_allowed = current_always_allowed(host, &caller.thread_id).await;
     let always_keys: HashSet<String> = always_allowed.iter().map(|a| app_key(a)).collect();
-    let person_started = caller_person_started(host, caller).await;
     let mut full_access_thread = is_full_access_user_thread(host, &caller.thread_id);
     let mut full_access = caller_full_access_app_run(host, caller, &requested_apps).await;
 
@@ -576,7 +574,7 @@ pub(super) async fn handle_computer_use_update(
             {
                 mention_admitted_update.push(app.clone());
             }
-            None if person_started && always_keys.contains(&app_key(&app.app)) => {}
+            None if always_keys.contains(&app_key(&app.app)) => {}
             None => needs_approval.push(app.clone()),
         }
     }

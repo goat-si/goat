@@ -25,9 +25,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -37,7 +37,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
 import java.util.Locale
+import si.goat.mobile.R
 import si.goat.mobile.core.ffi.DirectRichMarkdownUniFfi
+import si.goat.mobile.designsystem.l10n.describedAs
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.threads.attach.inferVideoMimeType
@@ -620,7 +622,7 @@ internal fun InlineVideoFullscreenDialog(
                     .clip(CircleShape)
                     .background(Color.Black.copy(alpha = 0.65f))
                     .clickable(role = Role.Button, onClick = ::dismissWithPosition)
-                    .semantics { contentDescription = "Close fullscreen video $title" },
+                    .describedAs(stringResource(R.string.label_close_video, title)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(

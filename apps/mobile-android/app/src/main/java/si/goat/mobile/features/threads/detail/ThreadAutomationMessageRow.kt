@@ -25,16 +25,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.rememberGoatHaptics
+import si.goat.mobile.designsystem.l10n.describedAs
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
@@ -79,6 +81,7 @@ fun ThreadAutomationMessageRow(
     val haptics = rememberGoatHaptics()
     var expanded by rememberSaveable(item.id) { mutableStateOf(initialExpanded) }
     val summary = resolveAutomationSummary(item, taskTitle)
+    val automation = stringResource(R.string.label_automation)
 
     Column(
         modifier = modifier
@@ -101,19 +104,15 @@ fun ThreadAutomationMessageRow(
                         .heightIn(min = 40.dp)
                         .clickable(
                             role = Role.Button,
-                            onClickLabel = if (expanded) "Hide automation prompt" else "Show automation prompt",
+                            onClickLabel = stringResource(if (expanded) R.string.label_hide_prompt else R.string.label_show_prompt),
                         ) {
                             haptics.selection()
                             expanded = !expanded
                         }
-                        .semantics {
-                            contentDescription = if (summary.isNotEmpty()) {
-                                "Automation: $summary"
-                            } else {
-                                "Automation"
-                            }
-                            stateDescription = if (expanded) "Expanded" else "Collapsed"
-                        }
+                        .describedAs(
+                            if (summary.isNotEmpty()) "$automation: $summary" else automation,
+                            stringResource(if (expanded) R.string.rich_details_expanded else R.string.rich_details_collapsed),
+                        )
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -125,7 +124,7 @@ fun ThreadAutomationMessageRow(
                         modifier = Modifier.size(14.dp),
                     )
                     Text(
-                        text = AUTOMATION_AUTHOR_LABEL,
+                        text = automation,
                         style = AutomationHeaderStyle,
                         color = colors.foregroundMuted,
                         maxLines = 1,
@@ -177,7 +176,7 @@ fun ThreadAutomationMessageRow(
             ) {
                 if (!scheduledTaskId.isNullOrBlank() && onOpenAutomation != null) {
                     Text(
-                        text = if (ComposerCopy.isKorean()) "자동화 열기" else "Open automation",
+                        text = stringResource(R.string.label_open_automation),
                         style = AutomationFooterStyle,
                         color = colors.foregroundMuted,
                         modifier = Modifier
@@ -198,7 +197,7 @@ fun ThreadAutomationMessageRow(
                         modifier = Modifier
                             .size(32.dp)
                             .workLogPressable(onTap = { onCopy(InlineMarkScanner.strip(item.body)) }, onLongPress = null)
-                            .semantics { contentDescription = "Copy prompt" },
+                            .describedAs(stringResource(R.string.label_copy_prompt)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(

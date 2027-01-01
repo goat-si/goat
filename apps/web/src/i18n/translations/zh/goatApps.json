@@ -34,6 +34,8 @@
   "goatApps.dock.notInstalled": "请先安装此应用以在右侧停靠栏中挂载。",
   "goatApps.frame.changed": "{name} 已在别处更改，此页面无法再保存。请先复制仍需要的内容，然后重新加载。",
   "goatApps.frame.chipAttached": "芯片: {label}",
+  "goatApps.frame.ended": "由于一段时间未使用或内存不足，GOAT 已关闭此处的 {name}。已保存的内容仍然保留。",
+  "goatApps.frame.endedUnsaved": "GOAT 已关闭此处的 {name}。您最后输入的部分内容尚未保存。",
   "goatApps.headless": "无界面",
   "goatApps.hub.subtitle": "从 GitHub 或本地文件夹导入应用，管理权限和工具。",
   "goatApps.hub.title": "GOAT 应用",

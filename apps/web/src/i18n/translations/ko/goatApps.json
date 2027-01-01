@@ -34,6 +34,8 @@
   "goatApps.dock.notInstalled": "스레드 오른쪽 독에 마운트하려면 먼저 이 앱을 설치하세요.",
   "goatApps.frame.changed": "다른 곳에서 {name}이(가) 변경되어 이 페이지에서는 더 이상 저장할 수 없습니다. 필요한 내용을 복사한 뒤 다시 로드하세요.",
   "goatApps.frame.chipAttached": "칩: {label}",
+  "goatApps.frame.ended": "한동안 쓰지 않았거나 메모리가 부족해서 GOAT가 여기의 {name}을(를) 닫았습니다. 저장된 내용은 그대로 있습니다.",
+  "goatApps.frame.endedUnsaved": "GOAT가 여기의 {name}을(를) 닫았습니다. 마지막에 입력한 내용 일부가 저장되지 않았습니다.",
   "goatApps.headless": "헤드리스",
   "goatApps.hub.subtitle": "GitHub나 로컬 폴더에서 앱을 가져오고 권한과 도구를 관리하세요.",
   "goatApps.hub.title": "GOAT 앱",

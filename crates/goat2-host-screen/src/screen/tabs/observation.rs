@@ -86,8 +86,9 @@ fn only_repeats(element: &Value, name: &str) -> bool {
 
 /// The page's scroll position in one line (`scroll: y=1200/5400`), or None when the backend gives none or the page does
 /// not scroll. `scroll` is the offset the element bounds include, so 0, 0 without a maximum says nothing about the page.
+/// A backend whose bounds count from the viewport gives the position as `scrolled`.
 fn scroll_summary(value: &Value) -> Option<String> {
-    let scroll = value.get("scroll")?;
+    let scroll = value.get("scrolled").or_else(|| value.get("scroll"))?;
     let number = |key: &str| {
         let number = scroll.get(key)?.as_f64().filter(|n| n.is_finite())?;
         Some(number.round() as i64)

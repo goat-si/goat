@@ -26,6 +26,9 @@ struct ComposerAddSecretSheet: View {
     var body: some View {
         ScrollView { content }
             .scrollBounceBehavior(.basedOnSize)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                GoatSheetHeader(title: SecretVaultL10n.pick("비공개 키 추가", "Add a private key"), onClose: { dismiss() }).background(palette.sheet.color)
+            }
             .background(palette.sheet.color.ignoresSafeArea())
             .secretPrivacyCover()
             .presentationDetents([.medium, .large])
@@ -37,10 +40,6 @@ struct ComposerAddSecretSheet: View {
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(SecretVaultL10n.pick("비공개 키 추가", "Add a private key"))
-                .goatScaledFont(size: 20, weight: .semibold)
-                .foregroundStyle(palette.foreground.color)
-                .accessibilityAddTraits(.isHeader)
             Picker(SecretVaultL10n.pick("종류", "Source", context: "secret"), selection: $source) {
                 Text(SecretVaultL10n.pick("값", "Value")).tag(Source.value)
                 Text("1Password").tag(Source.onePassword)

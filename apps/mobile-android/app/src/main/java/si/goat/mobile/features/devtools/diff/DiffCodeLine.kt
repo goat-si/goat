@@ -17,12 +17,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.features.devtools.DiffLineItem
 import si.goat.mobile.features.devtools.DiffLineKind
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -85,7 +87,7 @@ fun DiffCodeLineRow(
                         .semantics { this.selected = selected }
                         .combinedClickable(
                             role = Role.Button,
-                            onLongClickLabel = "Select a range from this line",
+                            onLongClickLabel = stringResource(R.string.label_select_range),
                             onLongClick = onLongClick,
                             onClick = onClick,
                         )

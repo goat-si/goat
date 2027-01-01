@@ -15,6 +15,9 @@ vi.mock("../browser/hostedBrowserTabs.ts", () => ({
 import { BrowserEnginePill } from "../browser/BrowserEnginePill.tsx";
 import { PreviewSessionCards, resumePhysicalDevice, type PreviewCard } from "./PreviewSessionStack.tsx";
 import { deviceSessionsToPreviewCards } from "./DevicePreviewCard.tsx";
+import { useAgentBrowserSessions } from "./agentBrowserSessions.ts";
+import { noteExplicitBrowserTakeover, reloadPersonHoldsForTests } from "../browser/personHold.ts";
+import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { stopDesktopComputerUse } from "./surfaceStopControls.ts";
 import { useEscEmergencyStop } from "../cua/ComputerUseEscStopNotice.tsx";
@@ -291,6 +294,15 @@ it("never renders Resume or invokes onResume on stopped/pinned browser cards (ev
   const browserArticle = [...container.querySelectorAll("article")].find((a) => a.textContent?.includes("example.test"));
   expect(browserArticle?.querySelector('[aria-label="Resume"]')).toBeNull();
   expect(browserArticle?.querySelector('[aria-label="Take over"]')).toBeNull();
+
+  // Nor does a stopped card that does not know its tab, while the person holds another tab of the same thread.
+  useAgentBrowserSessions.getState().open({ environmentId: GOAT2_ENVIRONMENT_ID, threadId: "t", tabId: "other", runtimeTabId: "runtime-other", url: "https://other.test/" });
+  noteExplicitBrowserTakeover("t", "runtime-other", true);
+  await act(async () => root.render(<PreviewSessionCards {...props} cards={[{ ...stoppedBrowserCard!, threadId: "t" }]} onResume={onResume} />));
+  const resumeOfOtherTab = container.querySelector('[aria-label="Resume"]');
+  useAgentBrowserSessions.getState().close("runtime-other");
+  reloadPersonHoldsForTests();
+  expect(resumeOfOtherTab).toBeNull();
   expect(onResume).not.toHaveBeenCalled();
 });
 
@@ -749,6 +761,16 @@ it("fades an ended device card after 1.5 s, keeps a pinned one, and brings the c
   } finally {
     vi.useRealTimers();
     resetStackStore();
+  }
+});
+
+it("brings a card that faded by itself back under its new id, and keeps one the person closed closed", async () => {
+  const renamed: PreviewCard = { ...card, id: "app-with-bundle", priorId: card.id, threadId: "t-renamed" };
+  for (const [leave, shown] of [["fade", 1], ["dismiss", 0]] as const) {
+    resetStackStore();
+    usePreviewSessionStack.getState()[leave]("t-renamed", card.id);
+    await act(async () => root.render(<PreviewSessionCards {...props} threadId="t-renamed" cards={[renamed]} />));
+    expect(container.querySelectorAll("article")).toHaveLength(shown);
   }
 });
 

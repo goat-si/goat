@@ -42,6 +42,21 @@ Chrome needs about 30 seconds to list a code block of 80,000 lines on Desktop, w
 - Options use only what the texts of a page leave of the text budget, and a page read has none. In a first version a table with a country list in each row lost a third of its text.
 - The rule for a password in an address did not match after a digit or a plus sign. Any character but a letter may now stand before the address.
 
+## Names, labels and what comes first
+
+- Every button, option, menu item and titled picture has a name now. A submit button without words is named as the browser draws it.
+- A page often hides its upload field, checkbox or radio button and shows only the label. The label is now the row of that control when it holds nothing else to use.
+- The hand cursor is inherited, so each text in a button looked clickable. What is in a button, a link or an option no longer says so. In a card each text still does, because the card itself has no row.
+- A first version gave a card one row with its words. A review found that this row stood between the halves of a secret and stopped the masking, repeated digits of code fields, and showed text that is never drawn. The row is gone.
+- Four versions changed what the search for split secrets sees, or the search itself, and a review found new leaks in each. In one a number pad without a name for just some digits told the code. In another a frame of another site gave a whole code.
+- Now the page sends the rows it always sent, and they are masked as before. What a row can say besides goes along apart and is added after masking. A name made of the words of the page takes each from the row that says it, so it tells nothing new. To ask only whether the word is delivered somewhere gave a code back in order, because its digits stood elsewhere on the page too.
+- Names from attributes are new text. None is used once a field of the tab held a secret, and none when they can have a part of a cookie, because a single one missing would tell which. A submit button made of an input then has no name, as before this change.
+- A page read has none of these names.
+- A checked click on a label is refused, as before this change. The label can hold a closed component, and a script cannot see what is in there. A plain click works, and the row and the waits say the state.
+- 9,000 random pages, a third of them in a frame of another site, were run on the base and on the change. No row and no read shows more, and no ordinary text is hidden. What is left is a part of one letter, or of two small letters, in a longer attribute: it is in too many common words.
+- When not all rows fit, what can be used in view stays first, then what else is in view. The choice is made after masking.
+- The direct engine gives the scroll position as scrolled. The key scroll means the offset that element boxes include, and its boxes count from the viewport.
+
 ## Lessons
 
 - Most independent reviews failed the version they read, each on a real leak or an unbounded cost.

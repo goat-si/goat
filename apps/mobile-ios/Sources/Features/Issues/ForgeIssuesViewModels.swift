@@ -279,7 +279,11 @@ public final class ForgeIssueDetailViewModel {
     public private(set) var errorMessage: String?
     public private(set) var actionErrorMessage: String?
 
-    public var draftComment: String = ""
+    let comment: UnsentText
+    public var draftComment: String {
+        get { comment.text }
+        set { comment.text = newValue }
+    }
 
     public private(set) var editCandidates: ForgeIssueWriteCandidates?
     private var editCandidatesGeneration: UInt64 = 0
@@ -301,6 +305,7 @@ public final class ForgeIssueDetailViewModel {
         self.issueRef = issueRef
         self.threadID = threadID
         self.client = client
+        comment = .box("issue:\(environmentID):\(issueRef.host)/\(issueRef.repository)#\(issueRef.number)")
     }
 
     public var oldestLoadedCommentPage: Int? { commentPages.first?.page }
@@ -425,21 +430,22 @@ public final class ForgeIssueDetailViewModel {
 
     @discardableResult
     public func postComment() async -> Bool {
-        let body = draftComment.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !body.isEmpty, let caps = capabilities, caps.comment, !isSubmitting else { return false }
+        let body = comment.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty, !comment.isSending, let caps = capabilities, caps.comment, !isSubmitting else { return false }
         isSubmitting = true
         actionErrorMessage = nil
         defer { isSubmitting = false }
         do {
-            try await client.commentOnForgeIssue(
-                environmentID: environmentID,
-                cwd: cwd,
-                issue: issueRef,
-                expectedAccountID: caps.accountId,
-                body: draftComment,
-                threadID: threadID
-            )
-            draftComment = ""
+            try await comment.send { text in
+                try await client.commentOnForgeIssue(
+                    environmentID: environmentID,
+                    cwd: cwd,
+                    issue: issueRef,
+                    expectedAccountID: caps.accountId,
+                    body: text,
+                    threadID: threadID
+                )
+            }
             await loadAll()
             return true
         } catch {

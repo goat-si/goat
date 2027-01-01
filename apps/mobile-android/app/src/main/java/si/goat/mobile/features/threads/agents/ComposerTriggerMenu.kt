@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import si.goat.mobile.designsystem.l10n.describedAs
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import java.util.Locale
@@ -131,7 +132,7 @@ fun ComposerTriggerMenu(
                             .size(GoatTokens.MinTouchTarget)
                             .clip(CircleShape)
                             .clickable(role = Role.Button, onClick = onDismiss)
-                            .semantics { contentDescription = "Dismiss suggestions" },
+                            .describedAs(stringResource(R.string.label_dismiss_suggestions)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(

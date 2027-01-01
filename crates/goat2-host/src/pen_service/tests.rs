@@ -1148,12 +1148,11 @@ fn a_failing_pen_is_started_again_and_reported() {
         .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let out = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    let out = goat2_host_testkit::with_only_home(&mut child, root.path())
         .args(["--exact", "--ignored", "--nocapture"])
         .arg("pen_service::tests::failing_pen_child")
-        .env_clear()
         .env("PATH", &bin)
-        .env("HOME", root.path())
         .env("PEN_TEST_ROOT", root.path())
         .output()
         .unwrap();

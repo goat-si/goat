@@ -59,10 +59,8 @@ struct LiveHtmlOversizeNotice: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(GoatL10n.string(.actionDone, locale: effectiveLocale)) { isSourcePresented = false }
-                }
-                ToolbarItem(placement: .cancellationAction) {
+                GoatSheetCloseItem { isSourcePresented = false }
+                ToolbarItem(placement: .primaryAction) {
                     Button(GoatL10n.string(.actionCopy, locale: effectiveLocale)) { GoatBotPasteboard.copy(source) }
                 }
             }

@@ -104,7 +104,7 @@ impl CellState<'_> {
             .iter()
             .any(|item| screen::lanes::takes_desktop(item.method));
         if takes_desktop && !env.enter_lane(screen::lanes::Surface::Desktop).await {
-            let resp = screen::lanes::busy_response(screen::lanes::Surface::Desktop);
+            let resp = screen::lanes::busy_response(&screen::lanes::Surface::Desktop);
             for item in batch_calls {
                 actions.locked().note_app(item.method);
                 send_frame(

@@ -3,6 +3,7 @@ import { normalizeBlockedBrowserHost } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 
 import {
+  isPrivateAddressText,
   KNOWN_NON_WEB_SCHEMES,
   normalizeWebPreviewUrl,
   previewUrlErrorMessage,
@@ -114,7 +115,8 @@ export function resolveAddressBarInput(
   rawInput: string,
   searchUrlTemplate: string = BROWSER_SEARCH_URL_TEMPLATES.duckduckgo,
 ): string {
-  const trimmed = rawInput.trim();
+  // Browsers take a web address with one slash or none, and "https" would be read as its host here.
+  const trimmed = rawInput.trim().replace(/^(https?):(?=\/|\S*$)\/*/i, "$1://");
   if (URL_SCHEME_WITH_AUTHORITY_PATTERN.test(trimmed) || trimmed.length === 0)
     return normalizePreviewUrl(trimmed);
   if (!/\s/.test(trimmed)) {
@@ -141,6 +143,9 @@ export function resolveAddressBarInput(
         return normalizePreviewUrl(trimmed);
       } catch {}
     }
+  }
+  if (isPrivateAddressText(trimmed)) {
+    throw new PreviewUrlNormalizationError({ inputLength: rawInput.length, reason: "unsupported-protocol" });
   }
   return stripPreviewUrlUserinfo(fillSearchUrlTemplate(searchUrlTemplate, trimmed));
 }

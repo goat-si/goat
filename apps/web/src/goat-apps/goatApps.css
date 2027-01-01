@@ -640,17 +640,8 @@
   min-height: 0;
   position: relative;
 }
-.goat-app-iframe {
-  border: 0;
-  display: block;
+.goat-app-frame-slot {
   flex: 1 1 0%;
-  height: 100%;
-  opacity: 0;
-  transition: opacity 140ms ease-out;
-  width: 100%;
-}
-.goat-app-iframe[data-shown="true"] {
-  opacity: 1;
 }
 
 
@@ -1029,7 +1020,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .goat-app-iframe,
   .goat-app-switch,
   .goat-app-switch-thumb,
   .goat-apps-side-row,

@@ -286,7 +286,7 @@ async fn issue_4443_host_desk_persists_turn1_app_mention_to_scheduled_wake_and_h
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
-    // Turn 2 on tid_a: scheduled wake (InputSource::System -> !person_started).
+    // Turn 2 on tid_a: scheduled wake (InputSource::System).
     crate::core::commands::ask(&host, &tid_a, |tx| {
         Msg::Input(
             NewInput {
@@ -313,7 +313,6 @@ async fn issue_4443_host_desk_persists_turn1_app_mention_to_scheduled_wake_and_h
     .await
     .expect("turn 2 scheduled wake accepted");
     let run2 = wait_run(tid_a.clone()).await;
-    assert!(!desk.person_started(&tid_a, &run2).await);
     assert!(desk.thread_mentioned_app(&tid_a, "com.anysphere.sand").await);
 
     // 1. Mentioned app passes approval gate on Turn 2 scheduled wake (fails only because no driver

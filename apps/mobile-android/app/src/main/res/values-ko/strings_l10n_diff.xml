@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="l10n_diff_text">
+        <item>작업 트리</item>
+        <item>스테이지됨</item>
+        <item>기준 브랜치</item>
+        <item>턴</item>
+        <item>커밋</item>
+        <item>리뷰</item>
+        <item>변경 없음</item>
+        <item>저장소 아님</item>
+        <item>{0}개 변경됨</item>
+        <item>{0}개 앞섬</item>
+        <item>{0}개 뒤처짐</item>
+        <item>Git을 사용할 수 없음</item>
+        <item>이 작업 공간은 Git 저장소가 아닙니다.</item>
+        <item>풀</item>
+        <item>푸시</item>
+        <item>이 연결로는 소스 제어를 변경할 수 없습니다.</item>
+        <item>푸시하거나 PR을 만들기 전에 \"origin\" 원격을 추가하세요.</item>
+        <item>모두 최신 상태입니다.</item>
+        <item>턴별 변경 사항과 작업 트리 변경 사항</item>
+        <item>커밋, 파일, 브랜치</item>
+        <item>턴</item>
+        <item>턴 {0}</item>
+        <item>커밋</item>
+        <item>전체</item>
+        <item>검토 안 함</item>
+        <item>검토함</item>
+        <item>테스트 파일 숨기기</item>
+        <item>줄바꿈</item>
+        <item>파일 검색 숨기기</item>
+        <item>스테이지됨, 스테이지 안 됨, 추적되지 않는 파일</item>
+        <item>커밋할 스테이지된 변경 사항이 없음</item>
+        <item>기준 브랜치와 비교해 변경 사항이 없음</item>
+        <item>이 턴에 기록된 파일 변경이 없음</item>
+        <item>이 커밋에 기록된 파일 변경이 없음</item>
+        <item>코멘트 {0}개</item>
+        <item>코멘트 {0}개</item>
+        <item>변경된 파일 필터</item>
+        <item>변경 사항 불러오는 중</item>
+        <item>변경된 파일을 읽는 중: {0}</item>
+        <item>리뷰를 사용할 수 없음</item>
+        <item>필터와 일치하는 파일이 없음</item>
+        <item>검색이나 리뷰 필터를 초기화하면 파일 {0}개가 모두 표시됩니다.</item>
+        <item>필터 초기화</item>
+        <item>파일의 변경 부분 불러오는 중</item>
+        <item>파일 변경 사항을 불러올 수 없음</item>
+        <item>바이너리 파일은 비교할 수 없음</item>
+        <item>바이너리 파일의 변경 사항은 텍스트로 표시할 수 없습니다.</item>
+        <item>휴대폰에서 느려지지 않도록 변경 사항을 일부만 표시합니다.</item>
+        <item>파일 변경 사항이 크기 한도({0}바이트)를 넘었습니다</item>
+        <item>파일 변경 사항이 줄 수 한도({0}줄)를 넘었습니다</item>
+        <item>{0}~{1}번째 줄에 코멘트 달기</item>
+        <item>{0}줄에 코멘트 달기</item>
+        <item>파일에 코멘트 달기</item>
+        <item>{0}번째 줄에 코멘트 달기</item>
+        <item>범위의 끝 줄 선택</item>
+        <item>변경된 파일({0}/{1} 검토함)</item>
+        <item>테스트 1개 숨김</item>
+        <item>테스트 {0}개 숨김</item>
+        <item>{0}번째 줄</item>
+        <item>{0}-{1}번째 줄</item>
+        <item>{0}줄 선택됨</item>
+        <item>파일 코멘트</item>
+        <item>리뷰 코멘트</item>
+        <item>초안에 있음</item>
+        <item>코멘트를 추가하려면 스레드에서 이 리뷰를 여세요.</item>
+        <item>클립보드에 이미지가 없습니다.</item>
+        <item>코멘트마다 파일을 {0}개까지 첨부할 수 있습니다.</item>
+        <item>이미지를 저장할 수 없습니다.</item>
+        <item>지원하지 않는 이미지 형식입니다.</item>
+        <item>이미지를 붙여넣을 수 없습니다.</item>
+        <item>선택한 이미지 중 {0}개를 읽을 수 없습니다.</item>
+        <item>{0}을(를) 검토함으로 표시했습니다.</item>
+        <item>{0}을(를) 검토 안 함으로 표시했습니다.</item>
+        <item>{0}의 변경 사항을 복사했습니다.</item>
+        <item>변경 부분 {0}→{1}을(를) 복사했습니다.</item>
+        <item>메시지 초안에 추가했습니다.</item>
+        <item>코멘트 첨부 파일 1개를 추가하지 못했습니다. 메시지에는 최대 {0}개까지 첨부할 수 있습니다.</item>
+        <item>코멘트 첨부 파일 {0}개를 추가하지 못했습니다. 메시지에는 최대 {1}개까지 첨부할 수 있습니다.</item>
+        <item>이 범위에서는 커밋 범위를 비교할 수 없습니다.</item>
+        <item>살펴볼 커밋이 없습니다.</item>
+    </string-array>
+</resources>

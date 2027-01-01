@@ -587,17 +587,24 @@ fn update_run_applies_a_delta_and_rotates_the_base() {
     delta_base::store(&prefix, &current, &asset, &cached).unwrap();
     let mut opts = options(dir.path(), feed_url(&served), Some(key_path));
     opts.stage_only = false;
+    let home = crate::config::home_dir().unwrap();
+    let asked = crate::update::end_sessions::tests::host(&home.join(".goat2"), 200, "one");
     let said = run(&opts).unwrap();
     assert!(said.contains(NEW), "{said}");
+    // Only Linux needs it: the host in this home ends its fenced sessions, and hears when the launchers are switched.
+    let heard: &[bool] = if cfg!(target_os = "linux") {
+        &[false, true]
+    } else {
+        &[]
+    };
+    assert_eq!(asked.try_iter().collect::<Vec<_>>(), heard);
     let requests = served.requests.lock().unwrap().clone();
     assert!(requests.iter().any(|p| p.ends_with("/update.g2dt")));
     assert!(
         !requests.iter().any(|p| p.ends_with(&asset)),
         "{requests:?}"
     );
-    let launcher = crate::config::home_dir()
-        .unwrap()
-        .join(".local/bin/goat2-host");
+    let launcher = home.join(".local/bin/goat2-host");
     assert!(
         fs::canonicalize(launcher)
             .unwrap()

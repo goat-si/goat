@@ -48,11 +48,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.features.prs.data.PullRequestReviewerCandidate
 import si.goat.mobile.features.prs.data.PullRequestReviewerKind
 import si.goat.mobile.features.prs.data.PullRequestTarget
 import si.goat.mobile.features.prs.ui.PullRequestEmptyState
-import si.goat.mobile.features.prs.ui.PullRequestSheetHeader
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -101,7 +101,7 @@ internal fun PullRequestReviewersBody(
     val tr = appCopy()
     val colors = GoatTheme.colors
     Column(Modifier.fillMaxWidth()) {
-        PullRequestSheetHeader(
+        GoatSheetHeader(
             title = tr("Request review"),
             subtitle = state.subtitle,
             onClose = onClose,

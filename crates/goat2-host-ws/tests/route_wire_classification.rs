@@ -99,6 +99,7 @@ const ROUTES: &[(&str, Wire)] = &[
     ("/api/artifacts/shared/open", Wire::NoStore),
     ("/api/artifacts/shared/view/{ticket}", Wire::NoStore),
     ("/api/browser/chrome-bridge/status", Wire::NoStore),
+    ("/api/browser/chrome-bridge/extension.zip", Wire::NoStore),
     ("/api/browser/chrome-bridge/ws", Wire::NoStore),
     ("/api/providers/aside/diagnostics", Wire::NoStore),
     ("/api/connectors/snapshot", Wire::NoStore),
@@ -221,9 +222,7 @@ const ROUTES: &[(&str, Wire)] = &[
     ),
     (
         "/api/speech/status",
-        Wire::Exempt(
-            "speech capability status for the voice UI, small JSON; not behind http_wire yet",
-        ),
+        Wire::Exempt("speech status for the voice UI, small JSON; not behind http_wire yet"),
     ),
     (
         "/api/speech/models",

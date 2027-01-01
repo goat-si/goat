@@ -289,7 +289,8 @@ export interface TabUpdatedFrame {
   readonly title?: string;
   readonly status?: string;
   readonly discarded: boolean;
-  readonly minimized: boolean;
+  /** Absent when the browser does not say. */
+  readonly minimized?: boolean;
 }
 
 export interface TabRemovedFrame {
@@ -308,7 +309,8 @@ export interface ExternalTabSummary {
   readonly pinned: boolean;
   readonly incognito: boolean;
   readonly discarded: boolean;
-  readonly windowMinimized: boolean;
+  /** Absent when the browser does not say. */
+  readonly windowMinimized?: boolean;
   readonly groupId: number | null;
   readonly agentOwned: boolean;
 }

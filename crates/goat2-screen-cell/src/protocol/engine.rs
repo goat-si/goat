@@ -565,7 +565,7 @@ impl Engine {
             })?;
             let b=bridge.clone();
             let d_budget=deadline.clone();
-            // Returns [hostMaxCalls, hostMaxWallMs, hostMaxBytes, monotonicElapsedMs, cellRemainingWallMs].
+            // Returns [hostMaxCalls, hostMaxWallMs, hostMaxBytes, monotonicElapsedMs, cellRemainingWallMs, callsLeft].
             let goat_budget_state=Function::new(ctx.clone(), move || -> Vec<f64> {
                 let b = b.borrow();
                 let now = Instant::now();
@@ -584,6 +584,7 @@ impl Engine {
                     b.limits.output as f64,
                     elapsed_ms,
                     remaining_ms,
+                    b.limits.calls.saturating_sub(b.count) as f64,
                 ]
             })?;
             let b=bridge.clone();

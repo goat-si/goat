@@ -131,15 +131,15 @@ struct ThreadHeaderToolbar: ToolbarContent {
             }
         }
         let trailingItems = Self.visualTrailingItems(from: items)
+        // Finish has no row in the menu, so a side chat keeps its two items at any width.
+        let fold = trailingItems.contains(.sideChatFinish)
+            ? ThreadHeaderCompactBudget.Fold(visible: trailingItems, overflow: [])
+            : ThreadHeaderCompactBudget.fold(visualItems: trailingItems, usableWidth: usableWidth)
         if Self.usesUnifiedCompactTrailingItem(usesSplitView: usesSplitView, itemCount: trailingItems.count) {
             ToolbarItem(placement: Self.placement) {
-                let isSideChatBar = trailingItems.contains(.sideChatFinish)
                 let showLabeledFinish = ThreadSideChatHeaderBudget.showsLabeledFinish(
                     usableWidth: usableWidth, isAccessibilitySize: dynamicTypeSize.isAccessibilitySize
                 )
-                let fold = isSideChatBar
-                    ? ThreadHeaderCompactBudget.Fold(visible: trailingItems, overflow: [])
-                    : ThreadHeaderCompactBudget.fold(visualItems: trailingItems, usableWidth: usableWidth)
                 HStack(spacing: ThreadHeaderCompactBudget.slotSpacing) {
                     ForEach(fold.visible) { item in
                         if item == .sideChatFinish {
@@ -159,11 +159,12 @@ struct ThreadHeaderToolbar: ToolbarContent {
                 }
                 .padding(.horizontal, ThreadHeaderCompactBudget.clusterPadding)
                 .fixedSize()
+                .tint(tint)
             }
         } else {
             ToolbarItemGroup(placement: Self.placement) {
-                ForEach(trailingItems) { item in
-                    itemView(item)
+                ForEach(fold.visible) { item in
+                    itemView(item, overflow: fold.overflow)
                         .tint(tint)
                 }
             }
@@ -222,22 +223,27 @@ struct ThreadHeaderToolbar: ToolbarContent {
             .accessibilityIdentifier(item.id)
         case .threadActions:
             Menu {
-                // Items the bar had no room for come first, as on Android (headerMenu.android.ts:159-254).
-                let folded = ThreadHeaderCompactBudget.overflowEntries(
-                    overflow, gitEntries: gitEntries, terminalEntries: terminalEntries
-                )
-                if !folded.isEmpty {
-                    ThreadMenuEntriesView(title: nil, entries: folded, onAction: onAction)
-                }
-                if !threadActionEntries.isEmpty {
-                    ThreadMenuEntriesView(title: GoatL10n.sourceText("Thread actions"), entries: threadActionEntries, onAction: onAction)
-                }
+                threadActionsMenu(overflow)
             } label: {
                 compactIcon(Self.symbol(for: item), disabled: false)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(threadActionEntries.isEmpty ? GoatL10n.sourceText("More actions") : GoatL10n.sourceText("Thread actions"))
             .accessibilityIdentifier(item.id)
+        }
+    }
+
+    @ViewBuilder
+    private func threadActionsMenu(_ overflow: [ThreadHeaderItem]) -> some View {
+        // The items that are not in the bar come first, as on Android (headerMenu.android.ts:159-254).
+        let folded = ThreadHeaderCompactBudget.overflowEntries(
+            overflow, gitEntries: gitEntries, terminalEntries: terminalEntries
+        )
+        if !folded.isEmpty {
+            ThreadMenuEntriesView(title: nil, entries: folded, onAction: onAction)
+        }
+        if !threadActionEntries.isEmpty {
+            ThreadMenuEntriesView(title: GoatL10n.sourceText("Thread actions"), entries: threadActionEntries, onAction: onAction)
         }
     }
 
@@ -250,7 +256,7 @@ struct ThreadHeaderToolbar: ToolbarContent {
     }
 
     @ViewBuilder
-    private func itemView(_ item: ThreadHeaderItem) -> some View {
+    private func itemView(_ item: ThreadHeaderItem, overflow: [ThreadHeaderItem]) -> some View {
         switch item {
         case .git:
             Menu {
@@ -298,7 +304,7 @@ struct ThreadHeaderToolbar: ToolbarContent {
             .accessibilityIdentifier(item.id)
         case .threadActions:
             Menu {
-                ThreadMenuEntriesView(title: GoatL10n.sourceText("Thread actions"), entries: threadActionEntries, onAction: onAction)
+                threadActionsMenu(overflow)
             } label: {
                 Label(GoatL10n.sourceText("Thread actions"), systemImage: "ellipsis")
             }
@@ -401,6 +407,8 @@ enum ThreadHeaderCompactBudget {
     static let slack: CGFloat = 2
     static let minTitleWidth: CGFloat = 116
     static let maxTitleWidth: CGFloat = 240
+    /// A header shows at most two trailing controls, the ••• menu included (MOB-CRAFT-07).
+    static let maxSlots = 2
     /// Used only where no window can be read yet.
     static let assumedUsableWidth: CGFloat = 390
 
@@ -416,10 +424,10 @@ enum ThreadHeaderCompactBudget {
         usableWidth - backButton - outerMargins(usableWidth: usableWidth) - groupGaps - slack
     }
 
-    /// How many items the bar shows: all while the title keeps its minimum, else fewer, the last of them the ••• menu.
+    /// How many items the bar shows: at most `maxSlots`, and fewer when the title would be under its minimum.
     static func visibleSlots(usableWidth: CGFloat, actions: Int) -> Int {
         guard actions > 0 else { return 0 }
-        var slots = actions
+        var slots = min(actions, maxSlots)
         while slots > 1, room(usableWidth) - clusterWidth(slots: slots) < minTitleWidth { slots -= 1 }
         return slots
     }

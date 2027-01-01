@@ -126,9 +126,14 @@ async fn rpc(
         let refused = error_json(&routes, &headers, status, "invalid_request", message);
         return Ok(refused);
     };
-    // In a task of its own: a window that closes does not stop an install between two steps.
     let apps = routes.apps.clone();
-    let done = tokio::spawn(async move { apps.rpc(&op, body).await }).await;
+    // A window that closes waits for nothing any more, and its pages count as closed soon after.
+    let done = if op == "events" {
+        Ok(apps.rpc(&op, body).await)
+    } else {
+        // In a task of its own: a window that closes does not stop an install between two steps.
+        tokio::spawn(async move { apps.rpc(&op, body).await }).await
+    };
     let done = done.unwrap_or_else(|_| {
         let message = "The request stopped before it was done.";
         Err(Box::new(SurfaceError::new(

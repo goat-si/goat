@@ -63,9 +63,12 @@ impl ScheduleUpdateArgs {
             .map(|end| end.as_deref().and_then(|raw| parse_expires_at(raw).ok()))
     }
 
-    /// The change this call makes to the start and the end, for the update request's other fields to join.
-    pub fn window_change(&self) -> UpdateTaskRequest {
+    /// The change this call makes to the start, the end and whose task it is, for the update request's other fields to
+    /// join. Only a new prompt of the owner makes the task theirs again. For somebody else a script alone is enough.
+    pub fn window_change(&self, is_outside: bool) -> UpdateTaskRequest {
+        let writes = self.prompt.is_some() || (is_outside && self.gate_script.is_some());
         UpdateTaskRequest {
+            is_outside: writes.then_some(is_outside),
             starts_at_ms: self.starts_at_ms(),
             expires_at_ms: self.expires_at_ms(),
             ..Default::default()

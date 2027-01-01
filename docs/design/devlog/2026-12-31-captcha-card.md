@@ -9,8 +9,8 @@ the agent.
 - **Its own card, chosen by `need: "captcha"` and a browser target.** The general card called every browser handoff a sign-in, and its
   "Take over" opened nothing.
 - **"Solve in browser" shows the agent's own tab as it is.** Loading it again would replace the CAPTCHA.
-- **The card takes no lasting hold on the tab.** After such a hold the desktop app returns the tab only when the agent claims it, and the
-  host refuses Done until then. A click or a key press returns by itself after at most three seconds, so Done tries again for four.
+- **The card takes no lasting hold on the tab.** The host refuses Done until such a hold is handed back. A click or a key
+  press returns by itself after at most three seconds, so Done tries again for four.
 - **The picture of a tab is asked for by the host's whole tab id**, and its control is released before Done.
 - **A tab in the person's own Chrome, on another machine or in a browser without a window is not opened here.** The card says where to
   go. The browser panel would open an empty tab.
@@ -24,8 +24,9 @@ the agent.
 - In a browser without the desktop app the person still chooses "Take control" above the picture of the tab.
 - The reasons are matched by the English text of the host, because all of them have the same code. A new text is shown as it is.
 - A host that does not name the need still gets the general card.
-- After "Take over" on the preview card of the tab, the desktop app keeps the tab with the person, and Done is refused. The desktop app has
-  to report the tab as returned.
+- After "Take over" on the preview card of the tab, Done is refused until the person presses "Resume" on that card or above the
+  page. Since #8215 the desktop app then reports the tab as returned. "Resume" on the card of a desktop app does
+  not do this.
 - The Inbox moves on when the feed says that the request is closed, not right after Done.
 - "Return to bot" in Bot Chat still answers the first open handoff, also a CAPTCHA. The host looks at the page there too.
 - The picture of a tab can stand beside an older tab of the panel that was registered under the short id and stays empty.

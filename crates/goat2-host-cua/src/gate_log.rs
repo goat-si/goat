@@ -174,7 +174,7 @@ impl Selector for GateEvents {
 /// The approval gates' views of this host's threads.
 pub type GateLogs = LogViews<GateEvents>;
 
-/// Keep input ID, source and creation metadata for the desk's `person_started_in`.
+/// Keep input ID, source and creation metadata for the desk's run provenance.
 pub fn slim_input(input: &goat2_contracts::InputAccepted) -> goat2_contracts::InputAccepted {
     let mut input = input.clone();
     input.text = String::new();

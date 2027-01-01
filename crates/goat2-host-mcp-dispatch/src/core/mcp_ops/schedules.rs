@@ -338,6 +338,7 @@ impl McpSurface {
             ),
             cwd: creator_folder(project_named, bind, thread_cwd),
             project_id: Some(caller_project_id),
+            is_outside: crate::goat_apps::agent_of_owner(self, caller).is_none(),
         };
         if let Err(refused) = self
             .spend_schedule_secret_ref(caller, Some(&mut args.schedule))
@@ -450,6 +451,7 @@ impl McpSurface {
             caller_mode,
             Some(&caller.thread_id),
             asked,
+            crate::goat_apps::agent_of_owner(self, caller).is_none(),
         )
     }
 

@@ -222,7 +222,8 @@ private fun IssueDetailRouteScreen(route: GoatRoute.IssueDetail, coreClient: Goa
     val viewModel = rememberIssuesViewModel(coreClient, project, route.host to route.repository)
     val issue = IssueRef(route.host, route.repository, route.number)
     LaunchedEffect(viewModel, issue) { if (viewModel.uiState.value.selectedDetail?.ref != issue) viewModel.openIssue(issue) }
-    IssueDetailScreen(viewModel = viewModel, onRetry = { viewModel.openIssue(issue) }, onNavigateBack = { navigator.goBack() })
+    val commentKey = "issue:${route.environmentId}:${route.host}/${route.repository}#${route.number}"
+    IssueDetailScreen(viewModel = viewModel, commentKey = commentKey, onRetry = { viewModel.openIssue(issue) }, onNavigateBack = { navigator.goBack() })
 }
 
 @Composable

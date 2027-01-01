@@ -294,20 +294,15 @@ async fn chrome_handle_is_reauthorized_after_run_changes() {
             action: ChromeAction,
         ) -> Option<ChromeAuthContext> {
             let run = self.0.load(Ordering::SeqCst);
-            Some(ChromeAuthContext {
-                thread_id: thread.clone(),
-                run_id: goat2_contracts::RunId::new(format!("run-{run}")),
-                generation: run as u64,
-                profile: profile.map(str::to_owned),
-                lineage_owned: true,
-                bot: ChromeBotState::NotBot,
-                action,
-                provenance: if run == 1 {
-                    ChromeInputProvenance::Owner
-                } else {
-                    ChromeInputProvenance::Untrusted
-                },
-            })
+            let mut ctx = TestChromeAuthorizer.context(thread, profile, action)?;
+            ctx.run_id = goat2_contracts::RunId::new(format!("run-{run}"));
+            if run >= 2 {
+                ctx.provenance = ChromeInputProvenance::Other;
+            }
+            if run == 3 {
+                ctx.bot = ChromeBotState::Refused;
+            }
+            Some(ctx)
         }
     }
     let chrome = FakeExternal::new(
@@ -324,6 +319,11 @@ async fn chrome_handle_is_reauthorized_after_run_changes() {
     let open = claim(BrowserEngine::Chrome, "chrome-1");
     assert!(is_ok(&port.send(&thread(), open, soon()).await));
     authorizer.0.store(2, Ordering::SeqCst);
+    let status = ScreenTabRequest::Status {
+        tab_ref: tab_ref(THREAD, "chrome-1"),
+    };
+    assert!(is_ok(&port.send(&thread(), status, soon()).await));
+    authorizer.0.store(3, Ordering::SeqCst);
     let result = port
         .send(
             &thread(),
@@ -337,7 +337,7 @@ async fn chrome_handle_is_reauthorized_after_run_changes() {
     assert!(
         matches!(result, TabSend::Answered(ScreenTabOutcome::Refused { reason: ScreenTabRefusalReason::Unknown(ref code), .. }) if code == "chrome_access_refused")
     );
-    assert_eq!(chrome.ops().len(), 1);
+    assert_eq!(chrome.ops(), ["claim_external_tab", "status"]);
 }
 
 /// A page that did not load is the answer: no second engine opens it, and the record does not speak of a tab.

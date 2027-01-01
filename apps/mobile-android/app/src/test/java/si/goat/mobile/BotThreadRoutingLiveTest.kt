@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio Messages to the wrong bot or computer, whose production files are in features/bots/ and core/rpc/.
 package si.goat.mobile
 
 import android.os.Handler
@@ -16,22 +17,29 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import java.time.Duration
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.android.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import si.goat.mobile.testsupport.foregroundApplication
-import si.goat.mobile.testsupport.LinkedSecretStore
+import si.goat.mobile.testsupport.pairedHostStore
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -47,12 +55,13 @@ import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.media.HostCallResult
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
-import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.bots.BotRosterEntry
+import si.goat.mobile.features.bots.BotRosterPersistence
 import si.goat.mobile.features.bots.chat.*
-import si.goat.mobile.features.library.projects.ApprovalCodec
 import si.goat.mobile.features.settings.M4CResult
+import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.detail.ThreadPendingJumps
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
@@ -73,6 +82,7 @@ class BotThreadRoutingLiveTest {
     private val navigation = GoatNavigationState()
     private lateinit var client: LiveGoatCoreClient
     private lateinit var socketId: String
+    private var epoch = 0L
     private var ui: Ui? = null
 
     /** What the computer answers, by method. */
@@ -81,6 +91,7 @@ class BotThreadRoutingLiveTest {
     /** The library keeps a cloud vault for the whole process and refuses it to the folder of the next test, so each test has its own. */
     @Before
     fun openAVaultOfItsOwn() {
+        BotRosterPersistence.shared.clear(ENV)
         RustCloudAuthManagerAdapter.directOpener = { store, signer, config ->
             DirectCloudAuthUniFfi.openCloudAuthManager(store, signer, config.copy(vaultNamespace = "test.${System.nanoTime()}"))
         }
@@ -199,6 +210,249 @@ class BotThreadRoutingLiveTest {
     }
 
     @Test
+    fun aRemoteMainDoesNotTakeOverALocalMemberChat() = appTest {
+        attach()
+        val main = JSONObject().put("nodeId", "other").put("botId", "goat")
+        val status = JSONObject().put("type", "host_status").put("contractsVersion", 2).put("poolMain", main)
+        emit(status.toString())
+        val chat = client.goatBotFull("ops", ENV)
+        assertTrue(chat.sendMessage("Before its profile") is M4CResult.Failure)
+        emit("""{"type":"bot_changed","subId":"sub-cards","bot":{"botId":"ops","role":"member","name":"Ops","sessionThreadId":"thr-ops"}}""")
+        emit("""{"type":"cards_caught_up","subId":"sub-cards"}""")
+        assertTrue(chat.loadSnapshot().shown().isOnline)
+        chat.sendMessage("Check the rollout").shown()
+        val sent = bridge.sentRpcs.single { it.method == "send_input" }
+        assertEquals(ENV, sent.environmentId)
+        val params = JSONObject(sent.paramsJson)
+        assertEquals("thr-ops", params.getString("threadId"))
+        assertFalse(params.has("machine"))
+        assertFalse(params.has("expectedPoolOwner"))
+
+        // A bot link can name the pairing's node instead of the environment that has the socket.
+        for (requested in listOf(null, "goat", "unknown")) {
+            val link = client.goatBotFull(requested, "node-$ENV")
+            assertTrue("A main or unknown link cannot send as Ops", link.sendMessage("Wrong chat") is M4CResult.Failure)
+        }
+        assertTrue(bridge.sentRpcs.none { it.method == "start_thread" })
+
+        emit(status.put("poolOwner", JSONObject.NULL).toString())
+        assertTrue(chat.sendMessage("Null owner") is M4CResult.Failure)
+        val owner = JSONObject().put("nodeId", "other").put("clusterId", "cls-1").put("phase", "ready")
+        emit(status.put("poolOwner", owner).toString())
+        assertTrue(chat.sendMessage("Incomplete owner") is M4CResult.Failure)
+        owner.put("generation", "2").put("rosterRevision", "4").put("roster", JSONObject().put("goat", "goat"))
+        emit(status.toString())
+        assertTrue(chat.sendMessage("Outside the roster") is M4CResult.Failure)
+        assertEquals(1, bridge.sentRpcs.count { it.method == "send_input" })
+        assertTrue(bridge.outbox.isEmpty())
+    }
+
+    @Test
+    fun aLinkWithoutABotNeverPicksAMember() = appTest {
+        attach()
+        emitMember()
+        val chat = linkedChat(bot = null)
+        assertNull(chat.loadSnapshot().shown().activeThreadId)
+        assertTrue("This computer has named no main bot", chat.sendMessage("For GOAT") is M4CResult.Failure)
+        assertEquals(emptyList<String>(), writes())
+
+        emitRemoteMain()
+        assertNull(chat.loadSnapshot().shown().activeThreadId)
+        chat.sendMessage("For GOAT").shown()
+        assertEquals("The main bot's computer takes it", listOf("start_thread other goat"), writes())
+        assertTrue(bridge.outbox.isEmpty())
+    }
+
+    @Test
+    fun aLinkWithoutABotDropsAMainThatBecameAMember() = appTest {
+        attach()
+        emitMember(id = "goat", role = "main", tab = "thr-second")
+        val first = linkedChat(bot = null)
+        first.sendMessage("For GOAT").shown()
+        val second = linkedChat(bot = null)
+        second.selectChatTab("thr-second", "thr-second").shown()
+        second.sendMessage("For GOAT's other chat").shown()
+        assertEquals(listOf("send_input local thr-goat", "send_input local thr-second"), writes())
+
+        // The main becomes a member before the status names the computer that took its place.
+        emitMember(id = "goat", tab = "thr-second")
+        suspend fun refusesEverything(state: String) {
+            val before = bridge.sentRpcs.size
+            for (chat in listOf(first, second)) {
+                assertTrue(state, chat.sendMessage("For the new main") is M4CResult.Failure)
+                assertTrue(state, chat.uploadAttachments(listOf(GoatBotDraftAttachment("a", "a.png", "image/png", 4))) is M4CResult.Failure)
+                assertTrue(state, chat.openNewChat() is M4CResult.Failure)
+                assertTrue(state, chat.closeChatTab("thr-second") is M4CResult.Failure)
+                assertTrue(state, chat.resetSession() is M4CResult.Failure)
+                assertTrue(state, chat.resetBotMemory() is M4CResult.Failure)
+                assertTrue(state, chat.selectModel(ComposerSelection(modelId = "claude-opus")) is M4CResult.Failure)
+                assertNull(state, chat.refreshFromLocalState().shown().activeThreadId)
+            }
+            assertEquals(state, before, bridge.sentRpcs.size)
+            assertTrue(state, bridge.outbox.isEmpty())
+        }
+        refusesEverything("listed as a member")
+        emit("""{"type":"cards_reset","subId":"sub-cards"}""")
+        refusesEverything("the list is read again")
+        client.disconnectHost(ENV)
+        refusesEverything("the computer is away")
+    }
+
+    @Test
+    fun aLinkWithoutABotWaitsForTheBotListBeforeItWrites() = appTest {
+        attach()
+        val card = JSONObject().put("id", "thr-goat").put("title", "GOAT").put("kind", "bot").put("botId", "goat").put("updatedAt", "2026-12-23T08:00:00Z")
+        emit(JSONObject().put("type", "card_changed").put("subId", "sub-cards").put("card", card).toString())
+        val chat = linkedChat(bot = null)
+        fun sentNothing() = writes().isEmpty() && bridge.outbox.isEmpty()
+        assertNull("A card does not say whether its bot is the main", chat.refreshFromLocalState().shown().activeThreadId)
+        assertTrue(chat.sendMessage("Hello") is M4CResult.Failure && sentNothing())
+        BotRosterPersistence.shared.save(ENV, "Mac Studio", listOf(BotRosterEntry(id = "goat", name = "GOAT", isMain = true)))
+        assertEquals("The saved list names the main", "thr-goat", chat.refreshFromLocalState().shown().activeThreadId)
+        assertTrue("The computer has not confirmed it", chat.sendMessage("Hello") is M4CResult.Failure && sentNothing())
+        emit("""{"type":"bot_changed","subId":"sub-cards","bot":{"botId":"goat","role":"member","name":"goat","sessionThreadId":"thr-goat"}}""")
+        assertNull("The computer says it is a member now", chat.refreshFromLocalState().shown().activeThreadId)
+        reconnect {
+            assertNull(chat.refreshFromLocalState().shown().activeThreadId)
+            assertTrue("Nothing waits for a member", chat.sendMessage("Hello") is M4CResult.Failure && sentNothing())
+        }
+        emitMember(id = "goat", role = "main")
+        chat.sendMessage("Hello").shown()
+        assertEquals(listOf("send_input local thr-goat"), writes())
+    }
+
+    @Test
+    fun aLinkWithoutABotLeavesTheChatsOfAFormerMain() = appTest {
+        attach()
+        emitMember(id = "goat", role = "main", tab = "thr-second")
+        val chat = linkedChat(bot = null)
+        assertEquals("thr-second", chat.selectChatTab("thr-second", "thr-second").shown().activeThreadId)
+        emitMember(id = "goat", tab = "thr-second")
+        emitMember(id = "nova", role = "main")
+        assertEquals("thr-nova", chat.refreshFromLocalState().shown().activeThreadId)
+        chat.sendMessage("For the new main").shown()
+        assertEquals(listOf("send_input local thr-nova"), writes())
+    }
+
+    @Test
+    fun aLinkWithoutABotChangesNothingOnAHubThatHasNotNamedItsMain() = appTest {
+        attach()
+        val owner = JSONObject().put("nodeId", "hub-far").put("clusterId", "cls-1").put("phase", "ready").put("generation", "2").put("rosterRevision", "4")
+            .put("roster", JSONObject().put("far/goat", "goat").put("far/nova", "nova"))
+        emit(JSONObject().put("type", "host_status").put("contractsVersion", 2).put("poolOwner", owner).toString())
+        val chat = linkedChat(bot = null)
+        val changes = setOf("bot_chat_tab", "reset_bot_memory", "update_bot", "send_input", "start_thread")
+        assertTrue(chat.openNewChat() is M4CResult.Failure)
+        assertTrue(chat.resetBotMemory() is M4CResult.Failure)
+        assertTrue(chat.selectModel(ComposerSelection(modelId = "claude-opus")) is M4CResult.Failure)
+        assertTrue(chat.sendMessage("Hello") is M4CResult.Failure)
+        assertEquals(emptyList<String>(), bridge.sentRpcs.map { it.method }.filter { it in changes })
+    }
+
+    @Test
+    fun aNamedBotCanBeWrittenToWhenTheBotListBreaks() = appTest {
+        attach()
+        emitMember()
+        val chat = linkedChat("ops")
+        assertEquals("thr-ops", chat.loadSnapshot().shown().activeThreadId)
+        emit("""{"type":"bot_changed","subId":"sub-cards","bot":{"botId":"new","role":"from-a-newer-host","name":"New","sessionThreadId":"thr-new"}}""")
+        chat.sendMessage("Still there?").shown()
+        assertEquals(listOf("send_input local thr-ops"), writes())
+    }
+
+    @Test
+    fun anOpenMemberChatComesBackOverANewConnectionInEitherOrder() = appTest {
+        attach()
+        emitRemoteMain()
+        emitMember()
+        answers["read_page"] = { page(1..2, hasMore = false) }
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        val service = linkedChat("ops")
+        val chat = GoatBotFullViewModel(service)
+        try {
+            chat.load()
+            runCurrent()
+            for ((round, statusFirst) in listOf(true, false).withIndex()) {
+                fun pages() = bridge.sentRpcs.count { it.method == "read_page" && JSONObject(it.paramsJson).getString("threadId") == "thr-ops" }
+                val before = pages()
+                reconnect()
+                assertTrue(service.sendMessage("Too soon") is M4CResult.Failure)
+                if (statusFirst) {
+                    emitRemoteMain()
+                    assertTrue("The bot list is still missing", service.sendMessage("Still too soon") is M4CResult.Failure)
+                    emitMember()
+                } else {
+                    emitMember()
+                    emitRemoteMain()
+                }
+                advanceTimeBy(300)
+                runCurrent()
+                assertTrue("The open chat asks for what it missed, order $round", pages() > before)
+                assertTrue(chat.uiState.value.snapshot!!.isOnline)
+                service.sendMessage("Back").shown()
+                assertEquals(List(round + 1) { "send_input local thr-ops" }, writes())
+            }
+            assertTrue(bridge.outbox.isEmpty())
+        } finally {
+            chat.viewModelScope.cancel()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun aLinkToTheMainBotNeverWritesToThisComputerWhenTheMainIsElsewhere() = appTest {
+        attach()
+        emitRemoteMain()
+        emitMember()
+        emitMember(id = "studio-main", role = "main")
+        linkedChat("goat").sendMessage("For GOAT").shown()
+        assertEquals(listOf("start_thread other goat"), writes())
+        val former = linkedChat("studio-main")
+        assertFalse(former.loadSnapshot().shown().isOnline)
+        assertTrue(former.sendMessage("For the former main") is M4CResult.Failure)
+        emitMember(id = "goat")
+        val byNode = client.goatBotFull("goat", "node-$ENV")
+        assertTrue("A member with the main's id does not take its messages", byNode.sendMessage("For GOAT") is M4CResult.Failure)
+        assertEquals(1, writes().size)
+        assertTrue(bridge.outbox.isEmpty())
+    }
+
+    @Test
+    fun aLinkToAnUnknownBotWritesToNobody() = appTest {
+        attach()
+        emitRemoteMain()
+        emitMember()
+        val chat = linkedChat("ghost")
+        val shown = chat.loadSnapshot().shown()
+        assertFalse(shown.isOnline)
+        assertNull(shown.activeThreadId)
+        assertTrue(chat.sendMessage("Anyone there?") is M4CResult.Failure)
+        assertEquals(emptyList<String>(), writes())
+        assertTrue(bridge.outbox.isEmpty())
+    }
+
+    @Test
+    fun aLinkToAMemberWritesOnlyWhileThisComputerListsIt() = appTest {
+        attach()
+        emitRemoteMain()
+        val chat = linkedChat("ops")
+        val links = mutableListOf<GoatBotLink>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { chat.observeLink().collect(links::add) }
+        assertTrue("The bot list has not arrived", chat.sendMessage("Too early") is M4CResult.Failure)
+        assertEquals(0L, links.last().connection)
+        emitMember()
+        assertTrue("An open chat hears that the member can be reached", links.last().connection > 0L)
+        assertTrue(chat.loadSnapshot().shown().isOnline)
+        chat.sendMessage("Check the rollout").shown()
+        assertEquals(listOf("send_input local thr-ops"), writes())
+
+        emit("""{"type":"bot_removed","subId":"sub-cards","botId":"ops"}""")
+        assertTrue("The bot is gone", chat.sendMessage("Still there?") is M4CResult.Failure)
+        assertEquals(1, writes().size)
+        assertTrue(bridge.outbox.isEmpty())
+    }
+
+    @Test
     fun aMessageGoesToTheChatOnScreen() = appTest {
         attach()
         val chat = client.goatBotFull("goat", ENV)
@@ -288,6 +542,25 @@ class BotThreadRoutingLiveTest {
 
     private fun emit(json: String) = bridge.emitInboundFrame(ENV, socketId, json)
 
+    /** Opens the chat that a link to [bot] on this computer opens. Without [bot] the link names only the computer. */
+    private fun linkedChat(bot: String?): GoatBotFullService = client.goatBotFull(bot, ENV)
+
+    /** The main bot moved to the computer "other". The status of this computer says so. */
+    private fun emitRemoteMain() = emit("""{"type":"host_status","contractsVersion":2,"poolMain":{"nodeId":"other","botId":"goat"}}""")
+
+    private fun emitMember(id: String = "ops", role: String = "member", tab: String? = null) {
+        val tabs = tab?.let { ""","chatTabs":[{"threadId":"$it"}]""" }.orEmpty()
+        emit("""{"type":"bot_changed","subId":"sub-cards","bot":{"botId":"$id","role":"$role","name":"$id","sessionThreadId":"thr-$id"$tabs}}""")
+        emit("""{"type":"cards_caught_up","subId":"sub-cards"}""")
+    }
+
+    /** Every message sent, as its method, the computer it is for and the chat or bot it names. */
+    private fun writes() = bridge.sentRpcs.filter { it.method == "send_input" || it.method == "start_thread" }.map { rpc ->
+        val params = JSONObject(rpc.paramsJson)
+        val machine = params.optJSONObject("machine")?.getString("nodeId") ?: "local"
+        "${rpc.method} $machine ${params.optString("threadId").ifEmpty { params.optString("botId") }}"
+    }
+
     private fun emitBot() {
         val tabs = JSONArray().put(JSONObject().put("threadId", "thr-second"))
             .put(JSONObject().put("threadId", "thr-closed").put("closedAt", "2026-12-23T08:00:00Z"))
@@ -309,27 +582,40 @@ class BotThreadRoutingLiveTest {
     }
 
     private fun TestScope.attach(http: (JSONObject) -> JSONObject = { JSONObject().put("status", 404).put("body", "{}").put("bytesWritten", 2L) }) {
-        val store = LinkedSecretStore()
-        store.putString(
-            LiveGoatCoreClientPairing.KEY_PAIRED_HOSTS,
-            JSONArray().put(
-                JSONObject().put("environmentId", ENV).put("label", "Mac Studio").put("nodeId", "node-$ENV")
-                    .put("remoteNoisePubB64", ApprovalCodec.encode(ByteArray(32) { 0x11 })).put("deviceId", "phone-dev-1")
-                    .put("relays", JSONArray().put("wss://relay.example")).put("direct", JSONArray()),
-            ).toString(),
-        )
         bridge.rpcResponder = { rpc -> true to (answers[rpc.method]?.invoke(JSONObject(rpc.paramsJson)) ?: "{}") }
         client = LiveGoatCoreClient(
-            penChannel = PenChannel.DEV, bridge = bridge, secretStore = store,
+            penChannel = PenChannel.DEV, bridge = bridge, secretStore = pairedHostStore(ENV, "Mac Studio"),
             ioDispatcher = UnconfinedTestDispatcher(testScheduler), applicationContext = foregroundApplication(),
             penHttpExecute = { request, _ -> http(request) },
         )
         runCurrent()
-        socketId = bridge.openedManagedSockets.last().second.socketId
+        connect(bridge.openedManagedSockets.last().second.socketId)
+    }
+
+    /** Ends the connection and answers the one the app opens next. */
+    private suspend fun TestScope.reconnect(whileAway: suspend () -> Unit = {}) {
+        val ended = socketId
         bridge.emitChange(
             NativeClientChange(
-                revision = 1L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = ENV,
-                socketId = socketId, attachmentEpoch = 1L, connected = true,
+                revision = ++epoch, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = ENV,
+                socketId = ended, attachmentEpoch = epoch, connected = false,
+            ),
+        )
+        whileAway()
+        advanceTimeBy(5_000)
+        runCurrent()
+        val next = bridge.openedManagedSockets.last().second.socketId
+        assertTrue("The app opens a new connection", next != ended)
+        connect(next)
+        assertEquals(next, client.runtime.attachedSockets[ENV]?.socketId)
+    }
+
+    private fun TestScope.connect(socket: String) {
+        socketId = socket
+        bridge.emitChange(
+            NativeClientChange(
+                revision = ++epoch, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = ENV,
+                socketId = socketId, attachmentEpoch = epoch, connected = true,
             ),
         )
         emit(

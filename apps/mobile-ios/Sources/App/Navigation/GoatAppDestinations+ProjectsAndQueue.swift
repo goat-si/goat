@@ -247,9 +247,7 @@ private struct ThreadQueueRouteSheetView: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button(GoatL10n.sourceText("Done", locale: locale)) { dismiss() }
-            }
+            GoatSheetCloseItem { dismiss() }
         }
         .task { await reload() }
     }

@@ -577,6 +577,9 @@ describe("assembleReleaseArtifacts (P1-2, R2-P1-2, R2-P1-4, P2-2, 5 targets)", (
 
       await seedAllFiveTargets(work, dir, reportsDir, "stable", STABLE_VERSION, TEST_SHA, TEST_SHORT_SHA, publicPem);
       await writeFile(join(dir, `goat2-web-dist-${TEST_SHORT_SHA}.tar.gz`), "signed web dist fixture\n", "utf8");
+      const bare = { dir, reportsDir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, tag: `goat2-v${STABLE_VERSION}`, repo: GOAT2_RELEASES_REPO, env: {} } as const;
+      await assert.rejects(() => assembleReleaseArtifacts(bare), /Missing required release asset: goat-browser-bridge\.zip/u);
+      await writeFile(join(dir, "goat-browser-bridge.zip"), "extension fixture\n", "utf8");
 
       const assembled = await assembleReleaseArtifacts({
         dir, reportsDir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA,
@@ -590,7 +593,8 @@ describe("assembleReleaseArtifacts (P1-2, R2-P1-2, R2-P1-4, P2-2, 5 targets)", (
       assert.equal(assembled.signedFeed && assembled.feed.channel === "latest" && typeof assembled.feed.manifestSignature === "string", true);
       assert.equal(assembled.manifest.promotedFromTag, `goat2-v${NIGHTLY_VERSION}`);
       assert.equal(assembled.manifest.promotedFromVersion, NIGHTLY_VERSION);
-      assert.equal(assembled.manifest.assets.length, 12);
+      assert.equal(assembled.manifest.assets.length, 13);
+      assert.ok(assembled.manifest.assets.some((asset) => asset.name === "goat-browser-bridge.zip"));
       assert.ok(assembled.manifest.assets.some((asset) => asset.name === `goat2-web-dist-${TEST_SHORT_SHA}.tar.gz`));
       assert.equal(await readFile(assembled.latestPath, "utf8"), `goat2-v${STABLE_VERSION}\n`);
 
@@ -609,12 +613,13 @@ describe("assembleReleaseArtifacts (P1-2, R2-P1-2, R2-P1-4, P2-2, 5 targets)", (
       // SHA256SUMS includes the standalone public key and excludes the checksum file and signatures.
       const sumsBytes = await readFile(assembled.sha256SumsPath);
       const sums = parseSha256Sums(sumsBytes.toString("utf8"));
-      assert.equal(sums.length, 17);
+      assert.equal(sums.length, 18);
       const names = sums.map((s) => s.name);
       assert.ok(names.includes("latest") && names.includes("latest.json") && names.includes("host-latest.json"));
       assert.ok(names.includes(releaseManifestFileName("stable", STABLE_VERSION, TEST_SHORT_SHA)));
       assert.ok(names.includes("release-public-key.pem"));
       assert.ok(names.includes(`goat2-web-dist-${TEST_SHORT_SHA}.tar.gz`));
+      assert.ok(names.includes("goat-browser-bridge.zip"));
       assert.ok(!names.includes("SHA256SUMS") && !names.includes("SHA256SUMS.sig"));
 
       // R2-P1-4: SHA256SUMS.sig is written and verifies against the exact bytes of SHA256SUMS.

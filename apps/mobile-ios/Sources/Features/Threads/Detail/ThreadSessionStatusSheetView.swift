@@ -80,9 +80,7 @@ struct ThreadSessionStatusSheetView: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(GoatL10n.sourceText("Done", locale: effectiveLocale)) { dismiss() }
-                }
+                GoatSheetCloseItem { dismiss() }
             }
         }
         // The usage may have arrived while no screen listened.

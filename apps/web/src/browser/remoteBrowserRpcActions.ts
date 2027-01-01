@@ -11,11 +11,10 @@ import { useRightPanelStore } from "../rightPanelStore";
 import { clearLiveViewControl } from "../preview-sessions/livePictureSource";
 import {
   remoteBrowserErrorMessage,
-  resolveRemoteBrowserAddressInput,
   siteLabelForUrl,
 } from "./remoteBrowserInput";
 import { noteRemoteBrowserTabUrl, replaceRemoteBrowserSurface } from "./remoteBrowserTabs";
-import { resolveSearchUrlTemplate } from "@goat2/client/runtime/shared/preview";
+import { resolveAddressBarInput, resolveSearchUrlTemplate } from "@goat2/client/runtime/shared/preview";
 import type { BrowserLiveThread } from "./remoteBrowserHooks";
 
 export interface LiveControlTargetInput {
@@ -139,19 +138,17 @@ export function executeNavigateRpc(args: {
     setNavigating,
     onResetAddressDraft,
   } = args;
-  const normalized = resolveRemoteBrowserAddressInput(
-    rawValue,
-    resolveSearchUrlTemplate(getClientSettings()),
-  );
-  if (!normalized.ok) {
+  let resolved: string;
+  try {
+    resolved = resolveAddressBarInput(rawValue, resolveSearchUrlTemplate(getClientSettings()));
+  } catch {
     toastManager.add({
       type: "error",
       title: t("browser.remote.navigateFailed", { machine: machineName }),
-      description: t("browser.remote.addressPlaceholder", { machine: machineName }),
+      description: t("browser.addressRefused"),
     });
     return;
   }
-  const resolved = normalized.url;
   setNavigating(true);
   void Promise.resolve(
     client.liveViewNavigate({

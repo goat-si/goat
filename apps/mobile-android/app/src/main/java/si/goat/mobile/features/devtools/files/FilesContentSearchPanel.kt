@@ -47,6 +47,7 @@ import org.json.JSONObject
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatSegmentedControl
 import si.goat.mobile.designsystem.components.GoatStateCard
+import si.goat.mobile.designsystem.l10n.filesCopy
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -178,7 +179,7 @@ internal fun contentSnippet(match: WorkspaceSearchMatch): ContentSnippet {
 @Composable
 internal fun FilesSearchModeSwitch(mode: FilesSearchMode, onSelect: (FilesSearchMode) -> Unit, modifier: Modifier = Modifier) {
     GoatSegmentedControl(
-        options = FilesSearchMode.entries.map { it.label },
+        options = filesCopy().let { tr -> FilesSearchMode.entries.map { tr(it.label) } },
         selectedIndex = mode.ordinal,
         onSelect = { onSelect(FilesSearchMode.entries[it]) },
         modifier = modifier,
@@ -196,29 +197,30 @@ internal fun FilesContentSearchPanel(
 ) {
     val colors = GoatTheme.colors
     val matches = state.result.matches
+    val tr = filesCopy()
     if (state.isSearching || state.errorMessage != null || matches.isEmpty()) {
         Column(modifier = modifier.padding(16.dp)) {
             when {
                 state.isSearching -> GoatStateCard(
                     icon = Icons.Rounded.Search,
-                    headline = "Searching file contents",
-                    detail = "Looking for \"${state.query}\".",
+                    headline = tr("Searching file contents"),
+                    detail = tr("Looking for \"${state.query}\"."),
                     isLoading = true,
                 )
                 state.errorMessage != null -> GoatStateCard(
                     icon = Icons.Rounded.Warning,
-                    headline = "Search failed",
-                    detail = state.errorMessage,
+                    headline = tr("Search failed"),
+                    detail = tr.message(state.errorMessage),
                     primaryLabel = stringResource(R.string.bot_roster_retry),
                     onPrimaryClick = onRetry,
                 )
                 else -> GoatStateCard(
                     icon = Icons.Rounded.Search,
-                    headline = "No matches found",
+                    headline = tr("No matches found"),
                     detail = if (state.result.truncated) {
-                        "The search stopped before it read every file. Try a longer text."
+                        tr("The search stopped before it read every file. Try a longer text.")
                     } else {
-                        "No file contains \"${state.query}\"."
+                        tr("No file contains \"${state.query}\".")
                     },
                     primaryLabel = stringResource(R.string.fleet_clear),
                     onPrimaryClick = onClear,
@@ -253,7 +255,7 @@ internal fun FilesContentSearchPanel(
         if (state.result.truncated) {
             item(key = "content-truncated") {
                 Text(
-                    text = "There may be more matches. Type more to narrow the search.",
+                    text = stringResource(R.string.label_more_matches),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundMuted,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),

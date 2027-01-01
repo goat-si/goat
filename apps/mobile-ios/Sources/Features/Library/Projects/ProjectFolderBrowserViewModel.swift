@@ -220,12 +220,14 @@ public final class ProjectFolderBrowserViewModel {
             }
             return nil
         }
-        // An answer for a dismissed sheet never closes a newer one (use-browse-new-folder.tsx:61).
-        if newFolderDraft?.generation == draft.generation {
-            newFolderDraft = nil
-            isCreatingFolder = false
-        }
-        return await navigate(browseDirectoryPath: draft.parentPath, selectedDirectoryName: createdName)
+        // An answer for a dismissed sheet never closes a newer one (use-browse-new-folder.tsx:61) and never moves the path,
+        // because the person may have chosen another folder since.
+        guard newFolderDraft?.generation == draft.generation else { return nil }
+        // The sheet stays until the new path is ready, so nobody uses the old one behind it.
+        let next = await navigate(browseDirectoryPath: draft.parentPath, selectedDirectoryName: createdName)
+        guard newFolderDraft?.generation == draft.generation else { return nil }
+        closeNewFolder()
+        return next
     }
 
     /// RN resolveHomePath (use-browse-path-input.ts:115-131): \`~\` paths expand through the host's home listing.

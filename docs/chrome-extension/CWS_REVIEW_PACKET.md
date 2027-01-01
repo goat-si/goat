@@ -81,7 +81,8 @@ Before promoting to public listing, submit an **Unlisted** build to validate CWS
    - Paste Single Purpose statement (§1) and per-permission justifications (§2).
    - Attach the 60-second demo screencast (§6) and reference this review packet and local stub reproduction (§7).
 5. **Pin published Extension ID**
-   - Once the unlisted item ID is assigned, verify `com.goat.browser_bridge` native host installer templates include the exact 32-character extension ID (`^[a-p]{32}$`).
+   - The store assigned `fodmohimalfkpfejpkcfcjmibgjncleo` ([listing](https://chromewebstore.google.com/detail/goat-browser-bridge/fodmohimalfkpfejpkcfcjmibgjncleo)). `PUBLISHED_EXTENSION_ID` in `crates/goat2-host-screen/src/chrome_bridge/installer.rs` is the only place that holds it: every bridge install allows it, and Settings links to its page. `GOAT2_CHROME_EXTENSION_ID` replaces it for a development build, which then has no store link.
+   - The store refuses a version it already has. Raise `version` in `apps/chrome-extension/manifest.json` and `package.json` before each upload.
 6. **Promote to Public** after unlisted review approval and live-host smoke verification.
 
 ---

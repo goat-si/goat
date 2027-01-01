@@ -1,8 +1,9 @@
 // discipline-allow: test-no-duplicate-sibling-file These jsdom checks of the store, RPC and consent UI cannot run in the Chromium bridge suite.
 // discipline-allow: test-bloat-ratio One suite covers the store, RPC client, import, permissions, publish and dock modules.
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, createElement, Fragment } from "react";
 import { createRoot } from "react-dom/client";
+import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   listGoatApps,
@@ -14,7 +15,10 @@ import { AppPermissionsPanel } from "./AppPermissionsPanel.tsx";
 import { OFFICIAL_APPS_CATALOG } from "./catalog.ts";
 import { GitHubImportModal } from "./GitHubImportModal.tsx";
 import { GoatAppDockSurface } from "./GoatAppDockSurface.tsx";
+import { GoatAppPages } from "./GoatAppPages.tsx";
 import { goatAppsStore } from "./GoatAppsStore.ts";
+import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
+import { useRightPanelStore } from "../rightPanelStore.ts";
 import { PublishRemixDrawer } from "./PublishRemixDrawer.tsx";
 import type { GoatAppManifest, InstalledGoatApp } from "./types.ts";
 
@@ -30,6 +34,13 @@ const SIDECAR = {
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 const cleanups: Array<() => void> = [];
+
+/** Gives a thread the tab of an app, as opening it does, and answers the key of its panel. */
+function tabOf(appId: string, threadId: string | null = null): string {
+  const ref = rightPanelThreadRef(threadId);
+  useRightPanelStore.getState().openGoatApp(ref, { appId, title: "" });
+  return scopedThreadKey(ref);
+}
 
 function mount(element: ReturnType<typeof createElement>): HTMLElement {
   const host = document.createElement("div");
@@ -292,11 +303,12 @@ describe("GitHub Import Modal (INV-03), preview_github, Level 2 Sidecar consent 
     const dockRoot = createRoot(dockHost);
     await act(async () => {
       dockRoot.render(
-        createElement(GoatAppDockSurface, {
+        createElement(Fragment, null, createElement(GoatAppPages), createElement(GoatAppDockSurface, {
           appId: "goat-canvas",
           title: "GOAT Canvas",
-          threadId: "thr-dock-test",
-        }),
+          panelId: tabOf("goat-canvas", "thr-dock-test"),
+          visible: true,
+        })),
       );
       await Promise.resolve();
       await Promise.resolve();
@@ -516,7 +528,7 @@ it("shows the latest state of the host, whatever the order in which its answers 
   // An open page asks its host for a new session. When the answer comes, the window shows the apps of another host.
   const opened = { renderUrl: "/api/artifacts/render/a/index.html", frameGeneration: 1, bridgeHandle: "a", capabilities: { storage: true }, app: app(90) };
   const next = () => vi.waitFor(() => { expect(answers).not.toHaveLength(0); return answers.pop()!; });
-  mount(createElement(GoatAppDockSurface, { appId: manifest.id, title: "", threadId: null }));
+  mount(createElement(Fragment, null, createElement(GoatAppPages), createElement(GoatAppDockSurface, { appId: manifest.id, title: "", panelId: tabOf(manifest.id), visible: true })));
   (await next())(opened);
   (await next())({ code: "forbidden" }, 403);
   const renewed = await next();

@@ -156,46 +156,34 @@ impl Drop for ChildProcess {
 }
 
 #[test]
-fn multistep_inputs_validate_before_the_preliminary_click() {
-    let mut p = ChildProcess::new();
-    p.cell("multi-invalid", r#"return await (async () => {
-      const tab = await screen.tab();
-      for (const attempt of [
-        () => tab.press('bogus+Enter','button'), () => tab.press(42,'button'), () => tab.press('Enter','button',{verify:'yes'}),
-        () => tab.fillLogin(null,'button'), () => tab.fillCard('', 'button'),
-        () => tab.fillOneTimeCode({},'button'), () => tab.fillSecret('button', null),
-        () => tab.fillLogin('x'.repeat(70000),'button')
-      ]) {
-        try { await attempt(); return false; } catch (e) { if (e.code !== 'invalid_argument' || e.nothingSent !== true) return false; }
-      }
-      return true;
-    })()"#);
-    let reference = target_ref("tab", "one");
-    p.reply_to_bind("multi-invalid", &reference);
-    let result = p.next_work();
-    assert_eq!(result["t"], "result", "unexpected frame: {result}");
-    assert_eq!(result["value"], true, "{result}");
-}
-
-#[test]
-fn implicit_observation_input_options_validate_before_read() {
-    let mut p = ChildProcess::new();
-    p.cell("implicit-invalid", r#"return await (async () => {
-      const app = await screen.app();
-      for (const attempt of [() => app.press('bad+Enter','Apply'), () => app.type(null,'Apply'),
-        () => app.type('x','Apply',{send:'yes'}), () => app.scroll('Apply','sideways'),
-        () => app.setValue('Apply',42), () => app.drag('Apply','Other',{verify:'yes'}),
-        () => app.selectText('Apply','x',{occurrence:-1}), () => app.click('Apply',{verify:'yes'}),
-        () => app.type('x'.repeat(70000),'Apply'), () => app.setValue('Apply','x'.repeat(70000))]) {
-        try { await attempt(); return false; } catch (e) { if (e.code !== 'invalid_argument' || !e.nothingSent) return false; }
-      }
-      return true;
-    })()"#);
-    let reference = target_ref("app", "one");
-    p.reply_to_bind("implicit-invalid", &reference);
-    let result = p.next_work();
-    assert_eq!(result["t"], "result", "unexpected frame: {result}");
-    assert_eq!(result["value"], true, "{result}");
+fn inputs_of_several_calls_validate_before_the_first_one() {
+    for (kind, attempts) in [
+        (
+            "tab",
+            r#"
+        () => target.press('bogus+Enter','button'), () => target.press(42,'button'), () => target.press('Enter','button',{verify:'yes'}),
+        () => target.fillLogin(null,'button'), () => target.fillCard('', 'button'),
+        () => target.fillOneTimeCode({},'button'), () => target.fillSecret('button', null),
+        () => target.fillLogin('x'.repeat(70000),'button')"#,
+        ),
+        (
+            "app",
+            r#"
+        () => target.press('bad+Enter','Apply'), () => target.type(null,'Apply'),
+        () => target.type('x','Apply',{send:'yes'}), () => target.scroll('Apply','sideways'),
+        () => target.setValue('Apply',42), () => target.drag('Apply','Other',{verify:'yes'}),
+        () => target.selectText('Apply','x',{occurrence:-1}), () => target.click('Apply',{verify:'yes'}),
+        () => target.type('x'.repeat(70000),'Apply'), () => target.setValue('Apply','x'.repeat(70000))"#,
+        ),
+    ] {
+        let mut p = ChildProcess::new();
+        let code = format!(
+            "const target = await screen.{kind}(); const codes = []; for (const attempt of [{attempts}]) codes.push(await (async () => attempt())().then(() => 'sent', (e) => e.nothingSent === true && e.code)); return codes.length > 7 && codes.every((code) => code === 'invalid_argument');"
+        );
+        p.cell(kind, &code);
+        p.reply_to_bind(kind, &target_ref(kind, "one"));
+        assert_eq!(p.next_work()["value"], true, "{kind}");
+    }
 }
 
 #[test]
@@ -363,7 +351,9 @@ fn extract_keeps_only_what_the_masked_row_still_shows() {
       const refused = await Promise.all(bad.map((options) => tab.extract(options).catch((e) => e.nothingSent && e.code)));
       const read = await tab.extract({ rows: 'tr', fields: { kind: 'td', key: 'td + td', link: { selector: 'a', get: 'href' }, none: 'i' } });
       const cut = await tab.extract({ rows: 'tr' }).catch((e) => e.code);
-      return { refused, read, cut };"##;
+      const list = { rows: 'li', fields: { t: {} }, in: '#box', waitMs: 0 };
+      const first = await tab.collect({ ...list, maxRows: 3 });
+      return { refused, read, cut, first, rest: await tab.collect({ ...list, from: first }) };"##;
     p.cell("extract", code);
     p.reply_to_bind("extract", &target_ref("tab", "one"));
     play(
@@ -373,10 +363,18 @@ fn extract_keeps_only_what_the_masked_row_still_shows() {
       ["tab_evaluate", {}, {"v":{"result":["ok",true,"[redacted]",[
         [["Bearer\nopaqueTokenValue12345678","Bearer [redacted]"],["Bearer","opaqueTokenValue12345678","https://a.example/x",null],"b c a a"],
         [["Name Ada"],["Name",false,null,null],"b a a a"]]]}}],
-      ["tab_evaluate", {}, {"v":{"truncated":true,"result":["ok",false,0,[]]}}]
+      ["tab_evaluate", {}, {"v":{"truncated":true,"result":["ok",false,0,[]]}}],
+      ["tab_evaluate", {}, {"v":{"result":["ok",false,2,[[["A"],["A"],"b"],[["B"],["B"],"b"]],[120,600,true,0,true],0,"\n","p"]}}],
+      ["scroll", {"selector":"#box","deltaY":420}, {"v":{},"c":"confirmed"}],
+      ["tab_evaluate", {}, {"v":{"result":["ok",false,3,[[["C"],["C"],"b"]],[0,600,true,420,true],2,"\n","q"]}}],
+      ["tab_evaluate", {}, {"v":{"result":["ok",false,2,[[[],[null],"a"],[["C"],["C"],"b"]],[0,600,true,420,true],0,"\n","r"]}}],
+      ["scroll", {"selector":"#box","deltaY":300}, {"v":{},"c":"confirmed"}],
+      ["tab_evaluate", {}, {"v":{"result":["ok",false,2,[[["B"],["B"],"b"],[["D"],["D"],"b"]],[0,600,true,720,true],0,"\n","s"]}}],
+      ["scroll", {}, {"code":"user_in_control","effectStarted":false}]
     ]"##,
     );
-    let expected = json!({"refused": vec!["invalid_argument"; 6], "cut": "unknown_outcome", "read": {"total":null,"truncated":true,"withheld":2,"rows":[
+    let expected = json!({"refused": vec!["invalid_argument"; 6], "cut": "unknown_outcome", "first": {"rows":[{"t":"A"},{"t":"B"},{"t":"C"}],"stopped":"max_rows","scrolls":1},
+        "rest": {"rows":[{"t":"A"},{"t":"B"},{"t":"C"},{"t":"D"}],"stopped":"user_in_control","scrolls":1}, "read": {"total":null,"truncated":true,"withheld":2,"rows":[
         {"kind":"Bearer","key":null,"link":"https://a.example/x","none":null},{"kind":"Name","key":null,"link":null,"none":null}]}});
     assert_eq!(p.next_work()["value"], expected);
 }
@@ -634,7 +632,7 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
             r#"return await (async () => {{
             const target = await screen.{kind}();
             const obs = await target.observe();
-            const known = new Set(('observe click hover type paste extract press scroll setValue drag waitFor verify rightClick selectText selectOption findText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator emulate network wsFrames analyze waitForFunction waitForResponse pdf exportHar route unroute getByText getByLabel getByPlaceholder getByTestId annotatedScreenshot setViewport clearStorage batch').split(' '));
+            const known = new Set(('observe click hover type paste extract collect press scroll setValue drag waitFor verify rightClick selectText selectOption findText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator emulate network wsFrames analyze waitForFunction waitForResponse pdf exportHar route unroute getByText getByLabel getByPlaceholder getByTestId annotatedScreenshot setViewport clearStorage batch').split(' '));
             if (Object.keys(target).some((key) => typeof target[key] === 'function' && !known.has(key))) return false;
             for (const bad of [undefined, 0, {{mode:'bogus'}}, {{name:''}}, {{role:undefined}}, {{}}, true, false, [], '', null, Symbol('x'), () => 1, {{...obs.ref(1)}}]) {{
                 for (const call of [() => target.click(bad), () => target.setValue(bad, 'x'),
@@ -1801,7 +1799,7 @@ fn tab_semantic_locators_survive_screenshot_and_cap_and_preserve_w1a_and_hardeni
       ["select", {"selector":".size >> nth=1","value":"L"}, {"v":{},"c":"confirmed"}],
       ["press_key", {"key":"Enter","selector":"#note"}, {"v":{},"c":"confirmed"}],
       ["tab_evaluate", {}, {"v":{"result":{"status":"ok","count":1}}}],
-      ["tab_evaluate", {}, {"v":{"result":{"status":"ok","text":"Buy milk"}}}],
+      ["tab_evaluate", {}, {"v":{"result":{"status":"ok","text":["Buy milk\n Cookie: [REDACTED]\nBearer\nabc\nCard\n4\n5\nOrder 45 is done","\n","Buy milk Cookie: sid=1 Bearer [REDACTED] Card [REDACTED] Order 45 is done"]}}}],
       ["observe", {}, OBS-CAP],
       ["tab_evaluate", {}, {"v":{"result":{"status":"ok","selector":"html > :nth-child(2) > :nth-child(99)"}}}],
       ["click", {"selector":"html > :nth-child(2) > :nth-child(99)"}, {"v":{},"c":"confirmed"}],
@@ -1829,7 +1827,7 @@ fn tab_semantic_locators_survive_screenshot_and_cap_and_preserve_w1a_and_hardeni
             "firstText": "Add to cart",
             "allOk": true,
             "cut": [false, "string", false, "invalid_argument", "invalid_argument"],
-            "todo": [1, "Buy milk"],
+            "todo": [1, "Buy milk [REDACTED] Order 45 is done"],
             "refusedOk": true,
             "optIns": [true, true, true],
         })
@@ -1873,8 +1871,8 @@ fn a_locator_waits_for_its_element_and_refuses_several() {
         cell,
         r##"[
           ["tab_evaluate", {}, {"v":{"result":{"status":"missing"}}}],
-          ["tab_evaluate", {}, {"v":{"result":{"status":"ok","text":"Ready"}}}],
-          ["tab_evaluate", {}, {"v":{"result":{"status":"ambiguous","count":7,"candidates":[{"role":"row","name":"Row 1"},{"role":"X\\n!","name":""}]}}}],
+          ["tab_evaluate", {}, {"v":{"result":{"status":"ok","text":["Ready"]}}}],
+          ["tab_evaluate", {}, {"v":{"result":{"status":"ambiguous","count":7,"candidates":[{"role":"row","name":["Row 1"]},{"role":"X\\n!","name":[]}]}}}],
           ["click", {"selector":".row >> nth=0"}, {"v":{},"c":"confirmed"}],
           ["click", {"selector":"ul li >> nth=-1"}, {"v":{},"c":"confirmed"}],
           ["click", {"selector":"role=button >> nth=0"}, {"v":{},"c":"confirmed"}],

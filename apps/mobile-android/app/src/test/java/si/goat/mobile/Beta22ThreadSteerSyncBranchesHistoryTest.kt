@@ -401,11 +401,12 @@ class Beta22ThreadSteerSyncBranchesHistoryTest : Beta22ThreadSteerSyncHarness() 
         client.know(emptyList())
         val destinations = ThreadChromeDestinations(openFiles = {}, openTerminal = {}, openGitOverview = {})
         mounted(client, destinations = destinations) {
-            assertNull("Nothing says yet where the thread works", find("Open files"))
+            assertNull("Nothing says yet where the thread works", findContaining("erminal"))
             client.know(known)
             idle()
-            assertNotNull(find("Open files"))
             assertNotNull(findContaining("erminal"))
+            click("Thread actions")
+            assertNotNull(find("Open files"))
             assertNotNull(find("Open git controls"))
         }
         // A link to a thread on another machine names that machine inside the thread id.
