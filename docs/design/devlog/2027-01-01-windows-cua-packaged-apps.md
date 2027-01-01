@@ -4,9 +4,18 @@ Status: in progress. Live proof on a Windows PC is outstanding.
 
 ## Problem
 
-Calculator could not be driven: its window belongs to `ApplicationFrameHost.exe`, the bind had no identity for it,
-and the driver refused the window as `outside_manifest`. Launching a package id without its `!App` part opened
-File Explorer.
+Calculator could not be driven. Binding its window worked, and the first read was refused as `outside_manifest`.
+Launching a package id without its `!App` part opened File Explorer.
+
+## Root cause (measured on Windows, driver 0.87.0-goat.1)
+
+- The driver does return an id for the Calculator window, and it is the shared host's:
+  `C:\Windows\System32\ApplicationFrameHost.exe`. It lists no row for the running `CalculatorApp` process.
+- GOAT never admits that host as an app, so the window had no manifest grant.
+- Windows names the app: the frame's child window (`Windows.UI.Core.CoreWindow`) belongs to `CalculatorApp`, whose
+  Application User Model ID is `Microsoft.WindowsCalculator_8wekyb3d8bbwe!App`.
+- Binding with that id answered `target_missing`, and with `shell:appsFolder\<id>` `invalid_argument`.
+- While the window is minimized the child window leaves the frame, so the frame names no app until it is restored.
 
 ## Owner decisions (2027-01-01)
 
@@ -46,5 +55,5 @@ File Explorer.
 
 ## NOT RUN
 
-- Measured identity of the Calculator window, and the live proof with this build.
+- The live proof with this build.
 - `check-ratchets` on the lane machine: its Python does not start in isolated mode.
