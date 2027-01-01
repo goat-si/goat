@@ -161,23 +161,23 @@ fn collect_versions(
     let exe = std::env::current_exe().ok();
     let mut paths: Vec<&Path> = vec![target];
     paths.extend(exe.as_deref());
-    let Some(definitions) = activation::service_definition_texts() else {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let Some(mut definitions) = activation::service_definition_texts() else {
         tracing::info!(
             "update: kept every old version: the service definitions could not all be read"
         );
         return;
     };
-    #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut protected =
-        activation::Protected::gather(&versions, bin, previous, &paths, &definitions);
     #[cfg(windows)]
-    match old_versions::named_now(&versions) {
-        Ok(named) => protected.versions.extend(named),
+    match old_versions::check_plain(&definitions).and_then(|()| old_versions::texts_now(&versions))
+    {
+        Ok(now) => definitions.extend(now),
         Err(error) => {
             tracing::info!(%error, "update: kept every old version");
             return;
         }
     }
+    let protected = activation::Protected::gather(&versions, bin, previous, &paths, &definitions);
     for removed in activation::collect_garbage(
         &versions,
         &protected,

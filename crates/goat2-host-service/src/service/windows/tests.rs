@@ -1536,6 +1536,22 @@ fn a_failed_start_after_install_restores_the_previous_service() {
     assert!(state.pid.is_some());
 }
 
+/// An update removes old versions that nothing names, and an install that fails points back at one.
+#[test]
+fn an_install_waits_for_an_update_of_its_prefix() {
+    let (tmp, fake, prefix) = stable_fixture();
+    let before = mutations(&fake);
+    let held = crate::update::activation::lock_prefix_within(&prefix, Duration::ZERO).unwrap();
+    let mut install_new = managed_context(&fake, tmp.path(), &prefix, "new");
+    install_new.deadline = Instant::now() + Duration::from_millis(300);
+    let err = install_new.execute(install()).unwrap_err();
+    assert!(err.contains("another update is running"), "{err}");
+    assert_eq!(mutations(&fake), before);
+    drop(held);
+    let install_new = managed_context(&fake, tmp.path(), &prefix, "new");
+    install_new.execute(install()).unwrap();
+}
+
 /// Review R1 P1: Task Scheduler starts an instance while the junction is being repointed. The
 /// checks after the switch find it; the rollback stops it, points the junction back and starts
 /// the old version, so no host keeps running with another version's helpers.

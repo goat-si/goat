@@ -516,6 +516,15 @@ impl Context<'_> {
     }
     pub(super) fn execute(&self, command: ServiceCommand) -> Result<Value, String> {
         std::fs::create_dir_all(self.dir).map_err(|e| format!("service data directory: {e}"))?;
+        // An install may point the junction back at the version before it, which no update may remove meanwhile.
+        let _prefix = match (&command, &self.stable) {
+            (ServiceCommand::Install { .. }, Some(stable)) => {
+                let wait = (self.deadline - Instant::now()).min(Duration::from_secs(60));
+                let lock = crate::update::activation::lock_prefix_within(&stable.prefix, wait)?;
+                Some(lock)
+            }
+            _ => None,
+        };
         let _lock =
             crate::service::lock_unit(&self.dir.join(".goat2-service.lock"), self.deadline)?;
         match command {

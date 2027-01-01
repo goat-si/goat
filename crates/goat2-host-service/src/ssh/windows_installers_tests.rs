@@ -381,7 +381,32 @@ fn the_ssh_join_command_joins_only_a_verified_pen() {
 /// removes the goat2 launcher an earlier install left; a goat2.cmd the installer did not write stays as it was.
 #[test]
 fn a_host_only_install_has_no_goat2_launcher() {
-    let run = run("server-binary");
+    // An update holds the prefix until the installer has its files ready, and a while longer.
+    let work = tempfile::tempdir().unwrap();
+    let prefix = work.path().join("prefix");
+    std::fs::create_dir_all(prefix.join("versions")).unwrap();
+    let wait = std::time::Duration::from_millis(1500);
+    let held = crate::update::activation::lock_prefix_within(&prefix, wait).unwrap();
+    let update = std::thread::spawn(move || {
+        let is_ready = || {
+            let folders = std::fs::read_dir(prefix.join("versions")).unwrap();
+            let mut staged = folders.map(|f| f.unwrap().path().join("stage/goat2-host.exe"));
+            staged.any(|exe| exe.exists())
+        };
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !is_ready() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::thread::sleep(wait);
+        let has_waited = is_ready() && !prefix.join("bin/goat2-host.cmd").exists();
+        drop(held);
+        has_waited
+    });
+    let run = run_in(work, "server-binary", None);
+    assert!(
+        update.join().unwrap(),
+        "the installer went on beside an update"
+    );
     run.assert_has(r#"binary goat2-host.cmd="%~dp0..\versions\test-2\goat2-host.exe" %*"#);
     run.assert_has("binary goat2.cmd=absent");
     run.assert_has(

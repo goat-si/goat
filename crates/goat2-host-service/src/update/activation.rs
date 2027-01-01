@@ -98,11 +98,28 @@ pub fn lock_update(prefix: &Path) -> Result<UpdateLock, String> {
     })
 }
 
+/// Locks only the prefix, waiting up to `wait` for an update that holds it: for a service command, which changes no launcher.
+/// Taken before the lock of the data folder, in the order an update takes them.
+#[cfg(windows)]
+pub(crate) fn lock_prefix_within(
+    prefix: &Path,
+    wait: std::time::Duration,
+) -> Result<fs::File, String> {
+    lock_within(wait, || lock_file(&prefix.join("update.lock")))
+}
+
 /// [lock_update], waiting up to `wait` for an update that holds it.
 pub fn lock_update_within(prefix: &Path, wait: std::time::Duration) -> Result<UpdateLock, String> {
+    lock_within(wait, || lock_update(prefix))
+}
+
+fn lock_within<T>(
+    wait: std::time::Duration,
+    lock: impl Fn() -> Result<T, String>,
+) -> Result<T, String> {
     let deadline = std::time::Instant::now() + wait;
     loop {
-        match lock_update(prefix) {
+        match lock() {
             Err(e) if e == UPDATE_RUNNING && std::time::Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
@@ -427,18 +444,19 @@ fn recover_inner(
     Ok(Some(done))
 }
 
-/// The version folder a launcher state points into (`versions/<v>/...`), when it does.
-fn version_named_by(state: &LauncherState, versions: &Path) -> Option<String> {
+/// The version folders a launcher state points into (`versions/<v>/...`).
+fn versions_named_by(state: &LauncherState, versions: &Path) -> Vec<String> {
     let text = match state {
-        LauncherState::Absent => return None,
+        LauncherState::Absent => return Vec::new(),
         LauncherState::Link { target } => target.to_string_lossy().into_owned(),
         LauncherState::File { contents } => contents.clone(),
     };
-    versions_named_in(&text, versions).into_iter().next()
+    versions_named_in(&text, versions)
 }
 
-/// Every `versions/<v>` (either separator) `text` names, `<v>` being a folder in `versions`.
-pub(super) fn versions_named_in(text: &str, versions: &Path) -> Vec<String> {
+/// Every `versions/<v>` (either separator) `text` names, `<v>` being a folder in `versions`. On Windows, where a path has
+/// many spellings, the name alone counts ([old_versions::names]).
+fn versions_named_in(text: &str, versions: &Path) -> Vec<String> {
     let Ok(entries) = fs::read_dir(versions) else {
         return Vec::new();
     };
@@ -446,6 +464,10 @@ pub(super) fn versions_named_in(text: &str, versions: &Path) -> Vec<String> {
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .filter(|name| !name.starts_with('.'))
         .filter(|name| {
+            #[cfg(windows)]
+            if old_versions::names(&[text.to_owned()], name) {
+                return true;
+            }
             ["/", "\\"].iter().any(|sep| {
                 ["/", "\\"].iter().any(|end| {
                     text.contains(&format!("versions{sep}{name}{end}"))
@@ -541,6 +563,8 @@ fn definitions_in(dirs: &[PathBuf]) -> Option<Vec<(PathBuf, String)>> {
 pub struct Protected {
     /// Version folder names.
     pub versions: std::collections::BTreeSet<String>,
+    /// The service definitions they come from.
+    pub definitions: Vec<String>,
 }
 
 impl Protected {
@@ -555,11 +579,14 @@ impl Protected {
         paths: &[&Path],
         definitions: &[String],
     ) -> Self {
-        let mut protect = Self::default();
+        let mut protect = Self {
+            definitions: definitions.to_vec(),
+            ..Self::default()
+        };
         let current = snapshot_launchers(bin).ok();
         for snapshot in current.iter().chain(previous) {
             for (_, state) in &snapshot.entries {
-                protect.versions.extend(version_named_by(state, versions));
+                protect.versions.extend(versions_named_by(state, versions));
             }
         }
         for path in paths {
@@ -598,11 +625,17 @@ pub fn collect_garbage(
             .unwrap_or_default()
     };
     #[cfg(windows)]
-    let (remove, is_left_over) = (old_versions::remove_unused, old_versions::is_left_over);
+    let (remove, is_left_over, most) = (
+        |path: &Path| old_versions::remove_unused(path, &protected.definitions),
+        old_versions::is_left_over,
+        // A folder takes about half a second, and the update waits for it. The next ones remove the rest.
+        10,
+    );
     #[cfg(not(windows))]
-    let (remove, is_left_over) = (
+    let (remove, is_left_over, most) = (
         |path: &Path| ControlFlow::<(), bool>::Continue(fs::remove_dir_all(path).is_ok()),
         |_: &str| false,
+        usize::MAX,
     );
     let mut removed = Vec::new();
     let mut published: Vec<(std::time::SystemTime, String, PathBuf)> = Vec::new();
@@ -619,6 +652,9 @@ pub fn collect_garbage(
         }
         let is_staging = name.starts_with(".update.") || name.starts_with(KEPT_PREFIX);
         if is_left_over(&name) || (is_staging && age(&meta) > STAGING_STALE) {
+            if removed.len() >= most {
+                continue;
+            }
             match remove(&path) {
                 ControlFlow::Continue(true) => removed.push(path),
                 ControlFlow::Continue(false) => {}
@@ -632,9 +668,12 @@ pub fn collect_garbage(
         published.push((meta.modified().unwrap_or(now), name, path));
     }
     published.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-    for (_, name, path) in published.into_iter().skip(keep_newest) {
+    for (_, name, path) in published.into_iter().skip(keep_newest).rev() {
         if protected.versions.contains(&name) {
             continue;
+        }
+        if removed.len() >= most {
+            break;
         }
         match remove(&path) {
             ControlFlow::Continue(true) => removed.push(path),
