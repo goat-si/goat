@@ -30,7 +30,7 @@ const __readRows = async (call, what, fields, limits) => {
   // Desktop refuses a longer one without naming the reason.
   if (expression.length > 16384) throw __locatorProblem('The selectors of ' + what + ' are too long');
   const answer = await call('tab_evaluate', { expression });
-  const [status, more, total, read, place, from, , print] = answer && Array.isArray(answer.result) ? answer.result : [];
+  const [status, more, total, read, , place, from, print] = answer && Array.isArray(answer.result) ? answer.result : [];
   if (status === 'invalid_selector') throw __locatorProblem(what + ' got an invalid CSS selector');
   const whole = status === 'ok' && answer.truncated !== true && Array.isArray(read) &&
     read.every((row) => Array.isArray(row) && Array.isArray(row[0]) && Array.isArray(row[1]) && typeof row[2] === 'string');
@@ -118,10 +118,10 @@ const __whyStop = (list, { maxRows, maxScrolls, waitMs }) => {
 // Scrolls once and reads. Answers why the list gave nothing more, or undefined when it grew or moved.
 const __scrollOn = async (list, act, { list: box, waitMs }) => {
   const { size } = list.found;
-  const [below, height, , before, , , given] = list.place;
+  const [below, height, , before, , , kind] = list.place;
   // The last row stays in sight, so a list that reuses its elements skips none.
   const deltaY = Math.min(20000, Math.max(0, Number(below) || 0) + Math.max(50, Math.round((Number(height) || 600) / 2)));
-  await act('scroll', 'scroll', { ...(box === undefined || given === 'page' ? {} : { selector: box }), deltaY }, false, true);
+  await act('scroll', 'scroll', { ...(box === undefined || kind === 'page' ? {} : { selector: box }), deltaY }, false, true);
   list.scrolls += 1;
   const end = __locatorNow() + waitMs;
   for (;;) {
@@ -149,8 +149,8 @@ const __collectRows = async (tab, call, act, given) => {
     for (;;) {
       if (list.place[2] === true && options.list === undefined)
         throw __locatorProblem('These rows scroll inside an element of the page; pass its CSS selector as in');
-      if (options.list !== undefined && list.place[6] === 'fixed')
-        throw __locatorProblem('in names an element that does not scroll; name the element with the scroll bar, or leave in out when the page scrolls');
+      if (options.list !== undefined && list.place[6] === 'other')
+        throw __locatorProblem('in names an element that does not scroll these rows; name the one with the scroll bar');
       stopped ??= __whyStop(list, options);
       if (stopped !== undefined) break;
       stopped = await __scrollOn(list, act, options);

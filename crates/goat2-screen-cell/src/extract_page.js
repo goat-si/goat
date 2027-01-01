@@ -94,22 +94,21 @@
     inside.selectNodeContents(row);
     return (row.getClientRects().length > 0 ? row : inside).getBoundingClientRect();
   };
-  const named = () => (boxSelector ? document.querySelector(boxSelector) : null);
   const isPage = (el) => el === document.body || el === document.documentElement;
-  const kindOf = (el) => (el === null ? 'missing' : isPage(el) ? 'page' : /visible|clip/.test(getComputedStyle(el).overflowY) ? 'fixed' : 'box');
   const scrollerOf = (row) => {
-    const given = named();
-    if (given && !isPage(given)) return given;
+    // A named element without room in it is not what scrolls.
+    const named = boxSelector ? document.querySelector(boxSelector) : null;
+    if (named && !isPage(named) && named.scrollHeight > named.clientHeight + 1 && !/visible|clip/.test(getComputedStyle(named).overflowY)) return [named, 'named'];
     let list = row?.parentElement;
     while (list && list !== document.body && !scrolls(list)) list = list.parentElement;
-    if (list && !isPage(list)) return list;
-    return document.body.scrollTop > 0 ? document.body : root;
+    if (list && !isPage(list)) return [list, 'other'];
+    return [document.body.scrollTop > 0 ? document.body : root, 'page'];
   };
   const repeated = new Set();
   const placeOf = (shown) => {
     const filled = shown.filter(isFilled);
-    const scroller = scrollerOf(filled.at(-1) ?? shown.at(-1));
-    const inner = scroller !== root && scroller !== document.body;
+    const [scroller, kind] = scrollerOf(filled.at(-1) ?? shown.at(-1));
+    const inner = kind !== 'page';
     const start = inner ? scroller.getBoundingClientRect().top + scroller.clientTop : 0;
     const height = inner ? scroller.clientHeight : innerHeight;
     const edge = start + height;
@@ -128,9 +127,11 @@
     const usual = heights[Math.floor(heights.length / 2)] ?? 0;
     const has = (value) => value !== null && value !== '' && (typeof value !== 'string' || flat(value) !== '');
     const seen = new Set();
-    let loading = false;
-    for (const { row, box } of inView) {
-      const values = valuesOf(row);
+    const all = inView.map(({ row }) => valuesOf(row));
+    // No row is left of a list that had some: all of them are drawn again.
+    let loading = shown.length === 0 && known > 0;
+    for (const [at, { row, box }] of inView.entries()) {
+      const values = all[at];
       if (!values.some(has)) {
         const sized = box.height > usual / 2 && box.height < usual * 2;
         // A heading between the rows has words and none of the fields.
@@ -143,25 +144,19 @@
       if (expected.some((index) => !has(values[index]))) loading = true;
     }
     if (Array.from(seen).some((sign) => repeated.has(sign))) loading = true;
-    // Something else can stand in the place of rows, below the last one in view.
-    let list = inner ? scroller : null;
-    if (shown.length > 1) {
-      const inside = document.createRange();
-      inside.setStartBefore(shown[0]);
-      inside.setEndAfter(shown.at(-1));
-      list = inside.commonAncestorContainer;
+    // Something of their height can stand in the place of rows, below the last one in view.
+    const low = Math.max(start, ...inView.map(({ box }) => box.bottom)) - 1;
+    for (const el of shown.at(-1)?.parentElement.children ?? []) {
+      if (shown.includes(el)) continue;
+      const { top: from, height: tall } = el.getBoundingClientRect();
+      if (from >= low && from < edge - 1 && tall > usual / 2 && tall < usual * 2) loading = true;
     }
-    if (list && !isPage(list)) {
-      const { left, width, bottom } = list.getBoundingClientRect();
-      const low = Math.max(start, ...inView.map(({ box }) => box.bottom));
-      const step = Math.max(usual, 20) / 2;
-      const there = Math.min(bottom, edge) - low > step ? document.elementFromPoint(left + width / 2, low + step) : null;
-      if (there && there !== list && list.contains(there) && !shown.some((row) => row.contains(there) || there.contains(row))) loading = true;
-    }
+    // A field that is empty in every row can be one that loads later. Waited for once, because it can be really empty.
+    const blank = before === null && all.length > 1 && spec.fields.some((_, index) => all.every((values) => values[index] === ''));
     // Not named top: the host takes that for the window and refuses the script.
     const offset = scroller.scrollTop;
     return { below: Math.round(reach - edge), height, inner, offset: Math.round(offset), room: scroller.scrollHeight - scroller.clientHeight - offset > 1,
-      ahead: boxes.length > 0 && boxes.at(-1).bottom > edge + 1, loading, given: kindOf(named()) };
+      ahead: boxes.length > 0 && boxes.at(-1).bottom > edge + 1, loading, blank, kind };
   };
   const pause = () => new Promise((resolve) => setTimeout(resolve, 60));
   return (async () => {
@@ -174,12 +169,12 @@
       const changed = !same || shown.length > known;
       // Rows below the edge are read already. Without them, rows may still come.
       const moved = before !== null && place.offset !== before && place.ahead;
-      if (performance.now() >= end || (place.offset === was && !place.loading && (changed || moved))) {
+      if (performance.now() >= end || (place.offset === was && !place.loading && !place.blank && (changed || moved))) {
         const from = same ? known : 0;
         const read = readFrom(shown, from);
-        const { below, height, inner, offset, room, loading, given } = place;
-        // The break keeps Desktop from masking the print after a row that ends in "password=".
-        return [...read, [below, height, inner, offset, room, loading, given], from, '\n', printOf(shown.slice(0, from + read[3].length))];
+        const { below, height, inner, offset, room, loading, kind } = place;
+        // The break keeps Desktop from masking the rest after a row that ends in "password=".
+        return [...read, '\n', [below, height, inner, offset, room, loading, kind], from, printOf(shown.slice(0, from + read[3].length))];
       }
       was = place.offset;
       await pause();
