@@ -398,7 +398,9 @@ pub fn check_outbound_upload_file(path: &Path) -> Result<(), OutboundUploadViola
         return Ok(());
     }
 
-    let mut prefix = [0u8; 1024];
+    // 1032 bytes = MAX_PDF_HEADER_SEARCH (1024) + 8-byte `%PDF-X.Y` signature so on-disk
+    // header probing matches in-memory `find_pdf_header_offset` across the full [0..1024) window.
+    let mut prefix = [0u8; 1032];
     let mut prefix_len = 0usize;
     while prefix_len < prefix.len() {
         match file.read(&mut prefix[prefix_len..]) {

@@ -9,6 +9,7 @@ use crate::outbound_upload_pdf_filters::{
     CcittParams, IMAGE_SCAN_CHUNK, IMAGE_SCAN_OVERLAP, ImageSpec, MAX_PDF_IMAGE_BYTES,
     check_embedded_container_prefix, inspect_trailing_slack, pdf_violation,
 };
+use crate::outbound_upload_pdf_syntax::PdfBudget;
 
 // ITU-T T.4 / T.6 CCITT Huffman tables: `(code, bit_length)` indexed by run value.
 const WHITE_TERM: [(u16, u8); 64] = [
@@ -339,6 +340,7 @@ pub(crate) fn inspect_validated_ccitt_image(
     base_offset: u64,
     depth: usize,
     total_decompressed: &mut u64,
+    budget: &mut PdfBudget,
 ) -> Result<bool, OutboundUploadViolation> {
     if spec.bpc != 1 || spec.components != 1 || ccitt.k > 0 {
         return Ok(false);
@@ -390,6 +392,7 @@ pub(crate) fn inspect_validated_ccitt_image(
             let mut color = 0u8;
             let mut saw_eob = false;
             loop {
+                budget.spend(1, member)?;
                 let cur_x = if a0 < 0 { 0 } else { a0 as usize };
                 if cur_x >= width {
                     break;
@@ -404,10 +407,10 @@ pub(crate) fn inspect_validated_ccitt_image(
                     saw_eob = true;
                     break;
                 }
-                let (b1, b2) = find_b1_b2(&ref_line, a0, color, width);
                 match mode {
                     10 => {
-                        if b2 > width {
+                        let (_, b2) = find_b1_b2(&ref_line, a0, color, width);
+                        if b2 <= cur_x || b2 > width {
                             return Ok(false);
                         }
                         cur_line[cur_x..b2].fill(color);
@@ -420,6 +423,9 @@ pub(crate) fn inspect_validated_ccitt_image(
                         let Some(r2) = reader.read_run(color != 0) else {
                             return Ok(false);
                         };
+                        if r1 == 0 && r2 == 0 {
+                            return Ok(false);
+                        }
                         let Some(end) = cur_x.checked_add(r1).and_then(|m| m.checked_add(r2))
                         else {
                             return Ok(false);
@@ -433,8 +439,10 @@ pub(crate) fn inspect_validated_ccitt_image(
                         a0 = end as isize;
                     }
                     delta @ -3..=3 => {
+                        let (b1, _) = find_b1_b2(&ref_line, a0, color, width);
                         let target = (b1 as isize) + isize::from(delta);
-                        if target < cur_x as isize || target > width as isize {
+                        let valid_progress = target > cur_x as isize || (a0 < 0 && target == 0);
+                        if !valid_progress || target > width as isize {
                             return Ok(false);
                         }
                         cur_line[cur_x..target as usize].fill(color);
@@ -455,9 +463,13 @@ pub(crate) fn inspect_validated_ccitt_image(
             let mut x = 0usize;
             let mut color = 0u8;
             while x < width {
+                budget.spend(1, member)?;
                 let Some(run) = reader.read_run(color == 0) else {
                     return Ok(false);
                 };
+                if run == 0 && x > 0 {
+                    return Ok(false);
+                }
                 let Some(end) = x.checked_add(run) else {
                     return Ok(false);
                 };

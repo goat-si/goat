@@ -1,9 +1,10 @@
 //! Bounded PDF stream filter decoders, predictor reversal, and shared container/slack checks
 //! for `outbound_upload_pdf` and `outbound_upload_pdf_image`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use flate2::{Decompress, FlushDecompress, Status};
+use goat2_secret_redaction::SecretMatchScope;
 
 use crate::outbound_upload_archive::{
     MAX_ARCHIVE_DEPTH, MAX_ARCHIVE_MEMBER_BYTES, MAX_ARCHIVE_TOTAL_BYTES, MAX_COMPRESSION_RATIO,
@@ -13,17 +14,30 @@ use crate::outbound_upload_binary::has_zip_magic;
 use crate::outbound_upload_compressed::{
     detect_uninspectable_compressed_magic, has_gzip_magic, has_tar_header,
 };
-use crate::outbound_upload_guard::{OutboundUploadFindingKind, OutboundUploadViolation};
-use crate::outbound_upload_pdf_syntax::{Pv, resolve, resolve_dict, resolve_int};
+use crate::outbound_upload_guard::{
+    OutboundUploadFindingKind, OutboundUploadViolation, scan_bytes_in_scope,
+};
+use crate::outbound_upload_pdf_syntax::{ObjId, Pv, resolve_int, resolve_strict};
 
 const MAX_PDF_FILTER_STAGES: usize = 4;
 
 pub(crate) fn resolve_filters(
-    objects: &HashMap<u64, Pv>,
+    objects: &HashMap<ObjId, Pv>,
+    ambiguous: &HashSet<ObjId>,
     dict: &HashMap<String, Pv>,
     member: Option<&str>,
 ) -> Result<Vec<PdfFilter>, OutboundUploadViolation> {
-    match resolve(objects, dict.get("Filter")) {
+    let resolved = match resolve_strict(objects, ambiguous, dict.get("Filter")) {
+        Ok(v) => v,
+        Err(()) => {
+            return Err(pdf_violation(
+                "unscannable_pdf_stream",
+                member,
+                "unresolved or ambiguous PDF /Filter reference cannot be scanned safely",
+            ));
+        }
+    };
+    match resolved {
         None | Some(Pv::Null) => Ok(Vec::new()),
         Some(Pv::Name(name)) => Ok(vec![PdfFilter::from_name(name)]),
         Some(Pv::Arr(items)) => {
@@ -36,8 +50,8 @@ pub(crate) fn resolve_filters(
             }
             let mut out = Vec::with_capacity(items.len());
             for item in items {
-                let f = match resolve(objects, Some(item)) {
-                    Some(Pv::Name(n)) => PdfFilter::from_name(n),
+                let f = match resolve_strict(objects, ambiguous, Some(item)) {
+                    Ok(Some(Pv::Name(n))) => PdfFilter::from_name(n),
                     _ => PdfFilter::Unsupported,
                 };
                 out.push(f);
@@ -49,19 +63,25 @@ pub(crate) fn resolve_filters(
 }
 
 pub(crate) fn resolve_decode_parms<'a>(
-    objects: &'a HashMap<u64, Pv>,
+    objects: &'a HashMap<ObjId, Pv>,
+    ambiguous: &HashSet<ObjId>,
     dict: &'a HashMap<String, Pv>,
     stage_idx: usize,
-) -> Option<&'a HashMap<String, Pv>> {
-    match resolve(objects, dict.get("DecodeParms")) {
-        Some(Pv::Dict(d)) => Some(d),
-        Some(Pv::Arr(items)) => resolve_dict(objects, items.get(stage_idx)),
-        _ => None,
+) -> Result<Option<&'a HashMap<String, Pv>>, ()> {
+    match resolve_strict(objects, ambiguous, dict.get("DecodeParms"))? {
+        None | Some(Pv::Null) => Ok(None),
+        Some(Pv::Dict(d)) => Ok(Some(d)),
+        Some(Pv::Arr(items)) => match resolve_strict(objects, ambiguous, items.get(stage_idx))? {
+            None | Some(Pv::Null) => Ok(None),
+            Some(Pv::Dict(d)) => Ok(Some(d)),
+            _ => Err(()),
+        },
+        _ => Err(()),
     }
 }
 
 pub(crate) fn parse_predictor_parms(
-    objects: &HashMap<u64, Pv>,
+    objects: &HashMap<ObjId, Pv>,
     parms: Option<&HashMap<String, Pv>>,
 ) -> PredictorParams {
     let mut p = PredictorParams::default();
@@ -726,4 +746,119 @@ pub(crate) fn apply_predictor(data: &[u8], parms: PredictorParams) -> Option<Vec
         return Some(out);
     }
     None
+}
+
+/// Decodes a non-image PDF stream's filter chain strictly bounded, scanning trailing slack and
+/// every intermediate stage (`HighConfidenceOnly`) before failing closed on corrupt/unsupported stages.
+#[allow(clippy::too_many_arguments)] // reason: filter decoder needs object table, ambiguity set, and shared budgets
+pub(crate) fn decode_non_image_stream(
+    raw: &[u8],
+    filters: &[PdfFilter],
+    objects: &HashMap<ObjId, Pv>,
+    ambiguous: &HashSet<ObjId>,
+    dict: &HashMap<String, Pv>,
+    member: Option<&str>,
+    depth: usize,
+    total_decompressed: &mut u64,
+) -> Result<Vec<u8>, OutboundUploadViolation> {
+    let mut data = raw.to_vec();
+    for (stage_idx, &filter) in filters.iter().enumerate() {
+        let Ok(parms_dict) = resolve_decode_parms(objects, ambiguous, dict, stage_idx) else {
+            scan_bytes_in_scope(&data, SecretMatchScope::AllText, member, 0, true)?;
+            return Err(pdf_violation(
+                "corrupt_pdf_stream",
+                member,
+                "unresolved or ambiguous PDF DecodeParms reference",
+            ));
+        };
+        let parms = parse_predictor_parms(objects, parms_dict);
+        let decoded = match filter {
+            PdfFilter::Crypt => {
+                return Err(pdf_violation(
+                    "encrypted_pdf",
+                    member,
+                    "encrypted PDF stream cannot be scanned safely",
+                ));
+            }
+            PdfFilter::FlateDecode => {
+                inflate_zlib_bounded(&data, MAX_PDF_STREAM_BYTES, true, total_decompressed)
+            }
+            PdfFilter::AsciiHexDecode => {
+                decode_ascii_hex(&data, MAX_PDF_STREAM_BYTES, total_decompressed)
+            }
+            PdfFilter::Ascii85Decode => {
+                decode_ascii85(&data, MAX_PDF_STREAM_BYTES, total_decompressed)
+            }
+            PdfFilter::RunLengthDecode => {
+                decode_run_length(&data, MAX_PDF_STREAM_BYTES, true, total_decompressed)
+            }
+            PdfFilter::LzwDecode => decode_lzw(
+                &data,
+                parms.early_change,
+                MAX_PDF_STREAM_BYTES,
+                true,
+                total_decompressed,
+            ),
+            PdfFilter::DctDecode
+            | PdfFilter::JpxDecode
+            | PdfFilter::CcittFaxDecode
+            | PdfFilter::Unsupported => {
+                scan_bytes_in_scope(&data, SecretMatchScope::AllText, member, 0, true)?;
+                return Err(pdf_violation(
+                    "unscannable_pdf_stream",
+                    member,
+                    "unsupported PDF stream filter cannot be scanned safely",
+                ));
+            }
+        };
+        let (stage_out, slack) = match decoded {
+            Ok((out, slack)) => (out, slack.to_vec()),
+            Err(DecodeErr::LimitExceeded) => {
+                return Err(pdf_violation(
+                    "pdf_limit_exceeded",
+                    member,
+                    "PDF stream decompression exceeded safe scan budget",
+                ));
+            }
+            Err(DecodeErr::Corrupt(partial)) => {
+                if !partial.is_empty() {
+                    scan_bytes_in_scope(&partial, SecretMatchScope::AllText, member, 0, true)?;
+                }
+                scan_bytes_in_scope(&data, SecretMatchScope::AllText, member, 0, true)?;
+                return Err(pdf_violation(
+                    "corrupt_pdf_stream",
+                    member,
+                    "corrupt PDF compressed stream cannot be scanned safely",
+                ));
+            }
+        };
+        inspect_trailing_slack(&slack, member, depth, total_decompressed)?;
+        data = if matches!(filter, PdfFilter::FlateDecode | PdfFilter::LzwDecode)
+            && parms.predictor > 1
+        {
+            match apply_predictor(&stage_out, parms) {
+                Some(unfiltered) => unfiltered,
+                None => {
+                    scan_bytes_in_scope(&stage_out, SecretMatchScope::AllText, member, 0, true)?;
+                    return Err(pdf_violation(
+                        "corrupt_pdf_stream",
+                        member,
+                        "invalid PDF stream predictor parameters",
+                    ));
+                }
+            }
+        } else {
+            stage_out
+        };
+        if stage_idx + 1 < filters.len() {
+            scan_bytes_in_scope(
+                &data,
+                SecretMatchScope::HighConfidenceOnly,
+                member,
+                0,
+                false,
+            )?;
+        }
+    }
+    Ok(data)
 }

@@ -1,4 +1,4 @@
-//! PDF syntax lexer, object parser, XRef offset extraction, and content-stream text decoding
+//! PDF syntax lexer, generation-aware object parser, XRef offset extraction, and string scanning
 //! for `outbound_upload_pdf`.
 
 use std::collections::{HashMap, HashSet};
@@ -15,15 +15,19 @@ pub(crate) const MAX_PDF_OBJECTS: usize = 100_000;
 pub(crate) const MAX_PDF_STREAMS: usize = 32_768;
 pub(crate) const MAX_PDF_NESTING: usize = 64;
 pub(crate) const MAX_PDF_WORK: usize = 4_000_000;
+pub(crate) const MAX_PDF_RETAINED_BYTES: usize = 64 * 1024 * 1024;
 
-#[derive(Clone, Debug)]
+/// Generation-aware indirect object identifier `(obj_num, gen_num)`.
+pub(crate) type ObjId = (u64, u16);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Pv {
     Int(i64),
     Real,
     Bool(bool),
     Null,
     Name(String),
-    Ref(u64),
+    Ref(ObjId),
     Str(Vec<u8>),
     Arr(Vec<Pv>),
     Dict(HashMap<String, Pv>),
@@ -34,6 +38,7 @@ pub(crate) struct PdfBudget {
     pub(crate) objects: usize,
     pub(crate) streams: usize,
     pub(crate) cmap_entries: usize,
+    pub(crate) retained_bytes: usize,
 }
 
 impl PdfBudget {
@@ -43,6 +48,7 @@ impl PdfBudget {
             objects: 0,
             streams: 0,
             cmap_entries: 0,
+            retained_bytes: 0,
         }
     }
 
@@ -57,6 +63,22 @@ impl PdfBudget {
                 "pdf_limit_exceeded",
                 member,
                 "PDF structural scan work budget exceeded",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn charge_retained(
+        &mut self,
+        bytes: usize,
+        member: Option<&str>,
+    ) -> Result<(), OutboundUploadViolation> {
+        self.retained_bytes = self.retained_bytes.saturating_add(bytes);
+        if self.retained_bytes > MAX_PDF_RETAINED_BYTES {
+            return Err(pdf_violation(
+                "pdf_limit_exceeded",
+                member,
+                "PDF structural scan retained-memory budget exceeded",
             ));
         }
         Ok(())
@@ -336,19 +358,25 @@ pub(crate) fn parse_value(
             if v >= 0 {
                 let save = lx.pos;
                 if let Tok::Int(g) = lx.next()
-                    && g >= 0
+                    && let Ok(gen_u16) = u16::try_from(g)
                     && let Tok::Kw(ref r) = lx.next()
                     && r == "R"
                 {
-                    return Ok(Some(Pv::Ref(v as u64)));
+                    return Ok(Some(Pv::Ref((v as u64, gen_u16))));
                 }
                 lx.pos = save;
             }
             Ok(Some(Pv::Int(v)))
         }
         Tok::Real => Ok(Some(Pv::Real)),
-        Tok::Name(n) => Ok(Some(Pv::Name(n))),
-        Tok::Str(s) => Ok(Some(Pv::Str(s))),
+        Tok::Name(n) => {
+            budget.charge_retained(n.len(), member)?;
+            Ok(Some(Pv::Name(n)))
+        }
+        Tok::Str(s) => {
+            budget.charge_retained(s.len(), member)?;
+            Ok(Some(Pv::Str(s)))
+        }
         Tok::Open => {
             let mut items = Vec::new();
             loop {
@@ -370,6 +398,7 @@ pub(crate) fn parse_value(
                 match lx.next() {
                     Tok::DictClose => return Ok(Some(Pv::Dict(dict))),
                     Tok::Name(k) => {
+                        budget.charge_retained(k.len(), member)?;
                         let Some(v) = parse_value(lx, depth + 1, None, budget, member)? else {
                             return Ok(None);
                         };
@@ -389,8 +418,8 @@ pub(crate) fn parse_value(
     }
 }
 
-/// Parses an indirect object header `N G obj` anchored at `pos`, returning `(obj_num, hdr_end)`.
-pub(crate) fn parse_obj_header_at(b: &[u8], pos: usize) -> Option<(u64, usize)> {
+/// Parses an indirect object header `N G obj` anchored at `pos`, returning `((obj_num, gen), hdr_end)`.
+pub(crate) fn parse_obj_header_at(b: &[u8], pos: usize) -> Option<(ObjId, usize)> {
     let mut i = pos;
     while i < b.len() && is_ws(b[i]) {
         i += 1;
@@ -410,9 +439,11 @@ pub(crate) fn parse_obj_header_at(b: &[u8], pos: usize) -> Option<(u64, usize)> 
     if i == ws1 || i >= b.len() || !b[i].is_ascii_digit() {
         return None;
     }
+    let gen_start = i;
     while i < b.len() && b[i].is_ascii_digit() {
         i += 1;
     }
+    let gen_end = i;
     let ws2 = i;
     while i < b.len() && is_ws(b[i]) {
         i += 1;
@@ -424,8 +455,11 @@ pub(crate) fn parse_obj_header_at(b: &[u8], pos: usize) -> Option<(u64, usize)> 
         && let Ok(num) = std::str::from_utf8(&b[start..num_end])
             .unwrap_or("")
             .parse::<u64>()
+        && let Ok(gen_num) = std::str::from_utf8(&b[gen_start..gen_end])
+            .unwrap_or("")
+            .parse::<u16>()
     {
-        return Some((num, i + 3));
+        return Some(((num, gen_num), i + 3));
     }
     None
 }
@@ -433,12 +467,12 @@ pub(crate) fn parse_obj_header_at(b: &[u8], pos: usize) -> Option<(u64, usize)> 
 /// Finds the next `N G obj` header starting at `from`. Does NOT skip `(` or `%` comments so
 /// an attacker cannot wrap a real compressed stream inside a stray `(` or `%` line while relying
 /// on the PDF xref table to jump directly into it.
-pub(crate) fn next_top_level_obj_header(b: &[u8], from: usize) -> Option<(u64, usize, usize)> {
+pub(crate) fn next_top_level_obj_header(b: &[u8], from: usize) -> Option<(ObjId, usize, usize)> {
     let mut i = from;
     while i < b.len() {
         if b[i].is_ascii_digit() && (i == 0 || is_ws(b[i - 1]) || is_delim(b[i - 1])) {
-            if let Some((num, hdr_end)) = parse_obj_header_at(b, i) {
-                return Some((num, i, hdr_end));
+            if let Some((obj_id, hdr_end)) = parse_obj_header_at(b, i) {
+                return Some((obj_id, i, hdr_end));
             }
             while i < b.len() && b[i].is_ascii_digit() {
                 i += 1;
@@ -480,8 +514,7 @@ fn strip_stream_eol(b: &[u8], start: usize, pos: usize) -> usize {
     data_end
 }
 
-/// Collects in-use object byte offsets from classic `xref` tables outside parsed streams so any
-/// object hidden from linear scanning (e.g. inside a literal string or comment) is still visited.
+/// Collects in-use object byte offsets from classic `xref` tables outside parsed streams.
 pub(crate) fn collect_classic_xref_offsets(
     body: &[u8],
     pdf_offset: usize,
@@ -530,7 +563,7 @@ pub(crate) fn collect_classic_xref_offsets(
 pub(crate) fn collect_xref_stream_offsets(
     decoded: &[u8],
     dict: &HashMap<String, Pv>,
-    objects: &HashMap<u64, Pv>,
+    objects: &HashMap<ObjId, Pv>,
     pdf_bounds: (usize, usize),
     out: &mut HashSet<usize>,
     budget: &mut PdfBudget,
@@ -621,17 +654,7 @@ pub(crate) fn scan_pdf_value_strings(
             }
         }
         Pv::Dict(dict) => {
-            let is_filespec = matches!(dict.get("Type"), Some(Pv::Name(n)) if n == "Filespec")
-                || dict.contains_key("EF");
-            for (k, v) in dict {
-                if is_filespec
-                    && matches!(k.as_str(), "F" | "UF" | "DOS" | "Mac" | "Unix")
-                    && let Pv::Str(raw) = v
-                {
-                    let name_bytes = decode_pdf_text_bytes(raw);
-                    let name = String::from_utf8_lossy(&name_bytes);
-                    check_outbound_upload_filename(&name)?;
-                }
+            for v in dict.values() {
                 scan_pdf_value_strings(v, member, depth + 1, budget)?;
             }
         }
@@ -640,11 +663,91 @@ pub(crate) fn scan_pdf_value_strings(
     Ok(())
 }
 
-pub(crate) fn resolve<'a>(objects: &'a HashMap<u64, Pv>, v: Option<&'a Pv>) -> Option<&'a Pv> {
+/// Checks both direct and indirect `/Filespec` filenames (`/F`, `/UF`, `/DOS`, `/Mac`, `/Unix`)
+/// once all indirect objects and `/ObjStm` objects have been loaded, failing closed on unresolved
+/// or ambiguous filename references.
+pub(crate) fn check_filespec_filenames(
+    val: &Pv,
+    objects: &HashMap<ObjId, Pv>,
+    ambiguous: &HashSet<ObjId>,
+    member: Option<&str>,
+    depth: usize,
+    budget: &mut PdfBudget,
+) -> Result<(), OutboundUploadViolation> {
+    if depth > MAX_PDF_NESTING {
+        return Err(pdf_violation(
+            "pdf_limit_exceeded",
+            member,
+            "PDF value nesting depth exceeded during filespec check",
+        ));
+    }
+    budget.spend(1, member)?;
+    match val {
+        Pv::Arr(items) => {
+            for item in items {
+                check_filespec_filenames(item, objects, ambiguous, member, depth + 1, budget)?;
+            }
+        }
+        Pv::Dict(dict) => {
+            let is_filespec = matches!(resolve(objects, dict.get("Type")), Some(Pv::Name(n)) if n == "Filespec")
+                || dict.contains_key("EF");
+            for (k, v) in dict {
+                if is_filespec && matches!(k.as_str(), "F" | "UF" | "DOS" | "Mac" | "Unix") {
+                    match resolve_strict(objects, ambiguous, Some(v)) {
+                        Ok(Some(Pv::Str(raw))) => {
+                            let name_bytes = decode_pdf_text_bytes(raw);
+                            let name = String::from_utf8_lossy(&name_bytes);
+                            check_outbound_upload_filename(&name)?;
+                        }
+                        Ok(Some(Pv::Null)) => {}
+                        Ok(_) => {}
+                        Err(()) => {
+                            return Err(pdf_violation(
+                                "corrupt_pdf_stream",
+                                member,
+                                "unresolved or ambiguous PDF Filespec filename reference",
+                            ));
+                        }
+                    }
+                }
+                check_filespec_filenames(v, objects, ambiguous, member, depth + 1, budget)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Strictly resolves an optional PDF value: returns `Ok(None)` only if the key was absent,
+/// `Ok(Some(v))` if direct or uniquely resolved without ambiguity, and `Err(())` if an indirect
+/// reference is missing, cyclic, or redefined across revisions (`ambiguous`).
+pub(crate) fn resolve_strict<'a>(
+    objects: &'a HashMap<ObjId, Pv>,
+    ambiguous: &HashSet<ObjId>,
+    v: Option<&'a Pv>,
+) -> Result<Option<&'a Pv>, ()> {
+    let Some(mut cur) = v else {
+        return Ok(None);
+    };
+    for _ in 0..16 {
+        match cur {
+            Pv::Ref(id) => {
+                if ambiguous.contains(id) {
+                    return Err(());
+                }
+                cur = objects.get(id).ok_or(())?;
+            }
+            other => return Ok(Some(other)),
+        }
+    }
+    Err(())
+}
+
+pub(crate) fn resolve<'a>(objects: &'a HashMap<ObjId, Pv>, v: Option<&'a Pv>) -> Option<&'a Pv> {
     let mut cur = v;
     for _ in 0..16 {
         match cur {
-            Some(Pv::Ref(r)) => cur = objects.get(r),
+            Some(Pv::Ref(id)) => cur = objects.get(id),
             _ => return cur,
         }
     }
@@ -655,7 +758,7 @@ pub(crate) fn resolve<'a>(objects: &'a HashMap<u64, Pv>, v: Option<&'a Pv>) -> O
 }
 
 pub(crate) fn resolve_name<'a>(
-    objects: &'a HashMap<u64, Pv>,
+    objects: &'a HashMap<ObjId, Pv>,
     v: Option<&'a Pv>,
 ) -> Option<&'a str> {
     match resolve(objects, v) {
@@ -664,22 +767,15 @@ pub(crate) fn resolve_name<'a>(
     }
 }
 
-pub(crate) fn resolve_int(objects: &HashMap<u64, Pv>, v: Option<&Pv>) -> Option<i64> {
+pub(crate) fn resolve_int(objects: &HashMap<ObjId, Pv>, v: Option<&Pv>) -> Option<i64> {
     match resolve(objects, v) {
         Some(Pv::Int(n)) => Some(*n),
         _ => None,
     }
 }
 
-pub(crate) fn resolve_bool(objects: &HashMap<u64, Pv>, v: Option<&Pv>) -> Option<bool> {
-    match resolve(objects, v) {
-        Some(Pv::Bool(b)) => Some(*b),
-        _ => None,
-    }
-}
-
 pub(crate) fn resolve_dict<'a>(
-    objects: &'a HashMap<u64, Pv>,
+    objects: &'a HashMap<ObjId, Pv>,
     v: Option<&'a Pv>,
 ) -> Option<&'a HashMap<String, Pv>> {
     match resolve(objects, v) {

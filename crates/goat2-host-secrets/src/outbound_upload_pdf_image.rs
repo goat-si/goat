@@ -1,73 +1,88 @@
 //! Structural PDF compressed image validators for `outbound_upload_pdf`.
 //!
 //! Security contract:
-//! - Only structurally validated compressed `/Subtype /Image` payloads receive `HighConfidenceOnly`
-//!   scanning (matching compiled binaries and APK Signing Blocks); raw and decoded image payloads
-//!   still enforce PEM keys, Pen identity keys, live host secrets, JWTs, prefixed provider tokens,
-//!   and offset-0 embedded container detection.
+//! - Only structurally validated compressed `/Subtype /Image` payloads whose codec bitstream is
+//!   genuinely decoded (`FlateDecode`, `DCTDecode` via `zune-jpeg`, `CCITTFaxDecode`,
+//!   `RunLengthDecode`, `LZWDecode`) receive `HighConfidenceOnly` scanning; raw and decoded pixel
+//!   payloads still enforce PEM keys, Pen identity keys, live host secrets, JWTs, prefixed
+//!   provider tokens, and offset-0 embedded container detection.
 //! - JPEG `COM`/`APPn` segments (except structurally validated `APP2 ICC_PROFILE` profiles, whose
-//!   text/description tags are still scanned with `AllText`), J2K `COM` markers, JP2 metadata
-//!   boxes, and any non-whitespace trailing slack always undergo `AllText` / recursive inspection.
-//! - Any malformed, truncated, dimension-mismatched, or unsupported image fails validation (`false`)
+//!   text/description tags are still scanned with `AllText`), reserved/unknown markers, and any
+//!   non-whitespace trailing slack after `EOI` always undergo `AllText` / recursive inspection.
+//! - Any malformed, truncated, dimension-mismatched, or un-decoded image fails validation (`false`)
 //!   so callers scan with `AllText` and fail closed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::io::Cursor;
 
 use flate2::{Decompress, FlushDecompress, Status};
 use goat2_secret_redaction::SecretMatchScope;
+use zune_jpeg::JpegDecoder;
+use zune_jpeg::zune_core::options::DecoderOptions;
 
 use crate::outbound_upload_archive::MAX_ARCHIVE_TOTAL_BYTES;
 use crate::outbound_upload_binary::{read_u16, read_u32};
 use crate::outbound_upload_guard::{OutboundUploadViolation, scan_bytes_in_scope};
+use crate::outbound_upload_pdf_ccitt::inspect_validated_ccitt_image;
 use crate::outbound_upload_pdf_filters::{
-    CcittParams, IMAGE_SCAN_CHUNK, IMAGE_SCAN_OVERLAP, ImageSpec, MAX_PDF_IMAGE_BYTES, PdfFilter,
-    PredictorParams, apply_predictor, check_embedded_container_prefix, inspect_trailing_slack,
-    is_pdf_ws_slice, pdf_violation, unfilter_png_row, unfilter_tiff_row,
+    CcittParams, DecodeErr, IMAGE_SCAN_CHUNK, IMAGE_SCAN_OVERLAP, ImageSpec, MAX_PDF_IMAGE_BYTES,
+    MAX_PDF_STREAM_BYTES, PdfFilter, PredictorParams, apply_predictor,
+    check_embedded_container_prefix, decode_lzw, decode_non_image_stream, decode_run_length,
+    inflate_zlib_bounded, inspect_trailing_slack, parse_predictor_parms, pdf_violation,
+    resolve_decode_parms, unfilter_png_row, unfilter_tiff_row,
 };
-use crate::outbound_upload_pdf_syntax::{
-    Pv, resolve, resolve_bool, resolve_dict, resolve_int, resolve_name,
-};
+use crate::outbound_upload_pdf_syntax::{ObjId, PdfBudget, Pv, resolve_strict};
 
 pub(crate) fn parse_ccitt_parms(
-    objects: &HashMap<u64, Pv>,
+    objects: &HashMap<ObjId, Pv>,
+    ambiguous: &HashSet<ObjId>,
     parms: Option<&HashMap<String, Pv>>,
     fallback_width: usize,
-) -> CcittParams {
+) -> Option<CcittParams> {
     let mut c = CcittParams {
         columns: fallback_width,
         ..CcittParams::default()
     };
-    let Some(d) = parms else { return c };
-    if let Some(v) = resolve_int(objects, d.get("K")) {
-        c.k = i32::try_from(v).unwrap_or(1);
+    let Some(d) = parms else {
+        return Some(c);
+    };
+    if let Some(v) = resolve_strict(objects, ambiguous, d.get("K")).ok()? {
+        let Pv::Int(n) = v else { return None };
+        c.k = i32::try_from(*n).ok()?;
     }
-    if let Some(v) = resolve_int(objects, d.get("Columns"))
-        && let Ok(u) = usize::try_from(v)
-    {
-        c.columns = u;
+    if let Some(v) = resolve_strict(objects, ambiguous, d.get("Columns")).ok()? {
+        let Pv::Int(n) = v else { return None };
+        c.columns = usize::try_from(*n).ok()?;
     }
-    if let Some(v) = resolve_int(objects, d.get("Rows"))
-        && let Ok(u) = usize::try_from(v)
-    {
-        c.rows = u;
+    if let Some(v) = resolve_strict(objects, ambiguous, d.get("Rows")).ok()? {
+        let Pv::Int(n) = v else { return None };
+        c.rows = usize::try_from(*n).ok()?;
     }
-    if let Some(b) = resolve_bool(objects, d.get("EndOfLine")) {
-        c.end_of_line = b;
+    if let Some(v) = resolve_strict(objects, ambiguous, d.get("EndOfLine")).ok()? {
+        let Pv::Bool(b) = v else { return None };
+        c.end_of_line = *b;
     }
-    if let Some(b) = resolve_bool(objects, d.get("EncodedByteAlign")) {
-        c.encoded_byte_align = b;
+    if let Some(v) = resolve_strict(objects, ambiguous, d.get("EncodedByteAlign")).ok()? {
+        let Pv::Bool(b) = v else { return None };
+        c.encoded_byte_align = *b;
     }
-    if let Some(b) = resolve_bool(objects, d.get("EndOfBlock")) {
-        c.end_of_block = b;
+    if let Some(v) = resolve_strict(objects, ambiguous, d.get("EndOfBlock")).ok()? {
+        let Pv::Bool(b) = v else { return None };
+        c.end_of_block = *b;
     }
-    if let Some(b) = resolve_bool(objects, d.get("BlackIs1")) {
-        c.black_is_1 = b;
+    if let Some(v) = resolve_strict(objects, ambiguous, d.get("BlackIs1")).ok()? {
+        let Pv::Bool(b) = v else { return None };
+        c.black_is_1 = *b;
     }
-    c
+    Some(c)
 }
 
-fn resolve_colorspace_components(objects: &HashMap<u64, Pv>, v: Option<&Pv>) -> Option<usize> {
-    match resolve(objects, v)? {
+fn resolve_colorspace_components(
+    objects: &HashMap<ObjId, Pv>,
+    ambiguous: &HashSet<ObjId>,
+    v: Option<&Pv>,
+) -> Option<usize> {
+    match resolve_strict(objects, ambiguous, v).ok()?? {
         Pv::Name(n) => match n.as_str() {
             "DeviceGray" | "G" | "CalGray" => Some(1),
             "DeviceRGB" | "RGB" | "CalRGB" | "Lab" => Some(3),
@@ -75,18 +90,29 @@ fn resolve_colorspace_components(objects: &HashMap<u64, Pv>, v: Option<&Pv>) -> 
             _ => None,
         },
         Pv::Arr(items) => {
-            let tag = resolve_name(objects, items.first())?;
-            match tag {
+            let Some(Pv::Name(tag)) = resolve_strict(objects, ambiguous, items.first()).ok()?
+            else {
+                return None;
+            };
+            match tag.as_str() {
                 "DeviceGray" | "G" | "CalGray" | "Indexed" | "I" | "Separation" => Some(1),
                 "DeviceRGB" | "RGB" | "CalRGB" | "Lab" => Some(3),
                 "DeviceCMYK" | "CMYK" => Some(4),
-                "DeviceN" => match resolve(objects, items.get(1)) {
+                "DeviceN" => match resolve_strict(objects, ambiguous, items.get(1)).ok()? {
                     Some(Pv::Arr(names)) if (1..=16).contains(&names.len()) => Some(names.len()),
                     _ => None,
                 },
                 "ICCBased" => {
-                    let icc = resolve_dict(objects, items.get(1))?;
-                    let n = usize::try_from(resolve_int(objects, icc.get("N"))?).ok()?;
+                    let Some(Pv::Dict(icc)) =
+                        resolve_strict(objects, ambiguous, items.get(1)).ok()?
+                    else {
+                        return None;
+                    };
+                    let Some(Pv::Int(n)) = resolve_strict(objects, ambiguous, icc.get("N")).ok()?
+                    else {
+                        return None;
+                    };
+                    let n = usize::try_from(*n).ok()?;
                     matches!(n, 1 | 3 | 4).then_some(n)
                 }
                 _ => None,
@@ -97,35 +123,47 @@ fn resolve_colorspace_components(objects: &HashMap<u64, Pv>, v: Option<&Pv>) -> 
 }
 
 pub(crate) fn resolve_image_spec(
-    objects: &HashMap<u64, Pv>,
+    objects: &HashMap<ObjId, Pv>,
+    ambiguous: &HashSet<ObjId>,
     dict: &HashMap<String, Pv>,
-    final_filter: PdfFilter,
 ) -> Option<ImageSpec> {
-    let w = usize::try_from(resolve_int(objects, dict.get("Width"))?).ok()?;
-    let h = usize::try_from(resolve_int(objects, dict.get("Height"))?).ok()?;
+    let Some(Pv::Int(w_i)) = resolve_strict(objects, ambiguous, dict.get("Width")).ok()? else {
+        return None;
+    };
+    let Some(Pv::Int(h_i)) = resolve_strict(objects, ambiguous, dict.get("Height")).ok()? else {
+        return None;
+    };
+    let w = usize::try_from(*w_i).ok()?;
+    let h = usize::try_from(*h_i).ok()?;
     if w == 0 || h == 0 || w > 65_535 || h > 65_535 {
         return None;
     }
-    let is_mask = resolve_bool(objects, dict.get("ImageMask")).unwrap_or(false);
+    let is_mask = match resolve_strict(objects, ambiguous, dict.get("ImageMask")).ok()? {
+        None => false,
+        Some(Pv::Bool(b)) => *b,
+        _ => return None,
+    };
     let (components, bpc) = if is_mask {
-        let bpc = resolve_int(objects, dict.get("BitsPerComponent")).unwrap_or(1);
+        let bpc = match resolve_strict(objects, ambiguous, dict.get("BitsPerComponent")).ok()? {
+            None => 1,
+            Some(Pv::Int(v)) => *v,
+            _ => return None,
+        };
         if bpc != 1 {
             return None;
         }
         (1, 1)
-    } else if final_filter == PdfFilter::JpxDecode {
-        let bpc = resolve_int(objects, dict.get("BitsPerComponent"))
-            .and_then(|v| usize::try_from(v).ok())
-            .unwrap_or(8);
-        let components =
-            resolve_colorspace_components(objects, dict.get("ColorSpace")).unwrap_or(3);
-        (components, bpc)
     } else {
-        let bpc = usize::try_from(resolve_int(objects, dict.get("BitsPerComponent"))?).ok()?;
+        let Some(Pv::Int(bpc_i)) =
+            resolve_strict(objects, ambiguous, dict.get("BitsPerComponent")).ok()?
+        else {
+            return None;
+        };
+        let bpc = usize::try_from(*bpc_i).ok()?;
         if !matches!(bpc, 1 | 2 | 4 | 8 | 16) {
             return None;
         }
-        let components = resolve_colorspace_components(objects, dict.get("ColorSpace"))?;
+        let components = resolve_colorspace_components(objects, ambiguous, dict.get("ColorSpace"))?;
         (components, bpc)
     };
     Some(ImageSpec {
@@ -424,10 +462,11 @@ fn validate_and_scan_icc_profile(
     Ok(true)
 }
 
-/// Structurally validates a JPEG (`/DCTDecode`) stream against PDF `/Width` and `/Height`.
-/// Scans the entire `[0..end]` payload with `HighConfidenceOnly`, all `COM`/`APPn` and unknown
-/// segments with `AllText` (except validated `APP2 ICC_PROFILE` whose text tags are still
-/// scanned with `AllText`), and trailing bytes after `EOI` via `inspect_trailing_slack`.
+/// Structurally validates and genuinely decodes a JPEG (`/DCTDecode`) stream using `zune-jpeg`
+/// in strict bounded mode against PDF `/Width` and `/Height`.
+/// Scans the entire `[0..end]` payload and decoded pixels with `HighConfidenceOnly`, all
+/// `COM`/`APPn`/reserved segments with `AllText` (except validated `APP2 ICC_PROFILE` whose text
+/// tags are still scanned with `AllText`), and trailing bytes after `EOI` recursively.
 pub(crate) fn inspect_validated_jpeg_image(
     bytes: &[u8],
     spec: ImageSpec,
@@ -507,7 +546,6 @@ pub(crate) fn inspect_validated_jpeg_image(
             marker,
             0xC4 | 0xCC | 0xDA | 0xDB | 0xDC | 0xDD | 0xDE | 0xDF
         ) {
-            // Reserved or unknown JPEG marker: never exempt from AllText.
             text_segments.push((seg_start, seg_end));
         }
         pos = seg_end;
@@ -541,13 +579,65 @@ pub(crate) fn inspect_validated_jpeg_image(
         return Ok(false);
     }
 
-    // Scan the entire JPEG payload with HighConfidenceOnly so zero bytes in DQT/DHT/SOF/entropy
-    // can bypass PEM, Pen identity, live secret, or prefixed provider-token detection.
+    // Genuinely decode the JPEG bitstream in strict bounded mode so synthetic/header-only or
+    // missing-DQT/DHT/corrupted entropy payloads can never qualify for reduced-scope scanning.
+    let opts = DecoderOptions::new_safe()
+        .set_max_width(spec.width)
+        .set_max_height(spec.height)
+        .set_strict_mode(true)
+        .jpeg_set_max_scans(64);
+    let mut decoder = JpegDecoder::new_with_options(Cursor::new(&bytes[..end]), opts);
+    if decoder.decode_headers().is_err() {
+        return Ok(false);
+    }
+    let Some(info) = decoder.info() else {
+        return Ok(false);
+    };
+    if usize::from(info.width) != spec.width || usize::from(info.height) != spec.height {
+        return Ok(false);
+    }
+    let Some(out_len) = decoder.output_buffer_size() else {
+        return Ok(false);
+    };
+    let out_len_u64 = out_len as u64;
+    if out_len_u64 == 0 || out_len_u64 > MAX_PDF_IMAGE_BYTES {
+        return Err(pdf_violation(
+            "pdf_limit_exceeded",
+            member,
+            "PDF JPEG image dimensions exceed safe scan budget",
+        ));
+    }
+    let next_total = total_decompressed.saturating_add(out_len_u64);
+    if next_total > MAX_ARCHIVE_TOTAL_BYTES {
+        return Err(pdf_violation(
+            "pdf_limit_exceeded",
+            member,
+            "PDF decompression exceeded safe scan budget",
+        ));
+    }
+    let Ok(pixels) = decoder.decode() else {
+        return Ok(false);
+    };
+    *total_decompressed = next_total;
+
     scan_bytes_in_scope(
         &bytes[..end],
         SecretMatchScope::HighConfidenceOnly,
         member,
         base_offset,
+        false,
+    )?;
+    check_embedded_container_prefix(
+        &pixels[..pixels.len().min(512)],
+        member,
+        depth,
+        total_decompressed,
+    )?;
+    scan_bytes_in_scope(
+        &pixels,
+        SecretMatchScope::HighConfidenceOnly,
+        member,
+        0,
         false,
     )?;
 
@@ -569,296 +659,242 @@ pub(crate) fn inspect_validated_jpeg_image(
     Ok(true)
 }
 
-/// Walks a JPEG 2000 codestream (ISO/IEC 15444-1): verifies `SOC`, `SIZ` dimensions, valid
-/// main-header markers, at least one `SOT`+`SOD` tile-part, and `EOC`, while collecting every
-/// `COM (FF 64)` segment for `AllText` scanning.
-fn validate_and_scan_j2k_codestream(
-    bytes: &[u8],
-    spec: ImageSpec,
+#[allow(clippy::too_many_arguments)] // reason: image stream inspector needs object table, ambiguity set, offsets, and budgets
+pub(crate) fn inspect_image_stream(
+    raw: &[u8],
+    raw_start: usize,
+    filters: &[PdfFilter],
+    objects: &HashMap<ObjId, Pv>,
+    ambiguous: &HashSet<ObjId>,
+    dict: &HashMap<String, Pv>,
     member: Option<&str>,
-    base_offset: u64,
-) -> Result<Option<usize>, OutboundUploadViolation> {
-    if bytes.len() < 44 || !bytes.starts_with(&[0xFF, 0x4F, 0xFF, 0x51]) {
-        return Ok(None);
-    }
-    let mut pos = 2usize;
-    let mut saw_siz = false;
-    let mut saw_tile = false;
-    let mut com_ranges: Vec<(usize, usize)> = Vec::new();
-    let mut eoc_end: Option<usize> = None;
-
-    while pos + 2 <= bytes.len() {
-        if bytes[pos] != 0xFF {
-            return Ok(None);
-        }
-        let marker = bytes[pos + 1];
-        if marker == 0xD9 {
-            eoc_end = Some(pos + 2);
-            break;
-        }
-        if marker == 0x90 {
-            // SOT (Start of tile-part): 10-byte payload (Lsot=10, Isot, Psot, TPsot, TNsot)
-            let sot_start = pos;
-            let Some(lsot) = read_u16(bytes, pos + 2, false).map(usize::from) else {
-                return Ok(None);
-            };
-            if lsot < 10 || pos.checked_add(2 + lsot).is_none_or(|e| e > bytes.len()) {
-                return Ok(None);
-            }
-            let psot = read_u32(bytes, pos + 6, false).unwrap_or(0) as usize;
-            pos += 2 + lsot;
-            // Optional tile-part header markers before SOD (FF 93)
-            let mut saw_sod = false;
-            while pos + 2 <= bytes.len() {
-                if bytes[pos] != 0xFF {
-                    return Ok(None);
-                }
-                let tm = bytes[pos + 1];
-                if tm == 0x93 {
-                    pos += 2;
-                    saw_sod = true;
-                    break;
-                }
-                let Some(len) = read_u16(bytes, pos + 2, false).map(usize::from) else {
-                    return Ok(None);
-                };
-                if len < 2 || pos.checked_add(2 + len).is_none_or(|e| e > bytes.len()) {
-                    return Ok(None);
-                }
-                if tm == 0x64 {
-                    com_ranges.push((pos + 4, pos + 2 + len));
-                }
-                pos += 2 + len;
-            }
-            if !saw_sod {
-                return Ok(None);
-            }
-            saw_tile = true;
-            if psot == 0 {
-                // Tile-part extends to EOC at the end of the codestream.
-                let trimmed = bytes
-                    .iter()
-                    .rposition(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n' | 0x0C))
-                    .map_or(0, |i| i + 1);
-                if trimmed < pos + 2 || bytes[trimmed - 2..trimmed] != [0xFF, 0xD9] {
-                    return Ok(None);
-                }
-                eoc_end = Some(trimmed);
-                break;
-            }
-            let Some(tile_end) = sot_start.checked_add(psot) else {
-                return Ok(None);
-            };
-            if tile_end < pos || tile_end > bytes.len() {
-                return Ok(None);
-            }
-            pos = tile_end;
-            continue;
-        }
-        // Standard marker segment with 2-byte length
-        let Some(seg_len) = read_u16(bytes, pos + 2, false).map(usize::from) else {
-            return Ok(None);
-        };
-        if seg_len < 2 || pos.checked_add(2 + seg_len).is_none_or(|e| e > bytes.len()) {
-            return Ok(None);
-        }
-        if marker == 0x51 {
-            if seg_len < 41 {
-                return Ok(None);
-            }
-            let (Some(xsiz), Some(ysiz), Some(xosiz), Some(yosiz)) = (
-                read_u32(bytes, pos + 6, false),
-                read_u32(bytes, pos + 10, false),
-                read_u32(bytes, pos + 14, false),
-                read_u32(bytes, pos + 18, false),
-            ) else {
-                return Ok(None);
-            };
-            let (Some(w), Some(h)) = (xsiz.checked_sub(xosiz), ysiz.checked_sub(yosiz)) else {
-                return Ok(None);
-            };
-            if usize::try_from(w).ok() != Some(spec.width)
-                || usize::try_from(h).ok() != Some(spec.height)
-            {
-                return Ok(None);
-            }
-            saw_siz = true;
-        } else if marker == 0x64 {
-            com_ranges.push((pos + 4, pos + 2 + seg_len));
-        } else if !matches!(
-            marker,
-            0x52 | 0x53 | 0x55 | 0x57 | 0x58 | 0x5C | 0x5D | 0x5E | 0x5F | 0x60 | 0x61 | 0x63
-        ) {
-            return Ok(None);
-        }
-        pos += 2 + seg_len;
-    }
-
-    let Some(end) = eoc_end else {
-        return Ok(None);
-    };
-    if !saw_siz || !saw_tile {
-        return Ok(None);
-    }
-    scan_bytes_in_scope(
-        &bytes[..end],
-        SecretMatchScope::HighConfidenceOnly,
-        member,
-        base_offset,
-        false,
-    )?;
-    for (s, e) in com_ranges {
-        scan_bytes_in_scope(
-            &bytes[s..e],
-            SecretMatchScope::AllText,
-            member,
-            base_offset + s as u64,
-            true,
-        )?;
-    }
-    Ok(Some(end))
-}
-
-/// Structurally validates a JPEG 2000 (`/JPXDecode`) stream (JP2 box container or raw J2K).
-pub(crate) fn inspect_validated_jpx_image(
-    bytes: &[u8],
-    spec: ImageSpec,
-    member: Option<&str>,
-    base_offset: u64,
     depth: usize,
     total_decompressed: &mut u64,
-) -> Result<bool, OutboundUploadViolation> {
-    const JP2_SIG: &[u8] = b"\x00\x00\x00\x0CjP  \r\n\x87\n";
-    if bytes.starts_with(&[0xFF, 0x4F, 0xFF, 0x51]) {
-        let Some(end) = validate_and_scan_j2k_codestream(bytes, spec, member, base_offset)? else {
-            return Ok(false);
-        };
-        inspect_trailing_slack(&bytes[end..], member, depth, total_decompressed)?;
-        return Ok(true);
-    }
-    if !bytes.starts_with(JP2_SIG) {
-        return Ok(false);
-    }
-    let mut pos = 0usize;
-    let mut saw_ihdr = false;
-    let mut saw_jp2c = false;
-    let mut text_ranges: Vec<(usize, usize)> = Vec::new();
-    let mut binary_ranges: Vec<(usize, usize)> = Vec::new();
-    let mut jp2c_ranges: Vec<(usize, usize)> = Vec::new();
-
-    while pos < bytes.len() {
-        if is_pdf_ws_slice(&bytes[pos..]) {
-            break;
-        }
-        if pos + 8 > bytes.len() {
-            return Ok(false);
-        }
-        let lbox = read_u32(bytes, pos, false).unwrap_or(0);
-        let tbox: [u8; 4] = bytes[pos + 4..pos + 8].try_into().unwrap_or([0; 4]);
-        let (hdr, box_end) = if lbox == 0 {
-            (8usize, bytes.len())
-        } else if lbox == 1 {
-            if pos + 16 > bytes.len() {
-                return Ok(false);
-            }
-            let xl = u64::from_be_bytes(bytes[pos + 8..pos + 16].try_into().unwrap_or([0; 8]));
-            let Ok(xl_usize) = usize::try_from(xl) else {
-                return Ok(false);
-            };
-            let Some(end) = pos.checked_add(xl_usize) else {
-                return Ok(false);
-            };
-            if xl_usize < 16 || end > bytes.len() {
-                return Ok(false);
-            }
-            (16usize, end)
-        } else {
-            let lbox_u = lbox as usize;
-            let Some(end) = pos.checked_add(lbox_u) else {
-                return Ok(false);
-            };
-            if lbox_u < 8 || end > bytes.len() {
-                return Ok(false);
-            }
-            (8usize, end)
-        };
-        let payload_start = pos + hdr;
-        if &tbox == b"jp2h" {
-            let mut sub = payload_start;
-            while sub + 8 <= box_end {
-                let sl = read_u32(bytes, sub, false).unwrap_or(0) as usize;
-                let st: [u8; 4] = bytes[sub + 4..sub + 8].try_into().unwrap_or([0; 4]);
-                if sl < 8 || sub.checked_add(sl).is_none_or(|e| e > box_end) {
-                    return Ok(false);
-                }
-                if &st == b"ihdr" && sl >= 22 {
-                    let h = read_u32(bytes, sub + 8, false).unwrap_or(0) as usize;
-                    let w = read_u32(bytes, sub + 12, false).unwrap_or(0) as usize;
-                    if w != spec.width || h != spec.height {
-                        return Ok(false);
-                    }
-                    saw_ihdr = true;
-                }
-                if matches!(
-                    &st,
-                    b"ihdr"
-                        | b"bpcc"
-                        | b"colr"
-                        | b"pclr"
-                        | b"cmap"
-                        | b"cdef"
-                        | b"res "
-                        | b"resc"
-                        | b"resd"
-                ) {
-                    binary_ranges.push((sub + 8, sub + sl));
-                } else {
-                    text_ranges.push((sub + 8, sub + sl));
-                }
-                sub += sl;
-            }
-            if sub != box_end {
-                return Ok(false);
-            }
-        } else if &tbox == b"jp2c" {
-            jp2c_ranges.push((payload_start, box_end));
-            saw_jp2c = true;
-        } else if matches!(&tbox, b"jP  " | b"ftyp") {
-            binary_ranges.push((payload_start, box_end));
-        } else {
-            text_ranges.push((payload_start, box_end));
-        }
-        pos = box_end;
-    }
-    if !saw_ihdr || !saw_jp2c {
-        return Ok(false);
-    }
-    for (s, e) in jp2c_ranges {
-        let Some(end) =
-            validate_and_scan_j2k_codestream(&bytes[s..e], spec, member, base_offset + s as u64)?
-        else {
-            return Ok(false);
-        };
-        inspect_trailing_slack(&bytes[s + end..e], member, depth, total_decompressed)?;
-    }
-    for (s, e) in binary_ranges {
-        scan_bytes_in_scope(
-            &bytes[s..e],
-            SecretMatchScope::HighConfidenceOnly,
-            member,
-            base_offset + s as u64,
-            false,
-        )?;
-    }
-    for (s, e) in text_ranges {
-        scan_bytes_in_scope(
-            &bytes[s..e],
+    budget: &mut PdfBudget,
+) -> Result<(), OutboundUploadViolation> {
+    if filters.is_empty() {
+        return scan_bytes_in_scope(
+            raw,
             SecretMatchScope::AllText,
             member,
-            base_offset + s as u64,
+            raw_start as u64,
+            true,
+        );
+    }
+    if filters.contains(&PdfFilter::Crypt) {
+        return Err(pdf_violation(
+            "encrypted_pdf",
+            member,
+            "encrypted PDF image stream cannot be scanned safely",
+        ));
+    }
+    if filters.contains(&PdfFilter::Unsupported) {
+        scan_bytes_in_scope(
+            raw,
+            SecretMatchScope::AllText,
+            member,
+            raw_start as u64,
             true,
         )?;
+        return Err(pdf_violation(
+            "unscannable_pdf_stream",
+            member,
+            "unsupported PDF image filter cannot be scanned safely",
+        ));
     }
-    inspect_trailing_slack(&bytes[pos..], member, depth, total_decompressed)?;
-    Ok(true)
+    let last_idx = filters.len() - 1;
+    let final_filter = filters[last_idx];
+
+    let (codec_input_owned, codec_base): (Option<Vec<u8>>, u64) = if last_idx > 0 {
+        let outer = decode_non_image_stream(
+            raw,
+            &filters[..last_idx],
+            objects,
+            ambiguous,
+            dict,
+            member,
+            depth,
+            total_decompressed,
+        )?;
+        (Some(outer), 0)
+    } else {
+        (None, raw_start as u64)
+    };
+    let codec_bytes: &[u8] = codec_input_owned.as_deref().unwrap_or(raw);
+
+    if final_filter == PdfFilter::JpxDecode {
+        return scan_bytes_in_scope(
+            codec_bytes,
+            SecretMatchScope::AllText,
+            member,
+            codec_base,
+            true,
+        );
+    }
+
+    let Some(spec) = resolve_image_spec(objects, ambiguous, dict) else {
+        let decoded = decode_non_image_stream(
+            raw,
+            filters,
+            objects,
+            ambiguous,
+            dict,
+            member,
+            depth,
+            total_decompressed,
+        )?;
+        return scan_bytes_in_scope(&decoded, SecretMatchScope::AllText, member, 0, true);
+    };
+    let Ok(final_parms_dict) = resolve_decode_parms(objects, ambiguous, dict, last_idx) else {
+        scan_bytes_in_scope(
+            codec_bytes,
+            SecretMatchScope::AllText,
+            member,
+            codec_base,
+            true,
+        )?;
+        return Err(pdf_violation(
+            "corrupt_pdf_stream",
+            member,
+            "unresolved or ambiguous PDF image DecodeParms",
+        ));
+    };
+
+    let validated = match final_filter {
+        PdfFilter::FlateDecode => {
+            let parms = parse_predictor_parms(objects, final_parms_dict);
+            inspect_validated_flate_image(
+                codec_bytes,
+                spec,
+                parms,
+                member,
+                codec_base,
+                depth,
+                total_decompressed,
+            )?
+        }
+        PdfFilter::DctDecode => inspect_validated_jpeg_image(
+            codec_bytes,
+            spec,
+            member,
+            codec_base,
+            depth,
+            total_decompressed,
+        )?,
+        PdfFilter::CcittFaxDecode => {
+            if let Some(ccitt) = parse_ccitt_parms(objects, ambiguous, final_parms_dict, spec.width)
+            {
+                inspect_validated_ccitt_image(
+                    codec_bytes,
+                    spec,
+                    ccitt,
+                    member,
+                    codec_base,
+                    depth,
+                    total_decompressed,
+                    budget,
+                )?
+            } else {
+                false
+            }
+        }
+        PdfFilter::RunLengthDecode | PdfFilter::LzwDecode => {
+            let parms = parse_predictor_parms(objects, final_parms_dict);
+            let max_out = spec
+                .expected_raster_bytes()
+                .map_or(MAX_PDF_STREAM_BYTES, |b| {
+                    usize::try_from(b.saturating_add(spec.height as u64))
+                        .unwrap_or(MAX_PDF_STREAM_BYTES)
+                        .min(MAX_PDF_STREAM_BYTES)
+                });
+            let res = if final_filter == PdfFilter::RunLengthDecode {
+                decode_run_length(codec_bytes, max_out, false, total_decompressed)
+            } else {
+                decode_lzw(
+                    codec_bytes,
+                    parms.early_change,
+                    max_out,
+                    false,
+                    total_decompressed,
+                )
+            };
+            match res {
+                Ok((decoded, slack)) => {
+                    scan_bytes_in_scope(
+                        codec_bytes,
+                        SecretMatchScope::HighConfidenceOnly,
+                        member,
+                        codec_base,
+                        false,
+                    )?;
+                    let ok = inspect_validated_decoded_pixel_image(
+                        &decoded,
+                        spec,
+                        parms,
+                        member,
+                        depth,
+                        total_decompressed,
+                    )?;
+                    if ok {
+                        inspect_trailing_slack(slack, member, depth, total_decompressed)?;
+                        true
+                    } else {
+                        scan_bytes_in_scope(&decoded, SecretMatchScope::AllText, member, 0, true)?;
+                        false
+                    }
+                }
+                Err(DecodeErr::LimitExceeded) => {
+                    return Err(pdf_violation(
+                        "pdf_limit_exceeded",
+                        member,
+                        "PDF image stream decompression exceeded safe scan budget",
+                    ));
+                }
+                Err(DecodeErr::Corrupt(partial)) => {
+                    if !partial.is_empty() {
+                        scan_bytes_in_scope(&partial, SecretMatchScope::AllText, member, 0, true)?;
+                    }
+                    false
+                }
+            }
+        }
+        PdfFilter::AsciiHexDecode | PdfFilter::Ascii85Decode => {
+            let decoded = decode_non_image_stream(
+                codec_bytes,
+                &[final_filter],
+                objects,
+                ambiguous,
+                dict,
+                member,
+                depth,
+                total_decompressed,
+            )?;
+            scan_bytes_in_scope(&decoded, SecretMatchScope::AllText, member, 0, true)?;
+            return Ok(());
+        }
+        PdfFilter::JpxDecode | PdfFilter::Crypt | PdfFilter::Unsupported => false,
+    };
+
+    if validated {
+        return Ok(());
+    }
+
+    if final_filter == PdfFilter::FlateDecode
+        && let Ok((decoded, _)) =
+            inflate_zlib_bounded(codec_bytes, MAX_PDF_STREAM_BYTES, true, total_decompressed)
+    {
+        scan_bytes_in_scope(&decoded, SecretMatchScope::AllText, member, 0, true)?;
+    }
+    scan_bytes_in_scope(
+        codec_bytes,
+        SecretMatchScope::AllText,
+        member,
+        codec_base,
+        true,
+    )?;
+    Err(pdf_violation(
+        "corrupt_pdf_stream",
+        member,
+        "PDF image stream failed structural validation and cannot be scanned safely",
+    ))
 }

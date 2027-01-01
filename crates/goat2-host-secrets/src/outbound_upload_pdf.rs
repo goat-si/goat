@@ -1,25 +1,25 @@
 //! Structural PDF inspection for `outbound_upload_guard`.
 //!
 //! Security contract:
+//! - Whole-file `HighConfidenceOnly` scanning runs over all raw PDF bytes plus every intermediate
+//!   filter stage so no byte anywhere in the file can bypass PEM keys, Pen identity keys, live
+//!   host secrets, JWTs, or prefixed provider tokens.
 //! - Full `AllText` scanning covers all non-stream PDF bytes (headers, comments, dictionaries,
 //!   `/Info`, `/Annots`, `/URI`, `/A`, `/JS`, xref, trailers, gaps, incremental revisions), all
 //!   decoded PDF literal/hex/UTF-16 strings (including inside `/ObjStm`), all decompressed
-//!   non-image streams, and text extracted from `Tj`/`TJ`/`'`/`"` operators (with kerning-split
-//!   reconstruction and per-font `/ToUnicode` `beginbfchar`/`beginbfrange` CMap decoding).
-//! - Both linear scanning and XRef table / `/Type /XRef` stream object offsets are traversed so
-//!   xref-vs-linear parser differentials cannot hide compressed streams.
-//! - Leading bytes before `%PDF-`, trailing bytes after the last `%%EOF`, non-whitespace stream
-//!   slack bytes, and decompressed `/Type /EmbeddedFile` payloads are recursively passed to
-//!   `inspect_payload_bytes` under shared recursion (`MAX_ARCHIVE_DEPTH`) and decompression
-//!   (`MAX_ARCHIVE_TOTAL_BYTES`) budgets; `/Filespec` filenames are checked via
-//!   `check_outbound_upload_filename`.
-//! - Reduced-scope `HighConfidenceOnly` scanning is restricted strictly to structurally validated
-//!   compressed `/Subtype /Image` payloads (`FlateDecode`, `DCTDecode`, `JPXDecode`,
-//!   `CCITTFaxDecode`, `RunLengthDecode`, `LZWDecode`), still enforcing PEM keys, Pen identity
-//!   keys, live host secrets, JWTs, prefixed provider tokens, and offset-0 container detection.
-//!   OCR of rasterized pixels and custom fonts lacking `/ToUnicode` maps are out of scope.
+//!   non-image streams, `/ActualText` marked-content properties, and ordered Page `/Contents`
+//!   text (`Tj`/`TJ`/`'`/`"` with preserved font state and per-font `/ToUnicode` CMaps).
+//! - Both linear scanning and XRef table / `/Type /XRef` stream object offsets are traversed to
+//!   fixpoint closure with generation-aware `(obj_num, gen)` keys; ambiguous or unresolved
+//!   metadata references never weaken scanning.
+//! - Attachment (`/EF`, `/EmbeddedFile`) and document/content (`/Contents`, `/Metadata`,
+//!   `/ToUnicode`, `/JS`, `/Form`, `/ObjStm`, `/XRef`) roles are resolved before image exemption;
+//!   conflicting roles fail closed. Both direct and indirect `/Filespec` filenames are checked.
+//! - Reduced-scope `HighConfidenceOnly` scanning is restricted strictly to structurally decoded
+//!   compressed `/Subtype /Image` payloads (`FlateDecode`, `DCTDecode` via `zune-jpeg`,
+//!   `CCITTFaxDecode`, `RunLengthDecode`, `LZWDecode`). `/JPXDecode` keeps full `AllText` scope.
 //! - Encrypted PDFs (`/Encrypt`, `/Crypt`), unterminated/corrupt streams, unsupported filters,
-//!   and any object/stream/nesting/work/decompression limit overruns fail closed.
+//!   and any object/stream/nesting/work/decompression/retained-memory overruns fail closed.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
@@ -31,26 +31,22 @@ use crate::outbound_upload_archive::{
     join_member,
 };
 use crate::outbound_upload_guard::{OutboundUploadViolation, scan_bytes_in_scope};
-use crate::outbound_upload_pdf_ccitt::inspect_validated_ccitt_image;
 use crate::outbound_upload_pdf_filters::{
-    DecodeErr, MAX_PDF_STREAM_BYTES, PdfFilter, apply_predictor, decode_ascii_hex, decode_ascii85,
-    decode_lzw, decode_run_length, inflate_zlib_bounded, inspect_trailing_slack,
-    parse_predictor_parms, pdf_violation, resolve_decode_parms, resolve_filters,
+    decode_non_image_stream, inspect_trailing_slack, pdf_violation, resolve_filters,
 };
-use crate::outbound_upload_pdf_image::{
-    inspect_validated_decoded_pixel_image, inspect_validated_flate_image,
-    inspect_validated_jpeg_image, inspect_validated_jpx_image, parse_ccitt_parms,
-    resolve_image_spec,
-};
+use crate::outbound_upload_pdf_image::inspect_image_stream;
 use crate::outbound_upload_pdf_syntax::{
-    Lexer, MAX_PDF_OBJECTS, MAX_PDF_STREAMS, PdfBudget, Pv, Tok, collect_classic_xref_offsets,
-    collect_xref_stream_offsets, find_endstream_for_indirect_length, find_pdf_header_offset,
-    find_subslice, is_ws, next_top_level_obj_header, parse_obj_header_at, parse_value, resolve_int,
-    resolve_name, rfind_subslice, scan_pdf_value_strings,
+    Lexer, MAX_PDF_OBJECTS, MAX_PDF_STREAMS, ObjId, PdfBudget, Pv, Tok, check_filespec_filenames,
+    collect_classic_xref_offsets, collect_xref_stream_offsets, find_endstream_for_indirect_length,
+    find_pdf_header_offset, find_subslice, is_ws, next_top_level_obj_header, parse_obj_header_at,
+    parse_value, resolve, resolve_int, resolve_name, resolve_strict, rfind_subslice,
+    scan_pdf_value_strings,
 };
 use crate::outbound_upload_pdf_text::{
-    ToUnicodeMap, build_font_cmap_index, parse_tounicode_cmap, scan_content_stream_text,
+    ToUnicodeMap, build_content_scan_plan, parse_tounicode_cmap, scan_content_stream_sequence,
 };
+
+const MAX_CLOSURE_ROUNDS: usize = 16;
 
 /// Quick check used by `check_outbound_upload_file` to route on-disk PDFs through structural
 /// inspection, matching `check_outbound_upload_bytes` for all files up to `MAX_ARCHIVE_MEMBER_BYTES`.
@@ -78,329 +74,35 @@ pub(crate) fn has_pdf_file_magic<R: Read + Seek>(
 }
 
 struct PdfStreamRec {
-    obj_num: u64,
+    obj_id: ObjId,
     dict: HashMap<String, Pv>,
     raw_start: usize,
     raw_end: usize,
     endstream_end: usize,
 }
 
-fn decode_non_image_stream(
-    raw: &[u8],
-    filters: &[PdfFilter],
-    objects: &HashMap<u64, Pv>,
-    dict: &HashMap<String, Pv>,
-    member: Option<&str>,
-    depth: usize,
-    total_decompressed: &mut u64,
-) -> Result<Vec<u8>, OutboundUploadViolation> {
-    let mut data = raw.to_vec();
-    for (stage_idx, &filter) in filters.iter().enumerate() {
-        let parms = parse_predictor_parms(objects, resolve_decode_parms(objects, dict, stage_idx));
-        let decoded = match filter {
-            PdfFilter::Crypt => {
-                return Err(pdf_violation(
-                    "encrypted_pdf",
-                    member,
-                    "encrypted PDF stream cannot be scanned safely",
-                ));
-            }
-            PdfFilter::FlateDecode => {
-                inflate_zlib_bounded(&data, MAX_PDF_STREAM_BYTES, true, total_decompressed)
-            }
-            PdfFilter::AsciiHexDecode => {
-                decode_ascii_hex(&data, MAX_PDF_STREAM_BYTES, total_decompressed)
-            }
-            PdfFilter::Ascii85Decode => {
-                decode_ascii85(&data, MAX_PDF_STREAM_BYTES, total_decompressed)
-            }
-            PdfFilter::RunLengthDecode => {
-                decode_run_length(&data, MAX_PDF_STREAM_BYTES, true, total_decompressed)
-            }
-            PdfFilter::LzwDecode => decode_lzw(
-                &data,
-                parms.early_change,
-                MAX_PDF_STREAM_BYTES,
-                true,
-                total_decompressed,
-            ),
-            PdfFilter::DctDecode
-            | PdfFilter::JpxDecode
-            | PdfFilter::CcittFaxDecode
-            | PdfFilter::Unsupported => {
-                scan_bytes_in_scope(&data, SecretMatchScope::AllText, member, 0, true)?;
-                return Err(pdf_violation(
-                    "unscannable_pdf_stream",
-                    member,
-                    "unsupported PDF stream filter cannot be scanned safely",
-                ));
-            }
-        };
-        let (stage_out, slack) = match decoded {
-            Ok((out, slack)) => (out, slack.to_vec()),
-            Err(DecodeErr::LimitExceeded) => {
-                return Err(pdf_violation(
-                    "pdf_limit_exceeded",
-                    member,
-                    "PDF stream decompression exceeded safe scan budget",
-                ));
-            }
-            Err(DecodeErr::Corrupt(partial)) => {
-                if !partial.is_empty() {
-                    scan_bytes_in_scope(&partial, SecretMatchScope::AllText, member, 0, true)?;
-                }
-                scan_bytes_in_scope(&data, SecretMatchScope::AllText, member, 0, true)?;
-                return Err(pdf_violation(
-                    "corrupt_pdf_stream",
-                    member,
-                    "corrupt PDF compressed stream cannot be scanned safely",
-                ));
-            }
-        };
-        inspect_trailing_slack(&slack, member, depth, total_decompressed)?;
-        data = if matches!(filter, PdfFilter::FlateDecode | PdfFilter::LzwDecode)
-            && parms.predictor > 1
-        {
-            match apply_predictor(&stage_out, parms) {
-                Some(unfiltered) => unfiltered,
-                None => {
-                    scan_bytes_in_scope(&stage_out, SecretMatchScope::AllText, member, 0, true)?;
-                    return Err(pdf_violation(
-                        "corrupt_pdf_stream",
-                        member,
-                        "invalid PDF stream predictor parameters",
-                    ));
-                }
-            }
-        } else {
-            stage_out
-        };
-    }
-    Ok(data)
-}
-
-#[allow(clippy::too_many_arguments)] // reason: image stream inspector needs object table, raw offsets, and shared budgets
-fn inspect_image_stream(
-    raw: &[u8],
-    raw_start: usize,
-    filters: &[PdfFilter],
-    objects: &HashMap<u64, Pv>,
-    dict: &HashMap<String, Pv>,
-    member: Option<&str>,
-    depth: usize,
-    total_decompressed: &mut u64,
-) -> Result<(), OutboundUploadViolation> {
-    if filters.is_empty() {
-        return scan_bytes_in_scope(
-            raw,
-            SecretMatchScope::AllText,
-            member,
-            raw_start as u64,
-            true,
-        );
-    }
-    if filters.contains(&PdfFilter::Crypt) {
-        return Err(pdf_violation(
-            "encrypted_pdf",
-            member,
-            "encrypted PDF image stream cannot be scanned safely",
-        ));
-    }
-    if filters.contains(&PdfFilter::Unsupported) {
-        scan_bytes_in_scope(
-            raw,
-            SecretMatchScope::AllText,
-            member,
-            raw_start as u64,
-            true,
-        )?;
-        return Err(pdf_violation(
-            "unscannable_pdf_stream",
-            member,
-            "unsupported PDF image filter cannot be scanned safely",
-        ));
-    }
-    let last_idx = filters.len() - 1;
-    let final_filter = filters[last_idx];
-    let Some(spec) = resolve_image_spec(objects, dict, final_filter) else {
-        let decoded = decode_non_image_stream(
-            raw,
-            filters,
-            objects,
-            dict,
-            member,
-            depth,
-            total_decompressed,
-        )?;
-        return scan_bytes_in_scope(&decoded, SecretMatchScope::AllText, member, 0, true);
-    };
-
-    let (codec_input_owned, codec_base): (Option<Vec<u8>>, u64) = if last_idx > 0 {
-        let outer = decode_non_image_stream(
-            raw,
-            &filters[..last_idx],
-            objects,
-            dict,
-            member,
-            depth,
-            total_decompressed,
-        )?;
-        (Some(outer), 0)
-    } else {
-        (None, raw_start as u64)
-    };
-    let codec_bytes: &[u8] = codec_input_owned.as_deref().unwrap_or(raw);
-    let final_parms_dict = resolve_decode_parms(objects, dict, last_idx);
-
-    let validated = match final_filter {
-        PdfFilter::FlateDecode => {
-            let parms = parse_predictor_parms(objects, final_parms_dict);
-            inspect_validated_flate_image(
-                codec_bytes,
-                spec,
-                parms,
-                member,
-                codec_base,
-                depth,
-                total_decompressed,
-            )?
-        }
-        PdfFilter::DctDecode => inspect_validated_jpeg_image(
-            codec_bytes,
-            spec,
-            member,
-            codec_base,
-            depth,
-            total_decompressed,
-        )?,
-        PdfFilter::JpxDecode => inspect_validated_jpx_image(
-            codec_bytes,
-            spec,
-            member,
-            codec_base,
-            depth,
-            total_decompressed,
-        )?,
-        PdfFilter::CcittFaxDecode => {
-            let ccitt = parse_ccitt_parms(objects, final_parms_dict, spec.width);
-            inspect_validated_ccitt_image(
-                codec_bytes,
-                spec,
-                ccitt,
-                member,
-                codec_base,
-                depth,
-                total_decompressed,
-            )?
-        }
-        PdfFilter::RunLengthDecode | PdfFilter::LzwDecode => {
-            let parms = parse_predictor_parms(objects, final_parms_dict);
-            let max_out = spec
-                .expected_raster_bytes()
-                .map_or(MAX_PDF_STREAM_BYTES, |b| {
-                    usize::try_from(b.saturating_add(spec.height as u64))
-                        .unwrap_or(MAX_PDF_STREAM_BYTES)
-                        .min(MAX_PDF_STREAM_BYTES)
-                });
-            let res = if final_filter == PdfFilter::RunLengthDecode {
-                decode_run_length(codec_bytes, max_out, false, total_decompressed)
-            } else {
-                decode_lzw(
-                    codec_bytes,
-                    parms.early_change,
-                    max_out,
-                    false,
-                    total_decompressed,
-                )
-            };
-            match res {
-                Ok((decoded, slack)) => {
-                    scan_bytes_in_scope(
-                        codec_bytes,
-                        SecretMatchScope::HighConfidenceOnly,
-                        member,
-                        codec_base,
-                        false,
-                    )?;
-                    let ok = inspect_validated_decoded_pixel_image(
-                        &decoded,
-                        spec,
-                        parms,
-                        member,
-                        depth,
-                        total_decompressed,
-                    )?;
-                    if ok {
-                        inspect_trailing_slack(slack, member, depth, total_decompressed)?;
-                        true
-                    } else {
-                        scan_bytes_in_scope(&decoded, SecretMatchScope::AllText, member, 0, true)?;
-                        false
-                    }
-                }
-                Err(DecodeErr::LimitExceeded) => {
-                    return Err(pdf_violation(
-                        "pdf_limit_exceeded",
-                        member,
-                        "PDF image stream decompression exceeded safe scan budget",
-                    ));
-                }
-                Err(DecodeErr::Corrupt(partial)) => {
-                    if !partial.is_empty() {
-                        scan_bytes_in_scope(&partial, SecretMatchScope::AllText, member, 0, true)?;
-                    }
-                    false
-                }
-            }
-        }
-        PdfFilter::AsciiHexDecode | PdfFilter::Ascii85Decode => {
-            let decoded = decode_non_image_stream(
-                codec_bytes,
-                &[final_filter],
-                objects,
-                dict,
-                member,
-                depth,
-                total_decompressed,
-            )?;
-            scan_bytes_in_scope(&decoded, SecretMatchScope::AllText, member, 0, true)?;
-            return Ok(());
-        }
-        PdfFilter::Crypt | PdfFilter::Unsupported => false,
-    };
-
-    if validated {
-        return Ok(());
-    }
-
-    if final_filter == PdfFilter::FlateDecode
-        && let Ok((decoded, _)) =
-            inflate_zlib_bounded(codec_bytes, MAX_PDF_STREAM_BYTES, true, total_decompressed)
+fn insert_object(
+    objects: &mut HashMap<ObjId, Pv>,
+    ambiguous: &mut HashSet<ObjId>,
+    id: ObjId,
+    val: Pv,
+) {
+    if let Some(prev) = objects.insert(id, val.clone())
+        && prev != val
     {
-        scan_bytes_in_scope(&decoded, SecretMatchScope::AllText, member, 0, true)?;
+        ambiguous.insert(id);
     }
-    scan_bytes_in_scope(
-        codec_bytes,
-        SecretMatchScope::AllText,
-        member,
-        codec_base,
-        true,
-    )?;
-    Err(pdf_violation(
-        "corrupt_pdf_stream",
-        member,
-        "PDF image stream failed structural validation and cannot be scanned safely",
-    ))
 }
 
 #[allow(clippy::too_many_arguments)] // reason: object parser updates shared PDF collections and budgets
 fn parse_object_at(
     body: &[u8],
-    obj_num: u64,
+    obj_id: ObjId,
     hdr_end: usize,
     archive_member: Option<&str>,
     budget: &mut PdfBudget,
-    objects: &mut HashMap<u64, Pv>,
+    objects: &mut HashMap<ObjId, Pv>,
+    ambiguous: &mut HashSet<ObjId>,
     all_values: &mut Vec<Pv>,
     streams: &mut Vec<PdfStreamRec>,
 ) -> Result<usize, OutboundUploadViolation> {
@@ -472,24 +174,90 @@ fn parse_object_at(
             ));
         };
         streams.push(PdfStreamRec {
-            obj_num,
+            obj_id,
             dict: dict.clone(),
             raw_start,
             raw_end,
             endstream_end,
         });
-        objects.insert(obj_num, val.clone());
+        insert_object(objects, ambiguous, obj_id, val.clone());
         all_values.push(val);
         return Ok(endstream_end.max(after_val));
     }
     if is_endobj {
-        objects.insert(obj_num, val.clone());
+        insert_object(objects, ambiguous, obj_id, val.clone());
         all_values.push(val);
         return Ok(lx.pos.max(after_val));
     }
-    // Not followed by `stream` or `endobj`: likely a false header inside comment/text; only
-    // advance past `obj` so the real next object cannot be skipped.
     Ok(hdr_end)
+}
+
+fn collect_refs(v: Option<&Pv>, out: &mut HashSet<ObjId>) {
+    match v {
+        Some(Pv::Ref(id)) => {
+            out.insert(*id);
+        }
+        Some(Pv::Arr(items)) => {
+            for item in items {
+                if let Pv::Ref(id) = item {
+                    out.insert(*id);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_stream_roles(
+    objects: &HashMap<ObjId, Pv>,
+    all_values: &[Pv],
+    trailers: &[HashMap<String, Pv>],
+) -> (HashSet<ObjId>, HashSet<ObjId>) {
+    let mut embedded_file_objs = HashSet::new();
+    let mut non_image_role_objs = HashSet::new();
+
+    let mut visit_dict = |d: &HashMap<String, Pv>| {
+        if let Some(Pv::Dict(ef)) = resolve(objects, d.get("EF")) {
+            for v in ef.values() {
+                collect_refs(Some(v), &mut embedded_file_objs);
+                collect_refs(Some(v), &mut non_image_role_objs);
+            }
+        }
+        for key in [
+            "Contents",
+            "Metadata",
+            "ToUnicode",
+            "JS",
+            "OpenAction",
+            "AA",
+        ] {
+            collect_refs(d.get(key), &mut non_image_role_objs);
+        }
+    };
+
+    for val in all_values {
+        if let Pv::Dict(d) = val {
+            visit_dict(d);
+        }
+    }
+    for t in trailers {
+        visit_dict(t);
+    }
+    (embedded_file_objs, non_image_role_objs)
+}
+
+fn has_encrypt_key(
+    dict: &HashMap<String, Pv>,
+    objects: &HashMap<ObjId, Pv>,
+    ambiguous: &HashSet<ObjId>,
+) -> bool {
+    match dict.get("Encrypt") {
+        None => false,
+        Some(v) => !matches!(
+            resolve_strict(objects, ambiguous, Some(v)),
+            Ok(Some(Pv::Null))
+        ),
+    }
 }
 
 /// Structurally inspects a PDF payload for outbound secret exfiltration.
@@ -511,6 +279,13 @@ pub(crate) fn try_inspect_pdf(
     {
         return Ok(false);
     }
+    if bytes.len() as u64 > MAX_ARCHIVE_MEMBER_BYTES {
+        return Err(pdf_violation(
+            "pdf_limit_exceeded",
+            archive_member,
+            "PDF document exceeds safe scan limit",
+        ));
+    }
     if depth >= MAX_ARCHIVE_DEPTH {
         return Err(pdf_violation(
             "archive_depth_exceeded",
@@ -518,6 +293,16 @@ pub(crate) fn try_inspect_pdf(
             "nested PDF/archive depth limit exceeded",
         ));
     }
+
+    // Whole-file HighConfidenceOnly pass: guarantees zero raw bytes anywhere in the PDF can ever
+    // bypass PEM keys, Pen identity keys, registered live host secrets, JWTs, or provider tokens.
+    scan_bytes_in_scope(
+        bytes,
+        SecretMatchScope::HighConfidenceOnly,
+        archive_member,
+        0,
+        false,
+    )?;
 
     if pdf_offset > 0 {
         let label = join_member(archive_member, "<pdf-prefix>");
@@ -532,7 +317,8 @@ pub(crate) fn try_inspect_pdf(
     let pdf_end = last_eof.unwrap_or(bytes.len());
     let body = &bytes[..pdf_end];
     let mut budget = PdfBudget::new();
-    let mut objects: HashMap<u64, Pv> = HashMap::new();
+    let mut objects: HashMap<ObjId, Pv> = HashMap::new();
+    let mut ambiguous: HashSet<ObjId> = HashSet::new();
     let mut all_values: Vec<Pv> = Vec::new();
     let mut streams: Vec<PdfStreamRec> = Vec::new();
     let mut trailers: Vec<HashMap<String, Pv>> = Vec::new();
@@ -540,50 +326,19 @@ pub(crate) fn try_inspect_pdf(
 
     // Linear pass over all top-level indirect objects and streams (every incremental revision).
     let mut cursor = pdf_offset;
-    while let Some((obj_num, hdr_start, hdr_end)) = next_top_level_obj_header(body, cursor) {
+    while let Some((obj_id, hdr_start, hdr_end)) = next_top_level_obj_header(body, cursor) {
         parsed_obj_offsets.insert(hdr_start);
         cursor = parse_object_at(
             body,
-            obj_num,
+            obj_id,
             hdr_end,
             archive_member,
             &mut budget,
             &mut objects,
+            &mut ambiguous,
             &mut all_values,
             &mut streams,
         )?;
-    }
-
-    // XRef supplement pass: ensure every classic xref offset was visited even if wrapped inside
-    // another object's literal string or comment.
-    let mut xref_offsets: HashSet<usize> = HashSet::new();
-    let initial_ranges: Vec<(usize, usize)> =
-        streams.iter().map(|s| (s.raw_start, s.raw_end)).collect();
-    collect_classic_xref_offsets(
-        body,
-        pdf_offset,
-        &initial_ranges,
-        &mut xref_offsets,
-        &mut budget,
-        archive_member,
-    )?;
-    for off in xref_offsets {
-        if parsed_obj_offsets.contains(&off) {
-            continue;
-        }
-        if let Some((obj_num, hdr_end)) = parse_obj_header_at(body, off) {
-            parsed_obj_offsets.insert(off);
-            let _ = parse_object_at(
-                body,
-                obj_num,
-                hdr_end,
-                archive_member,
-                &mut budget,
-                &mut objects,
-                &mut all_values,
-                &mut streams,
-            )?;
-        }
     }
 
     // Parse all trailer dictionaries outside stream ranges.
@@ -606,25 +361,207 @@ pub(crate) fn try_inspect_pdf(
         }
     }
 
-    // Fail closed immediately on PDF encryption (/Encrypt in any trailer or XRef stream).
-    let has_encrypt = trailers
-        .iter()
-        .any(|t| matches!(t.get("Encrypt"), Some(v) if !matches!(v, Pv::Null)))
-        || streams.iter().any(|s| {
-            matches!(s.dict.get("Type"), Some(Pv::Name(t)) if t == "XRef")
-                && matches!(s.dict.get("Encrypt"), Some(v) if !matches!(v, Pv::Null))
-        });
-    if has_encrypt {
+    // Seed pending XRef offsets from classic `xref` tables.
+    let mut pending_xref_offsets: HashSet<usize> = HashSet::new();
+    let initial_ranges: Vec<(usize, usize)> =
+        streams.iter().map(|s| (s.raw_start, s.raw_end)).collect();
+    collect_classic_xref_offsets(
+        body,
+        pdf_offset,
+        &initial_ranges,
+        &mut pending_xref_offsets,
+        &mut budget,
+        archive_member,
+    )?;
+
+    // Bounded closure loop: process newly discovered XRef offsets, `/Type /XRef` streams, and
+    // `/Type /ObjStm` streams until fixpoint so late or nested XRef/ObjStm chains cannot evade.
+    let mut handled_pass1: HashSet<usize> = HashSet::new();
+    let mut converged = false;
+    for _round in 0..MAX_CLOSURE_ROUNDS {
+        let mut progressed = false;
+
+        let to_visit: Vec<usize> = pending_xref_offsets.drain().collect();
+        for off in to_visit {
+            if parsed_obj_offsets.contains(&off) {
+                continue;
+            }
+            if let Some((obj_id, hdr_end)) = parse_obj_header_at(body, off) {
+                parsed_obj_offsets.insert(off);
+                progressed = true;
+                let _ = parse_object_at(
+                    body,
+                    obj_id,
+                    hdr_end,
+                    archive_member,
+                    &mut budget,
+                    &mut objects,
+                    &mut ambiguous,
+                    &mut all_values,
+                    &mut streams,
+                )?;
+            }
+        }
+
+        // Fail closed immediately on any /Encrypt in trailers or XRef streams.
+        if trailers
+            .iter()
+            .any(|t| has_encrypt_key(t, &objects, &ambiguous))
+            || streams.iter().any(|s| {
+                resolve_name(&objects, s.dict.get("Type")) == Some("XRef")
+                    && has_encrypt_key(&s.dict, &objects, &ambiguous)
+            })
+        {
+            return Err(pdf_violation(
+                "encrypted_pdf",
+                archive_member,
+                "encrypted PDF document cannot be scanned safely",
+            ));
+        }
+
+        streams.sort_unstable_by_key(|s| (s.raw_start, s.raw_end));
+        streams.dedup_by_key(|s| s.raw_start);
+
+        let pass1_indices: Vec<usize> = streams
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| {
+                if handled_pass1.contains(&s.raw_start) {
+                    return None;
+                }
+                matches!(
+                    resolve_name(&objects, s.dict.get("Type")),
+                    Some("ObjStm" | "XRef")
+                )
+                .then_some(i)
+            })
+            .collect();
+
+        for idx in pass1_indices {
+            let s = &streams[idx];
+            handled_pass1.insert(s.raw_start);
+            progressed = true;
+            let obj_type = resolve_name(&objects, s.dict.get("Type"));
+            let label = join_member(
+                archive_member,
+                &format!("<pdf-{}-{}>", obj_type.unwrap_or("stm"), s.obj_id.0),
+            );
+            let filters = resolve_filters(&objects, &ambiguous, &s.dict, Some(&label))?;
+            let decoded = decode_non_image_stream(
+                &body[s.raw_start..s.raw_end],
+                &filters,
+                &objects,
+                &ambiguous,
+                &s.dict,
+                Some(&label),
+                depth,
+                total_decompressed,
+            )?;
+            scan_bytes_in_scope(&decoded, SecretMatchScope::AllText, Some(&label), 0, true)?;
+
+            if obj_type == Some("XRef") {
+                collect_xref_stream_offsets(
+                    &decoded,
+                    &s.dict,
+                    &objects,
+                    (pdf_offset, body.len()),
+                    &mut pending_xref_offsets,
+                    &mut budget,
+                    Some(&label),
+                )?;
+                continue;
+            }
+
+            let Some(count) =
+                resolve_int(&objects, s.dict.get("N")).and_then(|n| usize::try_from(n).ok())
+            else {
+                return Err(pdf_violation(
+                    "corrupt_pdf_stream",
+                    Some(&label),
+                    "invalid /N count in PDF object stream",
+                ));
+            };
+            let Some(first) =
+                resolve_int(&objects, s.dict.get("First")).and_then(|n| usize::try_from(n).ok())
+            else {
+                return Err(pdf_violation(
+                    "corrupt_pdf_stream",
+                    Some(&label),
+                    "invalid /First offset in PDF object stream",
+                ));
+            };
+            if first > decoded.len() {
+                return Err(pdf_violation(
+                    "corrupt_pdf_stream",
+                    Some(&label),
+                    "PDF object stream /First exceeds decoded length",
+                ));
+            }
+            let mut lx = Lexer::new(&decoded[..first], 0);
+            let mut pairs: Vec<(u64, usize)> = Vec::with_capacity(count.min(4096));
+            let mut prev_off: Option<usize> = None;
+            for _ in 0..count {
+                budget.objects += 1;
+                if budget.objects > MAX_PDF_OBJECTS {
+                    return Err(pdf_violation(
+                        "pdf_limit_exceeded",
+                        Some(&label),
+                        "PDF object count limit exceeded inside object stream",
+                    ));
+                }
+                let (Tok::Int(num), Tok::Int(off)) = (lx.next(), lx.next()) else {
+                    return Err(pdf_violation(
+                        "corrupt_pdf_stream",
+                        Some(&label),
+                        "truncated PDF object stream header table",
+                    ));
+                };
+                let (Ok(num_u), Ok(off_u)) = (u64::try_from(num), usize::try_from(off)) else {
+                    return Err(pdf_violation(
+                        "corrupt_pdf_stream",
+                        Some(&label),
+                        "negative PDF object stream header entry",
+                    ));
+                };
+                let Some(abs_at) = first.checked_add(off_u) else {
+                    return Err(pdf_violation(
+                        "corrupt_pdf_stream",
+                        Some(&label),
+                        "overflowing PDF object stream offset",
+                    ));
+                };
+                if abs_at >= decoded.len() || prev_off.is_some_and(|p| off_u <= p) {
+                    return Err(pdf_violation(
+                        "corrupt_pdf_stream",
+                        Some(&label),
+                        "duplicate, overlapping, or out-of-range PDF object stream offset",
+                    ));
+                }
+                prev_off = Some(off_u);
+                pairs.push((num_u, abs_at));
+            }
+            for (i, &(num, start)) in pairs.iter().enumerate() {
+                let end = pairs.get(i + 1).map_or(decoded.len(), |&(_, next)| next);
+                let mut obj_lx = Lexer::new(&decoded[start..end], 0);
+                if let Some(v) = parse_value(&mut obj_lx, 0, None, &mut budget, Some(&label))? {
+                    all_values.push(v.clone());
+                    insert_object(&mut objects, &mut ambiguous, (num, 0), v);
+                }
+            }
+        }
+
+        if !progressed && pending_xref_offsets.is_empty() {
+            converged = true;
+            break;
+        }
+    }
+    if !converged {
         return Err(pdf_violation(
-            "encrypted_pdf",
+            "pdf_limit_exceeded",
             archive_member,
-            "encrypted PDF document cannot be scanned safely",
+            "PDF XRef/ObjStm closure exceeded safe iteration limit",
         ));
     }
-
-    // Sort and deduplicate streams by raw_start before computing non-stream byte ranges.
-    streams.sort_unstable_by_key(|s| (s.raw_start, s.raw_end));
-    streams.dedup_by_key(|s| s.raw_start);
 
     // Scan every non-stream byte range in [pdf_offset, pdf_end) with AllText.
     let mut non_stream_cursor = pdf_offset;
@@ -650,138 +587,43 @@ pub(crate) fn try_inspect_pdf(
         )?;
     }
 
-    // Scan decoded literal/hex/UTF-16 strings and /Filespec filenames in all objects and trailers.
+    // Scan all decoded literal/hex/UTF-16 strings AND check direct/indirect /Filespec filenames.
     for val in &all_values {
         scan_pdf_value_strings(val, archive_member, 0, &mut budget)?;
+        check_filespec_filenames(val, &objects, &ambiguous, archive_member, 0, &mut budget)?;
     }
     for trailer in &trailers {
-        scan_pdf_value_strings(&Pv::Dict(trailer.clone()), archive_member, 0, &mut budget)?;
+        let tv = Pv::Dict(trailer.clone());
+        scan_pdf_value_strings(&tv, archive_member, 0, &mut budget)?;
+        check_filespec_filenames(&tv, &objects, &ambiguous, archive_member, 0, &mut budget)?;
     }
 
-    // Pass 1: decompress /Type /XRef streams (collecting any extra object offsets) and /Type /ObjStm
-    // so compressed indirect objects are scanned and available for stream resolution.
-    let mut extra_xref_offsets: HashSet<usize> = HashSet::new();
-    let mut handled_pass1: HashSet<usize> = HashSet::new();
-    for s in &streams {
-        let obj_type = resolve_name(&objects, s.dict.get("Type"));
-        if !matches!(obj_type, Some("ObjStm" | "XRef")) {
-            continue;
-        }
-        handled_pass1.insert(s.raw_start);
-        let label = join_member(
-            archive_member,
-            &format!("<pdf-{}-{}>", obj_type.unwrap_or("stm"), s.obj_num),
-        );
-        let filters = resolve_filters(&objects, &s.dict, Some(&label))?;
-        let decoded = decode_non_image_stream(
-            &body[s.raw_start..s.raw_end],
-            &filters,
-            &objects,
-            &s.dict,
-            Some(&label),
-            depth,
-            total_decompressed,
-        )?;
-        scan_bytes_in_scope(&decoded, SecretMatchScope::AllText, Some(&label), 0, true)?;
-        if obj_type == Some("XRef") {
-            collect_xref_stream_offsets(
-                &decoded,
-                &s.dict,
-                &objects,
-                (pdf_offset, body.len()),
-                &mut extra_xref_offsets,
-                &mut budget,
-                Some(&label),
-            )?;
-            continue;
-        }
-        let count = resolve_int(&objects, s.dict.get("N"))
-            .and_then(|n| usize::try_from(n).ok())
-            .unwrap_or(0);
-        let first = resolve_int(&objects, s.dict.get("First"))
-            .and_then(|n| usize::try_from(n).ok())
-            .unwrap_or(0);
-        if first <= decoded.len() {
-            let mut lx = Lexer::new(&decoded[..first], 0);
-            let mut pairs = Vec::new();
-            for _ in 0..count {
-                budget.objects += 1;
-                if budget.objects > MAX_PDF_OBJECTS {
-                    return Err(pdf_violation(
-                        "pdf_limit_exceeded",
-                        Some(&label),
-                        "PDF object count limit exceeded inside object stream",
-                    ));
-                }
-                match (lx.next(), lx.next()) {
-                    (Tok::Int(num), Tok::Int(off)) if num >= 0 && off >= 0 => {
-                        pairs.push((num as u64, off as usize));
-                    }
-                    _ => break,
-                }
-            }
-            for (num, off) in pairs {
-                let Some(at) = first.checked_add(off) else {
-                    continue;
-                };
-                if at >= decoded.len() {
-                    continue;
-                }
-                let mut obj_lx = Lexer::new(&decoded, at);
-                if let Some(v) = parse_value(&mut obj_lx, 0, None, &mut budget, Some(&label))? {
-                    scan_pdf_value_strings(&v, Some(&label), 0, &mut budget)?;
-                    all_values.push(v.clone());
-                    objects.entry(num).or_insert(v);
-                }
-            }
-        }
-    }
+    let (embedded_file_objs, non_image_role_objs) =
+        collect_stream_roles(&objects, &all_values, &trailers);
 
-    // Visit any object offsets discovered only via `/Type /XRef` streams.
-    for off in extra_xref_offsets {
-        if parsed_obj_offsets.contains(&off) {
-            continue;
-        }
-        if let Some((obj_num, hdr_end)) = parse_obj_header_at(body, off) {
-            parsed_obj_offsets.insert(off);
-            let before = all_values.len();
-            let _ = parse_object_at(
-                body,
-                obj_num,
-                hdr_end,
-                archive_member,
-                &mut budget,
-                &mut objects,
-                &mut all_values,
-                &mut streams,
-            )?;
-            for v in &all_values[before..] {
-                scan_pdf_value_strings(v, archive_member, 0, &mut budget)?;
-            }
-        }
-    }
-    streams.sort_unstable_by_key(|s| (s.raw_start, s.raw_end));
-    streams.dedup_by_key(|s| s.raw_start);
-
-    // Pass 2: inspect all remaining streams (validating images, decoding non-image streams,
-    // recursively inspecting /EmbeddedFile payloads, and collecting per-stream ToUnicode CMaps).
-    let mut cmaps: HashMap<u64, ToUnicodeMap> = HashMap::new();
-    let mut decoded_content_streams: Vec<(u64, String, Vec<u8>)> = Vec::new();
+    // Pass 2: inspect all remaining streams. Attachment and content/document roles are enforced
+    // BEFORE any image exemption, and conflicting roles fail closed.
+    let mut cmaps: HashMap<ObjId, ToUnicodeMap> = HashMap::new();
+    let mut decoded_streams_by_id: HashMap<ObjId, (String, Vec<u8>)> = HashMap::new();
+    let mut decoded_stream_order: Vec<ObjId> = Vec::new();
 
     for s in &streams {
         if handled_pass1.contains(&s.raw_start) {
             continue;
         }
+        let stream_label = join_member(archive_member, &format!("<pdf-stream-{}>", s.obj_id.0));
         let mut effective_end = s.raw_end;
-        if let Some(len) = resolve_int(&objects, s.dict.get("Length"))
-            && len >= 0
-            && let Ok(len_u) = usize::try_from(len)
+        let length_resolved = resolve_strict(&objects, &ambiguous, s.dict.get("Length"));
+        let length_ambiguous = length_resolved.is_err();
+        if let Ok(Some(Pv::Int(len))) = length_resolved
+            && *len >= 0
+            && let Ok(len_u) = usize::try_from(*len)
             && let Some(declared_end) = s.raw_start.checked_add(len_u)
             && declared_end < s.raw_end
         {
             let slack_label = join_member(
                 archive_member,
-                &format!("<pdf-obj-{}-length-slack>", s.obj_num),
+                &format!("<pdf-obj-{}-length-slack>", s.obj_id.0),
             );
             inspect_trailing_slack(
                 &body[declared_end..s.raw_end],
@@ -796,7 +638,7 @@ pub(crate) fn try_inspect_pdf(
             if gap_end > s.raw_end {
                 let slack_label = join_member(
                     archive_member,
-                    &format!("<pdf-obj-{}-endstream-slack>", s.obj_num),
+                    &format!("<pdf-obj-{}-endstream-slack>", s.obj_id.0),
                 );
                 inspect_trailing_slack(
                     &body[s.raw_end..gap_end],
@@ -808,21 +650,84 @@ pub(crate) fn try_inspect_pdf(
         }
 
         let raw = &body[s.raw_start..effective_end];
-        let stream_label = join_member(archive_member, &format!("<pdf-stream-{}>", s.obj_num));
-        let filters = resolve_filters(&objects, &s.dict, Some(&stream_label))?;
-        let subtype = resolve_name(&objects, s.dict.get("Subtype"));
-        let obj_type = resolve_name(&objects, s.dict.get("Type"));
+        let filters = resolve_filters(&objects, &ambiguous, &s.dict, Some(&stream_label))?;
+        let subtype_strict = resolve_strict(&objects, &ambiguous, s.dict.get("Subtype"));
+        let type_strict = resolve_strict(&objects, &ambiguous, s.dict.get("Type"));
+        let is_image_subtype = matches!(subtype_strict, Ok(Some(Pv::Name(n))) if n == "Image");
+        let is_embedded = embedded_file_objs.contains(&s.obj_id)
+            || matches!(type_strict, Ok(Some(Pv::Name(n))) if n == "EmbeddedFile");
+        let has_non_image_role = non_image_role_objs.contains(&s.obj_id)
+            || matches!(type_strict, Ok(Some(Pv::Name(n))) if matches!(n.as_str(), "Metadata" | "ObjStm" | "XRef"));
 
-        if subtype == Some("Image") {
+        if is_embedded {
+            if depth >= MAX_ARCHIVE_DEPTH {
+                return Err(pdf_violation(
+                    "archive_depth_exceeded",
+                    Some(&stream_label),
+                    "nested PDF embedded file depth limit exceeded",
+                ));
+            }
+            let decoded = decode_non_image_stream(
+                raw,
+                &filters,
+                &objects,
+                &ambiguous,
+                &s.dict,
+                Some(&stream_label),
+                depth,
+                total_decompressed,
+            )?;
+            inspect_payload_bytes(&decoded, Some(&stream_label), depth + 1, total_decompressed)?;
+            if is_image_subtype {
+                return Err(pdf_violation(
+                    "corrupt_pdf_stream",
+                    Some(&stream_label),
+                    "conflicting PDF Image and EmbeddedFile stream roles",
+                ));
+            }
+            continue;
+        }
+
+        if is_image_subtype {
+            if has_non_image_role
+                || length_ambiguous
+                || subtype_strict.is_err()
+                || type_strict.is_err()
+            {
+                let decoded = decode_non_image_stream(
+                    raw,
+                    &filters,
+                    &objects,
+                    &ambiguous,
+                    &s.dict,
+                    Some(&stream_label),
+                    depth,
+                    total_decompressed,
+                )?;
+                scan_bytes_in_scope(
+                    &decoded,
+                    SecretMatchScope::AllText,
+                    Some(&stream_label),
+                    0,
+                    true,
+                )?;
+                return Err(pdf_violation(
+                    "corrupt_pdf_stream",
+                    Some(&stream_label),
+                    "conflicting or ambiguous PDF image stream role/metadata",
+                ));
+            }
             inspect_image_stream(
                 raw,
                 s.raw_start,
                 &filters,
                 &objects,
+                &ambiguous,
                 &s.dict,
                 Some(&stream_label),
                 depth,
                 total_decompressed,
+                &mut budget,
             )?;
             continue;
         }
@@ -831,24 +736,12 @@ pub(crate) fn try_inspect_pdf(
             raw,
             &filters,
             &objects,
+            &ambiguous,
             &s.dict,
             Some(&stream_label),
             depth,
             total_decompressed,
         )?;
-
-        if obj_type == Some("EmbeddedFile") {
-            if depth >= MAX_ARCHIVE_DEPTH {
-                return Err(pdf_violation(
-                    "archive_depth_exceeded",
-                    Some(&stream_label),
-                    "nested PDF embedded file depth limit exceeded",
-                ));
-            }
-            inspect_payload_bytes(&decoded, Some(&stream_label), depth + 1, total_decompressed)?;
-            continue;
-        }
-
         scan_bytes_in_scope(
             &decoded,
             SecretMatchScope::AllText,
@@ -857,26 +750,62 @@ pub(crate) fn try_inspect_pdf(
             true,
         )?;
         if let Some(map) = parse_tounicode_cmap(&decoded, &mut budget, Some(&stream_label))? {
-            cmaps.insert(s.obj_num, map);
-        } else if obj_type != Some("Metadata") {
-            decoded_content_streams.push((s.obj_num, stream_label, decoded));
+            cmaps.insert(s.obj_id, map);
+        } else if !matches!(type_strict, Ok(Some(Pv::Name(n))) if n == "Metadata") {
+            budget.charge_retained(decoded.len(), Some(&stream_label))?;
+            decoded_stream_order.push(s.obj_id);
+            decoded_streams_by_id.insert(s.obj_id, (stream_label, decoded));
         }
     }
 
-    let (stream_fonts, fallback_fonts) = build_font_cmap_index(
+    // Extract and scan ordered Page `/Contents` arrays (preserving active font and text state
+    // across stream boundaries), then scan any remaining Form/unreferenced content streams.
+    let plan = build_content_scan_plan(
         &objects,
         &all_values,
-        streams.iter().map(|s| (s.obj_num, &s.dict)),
-    );
-    for (obj_num, label, data) in &decoded_content_streams {
-        scan_content_stream_text(
-            data,
-            stream_fonts.get(obj_num),
-            &fallback_fonts,
-            &cmaps,
-            Some(label),
-            &mut budget,
-        )?;
+        streams.iter().map(|s| (s.obj_id, &s.dict)),
+        archive_member,
+    )?;
+    let mut visited_content: HashSet<ObjId> = HashSet::new();
+    for page in &plan.pages {
+        let mut seq: Vec<&[u8]> = Vec::new();
+        let mut label: Option<&str> = archive_member;
+        for &sid in &page.stream_ids {
+            if let Some((lbl, data)) = decoded_streams_by_id.get(&sid) {
+                visited_content.insert(sid);
+                if seq.is_empty() {
+                    label = Some(lbl.as_str());
+                }
+                seq.push(data.as_slice());
+            }
+        }
+        if !seq.is_empty() {
+            scan_content_stream_sequence(
+                &seq,
+                Some(&page.fonts),
+                &plan.fallback_fonts,
+                &cmaps,
+                label,
+                total_decompressed,
+                &mut budget,
+            )?;
+        }
+    }
+    for sid in decoded_stream_order {
+        if visited_content.contains(&sid) {
+            continue;
+        }
+        if let Some((lbl, data)) = decoded_streams_by_id.get(&sid) {
+            scan_content_stream_sequence(
+                &[data.as_slice()],
+                plan.stream_fonts.get(&sid),
+                &plan.fallback_fonts,
+                &cmaps,
+                Some(lbl.as_str()),
+                total_decompressed,
+                &mut budget,
+            )?;
+        }
     }
 
     if pdf_end < bytes.len() {

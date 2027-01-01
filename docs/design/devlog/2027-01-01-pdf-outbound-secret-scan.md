@@ -2,40 +2,56 @@
 
 ## Goal
 
-Eliminate false-positive `outbound_upload_secret_blocked` (`query-secret-param`, etc.) refusals on benign PDFs containing compressed binary image streams (`/Subtype /Image`, `/Filter /FlateDecode`, `/DCTDecode`, `/JPXDecode`, `/CCITTFaxDecode`, `/RunLengthDecode`, `/LZWDecode`), while preserving and strengthening outbound secret detection across PDF text, link URIs/annotations, metadata, object streams, embedded files, and adversarial/malformed PDFs.
+Eliminate false-positive `outbound_upload_secret_blocked` (`query-secret-param`, etc.) refusals on benign PDFs containing compressed binary image streams (`/Subtype /Image`, `/Filter /FlateDecode`, `/DCTDecode`, `/CCITTFaxDecode`, `/RunLengthDecode`, `/LZWDecode`), while preserving and strengthening outbound secret detection across PDF text, link URIs/annotations, metadata, object streams, embedded files, and adversarial/malformed PDFs.
 
 ## Baseline & Audit Evidence
 
 - Baseline commit: `6d2304fbcf` (`origin/goat2`, 2027-01-01).
 - Reported (#8264, 2027-01-01): 2 of 9 benign PDFs (17.7 MB, 4.2 MB) failed `attachment.deliver` with `outbound_upload_secret_blocked` (`query-secret-param`) at byte offsets inside `/Subtype /Image` `/Filter /FlateDecode` compressed stream payloads; all extracted text and link URIs had zero secret parameters.
-- Inferred from reading code (`crates/goat2-host-secrets/src/outbound_upload_guard.rs:479-555`, `crates/goat2-host-secrets/src/outbound_upload_archive.rs:753-822`): PDFs fell through to raw-byte `SecretMatchScope::AllText` chunk scanning, which ran `query-secret-param` (`packages/secret-redaction/rules.json:61-71`) over high-entropy compressed image stream bytes AND did not decompress `FlateDecode` page content streams, `/ObjStm`, or `/EmbeddedFile` payloads.
-- Pre-build A-Gate audit (`gpt-6.1-terra`, 2 rounds):
-  - Round 1 highlighted: avoid pulling `goat2-host-kit` transitive deps (`rusqlite`/`axum`), drop best-effort `pdf_text::extract` silent truncation, narrow reduced-scope scanning strictly to structurally validated compressed `/Subtype /Image` streams, define a single explicit dispatch/byte-coverage invariant, and verify against real PDF fixtures.
-  - Round 2 required: fail closed on unsupported image filters unless genuinely decoded and inspected under unified limits, state the exact extraction/fail-closed contract without claiming zero blind spots, document the `HighConfidenceOnly` policy boundary on validated image payloads, and prove dispatch/coverage invariants with real and adversarial fixtures.
+- Root cause (`crates/goat2-host-secrets/src/outbound_upload_guard.rs`, `crates/goat2-host-secrets/src/outbound_upload_archive.rs`): PDFs fell through to raw-byte `SecretMatchScope::AllText` chunk scanning, running `query-secret-param` over high-entropy compressed image bytes while not decompressing `FlateDecode` page content streams, `/ObjStm`, or `/EmbeddedFile` payloads.
+- Pre-build A-Gate audit (`gpt-6.1-terra`, 2 rounds): required avoiding `goat2-host-kit` transitive deps, dropping best-effort `pdf_text::extract` truncation, narrowing reduced-scope scanning strictly to structurally validated compressed `/Subtype /Image` streams, explicit dispatch/coverage invariants, and real PDF fixture verification.
+- C-Gate Security Review R1 (`gpt-6.3-astra`, `REQUEST_CHANGES` on `f92cd7bd2b`): surfaced 7 P1s + 1 P2, all closed in the follow-up commit:
+  1. Resolve `/EF`, `/Contents`, `/Metadata`, `/ToUnicode`, `/JS`, `/OpenAction`, `/AA` roles before image exemption and fail closed on conflicts; resolve indirect `/Filespec` filenames (`/F`, `/UF`, `/DOS`, `/Mac`, `/Unix`).
+  2. Retain a whole-file `HighConfidenceOnly` pass over all raw PDF bytes plus `HighConfidenceOnly` scans on every intermediate filter stage.
+  3. Generation-aware `ObjId = (u64, u16)` + ambiguity tracking across revisions, unresolved `/Filter` fail-closed, and bounded fixpoint closure loop over classic `xref`, `/Type /XRef`, and `/Type /ObjStm`.
+  4. Genuine bounded JPEG decoding via `zune-jpeg` (`0.5.15`, already in `Cargo.lock`) in strict mode; remove marker-only `/JPXDecode` exemption and keep full `AllText` scope for `/JPXDecode`.
+  5. Bound CMap destination length (`64 B`), font fanout (`8`), retained memory (`64 MiB`), and expanded text bytes; reject duplicate/overlapping/out-of-range `/ObjStm` offsets.
+  6. Require strict forward progress and charge `PdfBudget` in CCITT G4/G3 decoding; avoid reference-row scans in horizontal mode.
+  7. Preserve ordered Page `/Contents` arrays (`active_font` + text buffers across stream boundaries) and extract/scan `/ActualText`/`/Alt`/`/E` + string operands.
+  8. Unify on-disk header probe (`1032 B`) and 128 MiB cap across byte and file entry points.
 
 ## Decisions
 
-1. **Pure scanner accuracy (no one-time human override in this PR)**: Fixing structural PDF scanning eliminates the #8264 false positives directly (including on mobile where users cannot easily bypass or move files manually) without widening the outbound exfiltration attack surface or introducing cross-layer override contracts/UI.
-2. **Zero new crate dependencies**: Implement structural PDF inspection in `crates/goat2-host-secrets/src/outbound_upload_pdf.rs` and `crates/goat2-host-secrets/src/outbound_upload_pdf_image.rs` using the crate's existing `flate2 = "1"` dependency (no `Cargo.toml` / `Cargo.lock` changes).
-3. **Explicit security contract & policy boundary**:
-   - **Full `AllText` coverage**: All non-stream PDF bytes (headers, comments, dictionaries, `/Info`, `/Annots`, `/URI`, `/A`, `/JS`, xref, trailers, gaps, incremental revisions), all decoded PDF literal/hex/UTF-16 strings (including inside `/ObjStm`), all decompressed non-image streams (page `/Contents`, `/Subtype /Form`, `/Type /Metadata` XMP, `/ToUnicode`, unlabelled streams), and extracted text from `Tj`/`TJ`/`'`/`"` operators (with kerning-split reconstruction and `/ToUnicode` CMap `beginbfchar`/`beginbfrange` decoding).
-   - **Recursive container coverage**: Leading bytes before `%PDF-`, trailing bytes after the last `%%EOF`, non-whitespace stream slack bytes, and decompressed `/Type /EmbeddedFile` payloads go through `inspect_payload_bytes` under shared `depth` (`MAX_ARCHIVE_DEPTH = 5`) and `total_decompressed` (`MAX_ARCHIVE_TOTAL_BYTES = 512 MiB`) budgets; `/Filespec` filenames undergo `check_outbound_upload_filename`.
-   - **Narrowed `HighConfidenceOnly` exemption (matches compiled-binary / APK Signing Block policy)**: Strictly limited to structurally validated compressed `/Subtype /Image` streams (`FlateDecode` with streaming RFC 1950 zlib + Adler-32 + exact `height * row_bytes` + PNG/TIFF predictor reversal, `DCTDecode` JPEG with `SOF` dimension match + `COM`/`APPn` `AllText` scan + `SOS..EOI`, `JPXDecode` JP2/J2K with `ihdr`/`SIZ` dimension match + metadata box `AllText` scan, `CCITTFaxDecode` G4/G3 1D decoded scanline verification, `RunLengthDecode`, `LZWDecode`). Validated images still enforce PEM private keys, Pen identity keys, registered live host secrets, JWTs, prefixed provider tokens, and offset-0 embedded-container checks. Uncompressed `/Subtype /Image` streams and any malformed/dimension-mismatched/corrupt image streams are never exempted.
-   - **Fail-closed boundaries**: Encrypted PDFs (`/Encrypt`, `/Crypt`), unterminated or corrupt compressed streams, unsupported filters (e.g. `/JBIG2Decode`, unknown filters), and any budget overrun (`>128 MiB` file, object/stream/nesting/filter-stage/work/decompressed-byte/ratio caps) fail closed.
-   - **Known non-goals**: OCR of secrets rasterized into image pixels and arbitrary custom glyph fonts lacking `/ToUnicode` CMaps are out of scope.
+1. **Pure scanner accuracy (no one-time human override in this PR)**: Eliminates `#8264` false positives directly (including on mobile) without widening the outbound exfiltration attack surface or adding cross-layer override UI/contracts.
+2. **Reuse lockfile codecs only**: Implemented structural PDF inspection across 6 cohesive modules (`outbound_upload_pdf.rs`, `outbound_upload_pdf_syntax.rs`, `outbound_upload_pdf_text.rs`, `outbound_upload_pdf_filters.rs`, `outbound_upload_pdf_image.rs`, `outbound_upload_pdf_ccitt.rs`) using existing workspace crates `flate2 = "1"` and `zune-jpeg = "0.5"` (already in `Cargo.lock`, +1 dependency edge, 0 new external crates).
+3. **Explicit security contract**:
+   - **Whole-file + intermediate `HighConfidenceOnly` floor**: Every raw PDF byte and every intermediate filter stage undergoes `HighConfidenceOnly` (PEM keys, Pen identity keys, registered live host secrets, JWTs, prefixed provider tokens).
+   - **Full `AllText` coverage**: All non-stream PDF bytes, all decoded literal/hex/UTF-16 strings (including inside `/ObjStm`), all decompressed non-image streams, `/ActualText` marked-content properties, ordered Page `/Contents` text (`Tj`/`TJ`/`'`/`"` with per-font `/ToUnicode` CMaps), and `/JPXDecode` streams.
+   - **Recursive container coverage**: Leading prefix bytes, trailing bytes after `%%EOF`, non-whitespace stream slack, and `/EF` / `/EmbeddedFile` payloads go through `inspect_payload_bytes` under shared depth (`5`) and decompression (`512 MiB`) budgets.
+   - **Narrowed `HighConfidenceOnly` exemption**: Strictly limited to genuinely decoded compressed `/Subtype /Image` streams (`FlateDecode`, `DCTDecode` via `zune-jpeg`, `CCITTFaxDecode`, `RunLengthDecode`, `LZWDecode`) with no role conflicts or ambiguous metadata; JPEG `COM`/`APPn`/reserved segments and ICC text tags still undergo `AllText`.
+   - **Fail-closed boundaries**: Encrypted PDFs (`/Encrypt`, `/Crypt`), unresolved/ambiguous `/Filter`, role conflicts, corrupt/unterminated streams, unsupported filters (`/JBIG2Decode`), and all budget overruns fail closed.
+   - **Known non-goals**: OCR of secrets rasterized into image pixels and custom glyph fonts lacking `/ToUnicode` CMaps are out of scope.
 
 ## Active Branches/SHAs
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat/11fadcbe` | W3 (`#8264`) | PDF outbound secret scanner + regression tests | pending commits |
+| `goat/11fadcbe` | W3 (`#8264`) | Initial structural PDF scanner (R1 reviewed) | `f92cd7bd2b` (2027-01-01) |
+| `goat/11fadcbe` | W3 (`#8264`) | R1 P1/P2 security hardening + `zune-jpeg` | pending commit |
 
 ## Verification Proofs
 
-- Pending Phase B red-first and Phase C full verification.
+- Red-first reproduction on unmodified `6d2304fbcf`: `cargo test --locked -p goat2-host-secrets --lib red_first_pdf_8264_repro` -> FAILED with `outbound_upload_secret_blocked` (`query-secret-param`) at byte offset 272 inside `/Subtype /Image` `/Filter /FlateDecode`.
+- Green verification on R1-hardened working tree:
+  - `cargo fmt --check` -> exit 0
+  - `cargo clippy --locked -p goat2-host-secrets --all-targets -- -D warnings` -> exit 0 (0 warnings)
+  - `cargo test --locked -p goat2-host-secrets --lib` -> exit 0 (395 passed, 0 failed; includes 5 benign real repo PDF fixtures passing + `encrypted.pdf` blocking + all R1 P1/P2 regression vectors)
+  - `node scripts/check-discipline.ts` -> exit 0 (`discipline: 0 finding(s)`)
+  - `python3 scripts/check-layers.py --manifests` -> exit 0 (`80 crates, 0 without a layer, 0 layer violations`)
+  - `node scripts/check-ratchets.ts` -> exit 0 (all ratchets pass)
+- `NOT RUN:` full workspace `cargo test --workspace`, repo-wide `vp check` / `vp run -r test` (per Stage 1 lane rules; covered by Stage 2/3 CI train).
 
 ## Open Gaps
 
-1. Implement red-first regression tests and structural PDF scanner (`outbound_upload_pdf.rs`, `outbound_upload_pdf_image.rs`).
-2. Run targeted `cargo test`, `clippy`, `fmt`, `check-discipline.ts`, `check-ratchets`, and real-PDF fixture verification.
-3. Run independent C-Gate security review on exact head SHA and open PR against `goat2` with `Fixes #8264`.
+1. Complete independent C-Gate Security Review R2 on the exact R1-hardened head SHA.
+2. Open PR against `goat2` with `Fixes #8264` and `ui-screenshot-waived`, watch Stage 1 CI to green, and report `READY_TO_MERGE`.
