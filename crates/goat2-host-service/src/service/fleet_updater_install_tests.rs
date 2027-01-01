@@ -1589,13 +1589,23 @@ async fn a_slow_update_is_reported_inside_the_apply_limit() {
     m.record(&[agy.parent().unwrap()]);
     let live = backend(&m).await;
     let rows = rows(&live).await;
-    let result = super::entries::execute_runtime_apply_with_timeout(
-        &live,
-        &local(),
-        entry(&rows, "agy"),
-        Duration::from_secs(10),
-    )
-    .await;
+    let (target, row) = (local(), entry(&rows, "agy"));
+    // Less than the wait for an installer, so that this limit ends the wait.
+    let limit = Duration::from_secs(120);
+    let apply = super::entries::execute_runtime_apply_with_timeout(&live, &target, row, limit);
+    // When the installer runs, the clock jumps to the limit. What comes before it may take its time on a slow machine.
+    let installing = async {
+        for _ in 0..2000 {
+            if m.log().contains("agy update") {
+                break;
+            }
+            // discipline-allow: test-fixed-sleep bounded poll for the line that the fake installer writes
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tokio::time::pause();
+    };
+    let (result, ()) = tokio::join!(apply, installing);
+    tokio::time::resume();
     let error = result.error.unwrap_or_default();
     assert!(error.contains("still running"), "{error}");
     std::fs::write(gate, "").unwrap();
