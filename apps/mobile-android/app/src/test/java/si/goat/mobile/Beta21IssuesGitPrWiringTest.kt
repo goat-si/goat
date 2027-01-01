@@ -198,8 +198,9 @@ class Beta21IssuesGitPrWiringTest {
         val nav = navigator()
         val route = GoatRoute.IssueDetail(ENV, "proj-goat", "github.com", "goat-si/goat", 12)
         nav.push(route)
+        mount(nav, { nav.registry.Content(route) }) { type(IssuesStrings.commentPlaceholder(Locale.ENGLISH), "On it") }
+        // Back closed the page before the comment was sent.
         mount(nav, { nav.registry.Content(route) }) {
-            type(IssuesStrings.commentPlaceholder(Locale.ENGLISH), "On it")
             click(IssuesStrings.postComment(Locale.ENGLISH))
             click(IssuesStrings.closeIssue(Locale.ENGLISH))
             val writes = sent("issue_write").map { it.getJSONObject("input") }.filter { it.getString("kind") != "capabilities" }

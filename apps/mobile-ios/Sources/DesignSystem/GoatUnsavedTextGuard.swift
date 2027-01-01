@@ -4,6 +4,18 @@ extension String {
     var isBlank: Bool { allSatisfy(\.isWhitespace) }
 }
 
+/// Words typed into a comment box and not sent. Back or a link can close the page, so they wait here for its next visit, until the app
+/// ends. Empty while they are being sent: a page left in that moment must not offer a comment that was posted.
+@MainActor
+enum UnsentText {
+    private static var texts: [String: String] = [:]
+
+    static subscript(key: String) -> String {
+        get { texts[key] ?? "" }
+        set { texts[key] = newValue.isBlank ? nil : newValue }
+    }
+}
+
 extension View {
     /// For a sheet with text that is not saved: a swipe does not close it, and its Cancel or Close button sets `asksToDiscard` first.
     func goatKeepsUnsavedText(_ hasUnsavedText: Bool, asksToDiscard: Binding<Bool>, onDiscard: @escaping () -> Void) -> some View {

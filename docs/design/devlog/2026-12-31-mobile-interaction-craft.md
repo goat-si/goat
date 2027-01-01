@@ -317,3 +317,14 @@ Stacked on `34e1b2bd8fa`. Android only.
 - Tests: 4,560 unit (22 skipped), no failures. 557 Compose with the four known failures. Both ran after the fixes from the review.
 - The translations were written by a model. No native speaker has read them.
 - NOT RUN: TalkBack, an Android emulator or device. The key panel of Live Voice was not rendered in Korean.
+## Comments that were lost on Back (K7), and audit follow-ups
+Stacked on `b65223be92f`. The expanded audit listed this P0 and no pull request had fixed it.
+- **Comment boxes, iOS and Android:** the comment on an issue and the reply in a pull request discussion were gone after Back. They wait now in memory
+  (`UnsentText`) for the next visit of the same issue or discussion, until the app ends. No question is asked. It also covers a link that replaces the
+  page. While a comment is sent nothing is kept, so a page left in that moment does not offer a posted comment again. When sending fails after the page
+  was left, iOS keeps the words and Android does not.
+- **Android:** the error in the New folder dialog is translated (design audit P2 on `b65223be92f`).
+- **Android:** the audit's other P2 was in `PhotoAttachmentDraftStrip`. Nothing called it, so it is deleted with its tile and two strings.
+- Three tests cover the comment boxes, on both platforms. They fail when nothing is kept. The iOS reply box has no test, because its text lives in the view.
+- Open, P0: an app link that opens over a form still closes it without a question (N2). It changes the navigator of both apps and gets its own
+  pull request.

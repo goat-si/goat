@@ -279,7 +279,10 @@ public final class ForgeIssueDetailViewModel {
     public private(set) var errorMessage: String?
     public private(set) var actionErrorMessage: String?
 
-    public var draftComment: String = ""
+    public var draftComment: String = "" {
+        didSet { UnsentText[commentKey] = draftComment }
+    }
+    private var commentKey: String { "issue:\(environmentID):\(issueRef.host)/\(issueRef.repository)#\(issueRef.number)" }
 
     public private(set) var editCandidates: ForgeIssueWriteCandidates?
     private var editCandidatesGeneration: UInt64 = 0
@@ -301,6 +304,7 @@ public final class ForgeIssueDetailViewModel {
         self.issueRef = issueRef
         self.threadID = threadID
         self.client = client
+        draftComment = UnsentText[commentKey]
     }
 
     public var oldestLoadedCommentPage: Int? { commentPages.first?.page }
@@ -429,6 +433,7 @@ public final class ForgeIssueDetailViewModel {
         guard !body.isEmpty, let caps = capabilities, caps.comment, !isSubmitting else { return false }
         isSubmitting = true
         actionErrorMessage = nil
+        UnsentText[commentKey] = ""
         defer { isSubmitting = false }
         do {
             try await client.commentOnForgeIssue(
@@ -444,6 +449,7 @@ public final class ForgeIssueDetailViewModel {
             return true
         } catch {
             actionErrorMessage = error.localizedDescription
+            UnsentText[commentKey] = draftComment
             return false
         }
     }

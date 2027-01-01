@@ -578,7 +578,7 @@ fun FilesBrowserScreen(
                     )
                     if (newFolderError != null) {
                         Text(
-                            text = newFolderError.orEmpty(),
+                            text = tr.message(newFolderError.orEmpty()),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.danger,
                         )

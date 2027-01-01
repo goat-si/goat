@@ -153,10 +153,13 @@ class PullRequestActivityStateHoldersTest {
         assertEquals(2, holder.uiState.value.comments.size)
         assertEquals("cursor-1", holder.uiState.value.nextCursor)
 
+        fun replyOnNextVisit() = PullRequestDiscussionStateHolder(target6537, "thread-6537-1", client, backgroundScope, dispatcher).uiState.value.replyBody
         holder.updateReplyBody("Looks good now!")
+        assertEquals("Looks good now!", replyOnNextVisit())
         holder.postReply()
         runCurrent()
         assertEquals("", holder.uiState.value.replyBody)
+        assertEquals("", replyOnNextVisit())
         assertEquals("Reply posted.", holder.uiState.value.notice)
         assertEquals(3, holder.uiState.value.comments.size)
 

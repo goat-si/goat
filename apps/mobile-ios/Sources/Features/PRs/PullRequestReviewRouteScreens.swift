@@ -584,8 +584,12 @@ public struct PullRequestDiscussionRouteScreenView: View {
             }
         }
         .task { await loadDiscussion() }
+        .onAppear { if replyBody.isEmpty { replyBody = UnsentText[replyKey] } }
+        .onChange(of: replyBody) { _, next in if !isBusy { UnsentText[replyKey] = next } }
         .onChange(of: coordinator.refreshNonce(for: params.target)) { _, _ in Task { await loadDiscussion() } }
     }
+
+    private var replyKey: String { "pull-request:\(params.target.storageKey):\(params.discussionId)" }
 
     private var replyBar: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -633,11 +637,15 @@ public struct PullRequestDiscussionRouteScreenView: View {
         guard !isBusy, let thread = threadRecord?.thread else { return }
         let submitted = replyBody; guard !submitted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         isBusy = true; errorMessage = nil; noticeMessage = nil; defer { isBusy = false }
+        UnsentText[replyKey] = ""
         do {
             extraComments.append(try await coordinator.client.replyToPullRequestThread(target: params.target, threadID: thread.id, body: submitted))
             if replyBody == submitted { replyBody = ""; completions.clear() }
             noticeMessage = ReviewDiscussionRules.replyPosted; coordinator.bumpRefresh(for: params.target)
-        } catch { errorMessage = ReviewAndDecisionsFormatting.actionErrorMessage(error, fallback: ReviewDiscussionRules.actionFailureFallback) }
+        } catch {
+            UnsentText[replyKey] = submitted
+            errorMessage = ReviewAndDecisionsFormatting.actionErrorMessage(error, fallback: ReviewDiscussionRules.actionFailureFallback)
+        }
     }
 
     private func toggleResolved() async {

@@ -30,8 +30,6 @@
     <string name="label_dismiss_suggestions">Ignorer les suggestions</string>
     <string name="label_opens_agent">Ouvre le fil de cet agent</string>
     <string name="label_use_suggestion">Utiliser la suggestion : %1$s</string>
-    <string name="label_photos_of">%1$d / %2$d photos</string>
-    <string name="label_preview_file">Aperçu de %1$s, %2$s</string>
     <string name="label_copy_prompt">Copier le prompt</string>
     <string name="label_subagents">%1$d sous-agents</string>
     <string name="label_voice_provider">Fournisseur vocal avec votre clé</string>

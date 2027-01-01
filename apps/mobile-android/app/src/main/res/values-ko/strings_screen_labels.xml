@@ -30,8 +30,6 @@
     <string name="label_dismiss_suggestions">제안 닫기</string>
     <string name="label_opens_agent">이 에이전트의 스레드를 엽니다</string>
     <string name="label_use_suggestion">제안 사용: %1$s</string>
-    <string name="label_photos_of">사진 %1$d / %2$d</string>
-    <string name="label_preview_file">%1$s, %2$s 미리보기</string>
     <string name="label_copy_prompt">프롬프트 복사</string>
     <string name="label_subagents">서브에이전트 %1$d개</string>
     <string name="label_voice_provider">내 키로 쓰는 음성 제공자</string>

@@ -286,6 +286,20 @@ final class Build21NotesPrsIssuesTests: XCTestCase {
         await detailVM.loadAll()
         XCTAssertTrue(detailVM.detail?.bodyTruncated == true)
 
+        // A comment that was not sent waits for the next visit of its issue, and only there. A sent one does not come back.
+        detailVM.draftComment = "On it"
+        func nextVisit(_ number: Int) -> ForgeIssueDetailViewModel {
+            ForgeIssueDetailViewModel(
+                environmentID: Self.hubEnvID, cwd: "/Users/dev/goat",
+                issueRef: ForgeIssueRef(host: "github.com", repository: "goat-si/goat", number: number), client: client
+            )
+        }
+        XCTAssertEqual(nextVisit(900).draftComment, "On it")
+        XCTAssertEqual(nextVisit(902).draftComment, "")
+        let posted = await detailVM.postComment()
+        XCTAssertTrue(posted)
+        XCTAssertEqual(nextVisit(900).draftComment, "")
+
         // Updating title while passing a body must strip `body` so truncated content is NEVER destroyed.
         let updated = await detailVM.update(title: "Renamed long issue", body: "Truncated prefix...")
         XCTAssertTrue(updated)

@@ -30,8 +30,6 @@
     <string name="label_dismiss_suggestions">Dismiss suggestions</string>
     <string name="label_opens_agent">Opens this agent’s thread</string>
     <string name="label_use_suggestion">Use suggestion: %1$s</string>
-    <string name="label_photos_of">%1$d / %2$d photos</string>
-    <string name="label_preview_file">Preview %1$s, %2$s</string>
     <string name="label_copy_prompt">Copy prompt</string>
     <string name="label_subagents">%1$d subagents</string>
     <string name="label_voice_provider">BYOK Voice Provider</string>

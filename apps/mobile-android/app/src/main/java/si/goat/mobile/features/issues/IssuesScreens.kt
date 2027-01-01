@@ -1,6 +1,7 @@
 package si.goat.mobile.features.issues
 
 import androidx.compose.ui.platform.LocalContext
+import si.goat.mobile.designsystem.components.UnsentText
 import si.goat.mobile.features.richcontent.RichContentWebLinks
 import androidx.activity.compose.BackHandler
 import si.goat.mobile.designsystem.l10n.appCopy
@@ -364,6 +365,7 @@ private fun IssueRowCard(
 @Composable
 internal fun IssueDetailScreen(
     viewModel: IssuesViewModel,
+    commentKey: String,
     onRetry: () -> Unit,
     onNavigateBack: () -> Unit,
     modifier: Modifier = Modifier,
@@ -371,7 +373,8 @@ internal fun IssueDetailScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val locale = currentIssuesLocale()
     val colors = GoatTheme.colors
-    var commentDraft by rememberSaveable { mutableStateOf("") }
+    var commentDraft by rememberSaveable { mutableStateOf(UnsentText[commentKey]) }
+    LaunchedEffect(commentDraft, state.isSubmittingWrite) { UnsentText[commentKey] = if (state.isSubmittingWrite) "" else commentDraft }
     val detail = state.selectedDetail
 
     state.editor?.let { IssueEditSheet(it, state.isSubmittingWrite, locale, viewModel) }

@@ -1,6 +1,7 @@
 package si.goat.mobile.features.prs.activity
 
 import java.util.concurrent.atomic.AtomicLong
+import si.goat.mobile.designsystem.components.UnsentText
 import si.goat.mobile.features.prs.data.PullRequestRefreshSignals
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -64,7 +65,8 @@ class PullRequestDiscussionStateHolder(
     private val scope: CoroutineScope,
     private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
 ) {
-    private val _uiState = MutableStateFlow(PullRequestDiscussionUiState())
+    private val replyKey = "pull-request:${target.environmentId}:${target.host}/${target.repository}#${target.number}:$discussionId"
+    private val _uiState = MutableStateFlow(PullRequestDiscussionUiState(replyBody = UnsentText[replyKey]))
     val uiState: StateFlow<PullRequestDiscussionUiState> = _uiState.asStateFlow()
 
     private var extraComments: List<PullRequestThreadComment> = emptyList()
@@ -157,6 +159,7 @@ class PullRequestDiscussionStateHolder(
 
     fun updateReplyBody(text: String) {
         _uiState.update { it.copy(replyBody = text.take(65536)) }
+        UnsentText[replyKey] = _uiState.value.replyBody
     }
 
     fun markExtraEditedIfNeeded(commentId: String) {
@@ -182,6 +185,7 @@ class PullRequestDiscussionStateHolder(
         val submitted = state.replyBody
         if (!state.permissions.canReply || submitted.isBlank()) return
         runOperation {
+            UnsentText[replyKey] = ""
             val result = coreClient.replyToPullRequestThread(target.ref, thread.id, submitted)
             if (result is CoreValueResult.Success) {
                 _uiState.update { current ->
@@ -193,6 +197,7 @@ class PullRequestDiscussionStateHolder(
                 PullRequestRefreshSignals.changed(target)
                 refreshActivityInternal()
             }
+            UnsentText[replyKey] = _uiState.value.replyBody
             result
         }
     }
