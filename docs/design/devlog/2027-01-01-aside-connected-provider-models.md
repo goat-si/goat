@@ -38,12 +38,38 @@ Three machines, three causes. Names, counts and ages were read, never a key, a f
 - An entry a week older than the newest one is not used. A turn refreshes only its own provider, so a shorter time would hide a
   provider that is merely idle.
 - Which account: the one the CLI names as current, for the models too. `aside account use` can choose another one than the app.
+  A running bridge asks again when the account of the app changes, not after `aside account use`.
 - GOAT does not switch accounts by itself, because another Aside account is another browser with its own sign-ins. Settings has
   one button per signed-in account. The plan label and the messages name the account in use.
 - The picker shows the reason above the models, with a way to the provider's settings. The messages are translated.
 
 ## Verification
-VERIFICATION_PLACEHOLDER
+Live:
+
+- Windows B, the real account, with the built bridge alone and no GOAT setting changed. Without a choice: `u0`, signed out, another
+  account signed in, 2 models. With `u1`: Claude Opus 5.6, Sonnet 5.6, Haiku 5.5 and Fable 5.2, and a turn on Sonnet 5.6 answered.
+- Windows A, throwaway host with its own data folder, the real Aside CLI with Aside closed, and account files made to look like those
+  of Windows B, with the lists of Aside's public catalog: the picker shows the four Claude models and why Aside could not be checked.
+- Windows A, the same with a stand-in CLI: `u0` is signed out, one click on the button of `u1` makes the provider ready, and the picker
+  shows Claude Code, ChatGPT and Aside Free.
+- Mac, the real account `u0`, with the bridge alone, built at `436d55405b`: 23 custom provider models, 11 ChatGPT models and the 2 of
+  Aside Free. `u1` and `u2` are signed out and gave only the 2 of Aside. A turn on ChatGPT's GPT-6 Luna FAILED, because Aside's
+  ChatGPT sign-in had expired, and the bridge said so. A turn on `aside/instant` answered.
+
+Tests: `connected_tests.rs` runs on every OS and failed before the change, with no model of either subscription and the models of a
+disconnected provider. The late reply, the account and the "not set up" state are in `usage_and_access.rs` (Unix only, as GOAT
+runs no script as the CLI on Windows). On Windows `cargo test` and clippy for `goat2-aside-acp` pass. In `goat2-engine-acp`
+one test fails on Windows A because it expects no Antigravity CLI on the machine.
+
+Two web tests fail on Windows with and without this change: "imports a lazy domain's strings and the whole English catalog only
+through the group modules" (`catalogGroups.test.ts`) and "install: start, progress through v1's phases, the probe reports the CLI"
+(`hostProviderPort.test.ts`).
+
+The first review found that a late usage reply lost the account Aside had named, so the models of a signed-out account could show,
+and that the account's metadata could carry a browser profile name. Both are fixed.
+
+- NOT RUN: an answered turn on a ChatGPT model (it needs a new ChatGPT sign-in in Aside), the picker itself on a real account (Mac and
+  Windows B ran the bridge alone), a provider with an API key, and a real account switch in GOAT on Windows B (the person decides).
 
 ## Known limits
 - A provider whose mark is only its cache entry can stay listed after a disconnect, for a week after Aside last refreshed another
