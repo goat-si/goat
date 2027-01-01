@@ -22,7 +22,8 @@ something else by the time the mouse was pressed. Base: `bccea66027`.
   two after the last one.
 - When the target would leave its place, the script looks again on every frame until it stays. A click with `timeoutMs`
   waits until that is used up, others about three seconds at most and at most half of the time that is left. Then the
-  input is refused as `field_mismatch`, and nothing is pressed.
+  input is refused as `field_mismatch`, or as `expired` when the request itself has a second left, and nothing is pressed.
+  After an earlier try that scrolled, the outcome of such a refusal is unknown.
 - An animation that has not begun 250 ms after the script first saw it is left out. A frame of another site that is out of view begins none.
 - From the scroll on, an input does what it did before. Nothing is added between the scroll and the press, because pages
   react to a scroll. A drag scrolls to its two ends one after the other, so neither end is waited for. A hover is not
@@ -37,8 +38,9 @@ something else by the time the mouse was pressed. Base: `bccea66027`.
 - The script reads what each element says itself when the wait begins and again at its end. An element that stayed and
   says something else counts. Those that came or went are compared by the innermost box around them that stayed, and
   count when words went there and others came. So a list whose rows are filled again with one more at the top counts,
-  and one that only got longer or shorter does not. Scripts, styles and the title never do. Outside the control a text of
-  20 characters or more may go on, and a time like "12:04:31" may go on by what passed and 1.5 seconds. A control that
+  and one that only got longer or shorter does not. Scripts, styles and the title never do. One
+  clock like "12:04:31" outside the control may go on by what passed and 1.5 seconds, unless another element says the
+  same words with another time, as the entries of a log do. A control that
   got another parent is refused too.
 - A click that waits for a layer to leave compares nothing, as before. It stays bound to its element and document.
 - The documents of the page and of the frame are compared when the target has its point. When one is another, the input
@@ -74,6 +76,8 @@ something else by the time the mouse was pressed. Base: `bccea66027`.
 - `87467b9e43` left out the 100 ms of calm when the target also had an endless animation, such as a pulse. It compared
   all words of the page in one row, so a list that moved down by one looked the same. It took "10:01" for a tick of
   "10:00" and left out a closed shadow root around the target.
+- `2c351f8f8a` took the entries of a log, each a second apart, for clocks that tick. It let a longer text pass as one that
+  is still being written, and compared no addresses of pictures.
 
 Each of these came from a review that ran pages on the base and on the change.
 
@@ -97,9 +101,9 @@ Each of these came from a review that ran pages on the base and on the change.
   (`uploads_without_file_access_go_in_parts`).
 - On a page whose strip of 32 px buttons slides 400 px a second and starts again every 1.2 seconds, 40 of 40 clicks at
   different moments reached their button. That was a run by hand and is no test.
-- Sixteen parts were switched off one at a time, and each time a test of this list failed: the wait, the 250 ms, the
+- Seventeen parts were switched off one at a time, and each time a test of this list failed: the wait, the 250 ms, the
   100 ms of calm, also beside an endless animation, leaving out animations that start later, stopping before the end of a transition, the 8 px,
-  the comparison after the wait, the one of elements that stayed, leaving out CSS selectors, text that only came, shadow roots
+  the comparison after the wait, the one of elements that stayed, the rule for clocks, leaving out CSS selectors, text that only came, shadow roots
   beside the target, role selectors, uploads, the end at a dialog and the comparison of the documents. No test tells the
   100 ms from the 20 ms, because that depends on when the mouse is pressed.
 - The tests of moving and waiting clicks and of the frame passed 50 times in a row with twice as many busy loops as cores.
@@ -123,7 +127,7 @@ Each of these came from a review that ran pages on the base and on the change.
   elements inside may start and report `transitionrun`.
 - A CSS selector names the element it found first. When the page draws that again during the wait, the input is refused
   as `field_mismatch`, with `timeoutMs` after that time.
-- Text shorter than 20 characters that grows is taken for other text.
+- Text that grows is taken for other text.
 - A target carried by an animation that runs longer than three seconds, such as a toast that slides in, stays and slides
   out in one, is only looked at 20 ms ahead. That is about as before.
 - A click can come later than before though it would have hit then, when its target moves on within the next 100 ms. It

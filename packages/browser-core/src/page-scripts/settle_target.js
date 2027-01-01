@@ -64,6 +64,9 @@
       var hasValue = nameOf(node) === "INPUT" && /^(?:button|submit|reset)$/.test(node.type) ||
         args.pinned === "page" && /^(?:INPUT|TEXTAREA|SELECT)$/.test(nameOf(node));
       var labels = LABELS.map(function (name) { return getAttribute.call(node, name) || ""; });
+      // A picture that is still to load often has its data in place of an address.
+      var source = nameOf(node) === "IMG" ? getAttribute.call(node, "src") || "" : "";
+      if (!source.startsWith("data:")) labels.push(source);
       words.set(node, { parent: parent, said: labels.concat(hasValue ? node.value : "", "").join(" ") });
       if (shadowOf(node)) readWords(shadowOf(node), node, words);
       if (nameOf(node) === "IFRAME" && node.contentDocument) readWords(node.contentDocument, node, words);
@@ -92,20 +95,17 @@
   function secondsIn(text) {
     return Array.from(text.matchAll(TIME), function (time) { return time[1] * 3600 + time[2] * 60 + Number(time[3]); });
   }
-  // Whether an element still says the same. Outside the target a time may go on by what passed, and a longer text that
-  // goes on is one that is still being written.
-  function isSame(was, is, node) {
-    if (was === is) return true;
-    if (Node.prototype.contains.call(el, node)) return false;
+  // Whether only times went on, and by no more than what passed.
+  function isTick(was, is) {
     var times = secondsIn(is);
     var passed = (performance.now() - began) / 1000 + 1.5;
-    return (was.length >= 20 && is.startsWith(was)) || (was.replace(TIME, "") === is.replace(TIME, "") &&
-      secondsIn(was).every(function (time, i) { return Math.abs(time - times[i]) <= passed; }));
+    return was.replace(TIME, "") === is.replace(TIME, "") &&
+      secondsIn(was).every(function (time, i) { return Math.abs(time - times[i]) <= passed; });
   }
   // Whether few are all in many, in the same order.
-  function isWithin(few, many, isEqual) {
+  function isWithin(few, many) {
     var found = 0;
-    many.forEach(function (one) { if (found < few.length && isEqual(few[found], one)) found += 1; });
+    many.forEach(function (one) { if (found < few.length && few[found] === one) found += 1; });
     return found === few.length;
   }
   // Whether words of the page gave way to others in the same place. What only came or only went there is a page that loads.
@@ -118,23 +118,33 @@
       if (!places.has(node)) places.set(node, { lost: [], got: [] });
       return places.get(node);
     }
+    var ticks = [];
     var isReplaced = false;
     before.forEach(function (was, node) {
       var is = after.get(node);
-      if (is && is.parent === was.parent && was.said && is.said) isReplaced = isReplaced || !isSame(was.said, is.said, node);
-      else if (was.said) placeOf(is && is.parent === was.parent ? node : was.parent, before).lost.push(was.said);
+      var stayed = is && is.parent === was.parent;
+      if (!was.said || (stayed && is.said === was.said)) return;
+      if (!stayed || !is.said) {
+        placeOf(was.parent, before).lost.push(was.said);
+        if (stayed) placeOf(node, before).lost.push(was.said);
+      } else if (isTick(was.said, is.said) && !Node.prototype.contains.call(el, node)) ticks.push(node);
+      else isReplaced = true;
     });
     after.forEach(function (is, node) {
       var was = before.get(node);
       var stayed = was && is.parent === was.parent;
-      if (is.said && !(stayed && was.said)) placeOf(stayed ? node : is.parent, after).got.push([is.said, node]);
+      if (!is.said || (stayed && was.said)) return;
+      placeOf(is.parent, after).got.push(is.said);
+      if (stayed) placeOf(node, after).got.push(is.said);
+    });
+    // The one clock of the page may tick. Entries of a log say the same words with other times.
+    after.forEach(function (is, node) {
+      if (ticks.length && node !== ticks[0] && is.said.replace(TIME, "") === after.get(ticks[0]).said.replace(TIME, "") && secondsIn(is.said).length) isReplaced = true;
     });
     places.forEach(function (place) {
-      var isPart = isWithin(place.lost, place.got, function (was, is) { return isSame(was, is[0], is[1]); }) ||
-        isWithin(place.got, place.lost, function (is, was) { return isSame(was, is[0], is[1]); });
-      isReplaced = isReplaced || !isPart;
+      isReplaced = isReplaced || !(isWithin(place.lost, place.got) || isWithin(place.got, place.lost));
     });
-    return isReplaced;
+    return isReplaced || ticks.length > 1;
   }
 
   function boxNow() {

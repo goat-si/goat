@@ -1413,8 +1413,8 @@ async fn a_moving_target_is_clicked_where_it_stops_or_not_at_all() {
 }
 
 /// Rows in a list, the first under a layer. The page behind ?next has no layer.
-const COVERED_ROWS: &str = r#"<!doctype html><body><div id="list"><div><b>Ann</b> <button id="ann">Drop</button><span id="host"></span></div><div><b>Bob</b> <button>Drop</button></div></div>
-<form><input name="parentNode" hidden><input name="getAttribute" hidden><input name="nodeType" hidden></form><p id="out">log:</p><div id="cover" style="position:fixed;inset:0;background:#ccc"></div><script>if (location.search) cover.remove();
+const COVERED_ROWS: &str = r#"<!doctype html><body><div id="list"><div><b>Log 12:04:40</b> <button id="ann">Drop</button><span id="host"></span></div><div><b>Log 12:04:39</b> <button>Drop</button></div></div>
+<form><input name="parentNode" hidden><input name="getAttribute" hidden><input name="nodeType" hidden></form><p id="tick">9:00:01</p><p id="out">log:</p><div id="cover" style="position:fixed;inset:0;background:#ccc"></div><script>if (location.search) cover.remove();
 onclick = (e) => { out.textContent += ' ' + e.target.closest('div').firstChild.textContent; };
 host.attachShadow({ mode: 'open' }).innerHTML = '<u>Lee</u>';
 const fill = (...names) => names.forEach((name, i) => { if (!list.children[i]) list.append(list.children[0].cloneNode(true)); list.children[i].querySelector('b').textContent = name; });
@@ -1432,18 +1432,18 @@ const lower = () => { list.style.marginTop = '3000px'; cover.style.pointerEvents
 async fn a_waiting_click_reaches_its_target_and_by_ref_no_other_content_or_document() {
     let Some(port) = port_or_skip() else { return };
     let drop = || selector(r#"role=button[name="Drop"] >> nth=0"#);
-    let renamed = "slide(); then(() => fill('Eve', 'Ann', 'Bob'))";
+    let renamed = "slide(); then(() => fill('Log 12:04:41', 'Log 12:04:40', 'Log 12:04:39'))";
     let inside = "slide(); then(() => { host.shadowRoot.firstChild.textContent = 'Kim' })";
-    let added = "then(() => { slide(); then(() => { list.append('More', list.firstChild); const s = document.createElement('style'); document.body.append(s); s.append('b {}'); s.remove(); }) })";
+    let added = "then(() => { slide(); then(() => { list.append('More', list.firstChild); tick.textContent = '9:00:02'; const s = document.createElement('style'); document.body.append(s); s.append('b {}'); s.remove(); }) })";
     let kept = "slide(); then(() => { ann.textContent = 'Keep' })";
     let next = "then(() => { location.search = 'next' })";
     let by_ref = Value::Null;
     for (change, target, expected, log) in [
         ("0", selector("#ann"), "occluded", "log:\""),
-        ("lower()", by_ref.clone(), "ok", "log: Ann"),
-        (added, by_ref.clone(), "ok", "log: Ann"),
+        ("lower()", selector("#ann"), "ok", "log: Log 12:04:40"),
+        (added, by_ref.clone(), "ok", "log: Log 12:04:40"),
         (renamed, by_ref.clone(), "stale_reference", "log:\""),
-        (renamed, selector("#ann"), "ok", "log: Eve"),
+        (renamed, selector("#ann"), "ok", "log: Log 12:04:41"),
         (inside, by_ref.clone(), "stale_reference", "log:\""),
         (kept, drop(), "stale_reference", "log:\""),
         (next, by_ref, "stale_reference", "log:\""),
