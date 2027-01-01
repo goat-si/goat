@@ -346,6 +346,9 @@ pub(super) fn validate_decoding(path: &str, args: Value, e: &Value) -> Option<Su
             .unwrap_or(Ok(())),
     };
     if let Err(err) = valid {
+        if sensitive_arguments(path) {
+            return Some(invalid(e, "Invalid arguments for this operation.".into()));
+        }
         let message = if path == "screen.run" {
             "invalid screen run arguments".into()
         } else if path == "code.run" {

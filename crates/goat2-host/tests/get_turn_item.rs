@@ -15,7 +15,7 @@ use goat2_contracts::{
     ClientFrame, EngineItemLocator, InputMode, ItemCompleted, LogEvent, ThreadId, TurnItem,
     TurnItemBody, TurnItemStatus,
 };
-use goat2_host::api::WsHost;
+use goat2_host::api::{ThreadLive, WsHost};
 use goat2_host::core::{Host, HostOptions};
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
@@ -355,17 +355,7 @@ async fn omitted_output_is_read_from_the_live_session() {
     engine_item.title = Some("engine title".into());
     engine_item.status = TurnItemStatus::Failed;
     f.fake.set_read_item("turn-1", "native-live", engine_item);
-    let mut got = None;
-    for _ in 0..100 {
-        match f.get_keyed("live", &format!("k{}", got.is_none())).await {
-            Ok(v) => {
-                got = v.turn_item;
-                break;
-            }
-            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
-        }
-    }
-    let got = got.expect("read through the live session");
+    let got = read_when_running(&f, "live").await;
     assert_eq!(got.id.as_str(), "live");
     assert_eq!(got.title.as_deref(), Some("kept title"));
     assert_eq!(got.status, TurnItemStatus::Completed);
@@ -378,43 +368,12 @@ async fn omitted_output_is_read_from_the_live_session() {
 /// arguments (lane B 13b; v1's detail view returned the whole input).
 #[tokio::test]
 async fn the_engines_full_input_replaces_the_logged_target() {
-    let f = Fixture::new().await;
-    f.start_turn().await;
-    let logged: TurnItemBody = serde_json::from_value(serde_json::json!({
-        "type": "dynamic_tool", "toolName": "goat.goat_call", "input": {"path": "html.render"}, "outputOmitted": true
-    }))
-    .unwrap();
-    f.append(
-        f.item("call", logged),
-        Some(EngineItemLocator {
-            turn_id: "turn-1".into(),
-            item_id: "native-call".into(),
-        }),
-    );
     let full_input =
-        serde_json::json!({"path": "html.render", "args": {"title": "Report", "height": 240}});
-    f.fake.set_read_item(
-        "turn-1",
-        "native-call",
-        f.item(
-            "call",
-            serde_json::from_value(serde_json::json!({
-                "type": "dynamic_tool", "toolName": "goat.goat_call", "input": full_input, "output": {"status": "ok"}
-            }))
-            .unwrap(),
-        ),
-    );
-    let mut got = None;
-    for n in 0..100 {
-        match f.get_keyed("call", &format!("k{n}")).await {
-            Ok(v) => {
-                got = v.turn_item;
-                break;
-            }
-            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
-        }
-    }
-    let Some(TurnItemBody::DynamicTool { input, output, .. }) = got.map(|i| i.body) else {
+        serde_json::json!({"path":"html.render","args":{"title":"Report","height":240}});
+    let body = goat_call_read(serde_json::json!({
+        "type": "dynamic_tool", "toolName": "goat.goat_call", "input": full_input, "output": {"status": "ok"}
+    })).await;
+    let TurnItemBody::DynamicTool { input, output, .. } = body else {
         panic!("dynamic tool read through the live session")
     };
     assert_eq!(input, full_input);
@@ -436,18 +395,55 @@ async fn goat_call_read(engine_body: serde_json::Value) -> TurnItemBody {
             item_id: "native-call".into(),
         }),
     );
-    f.fake.set_read_item(
-        "turn-1",
-        "native-call",
-        f.item("call", serde_json::from_value(engine_body).unwrap()),
-    );
+    let full = f.item("call", serde_json::from_value(engine_body).unwrap());
+    f.fake.set_read_item("turn-1", "native-call", full);
+    read_when_running(&f, "call").await.body
+}
+
+async fn read_when_running(f: &Fixture, id: &str) -> TurnItem {
     for n in 0..100 {
-        if let Ok(v) = f.get_keyed("call", &format!("k{n}")).await {
-            return v.turn_item.unwrap().body;
+        if let Ok(v) = f.get_keyed(id, &format!("k{n}")).await {
+            return *v.turn_item.unwrap();
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     panic!("no live session read")
+}
+
+#[tokio::test]
+async fn vault_arguments_are_not_restored_by_engine_detail() {
+    let body = goat_call_read(serde_json::json!({
+        "type":"dynamic_tool", "toolName":"goat.goat_call",
+        "input":{"path":"control.run","args":{"plan":{"actions":[{"type":"create_secret","value":"ink"}]}}},
+        "output":{"echo":"ink"}
+    })).await;
+    assert!(!serde_json::to_string(&body).unwrap().contains("ink"));
+}
+
+#[tokio::test]
+async fn registered_values_never_enter_stream_snapshots_or_deltas() {
+    use goat2_contracts::{ContentStreamKind::CommandOutput, text::utf16_len};
+    let f = Fixture::new().await;
+    let guard = goat2_secret_redaction::register_live_secret_variants("abc/ok+8\nmore").unwrap();
+    let (mut feed, _) = f.host.watch(&f.thread);
+    let (mut sent, item) = (String::new(), "msg".into());
+    let chunks = ["🐐 abc/o", "k+8 abc%2", "Fok%2B8 done abc/ok+8"];
+    for part in chunks {
+        f.host.stream_text(&f.thread, &item, CommandOutput, part);
+        let ThreadLive::Text { offset, text, .. } = feed.try_recv().unwrap() else {
+            panic!("stream delta")
+        };
+        assert_eq!(offset, utf16_len(&sent));
+        sent.push_str(&text);
+        assert_eq!(f.host.watch(&f.thread).1[0].text, sent);
+    }
+    drop(guard);
+    f.host.stream_done(&f.thread, &item);
+    assert!(
+        matches!(feed.try_recv().unwrap(), ThreadLive::Text { offset, text, .. }
+        if offset == utf16_len(&sent) && text == "[REDACTED]")
+    );
+    assert_eq!(sent, "🐐 [REDACTED] [REDACTED] done ");
 }
 
 /// An engine read without arguments keeps the logged target.

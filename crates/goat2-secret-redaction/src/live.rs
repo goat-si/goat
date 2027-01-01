@@ -111,9 +111,16 @@ pub fn secret_echo_forms(value: &str) -> Vec<String> {
         && json_lit.len() >= 2
     {
         forms.push(json_lit[1..json_lit.len() - 1].to_owned());
+        zero(&mut json_lit.into_bytes());
     }
     forms.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
-    forms.dedup();
+    forms.dedup_by(|a, b| {
+        if a != b {
+            return false;
+        }
+        zero(&mut std::mem::take(a).into_bytes());
+        true
+    });
     forms
 }
 
@@ -124,15 +131,21 @@ pub fn register_live_secret_variants(value: &str) -> Option<LiveSecretGroup> {
     if value.len() < MIN_LIVE_SECRET_BYTES {
         return None;
     }
-    let forms = secret_echo_forms(value);
-    let guards: Vec<LiveSecret> = forms
-        .iter()
-        .filter_map(|form| register_live_secret(form))
+    let mut parts = vec![value, value.trim()];
+    parts.extend(value.lines().flat_map(|line| [line, line.trim()]));
+    parts.sort_unstable();
+    parts.dedup();
+    let forms = parts
+        .into_iter()
+        .filter(|s| s.len() >= MIN_LIVE_SECRET_BYTES)
+        .flat_map(secret_echo_forms);
+    let guards: Vec<_> = forms
+        .filter_map(|form| {
+            let guard = register_live_secret(&form);
+            zero(&mut form.into_bytes());
+            guard
+        })
         .collect();
-    for form in forms {
-        let mut bytes = form.into_bytes();
-        zero(&mut bytes);
-    }
     if guards.is_empty() {
         None
     } else {
@@ -174,6 +187,12 @@ pub struct StreamingRedactor {
     /// Text was emitted: the buffer no longer starts where the stream does.
     emitted: bool,
     min_hold_back: usize,
+}
+
+impl Drop for StreamingRedactor {
+    fn drop(&mut self) {
+        zero(&mut std::mem::take(&mut self.buf).into_bytes());
+    }
 }
 
 impl StreamingRedactor {
@@ -265,8 +284,14 @@ pub fn find_first_live_secret_offset(bytes: &[u8]) -> Option<usize> {
 /// or nothing matched. Registered values are valid UTF-8 and start on a character boundary, so a match
 /// never splits a character and the result stays UTF-8.
 pub(crate) fn redact_live(text: &str, replacement: &[u8]) -> Option<String> {
+    redact_prefix(text, replacement, true).0
+}
+
+/// Returns the scrubbed prefix (None if unchanged) and the byte offset of a possible
+/// split match. A stream holds only that suffix, never a full window of ordinary text.
+pub fn redact_prefix(text: &str, replacement: &[u8], last: bool) -> (Option<String>, usize) {
     if LIVE_COUNT.load(Ordering::SeqCst) == 0 || text.is_empty() {
-        return None;
+        return (None, text.len());
     }
     let live = LIVE.read().unwrap_or_else(|p| p.into_inner());
     let bytes = text.as_bytes();
@@ -275,27 +300,27 @@ pub(crate) fn redact_live(text: &str, replacement: &[u8]) -> Option<String> {
     let mut at = 0;
     while at < bytes.len() {
         let rest = &bytes[at..];
-        let hit = live
-            .iter()
-            .find(|entry| rest.starts_with(&entry.value))
-            .map(|entry| entry.value.len());
+        let hit = live.iter().find(|entry| {
+            rest.starts_with(&entry.value) || (!last && entry.value.starts_with(rest))
+        });
         match hit {
-            Some(len) => {
+            Some(entry) if entry.value.len() > rest.len() => break,
+            Some(entry) => {
                 let out = out.get_or_insert_with(|| Vec::with_capacity(bytes.len()));
                 out.extend_from_slice(&bytes[copied..at]);
                 out.extend_from_slice(replacement);
-                at += len;
+                at += entry.value.len();
                 copied = at;
             }
             None => at += 1,
         }
     }
-    let mut out = out?;
-    out.extend_from_slice(&bytes[copied..]);
-    Some(
+    let redacted = out.map(|mut out| {
+        out.extend_from_slice(&bytes[copied..at]);
         String::from_utf8(out)
-            .unwrap_or_else(|bad| String::from_utf8_lossy(bad.as_bytes()).into_owned()),
-    )
+            .unwrap_or_else(|bad| String::from_utf8_lossy(bad.as_bytes()).into_owned())
+    });
+    (redacted, at)
 }
 
 #[cfg(test)]
@@ -369,6 +394,9 @@ mod tests {
         assert!(!emitted.contains(special));
         assert!(!emitted.contains(&url_form));
         assert!(emitted.contains("[REDACTED]"));
+        let multiline = register_live_secret_variants("left/012345\nright+56789").unwrap();
+        assert_eq!(redact_live_values("left%2F012345 right+56789", "*"), "* *");
+        drop(multiline);
         drop(group);
         assert_eq!(live_secret_count(), before);
         assert_eq!(

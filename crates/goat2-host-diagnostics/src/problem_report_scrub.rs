@@ -101,6 +101,10 @@ impl Scrubber {
 
     pub(crate) fn scrub_text(&self, input: &str, counts: &mut RedactionSummary) -> String {
         let mut text = self.scrub_literals(input, counts);
+        if goat2_contracts::redact_vault_call_text(&mut text) {
+            counts.secrets += 1;
+            return text;
+        }
         // Preserve commit IDs and defer legacy UDIDs to identifier replacement.
         let secret_scrubbed = self.identifiers.borrow_mut().redact_diagnostic(&text);
         if secret_scrubbed != text {
@@ -137,6 +141,10 @@ impl Scrubber {
     }
 
     pub(crate) fn scrub_json(&self, value: Value, counts: &mut RedactionSummary) -> Value {
+        if value.is_object() && goat2_contracts::is_vault_call(None, &value) {
+            counts.secrets += 1;
+            return Value::from(goat2_contracts::VAULT_STORE_REDACTED);
+        }
         match value {
             Value::Null | Value::Bool(_) | Value::Number(_) => value,
             Value::String(s) => Value::String(self.scrub_text(&s, counts)),

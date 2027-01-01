@@ -247,6 +247,17 @@ fn command_and_tool_output_bounds_and_read_item_empty_vs_null() {
 
 #[test]
 fn summaries_command_actions_and_file_change_entries_are_bounded() {
+    let _guard = goat2_secret_redaction::register_live_secret_variants("sash/opaque-98").unwrap();
+    let cmd = project(json!({"type":"commandExecution","id":"x","command":"rg",
+        "commandActions":[{"type":"search","query":"sash%2Fopaque-98","path":"sash/opaque-98"}]}));
+    assert!(!cmd.to_string().contains("opaque-98"));
+    let long = "ink".repeat(200);
+    for cmd in [
+        format!("bridge acp-mcp-call vault.store {long}"),
+        format!("'{long}' | & $env:GOAT_ACP_MCP_CALL acp-mcp-call secret.save -"),
+    ] {
+        assert_eq!(summary_line(&cmd), goat2_contracts::VAULT_STORE_REDACTED);
+    }
     let script = format!(
         "python3 - <<'EOF' {}\nAPI_KEY=secret-value\nprint(1)\nEOF",
         "x".repeat(5_000)
@@ -350,6 +361,15 @@ fn goat_call_target_extraction_and_fail_closed_screen_redaction() {
             serde_json::to_value(projected).unwrap()
         };
         let expected_name = format!("{server}.goat_call");
+        let read = run(json!({"path":"workspace.read","args":{"path":"vault.rs"}}));
+        assert_eq!(read["input"]["path"], "workspace.read");
+        let safe = run(json!({"path":"control.plan","args":{"plan":{"steps":[]}}}));
+        assert_eq!(safe["input"]["path"], "control.plan");
+        let hidden = run(
+            json!({"path":"control.plan","args":{"plan":{"steps":[{"action":{"type":"create_secret","value":"ink"}}]}}}),
+        );
+        assert_eq!(hidden["input"], goat2_contracts::VAULT_STORE_REDACTED);
+        assert!(hidden.get("output").is_none());
         for args in [
             json!({"path": "html.render", "args": {"html": "<p>private page body</p>", "apiKey": "secret-value"}}),
             json!({"path": "surface.call", "args": {"path": "html.render", "args": {"html": "private"}}}),

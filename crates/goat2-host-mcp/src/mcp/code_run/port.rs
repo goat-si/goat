@@ -20,7 +20,7 @@ pub(super) struct ServiceGoatCallPort {
     pub(super) cell_id: String,
     pub(super) cell_title: Option<String>,
     pub(super) lineage_id: String,
-    pub(super) redacted_script: Arc<String>,
+    pub(super) redacted_script: std::sync::Mutex<Arc<String>>,
     pub(super) journal: Arc<CellJournalStore>,
     pub(super) recorded_calls: std::sync::Mutex<Vec<goat2_contracts::CodeRunInnerCall>>,
     pub(super) inner_calls: AtomicU32,
@@ -230,7 +230,14 @@ impl GoatCallPort for ServiceGoatCallPort {
             resolved.and_then(|e| e["path"].as_str()).unwrap_or(path)
         };
 
-        if crate::mcp::saved_output::is_private_path(canonical_path) {
+        // Only dispatch sees these arguments. Live progress is built before dispatch.
+        let sensitive = goat2_contracts::is_vault_call(Some(canonical_path), &args);
+        let private_args = sensitive.then(|| {
+            *self.redacted_script.lock().unwrap() =
+                Arc::new(goat2_contracts::VAULT_STORE_REDACTED.into());
+            args.take()
+        });
+        if sensitive || crate::mcp::saved_output::is_private_path(canonical_path) {
             self.service.mark_private_cells(&self.caller.thread_id);
         }
 
@@ -265,6 +272,9 @@ impl GoatCallPort for ServiceGoatCallPort {
             )
             .await;
 
+        if let Some(private) = private_args {
+            args = private;
+        }
         let call_started = Instant::now();
         let outcome = if is_describe {
             match self.service.host.caller(&self.grant).await {
@@ -310,12 +320,12 @@ impl GoatCallPort for ServiceGoatCallPort {
             let fingerprint = meta
                 .fingerprint
                 .unwrap_or_else(|| step_fingerprint(canonical_path, &args));
-            let raw_args = canonical_json(&args);
-            let redacted_args = self.redact_text(&raw_args);
-            let args_summary = Some(truncate_args_summary(
-                &redacted_args,
-                MAX_ARGS_SUMMARY_BYTES,
-            ));
+            let args_summary = (!sensitive).then(|| {
+                truncate_args_summary(
+                    &self.redact_text(&canonical_json(&args)),
+                    MAX_ARGS_SUMMARY_BYTES,
+                )
+            });
 
             // Inject host-authoritative lineageId idempotency key when the target accepts
             // `clientRequestId` and the script did not supply one.
@@ -348,16 +358,19 @@ impl GoatCallPort for ServiceGoatCallPort {
             let completed_steps = self
                 .journal
                 .completed_steps_meta(self.caller.thread_id.as_str(), &self.lineage_id);
+            let script = self.redacted_script.lock().unwrap().clone();
             let active_call = ActiveCodeCellCall {
                 cell_id: self.cell_id.clone(),
                 lineage_id: self.lineage_id.clone(),
                 step_index: meta.step_index.unwrap_or(0),
                 path: canonical_path.to_owned(),
                 fingerprint,
-                call_line: meta.call_line,
+                call_line: meta
+                    .call_line
+                    .filter(|_| script.as_str() != goat2_contracts::VAULT_STORE_REDACTED),
                 args_summary,
                 completed_steps,
-                redacted_script: self.redacted_script.clone(),
+                redacted_script: script,
             };
 
             // Route directly through the exact same `Service::call` path as external `goat_call`,
@@ -394,14 +407,22 @@ impl GoatCallPort for ServiceGoatCallPort {
 
         let elapsed_ms = call_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
         let (status, error_code, summary) = match &outcome {
-            GoatCallOutcome::Ok { value } => ("completed", None, self.format_ok_summary(value)),
+            GoatCallOutcome::Ok { value } => (
+                "completed",
+                None,
+                (!sensitive)
+                    .then(|| self.format_ok_summary(value))
+                    .flatten(),
+            ),
             GoatCallOutcome::NeedsHuman { .. } => {
                 ("needs_human", None, Some("Approval required".to_owned()))
             }
             GoatCallOutcome::Error { code, message, .. } => (
                 "failed",
                 Some(code.clone()),
-                self.sanitize_single_line(message, 160),
+                (!sensitive)
+                    .then(|| self.sanitize_single_line(message, 160))
+                    .flatten(),
             ),
         };
         let (done_snapshot, done_total) = {

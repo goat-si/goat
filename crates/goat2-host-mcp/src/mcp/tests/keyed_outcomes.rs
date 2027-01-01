@@ -463,6 +463,23 @@ async fn an_uncertain_failure_replays_as_unknown_in_memory_too() {
     assert_eq!(host.calls.load(Ordering::SeqCst), 1);
 }
 
+#[tokio::test]
+async fn unknown_control_run_keeps_only_the_argument_digest() {
+    let host = Arc::new(Fake::default());
+    let service = Service::for_test(host.clone());
+    *host.create_result.lock().unwrap() = Some(SurfaceResult::err(ErrorCode::Internal, "append_failed", "Interrupted", false));
+    let breaker = circuit_breaker::McpCircuitBreaker::default();
+    for (value, reason) in [(true, "append_failed"), (true, "outcome_unknown"), (false, "idempotency_mismatch")] {
+        let args = json!({"clientRequestId":"k","plan":{"schema":1,"maxParallel":1,"steps":[
+            {"id":"opaque-ink","action":{"type":"update_setting","key":"finalConfirm","value":value}}
+        ]}});
+        let result = service.call(&breaker, host.grant("good").unwrap(), "control.run", args).await;
+        assert!(matches!(&result, SurfaceResult::Error { error } if error.reason == reason), "{result:?}");
+    }
+    let reservations = service.reservations.lock().await;
+    assert!(!reservations.values().next().unwrap().0.to_string().contains("opaque-ink"));
+}
+
 fn fetch_call(id: &str) -> Value {
     json!({"path": "secret.fetch", "args": {
         "secret": "SHOP_KEY", "url": "https://api.example.com/pay", "method": "POST",
