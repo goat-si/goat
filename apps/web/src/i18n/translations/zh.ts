@@ -101,6 +101,7 @@ import ns_providerSetup from "./zh/providerSetup.json";
 import ns_providers from "./zh/providers.json";
 import ns_providers_account from "./zh/providers.account.json";
 import ns_providers_addAccount from "./zh/providers.addAccount.json";
+import ns_providers_aside from "./zh/providers.aside.json";
 import ns_providers_auth from "./zh/providers.auth.json";
 import ns_providers_details from "./zh/providers.details.json";
 import ns_providers_firstRun from "./zh/providers.firstRun.json";
@@ -303,6 +304,7 @@ const catalog = {
   ...ns_providers,
   ...ns_providers_account,
   ...ns_providers_addAccount,
+  ...ns_providers_aside,
   ...ns_providers_auth,
   ...ns_providers_details,
   ...ns_providers_firstRun,
