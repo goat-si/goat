@@ -55,7 +55,7 @@ goat2 `bccea66027`:
   under another id or label. So the stream does not restart, and the host keeps the control. The title follows the current card.
 - Known limit: a hidden window has no stream, so the host ends the control. Stage Mode still says "you're in control", and the host refuses
   every press and key until the person presses "Resume" and takes control again. The host has to report this.
-- The title of a held popup whose card expired is the one from the moment control was taken.
+- The title of a held tab whose card is gone is the one from the moment control was taken.
 - NOT RUN: the packaged desktop app, a live host, a real popup, the whole web suite.
 
 ## Proof
