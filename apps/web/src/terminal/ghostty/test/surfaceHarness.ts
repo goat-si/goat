@@ -252,6 +252,7 @@ export function createHarness() {
         onSelectionChange() {},
         beforeKey: () => false,
         onLinkActivate() {},
+        inputBatchMs: 0,
         ...options,
         get visible() {
           return options.visible ?? true;

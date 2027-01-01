@@ -3,7 +3,13 @@ import type { TerminalRenderer } from "./webglRenderer";
 import type { CursorOverlay, Paint } from "./cursorOverlay";
 import type { OutputPacer } from "./outputPacer";
 import type { ResizeVeil } from "./resizeVeil";
-export { isTerminalCopyShortcut } from "./surfaceShortcuts";
+export {
+  applyTerminalCopyEvent,
+  clearPrimedTerminalCopyInput,
+  isTerminalCompositionKey,
+  isTerminalCopyShortcut,
+  primeTerminalCopyInput,
+} from "./surfaceShortcuts";
 import { shouldBlinkTerminalCursor, terminalContentOriginY } from "./surfaceGeometry";
 export { terminalContentOriginY } from "./surfaceGeometry";
 import { createOsc52Scanner, type Osc52Scanner } from "../osc52";
@@ -22,6 +28,7 @@ import { DEFAULT_LOCALE } from "../../i18n/locales";
 import { getI18nSnapshot, subscribeI18n } from "../../i18n/runtime";
 import type { PasteHazardReport, TerminalPredictiveEcho } from "@goat2/client";
 import { recordTransportTrace } from "../../host/transportTrace.ts";
+import { enforceTerminalThemeContrast } from "../terminalThemeContrast";
 
 import { SurfacePointer, CONTENT_PADDING } from "./surfacePointer";
 export type { TerminalScrollbarGeometry, GhosttySelectionPosition } from "./surfacePointer";
@@ -32,12 +39,6 @@ export {
   terminalWheelDeltaRows,
   type TerminalSelectionClickSequence,
 } from "./surfaceMouse";
-export {
-  applyTerminalCopyEvent,
-  clearPrimedTerminalCopyInput,
-  isTerminalCompositionKey,
-  primeTerminalCopyInput,
-} from "./surfaceInput";
 
 const NEAR_RTT_MS = 50;
 const SYNCHRONIZED_OUTPUT_MIN_TIMEOUT_MS = 1_000;
@@ -83,6 +84,8 @@ export interface GhosttyTerminalSurfaceOptions {
   readonly getTransportRttMs?: () => number | null;
   /** Asked before a hazardous paste is sent; without it every paste goes through. */
   readonly confirmPaste?: (report: PasteHazardReport) => Promise<PasteChoice>;
+  /** Coalescing window (ms) for rapid typed printable keys; Ctrl+C (0x03) always flushes separately. */
+  readonly inputBatchMs?: number;
 }
 
 export type PasteChoice = "cancel" | "sanitize" | "paste";
@@ -271,12 +274,12 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     };
     updateAccessibleNames();
     mount.replaceChildren(canvas, input, scrollbar, preedit);
+    const theme = enforceTerminalThemeContrast(options.theme);
     const context = canvas.getContext("2d", { alpha: options.transparentBackground === true });
     if (!context) throw new Error("Canvas 2D is unavailable");
-    context.fillStyle = `rgb(${options.theme.background.r}, ${options.theme.background.g}, ${options.theme.background.b})`;
-    const paint = options.transparentBackground ? "clearRect" : "fillRect";
+    context.fillStyle = `rgb(${theme.background.r}, ${theme.background.g}, ${theme.background.b})`;
     if (options.visible !== false && !document.hidden)
-      context[paint](0, 0, canvas.width, canvas.height);
+      context[options.transparentBackground ? "clearRect" : "fillRect"](0, 0, canvas.width, canvas.height);
     const stopObservingI18n = subscribeI18n(updateAccessibleNames);
     try {
       const fontSize = terminalFontSize(options.font?.size);
@@ -291,18 +294,13 @@ export class GhosttyTerminalSurface extends SurfacePointer {
       const { measureGhosttyCell, terminalGridSize, GhosttyTerminalCore } = presentation;
       const initialDpr = window.devicePixelRatio || 1;
       const metrics = measureGhosttyCell(context, fontSize, fontFamily, initialDpr);
-      const grid = terminalGridSize(
-        mount.clientWidth,
-        mount.clientHeight,
-        metrics,
-        CONTENT_PADDING,
-      );
+      const grid = terminalGridSize(mount.clientWidth, mount.clientHeight, metrics, CONTENT_PADDING);
       const core = await GhosttyTerminalCore.create(
         grid.cols,
         grid.rows,
         metrics.width,
         metrics.height,
-        options.theme,
+        theme,
         options.onData,
       );
       const surface = new GhosttyTerminalSurface(
@@ -317,7 +315,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
         metrics,
         initialDpr,
         fontFamily,
-        options,
+        { ...options, theme },
         stopObservingI18n,
         presentation,
       );
@@ -438,8 +436,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
 
   setTheme(theme: GhosttyTheme): void {
     if (this.disposed) return;
-    this.theme = theme;
-    this.core.setTheme(theme);
+    this.core.setTheme((this.theme = enforceTerminalThemeContrast(theme)));
     this.stylePreedit();
     this.stylePrediction();
     this.forceFullRender = true;
