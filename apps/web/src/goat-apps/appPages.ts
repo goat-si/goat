@@ -278,17 +278,15 @@ function goesOn(id: string, use: Use): void {
 async function saysGoesOn(id: string, use: Use): Promise<void> {
   const turn = ++use.turn, load = useAppPages.getState().pages[id]?.load;
   const isLast = () => use.turn === turn && use.endingAt === null && useAppPages.getState().pages[id]?.load === load;
-  let isThere: boolean | null = null;
-  use.isUnheard = false;
   for (const wait of SAYS_AGAIN_MS) {
     if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
     if (!isLast() || !use.tellHost) return;
-    isThere = await use.tellHost(false);
-    if (!isLast() || isThere) return;
+    // A host that was started again has no such page until the page renewed its session. It says by its events when a page has ended.
+    const isThere = await use.tellHost(false);
+    if (!isLast()) return;
+    use.isUnheard = !isThere;
+    if (isThere) return;
   }
-  // A host that was started again has no such page until the page renewed its session, so only its last word counts.
-  if (isThere === false) use.isDead = true;
-  else use.isUnheard = true;
 }
 
 /** The window goes: it was closed, or GOAT quits or updates. It can still stay after that. */

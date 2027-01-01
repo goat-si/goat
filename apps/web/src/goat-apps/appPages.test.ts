@@ -49,21 +49,19 @@ it("tells a host that did not answer again that a page goes on, because it gives
   askForAppPage(APPS_PAGE, "notes");
   await vi.advanceTimersByTimeAsync(60_000);
   expect([heard(), isAppPageOutdated(id)]).toEqual([[true, false, false, false, false, false, false], false]);
-  // One that was started again has no such page until the page renewed its session, so only its last word counts.
+  // One that was started again has no such page until the page renewed its session. That does not end the page, and somebody
+  // who asks for it does not wait for the next try.
   answer = false;
   goesAndComesBack();
   await vi.advanceTimersByTimeAsync(5_000);
-  expect(isAppPageOutdated(id)).toBe(false);
-  await vi.advanceTimersByTimeAsync(60_000);
-  expect(isAppPageOutdated(id)).toBe(true);
-  // A late answer about the page before says nothing of the one that was loaded since.
-  let late = (_isThere: boolean) => {};
-  noteAppPageHost(id, load(), (finishing) => (finishing ? Promise.resolve(true) : new Promise((done) => { late = done; })));
-  goesAndComesBack();
-  reloadAppPage(id);
-  late(false);
+  expect(heard()).toEqual([true, false, false, false, false]);
+  askForAppPage(APPS_PAGE, "notes");
+  expect(heard()).toEqual([false]);
+  // Nothing more is said for the page before once another one was loaded.
   await vi.advanceTimersByTimeAsync(0);
-  expect(isAppPageOutdated(id)).toBe(false);
+  reloadAppPage(id);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect([heard(), isAppPageOutdated(id)]).toEqual([[], false]);
 });
 
 it("tells apart a host that does not know the call, one that has no such page, and one that did not answer", async () => {
