@@ -140,6 +140,7 @@ public struct PullRequestEditView: View {
             subtitle: PullRequestNumberFormatting.targetSubtitle(number: params.target.number, repository: params.target.repository),
             onClose: { if isUnchanged { closeSheet() } else { asksToDiscard = true } }
         )
+        .disabled(isSaving)
     }
 
     @ViewBuilder

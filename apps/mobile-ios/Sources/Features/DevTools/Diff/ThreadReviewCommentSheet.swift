@@ -123,7 +123,7 @@ public struct ThreadReviewCommentSheet: View {
             selection: $selectedDetent
         )
         .presentationDragIndicator(.visible)
-        .goatKeepsUnsavedText(hasUnsavedText, asksToDiscard: $asksToDiscard, onDiscard: dismissSheet)
+        .goatKeepsUnsavedText(hasUnsavedText, asksToDiscard: $asksToDiscard, onDiscard: { if !viewModel.isSubmitting { dismissSheet() } })
         .onAppear {
             if target != nil {
                 selectedDetent = .large
@@ -158,6 +158,7 @@ public struct ThreadReviewCommentSheet: View {
             title: GoatL10n.sourceText("Add Comment", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
             onClose: { if hasUnsavedText { asksToDiscard = true } else { dismissSheet() } }
         )
+        .disabled(viewModel.isSubmitting)
     }
 
     // MARK: - Empty State

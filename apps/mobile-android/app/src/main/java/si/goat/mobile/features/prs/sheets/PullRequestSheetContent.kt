@@ -102,7 +102,8 @@ internal fun PullRequestSheetContent(
         GoatSheetHeader(
             title = appCopy().phrase(title),
             subtitle = subtitle,
-            onClose = { if (!busy) discard.close() },
+            onClose = discard::close,
+            closeEnabled = !busy,
         )
         Column(
             modifier = Modifier

@@ -8,6 +8,7 @@ struct GoatSheetHeader: View {
 
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
+    @Environment(\.isEnabled) private var isEnabled
     let title: String
     var subtitle: String?
     var subtitleLineLimit = 1
@@ -44,6 +45,7 @@ struct GoatSheetHeader: View {
             HStack {
                 if let onClose {
                     button("xmark", label: closeLabel ?? GoatL10n.string(.actionClose, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), run: onClose)
+                        .opacity(isEnabled ? 1 : 0.5)
                 }
                 Spacer()
                 if let action {

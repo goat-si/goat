@@ -96,7 +96,8 @@ public struct NoteStartWorkView: View {
         #endif
         .background(palette.sheet.color.ignoresSafeArea())
         .navigationTitle(NotesL10n.startWork(locale: effectiveLocale))
-        .toolbar { GoatSheetCloseItem { dismiss() } }
+        .toolbar { GoatSheetCloseItem(isEnabled: !viewModel.isLaunching) { dismiss() } }
+        .interactiveDismissDisabled(viewModel.isLaunching)
         .modifier(AIDataConsentPrompt(scope: viewModel.aiDataScope))
         .onAppear { viewModel.isOnScreen = true }
         .onDisappear { viewModel.isOnScreen = false }

@@ -231,3 +231,9 @@ waits for the owner.
   folder. The late answer then replaced the folder chosen since, for a clone target too. A swipe could do the same before this PR. Close and swipe are
   off now while the folder is made, and a late answer no longer moves the path. The new test in `Wave12CFolderBrowserViewModelTests` failed before the
   fix for both. The sheet that submits a review also turns Close off while it submits.
+- Review of `55d03289834` by a Gemini model (the earlier reviewer hit its rate limit), one P1 (iOS): the X that this PR added to Start work of a note
+  closed it while the work started. The late answer then closed the sheet open by then and went to the new thread. Android already blocked this. Close
+  and swipe are off now while it starts, and a late answer opens nothing. A search of all sheets with a close button from this PR found no third one.
+  From the same review, the new folder sheet now stays until the new path is ready, and a diff comment cannot be closed while it is sent. A disabled X
+  looks disabled on iOS and in the Android pull request forms. The tests in `Build33IntegrationTests` and `Wave12CFolderBrowserViewModelTests` failed
+  before the fix.
