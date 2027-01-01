@@ -5,6 +5,8 @@ nightly.20261207.2 update: opening worktree folders hung until the owner clicked
 document records what macOS does (measured on that Mac, macOS 27.0), which GOAT processes carry which TCC
 identity, and the change that keeps every identity stable across updates.
 
+> Status 2027-01-02: Pen's `pen/internal` paths below are of the Go node, replaced by `crates/goat2-pen-*` on 2026-12-28 (#7588).
+
 ## P: measurements
 
 Method: a release-signed `goat2-host` (Developer ID team U9ATA49N28, identifier `goat2-host`) was started as its own

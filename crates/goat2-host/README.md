@@ -2,7 +2,8 @@
 
 The GOAT 2 engine host (lane E). One Rust process started by Electron main (lane G) that ties
 `goat2-contracts`, `goat2-thread-store` (lane A) and the engine drivers (through
-`goat2-engine-api`) together.
+`goat2-engine-api`) together. Most modules below live in a `goat2-host-*` crate
+(`docs/structure/41_host_crates.md`); this crate is the composition root and re-exports them under these paths.
 
 Design sources: PRD Part 1 (`prd-src/part1/{runtime,storage,model,mcp}.md`),
 `docs/structure/` on `goat2`, `docs/lanes/PART1.md`. v1 ports are listed in `docs/PROVENANCE.md`.
@@ -13,9 +14,9 @@ Design sources: PRD Part 1 (`prd-src/part1/{runtime,storage,model,mcp}.md`),
 |---|---|
 | `api` | Internal seam: `McpHost` and `WsHost` traits the transports call, UI commands (contract `ClientFrame`) with v1 `AgentSurfaceError` reasons, the v1 result envelope |
 | `store` | `ThreadStore` seam implemented over lane A's `goat2_thread_store::Store` (`LaneAStore`) |
-| `engine` | Re-exports `goat2-engine-api`; `fake` scripted engine; `codex`: lane B's `CodexEngineFactory` (capabilities from the driver, program from `GOAT2_CODEX_BIN` else `codex` on PATH) with the attachment resolver: only `blobs/<name>` in the thread folder, image bytes read through `O_NOFOLLOW` descriptors; `claude`: lane P2-A's `ClaudeEngineFactory`, registered as `claudeAgent` beside `codex` (program from `GOAT2_CLAUDE_BIN` else `claude` on PATH; `CLAUDE_CONFIG_DIR=<dataDir>/claude-home`, mode 0700, set over the inherited value so GOAT 2 never uses the person's `~/.claude`; attachments are saved `blobs/<name>` paths only); `acp`: lane P2-B's `AcpEngineFactory` registered as `grok`, `fx` and `antigravity` (programs from `GOAT2_GROK_BIN` / `GOAT2_FX_BIN` else `grok` / `fx` on PATH; Antigravity from `GOAT2_ANTIGRAVITY_BIN` else its ACP runtime, then `agy`, on PATH, signed in through GOAT 2's own profile `<dataDir>/providers/antigravity/<sha256>`, mode 0700, never `~/.gemini`; a second instance's profile lives in its provider home), each with the attachment resolver and GOAT's stdio MCP bridge `goat2-acp-mcp-bridge` (beside the `goat2-host` executable, or `GOAT2_ACP_MCP_BRIDGE`); `RegistrySource`: the ACP registry catalog (`<dataDir>/caches`, `tools`, v1's CDN index over HTTPS), v1's runtime coordinator (a registry probe's URL sign-in waits there for consent, shown as the row's `auth.action`) and one factory per agent id for `acpRegistry` instances (`acpAgentId`): probes inspect and never install, sessions install what is missing; it answers `search_acp_registry`, `prepare_acp_registry_agent` and `accept_acp_registry_url_auth` (a probe's sign-in, or a session's open `signin` request) |
-| `core` | Per-thread actor (mailbox + lane), scheduler (4 runs, 2 starts, parked waits), follow-up modes, Stop hold, wait/async children, child wake, restart wake, memory policy, commands with clientRequestId dedupe, MCP effects |
-| `mcp` | `rmcp` streamable HTTP at `/mcp`: `goat_describe` + `goat_call` over the 11 Part 1 paths (registry ported from v1), per-thread tokens |
+| `engine` | Re-exports `goat2-engine-api`; `fake` scripted engine; `codex`: lane B's `CodexEngineFactory` (capabilities from the driver, program from `GOAT2_CODEX_BIN` else `codex` on PATH) with the attachment resolver: only `blobs/<name>` in the thread folder, image bytes read through `O_NOFOLLOW` descriptors; `claude`: lane P2-A's `ClaudeEngineFactory`, registered as `claudeAgent` beside `codex` (program from `GOAT2_CLAUDE_BIN` else `claude` on PATH; `CLAUDE_CONFIG_DIR=<dataDir>/claude-home`, mode 0700, set over the inherited value so GOAT 2 never uses the person's `~/.claude`; attachments are saved `blobs/<name>` paths only); `sdk`: the `pi`, `omo`, `mhc`, `muse` and `opencode` factories; `acp`: lane P2-B's `AcpEngineFactory` registered as `grok`, `fx`, `antigravity` and `aside` (`aside-acp` from `GOAT2_ASIDE_ACP_BIN`, else beside `goat2-host` or on PATH) (programs from `GOAT2_GROK_BIN` / `GOAT2_FX_BIN` else `grok` / `fx` on PATH; Antigravity from `GOAT2_ANTIGRAVITY_BIN` else its ACP runtime, then `agy`, on PATH, signed in through GOAT 2's own profile `<dataDir>/providers/antigravity/<sha256>`, mode 0700, never `~/.gemini`; a second instance's profile lives in its provider home), each with the attachment resolver and GOAT's stdio MCP bridge `goat2-acp-mcp-bridge` (beside the `goat2-host` executable, or `GOAT2_ACP_MCP_BRIDGE`); `RegistrySource`: the ACP registry catalog (`<dataDir>/caches`, `tools`, v1's CDN index over HTTPS), v1's runtime coordinator (a registry probe's URL sign-in waits there for consent, shown as the row's `auth.action`) and one factory per agent id for `acpRegistry` instances (`acpAgentId`): probes inspect and never install, sessions install what is missing; it answers `search_acp_registry`, `prepare_acp_registry_agent` and `accept_acp_registry_url_auth` (a probe's sign-in, or a session's open `signin` request) |
+| `core` | Per-thread actor (mailbox + lane), scheduler (runs admitted by host pressure with no fixed cap unless `GOAT2_MAX_RUNS` sets one, 2 starts, parked waits), follow-up modes, Stop hold, wait/async children, child wake, restart wake, memory policy, commands with clientRequestId dedupe, MCP effects |
+| `mcp` | `rmcp` streamable HTTP at `/mcp`: `goat_describe` + `goat_call` over the paths in the `goat2-host-mcp-catalog` registry, per-thread tokens |
 | `ws` | WebSocket at `/ws`: `subscribe_cards`, `subscribe_thread` (replay, caught up, resets, text appends), pages, commands |
 | `stall` | Stall recorder: `<dataDir>/logs/stalls.ndjson` (event loop and actor handlers) |
 | `server` | One 127.0.0.1 axum server: `/ws`, `/mcp`, `/health`; `host.json`; generation; ready line |
@@ -71,7 +72,7 @@ Design sources: PRD Part 1 (`prd-src/part1/{runtime,storage,model,mcp}.md`),
   The service reads `<data-dir>/service.env` at every start: `KEY=VALUE` entries accept quotes
   and comments and are literal, with no shell expansion. `PATH`, `HOME`, `GOAT_HOME`,
   `GOAT_BOOT_SERVICE_UNIT`, `GOAT_SERVICE_LAUNCHER_CONTEXT`, `GOAT2_HOST_OWNER`,
-  `GOAT2_SERVICE_UNIT`, `GOAT2_APP_OWNER_ID`, `GOAT2_SHELL_ENV`, and `GOAT2_DATA_DIR` are
+  `GOAT2_SERVICE_UNIT`, `GOAT2_APP_OWNER_ID`, `GOAT2_SHELL_ENV`, `GOAT2_DATA_DIR`, and `GOAT2_HOME` are
   protected (case-insensitive); settings such as `GOAT2_HOST_PORT` and `GOAT2_CODEX_BIN` may be set. Missing files are ignored; other read errors stop startup.
   A service invocation can pass `serve --service-unit <name>` to identify its unit before
   `service.env` is read; the Windows task uses this flag.
@@ -122,12 +123,10 @@ absolute. `<dataDir>/generation` counts host starts.
 The headless host probes the login shell for its environment by default. Set
 `GOAT2_SHELL_PROBE=0` to opt out; desktop-prepared hosts skip the probe via
 `GOAT2_SHELL_ENV=desktop`. Account lookup is bounded to two seconds, and the
-whole startup environment discovery has a 37-second budget.
+whole startup environment discovery has a 12-second budget.
 
 ## Known limits
 
 - A real Codex turn through the host is covered by the ignored test
   `tests/end_to_end.rs` `real_codex_turn_through_the_host` (needs a signed-in `codex`; run with
   `cargo test -p goat2-host --test end_to_end -- --ignored`).
-- `LaneAStore` keeps a per-thread fold cache until lane A's `Store::fold` (branch
-  `goat2_thread_store` 9c8fcfe) is on `goat2`.

@@ -1,5 +1,7 @@
 # PRD: GOAT 2 Mobile — Android, Samsung One UI, and Galaxy Z Fold Optimization
 
+> **Status 2027-01-02:** Historical: the React Native app this PRD changes was retired on 2026-12-23 (tag `archive-rn-mobile-legacy-20261223`), so the source paths below are in that archive. The phone apps are now `apps/mobile-ios` and `apps/mobile-android`.
+
 **Date:** 2026-12-12  
 **Branch:** `perf/android-oneui-foldable-opt` (follow-up PR targeting `goat2`; NOT merged during `.4` freeze)  
 **Scope Class:** C3 (crosses mobile layout core, Expo Android config plugins, Compose/RN UI primitives, and Kotlin native modules)  

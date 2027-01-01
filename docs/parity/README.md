@@ -3,8 +3,12 @@
 This folder is the written contract GOAT 2 must meet to behave like GOAT v1 for running-message
 handling, queues, child threads, restart and the agent thread tools. Each rule cites the v1 code that
 implements it, and the scenarios in `crates/goat2-parity` check the same behaviour by running recorded
-Codex sessions against v1 now and against GOAT 2 once the host exists. The Claude protocol notes are
+Codex sessions against v1 and against GOAT 2. The Claude protocol notes are
 research for Part 2.
+
+Status (2027-01-02): most files here are dated records of late November and December 2026. Their GOAT 2 paths and line
+numbers are from the commit each was written against, and many files have moved since. The `targets` in each
+`crates/goat2-parity/scenarios/*/scenario.json` decide what the runners drive today.
 
 ## Pinned sources
 
@@ -82,15 +86,14 @@ may emit the event.
 | Restart with a run in flight | run `cancelled` with `server_restart` | `interrupted` (engine accepted or items exist) / `unknown` (nothing seen), never auto-resent | same; deliberate difference |
 | Queue edit / cancel / reorder / promote | UI and MCP | UI commands + log `input.changed`; MCP queue.* deferred | owner answer E1 |
 | thread.watch / watch_list | MCP | deferred | owner answer E1 |
-| thread.unwatch | MCP | MCP for a `thread.launch` launcher: stops completed run-end wakes (failures and questions still wake); a `task.create` child keeps reporting to its parent | `crates/goat2-host-core/src/mcp/remote_dispatch/unwatch.rs` |
+| thread.unwatch | MCP | MCP for a `thread.launch` launcher: stops completed run-end wakes (failures and questions still wake); a `task.create` child keeps reporting to its parent | `crates/goat2-host-mcp-dispatch/src/mcp/remote_dispatch/unwatch.rs` |
 | thread.report_result | MCP | MCP, outcome succeeded / failed / blocked / cancelled + summary -> parent `child.reported` | owner answer E1 |
 | Codex turn/steer RPC error | wrapped as ProviderAdapterSteerRunError, not re-queued | pending: outcome fixed by scenario steer_rpc_error_codex | follow-up-modes.md |
 
 ## Coverage
 
 M = recorded scenario that must pass on v1; S = source-only, reviewed. Status is what the unfiltered v1
-runner reports (`cargo run -p goat2-parity -- run --target v1`); GOAT 2 targets stay pending until the goat2
-process target runs.
+runner reports (`cargo run -p goat2-parity -- run --target v1`); GOAT 2 targets are described below the table.
 
 | Requirement | Coverage | Status |
 |---|---|---|
@@ -107,10 +110,10 @@ process target runs.
 | queue edit / promote / cancel | queue_edit_then_start, queue_promote_to_steer, queue_cancel_while_active (M) | v1 PASS |
 | queue reorder | S | reviewed in wp1 |
 | Claude stream-json subtypes | claude-stream-json.md (S, Part 2) | reviewed in wp1 |
-| side chat start guards and inheritance | side_chat_create_guards (GOAT 2; v1 expectation INFERRED) | GOAT 2 PASS; v1 pending (H4) |
-| side chat archive cascade | side_chat_archive_cascade (GOAT 2; v1 expectation INFERRED) | GOAT 2 PASS; v1 pending (H4) |
+| side chat start guards and inheritance | side_chat_create_guards (GOAT 2 and v1) | GOAT 2 PASS; v1 target supported |
+| side chat archive cascade | side_chat_archive_cascade (GOAT 2 and v1) | GOAT 2 PASS; v1 target supported |
 | needs-you approval count | inbox_approval_counted_then_answered (M, v1 recording tool_call_read_only_on_request) | GOAT 2 blocked (host defect, inbox.md); v1 pending (H4) |
-| auto-settle at host start | thread-actions.md auto_settle_at_host_start | GOAT 2 blocked (no quiet-time setting) |
+| auto-settle at host start | thread-actions.md auto_settle_at_host_start | GOAT 2 target supported; v1 pending |
 
 GOAT 2 target (`cargo run -p goat2-parity -- run --target goat2`, real `goat2-host` with lane B's Codex driver
 replaying the same v1 recordings through `goat2-parity-fake-codex`): simple_turn, followup_queued_in_order,

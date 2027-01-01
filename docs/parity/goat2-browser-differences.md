@@ -12,17 +12,14 @@ console release, busy-page probe, DevTools hand-off) and the guest context menu.
 
 ## Differences that stay until the named work lands
 
-1. **Permission asks deny until the needs-you dock exists.** v1 asked with a dialog over the window
+1. **Permission asks go through the needs-you dock.** v1 asked with a dialog over the window
    (`BrowserSession.ts:331-375`) for geolocation, clipboard reads, camera/microphone and links that open another
-   application (`mailto:`, `zoommtg:`, ...). GOAT 2 asks only through the needs-you dock (docs/structure/70), which does
-   not exist yet, so every such ask is denied and nothing is remembered: a page gets "denied" for location and the
-   clipboard, and `mailto:` / app links do nothing. The fixed allow-list (`clipboard-sanitized-write`, `fullscreen`,
-   `pointerLock`, `loopback-network`) is v1's. Removed when the dock ask path lands: `BrowserPermissions.ts` takes the
-   ask as a port (`promptPermission`), and main.ts passes the dock bridge's `permissionDock.promptPermission`
-   (`createBrowserPermissionDockBridge`), which denies without remembering while no dock listener is attached.
-2. **One browser session.** v1 derived a partition per environment and browser profile (incognito included). GOAT 2
-   has one persistent partition, `persist:goat2-browser`; `getPreviewConfig(environmentId, profileId?)` checks its
-   arguments and returns that partition. `will-attach-webview` refuses every other partition.
+   application (`mailto:`, `zoommtg:`, ...). GOAT 2 asks in the dock (`BrowserPermissionDock.tsx`, through
+   `createBrowserPermissionDockBridge`) and denies without remembering while no dock listener is attached. The fixed
+   allow-list (`clipboard-sanitized-write`, `fullscreen`, `pointerLock`, `loopback-network`) is v1's.
+2. **Browser sessions.** The default profile uses one persistent partition, `persist:goat2-browser`; other profiles and
+   private browsing get their own partition (`BrowserSession.ts` `resolvePartitionScope`). `will-attach-webview` refuses
+   every other partition.
 3. **No `preloadUrl` in the webview config.** Main forces the guest preload in `will-attach-webview` (as v1 did), so the
    web half never names a preload.
 4. **No picture-in-picture** (PRD decision 2026-11-29: no mini popup). `pictureInPicture` in the tab state is always
@@ -30,16 +27,12 @@ console release, busy-page probe, DevTools hand-off) and the guest context menu.
 5. **Agent-driven guests use the desktop automation port rather than v1's `DesktopBrowserHost` / `serverTab`, and
    `window.open` new-tab links still open in the background only when the page asked for a background tab.** Agent
    tabs are driven through the host-to-desktop tab relay (`apps/desktop/src/screen/ScreenRelay.ts`,
-   `crates/goat2-host/src/screen/relay.rs`) and `Manager.ts`'s `createAutomationPorts`
+   `crates/goat2-host-screen/src/screen/relay.rs`) and `Manager.ts`'s `createAutomationPorts`
    (`apps/desktop/src/preview/automation/AutomationPorts.ts`; see "Agent page reads" and "Agent tabs" below), without
    v1's `serverTab` flag on `PreviewTabState`. `TabLife.ts`'s `setWindowOpenHandler` still sets `background` solely from
    `details.disposition === "background-tab"` (v1 also opened a new-tab link in the background when agent input led to
    the link).
-6. **Later slices** (not missing behaviour of slice 1, listed so the gap is visible): find in page, color-scheme
-   switching after creation, `setShown`, element picking and annotation, passkeys,
-   cookie import, clearing cookies/cache, downloads, certificate approvals, the client-hint / Teams User-Agent request
-   rewrites of `BrowserSession.ts:846-870`; private mode on focus of a secret field and during passkey ceremonies, and
-   key-press labels on recordings (slice 2c).
+6. **Cookie import is not built.** v1 could import cookies from another browser.
 7. **Screenshots hide secrets (slice 2a, GOAT 2 addition).** v1 saved the tab's pixels as they were. GOAT 2 masks the
    page before `capturePage` (`CaptureRedaction.ts`, rules only from `@goat2/secret-redaction`): every input,
    textarea and select shows a solid gray box with no text unless the ruleset finds its attributes and value harmless;
@@ -83,8 +76,8 @@ console release, busy-page probe, DevTools hand-off) and the guest context menu.
    `preview:recording-controller/-pointer/-key` channels). GOAT 2 draws one cursor on the app's canvas compositor
    (PRD browser.md row 16, part3/cursor.md row 10): the guest preload reports the person's pointer while recording
    (`pointer-move` in video pixels, at most one per animation frame, a GOAT 2 input) and presses as v1's
-   `DesktopPreviewRecordingInput`. v1 read `showKeyPresses` / `showMousePresses` from its client settings (both off by
-   default); GOAT 2 has no such settings yet and always forwards presses, never key labels. The pointer inside an
+   `DesktopPreviewRecordingInput`. Key and mouse presses follow the client settings `browserRecordingShowKeyPresses` and
+   `browserRecordingShowMousePresses`. The pointer inside an
    iframe is not reported (the preload runs in the top document only, as v1's cursor did).
 
 ## Recording gaps for owner sign-off (slice 2b)
@@ -98,13 +91,6 @@ console release, busy-page probe, DevTools hand-off) and the guest context menu.
 - **A screenshot taken during a recording** leaves cross-process frames blank (the recording holds the frame
   auto-attach the screenshot would otherwise use).
 - Item 9's limits (split secrets, canvas and image text, CSS `content:`) apply to recordings too.
-
-## Known gap reported to the coordinator
-
-- Forwarded shortcuts are not wired yet. The desktop forwards only the shortcuts the app registers with
-  `setForwardedShortcuts`, and nothing in GOAT 2 calls it yet, so today every shortcut stays with the page. Wiring
-  needs both halves: the web app registering its commands with `setForwardedShortcuts` and a preload listener for
-  v1's channel `desktop:menu-action` (v1's `desktopBridge.onMenuAction`) that runs the forwarded command.
 
 ## Agent page reads (automation port, observe() / logs())
 
