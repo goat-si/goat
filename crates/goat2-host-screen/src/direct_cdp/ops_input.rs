@@ -186,12 +186,50 @@ fn one_newline(text: &str) -> String {
         .collect()
 }
 
+/// The outcome of a set_value by what the field holds after it. Only the value that was asked for confirms it. A field
+/// that left with its page, or that a dialog hides, took the value, and nothing says what it holds.
+async fn set_outcome(
+    handle: &TabHandle,
+    on: &TabHandle,
+    element: Element,
+    text: &str,
+    documents: &actions::Documents,
+) -> Value {
+    let hidden = || on.with_tab(|t| t.dialog.is_some()) == Some(true);
+    let unknown = dispatched_ok(&handle.request_id, None);
+    if hidden() {
+        return unknown;
+    }
+    let args = json!({"key": &handle.request_id, "phase": "took", "text": text});
+    let said = field_step(on, Some(element), super::scripts::REPLACE_FIELD_FN, args).await;
+    let matches = match said.as_str() {
+        "ok" => true,
+        "differs" => false,
+        "gone" => return unknown,
+        "" if hidden() || actions::documents_of(on) != *documents => return unknown,
+        _ => return lost_channel(),
+    };
+    let mut outcome = dispatched_ok(&handle.request_id, Some(json!({"matches": matches})));
+    if matches {
+        super::scripts::attach_evidence(&mut outcome, &["observed:value_matches".to_owned()]);
+    }
+    outcome
+}
+
+/// How set_value writes: into a secret field too, and into an editor with its lines and tabs as keys.
+#[derive(Clone, Copy)]
+struct SetValue {
+    keys: bool,
+}
+
 /// Replaces the text of a field with one insert, and says ok only when the field then holds something new. Until the
-/// click nothing is sent. After it, text goes out only while the same field has the focus and is no secret.
+/// click nothing is sent. After it, text goes out only while the same field has the focus and, but for a set_value, is
+/// no secret.
 async fn replace_field(
     handle: &TabHandle,
     target: Option<Target>,
     text: &str,
+    set: Option<SetValue>,
     effect: &mut Effect,
 ) -> Value {
     let Some(target) =
@@ -199,12 +237,18 @@ async fn replace_field(
     else {
         return refused("params_not_allowed");
     };
+    let keys = set.is_some_and(|set| set.keys);
+    let text = one_newline(text);
+    // An editor takes the text up to its first line break or tab with the first input.
+    let first = text.split(['\n', '\t']).next().filter(|_| keys);
     let (on, id, element) = match actions::admitted_element(handle, &target).await {
         Ok(found) => found,
         Err(o) => return o,
     };
     let step = async |phase: &str| {
-        let args = json!({"key": &handle.request_id, "phase": phase, "text": text});
+        let args = json!({
+            "key": &handle.request_id, "phase": phase, "text": text, "first": first, "secrets": set.is_some(),
+        });
         field_step(&on, Some(element), super::scripts::REPLACE_FIELD_FN, args).await
     };
     match step("looks").await.as_str() {
@@ -213,25 +257,33 @@ async fn replace_field(
         // Judging the field changes nothing in the page.
         _ => return refused("unavailable"),
     }
-    if let Err(o) = actions::focus_by_click(&on, &Target::Ref(id), effect).await {
-        return o;
-    }
+    let documents = actions::documents_of(&on);
+    let mut keyboard = match actions::focus_by_click(&on, &Target::Ref(id), effect).await {
+        Ok(focused) => focused,
+        Err(o) => return o,
+    };
     match step("marks").await.as_str() {
         "ok" if !expired(&on) => {}
         "focus_mismatch" => return refused("focus_mismatch"),
         "redaction_refused" => return json!({"kind": "unknown", "reason": "redaction_refused"}),
         _ => return lost_channel(),
     }
-    let text = one_newline(text);
     let sent = async {
         // Some editors cancel an insert of nothing.
         if text.is_empty() {
             press_combo(&on, "Backspace", &[], Some(element)).await
+        } else if keys {
+            keyboard.translation = Some((true, true));
+            keyboard.insert(&text).await
         } else {
             dispatch(&on, "Input.insertText", json!({"text": text})).await
         }
     };
-    if !matches!(race_with_dialog(&on, sent).await, Ok(Some(_))) {
+    let sent = race_with_dialog(&on, sent).await;
+    if set.is_some() && sent.is_ok() {
+        return set_outcome(handle, &on, element, &text, &documents).await;
+    }
+    if !matches!(sent, Ok(Some(_))) {
         return lost_channel();
     }
     took(handle, &step("took").await)

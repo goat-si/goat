@@ -30,7 +30,7 @@ import {
 import { LEAPFROG_EFFECTING_OPS, LEAPFROG_READ_OPS, serveLeapfrogOp } from "./ScreenTabLeapfrog.ts";
 import { serveAnalyzeOp, serveNetworkOp, serveWsFramesOp } from "./ScreenTabInspect.ts";
 import { noteFieldWrite, refuseIfHumanEdited, type FieldNode } from "./ScreenTabHumanEdits.ts";
-import { serveSelectOp, serveTextOp, type WithInput } from "./ScreenTabSharedOps.ts";
+import { NOT_A_TEXT_FIELD, serveSelectOp, serveTextOp, setValueOutcome, type WithInput } from "./ScreenTabSharedOps.ts";
 import { resolveVerifyNode, serveWaitForOp } from "./ScreenTabWait.ts";
 import { SCROLL_OFFSETS_READ_MS, SCROLL_SETTLE_MAX_MS, scrollOffsetsReader, waitForScrollToSettle, type ScrollFallbackPort } from "./ScreenTabScroll.ts";
 import {
@@ -63,6 +63,7 @@ import {
   refused,
   resolveTargetNode,
   toCssPoint,
+  waitForPostActionSettle,
   type ScreenTabOutcome,
   type ScreenTabTarget,
 } from "./ScreenTabVerify.ts";
@@ -287,6 +288,13 @@ async function focusTarget(port: AutomationPort, lease: CdpLease, tabRef: AgentT
   return (await lost()) ?? clicked;
 }
 
+/** The click lands in the middle of a field, so a long text would be typed into itself. */
+async function caretToEnd(port: AutomationPort, tabRef: AgentTabRef, node: FieldNode | undefined, id: string): Promise<ScreenTabOutcome | null> {
+  if (!node || typeof port.fieldStep !== "function") return null;
+  const answer = await port.fieldStep(tabRef, node.backendNodeId, { op: "set", key: id, phase: "ends", text: "", ...(node.frameId !== undefined ? { frameId: node.frameId } : {}) });
+  return !isRefusal(answer) && answer.said === "ok" ? null : { kind: "unknown", reason: "lost_channel" };
+}
+
 const leasedInput = (port: AutomationPort, tabRef: AgentTabRef, id: string, steps: StepState): WithInput => (work) => withLease(port, tabRef, (lease) =>
   work({ click: (to, node) => focusTarget(port, lease, tabRef, to, id, steps, node), send: (m, p, reqId) => sendEffectStep(lease, m, p, reqId, steps) }));
 
@@ -482,6 +490,8 @@ export async function serveExtendedTabOp(input: {
         if (target) {
           const clicked = await focusTarget(port, lease, tabRef, target, id, steps, verifyTarget);
           if (clicked.kind !== "ok") return clicked;
+          const lost = await caretToEnd(port, tabRef, verifyTarget, id);
+          if (lost) return lost;
         }
         return typeInto(lease, steps, id, text, inputKind);
       });
@@ -653,16 +663,27 @@ export async function serveExtendedTabOp(input: {
       const field = await resolveFieldNode(port, tabRef, target);
       if ("kind" in field) return field;
       const verifyTarget = field.node;
-      const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
-      const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
+      const note = (outcome: ScreenTabOutcome, value: string | null = null) => noteFieldWrite(port, tabRef, verifyTarget, value, outcome);
+      // A dialog holds the page, so it is told without a claim about the value.
+      const dialogOver = (outcome: ScreenTabOutcome) => checkPendingDialogOutcome(port, tabRef, outcome, true);
       let inputKind: "rich_editor" | "native_textarea" | "native_input" = "native_input";
       if (verifyTarget && typeof port.setSpecializedInputValue === "function") {
         const spec = await port.setSpecializedInputValue(id, tabRef, verifyTarget.backendNodeId, text, { ...(verifyTarget.frameId !== undefined ? { frameId: verifyTarget.frameId } : {}), deadlineAt: deadline });
         if ("kind" in spec) return receiptToOutcome(spec);
         if (spec.status === "ok" && spec.receipt) {
-          return noteFieldWrite(port, tabRef, verifyTarget, text, await finalizeDialogGuardedInputOutcome({ port, tabRef, op: "set_value", outcome: receiptToOutcome(spec.receipt), hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) }));
+          const wrote = receiptToOutcome(spec.receipt);
+          const dialog = await dialogOver(wrote);
+          if (dialog) return note(dialog);
+          // A page may put its own value back a moment later.
+          await waitForPostActionSettle({ deadline, now });
+          const held = await port.matchElementValue?.(tabRef, verifyTarget.backendNodeId, text, verifyTarget.frameId);
+          return held === undefined || isRefusal(held) ? note(wrote) : note(setValueOutcome(wrote, held.matches), held.matches ? text : null);
         }
         if (spec.inputKind) inputKind = spec.inputKind;
+      }
+      if (verifyTarget && typeof port.fieldStep === "function") {
+        const done = await serveTextOp("set", { port, id, tabRef, request }, leasedInput(port, tabRef, id, newSteps()), { node: verifyTarget, keys: inputKind === "rich_editor" });
+        if (done !== NOT_A_TEXT_FIELD) return done;
       }
       const steps = newSteps();
       const outcome = await withLease(port, tabRef, async (lease) => {
@@ -676,7 +697,8 @@ export async function serveExtendedTabOp(input: {
         if (text.length === 0) return receiptToOutcome(cleared.receipt);
         return typeInto(lease, steps, id, text, inputKind);
       });
-      return noteFieldWrite(port, tabRef, verifyTarget, text, await finalizeDialogGuardedInputOutcome({ port, tabRef, op: "set_value", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) }));
+      // What took the keys does not tell its text, so nothing here claims that it holds the value.
+      return note((await dialogOver(outcome)) ?? outcome);
     }
     case "drag": {
       const rawPath = request["path"];

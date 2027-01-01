@@ -823,7 +823,7 @@ export async function checkPendingDialogOutcome(
 export async function finalizeDialogGuardedInputOutcome(input: {
   readonly port: AutomationPort;
   readonly tabRef: AgentTabRef;
-  readonly op: "click" | "type_text" | "press_key" | "set_value" | "drag";
+  readonly op: "click" | "type_text" | "press_key" | "drag";
   readonly outcome: ScreenTabOutcome;
   readonly hadDialogBefore: boolean;
   readonly before: Awaited<ReturnType<typeof captureActionSnapshot>>;

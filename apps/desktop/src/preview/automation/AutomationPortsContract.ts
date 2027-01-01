@@ -47,8 +47,9 @@ export interface ObserveSources {
   }>;
 }
 
-/** One call of the page script that replaces or pastes text. Without a node it is about what has the keyboard. */
-export interface FieldStep { readonly op: "replace" | "paste"; readonly key: string; readonly phase: "looks" | "marks" | "paste" | "took"; readonly text: string; readonly html?: boolean; readonly frameId?: string }
+/** One call of the page script that replaces or pastes text. Without a node it is about what has the keyboard. "set" is a
+ * replace that writes a secret field too, and first is the part of the text that goes in with the first input. */
+export interface FieldStep { readonly op: "replace" | "paste" | "set"; readonly key: string; readonly phase: "looks" | "marks" | "paste" | "took" | "ends"; readonly text: string; readonly first?: string; readonly html?: boolean; readonly frameId?: string }
 export interface AutomationTabSource {
   observeSources(runtimeTabId: string): Promise<ObserveSources | "devtools_open" | "unavailable" | null>;
   readCookies?(runtimeTabId: string): Promise<Cookies | null>;

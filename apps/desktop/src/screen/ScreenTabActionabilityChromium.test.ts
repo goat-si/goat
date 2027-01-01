@@ -73,14 +73,14 @@ describe("Desktop actions on real Chrome", { skip: TEST_CHROME === undefined ? "
   before(async () => { tab = await openChromiumTab(PAGES); });
   after(async () => { await tab?.close(); });
 
-  it("set_value replaces the text of every kind of text field and leaves no key down", async () => {
+  it("set_value replaces the text of every kind of text field without a key", async () => {
     await tab.open("/fields");
     for (const id of ["text", "area", "rich", "mail", "odd", "wrapped"]) {
       await tab.evaluate("keys.length = 0");
       const text = id === "mail" ? "x@y.z" : "new";
       assert.equal((await tab.run("set_value", { target: css(`#${id}`), text })).kind, "ok", id);
       assert.equal(await tab.evaluate(`${id}.value ?? ${id}.textContent`), text, id);
-      assert.deepEqual(await tab.evaluate("keys"), ["keydown:a", "keyup:a", "keydown:Backspace", "keyup:Backspace"], id);
+      assert.deepEqual(await tab.evaluate("keys"), [], id);
     }
     assert.equal((await tab.run("set_value", { target: css("#wrapper"), text: "by label" })).kind, "ok");
     assert.equal(await tab.evaluate("wrapped.value"), "by label");

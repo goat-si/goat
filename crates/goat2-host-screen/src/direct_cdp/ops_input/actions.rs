@@ -256,11 +256,21 @@ pub(super) async fn run_type_text(
         return refused("params_not_allowed");
     };
     if replace {
-        return super::replace_field(handle, target, &text, effect).await;
+        return super::replace_field(handle, target, &text, None, effect).await;
     }
     let keyboard = match target {
         Some(target) => match focus_by_click(handle, &target, effect).await {
-            Ok(focused) => focused,
+            Ok(focused) => {
+                // The click lands in the middle of a field, so a long text would be typed into itself.
+                if let Some(element) = focused.element {
+                    let args = json!({"key": &handle.request_id, "phase": "ends"});
+                    let script = scripts::REPLACE_FIELD_FN;
+                    if super::field_step(&focused.on, Some(element), script, args).await != "ok" {
+                        return effect.fail("unavailable");
+                    }
+                }
+                focused
+            }
             Err(o) => return o,
         },
         None => match active_text_translation(handle, None).await {
@@ -420,6 +430,7 @@ pub(super) async fn run_set_value(
         return refused("expired");
     }
     let normalized: String = text.nfc().collect();
+    let documents = documents_of(handle);
     let (direct, translate_enter, translate_tab) =
         if let Some(raw_bid) = id.checked_sub(super::super::pierce::CLOSED_SHADOW_ID_OFFSET) {
             let admitted = raw_bid > 0
@@ -455,21 +466,33 @@ pub(super) async fn run_set_value(
             )
         } else {
             (
-                handle
-                    .call_world(
-                        scripts::SET_VALUE_BY_ID_FN,
-                        &[json!({"backendNodeId": id, "text": normalized})],
-                    )
-                    .await,
-                true,
-                true,
-            )
+            handle
+                .call_world(
+                    scripts::SET_VALUE_BY_ID_FN,
+                    &[json!({"backendNodeId": id, "text": normalized, "key": &handle.request_id})],
+                )
+                .await,
+            true,
+            true,
+        )
         };
     match direct {
-        Ok(Value::String(s)) if s == "ok" => dispatched_ok(&handle.request_id, None),
+        Ok(Value::String(s)) if s == "ok" => {
+            super::set_outcome(handle, handle, Element::Walker(id), &normalized, &documents).await
+        }
         Ok(Value::String(s)) if s == "rich_editor" => {
+            let target = Target::Ref(id);
+            let set = super::SetValue {
+                keys: translate_tab,
+            };
+            let wrote =
+                super::replace_field(handle, Some(target.clone()), &text, Some(set), effect).await;
+            if effect.started || wrote != refused("field_mismatch") {
+                return wrote;
+            }
+            // A code editor keeps its text to itself: it takes keys, and nothing says what it holds then.
             let translation = Some((translate_enter, translate_tab));
-            replace_text(handle, &Target::Ref(id), &text, translation, effect).await
+            replace_text(handle, &target, &text, translation, effect).await
         }
         Ok(_) => refused("field_mismatch"),
         Err(_) => lost_channel(),
@@ -495,8 +518,10 @@ pub(super) async fn admitted_element(
     Ok((on, id, element))
 }
 
+pub(super) type Documents = (Option<u64>, Option<String>);
+
 /// The documents behind a handle: the page's, and that of the child frame it is scoped to.
-fn documents_of(on: &TabHandle) -> (Option<u64>, Option<String>) {
+pub(super) fn documents_of(on: &TabHandle) -> Documents {
     let page = on.with_tab(|t| t.doc_generation);
     let state = on.browser.state.lock().unwrap_or_else(|e| e.into_inner());
     let frame = on.frame.as_ref().map(|scope| &scope.frame_id);

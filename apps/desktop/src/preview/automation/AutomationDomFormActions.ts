@@ -26,8 +26,10 @@ const fieldScript = (source: string) => `function(args, node) {${SENSITIVE_FIELD
 ${FIELD_TARGET_SOURCE}
   return (${source})(args, node);
 }`;
+const REPLACE_SCRIPT = fieldScript(readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/replace_field.js", import.meta.url), "utf8"));
 const FIELD_SCRIPTS = {
-  replace: fieldScript(readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/replace_field.js", import.meta.url), "utf8")),
+  replace: REPLACE_SCRIPT,
+  set: REPLACE_SCRIPT,
   paste: fieldScript(readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/paste_virtual.js", import.meta.url), "utf8")),
 };
 const SELECT_OPTION_SCRIPT = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/select_option_by_id.js", import.meta.url), "utf8");
@@ -124,8 +126,12 @@ export function createFieldWrites(sessionFor: SessionFor) {
       const node: { readonly world: number; readonly objectId?: string } | null = backendNodeId === undefined ? await pageWorld(found) : await resolveInOwnWorld(found, backendNodeId, frameId);
       if (node === null) return null;
       try {
-        const said = await fieldStep(found, node, FIELD_SCRIPTS[op], { ...args, focused: backendNodeId === undefined });
+        const said = await fieldStep(found, node, FIELD_SCRIPTS[op], { ...args, focused: backendNodeId === undefined, secrets: op === "set" });
         return typeof said === "string" ? said : null;
+      } catch (error) {
+        // The page left with the text, as a one-time code that submits itself does.
+        if (args.phase === "took" && !found.isDestroyed() && DOCUMENT_GONE.test(error instanceof Error ? error.message : String(error))) return "gone";
+        throw error;
       } finally {
         await RELEASE_OBJECT(found, node.objectId ?? null);
       }
@@ -196,7 +202,8 @@ async function stepUntilDialog(ctx: ActionContext, ref: AgentTabRef, backendNode
     opening?.cancel();
   }
   // From the click on, a step without a clear answer leaves the field unknown until it is observed again.
-  if (step.phase !== "looks" && (said === null || !/^(?:ok|differs|handled|focus_mismatch|insert\n[^]*)$/.test(said))) {
+  const clear = said !== null && (/^(?:ok|differs|handled|focus_mismatch|insert\n[^]*)$/.test(said) || (step.op === "set" && step.phase === "took" && said === "gone"));
+  if (step.phase !== "looks" && !clear) {
     ctx.collabGuards?.latchUnknownEffect(ref.tabId, step.key, step.op, ctx.now());
   }
   return blocked ?? { said };
