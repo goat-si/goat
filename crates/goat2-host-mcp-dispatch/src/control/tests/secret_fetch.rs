@@ -49,7 +49,7 @@ fn save_key(host: &Host, name: &str, access: VaultAgentAccessPolicy) {
 }
 
 /// A value from before there were rules.
-fn save_raw(host: &Host, name: &str) {
+pub(crate) fn save_raw(host: &Host, name: &str) {
     let raw = CreateManagedSecretInput {
         name: name.into(),
         scope: goat2_contracts::SecretScope::Global,
@@ -60,10 +60,10 @@ fn save_raw(host: &Host, name: &str) {
     vault_of(host).create(raw).unwrap();
 }
 
-async fn person_run(mode: RuntimeMode) -> (Host, tempfile::TempDir, ThreadId, Caller) {
+pub(crate) async fn person_run(m: RuntimeMode) -> (Host, tempfile::TempDir, ThreadId, Caller) {
     let (host, codex, dir) = make_host(sample_probe(None, vec![])).await;
     let cwd = dir.path().display().to_string();
-    let (id, caller) = start_person_run(&host, &codex, "secret-fetch", mode, &cwd).await;
+    let (id, caller) = start_person_run(&host, &codex, "secret-fetch", m, &cwd).await;
     save_key(&host, "SHOP_KEY", VaultAgentAccessPolicy::AskEveryTime);
     (host, dir, id, caller)
 }
@@ -349,16 +349,14 @@ fn a_long_body_is_cut_so_the_reply_keeps_its_status() {
     }
 }
 
-const SAVED: &str = "saved-canary-value-7Qx";
+pub(crate) const SAVED: &str = "saved-canary-value-7Qx";
 
-fn save_args(name: &str, value: &str, key: &str) -> Value {
+pub(crate) fn save_args(name: &str, value: &str, key: &str) -> Value {
     json!({"name": name, "value": value, "clientRequestId": key})
 }
 
-async fn vault_call(host: &Host, caller: &Caller, path: &str, args: Value) -> SurfaceResult {
-    let result = handle_host(host, caller, path, args)
-        .await
-        .expect("handled");
+pub(crate) async fn vault_call(h: &Host, c: &Caller, p: &str, a: Value) -> SurfaceResult {
+    let result = handle_host(h, c, p, a).await.expect("handled");
     assert!(
         !format!("{result:?}").contains("canary-value"),
         "{result:?}"
@@ -366,7 +364,7 @@ async fn vault_call(host: &Host, caller: &Caller, path: &str, args: Value) -> Su
     result
 }
 
-fn saved_value(host: &Host, name: &str) -> Option<String> {
+pub(crate) fn saved_value(host: &Host, name: &str) -> Option<String> {
     let value = vault_of(host).read_secret_value_by_name(name).unwrap();
     value.map(|value| value.as_str().to_owned())
 }
@@ -715,10 +713,9 @@ async fn delete_and_rotate_enforce_single_lock_atomicity() {
         let eid = seed_secret(&vault, &name, A::AutoUse, &orig);
         let meta = spawn_never(eid.clone());
         let args = json!({"name": name, "clientRequestId": format!("race-del-{round}")});
-        match (
-            meta.await.unwrap(),
-            vault_call(&host, &caller, "secret.delete", args).await,
-        ) {
+        let (meta_res, del_res) =
+            tokio::join!(meta, vault_call(&host, &caller, "secret.delete", args));
+        match (meta_res.unwrap(), del_res) {
             (Ok(_), SurfaceResult::Ok { .. }) => panic!("round {round}: NeverShare bypassed"),
             (Ok(_), del) => {
                 assert_eq!(err_parts(del).1, "secret_never_shared", "round {round}");
@@ -738,18 +735,17 @@ async fn delete_and_rotate_enforce_single_lock_atomicity() {
             format!("orig-rot-{round}-canary-value"),
         );
         let rid = seed_secret(&vault, &rname, A::AutoUse, &rorig);
-        let meta = spawn_never(rid.clone());
-        let rot = vault_call(
-            &host,
-            &caller,
-            "secret.rotate",
-            save_args(&rname, SAVED, &format!("race-rot-{round}")),
-        )
-        .await;
-        if meta.await.unwrap().expect("meta ok").rotated_at.is_none() {
+        let rargs = save_args(&rname, SAVED, &format!("race-rot-{round}"));
+        let (meta_res, rot) = tokio::join!(
+            spawn_never(rid.clone()),
+            vault_call(&host, &caller, "secret.rotate", rargs)
+        );
+        if meta_res.unwrap().expect("meta ok").rotated_at.is_none() {
             assert_eq!(err_parts(rot).1, "secret_never_shared", "round {round}");
             set_access(&vault, &rid, K::AutoUse).unwrap();
             assert_eq!(saved_value(&host, &rname).as_deref(), Some(rorig.as_str()));
+        } else {
+            assert_eq!(ok_val(rot)["status"], "rotated", "round {round}");
         }
     }
 }

@@ -10,7 +10,7 @@ use crate::secrets::{
     AgentSaveMode, AgentSaveOutcome, AgentVaultError, ManagedSecretsVault, VaultError, system_clock,
 };
 use goat2_contracts::ManagedSecretEntry;
-use tokio::sync::OwnedMutexGuard;
+use tokio::sync::{OwnedMutexGuard, OwnedRwLockReadGuard};
 
 fn to_surface_result(error: AgentVaultError<Box<SurfaceResult>>) -> SurfaceResult {
     use VaultError as E;
@@ -65,6 +65,7 @@ fn still_allowed(
     caller: &Caller,
     path: &str,
     fenced: &OwnedMutexGuard<()>,
+    _policy_fence: &OwnedRwLockReadGuard<()>,
 ) -> Result<(), Box<SurfaceResult>> {
     verify_live_write_fenced(host, caller, path, fenced).map_err(Box::new)?;
     if !crate::bot::capabilities::effective_thread_capabilities(host, &caller.thread_id)
@@ -75,23 +76,35 @@ fn still_allowed(
     Ok(())
 }
 
-/// Runs a Vault mutation on the blocking pool while keeping the thread's run fence held until the
-/// mutation finishes (even if the outer async call is dropped).
+/// Runs a Vault mutation on the blocking pool while keeping both the thread's run fence and the
+/// capability policy read fence held until the mutation finishes (even if the outer async call is
+/// dropped).
+///
+/// Lock order across `vault_secrets.rs` and `bot/commands/update.rs` (acyclic, deadlock-free):
+/// 1. `host.fence_lock(thread)` (run fence; acquired first here and in `thread_send.rs`).
+/// 2. `host.secrets_state().memory().send_fence` (read here via `send_fence_read()`; write in
+///    `update.rs` via `send_fence_pause()`, which drops `policy_fence` before stopping bot work).
+/// 3. `ManagedSecretsVault` (`dir_lock` + `core.hold()` inside `save_for_agent`/`delete_for_agent`;
+///    fails fast with `VaultError::Locked` when locked without interactive prompts).
+/// 4. Bot registry lock (read inside `effective_thread_capabilities`; write in `update.rs` under
+///    `policy_fence`).
 async fn in_vault_fenced<T: Send + 'static>(
     host: &Host,
     fenced: OwnedMutexGuard<()>,
+    policy_fence: OwnedRwLockReadGuard<()>,
     change: impl FnOnce(
         &ManagedSecretsVault,
         &OwnedMutexGuard<()>,
+        &OwnedRwLockReadGuard<()>,
     ) -> Result<T, AgentVaultError<Box<SurfaceResult>>>
     + Send
     + 'static,
 ) -> Result<T, AgentVaultError<Box<SurfaceResult>>> {
     let dir = host.options().data_dir.join("secrets");
     let work = move || {
-        let fenced = fenced;
+        let (fenced, policy_fence) = (fenced, policy_fence);
         let vault = ManagedSecretsVault::open(dir, system_clock())?;
-        change(&vault, &fenced)
+        change(&vault, &fenced, &policy_fence)
     };
     let done = tokio::task::spawn_blocking(work).await;
     done.unwrap_or(Err(VaultError::Storage.into()))
@@ -137,6 +150,7 @@ pub(super) async fn handle_save(
         Ok(guard) => guard,
         Err(refused) => return refused,
     };
+    let policy_fence = host.secrets_state().memory().send_fence_read().await;
     if let Err(refused) = check_vault_use(host, caller, may_ask_for_vault_use) {
         return refused;
     }
@@ -146,12 +160,17 @@ pub(super) async fn handle_save(
         _ => AgentSaveMode::Set,
     };
     let (host_bg, caller_bg, path_bg) = (host.clone(), caller.clone(), path.to_owned());
-    let saved = in_vault_fenced(host, fenced, move |vault, fenced| {
-        let site = args.site.as_deref().and_then(canonical_site);
-        vault.save_for_agent(&args.name, site.as_deref(), args.value, mode, || {
-            still_allowed(&host_bg, &caller_bg, &path_bg, fenced)
-        })
-    });
+    let saved = in_vault_fenced(
+        host,
+        fenced,
+        policy_fence,
+        move |vault, fenced, policy_fence| {
+            let site = args.site.as_deref().and_then(canonical_site);
+            vault.save_for_agent(&args.name, site.as_deref(), args.value, mode, || {
+                still_allowed(&host_bg, &caller_bg, &path_bg, fenced, policy_fence)
+            })
+        },
+    );
     match saved.await {
         Ok((AgentSaveOutcome::Created, entry)) => reply(host, "created", &entry),
         Ok((AgentSaveOutcome::Rotated, entry)) => reply(host, "rotated", &entry),
@@ -182,17 +201,27 @@ pub(super) async fn handle_delete(host: &Host, caller: &Caller, args: Value) -> 
         Ok(guard) => guard,
         Err(refused) => return refused,
     };
+    let policy_fence = host.secrets_state().memory().send_fence_read().await;
     if let Err(refused) = check_vault_use(host, caller, may_ask_for_vault_use) {
         return refused;
     }
     let (host_bg, caller_bg) = (host.clone(), caller.clone());
-    let deleted = in_vault_fenced(host, fenced, move |vault, fenced| {
-        vault.delete_for_agent(&args.name, || {
-            still_allowed(&host_bg, &caller_bg, "secret.delete", fenced)
-        })
-    });
+    let deleted = in_vault_fenced(
+        host,
+        fenced,
+        policy_fence,
+        move |vault, fenced, policy_fence| {
+            vault.delete_for_agent(&args.name, || {
+                still_allowed(&host_bg, &caller_bg, "secret.delete", fenced, policy_fence)
+            })
+        },
+    );
     match deleted.await {
         Ok(entry) => reply(host, "deleted", &entry),
         Err(refusal) => to_surface_result(refusal),
     }
 }
+
+#[cfg(test)]
+#[path = "vault_secrets_tests.rs"]
+mod tests;
