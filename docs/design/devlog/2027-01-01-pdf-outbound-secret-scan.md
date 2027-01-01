@@ -33,6 +33,11 @@ Eliminate false-positive `outbound_upload_secret_blocked` (`query-secret-param`,
   2. Preserve explicit empty local font bindings for fonts lacking `/ToUnicode` (e.g. Helvetica `/F1`) so they decode plain text without borrowing unrelated pages' CMaps (verified with 10-page merge test: 9 CMap `/F1` pages + 1 plain Helvetica `/F1` page).
   3. Charge aggregate scanned content-stream bytes (`MAX_PDF_CONTENT_SCAN_BYTES = 128 MiB`) upfront before lexing (covering comment/whitespace-only streams), deduplicate `(stream_offsets, res_idx)` page scans, and bound `BI..ID..EI` inline-image searches to strictly linear time (`MAX_INLINE_IMG_HEADER = 4096` + `no_more_ei` latch).
 
+- C-Gate Security Review R4 (`gpt-6.3-astra`, `REQUEST_CHANGES` on `3472a20037`): surfaced 3 final P1s, all closed in the next commit:
+  1. Cap per-`ObjId` revisions (`MAX_OBJ_REVISIONS = 16`), enforce `MAX_PDF_REVISIONS` before planning, and add cycle detection + visited deduplication + `PdfBudget` + fanout cap (`64`) to `resolve_all_dicts` / `collect_refs_recursive`.
+  2. Replace `no_more_ei` with a strictly monotonic `ei_scan_from` cursor in `text.rs` so repeated `BI` tokens or non-delimited `EI` substrings can never rescan the stream suffix quadratically.
+  3. Bind ToUnicode CMaps to each revision `cutoff` (including active CMap offsets in `seen_page_scans`), and preserve surrounding text runs across alternate CMap interpretations (`AB + (CD | XY) + EF` -> `ABCDEF` and `ABXYEF`, verified with a cross-run mixed-font test).
+
 ## Decisions
 
 1. **Pure scanner accuracy (no one-time human override in this PR)**: Eliminates `#8264` false positives directly (including on mobile) without widening the outbound exfiltration attack surface or adding cross-layer override UI/contracts.

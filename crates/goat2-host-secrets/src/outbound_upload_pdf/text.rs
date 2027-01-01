@@ -346,14 +346,15 @@ fn inspect_operand_value(
     Ok(())
 }
 
-/// Resolves active ToUnicode CMaps for `font`. An explicit local binding with an empty `Vec`
-/// (e.g. ordinary Helvetica `/F1` with no `/ToUnicode`) stays plain-text and NEVER falls back
-/// to unrelated pages' same-name CMaps.
+/// Resolves active ToUnicode CMaps for `font` at revision `cutoff` (or all revisions if `None`).
+/// An explicit local binding with an empty `Vec` (e.g. ordinary Helvetica `/F1` with no `/ToUnicode`)
+/// stays plain-text and NEVER falls back to unrelated pages' same-name CMaps.
 fn resolve_active_cmaps<'a>(
     font: Option<&str>,
     local_fonts: Option<&HashMap<String, Vec<ObjId>>>,
     fallback_fonts: &HashMap<String, Vec<ObjId>>,
-    cmaps: &'a HashMap<ObjId, Vec<ToUnicodeMap>>,
+    cmaps: &'a HashMap<ObjId, Vec<(usize, ToUnicodeMap)>>,
+    cutoff: Option<usize>,
     member: Option<&str>,
 ) -> Result<Vec<&'a ToUnicodeMap>, OutboundUploadViolation> {
     let Some(name) = font else {
@@ -376,22 +377,35 @@ fn resolve_active_cmaps<'a>(
     let mut out = Vec::new();
     for id in ids {
         if let Some(revs) = cmaps.get(id) {
-            for m in revs {
-                if out.len() >= MAX_FONT_CMAP_FANOUT {
-                    return Err(pdf_violation(
-                        "pdf_limit_exceeded",
-                        member,
-                        "PDF font ToUnicode CMap revision fanout exceeded safe limit",
-                    ));
+            if let Some(c) = cutoff {
+                if let Some((_, m)) = revs.iter().rfind(|(off, _)| *off <= c) {
+                    if out.len() >= MAX_FONT_CMAP_FANOUT {
+                        return Err(pdf_violation(
+                            "pdf_limit_exceeded",
+                            member,
+                            "PDF font ToUnicode CMap fanout exceeded safe limit",
+                        ));
+                    }
+                    out.push(m);
                 }
-                out.push(m);
+            } else {
+                for (_, m) in revs {
+                    if out.len() >= MAX_FONT_CMAP_FANOUT {
+                        return Err(pdf_violation(
+                            "pdf_limit_exceeded",
+                            member,
+                            "PDF font ToUnicode CMap revision fanout exceeded safe limit",
+                        ));
+                    }
+                    out.push(m);
+                }
             }
         }
     }
     Ok(out)
 }
 
-#[allow(clippy::too_many_arguments)] // reason: text emitter updates primary + separate per-CMap alternate buffers
+#[allow(clippy::too_many_arguments)] // reason: text emitter updates primary + separate per-CMap alternate buffers preserving surrounding runs
 fn emit_decoded_str(
     raw: &[u8],
     maps: &[&ToUnicodeMap],
@@ -409,27 +423,43 @@ fn emit_decoded_str(
         total_decompressed,
         member,
     )?;
+    if maps.len() > 1 {
+        let needed = maps.len() - 1;
+        while alt_bufs.len() < needed {
+            // Seed each newly forked alternate buffer with the accumulated surrounding prefix so
+            // cross-run strings like `AB + (CD | XY) + EF` reconstruct both `ABCDEF` and `ABXYEF`.
+            alt_bufs.push(spaced.clone());
+        }
+        for (idx, alt) in alt_bufs.iter_mut().enumerate() {
+            if let Some(&extra) = maps.get(idx + 1) {
+                let decoded =
+                    decode_content_string(raw, Some(extra), remaining, total_decompressed, member)?;
+                alt.push_str(&decoded);
+            } else {
+                alt.push_str(&piece);
+            }
+        }
+    } else {
+        for alt in alt_bufs.iter_mut() {
+            alt.push_str(&piece);
+        }
+    }
     spaced.push_str(&piece);
     compact.push_str(&piece);
-    for (idx, extra) in maps.iter().skip(1).enumerate() {
-        if alt_bufs.len() <= idx {
-            alt_bufs.resize_with(idx + 1, String::new);
-        }
-        let alt = decode_content_string(raw, Some(extra), remaining, total_decompressed, member)?;
-        alt_bufs[idx].push_str(&alt);
-    }
     Ok(())
 }
 
 /// Scans an ordered sequence of PDF content streams (e.g. a Page's `/Contents` array) while
 /// preserving `active_font`, text buffers (`spaced`/`compact`), separate per-CMap alternate
-/// buffers, and `/ActualText` across stream boundaries under strict byte and work bounds.
-#[allow(clippy::too_many_arguments)] // reason: sequence scanner needs stream slice, font maps, CMaps, and shared budgets
+/// buffers (with surrounding runs preserved), and `/ActualText` across stream boundaries under
+/// strict byte and work bounds.
+#[allow(clippy::too_many_arguments)] // reason: sequence scanner needs stream slice, font maps, CMaps, cutoff, and shared budgets
 pub(crate) fn scan_content_stream_sequence(
     streams: &[&[u8]],
     local_fonts: Option<&HashMap<String, Vec<ObjId>>>,
     fallback_fonts: &HashMap<String, Vec<ObjId>>,
-    cmaps: &HashMap<ObjId, Vec<ToUnicodeMap>>,
+    cmaps: &HashMap<ObjId, Vec<(usize, ToUnicodeMap)>>,
+    cutoff: Option<usize>,
     member: Option<&str>,
     total_decompressed: &mut u64,
     budget: &mut PdfBudget,
@@ -446,7 +476,9 @@ pub(crate) fn scan_content_stream_sequence(
         budget.charge_content_bytes(data.len(), member)?;
         let mut lx = Lexer::new(data, 0);
         let mut operands: Vec<Pv> = Vec::new();
-        let mut no_more_ei = false;
+        // Monotonic cursor for delimiter-aware `EI` scanning so repeated `BI` tokens or
+        // non-delimited `EI` substrings can never rescan the stream suffix quadratically.
+        let mut ei_scan_from = 0usize;
 
         loop {
             budget.spend(1, member)?;
@@ -454,21 +486,29 @@ pub(crate) fn scan_content_stream_sequence(
                 Tok::Eof => break,
                 Tok::Kw(op) => {
                     match op.as_str() {
-                        "BI" if !no_more_ei => {
+                        "BI" if ei_scan_from < data.len() => {
                             let id_limit = data.len().min(lx.pos + MAX_INLINE_IMG_HEADER);
                             if let Some(id_pos) = find_subslice(&data[..id_limit], b"ID", lx.pos)
                                 && data.get(id_pos + 2).is_some_and(|&c| is_ws(c))
                             {
-                                if let Some(ei_pos) = find_subslice(data, b"EI", id_pos + 3) {
+                                let mut probe = (id_pos + 3).max(ei_scan_from);
+                                let mut found_ei = None;
+                                while let Some(ei_pos) = find_subslice(data, b"EI", probe) {
+                                    ei_scan_from = ei_pos + 2;
                                     if data.get(ei_pos - 1).is_some_and(|&c| is_ws(c))
                                         && data
                                             .get(ei_pos + 2)
                                             .is_none_or(|&c| is_ws(c) || is_delim(c))
                                     {
-                                        lx.pos = ei_pos + 2;
+                                        found_ei = Some(ei_pos + 2);
+                                        break;
                                     }
+                                    probe = ei_pos + 2;
+                                }
+                                if let Some(next_pos) = found_ei {
+                                    lx.pos = next_pos;
                                 } else {
-                                    no_more_ei = true;
+                                    ei_scan_from = data.len();
                                 }
                             }
                         }
@@ -486,11 +526,15 @@ pub(crate) fn scan_content_stream_sequence(
                                     local_fonts,
                                     fallback_fonts,
                                     cmaps,
+                                    cutoff,
                                     member,
                                 )?;
                                 if op != "Tj" {
                                     spaced.push('\n');
                                     compact.push('\n');
+                                    for alt in &mut alt_bufs {
+                                        alt.push('\n');
+                                    }
                                 }
                                 emit_decoded_str(
                                     s,
@@ -511,6 +555,7 @@ pub(crate) fn scan_content_stream_sequence(
                                     local_fonts,
                                     fallback_fonts,
                                     cmaps,
+                                    cutoff,
                                     member,
                                 )?;
                                 for item in items {
@@ -525,7 +570,12 @@ pub(crate) fn scan_content_stream_sequence(
                                             total_decompressed,
                                             member,
                                         )?,
-                                        Pv::Int(n) if *n < -200 => spaced.push(' '),
+                                        Pv::Int(n) if *n < -200 => {
+                                            spaced.push(' ');
+                                            for alt in &mut alt_bufs {
+                                                alt.push(' ');
+                                            }
+                                        }
                                         _ => {}
                                     }
                                 }

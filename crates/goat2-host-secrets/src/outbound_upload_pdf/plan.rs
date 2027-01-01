@@ -23,32 +23,102 @@ fn collect_tounicode_refs(val: &Pv, out: &mut Vec<ObjId>) {
     }
 }
 
+const MAX_RESOLVED_DICTS: usize = 64;
+
 fn resolve_all_dicts<'a>(
     all_revs: &'a HashMap<ObjId, Vec<Pv>>,
     val: Option<&'a Pv>,
     depth: usize,
+    sets: (&mut HashSet<ObjId>, &mut HashSet<ObjId>),
     out: &mut Vec<&'a HashMap<String, Pv>>,
-) {
+    budget: &mut PdfBudget,
+    member: Option<&str>,
+) -> Result<(), OutboundUploadViolation> {
+    let (in_stack, visited) = sets;
     if depth > 16 {
-        return;
+        return Err(pdf_violation(
+            "pdf_limit_exceeded",
+            member,
+            "PDF dictionary reference depth limit exceeded",
+        ));
     }
-    let Some(v) = val else { return };
+    let Some(v) = val else { return Ok(()) };
+    budget.spend(1, member)?;
     match v {
-        Pv::Dict(d) => out.push(d),
+        Pv::Dict(d) => {
+            if out.len() >= MAX_RESOLVED_DICTS {
+                return Err(pdf_violation(
+                    "pdf_limit_exceeded",
+                    member,
+                    "PDF dictionary fanout limit exceeded",
+                ));
+            }
+            out.push(d);
+        }
         Pv::Ref(id) => {
+            if in_stack.contains(id) {
+                return Err(pdf_violation(
+                    "corrupt_pdf_stream",
+                    member,
+                    "cyclic PDF indirect object reference",
+                ));
+            }
+            if !visited.insert(*id) {
+                return Ok(());
+            }
+            in_stack.insert(*id);
             if let Some(revs) = all_revs.get(id) {
                 for r in revs {
-                    resolve_all_dicts(all_revs, Some(r), depth + 1, out);
+                    resolve_all_dicts(
+                        all_revs,
+                        Some(r),
+                        depth + 1,
+                        (in_stack, visited),
+                        out,
+                        budget,
+                        member,
+                    )?;
                 }
             }
+            in_stack.remove(id);
         }
         Pv::Ambiguous(items) => {
             for item in items {
-                resolve_all_dicts(all_revs, Some(item), depth + 1, out);
+                resolve_all_dicts(
+                    all_revs,
+                    Some(item),
+                    depth + 1,
+                    (in_stack, visited),
+                    out,
+                    budget,
+                    member,
+                )?;
             }
         }
         _ => {}
     }
+    Ok(())
+}
+
+fn resolve_dicts_checked<'a>(
+    all_revs: &'a HashMap<ObjId, Vec<Pv>>,
+    val: Option<&'a Pv>,
+    budget: &mut PdfBudget,
+    member: Option<&str>,
+) -> Result<Vec<&'a HashMap<String, Pv>>, OutboundUploadViolation> {
+    let mut out = Vec::new();
+    let mut in_stack = HashSet::new();
+    let mut visited = HashSet::new();
+    resolve_all_dicts(
+        all_revs,
+        val,
+        0,
+        (&mut in_stack, &mut visited),
+        &mut out,
+        budget,
+        member,
+    )?;
+    Ok(out)
 }
 
 fn build_resource_font_map(
@@ -60,13 +130,11 @@ fn build_resource_font_map(
 ) -> Result<HashMap<String, Vec<ObjId>>, OutboundUploadViolation> {
     let mut local: HashMap<String, Vec<ObjId>> = HashMap::new();
     for res_dict in res_dicts {
-        let mut font_tables = Vec::new();
-        resolve_all_dicts(all_revs, res_dict.get("Font"), 0, &mut font_tables);
+        let font_tables = resolve_dicts_checked(all_revs, res_dict.get("Font"), budget, member)?;
         for fonts in font_tables {
             for (font_name, font_val) in fonts {
                 budget.spend(1, member)?;
-                let mut font_dicts = Vec::new();
-                resolve_all_dicts(all_revs, Some(font_val), 0, &mut font_dicts);
+                let font_dicts = resolve_dicts_checked(all_revs, Some(font_val), budget, member)?;
                 if font_dicts.is_empty() {
                     continue;
                 }
@@ -208,7 +276,9 @@ fn collect_refs_recursive(
     budget.spend(1, member)?;
     match v {
         Pv::Ref(id) => {
-            out.insert(*id);
+            if !out.insert(*id) {
+                return Ok(());
+            }
             if let Some(revs) = all_revs.get(id) {
                 for r in revs {
                     if let Pv::Arr(items) = r {
@@ -276,8 +346,7 @@ impl<'a> PlanBuilder<'a> {
         {
             return Ok(Some(idx));
         }
-        let mut res_dicts = Vec::new();
-        resolve_all_dicts(self.all_revs, Some(val), 0, &mut res_dicts);
+        let res_dicts = resolve_dicts_checked(self.all_revs, Some(val), budget, self.member)?;
         if res_dicts.is_empty() {
             return Ok(None);
         }
@@ -304,14 +373,19 @@ impl<'a> PlanBuilder<'a> {
         if let Some(idx) = self.intern_resources(dict.get("Resources"), budget)? {
             return Ok(Some(idx));
         }
-        let mut parents = Vec::new();
-        resolve_all_dicts(self.all_revs, dict.get("Parent"), 0, &mut parents);
+        let mut parents =
+            resolve_dicts_checked(self.all_revs, dict.get("Parent"), budget, self.member)?;
         for _ in 0..16 {
             let Some(p) = parents.pop() else { break };
             if let Some(idx) = self.intern_resources(p.get("Resources"), budget)? {
                 return Ok(Some(idx));
             }
-            resolve_all_dicts(self.all_revs, p.get("Parent"), 0, &mut parents);
+            parents.extend(resolve_dicts_checked(
+                self.all_revs,
+                p.get("Parent"),
+                budget,
+                self.member,
+            )?);
         }
         Ok(None)
     }
@@ -338,8 +412,8 @@ impl<'a> PlanBuilder<'a> {
             }
             Pv::Dict(d) => {
                 if let Some(ef_val) = d.get("EF") {
-                    let mut ef_dicts = Vec::new();
-                    resolve_all_dicts(self.all_revs, Some(ef_val), 0, &mut ef_dicts);
+                    let ef_dicts =
+                        resolve_dicts_checked(self.all_revs, Some(ef_val), budget, self.member)?;
                     for ef in ef_dicts {
                         for v in ef.values() {
                             collect_refs_recursive(

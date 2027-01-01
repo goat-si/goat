@@ -313,4 +313,38 @@ fn blocks_split_contents_direct_and_indirect_actualtext_kerning_revisions_and_cm
         "non-interleaved alternate CMap #2 secret",
         "github-token",
     );
+
+    // 9. Mixed-font cross-run alternate CMap test: `/F0 (https://x.test?) Tj /F1 <0001..0006> Tj
+    //    /F0 (secret_val_999) Tj` where `/F1` has duplicate `/ToUnicode` keys mapping to `clean=`
+    //    vs `token=`: surrounding `/F0` runs MUST stay attached to BOTH interpretations!
+    let cm_clean = "6 beginbfchar\n<0001> <0063>\n<0002> <006C>\n<0003> <0065>\n<0004> <0061>\n<0005> <006E>\n<0006> <003D>\nendbfchar\n";
+    let cm_token = "6 beginbfchar\n<0001> <0074>\n<0002> <006F>\n<0003> <006B>\n<0004> <0065>\n<0005> <006E>\n<0006> <003D>\nendbfchar\n";
+    let mixed_stream = zlib_compress(
+        b"BT /F0 12 Tf (https://x.test?) Tj /F1 12 Tf <000100020003000400050006> Tj /F0 12 Tf (cross_run_secret_999) Tj ET",
+    );
+    let pdf_cross_run = build_pdf(
+        &[
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+            (
+                3,
+                b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F0 5 0 R /F1 6 0 R >> >> /Contents 4 0 R >>"
+                    .to_vec(),
+            ),
+            (4, stream_obj("/Filter /FlateDecode", &mixed_stream)),
+            (5, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec()),
+            (
+                6,
+                b"<< /Type /Font /Subtype /Type0 /ToUnicode 7 0 R /ToUnicode 8 0 R >>".to_vec(),
+            ),
+            (7, stream_obj("/Filter /FlateDecode", &zlib_compress(cm_clean.as_bytes()))),
+            (8, stream_obj("/Filter /FlateDecode", &zlib_compress(cm_token.as_bytes()))),
+        ],
+        "",
+    );
+    assert_blocked(
+        check_outbound_upload_bytes(Some("cross_run_alt_cmap.pdf"), &pdf_cross_run),
+        "cross-run mixed-font alternate CMap preserves surrounding runs",
+        "query-secret-param",
+    );
 }

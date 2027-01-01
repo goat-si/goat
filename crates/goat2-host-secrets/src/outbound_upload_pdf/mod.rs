@@ -53,6 +53,7 @@ use self::text::{ToUnicodeMap, parse_tounicode_cmap, scan_content_stream_sequenc
 
 const MAX_CLOSURE_ROUNDS: usize = 16;
 const MAX_PDF_REVISIONS: usize = 64;
+const MAX_OBJ_REVISIONS: usize = 16;
 
 /// Quick check used by `check_outbound_upload_file` to route on-disk PDFs through structural
 /// inspection, matching `check_outbound_upload_bytes` for all files up to `MAX_ARCHIVE_MEMBER_BYTES`.
@@ -93,9 +94,17 @@ fn insert_object(
     ambiguous: &mut HashSet<ObjId>,
     id: ObjId,
     val: Pv,
-) {
+    member: Option<&str>,
+) -> Result<(), OutboundUploadViolation> {
     let revs = all_revs.entry(id).or_default();
     if !revs.contains(&val) {
+        if revs.len() >= MAX_OBJ_REVISIONS {
+            return Err(pdf_violation(
+                "pdf_limit_exceeded",
+                member,
+                "PDF per-object revision limit exceeded",
+            ));
+        }
         revs.push(val.clone());
     }
     if let Some(prev) = objects.insert(id, val.clone())
@@ -103,6 +112,7 @@ fn insert_object(
     {
         ambiguous.insert(id);
     }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)] // reason: object parser updates shared PDF collections and budgets
@@ -192,12 +202,26 @@ fn parse_object_at(
             raw_end,
             endstream_end,
         });
-        insert_object(objects, all_revs, ambiguous, obj_id, val.clone());
+        insert_object(
+            objects,
+            all_revs,
+            ambiguous,
+            obj_id,
+            val.clone(),
+            archive_member,
+        )?;
         all_values.push(val);
         return Ok(endstream_end.max(after_val));
     }
     if is_endobj {
-        insert_object(objects, all_revs, ambiguous, obj_id, val.clone());
+        insert_object(
+            objects,
+            all_revs,
+            ambiguous,
+            obj_id,
+            val.clone(),
+            archive_member,
+        )?;
         all_values.push(val);
         return Ok(lx.pos.max(after_val));
     }
@@ -506,7 +530,14 @@ pub(crate) fn try_inspect_pdf(
                 let mut obj_lx = Lexer::new(&decoded[start..end], 0);
                 if let Some(v) = parse_value(&mut obj_lx, 0, None, &mut budget, Some(&label))? {
                     all_values.push(v.clone());
-                    insert_object(&mut objects, &mut all_revs, &mut ambiguous, (num, 0), v);
+                    insert_object(
+                        &mut objects,
+                        &mut all_revs,
+                        &mut ambiguous,
+                        (num, 0),
+                        v,
+                        Some(&label),
+                    )?;
                 }
             }
         }
@@ -559,17 +590,8 @@ pub(crate) fn try_inspect_pdf(
         check_filespec_filenames(&tv, &objects, &ambiguous, archive_member, 0, &mut budget)?;
     }
 
-    let plan = build_roles_and_content_plan(
-        &all_revs,
-        &all_values,
-        &trailers,
-        streams.iter().map(|s| (s.obj_id, &s.dict)),
-        &mut budget,
-        archive_member,
-    )?;
-
-    // Collect every `%%EOF` boundary outside streams so incremental revisions are reconstructed
-    // as revision-consistent snapshots (e.g. A0+B0, A1+B0, A1+B1) rather than zipped by ordinal.
+    // Enforce incremental revision limit BEFORE planning so pathological revision chains cannot
+    // amplify resource/role expansion.
     let mut revision_ends: Vec<usize> = Vec::new();
     let mut eof_at = pdf_offset;
     while let Some(pos) = find_subslice(body, b"%%EOF", eof_at) {
@@ -592,10 +614,19 @@ pub(crate) fn try_inspect_pdf(
         revision_ends.push(pdf_end);
     }
 
+    let plan = build_roles_and_content_plan(
+        &all_revs,
+        &all_values,
+        &trailers,
+        streams.iter().map(|s| (s.obj_id, &s.dict)),
+        &mut budget,
+        archive_member,
+    )?;
+
     // Pass 2: inspect all remaining streams. Attachment and content/document roles are enforced
     // BEFORE any image exemption, and conflicting roles fail closed. All revision payloads for
-    // the same ObjId are retained with their byte offsets for revision-consistent reconstruction.
-    let mut cmaps: HashMap<ObjId, Vec<ToUnicodeMap>> = HashMap::new();
+    // the same ObjId are retained with their byte offsets for cutoff-consistent reconstruction.
+    let mut cmaps: HashMap<ObjId, Vec<(usize, ToUnicodeMap)>> = HashMap::new();
     let mut decoded_streams_by_id: HashMap<ObjId, Vec<(usize, String, Vec<u8>)>> = HashMap::new();
     let mut decoded_stream_order: Vec<ObjId> = Vec::new();
 
@@ -742,7 +773,7 @@ pub(crate) fn try_inspect_pdf(
             true,
         )?;
         if let Some(map) = parse_tounicode_cmap(&decoded, &mut budget, Some(&stream_label))? {
-            cmaps.entry(s.obj_id).or_default().push(map);
+            cmaps.entry(s.obj_id).or_default().push((s.raw_start, map));
         } else if !matches!(type_strict, Ok(Some(Pv::Name(n))) if n == "Metadata") {
             budget.charge_retained(decoded.len(), Some(&stream_label))?;
             if !decoded_streams_by_id.contains_key(&s.obj_id) {
@@ -756,11 +787,11 @@ pub(crate) fn try_inspect_pdf(
         }
     }
 
-    // Extract and scan ordered Page `/Contents` arrays at each revision cutoff (deduplicating
-    // identical `(stream_offsets, res_idx)` scans so shared streams are not needlessly replayed),
+    // Extract and scan ordered Page `/Contents` arrays at each revision cutoff (binding both
+    // content streams and ToUnicode CMaps to the cutoff and deduplicating identical snapshots),
     // then scan any remaining Form/unreferenced content stream revisions.
     let mut visited_revs: HashSet<(ObjId, usize)> = HashSet::new();
-    let mut seen_page_scans: HashSet<(Vec<usize>, Option<usize>)> = HashSet::new();
+    let mut seen_page_scans: HashSet<(Vec<usize>, Option<usize>, Vec<usize>)> = HashSet::new();
     for page in &plan.pages {
         let local_fonts = page.res_idx.and_then(|idx| plan.resource_maps.get(idx));
         for &cutoff in &revision_ends {
@@ -780,12 +811,28 @@ pub(crate) fn try_inspect_pdf(
                     seq.push(data.as_slice());
                 }
             }
-            if !seq.is_empty() && seen_page_scans.insert((picked_offsets, page.res_idx)) {
+            let mut cmap_offsets: Vec<usize> = Vec::new();
+            if let Some(lf) = local_fonts {
+                for ids in lf.values() {
+                    for id in ids {
+                        if let Some(revs) = cmaps.get(id)
+                            && let Some((off, _)) = revs.iter().rfind(|(off, _)| *off <= cutoff)
+                        {
+                            cmap_offsets.push(*off);
+                        }
+                    }
+                }
+                cmap_offsets.sort_unstable();
+            }
+            if !seq.is_empty()
+                && seen_page_scans.insert((picked_offsets, page.res_idx, cmap_offsets))
+            {
                 scan_content_stream_sequence(
                     &seq,
                     local_fonts,
                     &plan.fallback_fonts,
                     &cmaps,
+                    Some(cutoff),
                     label,
                     total_decompressed,
                     &mut budget,
@@ -799,15 +846,21 @@ pub(crate) fn try_inspect_pdf(
             .get(&sid)
             .and_then(|&idx| plan.resource_maps.get(idx));
         if let Some(revs) = decoded_streams_by_id.get(&sid) {
-            for (rev_idx, (_, lbl, data)) in revs.iter().enumerate() {
+            for (rev_idx, (off, lbl, data)) in revs.iter().enumerate() {
                 if visited_revs.contains(&(sid, rev_idx)) {
                     continue;
                 }
+                let cutoff = revision_ends
+                    .iter()
+                    .copied()
+                    .find(|&c| c >= *off)
+                    .or_else(|| revision_ends.last().copied());
                 scan_content_stream_sequence(
                     &[data.as_slice()],
                     local_fonts,
                     &plan.fallback_fonts,
                     &cmaps,
+                    cutoff,
                     Some(lbl.as_str()),
                     total_decompressed,
                     &mut budget,
