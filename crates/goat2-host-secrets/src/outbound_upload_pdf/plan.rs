@@ -27,17 +27,15 @@ fn collect_tounicode_refs(
     }
     budget.spend(1, member)?;
     match val {
-        Pv::Ref(id) => {
-            if !out.contains(id) {
-                if out.len() >= MAX_FONT_CMAP_FANOUT {
-                    return Err(pdf_violation(
-                        "pdf_limit_exceeded",
-                        member,
-                        "PDF font ToUnicode CMap fanout exceeds safe scan limit",
-                    ));
-                }
-                out.push(*id);
+        Pv::Ref(id) if !out.contains(id) => {
+            if out.len() >= MAX_FONT_CMAP_FANOUT {
+                return Err(pdf_violation(
+                    "pdf_limit_exceeded",
+                    member,
+                    "PDF font ToUnicode CMap fanout exceeds safe scan limit",
+                ));
             }
+            out.push(*id);
         }
         Pv::Ambiguous(items) => {
             for item in items {

@@ -45,10 +45,10 @@ Eliminate false-positive `outbound_upload_secret_blocked` (`query-secret-param`,
 ## Decisions
 
 1. **Pure scanner accuracy (no one-time human override in this PR)**: Eliminates `#8264` false positives directly (including on mobile) without widening the outbound exfiltration attack surface or adding cross-layer override UI/contracts.
-2. **Reuse lockfile codecs only**: Implemented structural PDF inspection across 6 cohesive modules (`outbound_upload_pdf.rs`, `outbound_upload_pdf_syntax.rs`, `outbound_upload_pdf_text.rs`, `outbound_upload_pdf_filters.rs`, `outbound_upload_pdf_image.rs`, `outbound_upload_pdf_ccitt.rs`) using existing workspace crates `flate2 = "1"` and `zune-jpeg = "0.5"` (already in `Cargo.lock`, +1 dependency edge, 0 new external crates).
+2. **Reuse lockfile codecs only**: Implemented structural PDF inspection across 7 cohesive modules under `crates/goat2-host-secrets/src/outbound_upload_pdf/` (`mod.rs`, `syntax.rs`, `plan.rs`, `text.rs`, `filters.rs`, `image.rs`, `ccitt.rs`) using existing workspace crates `flate2 = "1"` and `zune-jpeg = "0.5"` (already in `Cargo.lock`, +1 dependency edge, 0 new external crates).
 3. **Explicit security contract**:
    - **Whole-file + intermediate `HighConfidenceOnly` floor**: Every raw PDF byte and every intermediate filter stage undergoes `HighConfidenceOnly` (PEM keys, Pen identity keys, registered live host secrets, JWTs, prefixed provider tokens).
-   - **Full `AllText` coverage**: All non-stream PDF bytes, all decoded literal/hex/UTF-16 strings (including inside `/ObjStm`), all decompressed non-image streams, `/ActualText` marked-content properties, ordered Page `/Contents` text (`Tj`/`TJ`/`'`/`"` with per-font `/ToUnicode` CMaps), and `/JPXDecode` streams.
+   - **Full `AllText` coverage**: All non-stream PDF bytes, all decoded literal/hex/UTF-16 strings (including inside `/ObjStm`), all decompressed non-image streams, `/ActualText` marked-content properties, ordered Page `/Contents` & Form XObject text (`Tj`/`TJ`/`'`/`"` with per-font `/ToUnicode` CMaps across every applicable `%%EOF` cutoff), and `/JPXDecode` streams.
    - **Recursive container coverage**: Leading prefix bytes, trailing bytes after `%%EOF`, non-whitespace stream slack, and `/EF` / `/EmbeddedFile` payloads go through `inspect_payload_bytes` under shared depth (`5`) and decompression (`512 MiB`) budgets.
    - **Narrowed `HighConfidenceOnly` exemption**: Strictly limited to genuinely decoded compressed `/Subtype /Image` streams (`FlateDecode`, `DCTDecode` via `zune-jpeg`, `CCITTFaxDecode`, `RunLengthDecode`, `LZWDecode`) with no role conflicts or ambiguous metadata; JPEG `COM`/`APPn`/reserved segments and ICC text tags still undergo `AllText`.
    - **Fail-closed boundaries**: Encrypted PDFs (`/Encrypt`, `/Crypt`), unresolved/ambiguous `/Filter`, role conflicts, corrupt/unterminated streams, unsupported filters (`/JBIG2Decode`), and all budget overruns fail closed.
@@ -59,21 +59,22 @@ Eliminate false-positive `outbound_upload_secret_blocked` (`query-secret-param`,
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
 | `goat/11fadcbe` | W3 (`#8264`) | Initial structural PDF scanner (R1 reviewed) | `f92cd7bd2b` (2027-01-01) |
-| `goat/11fadcbe` | W3 (`#8264`) | R1 P1/P2 security hardening + `zune-jpeg` | pending commit |
+| `goat/11fadcbe` | W3 (`#8264`) | R1–R4 P1/P2 security hardening (`outbound_upload_pdf/` modules) | `08fa2dd7f5` (2027-01-01) |
+| `goat/11fadcbe` | W3 (`#8264`) | R5 P1 fixes (interned CMap snapshots, Form XObject cutoffs, inherited parent resources) | current HEAD (2027-01-01) |
 
 ## Verification Proofs
 
 - Red-first reproduction on unmodified `6d2304fbcf`: `cargo test --locked -p goat2-host-secrets --lib red_first_pdf_8264_repro` -> FAILED with `outbound_upload_secret_blocked` (`query-secret-param`) at byte offset 272 inside `/Subtype /Image` `/Filter /FlateDecode`.
-- Green verification on R1-hardened working tree:
-  - `cargo fmt --check` -> exit 0
-  - `cargo clippy --locked -p goat2-host-secrets --all-targets -- -D warnings` -> exit 0 (0 warnings)
-  - `cargo test --locked -p goat2-host-secrets --lib` -> exit 0 (395 passed, 0 failed; includes 5 benign real repo PDF fixtures passing + `encrypted.pdf` blocking + all R1 P1/P2 regression vectors)
-  - `node scripts/check-discipline.ts` -> exit 0 (`discipline: 0 finding(s)`)
-  - `python3 scripts/check-layers.py --manifests` -> exit 0 (`80 crates, 0 without a layer, 0 layer violations`)
-  - `node scripts/check-ratchets.ts` -> exit 0 (all ratchets pass)
+- Green verification on R5-hardened HEAD (recorded after exact commit run):
+  - `cargo fmt --check`
+  - `cargo clippy --locked -p goat2-host-secrets --all-targets -- -D warnings`
+  - `cargo test --locked -p goat2-host-secrets --lib`
+  - `node scripts/check-discipline.ts`
+  - `python3 scripts/check-layers.py --manifests`
+  - `node scripts/check-ratchets.ts`
 - `NOT RUN:` full workspace `cargo test --workspace`, repo-wide `vp check` / `vp run -r test` (per Stage 1 lane rules; covered by Stage 2/3 CI train).
 
 ## Open Gaps
 
-1. Complete independent C-Gate Security Review R2 on the exact R1-hardened head SHA.
+1. Complete independent C-Gate Security Review R6 on exact HEAD SHA.
 2. Open PR against `goat2` with `Fixes #8264` and `ui-screenshot-waived`, watch Stage 1 CI to green, and report `READY_TO_MERGE`.
