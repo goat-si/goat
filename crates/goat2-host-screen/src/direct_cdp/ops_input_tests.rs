@@ -1373,7 +1373,7 @@ button, a { position: absolute; left: 300px } #drawer.open { animation: slide 1s
 #pulses { top: 200px; animation: pulse 300ms infinite alternate } #flat { top: 300px; width: 90px; animation: rise 20s }
 .open ~ #toasts { top: 400px; animation: toast 6s } #pushed.open { animation: push 600ms cubic-bezier(.4,0,.2,1) both } #pushed button { width: 24px; padding: 0 } #streams { top: 0; left: 600px; width: 200px; transition: height .3s }
 </style>
-<div id="drawer"></div><div id="pushed"></div><button id="jumps">Jumps</button><button id="pulses">Pulses</button><button id="toasts">Undo</button><button id="meters" style="top:600px">Stop</button>
+<p id="end"></p><div id="drawer"></div><div id="pushed"></div><button id="jumps">Jumps</button><button id="pulses">Pulses</button><button id="toasts">Undo</button><button id="meters" style="top:600px">Stop</button>
 <a id="flat"><i style="position:absolute;width:90px;height:40px;background:#ccc"></i></a>
 <form><input name="parentElement" hidden><input name="getRootNode" hidden></form>
 <div id="streams" style="position:absolute;height:60px"><button type="button" id="stops" style="left:0">Stop</button></div><p id="out" style="position:fixed;top:0">log:</p><script>
@@ -1382,7 +1382,9 @@ for (let i = 0; i < 9; i++) pushed.innerHTML += '<button id="p' + i + '" style="
 onclick = (e) => { out.textContent += ' ' + (e.target.closest('[id]')?.id || 'page'); };
 let height = 60; const stream = () => { streams.style.height = (height += 0.2) + 'px'; requestAnimationFrame(stream); }; stream();
 const meter = () => { meters.animate({ scale: [1, 1.01] }, { duration: 100, fill: 'forwards' }); requestAnimationFrame(meter); }; meter();
-pushed.onanimationend = () => requestAnimationFrame(() => pushed.animate([{ translate: '0 240px' }, {}], { duration: 250, easing: 'ease-out' }));
+const steps = [['0 100px', '.25s ease-out'], ['0 95px', '.08s'], ['0 100px', '.08s']];
+const step = () => { const next = steps.shift(); if (!next) return void (end.textContent = 'settled'); pushed.style.transition = 'translate ' + next[1]; pushed.style.translate = next[0]; };
+pushed.onanimationend = () => requestAnimationFrame(step); pushed.ontransitionend = step;
 </script></body>"#;
 
 #[tokio::test]
@@ -1402,10 +1404,9 @@ async fn a_moving_target_is_clicked_where_it_stops_or_not_at_all() {
     assert!(took.as_millis() < 2500, "{took:?}");
     assert_refusal(&port, &tab, click_on("#jumps"), "field_mismatch").await;
     let text = page_text(&port, &tab).await;
-    assert!(
-        text.contains("log: d30 p4 toasts pulses flat stops meters\""),
-        "{text}"
-    );
+    for shown in ["settled", "log: d30 p4 toasts pulses flat stops meters\""] {
+        assert!(text.contains(shown), "{text}");
+    }
     ok_parts(run("void (out.animate([], 700).onfinish = () => alert('Hi'))").await);
     assert_refusal(&port, &tab, click_on("#jumps"), "dialog_open").await;
     port.shutdown().await;
@@ -1413,7 +1414,7 @@ async fn a_moving_target_is_clicked_where_it_stops_or_not_at_all() {
 
 /// Rows in a list, the first under a layer. The page behind ?next has no layer.
 const COVERED_ROWS: &str = r#"<!doctype html><body><div id="list"><div><b>Ann</b> <button id="ann">Drop</button><span id="host"></span></div></div>
-<form><input name="parentNode" hidden><input name="getAttribute" hidden></form><p id="out">log:</p><div id="cover" style="position:fixed;inset:0;background:#ccc"></div><script>if (location.search) cover.remove();
+<form><input name="parentNode" hidden><input name="getAttribute" hidden><input name="nodeType" hidden></form><p id="out">log:</p><div id="cover" style="position:fixed;inset:0;background:#ccc"></div><script>if (location.search) cover.remove();
 onclick = (e) => { out.textContent += ' ' + e.target.closest('div').firstChild.textContent; };
 host.attachShadow({ mode: 'open' }).innerHTML = '<u>Lee</u>';
 const then = (change) => { out.animate([], 700).onfinish = change; };
@@ -1432,25 +1433,19 @@ async fn a_waiting_click_reaches_its_target_and_by_ref_no_other_content_or_docum
     let drop = || selector(r#"role=button[name="Drop"]"#);
     let renamed = "slide(); then(() => { list.querySelector('b').textContent = 'Eve' })";
     let inside = "slide(); then(() => { host.shadowRoot.firstChild.textContent = 'Kim' })";
+    let added = "then(() => { slide(); then(() => { list.append('More', list.firstChild); const s = document.createElement('style'); document.body.append(s); s.append('b {}'); s.remove(); }) })";
+    let kept = "slide(); then(() => { ann.textContent = 'Keep' })";
+    let next = "then(() => { location.search = 'next' })";
+    let by_ref = Value::Null;
     for (change, target, expected, log) in [
         ("0", selector("#ann"), "occluded", "log:\""),
-        ("lower()", Value::Null, "ok", "log: Ann"),
-        (
-            "then(() => { slide(); then(() => { list.append('More', list.firstChild); const s = document.createElement('style'); document.body.append(s); s.append('b {}'); s.remove(); }) })",
-            Value::Null,
-            "ok",
-            "log: Ann",
-        ),
-        (renamed, Value::Null, "stale_reference", "log:\""),
-        (renamed, drop(), "stale_reference", "log:\""),
+        ("lower()", by_ref.clone(), "ok", "log: Ann"),
+        (added, by_ref.clone(), "ok", "log: Ann"),
+        (renamed, by_ref.clone(), "stale_reference", "log:\""),
         (renamed, selector("#ann"), "ok", "log: Eve"),
-        (inside, Value::Null, "stale_reference", "log:\""),
-        (
-            "then(() => { location.search = 'next' })",
-            Value::Null,
-            "stale_reference",
-            "log:\"",
-        ),
+        (inside, by_ref.clone(), "stale_reference", "log:\""),
+        (kept, drop(), "stale_reference", "log:\""),
+        (next, by_ref, "stale_reference", "log:\""),
     ] {
         let (_server, tab) = open_page(&port, COVERED_ROWS).await;
         let target = match target {

@@ -1,8 +1,8 @@
 (async function (args, node) {
   // Waits while an animation is about to carry an input's target away from the point where it is now. Answers null when
-  // the target is gone, else "still", "moving" when that did not end within waitMs, or "changed": with pinned, the words
-  // of the page must be the same after a wait. node is the element for a closed shadow root, else args.backendNodeId
-  // names it.
+  // the target is gone, else "still", "moving" when that did not end within waitMs, or "changed": after a wait the words
+  // of the page must be the same with pinned "page", those of the target alone with "name". node is the element for a
+  // closed shadow root, else args.backendNodeId names it.
   var REG_KEY = "__goat2_isolated_reg__";
   var reg = globalThis[REG_KEY];
   if (!reg || !(reg.elToId instanceof WeakMap) || !(reg.idToEl instanceof Map)) {
@@ -47,24 +47,37 @@
 
   var getAttribute = Element.prototype.getAttribute;
   var shadowOf = native(Element.prototype, "shadowRoot");
+  var typeOf = native(Node.prototype, "nodeType");
+  var nameOf = native(Node.prototype, "nodeName");
   var LABELS = ["alt", "aria-label", "href", "placeholder", "title"];
   // What each node of the page says, in order, through open shadow roots and frames of the same origin.
   function readWords(root, words) {
     var walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, function (node) {
-      return /^(?:SCRIPT|STYLE|LINK|META|TITLE|NOSCRIPT|TEMPLATE)$/.test(node.nodeName) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+      return /^(?:SCRIPT|STYLE|LINK|META|TITLE|NOSCRIPT|TEMPLATE)$/.test(nameOf(node)) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
     });
-    while (walker.nextNode()) {
-      var node = walker.currentNode;
+    for (var node = root; node; node = walker.nextNode()) {
       var said = node.data;
-      if (node.nodeType === 1) {
-        var value = /^(?:INPUT|TEXTAREA|SELECT)$/.test(node.nodeName) ? node.value : "";
+      if (typeOf(node) === 1) {
+        // What is written in a field is no name of it.
+        var hasValue = nameOf(node) === "INPUT" && /^(?:button|submit|reset)$/.test(node.type) ||
+          args.pinned === "page" && /^(?:INPUT|TEXTAREA|SELECT)$/.test(nameOf(node));
+        var value = hasValue ? node.value : "";
         said = LABELS.map(function (name) { return getAttribute.call(node, name) || ""; }).concat(value).join(" ");
         if (shadowOf(node)) readWords(shadowOf(node), words);
-        if (node.nodeName === "IFRAME" && node.contentDocument) readWords(node.contentDocument, words);
+        if (nameOf(node) === "IFRAME" && node.contentDocument) readWords(node.contentDocument, words);
       }
-      said = said.replace(/\s+/g, " ").trim();
+      said = (typeof said === "string" ? said : "").replace(/\s+/g, " ").trim();
       if (said) words.set(node, said);
     }
+    return words;
+  }
+  // The words of the page, or of the target and its labels, which are what a role selector names.
+  function wordsNow() {
+    var words = new Map();
+    if (args.pinned === "page") return readWords(document, words);
+    var ids = (getAttribute.call(el, "aria-labelledby") || "").split(/\s+/);
+    var labels = ids.map(function (id) { return id && el.ownerDocument.getElementById(id); });
+    [el].concat(labels, Array.from(el.labels || [])).forEach(function (one) { if (one) readWords(one, words); });
     return words;
   }
   var TIME = /\b(?:(\d{1,2}):)?(\d{1,2}):(\d\d)\b/g;
@@ -77,13 +90,14 @@
     if (was === is) return true;
     if (Node.prototype.contains.call(el, node)) return false;
     var times = secondsIn(is);
-    var passed = (performance.now() - began) / 1000 + 1.5;
+    // Five minutes more on a clock without seconds look like five seconds.
+    var passed = Math.min((performance.now() - began) / 1000 + 1.5, 4.5);
     return (was.length >= 20 && is.startsWith(was)) || (was.replace(TIME, "") === is.replace(TIME, "") &&
       secondsIn(was).every(function (time, i) { return Math.abs(time - times[i]) <= passed; }));
   }
   // Whether words of the page went and others came. What only came or only went is a page that loads.
   function gaveWay(before) {
-    var after = readWords(document, new Map());
+    var after = wordsNow();
     var lost = [];
     var got = [];
     var isReplaced = false;
@@ -92,10 +106,14 @@
       else if (!isSame(was, after.get(node), node)) isReplaced = true;
     });
     after.forEach(function (is, node) { if (!before.has(node)) got.push([is, node]); });
-    // A list that is drawn again says the same in the same order.
-    var found = 0;
-    got.forEach(function (one) { if (found < lost.length && isSame(lost[found], one[0], one[1])) found += 1; });
-    return isReplaced || (found < lost.length && found < got.length);
+    // A list that is drawn again says the same in the same order, and may have got longer or shorter.
+    function isWithin(few, many, isEqual) {
+      var found = 0;
+      many.forEach(function (one) { if (found < few.length && isEqual(few[found], one)) found += 1; });
+      return found === few.length;
+    }
+    return isReplaced || !(isWithin(lost, got, function (was, is) { return isSame(was, is[0], is[1]); }) ||
+      isWithin(got, lost, function (is, was) { return isSame(was, is[0], is[1]); }));
   }
 
   function boxNow() {
@@ -126,7 +144,10 @@
     try {
       for (var ahead = 10; ahead <= milliseconds; ahead += 10) {
         moving.forEach(function (animation, i) {
-          animation.currentTime = was[i][1] + ahead * animation.playbackRate;
+          var to = was[i][1] + ahead * animation.playbackRate;
+          // A transition that was seen at its end counts as over, and the next one of the page would not run.
+          var isTransition = Object.prototype.toString.call(animation) === "[object CSSTransition]";
+          animation.currentTime = isTransition ? Math.min(to, Math.max(was[i][1], animation.effect.getComputedTiming().endTime - 1)) : to;
         });
         var then = boxNow();
         if (Math.abs(then.x - now.x) > Math.max(Math.min(now.w, then.w) * 0.4, 8)) return false;
@@ -187,7 +208,7 @@
       waited = true;
       if (isOver && !(endsNow && now < until + 200)) return "moving";
     }
-    if (args.pinned && !words) words = readWords(document, new Map());
+    if (args.pinned && !words) words = wordsNow();
     await nextFrame();
     if (isGone()) return null;
   }

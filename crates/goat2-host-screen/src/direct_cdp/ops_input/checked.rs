@@ -173,7 +173,7 @@ impl Checkable {
                 Err(outcome) if outcome["kind"] == "refused" => {
                     let soon = Instant::now() + std::time::Duration::from_millis(200);
                     let again = self.read_until(handle, target, want, soon.min(until)).await;
-                    state = again.or(state).filter(|_| self.may_click_again(handle));
+                    state = again.or(state.filter(|_| self.may_click_again(handle)));
                 }
                 Err(outcome) => return outcome,
             }

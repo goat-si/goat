@@ -7,6 +7,7 @@ use super::super::pierce::{self, CLOSED_SHADOW_ID_OFFSET};
 use super::super::scripts;
 use super::super::tab::{FrameScope, OpError, TabHandle};
 use super::dispatch::RICH_EDITORS;
+use super::target::Pinned;
 use super::{Effect, Target, expired, resolve_clicked, resolve_element};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -45,9 +46,7 @@ pub(super) struct HitTest<'a> {
     pub(super) button: &'a str,
     /// The click opens a file chooser: a file input laid over its styled button counts as the button.
     pub(super) file_input: bool,
-    /// The agent chose the element by what the page says, so after a wait for a moving target the page must still say so.
-    /// A CSS selector may name an element whose words change meanwhile.
-    pub(super) pinned: bool,
+    pub(super) pinned: Pinned,
     /// When the caller's own timeout ends, before which the target has to slow down.
     pub(super) until: Option<Instant>,
 }
@@ -55,7 +54,7 @@ pub(super) struct HitTest<'a> {
 const LEFT: HitTest<'static> = HitTest {
     button: "left",
     file_input: false,
-    pinned: false,
+    pinned: Pinned::Nothing,
     until: None,
 };
 
@@ -383,7 +382,7 @@ async fn closed_verdict(
 pub(super) async fn resolve_typed(
     handle: &TabHandle,
     target: &Target,
-    pinned: bool,
+    pinned: Pinned,
     effect: &mut Effect,
 ) -> Result<Landing, Value> {
     if matches!(target, Target::Point(..) | Target::ScreenshotPoint(..)) {
@@ -485,8 +484,13 @@ async fn settle(
         .until
         .map_or(limit, |until| until.min(on.deadline - SETTLE_GRACE));
     let wait = until.saturating_duration_since(now);
+    let pinned = match hit.pinned {
+        Pinned::Nothing => Value::Null,
+        Pinned::Name => json!("name"),
+        Pinned::Page => json!("page"),
+    };
     let args = json!({
-        "pinned": hit.pinned, "waitMs": wait.as_millis() as u64,
+        "pinned": pinned, "waitMs": wait.as_millis() as u64,
     });
     let asked = race_with_dialog(on, element.call(on, scripts::SETTLE_TARGET_FN, args));
     // A page that is busy for longer answers late, as it would to the calls that follow. What it says then still counts.

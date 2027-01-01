@@ -29,8 +29,8 @@ use landing::{Element, HitTest, Landing, resolve_point};
 #[cfg(test)]
 pub(crate) use target::parse_role_selector;
 pub(crate) use target::{
-    RoleNameMatcher, Target, compile_role_regex, matches_role_name, parse_role_selector_spec,
-    parse_target, resolve_node,
+    Pinned, RoleNameMatcher, Target, compile_role_regex, matches_role_name,
+    parse_role_selector_spec, parse_target, resolve_node,
 };
 use target::{is_screenshot_point, resolve_clicked, resolve_element};
 
@@ -57,7 +57,7 @@ struct Click<'a> {
     modifiers: &'a [String],
     opens_chooser: bool,
     /// See [HitTest::pinned].
-    pinned: bool,
+    pinned: Pinned,
 }
 
 impl Click<'_> {
@@ -134,7 +134,7 @@ async fn paste(handle: &TabHandle, request: &Map<String, Value>, effect: &mut Ef
             Err(o) => return o,
         },
     };
-    let pinned = target.as_ref().is_some_and(Target::names_words);
+    let pinned = target.as_ref().map_or(Pinned::Nothing, Target::pinned);
     let step = async |phase: &str| {
         let args = json!({
             "key": &handle.request_id, "phase": phase, "text": text, "html": html, "focused": id.is_none(),
@@ -218,9 +218,7 @@ async fn replace_field(
         // Judging the field changes nothing in the page.
         _ => return refused("unavailable"),
     }
-    if let Err(o) =
-        actions::focus_by_click(&on, &Target::Ref(id), target.names_words(), effect).await
-    {
+    if let Err(o) = actions::focus_by_click(&on, &Target::Ref(id), target.pinned(), effect).await {
         return o;
     }
     match step("marks").await.as_str() {
@@ -248,7 +246,7 @@ async fn replace_field(
 pub(crate) async fn click_target_for_chooser(
     handle: &TabHandle,
     target: &Target,
-    pinned: bool,
+    pinned: Pinned,
 ) -> Result<(), Value> {
     let click = Click {
         button: "left",

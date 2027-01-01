@@ -10,8 +10,8 @@ something else by the time the mouse was pressed. Base: `bccea66027`.
   around it, also through shadow roots and frames of the same origin. When there is none, the script answers at once.
 - Otherwise the script works out where the target will be. It sets those animations ahead in steps of 10 ms, reads the
   box, and sets them back before anything is drawn. When the middle of the target stays within 40% of its size, or
-  within 8 px, the input goes out at once, as it did before. Nothing is watched over several frames, because a click that
-  would have hit must not come later for it.
+  within 8 px, the input goes out at once, as it did before. Nothing is watched over several frames, because that
+  would move the press into another moment.
 - It looks 100 ms ahead while an animation runs that was there at first and ended within three seconds from then.
   Otherwise waiting does not help much, and it looks 20 ms ahead, so that a pulsing button, a slow zoom and most tickers
   are clicked. One that was there at first and ends within that look is waited for, because its target may jump back then.
@@ -27,16 +27,18 @@ something else by the time the mouse was pressed. Base: `bccea66027`.
 - From the scroll on, an input does what it did before. Nothing is added between the scroll and the press, because pages
   react to a scroll. A drag scrolls to its two ends one after the other, so neither end is waited for. A hover is not
   either.
-- An input by ref or by role selector that waited is refused as `stale_reference` when words, labels or field values went
-  and others came meanwhile, anywhere on the page, its open shadow roots and its frames of the same origin, also when such
-  a frame loads another document. This goes for
-  uploads and for typed text too. The script reads what each node of the page says when the wait begins and again at its
-  end. A node that says something else counts, and so do nodes that went when others with other words or another order
-  came. A node that moved, one that came and went, scripts, styles and the title do not count. What only came or only went
-  is a page that loads. Outside the control a text of 20 characters or more may go on, and a time like "12:04:31" or "4:31"
-  may go on by what passed and 1.5 seconds. A control that got another parent is refused too. The
-  check of refs before every input (`ref_guard.rs`) already refuses one when the page changed since the agent read it, so
-  this keeps up what held when the wait began. A CSS selector names no words and compares nothing.
+- An input by ref that waited is refused as `stale_reference` when words, labels or field values went and others came
+  meanwhile, anywhere on the page, its open shadow roots and its frames of the same origin. This goes for uploads and for
+  typed text too. The check of refs before every input (`ref_guard.rs`) already refuses one when the page changed since
+  the agent read it, so this keeps up what held when the wait began.
+- An input by role selector that waited is refused the same way when the control itself or its label says something
+  else. The rest of the page does not count, because such a selector has no check of the page before the input either. A
+  CSS selector names no words and compares nothing.
+- The script reads what each node says when the wait begins and again at its end. A node that says something else counts,
+  and so do nodes that went when others with other words or another order came. A node that moved, one that came and went,
+  scripts, styles and the title do not count. What only came or only went is a page that loads. Outside the control a text
+  of 20 characters or more may go on, and a time like "12:04:31" or "4:31" may go on by what passed and 1.5 seconds, 4.5
+  at most. A control that got another parent is refused too.
 - A click that waits for a layer to leave compares nothing, as before. It stays bound to its element and document.
 - The documents of the page and of the frame are compared when the target has its point. When one is another, the input
   is refused as `stale_reference`, or its outcome is unknown when something was sent before. When a page leaves during the
@@ -66,6 +68,8 @@ something else by the time the mouse was pressed. Base: `bccea66027`.
 - `689e5dea8f` climbed from each field through `parentNode` and never came back when a form has a field of that name. It
   lost the state of a checked click about every second time when the second click was refused. Its word check kept a list
   of changes, which missed some and took others for new. Comparing two readings replaced that.
+- `446bf947bf` set a transition ahead past its end. Chrome takes it for over then, and when the page started its next
+  one at once, that one never ran. It stops 1 ms before the end now. It also compared the whole page for role selectors.
 
 Each of these came from a review that ran pages on the base and on the change.
 
@@ -105,7 +109,7 @@ Each of these came from a review that ran pages on the base and on the change.
 - A click with `timeoutMs` under a layer goes to the element it began with, also when a page writes another row into that
   element before the layer leaves. That is as before.
 - A CSS selector goes to the element it found, also when the page writes other words into it during the wait.
-- An input by ref or role that waited is refused when any text of the page was replaced meanwhile, even one far away, such
+- An input by ref that waited is refused when any text of the page was replaced meanwhile, even one far away, such
   as "Loading" by a price. Nothing is pressed, and the agent can read the page again.
 - A small target in a very fast ticker is refused, though a click may have hit it. For a button of 24 px that begins at
   about 480 px a second. A target that is both covered and fast is refused as `field_mismatch` after the wait, where it was
@@ -120,7 +124,9 @@ Each of these came from a review that ran pages on the base and on the change.
 - Text shorter than 20 characters that grows is taken for other text.
 - A target carried by an animation that runs longer than three seconds, such as a toast that slides in, stays and slides
   out in one, is only looked at 20 ms ahead. That is about as before.
-- A click that would have hit during the last 100 ms of an animation goes out after its end.
+- A click can come later than before though it would have hit then, when its target moves on within the next 100 ms. It
+  waits for the end of the animation, three seconds at most.
+- A role selector does not notice that the row around its control says something else, and neither did it before.
 - A click or a typed text makes one more call to the page, two in a frame of another site and three in a closed shadow
   root.
 - Desktop has its own input code and does not use this script.

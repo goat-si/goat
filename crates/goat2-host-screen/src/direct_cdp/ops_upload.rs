@@ -465,7 +465,7 @@ async fn trigger_frame(handle: &TabHandle, node: u64, own: String) -> Option<Str
 async fn upload_via_file_chooser(
     handle: &TabHandle,
     trigger: u64,
-    pinned: bool,
+    pinned: super::ops_input::Pinned,
     staged: Vec<Staged>,
     directory: bool,
 ) -> Value {
@@ -627,7 +627,7 @@ pub(crate) async fn run(
         Ok(node) => node,
         Err(refusal) => return refusal,
     };
-    let pinned = target.names_words();
+    let pinned = target.pinned();
     let (on, node) = match super::oopif::localize(handle, node).await {
         Ok(found) => found,
         Err(refusal) => return refusal,

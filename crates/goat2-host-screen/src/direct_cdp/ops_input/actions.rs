@@ -9,7 +9,7 @@ use super::dispatch::{
     expired, input_kind, mouse, parse_modifiers, press_combo, viewport_center,
 };
 use super::landing::{Element, HitTest, Landing, resolve_point, resolve_typed};
-use super::target::{Target, parse_target, resolve_element};
+use super::target::{Pinned, Target, parse_target, resolve_element};
 use super::{Click, Effect};
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
@@ -105,7 +105,7 @@ pub(super) async fn run_click(
         count,
         modifiers: &modifiers,
         opens_chooser: false,
-        pinned: target.names_words(),
+        pinned: target.pinned(),
     };
     let hit = HitTest {
         until: timeout_ms.map(|_| wait_until),
@@ -191,7 +191,7 @@ pub(super) async fn run_hover(
 pub(super) async fn focus_by_click(
     handle: &TabHandle,
     target: &Target,
-    pinned: bool,
+    pinned: Pinned,
     effect: &mut Effect,
 ) -> Result<Keyboard, Value> {
     let landing = resolve_typed(handle, target, pinned, effect).await?;
@@ -265,7 +265,7 @@ pub(super) async fn run_type_text(
         return super::replace_field(handle, target, &text, effect).await;
     }
     let keyboard = match target {
-        Some(target) => match focus_by_click(handle, &target, target.names_words(), effect).await {
+        Some(target) => match focus_by_click(handle, &target, target.pinned(), effect).await {
             Ok(focused) => focused,
             Err(o) => return o,
         },
@@ -311,8 +311,7 @@ pub(super) async fn run_press_key(
             let Some(target) = parse_target(Some(raw)) else {
                 return refused("params_not_allowed");
             };
-            let focused = match focus_by_click(handle, &target, target.names_words(), effect).await
-            {
+            let focused = match focus_by_click(handle, &target, target.pinned(), effect).await {
                 Ok(focused) => focused,
                 Err(outcome) => return outcome,
             };
@@ -388,7 +387,7 @@ pub(super) async fn run_scroll(
 async fn replace_text(
     handle: &TabHandle,
     target: &Target,
-    pinned: bool,
+    pinned: Pinned,
     text: &str,
     translation: Option<(bool, bool)>,
     effect: &mut Effect,
@@ -417,7 +416,7 @@ pub(super) async fn run_set_value(
         return refused("params_not_allowed");
     };
     if matches!(target, Target::Point(..) | Target::ScreenshotPoint(..)) {
-        return replace_text(handle, &target, false, &text, None, effect).await;
+        return replace_text(handle, &target, Pinned::Nothing, &text, None, effect).await;
     }
     let (on, id) = match resolve_element(handle, &target).await {
         Ok(found) => found,
@@ -477,7 +476,7 @@ pub(super) async fn run_set_value(
         Ok(Value::String(s)) if s == "ok" => dispatched_ok(&handle.request_id, None),
         Ok(Value::String(s)) if s == "rich_editor" => {
             let translation = Some((translate_enter, translate_tab));
-            let pinned = target.names_words();
+            let pinned = target.pinned();
             replace_text(handle, &Target::Ref(id), pinned, &text, translation, effect).await
         }
         Ok(_) => refused("field_mismatch"),
