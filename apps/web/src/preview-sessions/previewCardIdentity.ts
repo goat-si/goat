@@ -27,3 +27,13 @@ export function setCardPreservingOrder(
   if (replaces !== undefined) map.delete(replaces);
   map.set(nextKey, next);
 }
+
+/** The card once its tab is known. */
+export function withTabIdentity(card: PreviewCard, live: Partial<PreviewCard> & Pick<PreviewCard, "id">): PreviewCard {
+  return { ...card, ...live, ...(card.id === live.id ? {} : { priorId: card.id }) };
+}
+
+/** Whether a live card is the one a pin was made on, also when the pin is older than the card's id. */
+export function isCardOf(card: PreviewCard, pinnedId: string): boolean {
+  return card.id === pinnedId || card.priorId === pinnedId;
+}

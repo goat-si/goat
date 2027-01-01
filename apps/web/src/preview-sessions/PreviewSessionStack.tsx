@@ -16,7 +16,8 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip"
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
 import { AGENT_CARD_WIDTH_PX, EXPANDED_CARD_WIDTH_PX, expandedCardWidth } from "./agentCardsPlacement.ts";
 import { FinalScreenshotCard } from "./FinalScreenshotCard.tsx";
-import { CardTooltip, PreviewCardHeading } from "./PreviewCardHeading.tsx";
+import { CardTooltip, PreviewCardHeader } from "./PreviewCardHeader.tsx";
+import { isCardOf } from "./previewCardIdentity.ts";
 import { AgentStackLayoutContext, PreviewSessionStackSurface } from "./PreviewSessionStackSurface.tsx";
 import { isPreviewStackShown, usePreviewSessionStack } from "./previewSessionStackStore.ts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
@@ -25,7 +26,7 @@ import type { BrowserEngine, EngineChoice, MachineRef, PreviewFrameNoPicture, Sc
 import { useWebT } from "../i18n/index.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { TimelineThreadContext } from "../timeline/threadContext.ts";
-import { sameSitePages, shownCardTarget } from "./shownCardTarget.ts";
+import { cardName, sameSitePages, shownCardTarget } from "./shownCardTarget.ts";
 import { useComputerUseSessions } from "./useComputerUseSessions.ts";
 import { Placeholder, PreviewSessionPicture } from "./PreviewSessionPicture.tsx";
 import { useGoat2HostedBrowserTab } from "../browser/hostedBrowserTabs.ts";
@@ -355,7 +356,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
   const visible = [
     ...cards.filter((card) => !isHiddenCard(card.id)),
     ...pinnedValues
-      .filter((card) => (!threadId || card.threadId === threadId) && !isHiddenCard(card.id) && !cards.some((active) => active.id === card.id || active.priorId === card.id))
+      .filter((card) => (!threadId || card.threadId === threadId) && !isHiddenCard(card.id) && !cards.some((active) => isCardOf(active, card.id)))
       .map((card) => ({ ...card, status: "stopped" as const, keepLive: false })),
   ];
   const autoDismissIds = visible
@@ -555,7 +556,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
             data-size={large ? "large" : "card"}
             data-auto-dismissing={isAutoDismissing ? "true" : undefined}
             data-stack-interactive=""
-            aria-label={`${page ? `${target}, ${page}` : target}: ${t(`previewSessions.${status}`)}`}
+            aria-label={`${cardName(target, page)}: ${t(`previewSessions.${status}`)}`}
             className={`group/card pointer-events-auto shrink-0 overflow-hidden rounded-xl border border-border bg-popover p-0 text-popover-foreground shadow-md transition-opacity duration-300 motion-reduce:transition-none ${isAutoDismissing ? "opacity-60" : ""}`}
             style={{
               width: isDevice
@@ -567,8 +568,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
                   : AGENT_CARD_WIDTH_PX,
             }}
           >
-            <div className={`relative flex ${page ? "h-11" : "h-[30px]"} items-center gap-1.5 bg-code px-2.5`}>
-              <PreviewCardHeading card={card} target={target} page={page} />
+            <PreviewCardHeader card={card} target={target} page={page}>
               <span className="sr-only">{`${card.thread} · ${statusLabel}`}</span>
               <span
                 ref={status === "working" ? observeVisibleAnimation : undefined}
@@ -605,7 +605,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
                   </button>
                 </CardTooltip>
               ) : null}
-            </div>
+            </PreviewCardHeader>
             {card.handoffReason ? (
               <p
                 data-handoff-reason=""

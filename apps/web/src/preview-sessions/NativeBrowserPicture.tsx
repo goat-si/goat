@@ -61,7 +61,6 @@ export function NativeBrowserPicture(props: {
   const inView = useInView(element);
   const [presented, setPresented] = useState(false);
   const rect = useBrowserSurfaceStore((state) => (presented ? (state.byTabId[runtimeTabId]?.rect ?? null) : null));
-  const clipPath = useBrowserSurfaceStore((state) => state.byTabId[runtimeTabId]?.clipPath);
   const covered = presented && rect !== null;
   const controller = overlay?.controller ?? "none";
   const isLarge = props.large ?? props.layoutVersion.endsWith("|large");
@@ -126,7 +125,7 @@ export function NativeBrowserPicture(props: {
                   ? undefined
                   : (event) => element?.closest(`[${AGENT_CARDS_SCROLL_ATTRIBUTE}]`)?.scrollBy({ left: event.deltaX, top: event.deltaY })
               }
-              style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height, zIndex: OVERLAY_Z_INDEX, borderRadius: SCREEN_RADIUS, clipPath }}
+              style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height, zIndex: OVERLAY_Z_INDEX, borderRadius: SCREEN_RADIUS, clipPath: rect.clipPath }}
             >
               {shieldActive ? (
                 <div

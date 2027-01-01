@@ -13,8 +13,8 @@ import {
   type SessionState,
 } from "./activeProjectionController.ts";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
-import { extensionTabId, extensionTabSite, isTabCursor } from "./extensionTabs.ts";
-import { browserTabCardId, setCardPreservingOrder } from "./previewCardIdentity.ts";
+import { extensionTabSite, isTabCursor, shownCursors } from "./extensionTabs.ts";
+import { browserTabCardId, setCardPreservingOrder, withTabIdentity } from "./previewCardIdentity.ts";
 import { UNNAMED_BROWSER_TARGET } from "./shownCardTarget.ts";
 import {
   type AgentBrowserSession,
@@ -359,11 +359,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
     }
     // Cursor target IDs do not carry an authoritative kind or call identity. Only enrich an already identified browser
     // card or update live status; never resolve a running call from it. An extension tab is the exception.
-    const own = cursors.filter((cursor) => cursor.threadId === key && cursor.runId === runId && cursor.phase !== "hidden");
-    const isOnlyExtensionTab = own.filter((cursor) => extensionTabId(cursor.targetId) !== null).length === 1;
-    for (const cursor of own) {
-      const extensionTab = machine ? null : extensionTabId(cursor.targetId);
-      if (isPhoneCursorTargetId(cursor.targetId) || (cursor.phase === "resting" && extensionTab === null)) continue;
+    for (const { cursor, extensionTab, mayAdopt } of shownCursors(cursors, key, runId, machine !== undefined)) {
       const nextStatus: PreviewCard["status"] = openHandoff || cursor.needsYou ? "waiting" : "working";
       if (!isTabCursor(cursor.targetId)) {
         for (const entry of result.values()) {
@@ -390,13 +386,13 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
           ? byTabId
           : byLabel.length === 1
             ? byLabel
-            : singleBrowserCard && !singleBrowserCard.tabId && (!label || !label.includes(".")) && (extensionTab === null || isOnlyExtensionTab)
+            : singleBrowserCard && !singleBrowserCard.tabId && (!label || !label.includes(".")) && mayAdopt
               ? [singleBrowserCard]
               : [];
       const found = matched.length === 1 ? matched[0] : undefined;
       if (!found && extensionTab === null) continue;
       const id = browserTabCardId(key, tabId);
-      const site = found?.target ?? label ?? extensionTabSite(view, runId, tabId, isOnlyExtensionTab) ?? UNNAMED_BROWSER_TARGET;
+      const site = found?.target ?? label ?? extensionTabSite(view, runId, tabId, mayAdopt) ?? UNNAMED_BROWSER_TARGET;
       setCardPreservingOrder(result, found?.id, id, {
         ...(found ?? { threadId: key, thread: card.title, kind: "browser" as const, runId }),
         id,
@@ -570,9 +566,7 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
       if (existing) {
         const index = cards.indexOf(existing);
         cards[index] = {
-          ...existing,
-          ...live,
-          ...(existing.id === id ? {} : { priorId: existing.id }),
+          ...withTabIdentity(existing, live),
           target: session.url ? target : existing.target,
           status: existing.status === "waiting" ? "waiting" : "working",
           keepLive: true,

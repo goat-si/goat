@@ -9,6 +9,9 @@ export function shownCardTarget(card: { readonly kind: string; readonly target: 
   return card.kind === "browser" && card.target === UNNAMED_BROWSER_TARGET ? t("desktop.hudBrowser") : card.target;
 }
 
+/** The card's name for a screen reader. */
+export const cardName = (target: string, page: string | undefined): string => (page ? `${target}, ${page}` : target);
+
 type PageCard = Pick<PreviewCard, "id" | "kind" | "target" | "pageTitle" | "pageUrl">;
 
 /** The path only: a query or fragment can hold a token. */

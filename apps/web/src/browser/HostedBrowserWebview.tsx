@@ -118,7 +118,6 @@ export function HostedBrowserWebview(props: {
       return {
         content: current?.content ?? null,
         cornerRadius: current?.cornerRadius ?? 0,
-        clipPath: current?.clipPath,
         fitSourceContent: current?.fitSourceContent ?? false,
         fittedSourceContent: current?.fittedSourceContent ?? null,
         rect: resolveBrowserSurfacePanelRect(state.byTabId, runtimeTabId),
@@ -574,7 +573,6 @@ export function HostedBrowserWebview(props: {
     // Electron 43 can permanently blank a macOS webview after `visibility: hidden`.
     keepPaintableWhenInactive: isMacPlatform(navigator.platform),
     cornerRadius: presentation.cornerRadius,
-    clipPath: presentation.clipPath,
     zIndex: presentation.zIndex,
     rect: lastRect,
     hiddenSize: { width: hiddenWidth, height: hiddenHeight },

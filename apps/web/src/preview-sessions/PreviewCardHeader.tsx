@@ -1,4 +1,4 @@
-import { type ReactElement, useState } from "react";
+import { type ReactElement, type ReactNode, useState } from "react";
 import { useAssetUrlState } from "../assets/assetUrls.ts";
 import { buildNativeAppIconRef } from "../assets/NativeAppLogo.tsx";
 import { BrowserUseIcon, ComputerUseIcon, PhoneUseIcon } from "../components/icons/SurfaceUseIcons.tsx";
@@ -62,10 +62,10 @@ export function CardTooltip({
   );
 }
 
-/** What the card shows. `page` is a second, quieter line that names the page when several cards share the site. */
-export function PreviewCardHeading({ card, target, page }: { readonly card: PreviewCard; readonly target: string; readonly page: string | undefined }) {
+/** The card's header row. `page` is a second, quieter line that names the page when several cards share the site. */
+export function PreviewCardHeader({ card, target, page, children }: { readonly card: PreviewCard; readonly target: string; readonly page: string | undefined; readonly children: ReactNode }) {
   return (
-    <>
+    <div className={`relative flex ${page ? "h-11" : "h-[30px]"} items-center gap-1.5 bg-code px-2.5`}>
       <span
         aria-hidden="true"
         data-card-app-icon={card.kind}
@@ -79,6 +79,7 @@ export function PreviewCardHeading({ card, target, page }: { readonly card: Prev
           {page ? <span data-card-page="" className="truncate text-muted-foreground leading-tight">{page}</span> : null}
         </span>
       </CardTooltip>
-    </>
+      {children}
+    </div>
   );
 }

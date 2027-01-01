@@ -97,7 +97,7 @@ export function BrowserSurfaceSlot(props: {
         const { cornerRadius: radius, zIndex: layer } = presentationRef.current;
         const container = clipTo ? element.closest(clipTo) : null;
         const clipPath = container ? clipToContainer(rect, container.getBoundingClientRect()) : undefined;
-        if (!shown || !lease.present(rect, true, radius, Math.max(layer, minZIndex), clipPath)) {
+        if (!shown || !lease.present({ ...rect, clipPath }, true, radius, Math.max(layer, minZIndex))) {
           lease.release();
           lease = null;
           setPresented(false);
