@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio An audit found no gate to change; this proves it on a whole host, which had no coverage.
 //! Browser Use (GOAT browser) and Phone Use answer the same whoever started a run and whoever spoke
 //! into it since (owner 2027-01-01): a steer, a worker's or another machine's report and a channel
 //! message never refuse a call or open an approval card. Stopping the run still does.
