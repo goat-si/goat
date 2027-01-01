@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
+use goat2_engine_api::aside_skills::selected_account_id;
 use serde_json::Value;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
@@ -158,73 +159,47 @@ pub(crate) async fn context_usage(ctx: &ServerContext, session_id: &str) -> Opti
     asked.ok().flatten()
 }
 
-/// The account of local turns, when Aside named it, with its plan or why that is not known.
-pub(crate) struct AccountCheck {
-    pub(crate) account: Option<String>,
-    pub(crate) usage: Result<AsideUsageSummary, AsideError>,
-}
-
-impl From<Result<AsideUsageSummary, AsideError>> for AccountCheck {
-    fn from(usage: Result<AsideUsageSummary, AsideError>) -> Self {
-        Self {
-            account: None,
-            usage,
-        }
-    }
-}
-
-pub(crate) async fn check_account(cfg: &AsideAcpConfig) -> AccountCheck {
+/// The account of local turns (`u0`, without the browser profile a selector can name) once Aside named
+/// it, even when its plan came too late, and that plan or why it is not known.
+pub(crate) async fn check_account(
+    cfg: &AsideAcpConfig,
+) -> (Option<String>, Result<AsideUsageSummary, AsideError>) {
+    let mut account = None;
     let check = async {
-        if let Err(error) = current_cli(cfg).await {
-            return Err(error).into();
-        }
+        current_cli(cfg).await?;
         // A token and a remote host do not use the app on this machine.
         if cfg.active_token().is_some() || !cfg.on_this_machine() || cfg.local_app.is_none() {
-            return cli::probe_usage(cfg, cfg.account_selector()).await.into();
+            return cli::probe_usage(cfg, cfg.account_selector()).await;
         }
-        if let Err(error) = app_open(cfg).await {
-            return Err(error).into();
-        }
-        check_local_account(cfg).await
+        app_open(cfg).await?;
+        check_local_account(cfg, &mut account).await
     };
     let late = || AsideError::internal("The Aside CLI did not answer in time.");
     let checked = tokio::time::timeout(CHECK_TIMEOUT, check).await;
-    checked.unwrap_or_else(|_| Err(late()).into())
+    (account, checked.unwrap_or_else(|_| Err(late())))
 }
 
 /// Without `--account`, `aside usage` prefers the account of `aside login`, which local turns do not
 /// use. With it, the CLI reads that account from the running app.
-async fn check_local_account(cfg: &AsideAcpConfig) -> AccountCheck {
+async fn check_local_account(
+    cfg: &AsideAcpConfig,
+    used: &mut Option<String>,
+) -> Result<AsideUsageSummary, AsideError> {
     let (account, known) = match cfg.account_selector() {
         Some(account) => (account.to_owned(), None),
         None => {
-            let accounts = match cli::list_accounts(cfg).await {
-                Ok(accounts) => accounts,
-                Err(error) => return Err(error).into(),
-            };
+            let accounts = cli::list_accounts(cfg).await?;
             let active = accounts.iter().find(|account| account.active);
             let Some(account) = active.map(|account| account.selector.clone()) else {
                 return Err(AsideError::internal(
                     "Aside did not say which of its accounts it uses.",
-                ))
-                .into();
+                ));
             };
             (account, Some(accounts))
         }
     };
-    let usage = local_usage(cfg, &account, known).await;
-    AccountCheck {
-        account: Some(account),
-        usage,
-    }
-}
-
-async fn local_usage(
-    cfg: &AsideAcpConfig,
-    account: &str,
-    known: Option<Vec<DiscoveredAccount>>,
-) -> Result<AsideUsageSummary, AsideError> {
-    let error = match cli::probe_usage(cfg, Some(account)).await {
+    *used = selected_account_id(&account).map(|id| format!("u{id}"));
+    let error = match cli::probe_usage(cfg, Some(&account)).await {
         Err(error) => error,
         usage => return usage,
     };
@@ -241,7 +216,7 @@ async fn local_usage(
         None => cli::list_accounts(cfg).await.unwrap_or_default(),
     };
     Err(AsideError::AccountSignedOut {
-        another: another_is_signed_in(&accounts, account),
+        another: another_is_signed_in(&accounts, &account),
     })
 }
 

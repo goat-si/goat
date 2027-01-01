@@ -13,7 +13,7 @@ use crate::cli;
 use crate::commands::{self, AsideSkill};
 use crate::config::{AsideAcpConfig, load_user_models_file};
 use crate::errors::{AsideDiagnostic, AsideError};
-use crate::local_models::{load_local_models, never_opened};
+use crate::local_models::{app_account, load_local_models, never_opened};
 use crate::remote::RemoteControlClient;
 use crate::session_delete::admit_and_spawn_delete;
 use crate::session_options::{handle_set_config_option, handle_set_mode};
@@ -166,7 +166,14 @@ impl ServerContext {
         force_refresh: bool,
     ) -> (Option<String>, AsideCatalog) {
         let cached = self.catalog.lock().await.clone();
-        if !force_refresh && let Some((host_id, mut catalog)) = cached {
+        let same_account = |catalog: &AsideCatalog| {
+            catalog.transport_mode != TransportMode::CliFallback
+                || catalog.app_account == app_account(&self.config)
+        };
+        if !force_refresh
+            && let Some((host_id, mut catalog)) =
+                cached.filter(|(_, catalog)| same_account(catalog))
+        {
             // The model files are cheap to read again, unlike the usage call that verified the account.
             if catalog.transport_mode == TransportMode::CliFallback {
                 let remote_error = catalog.remote_error.take();
@@ -196,12 +203,12 @@ impl ServerContext {
 
     /// The catalog of the CLI transport, with the reason when the CLI gave no usage.
     async fn cli_catalog(&self) -> AsideCatalog {
-        let check = status::check_account(&self.config).await;
-        let (usage, diagnostic) = match check.usage {
+        let (account, usage) = status::check_account(&self.config).await;
+        let (usage, diagnostic) = match usage {
             Ok(usage) => (Some(usage), None),
             Err(error) => (None, Some(error.diagnostic())),
         };
-        let mut catalog = self.local_catalog(usage, diagnostic, check.account);
+        let mut catalog = self.local_catalog(usage, diagnostic, account);
         catalog.cli_version = status::cli(&self.config).await.ok().map(|cli| cli.version);
         catalog
     }
@@ -226,6 +233,7 @@ impl ServerContext {
             _ => found,
         });
         catalog.account = account;
+        catalog.app_account = app_account(&self.config);
         catalog
     }
 

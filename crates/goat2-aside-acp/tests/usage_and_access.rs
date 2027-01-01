@@ -124,6 +124,47 @@ echo '{{"plan":{{"slug":"pro","name":"Pro"}},"weekly":{{"remainingPercent":64}}}
     assert_eq!(meta["usage"]["remainingPercent"], 64);
 }
 
+/// Its models are those of the account Aside named, not of the one `accounts.json` calls current.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_account_named_before_a_reply_that_comes_too_late_is_kept() {
+    let health = Json(json!({"service": "aside-daemon", "ready": true}));
+    let (app, server) = serve(Router::new().route("/health", get(|| async { health }))).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let started = dir.path().join("started");
+    let body = format!(
+        r#"case "$1" in
+  account) echo '{{"currentAccountId":1,"accounts":[{{"id":0}},{{"id":1}}]}}' ;;
+  usage) : > "{}"; exec sleep 30 ;;
+esac"#,
+        started.display()
+    );
+    let home = dir.path().join("aside-home");
+    for (account, provider) in [("0", "signed-out"), ("1", "in-use")] {
+        let folder = home.join("u").join(account);
+        std::fs::create_dir_all(&folder).expect("account");
+        let models = json!({"providers": {provider: {"models": [{"id": "m"}]}}});
+        std::fs::write(folder.join("models.json"), models.to_string()).expect("models");
+    }
+    std::fs::write(home.join("accounts.json"), r#"{"currentAccountId":0}"#).expect("accounts");
+    let config = AsideAcpConfig {
+        aside_home: Some(home),
+        local_app: Some(app),
+        ..cli_config(dir.path(), fake_cli(dir.path(), &body))
+    };
+    let session = tokio::spawn(new_session_answer(config));
+    wait_for_file(started).await;
+    let (hold, holder) = move_clock(19_100).await;
+    let meta = model_meta(&session.await.expect("session"));
+    drop(hold);
+    holder.await.expect("holder");
+    assert_eq!(meta["diagnostic"]["kind"], "internal", "{meta}");
+    assert_eq!(meta["account"], "u1", "{meta}");
+    let sources = meta["providerSources"].to_string();
+    assert!(sources.contains("in-use") && !sources.contains("signed-out"));
+    server.abort();
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn cli_usage_carries_used_percent_add_on_credits_and_the_trial() {
@@ -202,12 +243,12 @@ async fn a_check_opens_nothing_and_reads_the_account_that_turns_use() {
     let (current, old) = ("2.26.1229.110", "1.26.906.1630");
     let (first, chosen) = (json!("other_account_signed_in"), Value::Null);
     let ask_first = "account list --json|usage --json --account u0";
-    let ask_chosen = "usage --json --account u1";
+    let ask_chosen = "usage --json --account u1:Work";
     for (app, version, account, kind, asked) in [
         (closed, current, None, json!("browser_closed"), ""),
         (&open, old, None, json!("cli_outdated"), ""),
         (&open, current, None, first, ask_first),
-        (&open, current, Some("u1"), chosen, ask_chosen),
+        (&open, current, Some("u1:Work"), chosen, ask_chosen),
     ] {
         let dir = tempfile::tempdir().expect("tempdir");
         let log = dir.path().join("argv.log");
@@ -239,9 +280,12 @@ esac"#,
         let meta = new_session_model_meta(cfg.clone()).await;
         assert_eq!(meta["diagnostic"]["kind"], kind, "{meta}");
         assert_eq!(meta["cliVersion"], version, "{meta}");
-        // Only a question about the account names it.
-        let named = asked.rsplit_once("--account ").map(|(_, account)| account);
+        // Only a question about the account names it, and nothing the browser profile.
+        let named = asked
+            .rsplit_once("--account ")
+            .map(|(_, account)| &account[..2]);
         assert_eq!(meta["account"].as_str(), named, "{meta}");
+        assert!(!meta.to_string().contains("Work"), "{meta}");
         if app == closed {
             // Nobody has opened Aside here, so "closed" alone would not say what to do.
             let home = dir.path().join("aside-home");

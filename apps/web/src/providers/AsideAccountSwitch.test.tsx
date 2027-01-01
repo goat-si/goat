@@ -2,7 +2,7 @@
 import { act } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ProviderView, providerPort } from "./__tests__/providerFixtures.tsx";
-import { AsideAccountSwitch } from "./AsideAccountSwitch.tsx";
+import { ProviderWarning } from "./AsideAccountSwitch.tsx";
 import { ProvidersProvider } from "./context.tsx";
 import type { HostProviderPort } from "./hostProviderPort.ts";
 import type { ServerProviderEntry } from "./wire.ts";
@@ -33,7 +33,7 @@ it("takes the signed-in account with one click, and only when there is one", asy
     new Response(JSON.stringify({ diagnostics: { config: {}, accounts, hosts: [], profiles: [], folderGrants: [] } }), { status: 200 }));
   const call = vi.fn(async () => ({}));
   const shown = (e: ServerProviderEntry) => (
-    <ProvidersProvider port={providerPort(call as unknown as HostProviderPort["call"])}><AsideAccountSwitch e={e} /></ProvidersProvider>
+    <ProvidersProvider port={providerPort(call as unknown as HostProviderPort["call"])}><ProviderWarning e={e} /></ProvidersProvider>
   );
   const { container, render } = view.mount(shown(signedOut(". Models of connected providers still work.")));
   expect(fetched).not.toHaveBeenCalled();

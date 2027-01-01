@@ -132,9 +132,9 @@ fn account_label(source: &str, model_meta: Option<&Value>) -> String {
     }
 }
 
-/// The account of local turns, without the browser profile a selector can name.
+/// The account of local turns, such as `u0`.
 fn used_account(model_meta: Option<&Value>) -> Option<&str> {
-    let account = model_meta?.get("account")?.as_str()?.split(':').next()?;
+    let account = model_meta?.get("account")?.as_str()?;
     let digits = account.strip_prefix('u')?;
     (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(account)
 }

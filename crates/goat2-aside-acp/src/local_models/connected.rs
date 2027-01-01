@@ -18,7 +18,7 @@ const OPENAI_CODEX: &str = "openai-codex";
 /// Which models the connected account may use, as Aside recorded it.
 #[derive(Default)]
 pub(super) struct ModelAccess {
-    ids: Vec<String>,
+    ids: Option<Vec<String>>,
     scopes: BTreeMap<String, ModelAccess>,
     fast: Option<Vec<String>>,
     ultrafast: Vec<String>,
@@ -30,7 +30,7 @@ lossy_map_deserialize!(ModelAccess, "a model access object", |access, key, map| 
         Ok::<_, M::Error>(collect_lossy_strings(items.0))
     };
     match key.as_str() {
-        "modelIds" => access.ids = strings()?,
+        "modelIds" => access.ids = Some(strings()?),
         "fastModelIds" => access.fast = Some(strings()?),
         "ultrafastModelIds" => access.ultrafast = strings()?,
         "scopes" => access.scopes = map.next_value::<LossyMap<ModelAccess>>()?.0,
@@ -42,7 +42,8 @@ lossy_map_deserialize!(ModelAccess, "a model access object", |access, key, map| 
 
 impl ModelAccess {
     fn has(&self, id: &str) -> bool {
-        self.ids.iter().any(|known| known == id) || self.scopes.values().any(|scope| scope.has(id))
+        let own = self.ids.iter().flatten().any(|known| known == id);
+        own || self.scopes.values().any(|scope| scope.has(id))
     }
 }
 
@@ -119,13 +120,14 @@ pub(super) fn connected_models(
     let newest = catalogs.values().map(|c| c.updated_at).fold(0.0, f64::max);
     catalogs.retain(|_, entry| newest - entry.updated_at <= MAX_LAG_MS);
 
+    let connected = |id: &str| providers.get(id).is_some_and(|meta| !meta.disconnected);
     let mut models = Vec::new();
     for (id, entry) in &catalogs {
         // Aside fetches these three for another connection as well.
         let shared_with = match id.as_str() {
             "openai" => catalogs.contains_key(OPENAI_CODEX),
-            "xai" => providers.contains_key("xai-grok-oauth"),
-            "kimi-coding" => providers.contains_key("kimi-code"),
+            "xai" => connected("xai-grok-oauth"),
+            "kimi-coding" => connected("kimi-code"),
             _ => false,
         };
         // One catalog serves a Claude subscription and an Anthropic key. Aside records the access of each.
@@ -147,13 +149,13 @@ pub(super) fn connected_models(
                 .flatten()
                 .map(|file| file.catalog);
             let access = codex.as_ref().or(recorded);
-            let label = known.and_then(|meta| clean_label(meta.name.as_deref()));
+            let label = known.and_then(|meta| meta.name.as_deref());
             let usable = entry.catalog.visible.iter().filter(|model| {
                 let has = access.is_some_and(|access| access.has(model));
                 match provider {
                     CLAUDE_CODE => has || !model.starts_with("claude-mythos-"),
                     ANTHROPIC => has,
-                    OPENAI_CODEX => has || access.is_none_or(|access| access.ids.is_empty()),
+                    OPENAI_CODEX => has || access.is_none_or(|access| access.ids.is_none()),
                     _ => true,
                 }
             });
@@ -171,7 +173,7 @@ pub(super) fn connected_models(
                     }
                     meta.supports_ultrafast_mode = Some(codex.ultrafast.contains(model));
                 }
-                model_entry(provider, label.as_deref(), meta, true)
+                model_entry(provider, label, meta, true)
             }));
         }
     }
@@ -192,3 +194,7 @@ fn catalog_levels(map: Option<ThinkingMap>) -> ThinkingMap {
         absent: Vec::new(),
     }
 }
+
+#[cfg(test)]
+#[path = "connected_tests.rs"]
+mod tests;

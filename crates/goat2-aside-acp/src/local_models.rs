@@ -19,10 +19,12 @@ use crate::catalog::{
     EFFORT_ULTRABROWSE, SPEED_FAST, SPEED_STANDARD, SPEED_ULTRAFAST, human_provider_label,
     short_model_label,
 };
+use crate::cli_discovery::sanitize_non_secret_label;
 use crate::config::AsideAcpConfig;
 use crate::jsonc::blank_comments_and_trailing_commas;
 
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
+const MAX_LABEL_LEN: usize = 128;
 const ASIDE_PROVIDER: &str = "aside";
 const CUSTOM_PROVIDER: &str = "custom";
 
@@ -396,12 +398,15 @@ lossy_map_deserialize!(
     "a provider metadata object",
     |meta, key, map| {
         match key.as_str() {
-            "name" => meta.name = map.next_value::<LossyString>()?.0,
+            "name" => {
+                let name = map.next_value::<LossyString>()?.0;
+                meta.name = name.and_then(|name| sanitize_non_secret_label(&name, MAX_LABEL_LEN));
+            }
             "models" => meta.models = map.next_value::<LossyVec<ModelMetadata>>()?.0,
             "asideDisconnected" => {
                 meta.disconnected = map.next_value::<LossyBool>()?.0 == Some(true);
             }
-            "accountModelCatalog" => meta.access = Some(map.next_value()?),
+            "accountModelCatalog" => meta.access = map.next_value()?,
             _ => {
                 let _ = map.next_value::<IgnoredAny>()?;
             }
@@ -577,7 +582,7 @@ pub fn load_local_models(config: &AsideAcpConfig) -> LocalAsideModels {
         .aside_home
         .as_deref()
         .filter(|_| config.on_this_machine())
-        .and_then(|home| Some((home, account_folder(home, config.account.as_deref())?)))
+        .and_then(|home| Some((home, account_folder(home, config.account_selector())?)))
     else {
         return LocalAsideModels::default();
     };
@@ -602,11 +607,16 @@ pub fn load_local_models(config: &AsideAcpConfig) -> LocalAsideModels {
         .map(|file| file.providers)
         .unwrap_or_default();
     let connected = connected::connected_models(home, &account, &providers);
+    let mut disconnected = HashSet::new();
     for (slug, provider) in providers {
-        if !is_valid_provider_slug(&slug) || provider.disconnected {
+        if provider.disconnected {
+            disconnected.insert(slug);
             continue;
         }
-        let provider_label = clean_label(provider.name.as_deref());
+        if !is_valid_provider_slug(&slug) {
+            continue;
+        }
+        let provider_label = provider.name;
         if let Some(label) = &provider_label {
             provider_labels.insert(slug.clone(), label.clone());
         }
@@ -628,6 +638,7 @@ pub fn load_local_models(config: &AsideAcpConfig) -> LocalAsideModels {
 
     for item in custom_models {
         if let Some(entry) = custom_model_entry(item, &provider_labels)
+            && !disconnected.contains(&entry.provider)
             && !is_builtin_aside_model(&entry.id)
             && !is_aside_removed(&entry.id, &removed)
             && seen_ids.insert(entry.id.clone())
@@ -657,6 +668,14 @@ pub fn load_local_models(config: &AsideAcpConfig) -> LocalAsideModels {
 pub(crate) fn never_opened(config: &AsideAcpConfig) -> bool {
     let home = config.aside_home.as_deref();
     home.is_some_and(|home| !home.join("accounts.json").exists() && !home.join("u").exists())
+}
+
+/// The account the Aside app of this machine shows, when the settings name none.
+pub(crate) fn app_account(config: &AsideAcpConfig) -> Option<String> {
+    let home = config.aside_home.as_deref()?;
+    (config.on_this_machine() && config.account_selector().is_none())
+        .then(|| account_folder(home, None))
+        .flatten()
 }
 
 /// The name of the account's folder below <home>/u.
@@ -822,7 +841,9 @@ fn custom_model_entry(
                     None => (CUSTOM_PROVIDER.to_owned(), raw_id, false),
                 },
             };
-            let explicit_label = clean_label(meta.provider_name.as_deref());
+            let explicit_label = meta
+                .provider_name
+                .and_then(|name| sanitize_non_secret_label(&name, MAX_LABEL_LEN));
             let provider_label = explicit_label
                 .as_deref()
                 .or_else(|| provider_labels.get(&provider).map(String::as_str));

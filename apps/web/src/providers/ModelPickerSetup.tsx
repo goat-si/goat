@@ -12,7 +12,7 @@ import { useMachineSetup, type MachineSetup } from "./machineSetup.ts";
 import type { NeedsYou } from "./modelPickerStatus.tsx";
 import { canOpenProviders } from "./navigation.ts";
 import { INK, LINE, MUTED, text } from "./ui.tsx";
-import { titleParts } from "./view.ts";
+import { pickerNote, titleParts } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
 type Translate = ReturnType<typeof useWebT>;
@@ -42,14 +42,16 @@ function blockedSentence(t: Translate, setup: MachineSetup, need: NeedsYou, name
   }
 }
 
-/** Why this provider may list fewer models than it has, above those it does list. */
-export function ModelPickerNote({ note, onOpen }: { readonly note: string; readonly onOpen: (() => void) | null }) {
+/** Above a provider's models: the step it needs, or why it may list fewer models than it has. */
+export function ModelPickerNotice({ need, inFavorites, ...rest }: Omit<SetupProps, "need"> & { readonly need: NeedsYou | null; readonly inFavorites: boolean }) {
   const t = useWebT();
-  return (
+  if (need) return <ModelPickerSetup need={need} {...rest} />;
+  const note = inFavorites ? null : pickerNote(rest.entry);
+  return note === null ? null : (
     <div data-model-note="" role="status" style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 4, paddingBottom: 8, paddingInline: 8, ...text(12, MUTED) }}>
       <span style={{ overflowWrap: "anywhere" }}>{note}</span>
-      {onOpen ? (
-        <button type="button" data-model-note-action="" onClick={onOpen} style={{ all: "unset", cursor: "pointer", textDecoration: "underline", ...text(12, INK, 500) }}>
+      {!rest.remote && canOpenProviders() ? (
+        <button type="button" data-model-note-action="" onClick={rest.onOpen} style={{ all: "unset", cursor: "pointer", textDecoration: "underline", ...text(12, INK, 500) }}>
           {t("providers.modelChip.openProviders")}
         </button>
       ) : null}
@@ -57,7 +59,7 @@ export function ModelPickerNote({ note, onOpen }: { readonly note: string; reado
   );
 }
 
-export function ModelPickerSetup({ entry, need, machine, remote, onOpen }: {
+interface SetupProps {
   readonly entry: ServerProviderEntry;
   readonly need: NeedsYou;
   /** The machine this picker's providers belong to; null for this machine. */
@@ -66,7 +68,9 @@ export function ModelPickerSetup({ entry, need, machine, remote, onOpen }: {
   readonly remote: boolean;
   /** Closes the picker and opens Settings > Providers on this provider. */
   readonly onOpen: () => void;
-}) {
+}
+
+export function ModelPickerSetup({ entry, need, machine, remote, onOpen }: SetupProps) {
   const t = useWebT();
   const call = useProviderCall();
   const [busy, setBusy] = useState(false);

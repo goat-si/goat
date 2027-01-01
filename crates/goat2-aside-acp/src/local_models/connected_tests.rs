@@ -2,10 +2,11 @@
 
 use std::path::Path;
 
-use goat2_aside_acp::catalog::AsideCatalog;
-use goat2_aside_acp::config::AsideAcpConfig;
-use goat2_aside_acp::local_models::{LocalAsideModels, load_local_models};
 use serde_json::{Map, Value, json};
+
+use crate::catalog::AsideCatalog;
+use crate::config::AsideAcpConfig;
+use crate::local_models::{LocalAsideModels, load_local_models};
 
 const SECRET: &str = "opaque-credential-55443322";
 const NOW: u64 = 1_798_000_000_000;
@@ -22,8 +23,7 @@ impl Account {
         let config = AsideAcpConfig {
             aside_home: Some(dir.path().to_path_buf()),
             account: Some(selector.to_owned()),
-            host: None,
-            ..AsideAcpConfig::from_env()
+            ..AsideAcpConfig::for_test()
         };
         Self { dir, config }
     }
@@ -210,8 +210,9 @@ fn a_provider_that_is_no_longer_connected_is_not_offered() {
             "u/0/models.json",
             &json!({"providers": {
                 "claude-code": {"asideDisconnected": true, "accountModelCatalog": claude_access(&[])},
-                "anthropic": {"apiKey": SECRET},
+                "anthropic": {"apiKey": SECRET, "accountModelCatalog": null},
                 "google": {"asideDisconnected": true},
+                "deepseek": {"name": "me@example.com"},
                 "team-gateway": {"asideDisconnected": true, "models": [{"id": "m1"}]},
                 "xai-grok-oauth": {"name": "Grok Subscription", "models": [{"id": "grok-4.7"}]}
             }}),
@@ -231,10 +232,19 @@ fn a_provider_that_is_no_longer_connected_is_not_offered() {
         account.ids(),
         ["xai-grok-oauth/grok-4.7", "deepseek/deepseek-v4"]
     );
+    assert!(!format!("{:?}", account.load()).contains("example.com"));
 
-    account.write(
-        "u/0/cache/models.json",
-        &json!({"broken": [1, {"value": null}]}),
+    account
+        .write(
+            "u/0/cache/models.json",
+            &json!({"broken": [1, {"value": null}]}),
+        )
+        .write(
+            "u/0/settings.json",
+            &json!({"customModels": ["team-gateway/m2", "other-gateway/m3"]}),
+        );
+    assert_eq!(
+        account.ids(),
+        ["xai-grok-oauth/grok-4.7", "other-gateway/m3"]
     );
-    assert_eq!(account.ids(), ["xai-grok-oauth/grok-4.7"]);
 }

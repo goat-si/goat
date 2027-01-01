@@ -6,26 +6,38 @@ import { useSettingsMachineScope } from "../settings/settingsScope.tsx";
 import { invalidateAsideDiagnostics, useAsideDiagnostics } from "./asideDiagnosticsStore.ts";
 import { useAction, useProviderCall, useProvidersMachine } from "./context.tsx";
 import { wireInstance } from "./providerInstance.ts";
-import { Button, ErrorLine } from "./ui.tsx";
+import { Button, ErrorLine, MUTED, text } from "./ui.tsx";
+import { warningNote } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
 /** `u0:<profile>`, `u0` and `0` name the same account. */
 const accountId = (selector: string) => (selector.split(":")[0] ?? "").trim().replace(/^u/i, "");
 
-export function AsideAccountSwitch({ e }: { e: ServerProviderEntry }) {
+/** What the last check said, with the step that helps. */
+export function ProviderWarning({ e }: { e: ServerProviderEntry }) {
+  const note = warningNote(e);
+  return note ? (
+    <>
+      <div data-provider-warning-note="" role="status" style={{ marginTop: 10, ...text(13, MUTED) }}>{note}</div>
+      <AsideAccountSwitch e={e} />
+    </>
+  ) : null;
+}
+
+function AsideAccountSwitch({ e }: { e: ServerProviderEntry }) {
   const tr = useWebT();
   const call = useProviderCall();
   const act = useAction();
   const scope = useSettingsMachineScope()?.scope;
   const ownMachine = useProvidersMachine()?.nodeId ?? null;
   const machine = scope?.kind === "environment" && !scope.isLocal ? (scope.remoteMachine?.nodeId ?? null) : ownMachine;
-  const offered = e.driver === "aside" && e.enabled && e.probe.status === "warning"
+  const offered = e.driver === "aside"
     && /^This Aside account is signed out(?: \(u\d+\))?, but another/.test(e.probe.message ?? "");
   const { snapshot } = useAsideDiagnostics(e.instanceId, machine, [...(e.config ?? [])].sort().join(","), offered);
-  const data = snapshot.data;
-  if (!offered || !data) return null;
-  const used = data.config.account ?? data.accounts.find((a) => a.active)?.selector;
-  const others = data.accounts.filter((a) => a.hasSession && (used === undefined || accountId(a.selector) !== accountId(used)));
+  const data = snapshot.status === "ready" ? snapshot.data : null;
+  const used = data?.config.account ?? data?.accounts.find((a) => a.active)?.selector;
+  if (!offered || !data || used === undefined) return null;
+  const others = data.accounts.filter((a) => a.hasSession && accountId(a.selector) !== accountId(used));
   const choose = (selector: string) => act.run("aside-account", async () => {
     await call("goat2.setProviderInstance", { ...wireInstance(e, {}), config: { asideAccount: selector } });
     invalidateAsideDiagnostics(e.instanceId);
