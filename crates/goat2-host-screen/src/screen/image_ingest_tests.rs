@@ -79,6 +79,12 @@ fn small_transparent_and_explicit_png_images_stay_png() {
     let small = png_of(flat(300, 200));
     let kept = ingest(&small, &IngestOptions::default()).unwrap();
     assert_eq!(kept.bytes, small, "bytes that fit are not touched");
+    let again = IngestOptions {
+        always_encode: true,
+        ..IngestOptions::default()
+    };
+    let longer = [&small[..], b"and more"].concat();
+    assert_eq!(ingest(&longer, &again).unwrap().bytes, small);
 
     let mut seen_through = noisy(900, 700).to_rgba8();
     seen_through.put_pixel(5, 5, Rgba([0, 0, 0, 10]));

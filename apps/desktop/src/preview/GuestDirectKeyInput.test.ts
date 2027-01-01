@@ -59,6 +59,18 @@ describe("dispatchGuestDirectInput isolation & admission", () => {
     assert.deepEqual([insertedTexts, blocked.input()], [[], []]);
   });
 
+  it("lets go of a key that is one character of several code points", async () => {
+    const { wc, sentEvents } = makeGuest();
+    const { sendCdp } = focusedFrames([]);
+    for (const key of ["❤️", "🇰🇷", "👍🏽", "👨‍👩‍👧"]) {
+      sentEvents.length = 0;
+      assert.equal(await dispatchGuestDirectInput(wc, sendCdp, "Input.dispatchKeyEvent", { type: "keyDown", key, text: key }), true);
+      assert.equal(await dispatchGuestDirectInput(wc, sendCdp, "Input.dispatchKeyEvent", { type: "keyUp", key }), true);
+      assert.equal(sentEvents.map((event) => (event as { keyCode?: string }).keyCode).join(""), key);
+    }
+    await assert.rejects(dispatchGuestDirectInput(wc, sendCdp, "Input.dispatchKeyEvent", { type: "keyUp", key: "NoSuchKey" }), GuestInputRefusedError);
+  });
+
   it("never sends a key whose sender stopped admitting it while the focus probe was answering", async () => {
     const { wc, sentEvents } = makeGuest();
     let answerProbe: () => void = () => undefined;

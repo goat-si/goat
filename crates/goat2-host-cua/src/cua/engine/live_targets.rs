@@ -219,8 +219,8 @@ impl CuaAppEngine {
             .unwrap_or_else(|e| e.into_inner())
             .remove(thread)
             .is_some();
-        let removed_person = self
-            .live_person_runs
+        let removed_full_access = self
+            .live_full_access_runs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(thread)
@@ -231,7 +231,7 @@ impl CuaAppEngine {
             .retain(|(tid, _, _), _| tid != thread);
         self.live_control_state.revoke_thread(thread);
         self.self_ui_leases.revoke_thread(thread);
-        if removed_target || removed_approved || removed_denied || removed_person {
+        if removed_target || removed_approved || removed_denied || removed_full_access {
             self.live_frames_signal.bump();
         }
     }

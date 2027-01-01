@@ -7,11 +7,6 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { deriveThread } from "../host/store.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
 import {
-  clearDesktopExplicitHumanTakeover,
-  explicitTakeoverTabIdsForThread,
-  noteExplicitBrowserTakeover,
-} from "../browser/personHold.ts";
-import {
   deviceAndroidResume,
   devicePause,
   devicePhysicalPause,
@@ -20,7 +15,6 @@ import {
 } from "../state/device.ts";
 import {
   commandFailureMessage,
-  isRealRuntimeTabId,
   resumeBrowserCard,
   resumeDeviceTarget,
   stopBrowserCard,
@@ -207,14 +201,6 @@ export function usePreviewCardControls({
       releaseDesktopThread(targetThreadId, client, reportResumeError, card.machine);
       // A remote hold never resumes the local host; a local emergency stop on top of the hold still resumes below.
       if (card.machine || !stopped) return;
-    }
-    if (targetThreadId) {
-      for (const tabId of explicitTakeoverTabIdsForThread(targetThreadId)) {
-        noteExplicitBrowserTakeover(targetThreadId, tabId, false);
-        if (isRealRuntimeTabId(tabId)) {
-          void clearDesktopExplicitHumanTakeover(tabId, reportResumeError);
-        }
-      }
     }
     if (!client) return;
     if (card?.machine && typeof client.command === "function") {

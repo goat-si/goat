@@ -339,35 +339,38 @@ async fn an_earlier_runs_always_allow_admits_the_app_without_asking() {
     assert_eq!(denied.code(), "app_denied");
 }
 
-/// Owner 2026-12-01: a run no person started (bot, schedule, agent) never inherits Always
-/// allow; the person is asked for that run.
+/// Owner 2027-01-01: an Always allow of an earlier run holds in every later run of the thread, from the
+/// engine's memory and, after a restart, from the thread's log. Another app still asks.
 #[tokio::test]
-async fn a_run_no_person_started_asks_despite_always_allow() {
-    let desk = Arc::new(Desk::default());
-    desk.always.store(true, std::sync::atomic::Ordering::SeqCst);
-    desk.not_person
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let engine = engine_with_binding(desk.clone()).await;
-    // The in-memory Always allow of an earlier person-started run does not carry either.
-    engine
-        .inner
-        .lock()
-        .await
-        .approvals
-        .answer(
-            &bound_ctx().thread,
-            &RunId::new("earlier"),
-            "com.apple.TextEdit",
-            AppAnswer::AlwaysAllow,
-        )
-        .unwrap();
-    let asked = engine
-        .call(bound_ctx(), AppMethod::Click, json!({"x": 1, "y": 1}))
-        .await
-        .unwrap_err();
-    assert_eq!(asked.code(), "app_needs_approval");
-    assert!(asked.nothing_sent());
-    assert_eq!(*desk.asked.lock().unwrap(), vec!["com.apple.TextEdit"]);
+async fn always_allow_holds_in_a_run_whoever_started_it() {
+    for in_memory in [true, false] {
+        let desk = Arc::new(Desk::default());
+        desk.always
+            .store(!in_memory, std::sync::atomic::Ordering::SeqCst);
+        let engine = CuaAppEngine::new(None, None, desk.clone());
+        if in_memory {
+            let mut inner = engine.inner.lock().await;
+            let (thread, earlier) = (bound_ctx().thread, RunId::new("earlier"));
+            inner
+                .approvals
+                .answer(&thread, &earlier, "com.apple.TextEdit", AppAnswer::AlwaysAllow)
+                .unwrap();
+        }
+        let launch = |app: &str| {
+            engine.call(
+                ctx(None, None),
+                AppMethod::LaunchApp,
+                json!({ "bundle_id": app }),
+            )
+        };
+        let allowed = launch("com.apple.TextEdit").await.unwrap_err();
+        assert_eq!(allowed.code(), "computer_use_driver_missing");
+        assert!(desk.asked.lock().unwrap().is_empty());
+        if in_memory {
+            let other = launch("com.apple.Notes").await.unwrap_err();
+            assert_eq!(other.code(), "app_needs_approval");
+        }
+    }
 }
 
 /// A person's revoke reaches the running engine before its next call: the app (with this

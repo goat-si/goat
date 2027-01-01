@@ -63,48 +63,13 @@ public struct ThreadsCustomSnoozeSheet: View {
         #endif
     }
 
-    /// RN `SheetHeader` inside CustomSnoozeSheet.ios.tsx: circular bordered X on left, bold centered
-    /// "Custom snooze", and solid primary circular checkmark on right (safe contrast in Light & Dark).
     private var snoozeHeader: some View {
-        ZStack {
-            Text(ThreadsCustomSnoozeCopy.title)
-                .font(.system(size: 17, weight: .bold))
-                .foregroundStyle(palette.foreground.color)
-                .accessibilityAddTraits(.isHeader)
-
-            HStack {
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(palette.foreground.color)
-                        .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-                        .background(popoverSurface, in: Circle())
-                        .overlay(
-                            Circle()
-                                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                        )
-                        .contentShape(Circle())
-                }
-                .buttonStyle(GoatPlainChromeButtonStyle())
-                .accessibilityLabel(ThreadsCustomSnoozeCopy.cancelAccessibilityLabel)
-
-                Spacer()
-
-                Button(action: { submit() }) {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(palette.primaryForeground.color)
-                        .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-                        .background(palette.primary.color, in: Circle())
-                        .contentShape(Circle())
-                }
-                .buttonStyle(GoatPlainChromeButtonStyle())
-                .accessibilityLabel(ThreadsCustomSnoozeCopy.confirmAccessibilityLabel)
-            }
-        }
-        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-        .padding(.top, 14)
-        .padding(.bottom, 12)
+        GoatSheetHeader(
+            title: ThreadsCustomSnoozeCopy.title,
+            closeLabel: ThreadsCustomSnoozeCopy.cancelAccessibilityLabel,
+            onClose: onClose,
+            action: .init(label: ThreadsCustomSnoozeCopy.confirmAccessibilityLabel, systemImage: "checkmark", isEnabled: true, isPrimary: true, run: submit)
+        )
     }
 
     /// RN iOS popover height is 324, or 364 while the validation line is visible. Wheels are 180.

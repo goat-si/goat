@@ -5,34 +5,22 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -46,14 +34,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -62,6 +45,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 import si.goat.mobile.designsystem.components.GoatFeedbackBanner
+import si.goat.mobile.designsystem.components.GoatSheetHeader
+import si.goat.mobile.designsystem.l10n.filesCopy
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.attach.DynamicPickVisualMediaContract
@@ -85,6 +70,7 @@ fun PhotoAttachmentPickerSheet(
 ) {
     val context = LocalContext.current
     val colors = GoatTheme.colors
+    val tr = filesCopy()
     val scope = rememberCoroutineScope()
     var localError by remember { mutableStateOf<String?>(null) }
     var isProcessing by remember { mutableStateOf(false) }
@@ -104,7 +90,7 @@ fun PhotoAttachmentPickerSheet(
         )
         if (decision.rejections.isNotEmpty()) onAttachmentsRejected?.invoke(decision.rejections)
         if (decision.added.isNotEmpty()) onAttachmentsPicked(decision.added)
-        localError = decision.inlineFeedback
+        localError = decision.inlineFeedback?.let { formatAttachmentRejectionSummary(decision.rejections, tr) ?: it }
         if (decision.shouldDismiss) onDismiss()
         return result
     }
@@ -206,30 +192,17 @@ fun PhotoAttachmentPickerSheet(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "Add photo",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.foreground,
-                    modifier = Modifier.semantics { heading() },
-                )
-                // PHIL-02: silent at 0 attached; show tabular capacity counter once attachments exist.
-                if (draftState.items.isNotEmpty()) {
-                    Text(
-                        text = "${draftState.items.size} / ${draftState.maxCount}",
-                        style = GoatTokens.TabularNumericStyle,
-                        color = colors.foregroundMuted,
-                    )
-                }
-            }
+            GoatSheetHeader(
+                title = tr("Add photo"),
+                onClose = onDismiss,
+                // PHIL-02: silent at 0 attached.
+                subtitle = if (draftState.items.isEmpty()) null else "${draftState.items.size} / ${draftState.maxCount}",
+                parentPadding = 16.dp,
+            )
 
             if (localError != null) {
                 GoatFeedbackBanner(
-                    message = localError!!,
+                    message = tr.message(localError!!),
                     isDanger = true,
                     onDismiss = { localError = null },
                 )
@@ -240,11 +213,11 @@ fun PhotoAttachmentPickerSheet(
 
             PhotoPickerActionRow(
                 icon = Icons.Outlined.PhotoLibrary,
-                title = "Photo library",
+                title = tr("Photo library"),
                 subtitle = when (launchMode) {
-                    PhotoPickerLaunchMode.Disabled -> "Attachment limit reached (${draftState.maxCount} max)"
-                    PhotoPickerLaunchMode.Single -> "Choose 1 remaining photo"
-                    is PhotoPickerLaunchMode.Multiple -> "Choose up to ${launchMode.maxItems} photos"
+                    PhotoPickerLaunchMode.Disabled -> tr("Attachment limit reached (${draftState.maxCount} max)")
+                    PhotoPickerLaunchMode.Single -> tr("Choose 1 remaining photo")
+                    is PhotoPickerLaunchMode.Multiple -> tr("Choose up to ${launchMode.maxItems} photos")
                 },
                 enabled = canAttachMore,
                 onClick = {
@@ -267,11 +240,11 @@ fun PhotoAttachmentPickerSheet(
 
             PhotoPickerActionRow(
                 icon = Icons.Outlined.PhotoCamera,
-                title = "Take photo",
+                title = tr("Take photo"),
                 subtitle = if (canAttachMore) {
-                    "Capture a full-resolution photo with the camera"
+                    tr("Capture a full-resolution photo with the camera")
                 } else {
-                    "Remove an attachment before capturing another photo"
+                    tr("Remove an attachment before capturing another photo")
                 },
                 enabled = canAttachMore,
                 onClick = {
@@ -340,168 +313,6 @@ private fun PhotoPickerActionRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-            }
-        }
-    }
-}
-
-/**
- * Bounded horizontal draft photo attachment strip with `>= 48dp` preview and remove targets,
- * size/capacity feedback, and lightbox preview hook.
- */
-@Composable
-fun PhotoAttachmentDraftStrip(
-    state: PhotoAttachmentDraftState,
-    onRemove: (String) -> Unit,
-    modifier: Modifier = Modifier,
-    onPreview: ((DraftPhotoAttachment, Int) -> Unit)? = null,
-    rejectionMessage: String? = null,
-    onDismissRejection: (() -> Unit)? = null,
-) {
-    if (state.items.isEmpty() && rejectionMessage == null) return
-
-    val colors = GoatTheme.colors
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        if (rejectionMessage != null) {
-            GoatFeedbackBanner(
-                message = rejectionMessage,
-                isWarning = true,
-                onDismiss = onDismissRejection,
-            )
-        }
-
-        if (state.items.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "${state.items.size} / ${state.maxCount} photos",
-                    style = GoatTokens.TabularNumericStyle,
-                    color = colors.foregroundMuted,
-                )
-                Text(
-                    text = formatAttachmentByteSize(state.totalBytes),
-                    style = GoatTokens.TabularNumericStyle,
-                    color = colors.foregroundMuted,
-                )
-            }
-
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                items(items = state.items, key = { it.id }) { item ->
-                    val index = state.items.indexOf(item)
-                    DraftPhotoTile(
-                        item = item,
-                        onPreview = onPreview?.let { callback -> { callback(item, index) } },
-                        onRemove = { onRemove(item.id) },
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DraftPhotoTile(
-    item: DraftPhotoAttachment,
-    onPreview: (() -> Unit)?,
-    onRemove: () -> Unit,
-) {
-    val colors = GoatTheme.colors
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = colors.groupedCard,
-        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-        modifier = Modifier.height(88.dp),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(start = 6.dp, top = 6.dp, bottom = 6.dp, end = 2.dp),
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(72.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(colors.screen)
-                    .then(
-                        if (onPreview != null) {
-                            Modifier
-                                .clickable(role = Role.Button, onClick = onPreview)
-                                .semantics {
-                                    contentDescription = "Preview ${item.displayName}, ${item.sizeLabel}"
-                                }
-                        } else {
-                            Modifier
-                        },
-                    ),
-            ) {
-                if (item.thumbnail != null) {
-                    Image(
-                        bitmap = item.thumbnail,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Outlined.Image,
-                        contentDescription = null,
-                        tint = colors.foregroundMuted,
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
-            }
-
-            Column(
-                modifier = Modifier
-                    .padding(start = 8.dp)
-                    .heightIn(min = GoatTokens.MinTouchTarget),
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Text(
-                    text = item.displayName,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = item.sizeLabel,
-                    style = GoatTokens.TabularNumericStyle,
-                    color = colors.foregroundMuted,
-                    maxLines = 1,
-                )
-            }
-
-            IconButton(
-                onClick = onRemove,
-                modifier = Modifier.size(GoatTokens.MinTouchTarget),
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(24.dp)
-                        .background(colors.card, CircleShape),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = "Remove ${item.displayName}",
-                        tint = colors.foreground,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
             }
         }
     }

@@ -5,12 +5,13 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover"
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { useWebT } from "../i18n/index.ts";
 import { readDevicePhysicalMeta } from "../state/device.ts";
+import { expandedCardWidth } from "./agentCardsPlacement.ts";
 import { isSessionDeviceGone } from "./deviceSessionPresence.ts";
 import { AGENT_CARDS_SCROLL_ATTRIBUTE } from "./NativeBrowserPicture.tsx";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
 
 export const DEVICE_CARD_WIDTH_PX = 156;
-export const DEVICE_CARD_EXPANDED_WIDTH = "min(280px, 75vw)";
+export const DEVICE_CARD_EXPANDED_WIDTH = expandedCardWidth(280, DEVICE_CARD_WIDTH_PX, 9 / 16);
 
 /** A non-passive wheel listener routes scrolling over a passive phone preview to the stack and shields the viewport. */
 export function attachDeviceWheelShield(node: HTMLDivElement | null): (() => void) | undefined {

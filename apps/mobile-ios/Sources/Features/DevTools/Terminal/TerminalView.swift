@@ -85,9 +85,6 @@ public struct TerminalView: View {
                         .accessibilityLabel(viewModel.browseMode ? t(.resumeTyping) : t(.browseMode))
                         .tint(palette.foreground.color)
                     }
-                    Button(t(.closeTerminal), systemImage: "power", action: requestClose)
-                        .tint(palette.foreground.color)
-                        .disabled(!viewModel.canClose)
                 }
             }
             .task(id: ObjectIdentifier(viewModel)) {

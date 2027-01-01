@@ -1,5 +1,6 @@
 //! Local-UI and Pen 2 remote HTTP routes for Chrome MV3 Native Messaging Bridge discovery,
-//! diagnostics, 1-click install/repair, and safe uninstall (`/api/browser/chrome-bridge/*`).
+//! diagnostics, 1-click install/repair, safe uninstall, and the extension itself as a file
+//! (`/api/browser/chrome-bridge/*`).
 //!
 //! Security & Architecture Invariants:
 //! - Mounted inside `goat2_host_ws::auth_routing_router` (+0 lines in `crates/goat2-host/src/`
@@ -22,12 +23,12 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use goat2_host_screen::chrome_bridge::auth::{parse_extension_origin, validate_extension_id};
 use goat2_host_screen::chrome_bridge::broker::ConnectedProfileInfo;
 use goat2_host_screen::chrome_bridge::installer::{
-    self, BridgeChannel, DEV_EXTENSION_ID_ENV, InstallEnv, InstallOptions, NativeMessagingManifest,
+    self, BridgeChannel, InstallEnv, InstallOptions, NativeMessagingManifest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -36,10 +37,12 @@ use crate::account_http::{json_response, read_bounded_body};
 use crate::api::WsHost;
 use crate::http_common::{
     ErrorEnvelope, HttpAnswer, HttpSurfaceGuard, Outdated, PeerBody, PeerPolicy, check_bearer_auth,
-    error_json, finish_no_store, ok_json, preflight, relay_peer_json,
+    error_json, finish_no_store, ok_json, preflight, read_bounded, relay_peer_json,
 };
 use crate::http_guard::HttpGuard;
 use crate::peer_http_proxy::{PeerHttpRequest, extract_remote_machine};
+
+mod extension_package;
 
 const MAX_BODY_BYTES: usize = 16 * 1024;
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
@@ -131,6 +134,9 @@ pub struct ChromeBridgeStatusPayload {
     pub wrapper_exists: bool,
     pub wrapper_path: String,
     pub default_extension_id: Option<String>,
+    /// The store page of the extension this host allows by default. None for a development build of it.
+    #[serde(default)]
+    pub chrome_web_store_url: Option<String>,
     pub allowed_extension_ids: Vec<String>,
     pub connected_profiles: Vec<ChromeBridgeProfileItem>,
     pub browsers: Vec<ChromeBridgeBrowserItem>,
@@ -201,6 +207,14 @@ fn build_router(state: ChromeBridgeHttpState) -> Router {
             "/api/browser/chrome-bridge/uninstall",
             post(post_uninstall).options(preflight_post),
         )
+        .route(
+            "/api/browser/chrome-bridge/download-extension",
+            post(extension_package::post_download).options(preflight_post),
+        )
+        .route(
+            "/api/browser/chrome-bridge/extension.zip",
+            get(extension_package::get_zip).options(preflight_get),
+        )
         .with_state(state)
 }
 
@@ -263,13 +277,27 @@ async fn relay(
         max_response_bytes: MAX_RESPONSE_BYTES,
         timeout: PEER_PROXY_TIMEOUT,
     };
-    let policy = PeerPolicy {
+    relay_request(state, headers, machine_id, request, outdated_message).await
+}
+
+async fn relay_request(
+    state: &ChromeBridgeHttpState,
+    headers: &HeaderMap,
+    machine_id: &str,
+    request: PeerHttpRequest<'_>,
+    outdated_message: &str,
+) -> Response {
+    let policy = peer_policy(outdated_message);
+    relay_peer_json(state, headers, &*state.host, machine_id, request, &policy).await
+}
+
+fn peer_policy(outdated_message: &str) -> PeerPolicy<'_> {
+    PeerPolicy {
         forbidden: Some("Remote settings management is not permitted on that machine."),
         outdated: Outdated::MissingRoute,
         outdated_message,
         body: PeerBody::Json("The remote machine returned a non-JSON response."),
-    };
-    relay_peer_json(state, headers, &*state.host, machine_id, request, &policy).await
+    }
 }
 
 fn redact_home_path(raw: &str, home_dir: &Path) -> String {
@@ -341,10 +369,10 @@ fn collect_owned_and_default_extension_ids(
     let manifest_file = channel.manifest_filename();
     let mut resolved = Vec::new();
 
-    // 1) Explicit env var override (validated strictly).
-    if let Ok(raw) = std::env::var(DEV_EXTENSION_ID_ENV) {
-        let trimmed = raw.trim().to_owned();
-        push_unique_id(&mut resolved, trimmed);
+    // 1) An extension set for development comes before everything else.
+    let configured = installer::configured_extension_id();
+    if configured != installer::PUBLISHED_EXTENSION_ID {
+        push_unique_id(&mut resolved, configured.clone());
     }
 
     // 2) Origins from manifests owned by THIS host's wrapper (and Windows sidecar) only.
@@ -363,6 +391,9 @@ fn collect_owned_and_default_extension_ids(
     for profile in profiles {
         push_unique_id(&mut resolved, profile.extension_id.trim().to_owned());
     }
+
+    // 4) The store's extension, so that nobody has to know an ID.
+    push_unique_id(&mut resolved, configured);
 
     let default_id = resolved.first().cloned();
     (default_id, resolved)
@@ -457,6 +488,8 @@ fn build_status_payload(
         wrapper_exists,
         wrapper_path: redact_home_path(&wrapper_str, &env.home_dir),
         default_extension_id,
+        chrome_web_store_url: installer::store_url_for(&installer::configured_extension_id())
+            .map(str::to_owned),
         allowed_extension_ids,
         connected_profiles,
         browsers,
@@ -639,12 +672,6 @@ async fn post_install(
             && !extension_ids.iter().any(|existing| existing == &id)
         {
             extension_ids.insert(0, id);
-        }
-        if extension_ids.is_empty() {
-            return InstallOutcome::BadRequest(
-                "extension_id_required",
-                "Enter a 32-character Chrome extension ID to install the bridge.".to_owned(),
-            );
         }
 
         let opts = InstallOptions {

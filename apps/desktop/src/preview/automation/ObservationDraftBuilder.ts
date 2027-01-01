@@ -5,7 +5,7 @@ import type { FieldAttributes } from "@goat2/secret-redaction";
 import { isSensitiveOopifOrigin, isSensitiveOrigin } from "../sensitiveOriginHosts.ts";
 import { type FieldState, type ObservationDraft, type ObservedElement, type ObservedFrame, type Rect, type ScrollOffset } from "./Observation.ts";
 import { authoredName, fieldLabelOf, isDrawnAsDots, maskObservationSources } from "./ObservationDraftAxMask.ts";
-import { isOutsideViewport, collectElementStates, computeOccludedNodes } from "./ObservationElementMeta.ts";
+import { isOutsideViewport, collectElementStates, computeOccludedNodes, UNNAMED_CANVAS_ROLES } from "./ObservationElementMeta.ts";
 import { rowsInReadingOrder } from "./observationFlow.ts";
 import { finiteOr0 } from "./snapshotGeometry.ts";
 
@@ -608,7 +608,7 @@ export function buildObservationDraft(input: {
             viewport: docViewport,
             occluded: occludedNodes.has(node),
           });
-          const resolvedRole = buttonInput ? "button" : isCanvas && role === "generic" ? "canvas" : role;
+          const resolvedRole = buttonInput ? "button" : isCanvas && UNNAMED_CANVAS_ROLES.has(role) ? "canvas" : role;
           push({
             frameId, backendNodeId, parentBackendNodeId, role: resolvedRole,
             ...(name ? { name } : {}),

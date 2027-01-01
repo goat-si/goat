@@ -183,14 +183,17 @@ impl Rig {
         who: GoatAppCaller,
         path: &str,
     ) -> Result<Value, String> {
-        let done = self.hub.dispatch(who, path, json!({})).await;
-        done.map(|v| v["result"].clone()).map_err(|e| e.reason)
+        let (thread, args) = (Some("thr_1"), json!({}));
+        let ready = self.hub.prepare(who, thread, path, &args).await;
+        ready.map_err(|e| e.reason)?;
+        let done = self.hub.dispatch(who, thread, path, args).await;
+        done.map(|(v, _)| v["result"].clone()).map_err(|e| e.reason)
     }
 
     pub(in crate::apps) async fn seen(&self, who: GoatAppCaller, query: &str) -> Value {
         let args = json!({ "query": query });
-        let found = self.hub.dispatch(who, "goat_apps.discover", args);
-        found.await.unwrap()["apps"].clone()
+        let found = (self.hub).dispatch(who, Some("thr_1"), "goat_apps.discover", args);
+        found.await.unwrap().0["apps"].clone()
     }
 
     pub(in crate::apps) fn programs(&self) -> Vec<String> {

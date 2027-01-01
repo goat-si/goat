@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 
+import { resolveAddressBarInput } from "@goat2/client/runtime/shared/preview";
 import { toastManager } from "../ui/toast";
 import { reportPreviewAddressError } from "./previewAddressError";
 
@@ -32,4 +33,14 @@ it("does not expose raw desktop navigation errors in the toast", () => {
   expect(toast?.description).not.toContain("PreviewOperationError");
   expect(toast?.description).not.toContain("navigate.loadURL");
   expect(toast?.description).not.toContain("secret-tab-id");
+});
+
+it("says what the address bar does not take", () => {
+  const add = vi.spyOn(toastManager, "add").mockReturnValue("toast-id");
+  try {
+    resolveAddressBarInput("user:pa ss@example.com");
+  } catch (error) {
+    reportPreviewAddressError(error);
+  }
+  expect(add.mock.calls[0]?.[0].description).toContain("addresses with a password");
 });

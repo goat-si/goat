@@ -4,6 +4,10 @@
 //! `goat2-host-core` reaches this crate only through [goat2_host_core::channels::slack_runtime::SlackRuntimePort],
 //! which [SlackDispatch] implements and `goat2-host` installs on [HostOptions::with_slack_runtime].
 
+// Linked so its isolation runs before the tests.
+#[cfg(test)]
+use goat2_host_testkit as _;
+
 use std::sync::Arc;
 
 use async_trait::async_trait;

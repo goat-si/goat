@@ -344,7 +344,6 @@ public struct GitOverviewSheetView: View {
 /// (RN `SHEET_GLASS_HEADER_OPTIONS` / `SheetHeader.tsx:31-57`, P7T2a-09).
 struct GitNativeSheetHeaderModifier: ViewModifier {
     @Environment(\.goatPalette) private var palette
-    @Environment(\.locale) private var locale
     let title: String
     var subtitle: String? = nil
     var closeAccessibilityLabel: String? = nil
@@ -358,13 +357,7 @@ struct GitNativeSheetHeaderModifier: ViewModifier {
             #endif
             .navigationBarBackButtonHidden(true)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(action: onClose) {
-                        Image(systemName: "xmark")
-                            .foregroundStyle(palette.icon.color)
-                    }
-                    .accessibilityLabel(closeAccessibilityLabel ?? GitL10n.close(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
-                }
+                GoatSheetCloseItem(label: closeAccessibilityLabel, action: onClose)
             }
 
         if #available(iOS 26.0, macOS 26.0, *) {
@@ -397,60 +390,6 @@ struct GitNativeSheetHeaderModifier: ViewModifier {
                     }
                 }
         }
-    }
-}
-
-/// Inline circular `xmark` close button + centered title for headerless `GitConfirmSheetView`.
-struct GitSheetHeader: View {
-    @Environment(\.goatPalette) private var palette
-    @Environment(\.locale) private var locale
-    let title: String
-    var subtitle: String? = nil
-    var closeAccessibilityLabel: String? = nil
-    let onClose: () -> Void
-
-    var body: some View {
-        ZStack {
-            VStack(spacing: 2) {
-                Text(title)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(palette.foreground.color)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.system(size: 13, weight: .regular))
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
-            .padding(.horizontal, 64)
-
-            HStack {
-                Button(action: onClose) {
-                    ZStack {
-                        Circle()
-                            .fill(palette.card.color)
-                            .frame(width: 40, height: 40)
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
-                            )
-                        Image(systemName: "xmark")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(palette.foreground.color)
-                    }
-                    .goatMinTouchTarget()
-                }
-                .buttonStyle(GoatPlainChromeButtonStyle())
-                .accessibilityLabel(closeAccessibilityLabel ?? GitL10n.close(locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
-                Spacer()
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 14)
-        .padding(.bottom, 10)
     }
 }
 

@@ -34,6 +34,8 @@
   "goatApps.dock.notInstalled": "右ドックで開くにはこのアプリをインストールしてください。",
   "goatApps.frame.changed": "{name} が別の場所で変更されたため、このページではもう保存できません。必要な内容をコピーしてから再読み込みしてください。",
   "goatApps.frame.chipAttached": "チップ: {label}",
+  "goatApps.frame.ended": "しばらく使われていないか、メモリが不足したため、GOATがここの{name}を閉じました。保存済みの内容はそのまま残っています。",
+  "goatApps.frame.endedUnsaved": "GOATがここの{name}を閉じました。最後に入力した内容の一部は保存されていませんでした。",
   "goatApps.headless": "ヘッドレス",
   "goatApps.hub.subtitle": "GitHub またはローカルフォルダからアプリを読み込み、権限とツールを管理します。",
   "goatApps.hub.title": "GOAT アプリ",

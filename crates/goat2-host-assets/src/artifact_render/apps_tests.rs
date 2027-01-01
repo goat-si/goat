@@ -51,16 +51,27 @@ pub(super) fn fixture() -> Fixture {
 }
 
 impl Fixture {
-    fn open_in(&self, sidebar: bool) -> AppRender {
+    fn open_at(&self, sidebar: bool, thread: Option<&str>) -> AppRender {
         let shell = ArtifactRenderShell {
             kind: ArtifactShellKind::Desktop,
             origin: Some("goat2://app".into()),
         };
-        self.svc.open_app("canvas", &shell, sidebar).unwrap()
+        self.svc
+            .open_app(
+                "canvas",
+                &shell,
+                sidebar,
+                thread.map_or(AppPlace::AppsPage, AppPlace::Thread),
+            )
+            .unwrap()
+    }
+
+    pub(super) fn open_for(&self, thread: Option<&str>) -> AppRender {
+        self.open_at(false, thread)
     }
 
     pub(super) fn open(&self) -> AppRender {
-        self.open_in(false)
+        self.open_for(None)
     }
 
     fn policy(&self, frame: &AppRender) -> String {
@@ -113,7 +124,7 @@ fn an_app_frame_keeps_its_own_storage_until_the_app_changes() {
     );
     let page = page.replace("&quot;", "\"").replace("&amp;", "&");
     assert!(page.starts_with("<!doctype html>"));
-    assert!(page.contains("bridges:[\"storage\",\"composer\",\"tools\"]"));
+    assert!(page.contains("bridges:[\"storage\",\"composer\",\"tools\",\"input\"]"));
     assert!(page.contains("__goatSandboxEgressLocked"));
     assert!(page.ends_with("<p>canvas</p>"));
 
@@ -152,7 +163,7 @@ fn an_app_frame_keeps_its_own_storage_until_the_app_changes() {
 #[test]
 fn a_sidebar_panel_has_no_bridge_and_closes_by_its_number() {
     let f = fixture();
-    let (page, panel) = (f.open(), f.open_in(true));
+    let (page, panel) = (f.open(), f.open_at(true, None));
     assert_eq!(handle(&panel), None);
     assert!(!panel.tools && !panel.composer_chip && !panel.render.capabilities.storage);
     let numbers = [&page, &panel].map(|frame| frame.render.frame_generation);

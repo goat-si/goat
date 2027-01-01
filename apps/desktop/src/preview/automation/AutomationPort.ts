@@ -229,7 +229,7 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
   cdp(ref: AgentTabRef): Promise<CdpLease | AutomationRefusal>;
   observe(
     ref: AgentTabRef,
-    options?: { readonly limits?: Partial<ObservationLimits>; readonly interactiveOnly?: boolean; readonly fullPage?: boolean; readonly read?: boolean; readonly scope?: string; readonly query?: { readonly text?: string; readonly role?: string; readonly name?: string } },
+    options?: { readonly limits?: Partial<ObservationLimits>; readonly interactiveOnly?: boolean; readonly fullPage?: boolean; readonly read?: boolean; /** GOAT looks for itself: the agent sees nothing of it, so it still has to look again after a person. */ readonly unseen?: boolean; readonly scope?: string; readonly query?: { readonly text?: string; readonly role?: string; readonly name?: string } },
   ): Promise<(Observation & { readonly delivery: Delivery }) | AutomationRefusal>;
   logs(ref: AgentTabRef, since: number | { readonly since?: number; readonly sinceTimestampMs?: number }): Promise<(Logs & { readonly delivery: Delivery }) | AutomationRefusal>;
   capture(requestId: string, ref: AgentTabRef): Promise<CaptureResult>;
@@ -322,7 +322,7 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
   fillLogin?(requestId: string, ref: AgentTabRef, target: { readonly origin: string; readonly backendNodeId?: number; readonly frameId?: string; readonly deadlineAt?: number }, credentials: { readonly username?: string; readonly password?: string }): Promise<FillDeliveryResult>;
   /** Host-only payment card form fill; returns only value-free delivery metadata. */
   fillCard?(requestId: string, ref: AgentTabRef, target: { readonly origin: string; readonly backendNodeId?: number; readonly frameId?: string; readonly deadlineAt?: number }, card: { readonly number?: string; readonly expMonth?: string; readonly expYear?: string; readonly cvc?: string; readonly name?: string }): Promise<FillDeliveryResult>;
-  classifyEditableInput?(ref: AgentTabRef, backendNodeId?: number, options?: { readonly frameId?: string }): Promise<{ readonly kind: "specialized" | "rich_editor" | "native_textarea" | "native_input" } | AutomationRefusal>;
+  classifyEditableInput?(ref: AgentTabRef, backendNodeId?: number, options?: { readonly frameId?: string }): Promise<{ readonly kind: "specialized" | "rich_editor" | "native_textarea" | "native_input" | "canvas" } | AutomationRefusal>;
   setSpecializedInputValue?(requestId: string, ref: AgentTabRef, backendNodeId: number, value: string, options?: { readonly frameId?: string; readonly deadlineAt?: number }): Promise<{ readonly status: "ok" | "not_specialized"; readonly inputKind?: "rich_editor" | "native_textarea" | "native_input"; readonly receipt?: AutomationReceipt } | AutomationReceipt>;
   requestHandoff(requestId: string, ref: AgentTabRef, ask: { readonly reason: string }): Promise<AutomationReceipt>;
   importLocalStorage?(ref: AgentTabRef, input: { readonly expectedOrigin: string; readonly entries: ReadonlyArray<{ readonly key: string; readonly value: string }>; readonly clearExisting?: boolean }): Promise<{ readonly imported: number; readonly origin: string } | AutomationRefusal>;

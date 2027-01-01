@@ -38,7 +38,7 @@ For each error follow its `nextStep`. Delivery below concerns the failing call; 
 - `source_limit`: cell source exceeds its byte limit; nothing sent by that rejected cell; shorten the cell and observe again if needed.
 - `wall_limit`: cell wall-time limit reached; check `effectStarted` and the receipt; observe again before continuing.
 - `call_limit`: cell call budget exhausted; check `effectStarted` and the receipt; observe again in a shorter new cell.
-- `screen_busy`: another cell kept the desktop, browser or phone for 10 s, or every cell slot was taken; nothing sent. Looking (`observe`, `screenshot`, `list*`) never waits for another cell's input, so go on with that and send the input in a new cell.
+- `screen_busy`: another cell kept the desktop, the phone or this browser tab for 10 s, or every cell slot was taken; nothing sent. Looking (`observe`, `screenshot`, `list*`) never waits for another cell's input, so go on with that and send the input in a new cell.
 - `panel_key_not_bound`: the driver could not safely bind a raw key to the active sheet, so nothing was sent. Observe the sheet and use an observed control by element number or id. Do not replay raw Return or Escape unchanged.
 - `user_busy`: the user or desktop input lane was busy before this call could be safely delivered. Yield briefly, observe again, and retry once. Preserve user edits and inspect `effectStarted` before any retry.
 - `pending_limit`: too many simultaneous pending calls; nothing sent for the rejected call; await earlier calls and inspect their receipts before continuing.

@@ -317,7 +317,7 @@ async fn only_a_new_document_ends_the_open_requests_of_an_attached_tab() {
                 title: None,
                 status: Some(status.to_owned()),
                 discarded: false,
-                minimized: false,
+                minimized: Some(false),
             },
         );
     }

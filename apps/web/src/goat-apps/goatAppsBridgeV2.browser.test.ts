@@ -3,10 +3,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createElement, Fragment } from "react";
 import { createRoot } from "react-dom/client";
+import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
 import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { OFFICIAL_APPS_CATALOG } from "./catalog.ts";
-import { GoatAppFrame } from "./GoatAppFrame.tsx";
+import { GoatAppPages } from "./GoatAppPages.tsx";
 import { GoatAppDockSurface } from "./GoatAppDockSurface.tsx";
 import { goatAppsStore } from "./GoatAppsStore.ts";
 import { onOpenGoatAppsHub } from "./navigation.ts";
@@ -56,6 +57,13 @@ import { GoatAppToolRelay } from "./toolRelay.ts";
 import type { AppToolResultPayload } from "./types.ts";
 
 const frames: HTMLIFrameElement[] = [];
+
+/** Gives a thread the tab of an app, as opening it does, and answers the key of its panel. */
+function tabOf(appId: string, threadId: string | null = null): string {
+  const ref = rightPanelThreadRef(threadId);
+  useRightPanelStore.getState().openGoatApp(ref, { appId, title: "" });
+  return scopedThreadKey(ref);
+}
 
 afterEach(() => {
   for (const frame of frames.splice(0)) frame.remove();
@@ -193,6 +201,7 @@ describe("GOAT Apps Shell Bridge v2 + /api/artifacts/storage/events long-poll (C
     // Before frame is mounted, app_tool_call immediately submits app_not_open.
     const closedReplies: AppToolResultPayload[] = [];
     await relay.dispatchToolCall(
+      "page-1",
       { type: "app_tool_call", callId: "call-closed", appId: "goat-canvas", tool: "list_frames", args: {} },
       (payload) => {
         closedReplies.push(payload);
@@ -244,6 +253,7 @@ describe("GOAT Apps Shell Bridge v2 + /api/artifacts/storage/events long-poll (C
     const renewSession = vi.fn(async () => ({ bridgeHandle: "frame-handle-42", frameGeneration: 9 }));
     const detach = attachGoatAppBridge(iframe, {
       appId: "goat-canvas",
+      pageId: "page-1",
       storageAllowed: true,
       composerChipAllowed: true,
       toolsAllowed: true,
@@ -384,7 +394,7 @@ it("publishes bounded rows from a real opaque app and opens the selected payload
     await goatAppsStore.refresh();
     root.render(createElement(Fragment, null,
       createElement(SidebarApps, { threadId: "side" }), createElement(SidebarPin, { app }),
-      createElement(GoatAppFrame, { app, slot: "right_dock", noPage: null })));
+      createElement(GoatAppPages), createElement(GoatAppDockSurface, { appId: canvas.id, title: "", panelId: tabOf(canvas.id, "side"), visible: true })));
     await vi.waitFor(() => expect(goatAppsStore.getSnapshot().installed[0]?.sidebarItems).toHaveLength(2), FRAME_LOADS);
     expect(host.querySelector("[data-sidebar-apps]")).toBeNull();
     button("[data-sidebar-pin]").click();
@@ -610,7 +620,7 @@ it("keeps an open page when someone else changes its app, until the person loads
     } });
     await goatAppsStore.refresh();
     root.render(createElement(Fragment, null, createElement(SidebarPin, { app }),
-      createElement(GoatAppDockSurface, { appId: canvas.id, title: "", threadId: null })));
+      createElement(GoatAppPages), createElement(GoatAppDockSurface, { appId: canvas.id, title: "", panelId: tabOf(canvas.id), visible: true })));
     const title = () => goatAppsStore.getSnapshot().installed[0]?.sidebarItems?.[0]?.title;
     await vi.waitFor(() => expect(title()).toBe("canvas-A"), FRAME_LOADS);
     const notice = "[data-goat-app-changed] button", reload = ".goat-app-surface-actions button:last-child";

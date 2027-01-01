@@ -79,6 +79,9 @@ function isSameBranch(a: number, b: number, parentIndex: ReadonlyArray<number>):
   return false;
 }
 
+/** What an unnamed canvas is called: Chromium's own word, or nothing of its own. */
+export const UNNAMED_CANVAS_ROLES: ReadonlySet<string> = new Set(["generic", "Canvas"]);
+
 // Count only full coverage by opaque overlays outside the target's own DOM branch.
 export function computeOccludedNodes(input: {
   readonly doc: SnapshotDoc;

@@ -36,8 +36,8 @@ struct PastJobsSheetView: View {
     var body: some View {
         let hosts = model.jobs.reduce(into: [String]()) { ids, item in if ids.last != item.environmentID { ids.append(item.environmentID) } }
         VStack(spacing: 0) {
-            ThreadOrganizeSheetHeader(
-                title: LaunchedText.text(.pastTitle, language), closeLabel: GoatL10n.string(.actionClose, locale: language), onClose: onClose
+            GoatSheetHeader(
+                title: LaunchedText.text(.pastTitle, language), onClose: onClose
             )
             List {
                 ForEach(hosts, id: \.self) { host in

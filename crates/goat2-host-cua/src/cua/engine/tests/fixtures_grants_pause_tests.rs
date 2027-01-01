@@ -81,8 +81,6 @@ struct Desk {
     closed_permissions: std::sync::atomic::AtomicUsize,
     /// An earlier run's Always allow, as the log would show it.
     always: std::sync::atomic::AtomicBool,
-    /// The run was not started by a person (a bot, schedule or agent started it).
-    not_person: std::sync::atomic::AtomicBool,
     /// Whether the thread is configured in `RuntimeMode::FullAccess`.
     full_access: std::sync::atomic::AtomicBool,
     /// Optional live override for `active_run_full_access` (simulating a mid-run untrusted steer).
@@ -162,9 +160,6 @@ impl ApprovalDesk for Desk {
     }
     async fn always_allowed(&self, _: &ThreadId, _: &str) -> bool {
         self.always.load(std::sync::atomic::Ordering::SeqCst)
-    }
-    async fn person_started(&self, _: &ThreadId, _: &RunId) -> bool {
-        !self.not_person.load(std::sync::atomic::Ordering::SeqCst)
     }
     fn take_revocations(&self) -> Vec<(ThreadId, String)> {
         std::mem::take(&mut *self.revoked.lock().unwrap())

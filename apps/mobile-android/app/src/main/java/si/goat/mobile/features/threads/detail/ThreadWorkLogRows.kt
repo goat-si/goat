@@ -346,7 +346,7 @@ internal fun ThreadSubagentGroup(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "${subagents.size} subagents",
+                        stringResource(R.string.label_subagents, subagents.size),
                         style = ThreadWorkLogMetrics.LabelStyle.copy(fontWeight = FontWeight.Medium),
                         color = colors.foreground,
                     )

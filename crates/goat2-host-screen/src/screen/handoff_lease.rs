@@ -46,6 +46,8 @@ struct Lease {
 
 struct Entry {
     lease: Lease,
+    /// The last cell that was refused for it.
+    cell: String,
     owner: bool,
     check: Weak<Check>,
     verified: bool,
@@ -57,19 +59,40 @@ struct Entry {
 #[derive(Default)]
 pub struct Handoffs(Mutex<Vec<Entry>>);
 
-tokio::task_local! { static CELL: (Arc<RoutingTabPort>, ThreadId); }
+/// The run and the id of a cell. The run is named here, as a code cell has no [super::claim_run].
+pub type CellOf<'a> = (&'a str, &'a str);
+
+tokio::task_local! { static CELL: (Arc<RoutingTabPort>, ThreadId, String, String); }
 
 /// The refusal may be caught in JavaScript. Keep it with the cell until its row is written.
 pub async fn scope<F: Future>(
     router: &Arc<RoutingTabPort>,
     thread: &ThreadId,
-    cell: F,
+    (run, cell): CellOf<'_>,
+    work: F,
 ) -> F::Output {
-    CELL.scope((router.clone(), thread.clone()), cell).await
+    let of = (
+        router.clone(),
+        thread.clone(),
+        run.to_owned(),
+        cell.to_owned(),
+    );
+    CELL.scope(of, work).await
+}
+
+/// Lets go of what this cell holds without a card when the cell is over, also when its caller went away. Nobody could
+/// end such a hold.
+pub struct ReleaseUnopened(pub Arc<RoutingTabPort>, pub String);
+
+impl Drop for ReleaseUnopened {
+    fn drop(&mut self) {
+        let mut entries = self.0.handoffs.entries();
+        entries.retain(|e| e.cell != self.1 || e.opened.is_some());
+    }
 }
 
 pub(crate) fn hold(tab: &ScreenTabRef, challenge: bool) -> bool {
-    CELL.try_with(|(router, thread)| {
+    CELL.try_with(|(router, thread, run, cell)| {
         let Some(route) = router.handoff_route(thread, tab) else {
             return false;
         };
@@ -82,8 +105,7 @@ pub(crate) fn hold(tab: &ScreenTabRef, challenge: bool) -> bool {
             && router
                 .chrome_context(thread, None, ChromeAction::UseClaimedTab)
                 .is_some_and(|ctx| {
-                    ctx.provenance == ChromeInputProvenance::Owner
-                        && super::claim_run::current().as_deref() == Some(ctx.run_id.as_str())
+                    ctx.provenance == ChromeInputProvenance::Owner && *run == ctx.run_id.as_str()
                 });
         let mut entries = router.handoffs.entries();
         if let Some(i) = entries
@@ -93,6 +115,7 @@ pub(crate) fn hold(tab: &ScreenTabRef, challenge: bool) -> bool {
             let e = &mut entries[i];
             if e.lease.tab == *tab && e.lease.route == route {
                 e.refused = true;
+                e.cell = cell.clone();
                 return true;
             }
             entries.swap_remove(i);
@@ -108,6 +131,7 @@ pub(crate) fn hold(tab: &ScreenTabRef, challenge: bool) -> bool {
                 id: RequestId::new(new_id(CARD_ID)),
                 expires: chrono::Utc::now() + chrono::Duration::minutes(30),
             },
+            cell: cell.clone(),
             owner,
             check: Weak::new(),
             verified: false,
@@ -129,12 +153,7 @@ impl Handoffs {
     }
 
     // The extension can detach its idle debugger. A claim of the same physical tab must still wait.
-    pub(crate) fn claim_blocked(
-        &self,
-        engine: &BrowserEngine,
-        id: &str,
-        wanted: Option<&str>,
-    ) -> bool {
+    pub fn claim_blocked(&self, engine: &BrowserEngine, id: &str, wanted: Option<&str>) -> bool {
         use super::engines::chrome::parse_external_tab_id as number;
         self.entries().iter().any(|e| {
             let (_, bound, _, held) = &e.lease.route;
@@ -173,12 +192,12 @@ impl Handoffs {
         }
     }
 
-    pub fn pending(&self, thread: &ThreadId) -> Vec<Card> {
+    pub fn pending(&self, thread: &ThreadId, cell: &str) -> Vec<Card> {
         let mut entries = self.entries();
         let mut cards = Vec::new();
         entries.retain_mut(|e| {
             let lease = &e.lease;
-            if &lease.thread == thread && std::mem::take(&mut e.refused) {
+            if &lease.thread == thread && e.cell == cell && std::mem::take(&mut e.refused) {
                 let Ok(request) = lease.request() else {
                     return false;
                 };
@@ -454,15 +473,20 @@ async fn captcha_claim_expires_and_a_closed_tab_ends_the_card_before_the_watcher
         sent,
         TabSend::Answered(ScreenTabOutcome::Ok { .. })
     ));
-    assert!(!scope(&port, &thread, async { hold(&borrowed, true) }).await);
-    assert!(port.handoffs.pending(&thread).is_empty());
+    let held = |tab, seen| scope(&port, &thread, ("run", "a"), async move { hold(tab, seen) });
+    assert!(!held(&borrowed, true).await);
+    assert!(port.handoffs.pending(&thread, "a").is_empty());
     relay.headless_opened(&older);
-    assert!(scope(&port, &thread, async { hold(&older, true) }).await);
+    assert!(held(&older, true).await);
     relay.headless_opened(&tab);
     // Nobody saw a CAPTCHA in the tab that took its place.
-    assert!(!scope(&port, &thread, async { hold(&tab, false) }).await);
-    assert!(scope(&port, &thread, async { hold(&tab, true) }).await);
-    let card = port.handoffs.pending(&thread).pop().unwrap();
+    assert!(!held(&tab, false).await);
+    assert!(held(&tab, true).await);
+    // Another cell of the thread neither takes the hold nor lets go of it.
+    assert!(port.handoffs.pending(&thread, "b").is_empty());
+    drop(ReleaseUnopened(port.clone(), "b".into()));
+    let card = port.handoffs.pending(&thread, "a").pop().unwrap();
+    drop(ReleaseUnopened(port.clone(), "a".into()));
     relay.tab_closed(&tab, true);
     let ended = futures_util::FutureExt::now_or_never(card.ended(&relay));
     let holds = &port.handoffs;

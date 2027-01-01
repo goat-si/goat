@@ -99,7 +99,8 @@ pub enum TransportEvent {
         title: Option<String>,
         status: Option<String>,
         discarded: bool,
-        minimized: bool,
+        /// None when the browser did not say.
+        minimized: Option<bool>,
     },
     TabRemoved {
         external_tab_id: i64,

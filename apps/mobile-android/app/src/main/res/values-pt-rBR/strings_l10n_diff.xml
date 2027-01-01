@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="l10n_diff_text">
+        <item>Árvore de trabalho</item>
+        <item>Preparado</item>
+        <item>Branch base</item>
+        <item>Turno</item>
+        <item>Commit</item>
+        <item>Revisão</item>
+        <item>Sem alterações</item>
+        <item>Não é um repositório</item>
+        <item>{0} com alterações</item>
+        <item>{0} à frente</item>
+        <item>{0} atrás</item>
+        <item>Git indisponível</item>
+        <item>Este espaço de trabalho não é um repositório Git.</item>
+        <item>Pull</item>
+        <item>Push</item>
+        <item>Esta conexão não pode alterar o controle de código-fonte.</item>
+        <item>Adicione um remoto “origin” antes de fazer push ou criar um PR.</item>
+        <item>Tudo está atualizado.</item>
+        <item>Alterações por turno e da árvore de trabalho</item>
+        <item>Commit, arquivos, branches</item>
+        <item>Turnos</item>
+        <item>Turno {0}</item>
+        <item>Commits</item>
+        <item>Todos</item>
+        <item>Não revisados</item>
+        <item>Revisados</item>
+        <item>Ocultar arquivos de teste</item>
+        <item>Quebrar linhas</item>
+        <item>Ocultar a busca de arquivos</item>
+        <item>Arquivos preparados, não preparados e não rastreados</item>
+        <item>Nenhuma alteração preparada para o commit</item>
+        <item>Nenhuma alteração em relação à branch base</item>
+        <item>Nenhuma alteração de arquivo registrada neste turno</item>
+        <item>Nenhuma alteração de arquivo registrada neste commit</item>
+        <item>{0} comentário</item>
+        <item>{0} comentários</item>
+        <item>Filtrar arquivos alterados</item>
+        <item>Carregando as alterações</item>
+        <item>Lendo os arquivos alterados: {0}</item>
+        <item>Revisão indisponível</item>
+        <item>Nenhum arquivo corresponde ao filtro</item>
+        <item>Redefina a busca ou os filtros de revisão para mostrar todos os arquivos ({0}).</item>
+        <item>Redefinir filtros</item>
+        <item>Carregando os blocos de alterações</item>
+        <item>Não foi possível carregar as alterações do arquivo</item>
+        <item>Alterações do arquivo binário indisponíveis</item>
+        <item>As alterações de arquivos binários não podem ser mostradas como texto.</item>
+        <item>As alterações são mostradas em parte para não deixar o celular lento.</item>
+        <item>as alterações do arquivo excedem o limite de tamanho ({0} bytes)</item>
+        <item>as alterações do arquivo excedem o limite de linhas ({0} linhas)</item>
+        <item>Comentar de {0} a {1}</item>
+        <item>Comentar {0} linhas</item>
+        <item>Comentar o arquivo</item>
+        <item>Comentar {0}</item>
+        <item>Selecione o fim do intervalo</item>
+        <item>Arquivos alterados ({0}/{1} revisados)</item>
+        <item>1 teste oculto</item>
+        <item>{0} testes ocultos</item>
+        <item>LINHA {0}</item>
+        <item>LINHAS {0}-{1}</item>
+        <item>{0} LINHAS SELECIONADAS</item>
+        <item>COMENTÁRIO DO ARQUIVO</item>
+        <item>COMENTÁRIO DE REVISÃO</item>
+        <item>No rascunho</item>
+        <item>Abra esta revisão a partir de uma conversa para adicionar um comentário.</item>
+        <item>Nenhuma imagem na área de transferência.</item>
+        <item>Você pode anexar até {0} arquivos por comentário.</item>
+        <item>Não foi possível salvar a imagem.</item>
+        <item>Formato de imagem não compatível.</item>
+        <item>Não foi possível colar a imagem.</item>
+        <item>Não foi possível ler {0} das imagens escolhidas.</item>
+        <item>{0} marcado como revisado.</item>
+        <item>{0} marcado como não revisado.</item>
+        <item>Alterações de {0} copiadas.</item>
+        <item>Bloco {0}→{1} copiado.</item>
+        <item>Adicionado ao rascunho da mensagem.</item>
+        <item>1 anexo do comentário não foi adicionado. As mensagens podem ter no máximo {0} anexos.</item>
+        <item>{0} anexos do comentário não foram adicionados. As mensagens podem ter no máximo {1} anexos.</item>
+        <item>Não há um intervalo de commits disponível para esta seleção.</item>
+        <item>Nenhum commit para examinar.</item>
+    </string-array>
+</resources>

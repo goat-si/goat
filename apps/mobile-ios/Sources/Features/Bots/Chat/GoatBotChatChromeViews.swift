@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Unified single-row navigation bar title cluster matching RN `GoatBotHeaderTitle`:
-/// bot's real face/avatar + name + chevron pill (opens Bot Home / Routines) + adjacent `+` New chat circle.
+/// bot's real face/avatar + name + chevron pill (opens Bot Home / Routines).
 struct GoatBotToolbarTitleCluster: View {
     @Environment(\.goatPalette) private var palette
     let viewModel: GoatBotFullViewModel
@@ -47,10 +47,6 @@ struct GoatBotToolbarTitleCluster: View {
             .buttonStyle(.plain)
             .accessibilityLabel(viewModel.bot?.name ?? "GOAT Bot")
             .accessibilityHint(BotL10n.opensHome(viewModel.bot?.name ?? "GOAT Bot", GoatL10n.activeLocale))
-
-            if viewModel.canOpenNewChat {
-                GoatBotNewChatButton(viewModel: viewModel, fill: pillFill)
-            }
         }
     }
 }
@@ -59,8 +55,7 @@ struct GoatBotToolbarTitleCluster: View {
 struct GoatBotChatHeader: View {
     @Environment(\.goatPalette) private var palette
     let viewModel: GoatBotFullViewModel
-    let isFindOpen: Bool
-    let onToggleFind: () -> Void
+    let onFind: (() -> Void)?
 
     private var pillFill: Color {
         RNWorkspaceSurfaces.isDark(palette)
@@ -104,35 +99,9 @@ struct GoatBotChatHeader: View {
                 }
                 .buttonStyle(.plain)
 
-                if viewModel.canOpenNewChat {
-                    Button {
-                        Task { await viewModel.newChat() }
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(palette.icon.color)
-                            .frame(width: 36, height: 36)
-                            .background(pillFill, in: Circle())
-                            .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(BotL10n.newChat(GoatL10n.activeLocale))
-                }
-
                 Spacer(minLength: 8)
 
-                Button(action: onToggleFind) {
-                    Image(systemName: isFindOpen ? "xmark" : "magnifyingglass")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(palette.icon.color)
-                        .frame(width: GoatTokens.Layout.headerActionButtonSize, height: GoatTokens.Layout.headerActionButtonSize)
-                        .goatBotFloatingChrome(Circle())
-                        .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(isFindOpen ? BotL10n.closeFind(GoatL10n.activeLocale) : BotL10n.findInConversation(GoatL10n.activeLocale))
+                GoatBotChatMenu(viewModel: viewModel, onFind: onFind, staticLayout: true)
             }
         }
         .padding(.horizontal, 12)

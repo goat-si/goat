@@ -947,6 +947,10 @@ jobs:
             pnpm --filter @goat2/web build --base=./
           fi
           pnpm --filter @goat2/desktop build
+          # The browser extension for the desktop bundle and the release page. An older commit cannot package it.
+          if [ -f apps/chrome-extension/scripts/package-cws.mjs ]; then
+            pnpm --filter @goat2/chrome-extension package:cws
+          fi
           # Hoisted (link-free) on every platform: the server core archive ships these trees and
           # install-goat2-server.sh refuses links.
           if [[ "$PLATFORM" != windows || "$ARCH" != arm64 ]]; then

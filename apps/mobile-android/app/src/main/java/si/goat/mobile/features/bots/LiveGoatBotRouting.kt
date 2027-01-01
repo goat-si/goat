@@ -120,6 +120,7 @@ internal object LiveGoatBotRouting {
 
     fun withConfirmedOwner(
         route: BotTargetRoute,
+        botId: String?,
         lastPoolRoute: BotTargetRoute?,
         connected: Boolean,
         currentStatus: Boolean,
@@ -128,10 +129,20 @@ internal object LiveGoatBotRouting {
         val paired = route.transportEnvId ?: return route
         val previous = lastPoolRoute?.takeIf { it.targetNodeId == route.targetNodeId }
         val local = route.hostStatus?.poolOwner
-        if (!route.isRemoteHub && previous == null && local == null && route.hostStatus?.poolMain == null) return route
-
-        // A cached status can identify an offline queue, but only this socket can confirm a live owner.
         fun unavailable() = route.copy(transportEnvId = null, isRemoteHub = true, expectedPoolOwner = null)
+        if (route.hostStatus?.invalidPoolOwner == true) return unavailable()
+
+        if (!route.isRemoteHub && previous == null && local == null) {
+            // A manual pool moves only its main. The other bots still belong to this computer.
+            val main = route.hostStatus?.poolMain ?: return route
+            if (!currentStatus || runtime.frames.isLocalEnvironmentNode(paired, main.nodeId)) return unavailable()
+            // A link can name the pairing's node ID and omit the bot. Never substitute the first local profile.
+            if (botId.isNullOrBlank() || botId == "goat" || botId == main.botId) return unavailable()
+            val machine = runtime.frames.botRoster.machines.value[paired] ?: return unavailable()
+            val member = machine.profiles[botId]?.entry ?: return unavailable()
+            return if (machine.socket == route.hostStatus.sourceSocketId && !member.isMain) route else unavailable()
+        }
+        // A cached status can identify an offline queue, but only this socket can confirm a live owner.
         if (currentStatus && (route.isRemoteHub || route.expectedPoolOwner != null)) return route
         if (connected) return unavailable()
         if (route.isRemoteHub) return route
@@ -195,7 +206,7 @@ internal object LiveGoatBotRouting {
             bots
         }
         return if (botId.isNullOrBlank()) {
-            scoped.firstOrNull { it.isMain } ?: scoped.firstOrNull()
+            scoped.firstOrNull { it.isMain }
         } else {
             scoped.firstOrNull { it.id == botId }
         }

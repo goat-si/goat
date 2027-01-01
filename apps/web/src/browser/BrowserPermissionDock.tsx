@@ -258,14 +258,15 @@ export function BrowserPermissionDock(props: {
               </button>
             </div>
           </div>
-          <p className="truncate text-[length:max(12px,0.75rem)] text-muted-foreground">
+          {/* In full: whoever asks is recognised by the end of the host. */}
+          <p className="break-all text-[length:max(12px,0.75rem)] text-muted-foreground">
             {active.origin}
           </p>
           {active.message ? (
             <p className="text-[length:max(12px,0.75rem)] leading-snug text-foreground/90">{active.message}</p>
           ) : null}
           {secondaryDetail ? (
-            <p className="truncate font-mono text-[length:max(12px,0.75rem)] text-muted-foreground">
+            <p className="max-h-24 overflow-y-auto break-all font-mono text-[length:max(12px,0.75rem)] text-muted-foreground">
               {secondaryDetail}
             </p>
           ) : null}

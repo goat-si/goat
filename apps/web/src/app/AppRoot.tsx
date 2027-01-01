@@ -1,3 +1,4 @@
+import { DeferredAppPages } from "../goat-apps/deferredApps.ts";
 import { Suspense, useEffect, useState, type ReactNode } from "react";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import type { StorageCleanupFeed } from "@goat2/client";
@@ -61,6 +62,7 @@ export function App({ ui: store, scene }: { ui: UiStore; scene: string | null })
     {/* v1 routes/__root.tsx:273-274: keep disk and cleanup notices mounted in every mode. */}
     <V1Boundary style={{ display: "contents" }}><V1DiskPressureNotificationCoordinator /><V1WorktreeCleanupNotice /><DesktopRestartCoordinator /></V1Boundary>
     <V1Boundary data-browser-host-root="" style={{ display: "contents" }}><LazyRouteBoundary route="browser-host"><Suspense fallback={null}><Goat2BrowserHost /><LazyRouteLoaded route="browser-host" /></Suspense></LazyRouteBoundary></V1Boundary>
+    <V1Boundary data-app-pages-root="" style={{ display: "contents" }}><DeferredAppPages /></V1Boundary>
     <Workspace ui={store} scene={effectiveScene} /></V1AppRootOverlay></WithProviders>;
 }
 

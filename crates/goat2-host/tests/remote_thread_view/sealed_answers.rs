@@ -428,6 +428,7 @@ async fn only_a_listed_phone_with_a_key_gets_an_offer() {
         (b, SealedSender::LocalWindow, None, "local"),
         (b, SealedSender::WebSession, None, "direct_encrypted"),
         (b, SealedSender::Browser, None, "unverified"),
+        (b, SealedSender::AccountBrowser, None, "direct_encrypted"),
         (b, phone(HUB_PHONE, 2), None, "direct_encrypted"),
         (b, phone(OWN_PHONE, 2), None, "direct_encrypted"),
         (a, SealedSender::WebSession, Some(remote()), through_a),
@@ -441,9 +442,8 @@ async fn only_a_listed_phone_with_a_key_gets_an_offer() {
         assert_eq!(json!(reply.route_trust.kind), route, "{sender:?}");
     }
     // A has no intake of its own.
-    let here = asked
-        .send((a, phone(HUB_PHONE, 2), None), "open_secret_intake", None)
-        .await;
+    let from = (a, phone(HUB_PHONE, 2), None);
+    let here = asked.send(from, "open_secret_intake", None).await;
     assert_eq!(refused(here), "not_available");
 
     // With a real envelope, a sender without a key is still refused.
@@ -503,6 +503,7 @@ async fn only_the_persons_own_devices_are_offered_saved_items() {
         (b, phone(OWN_PHONE, 3), None, true),
         (b, SealedSender::WebSession, None, false),
         (b, SealedSender::Browser, None, false),
+        (b, SealedSender::AccountBrowser, None, false),
         (a, SealedSender::LocalWindow, Some(remote()), false),
         (a, phone(HUB_PHONE, 2), Some(remote()), false),
     ] {
@@ -519,14 +520,9 @@ async fn only_the_persons_own_devices_are_offered_saved_items() {
 
     // Agents read the thread folder, and ask for the state of their own request.
     let threads = asked.mesh.b._dir.path().join("threads");
-    assert_eq!(
-        files_containing(&threads, ITEM_CANARY),
-        Vec::<std::path::PathBuf>::new()
-    );
-    let state = b
-        .mcp()
-        .handoff_create(&asked.caller, asked.input.clone())
-        .await;
+    assert!(files_containing(&threads, ITEM_CANARY).is_empty());
+    let (mcp, input) = (b.mcp(), asked.input.clone());
+    let state = mcp.handoff_create(&asked.caller, input).await;
     assert!(!format!("{state:?}").contains(ITEM_CANARY), "{state:?}");
     asked.mesh.close().await;
 }
@@ -546,26 +542,19 @@ async fn a_saved_item_is_picked_on_its_own_machine_and_never_through_another() {
 
     let b = &asked.mesh.b.host;
     let picked = |item: &str| b.command(serde_json::from_value(asked.pick(item, None)).unwrap());
-    let missing = picked("sec_00000000000000000000000000000000")
-        .await
-        .unwrap_err();
-    assert_eq!(missing.reason, "reference_unreadable");
+    let missing = picked("sec_00000000000000000000000000000000").await;
+    assert_eq!(missing.unwrap_err().reason, "reference_unreadable");
     assert!(asked.is_open());
     let reply = picked(&id).await.unwrap();
     assert!(!format!("{reply:?}").contains(SECRET_CANARY));
     assert!(!asked.is_open());
-    let state = b
-        .mcp()
-        .handoff_create(&asked.caller, asked.input.clone())
-        .await;
+    let (mcp, input) = (b.mcp(), asked.input.clone());
+    let state = mcp.handoff_create(&asked.caller, input).await;
     assert!(matches!(state, SurfaceResult::Ok { .. }), "{state:?}");
     assert!(!format!("{state:?}").contains(SECRET_CANARY), "{state:?}");
     let threads = asked.mesh.b._dir.path().join("threads");
     for canary in [ITEM_CANARY, SECRET_CANARY] {
-        assert_eq!(
-            files_containing(&threads, canary),
-            Vec::<std::path::PathBuf>::new()
-        );
+        assert!(files_containing(&threads, canary).is_empty());
     }
     asked.mesh.close().await;
 }
@@ -616,6 +605,7 @@ async fn only_a_person_uses_the_vault_commands() {
     for (sender, kind, reason) in [
         (web.clone(), "update_secret_metadata", "not_allowed"),
         (web, "create_vault_item", "not_allowed"),
+        (SealedSender::AccountBrowser, "lock_vault", refused_here),
         (SealedSender::Browser, "change_vault_password", refused_here),
         (own_phone.clone(), "save_vault_login", "not_allowed"),
         (own_phone.clone(), "check_vault_login", "not_allowed"),
@@ -830,33 +820,47 @@ async fn answer_plainly(
 
 async fn plain_reply(
     asked: &Asked,
-    (host, phones): (&Host, &Arc<Phones>),
+    from: (&Host, &Arc<Phones>),
     client: PhoneDeliveryClient,
     machine: Option<Value>,
 ) -> Value {
-    let door = PhoneDoor::open_for(Arc::new(host.clone()), phones.clone());
-    let mut ws = door.connect(client).await;
     let mut frame = json!({"type": "answer_secret_request", "reqId": "plain", "clientRequestId": "plain",
         "threadId": asked.thread, "requestId": asked.request, "answer": {"type": "save", "secret": SECRET_CANARY}});
     if let Some(machine) = machine {
         frame["machine"] = machine;
     }
+    reply_to(from, client, frame).await
+}
+
+async fn reply_to(
+    (host, phones): (&Host, &Arc<Phones>),
+    client: PhoneDeliveryClient,
+    frame: Value,
+) -> Value {
+    let door = PhoneDoor::open_for(Arc::new(host.clone()), phones.clone());
+    let mut ws = door.connect(client).await;
+    let id = frame["reqId"].clone();
     send(&mut ws, frame).await;
-    let reply = receive_matching(&mut ws, |reply| reply["reqId"] == "plain").await;
+    let reply = receive_matching(&mut ws, |reply| reply["reqId"] == id).await;
     assert_eq!(reply["type"], "command_result", "{reply}");
     reply
 }
 
-/// GOAT web that is signed in with the account is never in the phone list, so its answer must not wait for one.
+/// GOAT web that is signed in with the account is never in the phone list, so its answer must not wait for one. Saved
+/// items are for paired phones.
 #[tokio::test]
-async fn a_browser_of_the_same_account_answers_without_being_a_listed_phone() {
-    let asked = asked().await;
+async fn a_browser_of_the_same_account_types_an_answer_and_picks_no_saved_item() {
+    let asked = asked_for(Some("https://shop.example")).await;
+    let id = asked.save_item().await;
     let web = PhoneDeliveryClient::Client(goat2_mesh::pen::ServiceClient {
         id: "web-acct:user_1:0123456789abcdef".into(),
         noise_pub: text(identity(7).noise_pub()),
         account_verified: true,
     });
     let own = (&asked.mesh.b.host, &asked.own_phones);
+    let picked = reply_to(own, web.clone(), asked.pick(&id, None)).await;
+    assert_eq!(picked["error"]["reason"], "not_allowed", "{picked}");
+    assert!(asked.is_open());
     let reply = plain_reply(&asked, own, web, None).await;
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(asked.stored());

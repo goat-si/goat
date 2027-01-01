@@ -28,7 +28,6 @@ import si.goat.mobile.designsystem.components.GoatMenuAction
 import si.goat.mobile.designsystem.components.fleet.CompactMachinePill
 import si.goat.mobile.designsystem.components.fleet.MachinePill
 import si.goat.mobile.designsystem.theme.GoatTheme
-import si.goat.mobile.features.adaptive.LocalAdaptiveDetailState
 import si.goat.mobile.navigation.WorkspaceHeaderIconButton
 
 /** The computers as a dot and a count, or the chosen one by name. Without a computer it is the button that pairs one. */
@@ -40,16 +39,12 @@ fun BotsTabHeaderTitle(
     else CompactMachinePill(machineName, machineOnline, online, total, needsYou, active, onClick)
 }
 
-/**
- * Search, Connect apps and New bot, 48dp each. In a narrow split sidebar (< 315dp, e.g. unfolded Galaxy Fold),
- * Search and Connect apps fold into one More menu so the centered machine pill never gets crushed.
- */
+/** New bot, and before it Search or Connect apps. When both are there they share a menu, because a header shows at most two trailing controls (MOB-CRAFT-07). */
 @Composable
 fun BotsTabHeaderTrailing(
     onSearch: (() -> Unit)? = null, showReauthDot: Boolean = false, onConnectApps: (() -> Unit)? = null, onClick: () -> Unit,
 ) {
-    val narrowSidebar = LocalAdaptiveDetailState.current?.let { it.usesSplitView && it.listPaneWidth in 1f..315f } == true
-    val foldSecondary = narrowSidebar && onSearch != null && onConnectApps != null
+    val foldSecondary = onSearch != null && onConnectApps != null
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (foldSecondary) {
             var menuOpen by remember { mutableStateOf(false) }
@@ -58,7 +53,8 @@ fun BotsTabHeaderTrailing(
             Box {
                 WorkspaceHeaderIconButton(
                     imageVector = Icons.Rounded.MoreHoriz,
-                    contentDescription = stringResource(R.string.b34_more_actions),
+                    // A menu that is closed does not say what waits in it.
+                    contentDescription = stringResource(R.string.b34_more_actions).let { if (showReauthDot) "$it, $connectLabel" else it },
                     onClick = { menuOpen = true },
                 )
                 if (showReauthDot) ReauthDot(Modifier.align(Alignment.TopEnd).offset(x = (-7).dp, y = 7.dp))

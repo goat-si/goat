@@ -154,7 +154,7 @@ pub(super) fn unwrap_tab_outcome(
                 return Err((
                     json!({"error": {"code": reason, "message": message,
                     "effectStarted": false, "nothingSent": true,
-                    "nextStep": "Use an owner-authorized run to access Chrome."}}),
+                    "nextStep": "Chrome is refused to a run that was stopped or has ended, and to a thread of an archived or shared bot. Use GOAT browser instead (engine: \"builtin\")."}}),
                     false,
                 ));
             }

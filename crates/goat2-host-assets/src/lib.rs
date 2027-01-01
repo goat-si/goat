@@ -6,6 +6,10 @@
 //!
 //! Each module keeps its folder (`src/<module>/`) so every moved file is a git rename.
 
+// Linked so its isolation runs before the tests.
+#[cfg(test)]
+use goat2_host_testkit as _;
+
 pub mod app_bundle;
 pub mod appearance;
 pub mod artifact_ai;

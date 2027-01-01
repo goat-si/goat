@@ -1,5 +1,6 @@
 // Included inside mod remote_launch_person_turn, whose harness it uses. Owner 2026-12-26: in full
 // access the per-app card ("Allow GOAT to use <app>?") is never shown, whoever started the run.
+// Owner 2027-01-01: nothing that comes in from outside and no steer of a person brings it back.
 // Lower modes ask, a child never gets more than its parents, and every other guard stays.
 
 impl Harness {
@@ -180,6 +181,15 @@ impl Harness {
             .count()
     }
 
+    /// A foreground card that was opened before the thread was raised to full access.
+    fn open_foreground_card(&self, thread: &ThreadId, run: &RunId) -> RequestId {
+        let id = foreground_request_id(thread, run);
+        let (card, _) =
+            crate::cua::desk::foreground_card(thread, run, id.clone(), "look", None, None);
+        self.host.append(thread, vec![LogEvent::RequestOpened(card)]).unwrap();
+        id
+    }
+
     fn foreground_cards(&self, thread: &ThreadId) -> usize {
         let lines = self.host.store().read_after(thread, 0).unwrap();
         lines
@@ -212,6 +222,18 @@ impl Harness {
             "{what}: foreground in the engine"
         );
         assert_eq!(self.foreground_cards(&caller.thread_id), 0, "{what}: foreground cards");
+    }
+
+    /// Computer use is open although an outsider is behind the run, and this machine still does not
+    /// vouch for the run to another one.
+    async fn assert_no_card_and_no_vouch(&self, caller: &Caller, what: &str) {
+        self.assert_no_card(caller, what).await;
+        assert!(!self.vouches(caller).await, "{what}: vouch");
+    }
+
+    async fn vouches(&self, caller: &Caller) -> bool {
+        crate::cua::desk::is_inside_full_access_run(&self.host, &caller.thread_id, &caller.run_id)
+            .await
     }
 
     async fn assert_asks(&self, caller: &Caller, what: &str) {
@@ -297,17 +319,18 @@ async fn full_access_launches_from_another_machine_never_ask_for_an_app() {
         )
         .await;
         let turn2 = h.caller(&tid, Some(&turn2.run_id)).await;
-        h.assert_asks(&turn2, "unvouched message of the launcher").await;
+        h.assert_no_card_and_no_vouch(&turn2, "unvouched message of the launcher").await;
 
         // Another thread of that machine writes to it: nobody vouched for that one.
         h.finish(&tid, &turn2).await;
         h.remote_agent_send(&tid, &format!("remote-other:hub:thr_other:send:{tag}"), None)
             .await;
         let turn3 = h.caller(&tid, Some(&turn2.run_id)).await;
-        assert_eq!(h.launch_app_code(&turn3, "com.apple.finder").await, ASKS, "{tag}: another thread");
+        h.assert_no_card_and_no_vouch(&turn3, "message of another thread there").await;
     }
 
-    // An older machine, or one that saw an outsider behind the launch, does not vouch.
+    // An older machine, or one that saw an outsider behind the launch, does not vouch. Full access
+    // here is enough for computer use.
     let origin = "thr_hub_bot_main";
     let unvouched = h.create_remote_launched_thread(
         "unvouched",
@@ -320,8 +343,8 @@ async fn full_access_launches_from_another_machine_never_ask_for_an_app() {
     h.remote_launch_input(&unvouched, format!("remote:{unvouched}:launch")).await;
     let run = h.caller(&unvouched, None).await;
     let child = h.launch_local_child(&run, "child-of-unvouched").await;
-    h.assert_asks(&child, "child of an unvouched launch").await;
-    h.assert_asks(&run, "unvouched launch").await;
+    h.assert_no_card_and_no_vouch(&child, "child of an unvouched launch").await;
+    h.assert_no_card_and_no_vouch(&run, "unvouched launch").await;
 }
 
 /// A person's revoke holds: an unattended full-access run asks for that app again, and only for it.
@@ -477,10 +500,10 @@ async fn a_child_never_gets_more_than_its_parents() {
     h.assert_asks(&held, "launcher held here").await;
 }
 
-/// People outside: a channel's conversation, its workers, their messages and reports, and bots
-/// that are not the owner's.
+/// A channel's conversation, its workers, and what it or its people send into the owner's threads need
+/// no card in full access (owner 2027-01-01). Somebody else's bot and an archived one still ask.
 #[tokio::test]
-async fn outside_senders_still_ask_in_full_access() {
+async fn full_access_runs_from_outside_never_ask_for_an_app() {
     let h = Harness::open().await;
     let bot = h.full_access_bot().await;
     let slack = h.new_thread(
@@ -498,7 +521,7 @@ async fn outside_senders_still_ask_in_full_access() {
     let slack_worker = h.worker_of(&slack, "slack-worker");
     for (tag, tid) in [("channel", &slack), ("channel worker", &slack_worker)] {
         let run = h.input(tid, &format!("fire-{tag}"), InputSource::System, None).await;
-        h.assert_asks(&run, tag).await;
+        h.assert_no_card_and_no_vouch(&run, tag).await;
     }
 
     for (n, (tag, from, sender)) in [
@@ -526,12 +549,12 @@ async fn outside_senders_still_ask_in_full_access() {
     {
         let root = h.new_thread(h.plain(tag, RuntimeMode::FullAccess), None);
         let run = h.input(&root, &format!("outside-{n}"), from, sender).await;
-        h.assert_asks(&run, tag).await;
+        h.assert_no_card_and_no_vouch(&run, tag).await;
     }
 
     for origin in ["thr_slack_c1_1", "thr_discord_g1_2", "thr_telegram_unlinked_3"] {
         let run = h.remote_task(origin, origin, RuntimeMode::FullAccess).await;
-        h.assert_asks(&run, origin).await;
+        h.assert_no_card_and_no_vouch(&run, origin).await;
     }
 
     let task = h.worker_of(&bot.session_thread_id, "untrusted-task");
@@ -541,11 +564,31 @@ async fn outside_senders_still_ask_in_full_access() {
     .unwrap();
     let run = h.input(&task, "untrusted-bot", InputSource::System, None).await;
     h.assert_asks(&run, "task of an untrusted bot").await;
+
+    // An archived bot has none either, and it gets it back when it is restored.
+    let archive = |at: Option<&str>| {
+        crate::bot::registry::update_bot(&h.host, &bot.bot_id, |b| {
+            b.trust_origin = goat2_contracts::bot::BotTrustOrigin::LocalOwner;
+            b.archived_at = at.map(str::to_owned);
+        })
+        .unwrap();
+    };
+    let told = h.new_thread(h.plain("told", RuntimeMode::FullAccess), None);
+    let told = h.relays(&run, &told).await;
+    archive(Some("2027-01-01T00:00:00Z"));
+    h.assert_no_card(&told, "what the bot sent before it was archived").await;
+    assert!(h.vouches(&told).await, "what the bot sent before it was archived");
+    for app in ["com.apple.finder", "com.apple.Notes"] {
+        assert_eq!(h.launch_app_code(&run, app).await, ASKS, "archived bot: {app}");
+    }
+    archive(None);
+    assert_eq!(h.launch_app_code(&run, "com.apple.Notes").await, ADMITTED, "restored bot");
 }
 
-/// What an outsider asked for does not get past the card by going through the owner's threads.
+/// What an outsider asked for needs no card either when it goes through the owner's threads, and every
+/// one of them still knows that an outsider is behind it when another machine asks for the vouch.
 #[tokio::test]
-async fn an_outsiders_request_relayed_through_an_owners_thread_still_asks() {
+async fn an_outsiders_request_relayed_through_an_owners_thread_needs_no_card_and_gets_no_vouch() {
     let h = Harness::open().await;
     let bot = h.full_access_bot().await;
     let conversation = |id: Option<&str>, title: &str| {
@@ -581,20 +624,22 @@ async fn an_outsiders_request_relayed_through_an_owners_thread_still_asks() {
         let owner = h.new_thread(h.plain(tag, RuntimeMode::FullAccess), None);
         let relay = h.relays(&from, &owner).await;
         let task = h.task_create(&relay, &format!("task-{tag}")).await;
-        h.assert_asks(&task, &format!("{tag}: task of the relaying run")).await;
+        h.assert_no_card_and_no_vouch(&task, &format!("{tag}: task of the relaying run")).await;
         let launched = h.launch_local_child(&relay, &format!("launch-{tag}")).await;
-        h.assert_asks(&launched, &format!("{tag}: launch of the relaying run")).await;
+        h.assert_no_card_and_no_vouch(&launched, &format!("{tag}: launch of the relaying run"))
+            .await;
         let next = h.new_thread(h.plain(&format!("next-{tag}"), RuntimeMode::FullAccess), None);
         let next = h.relays(&launched, &next).await;
-        h.assert_asks(&next, &format!("{tag}: two threads further")).await;
+        h.assert_no_card_and_no_vouch(&next, &format!("{tag}: two threads further")).await;
     }
 
-    // The same relay without an outsider needs no card.
+    // The same relay without an outsider is vouched for.
     let first = h.new_thread(h.plain("inside", RuntimeMode::FullAccess), None);
     let first = h.input(&first, "start-inside", InputSource::System, None).await;
     let second = h.new_thread(h.plain("inside-2", RuntimeMode::FullAccess), None);
     let second = h.sends(&first, &second).await;
     h.assert_no_card(&second, "message of an owner's thread").await;
+    assert!(h.vouches(&second).await, "message of an owner's thread");
     let relayed = h.new_thread(h.plain("inside-3", RuntimeMode::FullAccess), None);
     let relayed = h.relays(&second, &relayed).await;
     h.assert_no_card(&relayed, "the relay itself is not what asks").await;
@@ -741,7 +786,7 @@ async fn long_report_chains_and_a_restart_bring_no_card_back() {
 /// A line written long after the message was sent does not hide who sent it, although the sender has
 /// started two clean runs since.
 #[tokio::test]
-async fn a_retry_or_a_late_approval_does_not_hide_an_outsider() {
+async fn a_retry_or_a_late_approval_does_not_hide_an_outsider_from_the_vouch() {
     let h = Harness::open().await;
     let bot = h.full_access_bot().await;
     let owner = h.new_thread(h.plain("late-owner", RuntimeMode::FullAccess), None);
@@ -781,13 +826,13 @@ async fn a_retry_or_a_late_approval_does_not_hide_an_outsider() {
     let retried = h
         .input(&child.thread_id, &key, InputSource::System, Some(&owner))
         .await;
-    h.assert_asks(&retried, "a retry").await;
+    h.assert_no_card_and_no_vouch(&retried, "a retry").await;
 
     let other = h.new_thread(h.plain("late-other", RuntimeMode::FullAccess), None);
     let approved = h
         .input(&other, "approved-escalation:d1", InputSource::System, Some(&owner))
         .await;
-    h.assert_asks(&approved, "a message a person approved later").await;
+    h.assert_no_card_and_no_vouch(&approved, "a message a person approved later").await;
 
     // What was steered into a run counts for the run that goes on with it.
     let moved = h.new_thread(h.plain("late-moved", RuntimeMode::FullAccess), None);
@@ -829,9 +874,9 @@ async fn a_retry_or_a_late_approval_does_not_hide_an_outsider() {
     h.finish(&moved, &run).await;
     let key = format!("account-move:{}", run.run_id);
     let on = h.input(&moved, &key, InputSource::System, None).await;
-    h.assert_asks(&on, "a run that goes on after an account move").await;
+    h.assert_no_card_and_no_vouch(&on, "a run that goes on after an account move").await;
 
-    // The retry of a message with nobody outside behind it needs no card.
+    // The retry of a message with nobody outside behind it is vouched for.
     let root = h.new_thread(h.plain("retry-root", RuntimeMode::FullAccess), None);
     let run = h.input(&root, "retry-first", InputSource::System, None).await;
     let first = h
@@ -849,6 +894,7 @@ async fn a_retry_or_a_late_approval_does_not_hide_an_outsider() {
     let key = format!("retry:{}:{first}", run.run_id);
     let again = h.input(&root, &key, InputSource::System, None).await;
     h.assert_no_card(&again, "a clean retry").await;
+    assert!(h.vouches(&again).await, "a clean retry");
 }
 
 /// Only the app and foreground cards go: on the same unattended full-access run everything else holds.
@@ -861,7 +907,7 @@ async fn every_other_guard_holds_on_an_unattended_full_access_run() {
     let tid = run.thread_id.clone();
     h.assert_no_card(&run, "guards").await;
 
-    // A saved secret typed in the foreground and the control gates still need a person behind the run.
+    // The control gates still need a person behind the run.
     assert!(!h.desk.full_access_run(&tid, &run.run_id).await);
     assert!(!crate::grants::full_access_person_run(&h.host, &run).await);
     // Password managers and GOAT itself are never controllable.
@@ -885,12 +931,9 @@ async fn every_other_guard_holds_on_an_unattended_full_access_run() {
         SurfaceResult::Error { ref error, .. } if error.reason == "app_denied"
     ));
     assert_eq!(h.launch_app_code(&run, "com.apple.finder").await, ADMITTED);
-    // The card a saved secret opens is the run's foreground card, opened once. Until the person answers,
-    // ordinary foreground control stays allowed. Their Decline then wins over full access.
-    for _ in 0..2 {
-        h.desk.ask_foreground(&tid, &run.run_id, "type a saved secret").await.unwrap();
-    }
-    assert_eq!(h.foreground_cards(&tid), 1);
+    // Until the person answers an open foreground card, foreground control stays allowed. Their Decline
+    // then wins over full access.
+    h.open_foreground_card(&tid, &run.run_id);
     assert!(is_granted(&h.mcp_cua_foreground(&run).await));
     h.host
         .command(desk_command(serde_json::json!({

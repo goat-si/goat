@@ -47,8 +47,8 @@ export interface ObserveSources {
   }>;
 }
 
-/** One call of the page script that replaces or pastes text. Without a node it is about what has the keyboard. */
-export interface FieldStep { readonly op: "replace" | "paste"; readonly key: string; readonly phase: "looks" | "marks" | "paste" | "took"; readonly text: string; readonly html?: boolean; readonly frameId?: string }
+/** One call of the page script that replaces or pastes text, or says what takes the text at a canvas. Without a node it is about what has the keyboard. */
+export interface FieldStep { readonly op: "replace" | "paste" | "canvas"; readonly key: string; readonly phase: "looks" | "marks" | "paste" | "took" | "before" | "after" | "holds"; readonly text: string; readonly html?: boolean; readonly frameId?: string }
 export interface AutomationTabSource {
   observeSources(runtimeTabId: string): Promise<ObserveSources | "devtools_open" | "unavailable" | null>;
   readCookies?(runtimeTabId: string): Promise<Cookies | null>;
@@ -83,7 +83,7 @@ export interface AutomationTabSource {
   querySelector?(runtimeTabId: string, selector: string): Promise<{ readonly backendNodeId: number | null } | "devtools_open" | "unavailable" | null>;
   settleAfterScroll?(runtimeTabId: string, frameId?: string): Promise<void>;
   uploadFiles?(runtimeTabId: string, backendNodeId: number, files: ReadonlyArray<string>, frameId?: string, deadlineAt?: number, directory?: boolean): Promise<FileUploadStatus | "devtools_open" | null>;
-  classifyEditableInput?(runtimeTabId: string, backendNodeId?: number, frameId?: string): Promise<"specialized" | "rich_editor" | "native_textarea" | "native_input" | "field_mismatch" | "devtools_open" | "unavailable" | null>;
+  classifyEditableInput?(runtimeTabId: string, backendNodeId?: number, frameId?: string): Promise<"specialized" | "rich_editor" | "native_textarea" | "native_input" | "canvas" | "field_mismatch" | "devtools_open" | "unavailable" | null>;
   setSpecializedInputValue?(runtimeTabId: string, backendNodeId: number, value: string, frameId?: string): Promise<"ok" | "not_specialized" | "field_mismatch" | "unknown_after_effect" | "devtools_open" | "unavailable" | null>;
   selectOption?(runtimeTabId: string, backendNodeId: number, opts: { readonly value?: string; readonly label?: string; readonly values?: ReadonlyArray<string>; readonly index?: number; readonly frameId?: string; readonly admit?: () => boolean }): Promise<"ok" | "field_mismatch" | "ambiguous_option" | "params_not_allowed" | "unknown_after_effect" | "devtools_open" | "unavailable" | null>;
   fieldStep?(runtimeTabId: string, backendNodeId: number | undefined, step: FieldStep): Promise<string | null>;

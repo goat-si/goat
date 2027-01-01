@@ -1,4 +1,5 @@
 {
+  "browser.addressRefused": "Введите веб-адрес или поисковый запрос. Файлы, скрипты и адреса с паролем не открываются и не ищутся.",
   "browser.annotationAttached": "Аннотация прикреплена к полю ввода",
   "browser.annotationOne": "{count} аннотация",
   "browser.annotationOther": "Аннотаций: {count}",

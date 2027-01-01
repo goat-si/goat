@@ -533,7 +533,7 @@ function PresentRightPanel(
     props.boardSurface
       ? <div data-right-panel="board" className="flex min-h-0 min-w-0 flex-1 flex-col">{props.boardSurface(open)}</div>
       : <UnavailableSurface surface={activeSurface} />
-  ) : isContentSurface(activeSurface) ? <ContentPanelSurface key={activeSurface.id} surface={activeSurface} panelId={scopedThreadKey(ref)} threadId={props.threadId} closesPane={props.fullPane === true && state.surfaces.length === 1} />
+  ) : isContentSurface(activeSurface) ? <ContentPanelSurface key={activeSurface.id} surface={activeSurface} panelId={scopedThreadKey(ref)} threadId={props.threadId} visible={open} closesPane={props.fullPane === true && state.surfaces.length === 1} />
   : activeSurface.kind === "file" && activeSurface.attachment ? <AttachmentPanelSurface key={activeSurface.id} attachment={activeSurface.attachment} threadId={activeSurface.threadId ?? ref.threadId} />
   : worktreeNotice !== null &&
     (activeSurface.kind === "files" ||

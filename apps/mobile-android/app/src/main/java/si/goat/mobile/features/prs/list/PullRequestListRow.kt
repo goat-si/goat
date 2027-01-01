@@ -38,6 +38,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.features.prs.data.ChangeRequestTerminology
 import si.goat.mobile.features.prs.data.PullRequestChecksState
 import si.goat.mobile.features.prs.data.PullRequestLabel
@@ -139,7 +141,7 @@ fun PullRequestListRow(
             .combinedClickable(
                 enabled = !busy,
                 role = Role.Button,
-                onClickLabel = "Open",
+                onClickLabel = stringResource(R.string.action_open),
                 onLongClickLabel = tr("Quick actions"),
                 onClick = { onSelect(item) },
                 onLongClick = { if (quickActions.isNotEmpty()) menuExpanded = true },

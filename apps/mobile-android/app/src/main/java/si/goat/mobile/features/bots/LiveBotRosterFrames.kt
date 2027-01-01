@@ -178,6 +178,8 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
     private val poolOwnerByEnv = LinkedHashMap<String, PoolOwnerRecord>()
     private val localNodeIdsByEnv = LinkedHashMap<String, Set<String>>()
     private val remoteHubSyncing = LinkedHashSet<String>()
+    /** See [lastMain]. Outlives the connection and a new list on its way. */
+    private val mainByEnv = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val ignoredSubIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /** Marks one-shot pagination `subId`s (including opaque Rust FFI `sub-{seq}` IDs) so they never hijack bot roster tracking. */
@@ -229,6 +231,7 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
     @Synchronized
     fun clearHostPoolState(envId: String) {
         BotHostStatusStore.clear(envId)
+        mainByEnv.remove(envId)
         val removed = poolOwnerByEnv.remove(envId) != null || localNodeIdsByEnv.remove(envId) != null
         if (removed) _syncVersion.value += 1L
     }
@@ -429,7 +432,17 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
         publish(id, next, workspaceChanged = affectsWorkspace)
     }
 
+    /** The main bot the computer listed last, blank when it listed none. Before it answers, the list this phone saved says it. */
+    fun lastMain(envId: String): String? = mainByEnv[envId] ?: BotRosterPersistence.shared.load(envId)?.entries?.firstOrNull { it.isMain }?.id
+
+    private fun rememberMain(id: String, next: BotMachine) {
+        val main = next.profiles.values.firstOrNull { it.entry.isMain }?.entry?.id
+        if (main != null) mainByEnv[id] = main
+        else if (next.ready || lastMain(id)?.let(next.profiles::containsKey) == true) mainByEnv[id] = ""
+    }
+
     private fun publish(id: String, next: BotMachine?, workspaceChanged: Boolean) {
+        next?.let { rememberMain(id, it) }
         val all = if (next == null) machines.value - id else machines.value + (id to next)
         machines.value = all
         if (!workspaceChanged) return
