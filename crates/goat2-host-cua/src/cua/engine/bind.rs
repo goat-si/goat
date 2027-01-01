@@ -245,9 +245,6 @@ impl CuaAppEngine {
                 (distinct.len() == 1).then_some(single).flatten()
             })
         };
-        if let Some(error) = crate::cua::desktop::webapp_shim::refusal(app_bundle.as_deref()) {
-            return Err(app_error(&error));
-        }
         if let Some(app) = &app_bundle {
             self.approved(inner, ctx, app).await?;
         }
@@ -362,9 +359,6 @@ impl CuaAppEngine {
                 })
                 .map(str::to_owned)
                 .or(bundle_id.clone());
-            if let Some(error) = crate::cua::desktop::webapp_shim::refusal(row_bundle.as_deref()) {
-                return Err(app_error(&error));
-            }
             let app_id = row_bundle
                 .clone()
                 .or(name.clone())
@@ -630,9 +624,6 @@ impl CuaAppEngine {
                 .unwrap_or_else(|| format!("pid {pid}"));
             (row_bundle, app_id)
         };
-        if let Some(error) = crate::cua::desktop::webapp_shim::refusal(row_bundle.as_deref()) {
-            return Err(app_error(&error));
-        }
         if self.live_control_state.is_thread_pid_or_app_controlled(
             &ctx.thread,
             u32::try_from(pid).ok(),

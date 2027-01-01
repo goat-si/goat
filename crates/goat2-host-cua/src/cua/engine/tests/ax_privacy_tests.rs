@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio also covers driver/window_privacy.rs, wave90b.rs and gate.rs through the real call paths
 // An accessibility tree read gets the same privacy admission as a screenshot: no tree of a
 // private-browsing window, an excluded app, or while secure input is on, including when secure
 // input turns on (even for a moment) while the driver read is in flight, and nothing a refused
@@ -5,6 +6,10 @@
 
 #[cfg(unix)]
 const AX_PRIVATE_TITLE: &str = "Account — Private Browsing";
+
+/// One pixel, for a read that asks for a picture.
+#[cfg(unix)]
+const AX_PICTURE: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 /// Rows past the default reply budget, so a whole read is cut and keeps pages for observe({after}).
 #[cfg(unix)]
@@ -42,9 +47,22 @@ async fn ax_privacy_rig(
     let extra = format!(
         r#"
         if name == "list_windows":
+            # Once the test asks, this many more lists name an ordinary window, and later ones a private one.
+            listed = {listed_title:?}
+            if os.path.exists({private_list:?}):
+                with open({private_list:?}) as left_file:
+                    left = int(left_file.read())
+                with open({private_list:?}, "w") as left_file:
+                    left_file.write(str(max(left - 1, 0)))
+                listed = listed if left > 0 else {AX_PRIVATE_TITLE:?}
             send({{"jsonrpc": "2.0", "id": req_id, "result": ok_result({{"windows": [
-                {{"pid": 42, "window_id": 7, "title": {listed_title:?}, "layer": 0, "bounds": {{"x": 0, "y": 0, "width": 400, "height": 300}}}}
+                {{"pid": 42, "window_id": 7, "title": listed, "layer": 0, "is_on_screen": not os.path.exists({off_screen:?}), "bounds": {{"x": 0, "y": 0, "width": 400, "height": 300}}}}
             ]}})}})
+            handled = True
+        elif name == "click" and os.path.exists({stale_path:?}):
+            with open({title_path:?}, "w", encoding="utf-8") as title_file:
+                title_file.write({AX_PRIVATE_TITLE:?})
+            send({{"jsonrpc": "2.0", "id": req_id, "result": err_result({{"code": "stale_element_token", "effect": "refused"}})}})
             handled = True
         elif name == "get_window_state":
             if {gated}:
@@ -55,6 +73,9 @@ async fn ax_privacy_rig(
                 gate.close()
             with open({title_path:?}, encoding="utf-8") as title_file:
                 tree_title = title_file.read()
+            if tree_title == "driver refuses":
+                send({{"jsonrpc": "2.0", "id": req_id, "result": err_result({{"code": "private_mode", "effect": "refused"}})}})
+                continue
             elements = [{{"element_index": 0, "element_token": "tok-win", "role": "AXWindow", "label": "Inbox", "frame": {{"x": 0, "y": 0, "w": 400, "h": 300}}}}]
             lines = ['- [0] AXWindow "Inbox"']
             for i in range(1, {rows}):
@@ -68,8 +89,11 @@ async fn ax_privacy_rig(
                 "window_bounds": {{"x": 0, "y": 0, "width": 400, "height": 300}},
                 "tree_markdown": "\n".join(lines),
                 "elements_complete": True,
+                "window_basis": {{"snapshot_id": "basis-1", "capture_width": 1, "capture_height": 1, "pid": 42, "window_id": 7}},
+                "screenshot_width": 1,
+                "screenshot_height": 1,
                 "elements": elements
-            }})}})
+            }}, [{{"type": "image", "mimeType": "image/png", "data": {AX_PICTURE:?}}}] if args.get("include_screenshot") else None)}})
             handled = True
 "#,
         listed_title = listed_title,
@@ -77,6 +101,9 @@ async fn ax_privacy_rig(
         gated = if gated { "True" } else { "False" },
         gate_path = gate_path.display().to_string(),
         title_path = title.display().to_string(),
+        private_list = dir.path().join("private-list").display().to_string(),
+        stale_path = dir.path().join("stale-click").display().to_string(),
+        off_screen = dir.path().join("off-screen").display().to_string(),
     );
     let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
     let exe = write_fake_mcp_executable(dir.path(), "fake-driver-ax-privacy", &script);
@@ -413,4 +440,280 @@ async fn ax_read_of_a_normal_window_still_returns_its_tree() {
         .expect("a normal window's tree is returned");
     assert!(ax_reply_has_rows(&reply), "tree: {}", reply.value);
     assert_eq!(reply.effect, Effect::NotSent);
+}
+
+/// A rig whose window belongs to Chrome.
+#[cfg(unix)]
+async fn browser_privacy_rig(listed_title: &str, tree_title: &str, rows: usize) -> AxPrivacyRig {
+    let rig = ax_privacy_rig(listed_title, tree_title, rows, false).await;
+    for binding in rig.engine.inner.lock().await.bindings.values_mut() {
+        *binding = ("com.google.Chrome".into(), Some("com.google.Chrome".into()));
+    }
+    rig
+}
+
+#[cfg(unix)]
+fn calls_of(rig: &AxPrivacyRig, tool: &str) -> usize {
+    let log = std::fs::read_to_string(&rig.log).unwrap();
+    log.lines()
+        .filter(|line| serde_json::from_str::<Value>(line).unwrap()["tool"] == tool)
+        .count()
+}
+
+/// Presses a key that names no element, and says whether the driver got it.
+#[cfg(unix)]
+async fn browser_key_lands(rig: &AxPrivacyRig) -> bool {
+    let before = calls_of(rig, "press_key");
+    let ctx = startup_ctx_from(bound_ctx());
+    let answer = rig
+        .engine
+        .call(ctx, AppMethod::PressKey, json!({"key": "a"}))
+        .await;
+    if let Err(error) = &answer {
+        assert_eq!(error.code(), "stale_reference");
+        assert!(error.nothing_sent());
+    }
+    assert_eq!(
+        calls_of(rig, "press_key") - before,
+        usize::from(answer.is_ok())
+    );
+    answer.is_ok()
+}
+
+/// Input that names no element needs no read of its own, so a browser window takes none until a read showed an
+/// ordinary window. Whatever spoils that, through any handle or kind of read, ends it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_browser_window_takes_no_input_before_an_ordinary_read() {
+    let rig = browser_privacy_rig("Account", AX_PRIVATE_TITLE, AX_PAGED_ROWS).await;
+    let call = |ctx, method, args| rig.engine.call(ctx, method, args);
+    let tree = AppMethod::GetAccessibilityTree;
+    let mut other_handle = bound_ctx();
+    other_handle.target_ref.as_mut().unwrap()["id"] = json!("another-handle");
+
+    assert!(!browser_key_lands(&rig).await, "never read");
+    let menu = json!({"path": ["Edit", "Select All"]});
+    call(bound_ctx(), AppMethod::InvokeMenu, menu)
+        .await
+        .expect_err("a menu needs the read too");
+    assert_eq!(calls_of(&rig, "invoke_menu"), 0);
+    let private = ax_tree_read(&rig, json!({})).await.expect_err("private");
+    assert!(!browser_key_lands(&rig).await, "private tree");
+
+    for spoiler in [
+        "tree",
+        "screenshot",
+        "other handle, then a cached page",
+        "private, then an untitled picture",
+        "driver refuses",
+        "new driver",
+    ] {
+        std::fs::write(&rig.title, "Account").unwrap();
+        ax_tree_read(&rig, json!({})).await.expect("ordinary window");
+        assert!(browser_key_lands(&rig).await, "before {spoiler}");
+        ax_tree_read(&rig, json!({})).await.expect("pages to serve later");
+        std::fs::write(&rig.title, AX_PRIVATE_TITLE).unwrap();
+        match spoiler {
+            "tree" => drop(ax_tree_read(&rig, json!({})).await.expect_err(spoiler)),
+            "screenshot" => {
+                let error = call(bound_ctx(), AppMethod::Screenshot, json!({}))
+                    .await
+                    .expect_err(spoiler);
+                assert_eq!(error.code(), private.code(), "refused as private");
+            }
+            "other handle, then a cached page" => {
+                call(other_handle.clone(), tree, json!({}))
+                    .await
+                    .expect_err(spoiler);
+                let reads = calls_of(&rig, "get_window_state");
+                call(bound_ctx(), tree, json!({"after": 0}))
+                    .await
+                    .expect_err("its cached page is private too");
+                assert_eq!(calls_of(&rig, "get_window_state"), reads);
+            }
+            "private, then an untitled picture" => {
+                ax_tree_read(&rig, json!({})).await.expect_err(spoiler);
+                std::fs::write(&rig.title, "").unwrap();
+                call(bound_ctx(), AppMethod::Screenshot, json!({}))
+                    .await
+                    .expect_err("no pixels of a window known to be private");
+            }
+            "driver refuses" => {
+                std::fs::write(&rig.title, spoiler).unwrap();
+                ax_tree_read(&rig, json!({})).await.expect_err(spoiler);
+                std::fs::write(&rig.title, "").unwrap();
+                ax_tree_read(&rig, json!({})).await.expect_err("still private");
+            }
+            _ => rig
+                .engine
+                .restart_driver
+                .store(true, std::sync::atomic::Ordering::SeqCst),
+        }
+        assert!(!browser_key_lands(&rig).await, "after {spoiler}");
+    }
+}
+
+/// A click whose element went stale is looked up in a fresh read. If that read shows a private window, the click
+/// is not sent again.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_recovered_click_stops_at_a_window_that_turned_private() {
+    let rig = browser_privacy_rig("Account", "Account", 2).await;
+    let read = ax_tree_read(&rig, json!({})).await.expect("ordinary window");
+    let element = read.value["elements"][1]["ref"].clone();
+    std::fs::write(rig.title.with_file_name("stale-click"), "").unwrap();
+    rig.engine
+        .call(
+            startup_ctx_from(bound_ctx()),
+            AppMethod::Click,
+            json!({"elementRef": element}),
+        )
+        .await
+        .expect_err("private by now");
+    assert_eq!(calls_of(&rig, "click"), 1);
+    assert!(!browser_key_lands(&rig).await);
+}
+
+/// A driver that cannot check a picture's basis makes the host list the windows right before the click. If that last
+/// list is the first to show a private window, the click is not sent.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_click_stops_when_the_last_list_shows_a_private_window() {
+    let mut lists_before_click = 0;
+    for private in [false, true] {
+        let rig = browser_privacy_rig("Account", "Account", 2).await;
+        rig.engine
+            .call(bound_ctx(), AppMethod::Screenshot, json!({}))
+            .await
+            .expect("picture");
+        let key = CuaAppEngine::bound_key(&bound_ctx()).unwrap();
+        let region = {
+            let mut inner = rig.engine.inner.lock().await;
+            let params = ["pid", "window_id", "x", "y", "coordinate_space", "session"];
+            inner
+                .driver
+                .as_mut()
+                .unwrap()
+                .advertise_only("click", &params);
+            let shot = inner.bound[&key].latest_screenshot.as_ref().unwrap();
+            shot.region_id.clone()
+        };
+        if private {
+            let ordinary = (lists_before_click - 1).to_string();
+            std::fs::write(rig.title.with_file_name("private-list"), ordinary).unwrap();
+        }
+        let listed = calls_of(&rig, "list_windows");
+        let answer = rig
+            .engine
+            .call(
+                startup_ctx_from(bound_ctx()),
+                AppMethod::Click,
+                json!({"x": 0, "y": 0, "regionId": region}),
+            )
+            .await;
+        assert_eq!(calls_of(&rig, "click"), usize::from(!private), "{answer:?}");
+        if private {
+            assert_eq!(answer.expect_err("private by now").code(), "stale_reference");
+            assert_eq!(calls_of(&rig, "list_windows") - listed, lists_before_click);
+        } else {
+            let log = std::fs::read_to_string(&rig.log).unwrap();
+            lists_before_click = log
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap()["tool"].clone())
+                .take_while(|tool| tool != "click")
+                .filter(|tool| tool == "list_windows")
+                .count()
+                - listed;
+        }
+    }
+}
+
+/// A new driver starts with what the host learned from the one before: private windows stay private, whatever reads
+/// them first, and ordinary ones must be read again.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_new_driver_keeps_private_windows_and_forgets_ordinary_ones() {
+    for (title, wait_reads_it) in [(AX_PRIVATE_TITLE, true), ("Account", false)] {
+        let rig = browser_privacy_rig("Account", title, 2).await;
+        let read = ax_tree_read(&rig, json!({})).await;
+        assert_eq!(read.is_ok(), title == "Account");
+        rig.engine
+            .restart_driver
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if wait_reads_it {
+            std::fs::write(&rig.title, "").unwrap();
+            let reads = calls_of(&rig, "get_window_state");
+            let ctx = startup_ctx_from(bound_ctx());
+            rig.engine
+                .call(ctx, AppMethod::WaitFor, json!({"name": "Save 1"}))
+                .await
+                .expect("the wait reads the untitled window");
+            assert!(calls_of(&rig, "get_window_state") > reads);
+        }
+        assert!(!browser_key_lands(&rig).await, "{title}");
+    }
+}
+
+/// A wait that reads a window which the host refuses to observe must not open it to keys.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refusal_before_the_read_ends_an_ordinary_verdict() {
+    let rig = browser_privacy_rig("Account", "Account", 2).await;
+    ax_tree_read(&rig, json!({})).await.expect("ordinary window");
+    assert!(browser_key_lands(&rig).await);
+    let key = CuaAppEngine::bound_key(&bound_ctx()).unwrap();
+    let mut inner = rig.engine.inner.lock().await;
+    inner.cell_trackers.clear();
+    let bound = inner.bound.get_mut(&key).unwrap();
+    for window in bound.bound_windows.iter_mut().flatten() {
+        window.title = AX_PRIVATE_TITLE.into();
+    }
+    drop(inner);
+    let reads = calls_of(&rig, "get_window_state");
+    ax_tree_read(&rig, json!({})).await.expect_err("the host knows it as private");
+    assert_eq!(calls_of(&rig, "get_window_state"), reads);
+    assert!(!browser_key_lands(&rig).await);
+}
+
+/// A browser without a window opens its first one from the menu. Once it has one, that handle's menu is refused.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_windowless_browser_handle_reaches_the_menu_only_without_windows() {
+    for (windows, off_screen) in [(false, false), (true, false), (true, true)] {
+        let rig = browser_privacy_rig("Account", "Account", 2).await;
+        ax_tree_read(&rig, json!({})).await.expect("bound");
+        if off_screen {
+            std::fs::write(rig.title.with_file_name("off-screen"), "").unwrap();
+        }
+        let key = CuaAppEngine::bound_key(&bound_ctx()).unwrap();
+        let mut inner = rig.engine.inner.lock().await;
+        inner.bound.get_mut(&key).unwrap().window_id = 0;
+        if !windows {
+            inner.bound.get_mut(&key).unwrap().pid = 41;
+        }
+        let answer = rig
+            .engine
+            .refuse_menu_over_browser_windows(&mut inner, &bound_ctx(), &key)
+            .await;
+        assert_eq!(answer.is_err(), windows, "{answer:?}");
+        let (bound, driver) = (&inner.bound[&key], inner.driver.as_ref());
+        let allowed = |tool| CuaAppEngine::refuse_unread_browser(driver, bound, tool).is_ok();
+        assert!(allowed("invoke_menu"));
+        assert!(!allowed("press_key"));
+    }
+}
+
+/// A picture without a title is refused by the listed one. Where nothing says private, it counts as a read.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_untitled_picture_is_judged_by_the_listed_title() {
+    for (listed, ordinary) in [(AX_PRIVATE_TITLE, false), ("Account", true), ("", true)] {
+        let rig = browser_privacy_rig(listed, "", 2).await;
+        let picture = rig
+            .engine
+            .call(bound_ctx(), AppMethod::Screenshot, json!({}))
+            .await;
+        assert_eq!(picture.is_ok(), ordinary, "{listed:?}");
+        assert_eq!(browser_key_lands(&rig).await, ordinary, "{listed:?}");
+    }
 }

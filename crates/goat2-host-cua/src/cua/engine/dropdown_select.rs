@@ -224,7 +224,6 @@ impl CuaAppEngine {
             .foreign
             .note_input(pid, foreign_input::InputSource::Thread(ctx.thread.clone()));
         for bound in inner.bound.values_mut().filter(|b| b.pid == pid) {
-            bound.browser_surface.clear();
             bound.frames_outdated = true;
         }
         if let Some(bound) = inner.bound.get_mut(&key) {
@@ -332,7 +331,6 @@ impl CuaAppEngine {
                 .map(str::to_owned)
         };
         inner.foreign.check(&ctx.thread, bound, TOOL, args)?;
-        crate::cua::desktop::browser_surface::guard(bound, TOOL, args, &resolve)?;
         let stale = || {
             refused(
                 "stale_reference",
