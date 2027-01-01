@@ -28,7 +28,8 @@ something else by the time the mouse was pressed. Base: `bccea66027`.
 - From the scroll on, an input does what it did before. Nothing is added between the scroll and the press, because pages
   react to a scroll. A drag scrolls to its two ends one after the other, so neither end is waited for. A hover is not
   either.
-- An input by ref that waited is refused as `stale_reference` when words, labels or field values went and others came
+- An input by ref that waited is refused as `stale_reference` when words, labels, field values or the addresses of links
+  and pictures went and others came
   meanwhile, anywhere on the page, its open shadow roots and its frames of the same origin. This goes for uploads and for
   typed text too. The check of refs before every input (`ref_guard.rs`) already refuses one when the page changed since
   the agent read it, so this keeps up what held when the wait began.
@@ -40,8 +41,10 @@ something else by the time the mouse was pressed. Base: `bccea66027`.
   count when words went there and others came. So a list whose rows are filled again with one more at the top counts,
   and one that only got longer or shorter does not. Scripts, styles and the title never do. One
   clock like "12:04:31" outside the control may go on by what passed and 1.5 seconds, unless another element says the
-  same words with another time, as the entries of a log do. A control that
+  same words with a time, as the entries of a log do. A control that
   got another parent is refused too.
+- Any input that waited is refused as `stale_reference` when the control itself was turned on or off, opened, closed or
+  chosen meanwhile, because the click would turn that back. A checked click answers that the state is there already.
 - A click that waits for a layer to leave compares nothing, as before. It stays bound to its element and document.
 - The documents of the page and of the frame are compared when the target has its point. When one is another, the input
   is refused as `stale_reference`, or its outcome is unknown when something was sent before. When a page leaves during the
@@ -78,6 +81,8 @@ something else by the time the mouse was pressed. Base: `bccea66027`.
   "10:00" and left out a closed shadow root around the target.
 - `2c351f8f8a` took the entries of a log, each a second apart, for clocks that tick. It let a longer text pass as one that
   is still being written, and compared no addresses of pictures.
+- `60cc67cd9a` turned a box off that the page had turned on during the wait. It did not read the title of a drawing or the
+  text in a slot, which can be all the name that a control has.
 
 Each of these came from a review that ran pages on the base and on the change.
 
@@ -101,9 +106,9 @@ Each of these came from a review that ran pages on the base and on the change.
   (`uploads_without_file_access_go_in_parts`).
 - On a page whose strip of 32 px buttons slides 400 px a second and starts again every 1.2 seconds, 40 of 40 clicks at
   different moments reached their button. That was a run by hand and is no test.
-- Seventeen parts were switched off one at a time, and each time a test of this list failed: the wait, the 250 ms, the
+- Twenty-one parts were switched off one at a time, and each time a test of this list failed: the wait, the 250 ms, the
   100 ms of calm, also beside an endless animation, leaving out animations that start later, stopping before the end of a transition, the 8 px,
-  the comparison after the wait, the one of elements that stayed, the rule for clocks, leaving out CSS selectors, text that only came, shadow roots
+  the comparison after the wait, the one of elements that stayed, the rule for clocks, titles of drawings, text in slots, the state of the control, the answer of a checked click for it, leaving out CSS selectors, text that only came, shadow roots
   beside the target, role selectors, uploads, the end at a dialog and the comparison of the documents. No test tells the
   100 ms from the 20 ms, because that depends on when the mouse is pressed.
 - The tests of moving and waiting clicks and of the frame passed 50 times in a row with twice as many busy loops as cores.

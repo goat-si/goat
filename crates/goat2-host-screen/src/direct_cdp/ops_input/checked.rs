@@ -34,6 +34,12 @@ async fn probe(on: &TabHandle, element: Element) -> Result<Value, OpError> {
     element.call(on, PROBE_CHECKED_FN, json!({})).await
 }
 
+fn already(handle: &TabHandle, want: bool) -> Value {
+    let verification = json!({"verdict": "confirmed", "evidence": ["observed:already_in_state"]});
+    let value = json!({"pressed": false, "checked": want, "_verification": verification});
+    dispatched_ok(&handle.request_id, Some(value))
+}
+
 /// Checks that the target can be brought to want. Err holds the answer when no click is needed or possible.
 pub(super) async fn find(
     handle: &TabHandle,
@@ -48,14 +54,7 @@ pub(super) async fn find(
         Err(_) => return Err(refused("unavailable")),
     };
     match &state["checked"] {
-        Value::Bool(now) if *now == want => Err(dispatched_ok(
-            &handle.request_id,
-            Some(json!({
-                "pressed": false,
-                "checked": want,
-                "_verification": {"verdict": "confirmed", "evidence": ["observed:already_in_state"]},
-            })),
-        )),
+        Value::Bool(now) if *now == want => Err(already(handle, want)),
         Value::Bool(_) | Value::String(_) if state["disabled"] != true => Ok(Checkable {
             on,
             element,
@@ -67,6 +66,13 @@ pub(super) async fn find(
 }
 
 impl Checkable {
+    /// The answer when the page itself brought the element to want while its click waited.
+    pub(super) async fn came_by_itself(&self, handle: &TabHandle, want: bool) -> Option<Value> {
+        let state = race_with_dialog(handle, probe(&self.on, self.element)).await;
+        let is_there = matches!(state, Ok(Some(state)) if state["checked"] == want);
+        (is_there && document_of(handle) == self.document).then(|| already(handle, want))
+    }
+
     /// Reads the state until it is want or until passes; answers the last one read. None when a dialog, a
     /// navigation or a removed element leaves nothing to read.
     async fn read_until(

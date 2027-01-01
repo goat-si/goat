@@ -87,10 +87,8 @@ fn keys_and_modifiers_map_to_cdp() {
     assert!(key_def("NotAKey").is_none());
     assert!(key_def("F13").is_none());
     assert_eq!(modifier_mask(&["ctrl".to_owned(), "shift".to_owned()]), 10);
-    assert_eq!(
-        parse_modifiers(Some(&json!(["alt", "meta"]))),
-        Some(vec!["alt".to_owned(), "meta".to_owned()])
-    );
+    let both = parse_modifiers(Some(&json!(["alt", "meta"])));
+    assert_eq!(both.unwrap(), ["alt", "meta"]);
     assert_eq!(parse_modifiers(Some(&json!(["hyper"]))), None);
 }
 
@@ -352,9 +350,8 @@ async fn b7_direct_cdp_observe_filters_read_page_options_click_checked_timeout_a
     assert!(!markdown.contains("Outside paragraph"), "{markdown}");
     let first =
         ok(json!({"op": "read_page", "format": "text", "scope": "#panel", "maxChars": 20})).await;
-    assert_eq!(first["format"], "text");
-    assert_eq!(first["hasMore"], true);
-    assert_eq!(first["nextOffset"], 20);
+    let told = [&first["format"], &first["hasMore"], &first["nextOffset"]];
+    assert_eq!(told, [&json!("text"), &json!(true), &json!(20)]);
     assert!(!first["text"].as_str().unwrap().contains("## "));
     let second = ok(json!({"op": "read_page", "format": "text", "scope": "#panel", "offset": 20, "maxChars": 30})).await;
     assert_eq!(second["offset"], 20);
@@ -1413,10 +1410,10 @@ async fn a_moving_target_is_clicked_where_it_stops_or_not_at_all() {
 }
 
 /// Rows in a list, the first under a layer. The page behind ?next has no layer.
-const COVERED_ROWS: &str = r#"<!doctype html><body><div id="list"><div><b>Log 12:04:40</b> <button id="ann">Drop</button><span id="host"></span></div><div><b>Log 12:04:39</b> <button>Drop</button></div></div>
+const COVERED_ROWS: &str = r#"<!doctype html><body><div id="list"><div><b>Log 12:04:40</b> <button id="ann"><svg width="40" height="20"><title>Drop</title></svg></button><span id="host">Save</span><input id="box" type="checkbox"></div><div><b>Log 12:04:39</b> <button>Drop</button></div></div>
 <form><input name="parentNode" hidden><input name="getAttribute" hidden><input name="nodeType" hidden></form><p id="tick">9:00:01</p><p id="out">log:</p><div id="cover" style="position:fixed;inset:0;background:#ccc"></div><script>if (location.search) cover.remove();
 onclick = (e) => { out.textContent += ' ' + e.target.closest('div').firstChild.textContent; };
-host.attachShadow({ mode: 'open' }).innerHTML = '<u>Lee</u>';
+host.attachShadow({ mode: 'open' }).innerHTML = '<u>Lee</u><button><slot></slot></button>';
 const fill = (...names) => names.forEach((name, i) => { if (!list.children[i]) list.append(list.children[0].cloneNode(true)); list.children[i].querySelector('b').textContent = name; });
 const then = (change) => { out.animate([], 700).onfinish = change; };
 const slide = (ms = 1500) => { cover.remove(); list.animate([{ translate: '-9000px' }, {}], ms); };
@@ -1431,11 +1428,13 @@ const lower = () => { list.style.marginTop = '3000px'; cover.style.pointerEvents
 #[tokio::test]
 async fn a_waiting_click_reaches_its_target_and_by_ref_no_other_content_or_document() {
     let Some(port) = port_or_skip() else { return };
-    let drop = || selector(r#"role=button[name="Drop"] >> nth=0"#);
+    let role = |name: &str| selector(&format!(r#"role=button[name="{name}"] >> nth=0"#));
     let renamed = "slide(); then(() => fill('Log 12:04:41', 'Log 12:04:40', 'Log 12:04:39'))";
     let inside = "slide(); then(() => { host.shadowRoot.firstChild.textContent = 'Kim' })";
     let added = "then(() => { slide(); then(() => { list.append('More', list.firstChild); tick.textContent = '9:00:02'; const s = document.createElement('style'); document.body.append(s); s.append('b {}'); s.remove(); }) })";
-    let kept = "slide(); then(() => { ann.textContent = 'Keep' })";
+    let kept = "slide(); then(() => { ann.querySelector('title').textContent = 'Keep' })";
+    let loads = "slide(); then(() => { host.firstChild.data = 'Load' })";
+    let checks = "slide(); then(() => { box.checked = true })";
     let next = "then(() => { location.search = 'next' })";
     let by_ref = Value::Null;
     for (change, target, expected, log) in [
@@ -1445,7 +1444,9 @@ async fn a_waiting_click_reaches_its_target_and_by_ref_no_other_content_or_docum
         (renamed, by_ref.clone(), "stale_reference", "log:\""),
         (renamed, selector("#ann"), "ok", "log: Log 12:04:41"),
         (inside, by_ref.clone(), "stale_reference", "log:\""),
-        (kept, drop(), "stale_reference", "log:\""),
+        (kept, role("Drop"), "stale_reference", "log:\""),
+        (loads, role("Save"), "stale_reference", "log:\""),
+        (checks, selector("#box"), "ok", "log:\""),
         (next, by_ref, "stale_reference", "log:\""),
     ] {
         let (_server, tab) = open_page(&port, COVERED_ROWS).await;
@@ -1456,9 +1457,13 @@ async fn a_waiting_click_reaches_its_target_and_by_ref_no_other_content_or_docum
         let later = json!({"op": "evaluate", "expression": format!("void ({{ go() {{ {change} }} }}).go()")});
         ok_parts(run_op(&port, &tab, later).await);
         let wait = if change == "0" { 600 } else { 9000 };
-        let click = json!({"op": "click", "target": target, "timeoutMs": wait});
+        let mut click = json!({"op": "click", "target": target, "timeoutMs": wait});
+        if change == checks {
+            click["checked"] = json!(true);
+        }
         assert_outcomes(&port, &tab, [(click, expected)]).await;
         assert!(read_until(&port, &tab, log).await, "{change}");
+        ok_parts(run_op(&port, &tab, json!({"op": "close"})).await);
     }
     port.shutdown().await;
 }

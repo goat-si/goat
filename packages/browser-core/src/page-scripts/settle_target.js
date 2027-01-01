@@ -54,10 +54,11 @@
   // around root.
   function readWords(root, holder, words) {
     var walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, function (node) {
-      return /^(?:SCRIPT|STYLE|LINK|META|TITLE|NOSCRIPT|TEMPLATE)$/i.test(nameOf(node)) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+      // The title of a drawing names it, unlike that of the document.
+      return nameOf(node) === "TITLE" || /^(?:SCRIPT|STYLE|LINK|META|NOSCRIPT|TEMPLATE)$/i.test(nameOf(node)) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
     });
     for (var node = root; node; node = walker.nextNode()) {
-      var parent = parentOf(node) || holder;
+      var parent = (node !== root && parentOf(node)) || holder;
       if (typeOf(node) === 3 && words.has(parent)) words.get(parent).said += node.data;
       if (typeOf(node) !== 1) continue;
       // What is written in a field is no name of it.
@@ -65,9 +66,15 @@
         args.pinned === "page" && /^(?:INPUT|TEXTAREA|SELECT)$/.test(nameOf(node));
       var labels = LABELS.map(function (name) { return getAttribute.call(node, name) || ""; });
       // A picture that is still to load often has its data in place of an address.
-      var source = nameOf(node) === "IMG" ? getAttribute.call(node, "src") || "" : "";
-      if (!source.startsWith("data:")) labels.push(source);
-      words.set(node, { parent: parent, said: labels.concat(hasValue ? node.value : "", "").join(" ") });
+      var source = nameOf(node) === "IMG" && getAttribute.call(node, "src") || "";
+      words.set(node, {
+        parent: parent,
+        said: labels.concat(hasValue ? node.value : "", "").join(" "),
+        source: source.startsWith("data:") ? "" : source,
+      });
+      if (nameOf(node) === "SLOT" && args.pinned !== "page") {
+        node.assignedNodes({ flatten: true }).forEach(function (one) { readWords(one, node, words); });
+      }
       if (shadowOf(node)) readWords(shadowOf(node), node, words);
       if (nameOf(node) === "IFRAME" && node.contentDocument) readWords(node.contentDocument, node, words);
     }
@@ -90,6 +97,14 @@
     }
     words.forEach(function (one) { one.said = one.said.replace(/\s+/g, " ").trim(); });
     return words;
+  }
+  // Whether the target is on, open or chosen. A click that waited must not turn back what the page did meanwhile.
+  function stateNow() {
+    var at = (nameOf(el) === "LABEL" && el.control) || el;
+    var states = ["aria-checked", "aria-pressed", "aria-expanded", "aria-selected"].map(function (name) {
+      return getAttribute.call(at, name) || "false";
+    });
+    return states.concat(nameOf(at) === "INPUT" && at.checked).join();
   }
   var TIME = /\b(\d{1,2}):(\d\d):(\d\d)\b/g;
   function secondsIn(text) {
@@ -123,6 +138,7 @@
     before.forEach(function (was, node) {
       var is = after.get(node);
       var stayed = is && is.parent === was.parent;
+      if (stayed && was.source && is.source && is.source !== was.source) isReplaced = true;
       if (!was.said || (stayed && is.said === was.said)) return;
       if (!stayed || !is.said) {
         placeOf(was.parent, before).lost.push(was.said);
@@ -200,6 +216,7 @@
     return (to - animation.currentTime) / animation.playbackRate;
   }
   var words = null;
+  var state = null;
   var home = parentOf(el);
   // When the animations that are there at first end, and since when others have been waiting to begin.
   var endOf = null;
@@ -241,9 +258,11 @@
       waited = true;
       if (isOver && !(endsNow && now < until + 200)) return "moving";
     }
+    if (state === null) state = stateNow();
     if (args.pinned && !words) words = wordsNow();
     await nextFrame();
     if (isGone()) return null;
   }
+  if (state !== null && state !== stateNow()) return "changed";
   return words && (parentOf(el) !== home || gaveWay(words)) ? "changed" : "still";
 })

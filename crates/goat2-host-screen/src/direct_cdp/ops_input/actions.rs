@@ -135,7 +135,15 @@ pub(super) async fn run_click(
                 }
                 retry.pause(wait_until).await;
             }
-            Err(o) => return o,
+            Err(o) => {
+                if let Some((found, want)) = &checkable
+                    && o["reason"] == "stale_reference"
+                    && let Some(answer) = found.came_by_itself(handle, *want).await
+                {
+                    return answer;
+                }
+                return o;
+            }
         }
     };
     super::super::witness::measure(handle, "click", async {
