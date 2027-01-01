@@ -1585,6 +1585,88 @@
       "output": "single: [REDACTED] NextLine"
     },
     {
+      "inputParts": [
+        "-----BE",
+        "GIN RSA PRI",
+        "VATE KEY----- Proc-Type: 4,ENCRYPTED DEK-Info: AES-128-CBC,0123456789ABCDEF  MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg== -----EN",
+        "D RSA PRI",
+        "VATE KEY-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK----- Version: 1  lQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg== -----EN",
+        "D PGP PRI",
+        "VATE KEY BLOCK-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN RSA PRI",
+        "VATE KEY----- Comment: inline\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\n-----EN",
+        "D RSA PRI",
+        "VATE KEY-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PRI",
+        "VATE KEY-----\nComment: 1\nComment: 2\nComment: 3\nComment: 4\nComment: 5\nComment: 6\nComment: 7\nComment: 8\nComment: 9\nComment: 10\nComment: 11\nComment: 12\nComment: 13\nComment: 14\nComment: 15\nComment: 16\nComment: 17\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\n-----EN",
+        "D PRI",
+        "VATE KEY-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PRI",
+        "VATE KEY-----\nComment: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\n-----EN",
+        "D PRI",
+        "VATE KEY-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PRI",
+        "VATE KEY-----\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg\nComment: mid\n9w0BAQEFAASCBKgwggSkAgEAAoIBAQC7o4==\n-----EN",
+        "D PRI",
+        "VATE KEY-----"
+      ],
+      "output": "[REDACTED]"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN RSA PRI",
+        "VATE KEY----- Proc-Type: 4,ENCRYPTED DEK-Info: AES-128-CBC,0123456789ABCDEF  MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg== NextLine"
+      ],
+      "output": "[REDACTED] NextLine"
+    },
+    {
+      "inputParts": [
+        "{\"a\":\"-----BE",
+        "GIN PRI",
+        "VATE KEY-----\",\"b\":\"keep\",\"c\":\"-----EN",
+        "D PRI",
+        "VATE KEY-----\"}"
+      ],
+      "outputParts": [
+        "{\"a\":\"[REDACTED]\",\"b\":\"keep\",\"c\":\"-----EN",
+        "D PRI",
+        "VATE KEY-----\"}"
+      ]
+    },
+    {
       "input": "{\"max_tokens\": 4096, \"output_tokens\": 128, \"input_tokens\": 512, \"total_tokens\": 640, \"prompt_tokens\": 512, \"completion_tokens\": 128, \"cached_tokens\": 256, \"reasoning_tokens\": 64, \"cache_read_input_tokens\": 128, \"cache_creation_input_tokens\": 32, \"maxTokens\": 4096, \"promptTokenCount\": 512, \"token_count\": 42, \"token_limit\": 8192, \"tokens\": 100}",
       "output": "{\"max_tokens\": 4096, \"output_tokens\": 128, \"input_tokens\": 512, \"total_tokens\": 640, \"prompt_tokens\": 512, \"completion_tokens\": 128, \"cached_tokens\": 256, \"reasoning_tokens\": 64, \"cache_read_input_tokens\": 128, \"cache_creation_input_tokens\": 32, \"maxTokens\": 4096, \"promptTokenCount\": 512, \"token_count\": 42, \"token_limit\": 8192, \"tokens\": 100}"
     },
@@ -1599,6 +1681,10 @@
     {
       "input": "{\"max_tokens\": \"opaque-secret-value\"}",
       "output": "{\"max_tokens\": \"[REDACTED]\"}"
+    },
+    {
+      "input": "{\"mfa_token\": 482913, \"verification_token\": 123456, \"sms_token\": 654321, \"2fa_token\": 111222, \"reset_token\": 333444, \"login_token\": 555666, \"auth_token\": 777888, \"access_token\": 999000, \"refresh_token\": 102030, \"bot_token\": 405060}",
+      "output": "{\"mfa_token\": \"[REDACTED]\", \"verification_token\": \"[REDACTED]\", \"sms_token\": \"[REDACTED]\", \"2fa_token\": \"[REDACTED]\", \"reset_token\": \"[REDACTED]\", \"login_token\": \"[REDACTED]\", \"auth_token\": \"[REDACTED]\", \"access_token\": \"[REDACTED]\", \"refresh_token\": \"[REDACTED]\", \"bot_token\": \"[REDACTED]\"}"
     },
     {
       "input": "postgres://db_admin:p,a;s&s(1)@db.internal:5432/prod",

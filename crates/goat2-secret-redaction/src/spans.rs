@@ -259,12 +259,12 @@ fn build_credential_span(
             Some("json-ascii") => decode_json_ascii(raw),
             _ => raw.to_vec(),
         };
-        let name_pattern = if numeric_group.is_some_and(|group| caps.get(group).is_some()) {
-            &RULES.numeric_secret_name
-        } else {
-            &RULES.secret_name
-        };
-        if !name_pattern.is_match(&name) {
+        if !RULES.secret_name.is_match(&name) {
+            return None;
+        }
+        if numeric_group.is_some_and(|group| caps.get(group).is_some())
+            && RULES.exempt_numeric_token_name.is_match(&name)
+        {
             return None;
         }
     }

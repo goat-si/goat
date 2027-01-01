@@ -115,19 +115,21 @@ describe("shared redaction fixtures", () => {
   });
   it("stays linear-time (<10ms) on unclosed PEM keys with >=64 repeated Comment headers", () => {
     const header = ["-----BE", "GIN PRI", "VATE KEY-----"].join("");
-    const inputs = [
-      header + "\nComment: a a".repeat(64) + "\n!",
-      header + "\nComment:   ".repeat(64) + "\n!",
-      header + "\\nComment: a a".repeat(64) + "\\n!",
+    const body = "MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==";
+    const cases: readonly [string, string][] = [
+      [header + "\nComment: a a".repeat(64) + "\n!", "[REDACTED]\n!"],
+      [header + "\nComment:   ".repeat(64) + "\n!", "[REDACTED]\n!"],
+      [header + "\\nComment: a a".repeat(64) + "\\n!", "[REDACTED]\\n!"],
+      [header + "\nComment: a a".repeat(64) + "\n" + body + "\nNextLine", "[REDACTED]\nNextLine"],
     ];
-    redactText(header + "\nComment: warm\n!");
-    for (const input of inputs) {
+    for (let i = 0; i < 2; i++) redactText(header + "\nComment: a a".repeat(8) + "\n!");
+    for (const [input, expected] of cases) {
       // discipline-allow: test-wall-clock ReDoS regression latency ceiling (<10ms) for unclosed PEM with >=64 Comment headers
       const started = performance.now();
       const out = redactText(input);
       // discipline-allow: test-wall-clock ReDoS regression latency ceiling (<10ms) for unclosed PEM with >=64 Comment headers
       expect(performance.now() - started).toBeLessThan(10);
-      expect(out.startsWith("[REDACTED]")).toBe(true);
+      expect(out).toBe(expected);
     }
   });
   it.each(diagnosticTextFixtures)("diagnostic text %#", ({ input, output }) => {

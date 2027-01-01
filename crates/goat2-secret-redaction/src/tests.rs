@@ -222,6 +222,8 @@ fn exact_needles_and_json_credentials_helpers_work() {
         "max_tokens": 4096,
         "input_tokens": 512,
         "output_tokens": 128,
+        "mfa_token": 482913,
+        "access_token": 999000,
         "otp": 123456,
         "note": "Authorization: Bearer abcdefgh12345678",
     });
@@ -231,6 +233,8 @@ fn exact_needles_and_json_credentials_helpers_work() {
     assert_eq!(value["max_tokens"], 4096);
     assert_eq!(value["input_tokens"], 512);
     assert_eq!(value["output_tokens"], 128);
+    assert_eq!(value["mfa_token"], replacement());
+    assert_eq!(value["access_token"], replacement());
     assert_eq!(value["otp"], replacement());
     assert_eq!(value["note"], "Authorization: [REDACTED]");
 }
@@ -451,18 +455,32 @@ fn repeated_pem_header_with_midline_authorization_stays_linear() {
 #[test]
 fn unclosed_pem_with_repeated_comment_headers_stays_fast() {
     let header = concat!("-----BE", "GIN PRI", "VATE KEY-----");
-    let inputs = [
-        format!("{header}{}\n!", "\nComment: a a".repeat(64)),
-        format!("{header}{}\n!", "\nComment:   ".repeat(64)),
-        format!("{header}{}\\n!", "\\nComment: a a".repeat(64)),
+    let body = "MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==";
+    let cases = [
+        (
+            format!("{header}{}\n!", "\nComment: a a".repeat(64)),
+            "[REDACTED]\n!",
+        ),
+        (
+            format!("{header}{}\n!", "\nComment:   ".repeat(64)),
+            "[REDACTED]\n!",
+        ),
+        (
+            format!("{header}{}\\n!", "\\nComment: a a".repeat(64)),
+            "[REDACTED]\\n!",
+        ),
+        (
+            format!("{header}{}\n{body}\nNextLine", "\nComment: a a".repeat(64)),
+            "[REDACTED]\nNextLine",
+        ),
     ];
-    let _ = redact_text(&format!("{header}\nComment: warm\n!"));
-    for input in &inputs {
+    let _ = redact_text(&format!("{header}{}\n!", "\nComment: a a".repeat(8)));
+    for (input, expected) in &cases {
         let started = std::time::Instant::now();
         let out = redact_text(input);
         // discipline-allow: test-wall-clock ReDoS regression latency ceiling (<10ms) for unclosed PEM with >=64 Comment headers
         assert!(started.elapsed() < std::time::Duration::from_millis(10));
-        assert!(out.starts_with("[REDACTED]"));
+        assert_eq!(out, *expected);
     }
 }
 
