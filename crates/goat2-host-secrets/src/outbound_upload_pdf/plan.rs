@@ -392,7 +392,7 @@ impl<'a> PlanBuilder<'a> {
         if let Some(idx) = self.intern_resources(dict.get("Resources"), budget)? {
             return Ok(Some(idx));
         }
-        let mut inherited_res_dicts: Vec<&'a HashMap<String, Pv>> = Vec::new();
+        let mut inherited_res_dicts = Vec::new();
         let mut parents =
             resolve_dicts_checked(self.all_revs, dict.get("Parent"), budget, self.member)?;
         let mut steps = 0usize;
