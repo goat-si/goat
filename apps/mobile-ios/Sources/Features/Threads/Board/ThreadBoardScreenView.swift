@@ -60,27 +60,11 @@ public struct ThreadBoardScreenView: View {
     // MARK: - Header
 
     private var boardHeader: some View {
-        HStack(spacing: 10) {
-            // RN's sheet header is the word Board and Close board only (`MobileBoardSheet.tsx:79-88`).
-            Text(GoatL10n.sourceText("Board", locale: effectiveLocale))
-                .font(GoatTokens.Typography.headerTitle)
-                .foregroundStyle(palette.foreground.color)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            if let onClose {
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(palette.icon.color)
-                        .goatMinTouchTarget()
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(GoatL10n.sourceText("Close board", locale: effectiveLocale))
-            }
-        }
-        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-        .padding(.vertical, 8)
+        // RN's sheet header is the word Board and Close board only (`MobileBoardSheet.tsx:79-88`).
+        GoatSheetHeader(
+            title: GoatL10n.sourceText("Board", locale: effectiveLocale), closeLabel: GoatL10n.sourceText("Close board", locale: effectiveLocale),
+            onClose: onClose
+        )
         .background(palette.screen.color)
     }
 

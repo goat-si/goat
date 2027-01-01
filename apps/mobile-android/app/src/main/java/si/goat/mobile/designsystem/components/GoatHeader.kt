@@ -48,7 +48,7 @@ private const val DISABLED_ALPHA = 0.45f
 internal val HeaderCircleShadowRadius = 8.dp
 internal val HeaderCircleShadowOffsetY = 2.dp
 
-private val HeaderSlotInset = (GoatLayout.MinTouchTarget - GoatLayout.HeaderActionButtonSize) / 2
+internal val HeaderSlotInset = (GoatLayout.MinTouchTarget - GoatLayout.HeaderActionButtonSize) / 2
 
 @Composable
 fun GoatHeaderCircleButton(

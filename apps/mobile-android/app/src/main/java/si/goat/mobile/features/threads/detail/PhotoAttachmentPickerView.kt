@@ -52,7 +52,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,6 +61,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 import si.goat.mobile.designsystem.components.GoatFeedbackBanner
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.attach.DynamicPickVisualMediaContract
@@ -206,26 +206,13 @@ fun PhotoAttachmentPickerSheet(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "Add photo",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.foreground,
-                    modifier = Modifier.semantics { heading() },
-                )
-                // PHIL-02: silent at 0 attached; show tabular capacity counter once attachments exist.
-                if (draftState.items.isNotEmpty()) {
-                    Text(
-                        text = "${draftState.items.size} / ${draftState.maxCount}",
-                        style = GoatTokens.TabularNumericStyle,
-                        color = colors.foregroundMuted,
-                    )
-                }
-            }
+            GoatSheetHeader(
+                title = "Add photo",
+                onClose = onDismiss,
+                // PHIL-02: silent at 0 attached.
+                subtitle = if (draftState.items.isEmpty()) null else "${draftState.items.size} / ${draftState.maxCount}",
+                parentPadding = 16.dp,
+            )
 
             if (localError != null) {
                 GoatFeedbackBanner(

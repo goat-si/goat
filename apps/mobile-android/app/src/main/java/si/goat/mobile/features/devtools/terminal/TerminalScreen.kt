@@ -460,10 +460,6 @@ private fun ThreadTerminalScreen(
             hasActiveSession = hasActiveSession,
             optionsMenuItems = optionsMenuItems,
             onBack = dismissDestination,
-            canClose = canOperate,
-            onClose = {
-                if (canOperate) viewModel.requestKillActiveSession() else pasteNotice = context.getString(R.string.b26_terminal_close_not_allowed_here) to false
-            },
             onToggleBrowseMode = toggleBrowse,
         )
 

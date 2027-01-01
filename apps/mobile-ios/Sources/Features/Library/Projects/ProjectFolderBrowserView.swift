@@ -137,7 +137,9 @@ private struct ProjectNewFolderSheet: View {
                 }
             }
             .addProjectScreen(ProjectFolderCopy.newFolder, palette: palette)
+            .toolbar { GoatSheetCloseItem(isEnabled: !viewModel.isCreatingFolder) { viewModel.closeNewFolder() } }
         }
+        .interactiveDismissDisabled(viewModel.isCreatingFolder)
         .projectFolderSheetDetents()
     }
 

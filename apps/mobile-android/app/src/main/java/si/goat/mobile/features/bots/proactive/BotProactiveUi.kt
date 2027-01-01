@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots.proactive
 
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.designsystem.components.GoatFormSheetBack
 import si.goat.mobile.designsystem.components.rememberGoatFormSheet
 import si.goat.mobile.designsystem.components.clearFocusOnOutsideTouch
@@ -232,15 +233,7 @@ private fun DraftReviewSheet(review: BotDraftReview, controller: BotProactiveCon
                 .padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text.of("Review reply", "답장 검토"),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.foreground,
-                    modifier = Modifier.weight(1f).semantics { heading() },
-                )
-                BotPill(text.of("Close", "닫기"), form.close, enabled = !review.sending)
-            }
+            GoatSheetHeader(text.of("Review reply", "답장 검토"), onClose = form.close, closeEnabled = !review.sending, parentPadding = 20.dp)
             val channel = review.draft?.channelName?.takeIf { it.isNotBlank() } ?: review.challenge?.channelId ?: review.item.source
             Text(
                 if (review.draft?.platform == "discord") {

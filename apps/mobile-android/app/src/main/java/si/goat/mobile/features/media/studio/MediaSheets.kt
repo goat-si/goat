@@ -49,7 +49,7 @@ import si.goat.mobile.R
 import si.goat.mobile.core.media.MediaCapabilitiesResponse
 import si.goat.mobile.core.media.MediaRouteKind
 import si.goat.mobile.core.media.MediaStudioMode
-import si.goat.mobile.designsystem.components.DomainHeader
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
@@ -124,7 +124,7 @@ internal fun MediaModalSheet(
                             .background(colors.border),
                     )
                 }
-                DomainHeader(title = title, onClose = onClose, showBottomBorder = false)
+                GoatSheetHeader(title = title, onClose = onClose)
                 content()
             }
         }

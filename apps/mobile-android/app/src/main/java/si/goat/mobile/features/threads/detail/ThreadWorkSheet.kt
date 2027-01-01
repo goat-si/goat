@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -16,7 +17,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -42,7 +42,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
-import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
 import si.goat.mobile.designsystem.components.GoatPillButton
 import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.designsystem.theme.GoatLayout
@@ -110,13 +109,7 @@ internal fun ThreadWorkSheetContent(
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 16.dp).navigationBarsPadding(),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                stringResource(R.string.b26_sheet_title), style = PendingBodyStyle.copy(fontWeight = FontWeight.SemiBold), color = colors.foreground,
-                modifier = Modifier.weight(1f).semantics { heading() },
-            )
-            GoatHeaderCircleButton(icon = Icons.Rounded.Close, contentDescription = stringResource(R.string.action_close), onClick = onClose)
-        }
+        GoatSheetHeader(stringResource(R.string.b26_sheet_title), onClose = onClose, parentPadding = 16.dp)
         activity()
         if (goal != null) {
             GoalSection(goal, isWorking, isEnabled = canControlGoal && ThreadOperationsController.GOAL !in pending.inFlight, showsActions = canControlGoal, onControlGoal)

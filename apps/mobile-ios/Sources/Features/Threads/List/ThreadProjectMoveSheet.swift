@@ -19,9 +19,9 @@ struct ThreadProjectMoveSheet: View {
     var body: some View {
         let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         VStack(spacing: 0) {
-            ThreadOrganizeSheetHeader(
+            GoatSheetHeader(
                 title: ThreadProjectMove.Copy.title(language), subtitle: thread.title,
-                closeLabel: GoatL10n.string(.actionClose, locale: language), onClose: onClose
+                onClose: onClose
             )
             if let blocked = ThreadProjectMove.blockedReason(thread, language) {
                 note(blocked).padding(.top, 8)
@@ -93,7 +93,7 @@ struct ThreadProjectMoveSheet: View {
         Text(text)
             .font(.subheadline)
             .foregroundStyle(palette.foregroundMuted.color)
-            .listRowInsets(ThreadOrganizeSheetHeader.rowInsets)
+            .listRowInsets(GoatSheetHeader.rowInsets)
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
     }

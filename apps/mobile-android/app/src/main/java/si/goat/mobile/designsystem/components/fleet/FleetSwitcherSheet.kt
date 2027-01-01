@@ -11,7 +11,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.*
@@ -34,6 +33,7 @@ import si.goat.mobile.core.transport.buildFleetSwitcherListItems
 import si.goat.mobile.core.transport.computeFleetCounts
 import si.goat.mobile.features.bots.string
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.designsystem.theme.GoatTheme
 
 /** RN FleetSwitcherSheet.tsx:277-306 uses packages/goat2-client/src/hubPolicy.ts:10-43. */
@@ -70,12 +70,7 @@ fun FleetSwitcherSheet(
             dismissButton = { TextButton(onClick = { confirmHub = false }) { Text(stringResource(R.string.fleet_cancel)) } })
     }
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.88f).navigationBarsPadding()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(stringResource(R.string.fleet_machines), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                Text("${counts.online}/${counts.total}", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
-                IconButton(onClick = ::close, modifier = Modifier.size(44.dp).clip(CircleShape).background(colors.groupedCard)) { Icon(Icons.Outlined.Close, stringResource(R.string.fleet_close), Modifier.size(16.dp), tint = colors.foreground) }
-            }
+            GoatSheetHeader(stringResource(R.string.fleet_machines), onClose = ::close, subtitle = "${counts.online}/${counts.total}")
             if (standby != null && currentHub != null) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(MaterialTheme.shapes.medium).background(colors.groupedCard).padding(12.dp)) {
                     Text(stringResource(R.string.fleet_hub_offline, currentHub.label), style = MaterialTheme.typography.labelLarge)

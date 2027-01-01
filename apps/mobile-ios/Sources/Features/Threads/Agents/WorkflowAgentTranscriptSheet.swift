@@ -46,11 +46,7 @@ struct WorkflowAgentTranscriptSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button { dismiss() } label: { Image(systemName: "xmark") }
-                        .tint(palette.foreground.color)
-                        .accessibilityLabel(GoatL10n.sourceText("Close", ko: "닫기", locale: effectiveLocale))
-                }
+                GoatSheetCloseItem { dismiss() }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if agents.count > 1, let place {
