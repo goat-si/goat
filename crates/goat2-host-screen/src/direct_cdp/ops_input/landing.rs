@@ -494,7 +494,14 @@ async fn settle(
         // A dialog holds the page back, and with it every call that would follow.
         Ok(None) => Err(effect.fail("dialog_open")),
         Ok(Some(state)) if state == "changed" => Err(effect.fail("stale_reference")),
-        Ok(Some(state)) if state == "moving" => Err(effect.fail("field_mismatch")),
+        // With no time for another try, one that began anew would not know what the page said at first.
+        Ok(Some(state)) if state == "moving" => Err(effect.fail(
+            if Instant::now() + SETTLE_GRACE >= on.deadline {
+                "expired"
+            } else {
+                "field_mismatch"
+            },
+        )),
         _ => Ok(()),
     }
 }

@@ -1045,9 +1045,10 @@ async fn closed_shadow_controls_take_select_select_text_and_checked() {
 }
 
 const CHECKED_PAGE: &str = r#"<!doctype html><body style="margin:0">
-<input id="plain" type="checkbox"><input id="shy" type="checkbox"><input id="never" type="checkbox"><p id="out">log:</p><script>
+<input id="plain" type="checkbox"><input id="shy" type="checkbox"><input id="never" type="checkbox"><input id="veils" type="checkbox"><p id="out">log:</p><script>
 let shyClicks = 0, neverClicks = 0;
 shy.addEventListener('click', (e) => { if (++shyClicks === 1) e.preventDefault(); });
+veils.onclick = () => { document.body.insertAdjacentHTML('beforeend', '<div style="position:fixed;inset:0;background:#ccc"></div>'); return false; };
 never.addEventListener('click', (e) => { neverClicks++; e.preventDefault(); out.textContent = 'log: never:' + neverClicks; });
 </script></body>"#;
 
@@ -1070,10 +1071,11 @@ async fn a_checked_click_reads_its_state_back_and_retries_once() {
         assert_eq!(value["checked"], checked, "{id} {value}");
         assert!(value.get("suspected_noop").is_none(), "{id} {value}");
     }
-    let (_, value) = ok_parts(run_op(&port, &tab, set("#never", true)).await);
-    let mut value = value.unwrap();
-    let states = ["pressed", "checked", "suspected_noop"].map(|key| value[key].take());
-    assert_eq!(states, [json!(true), json!(false), json!(true)]);
+    for id in ["#never", "#veils"] {
+        let mut value = value_of(&port, &tab, set(id, true)).await;
+        let states = ["pressed", "checked", "suspected_noop"].map(|key| value[key].take());
+        assert_eq!(states, [json!(true), json!(false), json!(true)], "{id}");
+    }
     assert!(read_until(&port, &tab, "never:2").await);
     port.shutdown().await;
 }
@@ -1411,7 +1413,7 @@ async fn a_moving_target_is_clicked_where_it_stops_or_not_at_all() {
 
 /// Rows in a list, the first under a layer. The page behind ?next has no layer.
 const COVERED_ROWS: &str = r#"<!doctype html><body><div id="list"><div><b>Ann</b> <button id="ann">Drop</button><span id="host"></span></div></div>
-<p id="out">log:</p><div id="cover" style="position:fixed;inset:0;background:#ccc"></div><script>if (location.search) cover.remove();
+<form><input name="parentNode" hidden><input name="getAttribute" hidden></form><p id="out">log:</p><div id="cover" style="position:fixed;inset:0;background:#ccc"></div><script>if (location.search) cover.remove();
 onclick = (e) => { out.textContent += ' ' + e.target.closest('div').firstChild.textContent; };
 host.attachShadow({ mode: 'open' }).innerHTML = '<u>Lee</u>';
 const then = (change) => { out.animate([], 700).onfinish = change; };
@@ -1434,7 +1436,7 @@ async fn a_waiting_click_reaches_its_target_and_by_ref_no_other_content_or_docum
         ("0", selector("#ann"), "occluded", "log:\""),
         ("lower()", Value::Null, "ok", "log: Ann"),
         (
-            "slide(); then(() => { list.append('More', list.firstChild); const s = document.createElement('style'); document.body.append(s); s.append('b {}'); s.remove(); })",
+            "then(() => { slide(); then(() => { list.append('More', list.firstChild); const s = document.createElement('style'); document.body.append(s); s.append('b {}'); s.remove(); }) })",
             Value::Null,
             "ok",
             "log: Ann",

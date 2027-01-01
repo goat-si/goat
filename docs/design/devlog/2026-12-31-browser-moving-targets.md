@@ -18,7 +18,7 @@ something else by the time the mouse was pressed. Base: `24641117d7`.
   Animations that a page starts later, or starts again, are looked at 20 ms ahead.
 - While waiting helps, a target whose middle is beside the window is waited for too, unless it is in something that
   scrolls sideways.
-- After a wait the target has to stay for 100 ms before the click goes out. A page often starts the next move a frame or
+- After a wait the target has to stay for 100 ms before the click goes out, unless it moves for ever. A page often starts the next move a frame or
   two after the last one.
 - When the target would leave its place, the script looks again on every frame until it stays. A click with `timeoutMs`
   waits until that is used up, others about three seconds at most and at most half of the time that is left. Then the
@@ -30,9 +30,11 @@ something else by the time the mouse was pressed. Base: `24641117d7`.
 - An input by ref or by role selector that waited is refused as `stale_reference` when words, labels or field values went
   and others came meanwhile, anywhere on the page, its open shadow roots and its frames of the same origin, also when such
   a frame loads another document. This goes for
-  uploads and for typed text too. The script compares what was there at first with what is there at the end, so a node
-  that came and went, that moved within its parent, or that is inside one that came does not count. Neither do scripts, styles and the title. What
-  only came or only went is a page that loads, and a text of 20 characters or more may go on. A time like "12:04:31" or "4:31" outside the control may go on by what passed and 1.5 seconds. The
+  uploads and for typed text too. The script reads what each node of the page says when the wait begins and again at its
+  end. A node that says something else counts, and so do nodes that went when others with other words or another order
+  came. A node that moved, one that came and went, scripts, styles and the title do not count. What only came or only went
+  is a page that loads. Outside the control a text of 20 characters or more may go on, and a time like "12:04:31" or "4:31"
+  may go on by what passed and 1.5 seconds. A control that got another parent is refused too. The
   check of refs before every input (`ref_guard.rs`) already refuses one when the page changed since the agent read it, so
   this keeps up what held when the wait began. A CSS selector names no words and compares nothing.
 - A click that waits for a layer to leave compares nothing, as before. It stays bound to its element and document.
@@ -40,8 +42,8 @@ something else by the time the mouse was pressed. Base: `24641117d7`.
   is refused as `stale_reference`, or its outcome is unknown when something was sent before. When a page leaves during the
   wait, its element is gone, and the input is refused as `field_mismatch` or its outcome is unknown.
 - A dialog that opens during the wait ends the input as `dialog_open`, and nothing is pressed.
-- The second click of a checked click can wait too. When it is refused, the state is read once more, and
-  when that fails the answer says nothing about it.
+- The second click of a checked click can wait too. When it is refused, the state is read once more. When the
+  page went on to another document or shows a dialog, the answer says nothing about it.
 
 ## What earlier versions got wrong
 
@@ -61,6 +63,9 @@ something else by the time the mouse was pressed. Base: `24641117d7`.
   an animation that began later than 250 ms into the wait, such as a second phase, and pressed the next row.
 - `cfcd946c85` sent the click in the frame in which the first move of a target ended, right before the page started the
   next one. It dropped the word check when the page froze for longer than the wait, and took "10:05" for a tick of "10:00".
+- `689e5dea8f` climbed from each field through `parentNode` and never came back when a form has a field of that name. It
+  lost the state of a checked click about every second time when the second click was refused. Its word check kept a list
+  of changes, which missed some and took others for new. Comparing two readings replaced that.
 
 Each of these came from a review that ran pages on the base and on the change.
 
@@ -84,9 +89,9 @@ Each of these came from a review that ran pages on the base and on the change.
   (`uploads_without_file_access_go_in_parts`).
 - On a page whose strip of 32 px buttons slides 400 px a second and starts again every 1.2 seconds, 40 of 40 clicks at
   different moments reached their button. That was a run by hand and is no test.
-- Fourteen parts were switched off one at a time, and each time a test of this list failed: the wait, the 250 ms, the
+- Thirteen parts were switched off one at a time, and each time a test of this list failed: the wait, the 250 ms, the
   100 ms of calm, leaving out animations that start later, the 8 px,
-  the comparison after the wait, leaving out CSS selectors, text that only came and nodes that only moved, shadow roots
+  the comparison after the wait, leaving out CSS selectors, text that only came, shadow roots
   beside the target, role selectors, uploads, the end at a dialog and the comparison of the documents. No test tells the
   100 ms from the 20 ms, because that depends on when the mouse is pressed.
 - The tests of moving and waiting clicks and of the frame passed 50 times in a row with twice as many busy loops as cores.
@@ -110,6 +115,8 @@ Each of these came from a review that ran pages on the base and on the change.
   elements inside may start and report `transitionrun`.
 - A CSS selector names the element it found first. When the page draws that again during the wait, the input is refused
   as `field_mismatch`, with `timeoutMs` after that time.
+- Two rows of the same page that exchange only their controls, each with its own box, are noticed by the parent of the
+  control alone.
 - Text shorter than 20 characters that grows is taken for other text.
 - A target carried by an animation that runs longer than three seconds, such as a toast that slides in, stays and slides
   out in one, is only looked at 20 ms ahead. That is about as before.

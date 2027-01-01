@@ -171,10 +171,9 @@ impl Checkable {
                 }
                 // Nothing of the retry was clicked. It may have waited, so the state is read once more.
                 Err(outcome) if outcome["kind"] == "refused" => {
-                    state = self
-                        .read_until(handle, target, want, Instant::now())
-                        .await
-                        .filter(|_| self.may_click_again(handle));
+                    let soon = Instant::now() + std::time::Duration::from_millis(200);
+                    let again = self.read_until(handle, target, want, soon.min(until)).await;
+                    state = again.or(state).filter(|_| self.may_click_again(handle));
                 }
                 Err(outcome) => return outcome,
             }
