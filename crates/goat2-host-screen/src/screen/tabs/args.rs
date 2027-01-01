@@ -200,7 +200,7 @@ pub(super) fn unavailable_step(
             "The requested external browser engine is unavailable right now; nothing was sent. Retry shortly or use engine: \"builtin\" for built-in browser tabs."
         }
         Some(BrowserEngine::Builtin) | None if desktop_attached => {
-            "The desktop browser surface is temporarily unavailable right now while GOAT Desktop is connected; nothing was sent. Retry shortly or open a new tab with screen.openTab({ url })."
+            "The desktop browser window or surface is temporarily unavailable right now while GOAT Desktop is connected; nothing was sent. Retry shortly or reopen the browser panel in GOAT Desktop."
         }
         Some(BrowserEngine::Builtin) | None => refusal_step("unavailable"),
     }
