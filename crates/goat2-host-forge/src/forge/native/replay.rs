@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio fixture token rejection tests cover shared goat2-secret-redaction routing
 //! Contract replay harness for native forge providers (tests only).
 //!
 //! A fixture (`tests/fixtures/forge-contract/<provider>/<name>.json`) records one helper RPC the
@@ -22,7 +23,7 @@
 use std::{
     collections::BTreeMap,
     future::Future,
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
 };
 
 use serde::Deserialize;
@@ -496,11 +497,12 @@ fn fill_json(value: &Value, origin: &str, token: &str) -> Value {
 }
 
 fn redact(text: &str, token: &str) -> String {
-    if token.is_empty() {
+    let replaced = if token.is_empty() {
         text.to_owned()
     } else {
         text.replace(token, "{{token}}")
-    }
+    };
+    goat2_secret_redaction::redact_text(&replaced)
 }
 
 /// The helper RPC a fixture replaces and the answer the host got from `HelperBackend`.
@@ -538,11 +540,22 @@ impl ContractFixture {
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
-        let live_token = regex::Regex::new(
-            r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|ATBB[A-Za-z0-9]{20,}|(?i:bearer|token|basic) +[A-Za-z0-9+/=_-]{16,}",
+        // Keep unanchored forge-token checks alongside `HighConfidenceOnly`: `parse` inspects raw
+        // JSON text where escapes such as `\n`, `\t`, `\u001b[31m`, or `%3A` can sit immediately
+        // before a token prefix and suppress boundary-anchored rules in `rules.json`.
+        static EXTRA_LIVE_TOKEN: LazyLock<regex::Regex> = LazyLock::new(|| {
+            regex::Regex::new(
+                r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|ATBB[A-Za-z0-9]{20,}|(?i:bearer|token|basic) +[A-Za-z0-9+/=_-]{16,}",
+            )
+            .expect("valid replay live token regex")
+        });
+        if goat2_secret_redaction::find_first_secret_match(
+            text,
+            goat2_secret_redaction::SecretMatchScope::HighConfidenceOnly,
         )
-        .map_err(|error| error.to_string())?;
-        if live_token.is_match(text) {
+        .is_some()
+            || EXTRA_LIVE_TOKEN.is_match(text)
+        {
             return Err("fixture holds what looks like a real token; use {{token}}".to_owned());
         }
         let fixture: Self = serde_json::from_str(text).map_err(|error| error.to_string())?;
@@ -646,5 +659,45 @@ pub(crate) fn forge_error_code(error: &ForgeError) -> &'static str {
         ForgeError::Busy => "busy",
         ForgeError::RateLimited { .. } => "rate_limited",
         ForgeError::BackendFailed => "backend_failed",
+    }
+}
+
+#[cfg(test)]
+mod redaction_tests {
+    use super::{ContractFixture, redact};
+
+    #[test]
+    fn parse_refuses_shared_secret_prefixes_and_bitbucket_tokens() {
+        let fixture = |val: &str| {
+            format!(
+                r#"{{"name":"n","provider":"p","rpc":{{"method":"m","result":{{}}}},"exchanges":[{{"request":{{"method":"GET","path":"/","headers":{{"x-test":"{val}"}}}},"response":{{"status":200}}}}]}}"#
+            )
+        };
+        for secret in [
+            "sk-abcdefghijklmnop",
+            "AKIAIOSFODNN7EXAMPLE",
+            "xoxb-1234567890-abcdef",
+            "ATBB0123456789abcdefghij",
+            "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            r"line\nghp_abcdefghijklmnopqrstuvwxyz0123456789",
+            r"line\tgithub_pat_11ABCDEFGHIJKLMNOPQRSTUV",
+            r"\u001b[31mglpat-abcdefghijklmnopqrstuvwx",
+            "%3Aghs_abcdefghijklmnopqrstuvwxyz0123456789",
+        ] {
+            let err = ContractFixture::parse(&fixture(secret)).unwrap_err();
+            assert!(err.contains("looks like a real token"), "{secret}: {err}");
+        }
+        assert!(ContractFixture::parse(&fixture("{{token}}")).is_ok());
+    }
+
+    #[test]
+    fn redact_replaces_replay_token_and_shared_secrets() {
+        let out = redact(
+            "tok canary-secret and ghp_0123456789abcdefghij",
+            "canary-secret",
+        );
+        assert!(out.contains("{{token}}"), "{out}");
+        assert!(!out.contains("canary-secret"), "{out}");
+        assert!(!out.contains("ghp_0123456789abcdefghij"), "{out}");
     }
 }

@@ -565,11 +565,8 @@ static REDACTIONS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
     ]
 });
 
-/// `redactUrlCredentials` (`urlCredentialRedaction.ts:3-7`).
-fn redact_url_credentials(text: &str) -> String {
-    static P: LazyLock<Regex> = LazyLock::new(|| re(r#"(^|[?&"\s])(wsTicket|dpop)=[^&#"\\\s]*"#));
-    P.replace_all(text, "${1}${2}=<redacted>").into_owned()
-}
+/// `redactUrlCredentials` (`urlCredentialRedaction.ts:3-7`), shared via `goat2-host-kit`.
+use goat2_host_kit::util::redact_url_query_credentials as redact_url_credentials;
 
 /// The variable-name pass of `goatCredentialRedaction.ts:20-45`.
 fn redact_goat_credentials(text: &str) -> String {
