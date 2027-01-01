@@ -227,3 +227,7 @@ waits for the owner.
   which no Android file changed: 4,557 unit (22 skipped) and 745 that need the Rust library, no failures, and 557 Compose with 4 failures. Those four
   (`Beta22BotsAndNotesTest` three times, `LiveTF3AndroidGoatBotParityTest` once) fail on `goat2` at `24641117d78` too, since #8129.
 - NOT RUN: `Build26NewTaskListInboxTests`, which hangs on this Mac on the base too, an Android emulator or device, and an iPad.
+- Design audit of `2263599aac0`, one P1 (iOS): the X that this PR added to the new project folder sheet closed it while the computer still made the
+  folder. The late answer then replaced the folder chosen since, for a clone target too. A swipe could do the same before this PR. Close and swipe are
+  off now while the folder is made, and a late answer no longer moves the path. The new test in `Wave12CFolderBrowserViewModelTests` failed before the
+  fix for both. The sheet that submits a review also turns Close off while it submits.

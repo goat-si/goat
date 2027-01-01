@@ -158,8 +158,44 @@ final class Wave12CFolderBrowserViewModelTests: XCTestCase {
         vm.openNewFolder(pathInput: "/src/")
         let reopened = vm.newFolderDraft?.generation
         await fake.release()
-        _ = await first.value
+        let late = await first.value
+        XCTAssertNil(late)
         XCTAssertNotNil(vm.newFolderDraft)
         XCTAssertEqual(vm.newFolderDraft?.generation, reopened)
+    }
+
+    /// The path field takes every path that is not nil, as `ProjectFolderBrowserSection` does.
+    func testALateNewFolderNeverReplacesTheFolderChosenSince() async {
+        for (pinned, chosen, made) in [("", "/src/other/", "/src/other/two/"), ("repo", "/src/other/repo", "/src/other/two/repo")] {
+            let fake = FolderBrowsingFake()
+            await fake.set("/src/", ["other"])
+            await fake.set("/src/other/", [])
+            await fake.hold()
+            let vm = makeVM(fake, pinned: pinned, cloning: !pinned.isEmpty)
+            var path = "/src/" + pinned
+            await vm.load(pathInput: path)
+            vm.openNewFolder(pathInput: path)
+            let first = Task {
+                let next = await vm.submitNewFolder(name: "one")
+                await fake.markCallFinished()
+                return next
+            }
+            await fake.waitUntilCreateEnteredOrCallFinished()
+            vm.closeNewFolder()
+            if let next = await vm.navigate(browseDirectoryPath: "/src/", selectedDirectoryName: "other") { path = next }
+            XCTAssertEqual(path, chosen)
+            await fake.release()
+            let late = await first.value
+            XCTAssertNil(late)
+            path = late ?? path
+            XCTAssertEqual(path, chosen)
+
+            vm.openNewFolder(pathInput: path)
+            XCTAssertNotNil(vm.newFolderDraft)
+            let next = await vm.submitNewFolder(name: "two")
+            XCTAssertEqual(next, made)
+            XCTAssertNil(vm.newFolderDraft)
+            XCTAssertFalse(vm.isCreatingFolder)
+        }
     }
 }

@@ -77,10 +77,13 @@ struct GoatSheetHeader: View {
 struct GoatSheetCloseItem: ToolbarContent {
     /// Nil reads "Close".
     var label: String?
+    var isEnabled = true
     let action: () -> Void
 
     var body: some ToolbarContent {
-        ToolbarItem(placement: .cancellationAction) { GoatSheetCloseButton(label: label, action: action) }
+        ToolbarItem(placement: .cancellationAction) {
+            GoatSheetCloseButton(label: label, action: action).disabled(!isEnabled).opacity(isEnabled ? 1 : 0.5)
+        }
     }
 }
 

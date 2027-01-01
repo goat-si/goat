@@ -267,6 +267,7 @@ public struct PullRequestReviewRouteScreenView: View {
                 subtitle: isReviewing ? PRReviewRules.reviewSubtitle(number: params.target.number, headSHA: detail?.entry.headSha, repository: params.target.repository) : PullRequestNumberFormatting.targetSubtitle(number: params.target.number, repository: params.target.repository),
                 onClose: closeSheet
             )
+            .disabled(isSubmitting)
             ScrollView {
                 VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
                     if isReviewing && offeredVerdicts.count > 1 {
