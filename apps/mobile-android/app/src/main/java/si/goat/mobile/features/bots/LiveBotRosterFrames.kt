@@ -178,6 +178,8 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
     private val poolOwnerByEnv = LinkedHashMap<String, PoolOwnerRecord>()
     private val localNodeIdsByEnv = LinkedHashMap<String, Set<String>>()
     private val remoteHubSyncing = LinkedHashSet<String>()
+    /** The main bot each computer listed last, blank when its list had none. Outlives the connection and a new list on its way. */
+    private val mainByEnv = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val ignoredSubIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /** Marks one-shot pagination `subId`s (including opaque Rust FFI `sub-{seq}` IDs) so they never hijack bot roster tracking. */
@@ -429,7 +431,17 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
         publish(id, next, workspaceChanged = affectsWorkspace)
     }
 
+    /** Null until the computer has listed its bots. */
+    fun hasNoMain(envId: String): Boolean? = mainByEnv[envId]?.isEmpty()
+
+    private fun rememberMain(id: String, next: BotMachine) {
+        val main = next.profiles.values.firstOrNull { it.entry.isMain }?.entry?.id
+        if (main != null) mainByEnv[id] = main
+        else if (next.ready || mainByEnv[id]?.let(next.profiles::containsKey) == true) mainByEnv[id] = ""
+    }
+
     private fun publish(id: String, next: BotMachine?, workspaceChanged: Boolean) {
+        next?.let { rememberMain(id, it) }
         val all = if (next == null) machines.value - id else machines.value + (id to next)
         machines.value = all
         if (!workspaceChanged) return

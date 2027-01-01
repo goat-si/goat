@@ -24,11 +24,13 @@ The missing local member route is a separate defect. GOAT 1 `bd37d35b333b` keeps
 
 Review of `30761d751aa` found that a link naming only a computer could write to that computer's first bot. Three lookups ended in "the first bot": `directProfile` and `selectProfile` in `LiveGoatBotFullService.kt`, and `matchWorkspaceBot` in `LiveGoatBotRouting.kt`.
 
-- A link without a bot now means the main bot. With no main known, nothing opens and nothing is sent. The phone no longer assumes the id `goat` for the send, because a former main can keep that id as a member.
+- `LiveGoatBotRecipient.kt` now decides which bot a chat is with. A link without a bot means the main bot. The phone no longer writes to the id `goat` by assumption, because a former main can keep that id as a member.
 - When the main is on another computer, a direct send needs a bot that this computer lists as a member on the open connection. Unknown bots, a former main and a list that has not arrived are refused. `observeLink` also follows the bot list, so an open member chat loads when its bot arrives.
-- A computer that joins a pool makes its main a member with the same id, archives it, and only then names the new main (`crates/goat2-host-bot/src/bot/pool.rs:713–734`, `pool_view.rs:39–51`). In between, a chat opened without a bot no longer uses the thread it remembered.
+- A computer that joins a pool makes its main a member with the same id, archives it, and only then names the new main (`crates/goat2-host-bot/src/bot/pool.rs:713–734`, `pool_view.rs:39–51`). Review of `29795422fb4` found that a first guard for this gap missed a picked tab, a list being read again, a lost connection, and the calls that open tabs, reset memory or change the model. `LiveBotRosterFrames.kt` now remembers that a computer listed no main. The saved bot list answers after a restart.
+- Over an open connection, sends, uploads, resets, tab changes and model changes now wait until the computer has listed the bot, on computers without a pool too. Messages written while a computer is away are still queued for the thread that was open.
+- Limit. If a main becomes a member while the phone is away, the phone cannot know. A message queued for the main's thread still goes to that thread.
 - Pairing, owner tuple and roster checks are unchanged. iOS is unchanged and still has a first-bot fallback in `GoatBotFullNavigation.swift:102`. Whether it can reach a send was not checked.
-- `BotThreadRoutingLiveTest.kt` opens links with no bot, the main, an unknown bot and `ops`. Before the fix the first four cases failed, and the demotion case failed until its own guard was added.
+- `BotThreadRoutingLiveTest.kt` opens links with no bot, the main, an unknown bot and `ops`, and reconnects an open `ops` chat with the status and the bot list in both orders. The link, demotion and early-send cases failed before their fixes.
 
 ## Verification
 
