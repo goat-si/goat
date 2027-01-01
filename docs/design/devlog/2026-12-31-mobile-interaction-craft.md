@@ -460,6 +460,7 @@ dialogs with a text field.
 - **Renaming a bot chat, both:** missed in the section above. It starts with the cursor and Done saves. iOS could try to save an empty name, and the sheet
   could be swiped away or edited while it saved.
 - **Link in a note, iOS:** the cursor is in the first empty field. Next goes to the address, and Done inserts the link.
+  An address that is still only "https://" cannot be inserted.
 - **Memory history, both:** a filter that hides everything says "No results". On Android nothing is claimed before the first answer or after a failed load.
   Another filter clears the list at once, so a failed load no longer leaves the runs of the filter before. It loads again when the computer is back. iOS
   reads the history with the whole page, so it has no such state.

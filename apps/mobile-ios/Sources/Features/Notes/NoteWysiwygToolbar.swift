@@ -615,7 +615,7 @@ public struct NoteLinkInsertSheet: View {
 
     public init(initialTitle: String = "", onInsert: @escaping (String, String) -> Void) {
         self._titleText = State(initialValue: initialTitle)
-        self._urlText = State(initialValue: "https://")
+        self._urlText = State(initialValue: Self.scheme)
         self.onInsert = onInsert
     }
 
@@ -623,7 +623,8 @@ public struct NoteLinkInsertSheet: View {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
-    private var canInsert: Bool { !urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private static let scheme = "https://"
+    private var canInsert: Bool { !["", Self.scheme].contains(urlText.trimmingCharacters(in: .whitespacesAndNewlines)) }
 
     private func insert() {
         guard canInsert else { return }
