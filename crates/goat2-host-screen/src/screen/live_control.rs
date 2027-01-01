@@ -137,6 +137,8 @@ pub(crate) struct LiveControlTable {
     /// dispatch; Pause sets the flag, then waits for it exclusively, so it returns only after every
     /// remote operation already past the check has finished (later ones see the flag and stop).
     remote_gate: tokio::sync::RwLock<()>,
+    /// Per-tab inactivity decay tasks for active live-view leases.
+    decay_tasks: Mutex<HashMap<TabControlKey, tokio::task::AbortHandle>>,
 }
 
 impl Default for LiveControlTable {
@@ -153,6 +155,7 @@ impl Default for LiveControlTable {
             remote_pause_epoch: AtomicU64::new(0),
             remote_state: watch::channel(LiveViewRemoteState::default()).0,
             remote_gate: tokio::sync::RwLock::new(()),
+            decay_tasks: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -278,9 +281,55 @@ impl LiveControlTable {
         self.drain_pending_releases_locked(hub, key).await;
     }
 
+    pub(super) fn schedule_decay_check(
+        &self,
+        hub: &Arc<BrowserLiveFramesHub>,
+        key: TabControlKey,
+        thread_id: ThreadId,
+        tab_id: String,
+        delay_ms: u64,
+    ) {
+        self.cancel_decay_task(&key);
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let weak = Arc::downgrade(hub);
+        let key_clone = key.clone();
+        let handle = runtime.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            let Some(hub) = weak.upgrade() else {
+                return;
+            };
+            let snap = hub.cobrowsing().snapshot(&thread_id, &tab_id);
+            if !snap.in_use {
+                hub.yield_tab_control(&thread_id, &tab_id);
+            } else if let Some(until) = snap.decay_until_ms {
+                let now = hub.cobrowsing().now_ms();
+                let next_ms = until.saturating_sub(now).max(50);
+                hub.control_schedule_decay(key_clone, thread_id, tab_id, next_ms);
+            }
+        });
+        self.decay_tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, handle.abort_handle());
+    }
+
+    pub(super) fn cancel_decay_task(&self, key: &TabControlKey) {
+        if let Some(handle) = self
+            .decay_tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key)
+        {
+            handle.abort();
+        }
+    }
+
     fn remove_if_matching(&self, key: &(String, String), lease_id: u64) -> Option<ControlLease> {
         let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
         if leases.get(key).is_some_and(|l| l.lease_id == lease_id) {
+            self.cancel_decay_task(key);
             let removed = leases.remove(key);
             self.publish_remote_locked(&leases);
             removed

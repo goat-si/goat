@@ -19,6 +19,9 @@ export type FieldValueMatch = (expectedValue: string) => Promise<{ readonly matc
 
 export interface AutomationCollabGuards {
   markNeedsFreshObserve(runtimeTabId: string): void;
+  /** Scroll-only human episode: invalidates raw `(x, y)` coordinates while preserving valid DOM refs. */
+  markScrollOnlyReturn?(runtimeTabId: string): void;
+  areRawCoordsInvalidated?(runtimeTabId: string): boolean;
   /** An `unseen` or `internal` look was for GOAT itself. */
   markObserved(runtimeTabId: string, elements?: ReadonlyArray<FieldBaselineElement>, look?: boolean | { readonly unseen?: boolean; readonly internal?: boolean }): void;
   noteHumanEpisode(runtimeTabId: string): void;
@@ -41,6 +44,7 @@ export interface AutomationCollabGuards {
 
 export function createAutomationCollabGuards(): AutomationCollabGuards {
   const freshObserveRequired = new Set<string>();
+  const rawCoordsInvalidated = new Set<string>();
   const unknownEffects = new Map<string, UnknownEffectRecord>();
   const known = new Map<string, Map<number, string>>();
   /** Per tab: field -> value frozen when a person started using the tab, still to be verified. */
@@ -69,10 +73,18 @@ export function createAutomationCollabGuards(): AutomationCollabGuards {
   return {
     markNeedsFreshObserve(runtimeTabId) {
       freshObserveRequired.add(runtimeTabId);
+      rawCoordsInvalidated.add(runtimeTabId);
+    },
+    markScrollOnlyReturn(runtimeTabId) {
+      rawCoordsInvalidated.add(runtimeTabId);
+    },
+    areRawCoordsInvalidated(runtimeTabId) {
+      return rawCoordsInvalidated.has(runtimeTabId);
     },
     markObserved(runtimeTabId, elements, look) {
       if (look === true || (typeof look === "object" && (look?.unseen === true || look?.internal === true))) return;
       freshObserveRequired.delete(runtimeTabId);
+      rawCoordsInvalidated.delete(runtimeTabId);
       unknownEffects.delete(runtimeTabId);
       if (!elements) return;
       const values = tabMap(known, runtimeTabId);
@@ -149,6 +161,7 @@ export function createAutomationCollabGuards(): AutomationCollabGuards {
     },
     clearTab(runtimeTabId) {
       freshObserveRequired.delete(runtimeTabId);
+      rawCoordsInvalidated.delete(runtimeTabId);
       unknownEffects.delete(runtimeTabId);
       known.delete(runtimeTabId);
       frozen.delete(runtimeTabId);
@@ -157,6 +170,7 @@ export function createAutomationCollabGuards(): AutomationCollabGuards {
     },
     clearAll() {
       freshObserveRequired.clear();
+      rawCoordsInvalidated.clear();
       unknownEffects.clear();
       known.clear();
       frozen.clear();

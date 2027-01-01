@@ -33,6 +33,41 @@ pub fn is_captcha(r: &RequestOpened) -> bool {
             .is_some_and(|h| h.need == Some(HandoffNeed::Captcha))
 }
 
+/// Returns `true` when `r` is an explicit sign-in / OAuth / 2FA browser handoff eligible for
+/// password/OTP disappearance auto-return (strictly excluding CAPTCHA and Payment/Checkout).
+pub fn is_signin_handoff(r: &RequestOpened) -> bool {
+    if r.kind != RequestKind::Handoff {
+        return false;
+    }
+    let Some(h) = r.handoff.as_ref() else {
+        return false;
+    };
+    match h.need.as_ref() {
+        Some(HandoffNeed::AuthWall | HandoffNeed::OAuth | HandoffNeed::TwoFactor) => true,
+        Some(HandoffNeed::Unknown(other)) => matches!(
+            other.trim().to_ascii_lowercase().as_str(),
+            "sign_in" | "signin" | "login" | "mfa" | "otp" | "2fa"
+        ),
+        _ => false,
+    }
+}
+
+/// Returns `true` when `r` is an explicit payment / checkout handoff (NEVER auto-returned).
+pub fn is_payment_handoff(r: &RequestOpened) -> bool {
+    r.kind == RequestKind::Handoff
+        && r.handoff
+            .as_ref()
+            .is_some_and(|h| h.need == Some(HandoffNeed::Payment))
+}
+
+/// Extracts the browser `tabId` named by a handoff request, if any.
+pub fn handoff_browser_tab_id(r: &RequestOpened) -> Option<&str> {
+    match r.handoff.as_ref()?.target {
+        HandoffTarget::Known(HandoffTargetKnown::Browser { ref tab_id }) => Some(tab_id.as_str()),
+        _ => None,
+    }
+}
+
 pub(crate) type Route = (u64, BrowserEngine, Option<EngineBackend>, Option<String>);
 
 #[derive(Clone)]
@@ -57,7 +92,11 @@ struct Entry {
 }
 
 #[derive(Default)]
-pub struct Handoffs(Mutex<Vec<Entry>>);
+pub struct Handoffs {
+    entries: Mutex<Vec<Entry>>,
+    signin_monitors:
+        Mutex<std::collections::HashMap<(ThreadId, RequestId), tokio::task::AbortHandle>>,
+}
 
 /// The run and the id of a cell. The run is named here, as a code cell has no [super::claim_run].
 pub type CellOf<'a> = (&'a str, &'a str);
@@ -146,10 +185,38 @@ pub(crate) fn hold(tab: &ScreenTabRef, challenge: bool) -> bool {
 
 impl Handoffs {
     fn entries(&self) -> MutexGuard<'_, Vec<Entry>> {
-        let mut entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let now = chrono::Utc::now();
         entries.retain(|e| e.lease.expires > now);
         entries
+    }
+
+    pub fn cancel_signin_monitor(&self, thread: &ThreadId, request_id: &RequestId) {
+        if let Some(handle) = self
+            .signin_monitors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(thread.clone(), request_id.clone()))
+        {
+            handle.abort();
+        }
+    }
+
+    pub fn cancel_signin_monitors_for_thread(&self, thread: &ThreadId) {
+        let mut monitors = self
+            .signin_monitors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let keys: Vec<(ThreadId, RequestId)> = monitors
+            .keys()
+            .filter(|(tid, _)| tid == thread)
+            .cloned()
+            .collect();
+        for key in keys {
+            if let Some(handle) = monitors.remove(&key) {
+                handle.abort();
+            }
+        }
     }
 
     // The extension can detach its idle debugger. A claim of the same physical tab must still wait.
@@ -182,6 +249,7 @@ impl Handoffs {
     }
 
     pub fn resolved(&self, thread: &ThreadId, id: &RequestId) {
+        self.cancel_signin_monitor(thread, id);
         let mut entries = self.entries();
         if let Some(i) = entries
             .iter()
@@ -445,6 +513,166 @@ impl RoutingTabPort {
         } else {
             InputSource::System
         })
+    }
+
+    /// Coordinates turn-less co-browsing state when a person takes over a handoff request.
+    pub fn on_handoff_takeover(
+        self: &Arc<Self>,
+        thread: &ThreadId,
+        request_id: &RequestId,
+        request: &Request,
+        frames: &Arc<BrowserLiveFramesHub>,
+    ) {
+        let Some(tab_id) = handoff_browser_tab_id(request) else {
+            return;
+        };
+        if is_payment_handoff(request) {
+            if let Some(cobrowsing) = self.cobrowsing() {
+                cobrowsing.record_human_input(
+                    thread,
+                    tab_id,
+                    super::cobrowsing::HumanInputEvent::ExplicitTakeover {
+                        signin_handover: false,
+                        checkout_locked: true,
+                    },
+                );
+            }
+        } else if is_signin_handoff(request) {
+            self.start_signin_auto_return(thread, request_id, tab_id, frames);
+        } else if let Some(cobrowsing) = self.cobrowsing() {
+            cobrowsing.record_human_input(
+                thread,
+                tab_id,
+                super::cobrowsing::HumanInputEvent::ExplicitTakeover {
+                    signin_handover: false,
+                    checkout_locked: false,
+                },
+            );
+        }
+    }
+
+    /// Releases handoff monitors and non-CAPTCHA browser handoff holds when an explicit handoff
+    /// request resolves; permission/approval button clicks never yield co-browsing control.
+    pub fn on_handoff_resolved(
+        &self,
+        thread: &ThreadId,
+        request_id: &RequestId,
+        request: Option<&Request>,
+        answered: &goat2_contracts::RequestOutcome,
+        frames: &BrowserLiveFramesHub,
+    ) {
+        let Some(r) = request.filter(|r| r.kind == goat2_contracts::RequestKind::Handoff) else {
+            return;
+        };
+        self.handoffs.cancel_signin_monitor(thread, request_id);
+        if *answered == goat2_contracts::RequestOutcome::Accept
+            && !is_captcha(r)
+            && let Some(tab_id) = handoff_browser_tab_id(r)
+        {
+            frames.yield_tab_control(thread, tab_id);
+        }
+    }
+
+    /// Immediately yields browser co-browsing control when the user sends a new chat message to
+    /// the owning thread.
+    pub fn on_user_chat_sent(&self, thread: &ThreadId, frames: &BrowserLiveFramesHub) {
+        self.handoffs.cancel_signin_monitors_for_thread(thread);
+        frames.yield_thread_control(thread);
+    }
+
+    /// Arms turn-less sign-in/2FA handover auto-return polling for `(thread, request, tab_id)`.
+    /// Polls the tab for password/OTP/localized verification-code fields and auto-returns control
+    /// once all sign-in/2FA fields disappear for >= 3s after user action. Checkout, payment, and
+    /// order-review pages are strictly excluded and NEVER auto-return.
+    pub fn start_signin_auto_return(
+        self: &Arc<Self>,
+        thread: &ThreadId,
+        request_id: &RequestId,
+        tab_id: &str,
+        frames: &Arc<BrowserLiveFramesHub>,
+    ) {
+        let Some(cobrowsing) = self.cobrowsing() else {
+            return;
+        };
+        cobrowsing.record_human_input(
+            thread,
+            tab_id,
+            super::cobrowsing::HumanInputEvent::ExplicitTakeover {
+                signin_handover: true,
+                checkout_locked: false,
+            },
+        );
+        self.handoffs.cancel_signin_monitor(thread, request_id);
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let router = Arc::clone(self);
+        let frames = Arc::clone(frames);
+        let thread_owned = thread.clone();
+        let req_owned = request_id.clone();
+        let tab_owned = tab_id.to_owned();
+        let handle = runtime.spawn(async move {
+            const POLL_INTERVAL: Duration = Duration::from_millis(500);
+            const MAX_MONITOR_TTL: Duration = Duration::from_secs(30 * 60);
+            let expires_at = Instant::now() + MAX_MONITOR_TTL;
+            loop {
+                tokio::time::sleep(POLL_INTERVAL).await;
+                if Instant::now() >= expires_at {
+                    break;
+                }
+                let Some(cobrowsing) = router.cobrowsing() else {
+                    break;
+                };
+                let snap = cobrowsing.snapshot(&thread_owned, &tab_owned);
+                if !snap.in_use || !snap.explicit_signin_handover {
+                    break;
+                }
+                let Some(tab_ref) = frames
+                    .port()
+                    .resolve_live_tab(&thread_owned, Some(tab_owned.as_str()))
+                else {
+                    break;
+                };
+                let Some(route) = router.handoff_route(&thread_owned, &tab_ref) else {
+                    continue;
+                };
+                let until = Instant::now() + Duration::from_secs(3);
+                let sent = router
+                    .read_handoff(&thread_owned, &tab_ref, &route, until)
+                    .await;
+                let TabSend::Answered(ScreenTabOutcome::Ok {
+                    value: Some(value), ..
+                }) = sent
+                else {
+                    continue;
+                };
+                let page = value.as_value();
+                let url = page.get("url").and_then(serde_json::Value::as_str);
+                match cobrowsing.poll_signin_return(&thread_owned, &tab_owned, url, page) {
+                    super::cobrowsing::LoginPollOutcome::AutoReturned => {
+                        frames.yield_tab_control(&thread_owned, tab_ref.tab_id.as_str());
+                        break;
+                    }
+                    super::cobrowsing::LoginPollOutcome::NotArmed => break,
+                    super::cobrowsing::LoginPollOutcome::BlockedCheckout
+                    | super::cobrowsing::LoginPollOutcome::WaitingForUserAction
+                    | super::cobrowsing::LoginPollOutcome::WaitingForOpenHold
+                    | super::cobrowsing::LoginPollOutcome::FieldsStillPresent
+                    | super::cobrowsing::LoginPollOutcome::ClearingCountdown { .. } => {}
+                }
+            }
+            router
+                .handoffs
+                .signin_monitors
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&(thread_owned, req_owned));
+        });
+        self.handoffs
+            .signin_monitors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((thread.clone(), request_id.clone()), handle.abort_handle());
     }
 }
 

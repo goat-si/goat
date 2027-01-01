@@ -209,6 +209,10 @@ pub trait TabPort: Send + Sync {
     )> {
         None
     }
+    /// Shared turn-less co-browsing state coordinator for this host's tabs, when available.
+    fn cobrowsing(&self) -> Option<&crate::screen::cobrowsing::CobrowsingHub> {
+        None
+    }
 }
 
 /// A structured reason for [TabSend::Unavailable], surfaced to agents as the error code.
@@ -584,6 +588,8 @@ pub struct TabRelay {
     /// Signalled on every attach (Track 6A-2): the policy watcher tears down an incapable desktop that attaches while
     /// the policy is restrictive, not only one that is attached when the policy changes.
     attach_signal: Arc<tokio::sync::Notify>,
+    /// Shared host-wide turn-less co-browsing coordinator for browser tabs.
+    cobrowsing: Arc<super::cobrowsing::CobrowsingHub>,
 }
 
 impl std::fmt::Debug for TabRelay {
@@ -772,6 +778,10 @@ impl TabPort for TabRelay {
         let (stored_origin, hash) =
             map.get(&(thread_key.as_str().to_owned(), tab_id.to_owned()))?;
         (stored_origin == &origin).then(|| hash.clone())
+    }
+
+    fn cobrowsing(&self) -> Option<&crate::screen::cobrowsing::CobrowsingHub> {
+        Some(&self.cobrowsing)
     }
 
     fn finish_run(&self, thread: &ThreadId, run_id: &str) -> Option<ScreenRelayRequestId> {

@@ -33,6 +33,12 @@ import {
   type LiveViewportPoint,
 } from "./remoteBrowserInput";
 import type { ActiveLiveDrag, LiveViewInputCoalescer } from "./remoteBrowserInputCoalescer";
+import {
+  canDispatchLiveKeyDown,
+  dispatchLiveStageKey,
+  handleUncontrolledPointerDown,
+  tryDispatchImplicitWheel,
+} from "./turnlessLiveInput";
 
 interface RemoteBrowserStageProps {
   readonly frame: PresentedFrame;
@@ -51,6 +57,7 @@ interface RemoteBrowserStageProps {
   readonly onFocusInteractiveSink: () => void;
   readonly onDispatchRawInput: (inputEvent: LiveViewInputEvent) => void;
   readonly onSendImmediateInput: (inputEvent: LiveViewInputEvent) => void;
+  readonly onImplicitInput?: ((inputEvent: LiveViewInputEvent) => void) | undefined;
   readonly onClearOrRecoverDrag: (
     targetNode: HTMLElement | null,
     canSendCleanup: boolean,
@@ -77,6 +84,7 @@ export function RemoteBrowserStage({
   onFocusInteractiveSink,
   onDispatchRawInput,
   onSendImmediateInput,
+  onImplicitInput,
   onClearOrRecoverDrag,
   onSafeReleasePointerCapture,
 }: RemoteBrowserStageProps) {
@@ -85,15 +93,15 @@ export function RemoteBrowserStage({
   const lastMoveAtRef = useRef(0);
 
   const handlePointerDown = (ev: ReactPointerEvent<HTMLDivElement>) => {
+    const point = frame.point(ev.clientX, ev.clientY, false);
     if (!inControl) {
-      takeControlBtnRef.current?.focus();
+      handleUncontrolledPointerDown(onImplicitInput, point, ev, takeControlBtnRef);
       return;
     }
     if (draggingRef.current && (ev.buttons & 7) === 0) {
       const recoveryPoint = frame.point(ev.clientX, ev.clientY, true);
       onClearOrRecoverDrag(ev.currentTarget, true, recoveryPoint, liveModifiersBitmask(ev));
     }
-    const point = frame.point(ev.clientX, ev.clientY, false);
     if (!point) return;
     ev.preventDefault();
     onFocusInteractiveSink();
@@ -202,13 +210,13 @@ export function RemoteBrowserStage({
   };
 
   const handleKeyDown = (ev: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (!inControl || ev.target !== ev.currentTarget) return;
+    if (ev.target !== ev.currentTarget || !canDispatchLiveKeyDown(inControl, onImplicitInput, ev.key)) return;
     if (suppressLiveImeKey(imeGuard, "down", ev, ev.timeStamp)) return;
     const input = buildLiveKeyInputEvent("down", ev);
     if (!input) return;
     ev.preventDefault();
     ev.stopPropagation();
-    onSendImmediateInput(input);
+    dispatchLiveStageKey(inControl, onSendImmediateInput, onImplicitInput, input);
   };
 
   const handleKeyUp = (ev: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -243,21 +251,15 @@ export function RemoteBrowserStage({
   };
 
   // Stable React 19 ref callback initialized once via useState (0 useEffect, 0 useCallback, React Compiler safe).
-  const stageDepsRef = useLatestRef({
-    frame,
-    inControl,
-    inputCoalescer,
-    onDispatchRawInput,
-    onClearOrRecoverDrag,
-  });
+  const stageDepsRef = useLatestRef({ frame, inControl, inputCoalescer, onDispatchRawInput, onImplicitInput, onClearOrRecoverDrag });
   const [stageRefCallback] = useState(() => (node: HTMLDivElement | null) => {
     stageRef.current = node;
     if (!node) return;
     const onWheel = (wheelEvent: WheelEvent) => {
       const deps = stageDepsRef.current;
-      if (!deps.inControl) return;
       const point = deps.frame.point(wheelEvent.clientX, wheelEvent.clientY, false);
       if (!point) return;
+      if (!deps.inControl) { tryDispatchImplicitWheel(deps.onImplicitInput, point, wheelEvent); return; }
       wheelEvent.preventDefault();
       wheelEvent.stopPropagation();
       deps.inputCoalescer.enqueueWheel(

@@ -126,6 +126,9 @@ pub trait BrowserLiveFramePort: Send + Sync {
         None
     }
     fn register_state_signal(&self, _signal: Arc<LiveStateSignal>) {}
+    fn cobrowsing(&self) -> Option<Arc<super::cobrowsing::CobrowsingHub>> {
+        None
+    }
 }
 
 #[async_trait]
@@ -182,6 +185,10 @@ impl BrowserLiveFramePort for FallbackTabPort {
 
     fn register_state_signal(&self, signal: Arc<LiveStateSignal>) {
         FallbackTabPort::set_live_frames_signal(self, signal);
+    }
+
+    fn cobrowsing(&self) -> Option<Arc<super::cobrowsing::CobrowsingHub>> {
+        Some(Arc::clone(FallbackTabPort::cobrowsing(self)))
     }
 }
 
@@ -337,6 +344,7 @@ pub struct BrowserLiveFramesHub {
     /// Active phone/UI human takeover leases keyed by `(thread_id, tab_id_or_star)`.
     human_takeover: Mutex<HashSet<(String, String)>>,
     control: LiveControlTable,
+    cobrowsing: Arc<super::cobrowsing::CobrowsingHub>,
     wake: Notify,
     /// Told to every follower of a cast, where `wake` reaches the worker alone.
     viewers_changed: tokio::sync::watch::Sender<()>,
@@ -355,7 +363,10 @@ impl BrowserLiveFramesHub {
     pub fn new(port: Arc<dyn BrowserLiveFramePort>) -> Arc<Self> {
         let signal = LiveStateSignal::new();
         port.register_state_signal(Arc::clone(&signal));
-        Arc::new(Self {
+        let cobrowsing = port
+            .cobrowsing()
+            .unwrap_or_else(super::cobrowsing::CobrowsingHub::new);
+        let hub = Arc::new(Self {
             port,
             attached: OnceLock::new(),
             signal,
@@ -364,10 +375,22 @@ impl BrowserLiveFramesHub {
             viewers: Mutex::new(HashMap::new()),
             human_takeover: Mutex::new(HashSet::new()),
             control: LiveControlTable::default(),
+            cobrowsing: Arc::clone(&cobrowsing),
             wake: Notify::new(),
             viewers_changed: tokio::sync::watch::Sender::new(()),
             worker_running: AtomicBool::new(false),
-        })
+        });
+        let weak = Arc::downgrade(&hub);
+        cobrowsing.set_on_auto_return(Arc::new(move |thread_id, tab_id| {
+            if let Some(hub) = weak.upgrade() {
+                hub.yield_tab_control(thread_id, tab_id);
+            }
+        }));
+        hub
+    }
+
+    pub fn cobrowsing(&self) -> &Arc<super::cobrowsing::CobrowsingHub> {
+        &self.cobrowsing
     }
 
     pub(crate) fn port(&self) -> &dyn BrowserLiveFramePort {
@@ -404,6 +427,8 @@ impl BrowserLiveFramesHub {
         }
         let gate_gen = self.signal.bump();
         for (id, thread_id) in matching_ids {
+            self.cobrowsing
+                .forget_tab(&thread_id, tab_ref.tab_id.as_str());
             self.port
                 .forget_live_tab(&thread_id, tab_ref.tab_id.as_str());
             if let Some(entry) = viewers.get_mut(&id) {
@@ -556,11 +581,33 @@ impl BrowserLiveFramesHub {
         }
         let is_indeterminate = owner.owner == BrowserTabOwner::Indeterminate;
         let is_local_human = owner.owner == BrowserTabOwner::Person;
+        let is_agent = owner.owner == BrowserTabOwner::Agent;
         if is_indeterminate {
             self.control
                 .revoke_by_tab_ref(Arc::clone(self), &owner.tab_ref, true);
         } else {
             self.control.revoke_stale_generation(self, &owner.tab_ref);
+        }
+        if is_local_human || is_agent {
+            let thread_id = ThreadId::new(
+                owner
+                    .tab_ref
+                    .thread_id
+                    .as_str()
+                    .rsplit_once(':')
+                    .map_or(owner.tab_ref.thread_id.as_str(), |(_, tid)| tid),
+            );
+            if is_local_human && !self.is_human_takeover(&thread_id, owner.tab_ref.tab_id.as_str())
+            {
+                self.cobrowsing.record_human_input(
+                    &thread_id,
+                    owner.tab_ref.tab_id.as_str(),
+                    super::cobrowsing::HumanInputEvent::Click,
+                );
+            } else if is_agent {
+                self.cobrowsing
+                    .yield_tab(&thread_id, owner.tab_ref.tab_id.as_str());
+            }
         }
         if !is_indeterminate && !is_local_human {
             return;

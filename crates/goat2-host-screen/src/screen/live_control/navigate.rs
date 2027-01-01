@@ -195,6 +195,23 @@ impl LiveControlTable {
                 ));
             };
 
+            let nav_outcome = hub.cobrowsing().record_human_input(
+                thread_id,
+                tab_ref.tab_id.as_str(),
+                crate::screen::cobrowsing::HumanInputEvent::Navigation,
+            );
+            if let Some(until) = nav_outcome.decay_until_ms {
+                let now = hub.cobrowsing().now_ms();
+                let delay = until.saturating_sub(now).max(50);
+                self.schedule_decay_check(
+                    hub,
+                    key.clone(),
+                    thread_id.clone(),
+                    tab_ref.tab_id.as_str().to_owned(),
+                    delay,
+                );
+            }
+
             let sent = hub
                 .port()
                 .send_live_frame(

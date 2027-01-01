@@ -443,4 +443,30 @@ describe("interactive RemoteBrowserLiveView (remote + hosted)", () => {
     expect(container.querySelector("[data-remote-browser-control-banner]")).toBeNull();
     expect(container.querySelector("[data-remote-browser-take-control]")).not.toBeNull();
   });
+
+  it("implicitly takes control on first qualifying pointerdown or wheel while mouse hover and bare modifier keys never take control", async () => {
+    const { fake, container } = await mountTab(HOST_REF, "tab-1");
+    await emitFrame(fake.previewSubs[0], 1);
+
+    const img = container.querySelector<HTMLImageElement>("img[data-remote-browser-frame]")!;
+    img.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, width: 800, height: 800, right: 800, bottom: 800, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    const stage = container.querySelector<HTMLDivElement>("[data-remote-browser-stage]")!;
+
+    // Mouse hover (pointermove without buttons) and bare modifier keydown MUST NOT take control.
+    await act(async () => {
+      stage.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 400, clientY: 400, buttons: 0 }));
+      stage.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Shift", code: "ShiftLeft", shiftKey: true }));
+    });
+    expect(fake.takeCalls).toHaveLength(0);
+    expect(fake.inputCalls).toHaveLength(0);
+
+    // First qualifying wheel event implicitly takes control and dispatches wheel!
+    await act(async () => {
+      stage.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: 400, clientY: 400, deltaX: 0, deltaY: 120 }));
+    });
+    expect(fake.takeCalls).toHaveLength(1);
+    expect(fake.inputCalls).toHaveLength(1);
+    expect(fake.inputCalls[0]?.event).toMatchObject({ type: "wheel", x: 720, y: 405, deltaY: 120 });
+  });
 });

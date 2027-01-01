@@ -202,9 +202,32 @@ impl SeenPage {
 
     /// Whether nothing but one clock changed some seconds later, and that clock is no part of a target.
     fn holds(&self, live: &Self, passed: f64, targets: &[Node]) -> bool {
+        self.holds_with_scroll(live, passed, targets, false)
+    }
+
+    /// Like [Self::holds], optionally tolerating a uniform viewport scroll translation `(dx, dy)`
+    /// across all rows when a human performed a scroll-only gesture without mutating the page.
+    fn holds_with_scroll(
+        &self,
+        live: &Self,
+        passed: f64,
+        targets: &[Node],
+        allow_uniform_scroll: bool,
+    ) -> bool {
         // Without a count nothing tells a clock from another item, so the rows must be the same.
         let max_drift = if self.is_counted { MAX_DRIFT } else { 0.0 };
         let is_near = |was: f64, is: f64| (was - is).abs() <= max_drift;
+        let (dx, dy) = if allow_uniform_scroll
+            && !self.rows.is_empty()
+            && self.rows.len() == live.rows.len()
+        {
+            (
+                live.rows[0].bounds[0] - self.rows[0].bounds[0],
+                live.rows[0].bounds[1] - self.rows[0].bounds[1],
+            )
+        } else {
+            (0.0, 0.0)
+        };
         let mut in_targets: std::collections::HashSet<&Node> = targets.iter().collect();
         let mut tick = None;
         self.said == live.said
@@ -218,8 +241,10 @@ impl SeenPage {
                 {
                     in_targets.extend(&was.node);
                 }
-                let [left, top, width, height] =
-                    std::array::from_fn(|at| is_near(was.bounds[at], is.bounds[at]));
+                let left = is_near(was.bounds[0] + dx, is.bounds[0]);
+                let top = is_near(was.bounds[1] + dy, is.bounds[1]);
+                let width = is_near(was.bounds[2], is.bounds[2]);
+                let height = is_near(was.bounds[3], is.bounds[3]);
                 if was.times == is.times {
                     return left && top && width && height;
                 }
@@ -321,6 +346,84 @@ fn refs(args: &Value) -> impl Iterator<Item = &Value> {
         .chain(args["condition"].get("ref"))
 }
 
+/// Turn-less co-browsing precheck executed before dispatching any call targeting a resolved tab:
+/// - While `inUse == true`: read-only/wait calls block up to 25s (signaling `agentWaiting: true`);
+///   mutating calls fail immediately with `browser_control_paused`.
+/// - After human mutations (`deeds > known`): first non-read action fails once with
+///   `browser_page_used` requiring fresh observation.
+/// - After scroll-only (`deeds == known && scroll_gen > known_scroll_gen`): raw `(x, y)`
+///   coordinate clicks fail with `stale_reference` while valid DOM refs remain allowed.
+pub(super) async fn cobrowsing_precheck(
+    port: &dyn TabPort,
+    thread: &goat2_contracts::ThreadId,
+    tab: &ScreenTabRef,
+    method: TabMethod,
+    args: &Value,
+    deadline: Instant,
+) -> Result<Option<u64>, Value> {
+    use crate::screen::cobrowsing::{
+        AgentCallClass, AgentGateDecision, CODE_CONTROL_PAUSED, CODE_PAGE_USED,
+    };
+    let Some(hub) = port.cobrowsing() else {
+        return Ok(None);
+    };
+    let tab_id = tab.tab_id.as_str();
+    let is_read_wait = method.is_cobrowsing_read_wait(args);
+    let class = if is_read_wait {
+        AgentCallClass::ReadWait
+    } else {
+        AgentCallClass::Mutating
+    };
+    let uses_raw_coords = has_raw_point_target(args);
+
+    let control_paused = || {
+        let mut body = refused(
+            CODE_CONTROL_PAUSED,
+            "The person is currently using this browser tab; nothing was sent.",
+            refusal_step(CODE_CONTROL_PAUSED),
+        );
+        if let Some(err) = body.get_mut("error").and_then(Value::as_object_mut) {
+            err.insert("nothingSent".into(), Value::Bool(true));
+            err.insert("retryable".into(), Value::Bool(true));
+        }
+        body
+    };
+
+    loop {
+        match hub.check_agent_call(thread, tab_id, class, uses_raw_coords) {
+            AgentGateDecision::Allow => {
+                return Ok(Some(hub.snapshot(thread, tab_id).turn));
+            }
+            AgentGateDecision::WaitForReturn { .. } => {
+                if !hub.wait_for_return(thread, tab_id, deadline).await {
+                    return Err(control_paused());
+                }
+            }
+            AgentGateDecision::ControlPaused => {
+                return Err(control_paused());
+            }
+            AgentGateDecision::PageUsed => {
+                let mut body = refused(
+                    CODE_PAGE_USED,
+                    "The person interacted with this page since your last observation; nothing was sent.",
+                    refusal_step(CODE_PAGE_USED),
+                );
+                if let Some(err) = body.get_mut("error").and_then(Value::as_object_mut) {
+                    err.insert("nothingSent".into(), Value::Bool(true));
+                }
+                return Err(body);
+            }
+            AgentGateDecision::StaleCoordinates => {
+                return Err(refused(
+                    "stale_reference",
+                    "The page was scrolled by the person since your last observation or screenshot; raw (x, y) coordinates are no longer valid. Nothing was sent.",
+                    "Call tab.observe() or tab.screenshot() to get fresh coordinates, or target an element by DOM ref.",
+                ));
+            }
+        }
+    }
+}
+
 pub(super) async fn verify(
     tabs: &TabBindings,
     id: &str,
@@ -330,7 +433,7 @@ pub(super) async fn verify(
     thread: &goat2_contracts::ThreadId,
     deadline: Instant,
 ) -> Result<(), Value> {
-    let (request, seen, targets) = {
+    let (tab_id, request, seen, targets) = {
         let table = tabs.lock().unwrap();
         let stored = table.tabs.get(id).ok_or_else(stale)?;
         if method.effecting()
@@ -363,16 +466,25 @@ pub(super) async fn verify(
             targets.push(node);
         }
         let seen = (guard.seen.clone(), guard.read_at);
-        (guard.request.clone(), seen, targets)
+        (
+            stored.tab.tab_id.as_str().to_owned(),
+            guard.request.clone(),
+            seen,
+            targets,
+        )
     };
     let live = send_and_unwrap(port, thread, (*request).clone(), deadline, false)
         .await
         .map_err(|(error, _)| error)?;
     let (seen, read_at) = seen;
-    let is_same = seen.holds(
+    let allow_uniform_scroll = port
+        .cobrowsing()
+        .is_some_and(|hub| hub.is_scroll_only_since_observe(thread, &tab_id));
+    let is_same = seen.holds_with_scroll(
         &SeenPage::read(&live.value),
         read_at.elapsed().as_secs_f64(),
         &targets,
+        allow_uniform_scroll,
     );
     let mut table = tabs.lock().unwrap();
     let snapshot = table

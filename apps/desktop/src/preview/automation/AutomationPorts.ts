@@ -116,7 +116,7 @@ export function createAutomationPorts(deps: {
     const settleCommit = pendingInitialCommits.get(runtimeTabId);
     if (settleCommit) { pendingInitialCommits.delete(runtimeTabId); settleCommit(); }
   };
-  const { reclaim, takeoverChanged } = createHandBack({ agentTabs, tabs: deps.tabs, collabGuards, emit });
+  const { reclaim, finishIncidentalReturn, takeoverChanged, yieldThread } = createHandBack({ agentTabs, tabs: deps.tabs, collabGuards, emit });
   const personTabs = createPersonTabs({
     tabs: deps.tabs, renderer: deps.renderer, agentTabs, sessions, now, isDestroyed: () => destroyed, refOf, reclaim, egress: deps.egress,
     opened: (id, tab, state) => { emit(id, tab, state, "opened"); tab.logsStarting = true; void startLogs(id, tab).finally(() => (tab.logsStarting = false)); },
@@ -154,8 +154,7 @@ export function createAutomationPorts(deps: {
     } else if (state.controller === "none" && tab.controller === "human" && tab.remoteHumanTakeover !== true && deps.tabs.isExplicitHumanTakeover?.(runtimeTabId) !== true) {
       if (tab.incidentalHumanGesture === true && deps.tabs.isIncidentalHumanInput?.(runtimeTabId) === true) {
         tab.controller = "agent";
-        tab.surfaceGeneration += 1;
-        collabGuards.markNeedsFreshObserve(runtimeTabId);
+        finishIncidentalReturn(runtimeTabId, tab);
         reset = "returned";
       }
       tab.incidentalHumanGesture = false;
@@ -915,7 +914,7 @@ export function createAutomationPorts(deps: {
   return {
     epoch,
     portFor,
-    ...createAgentTabLookups(agentTabs), isPrivatePopup: personTabs.isPrivatePopup, takeoverChanged,
+    ...createAgentTabLookups(agentTabs), isPrivatePopup: personTabs.isPrivatePopup, takeoverChanged, yieldThread,
     openAgentTabs: () => [...agentTabs].filter(([, t]) => t.seen && !t.closed).map(([id, t]) => ({ threadKey: t.threadKey, event: stateEvent(id, t, deps.tabs.state(id) ?? t.asleep?.state ?? null) })),
     keepAgentTabAwake: sleep.keepAwake, noteAgentTabSleeping: sleep.noteSleeping,
     tabClosed: (runtimeTabId: string): void => { const t = agentTabs.get(runtimeTabId); if (t?.asleep && !t.closed) finalizeClosedTab(runtimeTabId, t, t.asleep.state); },

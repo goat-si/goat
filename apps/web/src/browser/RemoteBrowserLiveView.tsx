@@ -22,6 +22,7 @@ import {
 } from "../preview-sessions/livePictureSource";
 import { RemoteBrowserEmptyState } from "./RemoteBrowserEmptyState";
 import { RemoteBrowserStage } from "./RemoteBrowserStage";
+import { dispatchLiveInputEvent } from "./turnlessLiveInput";
 import { RemoteBrowserToolbar } from "./RemoteBrowserToolbar";
 import { latestBrowserEngineForTab } from "./browserEngineChoice";
 import { useLocalMachineName } from "./localMachineName";
@@ -281,16 +282,10 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
     });
   };
 
-  const dispatchToolbarInput = (inputEvent: LiveViewInputEvent) => {
-    if (!canControl || !liveControlTarget) return;
-    if (inControl) {
-      sendImmediateLiveInput(inputEvent);
-      return;
-    }
-    void handleTakeControl().then((acquired) => {
-      if (acquired) sendImmediateLiveInput(inputEvent, frame?.streamReady());
-    });
-  };
+  const dispatchToolbarInput = (inputEvent: LiveViewInputEvent) =>
+    dispatchLiveInputEvent({ canControl, hasTarget: Boolean(liveControlTarget), inControl, sendImmediate: sendImmediateLiveInput, takeControl: handleTakeControl, frame }, inputEvent);
+  const dispatchImplicitStageInput = (inputEvent: LiveViewInputEvent) =>
+    dispatchLiveInputEvent({ canControl, blockedByAnotherViewer: anotherViewer, hasTarget: Boolean(liveControlTarget), inControl, sendImmediate: sendImmediateLiveInput, takeControl: handleTakeControl, frame }, inputEvent);
 
   const handleNavigateSubmit = (rawValue: string, forceNewTab = false) => {
     const trimmed = rawValue.trim();
@@ -386,6 +381,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
             onFocusInteractiveSink={focusInteractiveSink}
             onDispatchRawInput={dispatchCoalescedLiveInput}
             onSendImmediateInput={sendImmediateLiveInput}
+            onImplicitInput={canControl && !anotherViewer ? dispatchImplicitStageInput : undefined}
             onClearOrRecoverDrag={clearOrRecoverDrag}
             onSafeReleasePointerCapture={safeReleasePointerCapture}
           />

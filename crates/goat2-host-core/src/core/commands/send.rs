@@ -405,6 +405,11 @@ pub(super) async fn send_with_attachments(
         reply.is_ok(),
         reply.as_ref().err().is_some_and(|r| r.nothing_written()),
     );
+    if reply.is_ok() && caller_run.is_none() {
+        let s = &host.inner.screen;
+        s.engine_router()
+            .on_user_chat_sent(&thread_id, s.browser_preview_frames());
+    }
     reply
 }
 

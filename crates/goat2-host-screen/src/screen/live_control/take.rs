@@ -207,6 +207,25 @@ impl LiveControlTable {
                         "Live-view control session ended before takeover completed.",
                     ));
                 }
+                let take_outcome = hub.cobrowsing().record_human_input(
+                    thread_id,
+                    tab_ref.tab_id.as_str(),
+                    crate::screen::cobrowsing::HumanInputEvent::ExplicitTakeover {
+                        signin_handover: false,
+                        checkout_locked: false,
+                    },
+                );
+                if let Some(until) = take_outcome.decay_until_ms {
+                    let now = hub.cobrowsing().now_ms();
+                    let delay = until.saturating_sub(now).max(50);
+                    self.schedule_decay_check(
+                        hub,
+                        key.clone(),
+                        thread_id.clone(),
+                        tab_ref.tab_id.as_str().to_owned(),
+                        delay,
+                    );
+                }
                 Ok(LiveViewControlState {
                     thread_id: thread_id.clone(),
                     surface: PreviewFrameSurface::Browser,
