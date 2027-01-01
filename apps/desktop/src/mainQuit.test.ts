@@ -37,7 +37,7 @@ function createHarness(overrides: {
   readonly attached?: { readonly stop: "stopped" | "busy" | "refused" | "none" };
   readonly installOnQuitVersion?: string;
   readonly executeJavaScript?: () => Promise<unknown>;
-  readonly detaches?: boolean | "throws";
+  readonly detaches?: () => Promise<boolean>;
 } = {}) {
   let isShown = true;
   const window = {
@@ -96,10 +96,7 @@ function createHarness(overrides: {
       return { kind };
     },
     workStatus: async () => ({ busyThreads: overrides.busyThreads ?? 2 }),
-    detachAndRelease: async () => {
-      if (overrides.detaches === "throws") throw new Error("no answer");
-      return overrides.detaches ?? true;
-    },
+    detachAndRelease: overrides.detaches ?? (async () => true),
     stop: async () => {
       hostStopCalls += 1;
     },
@@ -204,22 +201,14 @@ it("takes the windows away after the question, and stops the host once the apps 
   stored.resolve();
   await flushMicrotasks();
   assert.deepEqual([quit.counts().hostStopCalls, quit.mainQuit.hasWaited()], [1, true]);
-  // A website popup can still stop the quit here, and every window would be put away for good.
-  quit.mainQuit.unloadRefused();
+  quit.mainQuit.bringBack();
   assert.equal(quit.isShown(), true);
-  // A host that cannot go on without GOAT keeps it, and the windows come back before the warning.
-  const shown: boolean[] = [];
-  const stays = createHarness({ detaches: false, dialogHandler: async () => { shown.push(stays.isShown()); return { response: 0 }; }, executeJavaScript: async () => undefined });
-  stays.emitBeforeQuit(makeQuitEvent());
-  await flushMicrotasks();
-  assert.deepEqual([shown, stays.isShown(), stays.counts().hostStopCalls], [[true, true], true, 0]);
-  const fails = createHarness({ detaches: "throws", dialogHandler: async () => ({ response: 0 }), executeJavaScript: async () => undefined });
-  for (const quits of [1, 2]) {
-    fails.emitBeforeQuit(makeQuitEvent());
-    // Somebody answers Cancel in a website while the apps still store. That does not stop this quit.
-    fails.mainQuit.unloadRefused();
-    await flushMicrotasks();
-    assert.deepEqual([fails.isShown(), fails.counts().dialogCalls], [true, quits]);
+  // A host that cannot go on without GOAT keeps it, and the windows come back before the warning. An error keeps it too, and both can quit again.
+  for (const [detaches, dialogs] of [[async () => false, 4], [() => Promise.reject(new Error("no answer")), 2]] as const) {
+    const shown: boolean[] = [];
+    const stays = createHarness({ detaches, dialogHandler: async () => { shown.push(stays.isShown()); return { response: 0 }; }, executeJavaScript: async () => undefined });
+    for (let quits = 0; quits < 2; quits++) { stays.emitBeforeQuit(makeQuitEvent()); await flushMicrotasks(); }
+    assert.deepEqual([shown, stays.isShown(), stays.counts().hostStopCalls], [Array(dialogs).fill(true), true, 0]);
   }
 });
 

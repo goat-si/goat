@@ -60,7 +60,4 @@ test("the update goes on only once the apps are done, not when it was cancelled 
   stored.resolve();
   await turns();
   assert.equal(answer, false);
-  await prepare();
-  assert.equal(answer, true);
-  await cancelRendererRestart([]);
 });

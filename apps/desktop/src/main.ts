@@ -691,7 +691,8 @@ function subsystemInstallDeps(): DesktopSubsystemInstallDeps {
     livePermissionDockContents: () => mainIpc.livePermissionDockContents(), livePromptContents: () => mainIpc.livePromptContents(),
     reclaimRenderersOnPressure: (severity) => idleReclaim.reclaimOnMemoryPressure(severity),
     getAvailableEditors: () => externalLauncher.getAvailableEditors(),
-    dataDir: DATA_DIR, popupPreload: join(HERE, "preview", "popupPreload.cjs"), onUnloadRefused: () => mainQuit.unloadRefused(),
+    // Electron gives up a quit when the person stays on a page. Before the host has ended, such an answer does not stop the quit.
+    dataDir: DATA_DIR, popupPreload: join(HERE, "preview", "popupPreload.cjs"), onUnloadAnswered: (leaves) => { if (!leaves && mainQuit.hasWaited()) mainQuit.bringBack(); return leaves; },
   };
 }
 
@@ -856,8 +857,7 @@ const mainQuit = createMainQuit({
   abandonSubsystems: () => { subsystemsAbandoned = true; },
   supervisor,
   dataDir: DATA_DIR,
-  appWindows: allAppWindows,
-  putWindowsAway: (windows) => lazy.putWindowsAway(windows),
+  appWindows: allAppWindows, putWindowsAway: async (windows) => subsystemsInstalled ? lazy.putWindowsAway(windows) : () => {},
   powerGuard,
   backgroundThrottling,
   updater: () => desktopUpdaterBackend,

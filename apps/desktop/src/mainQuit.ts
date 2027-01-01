@@ -227,8 +227,8 @@ export function createMainQuit(ctx: MainQuitContext): {
   registerBeforeQuit(): void;
   /** The windows had their time, and end with the app now. */
   hasWaited(): boolean;
-  /** A page asked whether to leave it, and the person stays. Electron then gives up a quit that had come this far. */
-  unloadRefused(): void;
+  /** For a quit that was stopped after that. Otherwise every window would be put away for good. */
+  bringBack(): void;
 } {
   const platform = ctx.platform ?? process.platform;
   const onSig = ctx.onSignal ?? ((s: "SIGINT" | "SIGTERM" | "SIGHUP", fn: () => void) => { process.on(s, fn); });
@@ -379,7 +379,7 @@ export function createMainQuit(ctx: MainQuitContext): {
           return;
         }
         // macOS starts GOAT again after a permission change and does not wait for it.
-        if (!fromTcc && inst()) showWindows = await ctx.putWindowsAway(ctx.appWindows);
+        if (!fromTcc) showWindows = await ctx.putWindowsAway(ctx.appWindows);
         if (myGen !== gen) return;
         if (answer === "keep" && !(await sup.detachAndRelease())) {
           if (myGen !== gen) return;
@@ -393,15 +393,12 @@ export function createMainQuit(ctx: MainQuitContext): {
         }
         if (myGen !== gen) return;
         await stopHostAndQuit(trace);
-      })().catch((error: unknown) => {
-        ctx.log("quit: failed, GOAT stays open: " + String(error));
-        reset();
-      });
+      })().catch((error: unknown) => { ctx.log("quit: failed, GOAT stays open: " + String(error)); reset(); });
     });
     const quitNow = () => { fromSignal = true; ctx.app.quit(); };
     for (const s of ["SIGINT", "SIGTERM", "SIGHUP"] as const) onSig(s, quitNow);
     if (platform === "win32") (ctx.app as MainQuitApp).on("session-end", quitNow);
   }
 
-  return { finishWillQuit, registerBeforeQuit, hasWaited: () => hostStopped, unloadRefused: () => { if (hostStopped) bringBack(); } };
+  return { finishWillQuit, registerBeforeQuit, hasWaited: () => hostStopped, bringBack };
 }
