@@ -73,7 +73,7 @@
   "providers.aside.goatTools.keyInUse": "O Aside usou a chave desta conta para este GOAT. Se o agente ainda não tiver as ferramentas do GOAT, a entrada pode estar em outra conta do Aside.",
   "providers.aside.goatTools.keyNoAccount": "Chave sem conta do Aside",
   "providers.aside.goatTools.keyOther": "Chave para a conta do Aside {account}",
-  "providers.aside.goatTools.keyRefused": "A entrada do GOAT no Aside tem uma chave que não vale mais. Crie uma nova e coloque-a nessa entrada.",
+  "providers.aside.goatTools.keyRefused": "A chave que o Aside usava para este GOAT não vale mais. Se ela ainda estiver na entrada do GOAT no Aside, crie uma nova e coloque-a lá.",
   "providers.aside.goatTools.keyUnused": "Criada em {made}, ainda não usada",
   "providers.aside.goatTools.keyUsed": "Criada em {made}, último uso em {used}, expira em {ends}",
   "providers.aside.goatTools.keyWaiting": "Há uma chave que o Aside ainda não usou. Ela expira às {time}. Se você criar uma nova, esta expira na hora.",

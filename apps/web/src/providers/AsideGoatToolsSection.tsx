@@ -8,7 +8,7 @@ import { uiTimeLocale } from "../timestampFormat.ts";
 import { MONO_VALUE, useAsideMachineId } from "./AsideDiagnosticsPanel.tsx";
 import { cancelAsideGoatTools, connectAsideGoatTools, copyAsideKey, revokeAsideKey, showAside, useAsideGoatTools } from "./asideDiagnosticsStore.ts";
 import { waitingAsideKey } from "./asideGoatToolsState.ts";
-import { Button, ErrorLine, INK, MUTED, Row, Section, text } from "./ui.tsx";
+import { Button, ErrorLine, FAINT, INK, MUTED, Row, Section, text } from "./ui.tsx";
 
 // Another machine may run a newer GOAT and answer with a state this one does not know.
 const PROBLEMS: Partial<Record<string, WebTranslationKey>> = {
@@ -23,8 +23,8 @@ const PROBLEMS: Partial<Record<string, WebTranslationKey>> = {
   key_used: "providers.aside.goatTools.keyInUse",
 };
 // Aside has the entry already, and only its key changes.
-const HAS_ENTRY = ["no_tools", "key_refused", "key_ends_soon"];
-const NEEDS_KEY = ["missing", "other_goat", ...HAS_ENTRY];
+const HAS_ENTRY = ["connected", "no_tools", "key_refused", "key_ends_soon"];
+const NEEDS_KEY = ["missing", "other_goat", "no_tools", "key_refused", "key_ends_soon"];
 
 // The words on Aside's own screen, which Aside shows in English.
 const HELP = "https://docs.aside.com/help/connectors-and-skills#add-a-custom-mcp-server";
@@ -77,7 +77,7 @@ export function AsideGoatToolsSection({ instanceId, config }: { readonly instanc
             <a href={HELP} target="_blank" rel="noreferrer" style={text(12, MUTED)}>{tr("providers.aside.goatTools.help")}</a>
           </div>
         </>
-      ) : needsKey && step !== "done" ? (
+      ) : (needsKey || waiting) && step !== "done" ? (
         machineId ? (
           <span style={text(12, MUTED)}>{tr("providers.aside.goatTools.elsewhere")}</span>
         ) : (
@@ -87,6 +87,24 @@ export function AsideGoatToolsSection({ instanceId, config }: { readonly instanc
         )
       ) : null}
     </Section>
+  );
+}
+
+/** That GOAT's tools are listed, in Details. The entry may have a key made by hand, so without a used key of its own the page
+ *  only offers a new one. */
+export function AsideToolsListedRow({ instanceId, config }: { readonly instanceId: string; readonly config: readonly string[] }) {
+  const tr = useWebT();
+  const machineId = useAsideMachineId();
+  const tools = useAsideGoatTools(instanceId, machineId, [...config].sort().join(","));
+  if (tools.state !== "connected") return null;
+  const offersKey = !machineId && !tools.made && !waitingAsideKey(tools) && !tools.keys.some(({ isOwn }) => isOwn);
+  return (
+    <Row
+      label={tr("providers.aside.goatTools")}
+      actions={offersKey ? <Button disabled={tools.step === "making"} onClick={() => void connectAsideGoatTools(tools.key)}>{tr("providers.aside.goatTools.newKey")}</Button> : undefined}
+    >
+      <span style={text(12, FAINT)}>{tr("providers.aside.goatTools.connected")}</span>
+    </Row>
   );
 }
 

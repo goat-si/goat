@@ -73,7 +73,7 @@
   "providers.aside.goatTools.keyInUse": "Aside has used this account's key for this GOAT. If the agent still has no GOAT tools, the entry may be in another Aside account.",
   "providers.aside.goatTools.keyNoAccount": "Key without an Aside account",
   "providers.aside.goatTools.keyOther": "Key for the Aside account {account}",
-  "providers.aside.goatTools.keyRefused": "GOAT's entry in Aside has a key that no longer counts. Make a new one and put it into that entry.",
+  "providers.aside.goatTools.keyRefused": "The key Aside used for this GOAT no longer counts. If GOAT's entry in Aside still has it, make a new one and put it there.",
   "providers.aside.goatTools.keyUnused": "Made {made}, not used yet",
   "providers.aside.goatTools.keyUsed": "Made {made}, last used {used}, ends {ends}",
   "providers.aside.goatTools.keyWaiting": "A key is waiting for Aside to use it. It ends at {time}. If you make a new key, this one ends now.",

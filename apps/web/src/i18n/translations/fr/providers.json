@@ -73,7 +73,7 @@
   "providers.aside.goatTools.keyInUse": "Aside a utilisé la clé de ce compte pour ce GOAT. Si l'agent n'a toujours pas les outils GOAT, l'entrée se trouve peut-être dans un autre compte Aside.",
   "providers.aside.goatTools.keyNoAccount": "Clé sans compte Aside",
   "providers.aside.goatTools.keyOther": "Clé pour le compte Aside {account}",
-  "providers.aside.goatTools.keyRefused": "L'entrée de GOAT dans Aside contient une clé qui n'est plus valable. Créez-en une nouvelle et mettez-la dans cette entrée.",
+  "providers.aside.goatTools.keyRefused": "La clé qu'Aside utilisait pour ce GOAT n'est plus valable. Si elle est encore dans l'entrée de GOAT dans Aside, créez-en une nouvelle et mettez-la à cet endroit.",
   "providers.aside.goatTools.keyUnused": "Créée le {made}, pas encore utilisée",
   "providers.aside.goatTools.keyUsed": "Créée le {made}, dernière utilisation le {used}, expire le {ends}",
   "providers.aside.goatTools.keyWaiting": "Une clé attend qu'Aside l'utilise. Elle expire à {time}. Si vous en créez une nouvelle, celle-ci expire aussitôt.",

@@ -73,7 +73,7 @@
   "providers.aside.goatTools.keyInUse": "Aside はこのアカウントの GOAT 用キーを使用しました。エージェントにまだ GOAT ツールがない場合、項目が別の Aside アカウントにある可能性があります。",
   "providers.aside.goatTools.keyNoAccount": "Aside アカウントのないキー",
   "providers.aside.goatTools.keyOther": "Aside アカウント {account} 用のキー",
-  "providers.aside.goatTools.keyRefused": "Aside にある GOAT の項目のキーは無効になっています。新しいキーを作成して、その項目に入れてください。",
+  "providers.aside.goatTools.keyRefused": "Aside がこの GOAT に使っていたキーは無効になっています。Aside にある GOAT の項目にまだそのキーがある場合は、新しいキーを作成してそこに入れてください。",
   "providers.aside.goatTools.keyUnused": "{made} に作成、未使用",
   "providers.aside.goatTools.keyUsed": "{made} に作成、最終使用 {used}、期限 {ends}",
   "providers.aside.goatTools.keyWaiting": "Aside がまだ使っていないキーがあります。{time} に無効になります。新しいキーを作成すると、このキーはすぐに無効になります。",

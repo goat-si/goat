@@ -347,12 +347,16 @@ async fn page_keys(
     let others = others.iter().filter(|other| *other != instance_id);
     let others = futures_util::future::join_all(others.map(async |other| {
         let resolved = resolve_aside_instance(&state.data_dir, other).ok()?;
-        key_account(&to_aside_config(&resolved), other).await
+        let cfg = to_aside_config(&resolved);
+        match cfg.active_token() {
+            Some(_) => key_account(&cfg, other).await.map(|account| account.id),
+            None => goat_tools::account_id(&cfg).await,
+        }
     }));
     let others = others.await;
     keys.retain(|key| {
         let of = |id: &str| key.account.as_deref() == Some(id);
-        account.is_some_and(of) || !others.iter().flatten().any(|other| of(&other.id))
+        account.is_some_and(of) || !others.iter().flatten().any(|other| of(other))
     });
     keys
 }

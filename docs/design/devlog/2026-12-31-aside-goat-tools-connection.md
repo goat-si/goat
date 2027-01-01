@@ -57,6 +57,9 @@ Baseline `31e4a6814f`, CLI 2.26.1224.1830 on macOS.
    - Entries GOAT did not make are never changed.
    - When the person leaves the page, it forgets the key and the host keeps it. Back on the page, a key that Aside has not used yet is named
      first with the time it ends, and a new one is the second choice, as it ends the waiting one. The host never sends a key again.
+   - After a revoke Aside still lists the entry, so Settings offers a new key at once. An entry may also have a key made by hand. So the text
+     says that only if the entry still has the revoked key it needs a new one, and when GOAT has no key of its own for a listed entry,
+     Details offers one without calling the entry broken. The page says "connected" after a press only once the new key was used.
    - Details lists the keys of the account, and those of an account that no other provider in Settings has, with
      their dates, and can revoke one after a question. Only this ends a key in use. Another machine gets no list.
    - 14 days before the key in use ends, Settings offers a new one. The old one works until Aside signs in with the new one, and is

@@ -29,7 +29,7 @@ export interface AsideGoatTools {
 export const GOAT_TOOLS_UNKNOWN: AsideGoatTools = { state: null, address: null, canShow: false, account: null, keys: [], made: null, step: null };
 
 /** When the unused key of this account ends that the page cannot show any more, as the person left the page meanwhile. */
-export function waitingAsideKey({ state, made, keys }: AsideGoatTools): { readonly id: string; readonly endsAt: Date } | null {
-  const key = made || state === "connected" ? undefined : keys.find(({ isOwn, lastUsedAt }) => isOwn && !lastUsedAt);
+export function waitingAsideKey({ made, keys }: AsideGoatTools): { readonly id: string; readonly endsAt: Date } | null {
+  const key = made ? undefined : keys.find(({ isOwn, lastUsedAt }) => isOwn && !lastUsedAt);
   return key ? { id: key.id, endsAt: new Date(Date.parse(key.createdAt) + KEY_MS) } : null;
 }
