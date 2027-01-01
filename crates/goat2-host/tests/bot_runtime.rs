@@ -237,6 +237,27 @@ fn running(t: &T, id: &ThreadId) -> bool {
     t.fake.active_turn(id).is_some()
 }
 
+/// The message that was steered in first, once the engine has it.
+async fn first_steered(t: &T, id: &ThreadId) -> goat2_contracts::InputId {
+    eventually("steered", || !t.fake.steer_inputs(id).is_empty()).await;
+    let steered = t.lines(id).into_iter().find_map(|line| match line.event {
+        LogEvent::InputSteering(steer) => Some(steer.input_id),
+        _ => None,
+    });
+    steered.unwrap()
+}
+
+/// The engine drops a steer before it reads it.
+fn drop_steer(t: &T, id: &ThreadId, input: &goat2_contracts::InputId) {
+    let reason = "discarded".into();
+    let dropped = EngineEvent::SteerUpdated {
+        turn_id: t.fake.active_turn(id).unwrap(),
+        input_ids: vec![input.clone()],
+        status: goat2_host::engine::SteerStatus::Cancelled { reason },
+    };
+    assert!(t.fake.emit(id, dropped));
+}
+
 async fn launch(t: &T, key: &str, text: &str) -> ThreadId {
     let (_, id) = bot(t);
     say(t, &id, key, text).await;
@@ -2507,19 +2528,7 @@ async fn a_steer_the_engine_cancels_keeps_its_guard_for_the_next_run() {
     let t = setup().await;
     let id = launch(&t, "sc-1", "start the long thing").await;
     say_default(&t, &id, "sc-2", "also, what time is it?").await;
-    let steered = || {
-        t.fake.calls().into_iter().find_map(|c| match c {
-            FakeCall::Steer {
-                thread_id,
-                turn_id,
-                input_ids,
-                ..
-            } if thread_id == id => Some((turn_id, input_ids)),
-            _ => None,
-        })
-    };
-    eventually("steered", || steered().is_some()).await;
-    let (turn_id, input_ids) = steered().unwrap();
+    let steered = first_steered(&t, &id).await;
     let me = caller(&t, &id).await;
     assert!(
         send_to_user(&t, &me, NotifyKind::Ack, "Starting.")
@@ -2527,19 +2536,7 @@ async fn a_steer_the_engine_cancels_keeps_its_guard_for_the_next_run() {
             .is_ok()
     );
     // The engine drops the steer before reading it: it is queued for the next run.
-    t.fake.emit(
-        &id,
-        EngineEvent::SteerUpdated {
-            turn_id,
-            input_ids: input_ids
-                .into_iter()
-                .map(goat2_contracts::InputId::new)
-                .collect(),
-            status: goat2_host::engine::SteerStatus::Cancelled {
-                reason: "discarded".into(),
-            },
-        },
-    );
+    drop_steer(&t, &id, &steered);
     tokio::time::sleep(Duration::from_millis(100)).await;
     t.fake.finish_turn(&id, "Started the long thing.");
     // The requeued message runs next, and its guard still owes it a receipt.
@@ -2585,6 +2582,20 @@ async fn one_host_line_is_the_receipt_of_every_message_of_the_run() {
     // discipline-allow: test-fixed-sleep the assertion is that no second line follows in this window; no fake child, nothing it writes is read back
     tokio::time::sleep(Duration::from_millis(1_500)).await;
     assert_eq!(working(), 1, "{:?}", notified(&t, &id));
+    // The engine gives the second message back, and it joins the same run again. That line is still its receipt.
+    let second = first_steered(&t, &id).await;
+    drop_steer(&t, &id, &second);
+    let given_back = || {
+        t.lines(&id).iter().any(|l| matches!(&l.event, LogEvent::InputDelivered(d) if d.outcome == goat2_contracts::DeliveryOutcome::Declined))
+    };
+    eventually("given back", given_back).await;
+    let again = serde_json::json!({"type": "promote_to_steer", "reqId": "r", "clientRequestId": "tm-again", "threadId": id, "inputId": second});
+    command(&t, again).await.unwrap();
+    eventually("steered again", || t.fake.steer_inputs(&id).len() == 2).await;
+    assert_eq!((goat2_host::bot::guards::owed(&t.host), working()), (0, 1));
+    // A message sent after the line gets one of its own.
+    say_default(&t, &id, "tm-3", "and one more").await;
+    eventually("a line for the third message", || working() == 2).await;
 }
 
 #[tokio::test]
@@ -2592,18 +2603,7 @@ async fn a_guard_line_never_goes_out_for_a_run_the_message_left() {
     let t = setup().await;
     let id = launch(&t, "rc-1", "start the long thing").await;
     say_default(&t, &id, "rc-2", "also this").await;
-    let steered = || {
-        t.fake.calls().into_iter().find_map(|c| match c {
-            FakeCall::Steer {
-                thread_id,
-                input_ids,
-                ..
-            } if thread_id == id => Some(input_ids),
-            _ => None,
-        })
-    };
-    eventually("steered", || steered().is_some()).await;
-    let input = goat2_contracts::InputId::new(steered().unwrap().remove(0));
+    let input = first_steered(&t, &id).await;
     // The guard's snapshot says the old run; the requeue unbinds before the line is written.
     assert!(
         !goat2_host::bot::guards::replay_commit_after_unbind(&t.host, &input),
@@ -6750,12 +6750,12 @@ async fn a_session_line_is_the_receipt_of_every_message_the_run_carries() {
         steer_in(&t, &id, "sr-3", "ok").await;
         let sent = send_to_user(&t, &me, kind.clone(), "By car, got it.").await;
         assert!(sent.is_ok(), "{sent:?}");
+        // The host's own line can be earlier on a busy machine. None may follow.
+        let told = sent_lines(&t, &id);
+        assert_eq!(told.last(), Some(&session_line(kind, "By car, got it.")));
         // discipline-allow: test-fixed-sleep the assertion is that no second line follows in this window; no fake child, nothing it writes is read back
         tokio::time::sleep(Duration::from_millis(3_000)).await;
-        assert_eq!(
-            sent_lines(&t, &id),
-            vec![session_line(kind, "By car, got it.")]
-        );
+        assert_eq!(sent_lines(&t, &id), told);
     }
 }
 

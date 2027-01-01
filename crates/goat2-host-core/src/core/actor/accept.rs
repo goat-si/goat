@@ -431,7 +431,7 @@ impl Actor {
             policy::push_accepted_events(&mut events, card, automatic, accepted.clone());
             events
         };
-        if let Some(boundary) = &input.target_boundary {
+        let seq = if let Some(boundary) = &input.target_boundary {
             let order = self.host.publish_order(&self.id);
             let _ordered =
                 goat2_thread_store::lock_off_async_workers(&order).expect("publish order");
@@ -529,6 +529,7 @@ impl Actor {
                     "checked input admission returned inconsistent metadata",
                 );
             }
+            policy::input_seq(&appended)
         } else {
             if accepted.kind == Some(InputKind::MergeBack) {
                 return err_refusal(
@@ -590,17 +591,19 @@ impl Actor {
                 let turn_id = run.turn_id.clone();
                 self.release_held_reply(&turn_id).await;
             }
-            self.write_accepted_async(
-                &pre,
-                &accepted,
-                automatic,
-                title_candidate,
-                runtime_mode_ceiling.as_ref(),
-                on_refused,
-            )
-            .await?;
+            let seq = self
+                .write_accepted_async(
+                    &pre,
+                    &accepted,
+                    automatic,
+                    title_candidate,
+                    runtime_mode_ceiling.as_ref(),
+                    on_refused,
+                )
+                .await?;
             crate::send_trace::mark("write_accepted_done");
-        }
+            seq
+        };
         // Install before steering: the engine may send a result before steer() answers.
         if card.kind == ThreadKind::Bot
             && let Some((outcome, title)) = child_report
@@ -620,7 +623,7 @@ impl Actor {
         // A person's new message supersedes an open usage limit when its run starts: until then the
         // hold picks it before any host work, and begin_run withdraws the limit with run.started.
         self.starts_admitted |= starts_run;
-        crate::bot::input_accepted(&self.host, &card, &input_id, &input.from, &input.text);
+        crate::bot::input_accepted(&self.host, &card, &input_id, seq, &input.from, &input.text);
         if card.kind == ThreadKind::Bot
             && person
             && matches!(mode, InputMode::Steer | InputMode::Followup)
