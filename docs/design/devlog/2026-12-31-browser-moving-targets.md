@@ -18,7 +18,7 @@ something else by the time the mouse was pressed. Base: `bccea66027`.
   Animations that a page starts later, or starts again, are looked at 20 ms ahead.
 - While waiting helps, a target whose middle is beside the window is waited for too, unless it is in something that
   scrolls sideways.
-- After a wait the target has to stay for 100 ms before the click goes out, unless it moves for ever. A page often starts the next move a frame or
+- After a wait the target has to stay for 100 ms before the click goes out, unless nothing that ends moved it. A page often starts the next move a frame or
   two after the last one.
 - When the target would leave its place, the script looks again on every frame until it stays. A click with `timeoutMs`
   waits until that is used up, others about three seconds at most and at most half of the time that is left. Then the
@@ -34,11 +34,12 @@ something else by the time the mouse was pressed. Base: `bccea66027`.
 - An input by role selector that waited is refused the same way when the control itself or its label says something
   else. The rest of the page does not count, because such a selector has no check of the page before the input either. A
   CSS selector names no words and compares nothing.
-- The script reads what each node says when the wait begins and again at its end. A node that says something else counts,
-  and so do nodes that went when others with other words or another order came. A node that moved, one that came and went,
-  scripts, styles and the title do not count. What only came or only went is a page that loads. Outside the control a text
-  of 20 characters or more may go on, and a time like "12:04:31" or "4:31" may go on by what passed and 1.5 seconds, 4.5
-  at most. A control that got another parent is refused too.
+- The script reads what each element says itself when the wait begins and again at its end. An element that stayed and
+  says something else counts. Those that came or went are compared by the innermost box around them that stayed, and
+  count when words went there and others came. So a list whose rows are filled again with one more at the top counts,
+  and one that only got longer or shorter does not. Scripts, styles and the title never do. Outside the control a text of
+  20 characters or more may go on, and a time like "12:04:31" may go on by what passed and 1.5 seconds. A control that
+  got another parent is refused too.
 - A click that waits for a layer to leave compares nothing, as before. It stays bound to its element and document.
 - The documents of the page and of the frame are compared when the target has its point. When one is another, the input
   is refused as `stale_reference`, or its outcome is unknown when something was sent before. When a page leaves during the
@@ -70,6 +71,9 @@ something else by the time the mouse was pressed. Base: `bccea66027`.
   of changes, which missed some and took others for new. Comparing two readings replaced that.
 - `446bf947bf` set a transition ahead past its end. Chrome takes it for over then, and when the page started its next
   one at once, that one never ran. It stops 1 ms before the end now. It also compared the whole page for role selectors.
+- `87467b9e43` left out the 100 ms of calm when the target also had an endless animation, such as a pulse. It compared
+  all words of the page in one row, so a list that moved down by one looked the same. It took "10:01" for a tick of
+  "10:00" and left out a closed shadow root around the target.
 
 Each of these came from a review that ran pages on the base and on the change.
 
@@ -119,13 +123,14 @@ Each of these came from a review that ran pages on the base and on the change.
   elements inside may start and report `transitionrun`.
 - A CSS selector names the element it found first. When the page draws that again during the wait, the input is refused
   as `field_mismatch`, with `timeoutMs` after that time.
-- Two rows of the same page that exchange only their controls, each with its own box, are noticed by the parent of the
-  control alone.
 - Text shorter than 20 characters that grows is taken for other text.
 - A target carried by an animation that runs longer than three seconds, such as a toast that slides in, stays and slides
   out in one, is only looked at 20 ms ahead. That is about as before.
 - A click can come later than before though it would have hit then, when its target moves on within the next 100 ms. It
   waits for the end of the animation, three seconds at most.
+- A role selector whose control counts, as from "Resend (30)" to "Resend (29)", is refused though its name still fits.
+- A target that a script moves again and again with less than 100 ms between is refused when each move ends.
+- For a target in a frame of another site only the words of that frame count.
 - A role selector does not notice that the row around its control says something else, and neither did it before.
 - A click or a typed text makes one more call to the page, two in a frame of another site and three in a closed shadow
   root.

@@ -1371,7 +1371,7 @@ const MOVING: &str = r#"<!doctype html><body style="margin:0;height:4000px"><sty
 button, a { position: absolute; left: 300px } #drawer.open { animation: slide 1s linear } #drawer button { width: 10px; padding: 0 }
 #jumps { top: 100px; left: 0; animation: jump 150ms linear infinite alternate }
 #pulses { top: 200px; animation: pulse 300ms infinite alternate } #flat { top: 300px; width: 90px; animation: rise 20s }
-.open ~ #toasts { top: 400px; animation: toast 6s } #pushed.open { animation: push 600ms cubic-bezier(.4,0,.2,1) both } #pushed button { width: 24px; padding: 0 } #streams { top: 0; left: 600px; width: 200px; transition: height .3s }
+.open ~ #toasts { top: 400px; animation: toast 6s } #pushed.open { animation: push 600ms cubic-bezier(.4,0,.2,1) both } #p4 { animation: pulse 300ms infinite alternate } #pushed button { width: 24px; padding: 0 } #streams { top: 0; left: 600px; width: 200px; transition: height .3s }
 </style>
 <p id="end"></p><div id="drawer"></div><div id="pushed"></div><button id="jumps">Jumps</button><button id="pulses">Pulses</button><button id="toasts">Undo</button><button id="meters" style="top:600px">Stop</button>
 <a id="flat"><i style="position:absolute;width:90px;height:40px;background:#ccc"></i></a>
@@ -1413,10 +1413,11 @@ async fn a_moving_target_is_clicked_where_it_stops_or_not_at_all() {
 }
 
 /// Rows in a list, the first under a layer. The page behind ?next has no layer.
-const COVERED_ROWS: &str = r#"<!doctype html><body><div id="list"><div><b>Ann</b> <button id="ann">Drop</button><span id="host"></span></div></div>
+const COVERED_ROWS: &str = r#"<!doctype html><body><div id="list"><div><b>Ann</b> <button id="ann">Drop</button><span id="host"></span></div><div><b>Bob</b> <button>Drop</button></div></div>
 <form><input name="parentNode" hidden><input name="getAttribute" hidden><input name="nodeType" hidden></form><p id="out">log:</p><div id="cover" style="position:fixed;inset:0;background:#ccc"></div><script>if (location.search) cover.remove();
 onclick = (e) => { out.textContent += ' ' + e.target.closest('div').firstChild.textContent; };
 host.attachShadow({ mode: 'open' }).innerHTML = '<u>Lee</u>';
+const fill = (...names) => names.forEach((name, i) => { if (!list.children[i]) list.append(list.children[0].cloneNode(true)); list.children[i].querySelector('b').textContent = name; });
 const then = (change) => { out.animate([], 700).onfinish = change; };
 const slide = (ms = 1500) => { cover.remove(); list.animate([{ translate: '-9000px' }, {}], ms); };
 // The layer leaves once the page was scrolled to the button, which then slides in for longer than one try waits.
@@ -1430,8 +1431,8 @@ const lower = () => { list.style.marginTop = '3000px'; cover.style.pointerEvents
 #[tokio::test]
 async fn a_waiting_click_reaches_its_target_and_by_ref_no_other_content_or_document() {
     let Some(port) = port_or_skip() else { return };
-    let drop = || selector(r#"role=button[name="Drop"]"#);
-    let renamed = "slide(); then(() => { list.querySelector('b').textContent = 'Eve' })";
+    let drop = || selector(r#"role=button[name="Drop"] >> nth=0"#);
+    let renamed = "slide(); then(() => fill('Eve', 'Ann', 'Bob'))";
     let inside = "slide(); then(() => { host.shadowRoot.firstChild.textContent = 'Kim' })";
     let added = "then(() => { slide(); then(() => { list.append('More', list.firstChild); const s = document.createElement('style'); document.body.append(s); s.append('b {}'); s.remove(); }) })";
     let kept = "slide(); then(() => { ann.textContent = 'Keep' })";

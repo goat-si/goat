@@ -50,70 +50,91 @@
   var typeOf = native(Node.prototype, "nodeType");
   var nameOf = native(Node.prototype, "nodeName");
   var LABELS = ["alt", "aria-label", "href", "placeholder", "title"];
-  // What each node of the page says, in order, through open shadow roots and frames of the same origin.
-  function readWords(root, words) {
+  // What each element says itself, in order, through open shadow roots and frames of the same origin. holder is what is
+  // around root.
+  function readWords(root, holder, words) {
     var walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, function (node) {
-      return /^(?:SCRIPT|STYLE|LINK|META|TITLE|NOSCRIPT|TEMPLATE)$/.test(nameOf(node)) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+      return /^(?:SCRIPT|STYLE|LINK|META|TITLE|NOSCRIPT|TEMPLATE)$/i.test(nameOf(node)) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
     });
     for (var node = root; node; node = walker.nextNode()) {
-      var said = node.data;
-      if (typeOf(node) === 1) {
-        // What is written in a field is no name of it.
-        var hasValue = nameOf(node) === "INPUT" && /^(?:button|submit|reset)$/.test(node.type) ||
-          args.pinned === "page" && /^(?:INPUT|TEXTAREA|SELECT)$/.test(nameOf(node));
-        var value = hasValue ? node.value : "";
-        said = LABELS.map(function (name) { return getAttribute.call(node, name) || ""; }).concat(value).join(" ");
-        if (shadowOf(node)) readWords(shadowOf(node), words);
-        if (nameOf(node) === "IFRAME" && node.contentDocument) readWords(node.contentDocument, words);
-      }
-      said = (typeof said === "string" ? said : "").replace(/\s+/g, " ").trim();
-      if (said) words.set(node, said);
+      var parent = parentOf(node) || holder;
+      if (typeOf(node) === 3 && words.has(parent)) words.get(parent).said += node.data;
+      if (typeOf(node) !== 1) continue;
+      // What is written in a field is no name of it.
+      var hasValue = nameOf(node) === "INPUT" && /^(?:button|submit|reset)$/.test(node.type) ||
+        args.pinned === "page" && /^(?:INPUT|TEXTAREA|SELECT)$/.test(nameOf(node));
+      var labels = LABELS.map(function (name) { return getAttribute.call(node, name) || ""; });
+      words.set(node, { parent: parent, said: labels.concat(hasValue ? node.value : "", "").join(" ") });
+      if (shadowOf(node)) readWords(shadowOf(node), node, words);
+      if (nameOf(node) === "IFRAME" && node.contentDocument) readWords(node.contentDocument, node, words);
     }
-    return words;
   }
   // The words of the page, or of the target and its labels, which are what a role selector names.
   function wordsNow() {
     var words = new Map();
-    if (args.pinned === "page") return readWords(document, words);
-    var ids = (getAttribute.call(el, "aria-labelledby") || "").split(/\s+/);
-    var labels = ids.map(function (id) { return id && el.ownerDocument.getElementById(id); });
-    [el].concat(labels, Array.from(el.labels || [])).forEach(function (one) { if (one) readWords(one, words); });
+    if (args.pinned === "page") {
+      readWords(document, null, words);
+      // A closed shadow root around the target is reached from the inside only.
+      around.forEach(function (one) {
+        var root = Node.prototype.getRootNode.call(one);
+        if (!words.has(one)) readWords(root, root.host || null, words);
+      });
+    } else {
+      var root = Node.prototype.getRootNode.call(el);
+      var ids = (getAttribute.call(el, "aria-labelledby") || "").split(/\s+/);
+      var labels = ids.map(function (id) { return id && root.getElementById(id); });
+      [el].concat(labels, Array.from(el.labels || [])).forEach(function (one) { if (one) readWords(one, null, words); });
+    }
+    words.forEach(function (one) { one.said = one.said.replace(/\s+/g, " ").trim(); });
     return words;
   }
-  var TIME = /\b(?:(\d{1,2}):)?(\d{1,2}):(\d\d)\b/g;
+  var TIME = /\b(\d{1,2}):(\d\d):(\d\d)\b/g;
   function secondsIn(text) {
-    return Array.from(text.matchAll(TIME), function (time) { return (time[1] || 0) * 3600 + time[2] * 60 + Number(time[3]); });
+    return Array.from(text.matchAll(TIME), function (time) { return time[1] * 3600 + time[2] * 60 + Number(time[3]); });
   }
-  // Whether a node still says the same. Outside the target a time may go on by what passed, and a longer text that goes
-  // on is one that is still being written.
+  // Whether an element still says the same. Outside the target a time may go on by what passed, and a longer text that
+  // goes on is one that is still being written.
   function isSame(was, is, node) {
     if (was === is) return true;
     if (Node.prototype.contains.call(el, node)) return false;
     var times = secondsIn(is);
-    // Five minutes more on a clock without seconds look like five seconds.
-    var passed = Math.min((performance.now() - began) / 1000 + 1.5, 4.5);
+    var passed = (performance.now() - began) / 1000 + 1.5;
     return (was.length >= 20 && is.startsWith(was)) || (was.replace(TIME, "") === is.replace(TIME, "") &&
       secondsIn(was).every(function (time, i) { return Math.abs(time - times[i]) <= passed; }));
   }
-  // Whether words of the page went and others came. What only came or only went is a page that loads.
+  // Whether few are all in many, in the same order.
+  function isWithin(few, many, isEqual) {
+    var found = 0;
+    many.forEach(function (one) { if (found < few.length && isEqual(few[found], one)) found += 1; });
+    return found === few.length;
+  }
+  // Whether words of the page gave way to others in the same place. What only came or only went there is a page that loads.
   function gaveWay(before) {
     var after = wordsNow();
-    var lost = [];
-    var got = [];
+    var places = new Map();
+    // Elements that came or went belong to the innermost one around them that stayed.
+    function placeOf(node, words) {
+      while (node && !(before.has(node) && after.has(node))) node = words.has(node) ? words.get(node).parent : null;
+      if (!places.has(node)) places.set(node, { lost: [], got: [] });
+      return places.get(node);
+    }
     var isReplaced = false;
     before.forEach(function (was, node) {
-      if (!after.has(node)) lost.push(was);
-      else if (!isSame(was, after.get(node), node)) isReplaced = true;
+      var is = after.get(node);
+      if (is && is.parent === was.parent && was.said && is.said) isReplaced = isReplaced || !isSame(was.said, is.said, node);
+      else if (was.said) placeOf(is && is.parent === was.parent ? node : was.parent, before).lost.push(was.said);
     });
-    after.forEach(function (is, node) { if (!before.has(node)) got.push([is, node]); });
-    // A list that is drawn again says the same in the same order, and may have got longer or shorter.
-    function isWithin(few, many, isEqual) {
-      var found = 0;
-      many.forEach(function (one) { if (found < few.length && isEqual(few[found], one)) found += 1; });
-      return found === few.length;
-    }
-    return isReplaced || !(isWithin(lost, got, function (was, is) { return isSame(was, is[0], is[1]); }) ||
-      isWithin(got, lost, function (is, was) { return isSame(was, is[0], is[1]); }));
+    after.forEach(function (is, node) {
+      var was = before.get(node);
+      var stayed = was && is.parent === was.parent;
+      if (is.said && !(stayed && was.said)) placeOf(stayed ? node : is.parent, after).got.push([is.said, node]);
+    });
+    places.forEach(function (place) {
+      var isPart = isWithin(place.lost, place.got, function (was, is) { return isSame(was, is[0], is[1]); }) ||
+        isWithin(place.got, place.lost, function (is, was) { return isSame(was, is[0], is[1]); });
+      isReplaced = isReplaced || !isPart;
+    });
+    return isReplaced;
   }
 
   function boxNow() {
@@ -175,6 +196,7 @@
   var pendingSince = new WeakMap();
   // A page may start the next move some frames after the last one, so after a wait the target has to stay for a while.
   var waited = false;
+  var hasNext = false;
   var calmSince = null;
   // A hidden page draws no frames, so nothing on it moves.
   while (!document.hidden) {
@@ -187,6 +209,7 @@
     endOf = endOf || new Map(moving.map(function (animation) { return [animation, now + timeLeft(animation)]; }));
     // Waiting helps for those that are there at first and end soon. A page may start others, or the same again, for ever.
     var ending = moving.filter(function (animation) { return now <= endOf.get(animation) + 50; });
+    hasNext = hasNext || moving.some(function (animation) { return timeLeft(animation) < Infinity; });
     var isOver = now >= until;
     var helps = !isOver && ending.some(function (animation) { return endOf.get(animation) <= began + Math.min(args.waitMs, 3000); });
     // The mouse is pressed some frames from now. A target that goes on for ever is hit as well as it can be.
@@ -200,9 +223,9 @@
     });
     if (!moving.length || (!endsNow && !isAside && stays(moving, ahead))) {
       if (calmSince === null) calmSince = now;
-      // One that never ends has no next move.
+      // One that never ends has no next move, unless another one ran with it.
       var isEndless = moving.length > 0 && moving.every(function (animation) { return timeLeft(animation) === Infinity; });
-      if (!waited || isEndless || now - calmSince >= 100) break;
+      if (!waited || (isEndless && !hasNext) || now - calmSince >= 100) break;
     } else {
       calmSince = null;
       waited = true;
