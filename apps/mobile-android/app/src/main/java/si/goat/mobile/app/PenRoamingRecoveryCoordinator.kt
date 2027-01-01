@@ -6,6 +6,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import si.goat.mobile.core.ffi.DirectCoreUtilityUniFfi
 import si.goat.mobile.core.ffi.LivePenHttp
 import si.goat.mobile.core.transport.NetworkConnectivityPolicy
@@ -31,6 +33,7 @@ internal class PenRoamingRecoveryCoordinator(
     private val shortBackgroundThresholdMs: Long = DEFAULT_SHORT_BACKGROUND_THRESHOLD_MS,
 ) {
     private val lock = Any()
+    private val effectMutex = Mutex()
     private var hasObservedNetwork: Boolean = false
     private var lastNetworkKey: String? = null
     private var lastCapabilitiesFingerprint: String? = null
@@ -38,6 +41,7 @@ internal class PenRoamingRecoveryCoordinator(
     private var networkLostSinceLastAvailable: Boolean = false
     private var reportedTotalLoss: Boolean = false
     private var backgroundEnteredAtMs: Long? = null
+    private var initialAvailableGeneration: Long = 0L
     private var pendingJob: Job? = null
     private var pendingGeneration: Long = 0L
     private var pendingNotifyNetworkAvailable: Boolean = false
@@ -45,14 +49,14 @@ internal class PenRoamingRecoveryCoordinator(
     private var pendingLossGeneration: Long = 0L
 
     fun onAvailable(networkKey: String) {
-        val notifyInitial = synchronized(lock) {
+        val initialGeneration = synchronized(lock) {
             cancelPendingLossLocked()
             if (!hasObservedNetwork) {
                 hasObservedNetwork = true
                 lastNetworkKey = networkKey
                 networkLostSinceLastAvailable = false
                 reportedTotalLoss = false
-                true
+                ++initialAvailableGeneration
             } else {
                 val changed = networkKey != lastNetworkKey || networkLostSinceLastAvailable || reportedTotalLoss
                 lastNetworkKey = networkKey
@@ -63,11 +67,20 @@ internal class PenRoamingRecoveryCoordinator(
                     lastLinkFingerprint = null
                     scheduleRecoveryLocked(notifyNetworkAvailable = true)
                 }
-                false
+                null
             }
         }
-        if (notifyInitial) {
-            scope.launch(dispatcher) { runCatching { onNetworkAvailable(false) } }
+        if (initialGeneration != null) {
+            scope.launch(dispatcher) {
+                effectMutex.withLock {
+                    val shouldFire = synchronized(lock) {
+                        initialGeneration == initialAvailableGeneration &&
+                            !networkLostSinceLastAvailable &&
+                            !reportedTotalLoss
+                    }
+                    if (shouldFire) runCatching { onNetworkAvailable(false) }
+                }
+            }
         }
     }
 
@@ -75,6 +88,7 @@ internal class PenRoamingRecoveryCoordinator(
         synchronized(lock) {
             if (hasObservedNetwork && (lastNetworkKey == null || lastNetworkKey == networkKey)) {
                 networkLostSinceLastAvailable = true
+                initialAvailableGeneration += 1L
                 pendingJob?.cancel()
                 pendingJob = null
                 pendingGeneration += 1L
@@ -176,14 +190,13 @@ internal class PenRoamingRecoveryCoordinator(
     }
 
     fun onForegroundResume() {
-        val preserveHealthy = synchronized(lock) {
+        synchronized(lock) {
             val enteredAt = backgroundEnteredAtMs
             backgroundEnteredAtMs = null
             val isBriefBackground = enteredAt == null || (clockMs() - enteredAt).coerceAtLeast(0L) < shortBackgroundThresholdMs
-            isBriefBackground && !networkLostSinceLastAvailable && !reportedTotalLoss && !pendingNotifyNetworkAvailable && hasHealthyConnections()
-        }
-        if (preserveHealthy) return
-        synchronized(lock) {
+            val preserveHealthy = isBriefBackground && !networkLostSinceLastAvailable &&
+                !reportedTotalLoss && !pendingNotifyNetworkAvailable && hasHealthyConnections()
+            if (preserveHealthy) return
             scheduleRecoveryLocked(notifyNetworkAvailable = false)
         }
     }
@@ -199,15 +212,20 @@ internal class PenRoamingRecoveryCoordinator(
         val generation = ++pendingLossGeneration
         pendingLossJob = scope.launch(dispatcher) {
             if (lossConfirmDelayMs > 0L) delay(lossConfirmDelayMs)
-            val shouldFire = synchronized(lock) {
-                if (generation != pendingLossGeneration || !networkLostSinceLastAvailable || reportedTotalLoss) {
-                    return@launch
+            // Serialize loss/recovery side effects and re-validate generation inside effectMutex
+            // so a delayed onNetworkLost cannot run after or overwrite a newer onAvailable recovery.
+            effectMutex.withLock {
+                val shouldFire = synchronized(lock) {
+                    if (generation != pendingLossGeneration || !networkLostSinceLastAvailable || reportedTotalLoss) {
+                        false
+                    } else {
+                        pendingLossJob = null
+                        reportedTotalLoss = true
+                        true
+                    }
                 }
-                pendingLossJob = null
-                reportedTotalLoss = true
-                true
+                if (shouldFire) runCatching { onNetworkLost() }
             }
-            if (shouldFire) runCatching { onNetworkLost() }
         }
     }
 
@@ -217,18 +235,23 @@ internal class PenRoamingRecoveryCoordinator(
         pendingJob?.cancel()
         pendingJob = scope.launch(dispatcher) {
             if (debounceMs > 0L) delay(debounceMs)
-            val shouldNotify = synchronized(lock) {
-                if (generation != pendingGeneration) return@launch
-                val notify = pendingNotifyNetworkAvailable
-                pendingNotifyNetworkAvailable = false
-                pendingJob = null
-                notify
-            }
-            runCatching { onForgetPaths() }
-            runCatching { onRetireTunnels() }
-            if (shouldNotify) {
-                runCatching { onEvictHttpPools() }
-                runCatching { onNetworkAvailable(true) }
+            effectMutex.withLock {
+                val shouldNotify = synchronized(lock) {
+                    if (generation != pendingGeneration) {
+                        null
+                    } else {
+                        val notify = pendingNotifyNetworkAvailable
+                        pendingNotifyNetworkAvailable = false
+                        pendingJob = null
+                        notify
+                    }
+                } ?: return@withLock
+                runCatching { onForgetPaths() }
+                runCatching { onRetireTunnels() }
+                if (shouldNotify) {
+                    runCatching { onEvictHttpPools() }
+                    runCatching { onNetworkAvailable(true) }
+                }
             }
         }
     }

@@ -2,9 +2,15 @@
 // discipline-allow: test-bloat-ratio production files live under src/main/java/si/goat/mobile/{app,core/transport,core/rpc}/ (separate tree from src/test/)
 package si.goat.mobile.core.transport
 
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -13,6 +19,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlin.coroutines.CoroutineContext
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -30,6 +37,10 @@ import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.detail.ThreadOpenStore
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -348,5 +359,108 @@ class Wave2B3MobileWakeRoamingTest {
         runCurrent()
         assertEquals("Long background (>=30s) must trigger tunnel recovery on foreground resume", 2, forgetCalls.get())
         assertEquals(2, retireCalls.get())
+    }
+
+    @Test
+    fun concurrentLossConfirmationCannotOverrideNewerOnAvailableRecovery() = phone { p ->
+        p.connect()
+        val executor = Executors.newFixedThreadPool(2)
+        val ioDispatcher = executor.asCoroutineDispatcher()
+        val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+        val initialReady = CountDownLatch(1)
+        val lossEntered = CountDownLatch(1)
+        val allowLossToFinish = CountDownLatch(1)
+        val recoveryCompleted = CountDownLatch(1)
+        val events = CopyOnWriteArrayList<String>()
+        try {
+            val coordinator = PenRoamingRecoveryCoordinator(
+                scope = ioScope,
+                dispatcher = ioDispatcher,
+                debounceMs = 0L,
+                lossConfirmDelayMs = 0L,
+                onForgetPaths = { true },
+                onRetireTunnels = { 0 },
+                onEvictHttpPools = {},
+                onNetworkAvailable = { isPathChange ->
+                    p.client.onNetworkAvailable(isPathChange)
+                    events.add("available:$isPathChange")
+                    if (isPathChange) recoveryCompleted.countDown() else initialReady.countDown()
+                },
+                onNetworkLost = {
+                    lossEntered.countDown()
+                    allowLossToFinish.await(5, TimeUnit.SECONDS)
+                    p.client.onNetworkLost()
+                    events.add("lost")
+                },
+                hasHealthyConnections = { p.client.hasHealthyForegroundConnections() },
+            )
+            coordinator.onAvailable("net-1")
+            assertTrue("Initial onAvailable must complete", initialReady.await(5, TimeUnit.SECONDS))
+
+            // Loss confirmation starts concurrently with onAvailable("net-2"); the loss callback is
+            // delayed until we release it. Serialization must prevent recovery from racing ahead and
+            // getting overwritten by the delayed onNetworkLost().
+            coordinator.onLost("net-1")
+            assertTrue("Loss callback must begin execution", lossEntered.await(5, TimeUnit.SECONDS))
+
+            coordinator.onAvailable("net-2")
+            val recoveryRanConcurrently = recoveryCompleted.await(100, TimeUnit.MILLISECONDS)
+            allowLossToFinish.countDown()
+            assertTrue("Recovery must finish after serialized loss completes", recoveryCompleted.await(5, TimeUnit.SECONDS))
+            runCurrent()
+
+            assertFalse("Recovery must wait for in-flight onNetworkLost instead of racing concurrently", recoveryRanConcurrently)
+            assertFalse(
+                "Delayed onNetworkLost must NOT leave networkOffline=true after newer onAvailable recovery",
+                p.client.runtime.reconnect.isNetworkOffline(),
+            )
+            assertEquals("Newer recovery must execute last", "available:true", events.last())
+            assertTrue("Newer recovery must start a fresh dial", p.dials() >= 2)
+        } finally {
+            allowLossToFinish.countDown()
+            ioScope.cancel()
+            ioDispatcher.close()
+            executor.shutdownNow()
+        }
+
+        // Also verify a loss task delayed in the dispatcher queue until AFTER a newer onAvailable
+        // recovery completes re-validates generation inside the serialized section and never fires.
+        val queued = ArrayDeque<Runnable>()
+        val manualDispatcher = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                queued.addLast(block)
+            }
+        }
+        val manualScope = CoroutineScope(SupervisorJob() + manualDispatcher)
+        val staleLostCalls = AtomicInteger(0)
+        val manualAvailableCalls = AtomicInteger(0)
+        try {
+            val coordinator = PenRoamingRecoveryCoordinator(
+                scope = manualScope,
+                dispatcher = manualDispatcher,
+                debounceMs = 0L,
+                lossConfirmDelayMs = 0L,
+                onForgetPaths = { true },
+                onRetireTunnels = { 0 },
+                onEvictHttpPools = {},
+                onNetworkAvailable = { manualAvailableCalls.incrementAndGet() },
+                onNetworkLost = { staleLostCalls.incrementAndGet() },
+            )
+            coordinator.onAvailable("net-a")
+            while (queued.isNotEmpty()) queued.removeFirst().run()
+            assertEquals(1, manualAvailableCalls.get())
+
+            coordinator.onLost("net-a")
+            val delayedLossTask = queued.removeFirst()
+            coordinator.onAvailable("net-b")
+            while (queued.isNotEmpty()) queued.removeFirst().run()
+            assertEquals(2, manualAvailableCalls.get())
+
+            // Delayed loss runnable executes AFTER recovery already completed -> must be ignored.
+            delayedLossTask.run()
+            assertEquals("Stale delayed loss runnable must never invoke onNetworkLost after recovery", 0, staleLostCalls.get())
+        } finally {
+            manualScope.cancel()
+        }
     }
 }
