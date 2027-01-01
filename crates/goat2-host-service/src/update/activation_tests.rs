@@ -502,7 +502,7 @@ fn gc_keeps_the_newest_and_everything_still_named_and_sweeps_stale_staging() {
     );
     let running = versions.join("v3/goat2-host");
     let protected = Protected::gather(&versions, &p.bin, None, &[&running], &[unit]);
-    let removed = collect_garbage(&versions, &protected, KEEP_NEWEST, SystemTime::now());
+    let removed = collect_garbage(&versions, &protected, KEEP_NEWEST, SystemTime::now()).removed;
     let mut names: Vec<String> = removed
         .iter()
         .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
