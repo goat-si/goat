@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio one end-to-end test for chrome_live.rs, attached.rs, ops_live/attached.rs and ops_screenshot_live.rs
 //! The live view of a tab in the person's own Chrome, from the hub through the real broker to a scripted extension.
 
 use super::*;
