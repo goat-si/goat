@@ -114,6 +114,7 @@
   "settings.storage.worktrees.refusal.notAWorktree": "Esta pasta não é mais um worktree.",
   "settings.storage.worktrees.refusal.projectFolder": "A pasta do projeto não pode ser removida.",
   "settings.storage.worktrees.refusal.unsavedWork": "Este worktree tem trabalho não salvo.",
+  "settings.storage.worktrees.remoteOnly": "As worktrees em {environment} só podem ser inspecionadas e removidas nessa máquina.",
   "settings.storage.worktrees.removalUnavailable": "A remoção de worktrees ainda não está disponível neste host.",
   "settings.storage.worktrees.restore": "Restaurar",
   "settings.storage.worktrees.snapshotRestored": "Restaurado {time}",
