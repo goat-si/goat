@@ -20,8 +20,13 @@ host therefore refused Done on a CAPTCHA every time (`crates/goat2-host-screen/s
   again.
 - The bar of a takeover stays after the page was replaced, until the person presses it. Within 3 seconds after typing in the new page (0.75
   after a click) the press ends the bar, and the agent has to claim the tab.
-- "Resume" on the card of a desktop app also hands back the browser tabs the person took over in that thread.
-- The type in `packages/contracts/src/ipc.ts` does not know `handedBack`. The web app uses its own type.
+
+## Follow-up
+
+- "Resume" on the card of a desktop app leaves the browser tabs the person took over in that thread with the person. Before, it handed
+  them back too. Such a tab has its own "Resume". "Stop" and "Take over" on a desktop card never take a browser tab.
+- The type in `packages/contracts/src/ipc.ts` knows `handedBack`.
+- The test of the preview cards covers it. It fails without the change.
 
 ## Proof
 

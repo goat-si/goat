@@ -208,7 +208,8 @@ export function usePreviewCardControls({
       // A remote hold never resumes the local host; a local emergency stop on top of the hold still resumes below.
       if (card.machine || !stopped) return;
     }
-    if (targetThreadId) {
+    // A browser tab the person took over has its own Resume.
+    if (targetThreadId && card?.kind !== "desktop") {
       for (const tabId of explicitTakeoverTabIdsForThread(targetThreadId)) {
         noteExplicitBrowserTakeover(targetThreadId, tabId, false);
         if (isRealRuntimeTabId(tabId)) {
