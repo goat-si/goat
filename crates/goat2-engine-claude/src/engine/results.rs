@@ -224,6 +224,32 @@ pub(super) fn result_outcome(
     let subtype = message.get("subtype").and_then(Value::as_str).unwrap_or("");
     let is_error = message.get("is_error").and_then(Value::as_bool) == Some(true);
     let status = message.get("api_error_status").and_then(Value::as_u64);
+    let all_texts = compaction_taxonomy::collect_result_texts(message);
+    if compaction_taxonomy::is_failed_auto_compaction_result(message) {
+        return TurnOutcome::Failed {
+            reason: compaction_taxonomy::AUTO_COMPACT_EXHAUSTED_MESSAGE.to_owned(),
+        };
+    }
+    if (is_error || subtype != "success")
+        && let Some(context_full) =
+            compaction_taxonomy::classify_gateway_context_full(status, &all_texts)
+    {
+        return TurnOutcome::Failed {
+            reason: context_full.message(),
+        };
+    }
+    let accepted_models = if is_error || subtype != "success" {
+        compaction_taxonomy::extract_accepted_models(&all_texts, Some(message))
+    } else {
+        Vec::new()
+    };
+    let accepted_guidance = compaction_taxonomy::format_accepted_models_guidance(&accepted_models);
+    let with_accepted = |reason: String| match &accepted_guidance {
+        Some(guidance) if !reason.to_ascii_lowercase().contains("accepted models:") => {
+            format!("{reason} {guidance}")
+        }
+        _ => reason,
+    };
     let errors: Vec<String> = message
         .get("errors")
         .and_then(Value::as_array)
@@ -247,10 +273,12 @@ pub(super) fn result_outcome(
             return TurnOutcome::Interrupted;
         }
         return TurnOutcome::Failed {
-            reason: listed
-                .or_else(|| terminal_error(terminal))
-                .unwrap_or_else(|| errors.join("\n"))
-                .if_empty(subtype),
+            reason: with_accepted(
+                listed
+                    .or_else(|| terminal_error(terminal))
+                    .unwrap_or_else(|| errors.join("\n"))
+                    .if_empty(subtype),
+            ),
         };
     }
     let structured = if status == Some(529) {
@@ -269,10 +297,12 @@ pub(super) fn result_outcome(
         .unwrap_or_default()
         .to_string();
     TurnOutcome::Failed {
-        reason: listed
-            .or(structured)
-            .unwrap_or(result_text)
-            .if_empty("Claude reported an error"),
+        reason: with_accepted(
+            listed
+                .or(structured)
+                .unwrap_or(result_text)
+                .if_empty("Claude reported an error"),
+        ),
     }
 }
 
@@ -309,6 +339,9 @@ pub(super) fn terminal_error(reason: Option<&str>) -> Option<String> {
             }
             "turn_setup_failed" => "Claude could not start the turn.",
             "blocking_limit" | "prompt_too_long" => CONTEXT_FULL,
+            "compaction_failed" | "auto_compaction_failed" | "auto_compact_failed" => {
+                compaction_taxonomy::AUTO_COMPACT_EXHAUSTED_MESSAGE
+            }
             "rapid_refill_breaker" => {
                 "Claude stopped: the context refilled too quickly after compaction."
             }
@@ -391,6 +424,10 @@ pub(super) fn api_retry(
         .filter(|e| KNOWN_ERRORS.contains(e))
         .unwrap_or("unknown_error");
     let status = message.get("error_status").and_then(Value::as_u64);
+    let retry_texts = compaction_taxonomy::collect_result_texts(message);
+    let context_full = compaction_taxonomy::classify_gateway_context_full(status, &retry_texts);
+    let accepted_models = compaction_taxonomy::extract_accepted_models(&retry_texts, Some(message));
+    let accepted_guidance = compaction_taxonomy::format_accepted_models_guidance(&accepted_models);
     let billing = status != Some(429)
         && (status == Some(402)
             || error == "billing_error"
@@ -407,22 +444,27 @@ pub(super) fn api_retry(
             .map(|n| n.trunc().clamp(0.0, f64::from(u32::MAX)) as u64)
     };
     let failure = goat2_contracts::ProviderFailure {
-        class: match (status, billing) {
-            (Some(429), _) => goat2_contracts::ProviderFailureClass::UsageLimit,
-            (None, false) => goat2_contracts::ProviderFailureClass::TransportError,
+        class: match (status, billing, context_full.is_some()) {
+            (Some(429), _, _) => goat2_contracts::ProviderFailureClass::UsageLimit,
+            (None, false, false) => goat2_contracts::ProviderFailureClass::TransportError,
             _ => goat2_contracts::ProviderFailureClass::ProviderError,
         },
         message: if billing {
             BILLING_GUIDANCE.to_owned()
+        } else if let Some(ref full) = context_full {
+            full.message()
+        } else if let Some(guidance) = accepted_guidance {
+            format!("Claude API {}. {guidance}", error.replace('_', " "))
         } else {
             format!("Claude API {}.", error.replace('_', " "))
         },
-        code: Some(match (status, billing) {
-            (_, true) => "billing_error".to_owned(),
-            (Some(status), false) => format!("api_error_{status}"),
-            (None, false) => error.to_owned(),
+        code: Some(match (status, billing, context_full.is_some()) {
+            (_, true, _) => "billing_error".to_owned(),
+            (_, false, true) => "context_full".to_owned(),
+            (Some(status), false, false) => format!("api_error_{status}"),
+            (None, false, false) => error.to_owned(),
         }),
-        retryable: Some(!billing),
+        retryable: Some(!billing && context_full.is_none() && accepted_models.is_empty()),
         reset_at: None,
         log: None,
     };

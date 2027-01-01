@@ -86,7 +86,11 @@ impl Inner {
             && !(state.exited || state.shutting_down || state.stopping)
             && state.interrupt_request.is_none()
             && state.pending.is_empty();
-        if !chat || !settled || !is_empty_success(result) {
+        if !chat
+            || !settled
+            || !is_empty_success(result)
+            || compaction_taxonomy::is_failed_auto_compaction_result(result)
+        {
             return false;
         }
         let Some(turn) = state.turn.as_mut() else {
@@ -97,7 +101,7 @@ impl Inner {
             && empty.plain_prompt
             && empty.answered
             && !(empty.acted || empty.other_stop || empty.stop_asked)
-            && !(turn.interrupted || turn.steered || turn.saw_text)
+            && !(turn.interrupted || turn.steered || turn.saw_text || turn.compaction_failed)
             && !(turn.auth_failure || turn.billing_failure || turn.usage_limit || turn.refused)
             && turn.tools.is_empty();
         let Some(prompt) = turn.prompt_uuid.clone().filter(|_| eligible) else {

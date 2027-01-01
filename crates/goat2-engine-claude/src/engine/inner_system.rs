@@ -27,7 +27,10 @@ impl Inner {
             "task_started" | "task_progress" | "task_updated" | "task_notification" => {
                 self.on_task(state, subtype, message)
             }
-            "compact_boundary" => {
+            "compact_boundary"
+            | "compaction_failed"
+            | "auto_compaction_failed"
+            | "auto_compact_failed" => {
                 let Some(turn_id) = state.turn.as_ref().map(|t| t.id.clone()) else {
                     return;
                 };
@@ -41,7 +44,34 @@ impl Inner {
                 let after = metadata
                     .and_then(|m| m.get("post_tokens"))
                     .and_then(Value::as_u64);
-                // v1: a compaction resets the measurement to the compacted size.
+                if compaction_taxonomy::is_compaction_system_failure(subtype, message) {
+                    if let Some(turn) = state.turn.as_mut() {
+                        turn.compaction_failed = true;
+                    }
+                    let summary = metadata
+                        .and_then(|m| m.get("error"))
+                        .and_then(Value::as_str)
+                        .or_else(|| message.get("error").and_then(Value::as_str))
+                        .map(str::to_owned);
+                    let item = self.item(
+                        state,
+                        &turn_id,
+                        &id,
+                        Some(&id),
+                        TurnItemStatus::Failed,
+                        TurnItemBody::Compaction {
+                            driver: Some(DRIVER.to_string()),
+                            summary,
+                            before_token_count: before,
+                            after_token_count: after,
+                        },
+                    );
+                    self.complete(state, &turn_id, item, Some(&id));
+                    return;
+                }
+                // v1: a compaction resets the measurement to the compacted size, and invalidates
+                // any stale pre-`/compact` token occupancy snapshot immediately even when
+                // `post_tokens` is absent.
                 if let Some(turn) = state.turn.as_mut() {
                     if let Some((_, usage)) = turn.stream_usage.as_mut() {
                         *usage = None;
@@ -51,6 +81,11 @@ impl Inner {
                 }
                 if let Some(after) = after.filter(|tokens| *tokens > 0) {
                     self.emit_usage(state, UsageSample::Count(after), None);
+                } else {
+                    self.emit_usage(state, UsageSample::Count(0), None);
+                    if let Some(turn) = state.turn.as_mut() {
+                        turn.last_usage = None;
+                    }
                 }
                 let item = self.item(
                     state,

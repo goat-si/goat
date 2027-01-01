@@ -141,6 +141,8 @@ pub struct InventoryEntry {
     pub dirty_count: Option<u64>,
     /// Commits on no remote-tracking ref; `None` when unknown.
     pub ahead_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -392,16 +394,12 @@ pub async fn facts_of(
         .await
     };
     let ahead = match &record.head {
-        _ if !probe => None,
-        None => None,
-        Some(head) => read(
-            git,
-            repository,
-            &["rev-list", "--count", head, "--not", "--remotes"],
-        )
-        .await
-        .and_then(|s| s.trim().parse::<u64>().ok()),
+        Some(head) if probe => read(git, repository, &["rev-list", "--count", head, "--not", "--remotes"])
+            .await
+            .and_then(|s| s.trim().parse::<u64>().ok()),
+        _ => None,
     };
+    let checkout_id = super::checkout_id::catalog_checkout_id(&path, main, missing).await;
     let key_folded = fold(&key);
     WorktreeFacts {
         entry: InventoryEntry {
@@ -411,15 +409,9 @@ pub async fn facts_of(
             main,
             missing,
             managed: !ctx.managed_records.iter().any(|r| {
-                super::managed_record::matches_path(r, &path)
-                    && !super::managed_record::owns(r, &path)
-            }) && (ctx
-                .managed_records
-                .iter()
-                .any(|r| super::managed_record::owns(r, &path))
-                || managed_roots
-                    .iter()
-                    .any(|root| is_managed_worktree_location(root, &key))),
+                super::managed_record::matches_path(r, &path) && !super::managed_record::owns(r, &path)
+            }) && (ctx.managed_records.iter().any(|r| super::managed_record::owns(r, &path))
+                || managed_roots.iter().any(|root| is_managed_worktree_location(root, &key))),
             threads: holders
                 .iter()
                 .map(|t| InventoryThread {
@@ -432,6 +424,7 @@ pub async fn facts_of(
                 .collect(),
             dirty_count: status.as_deref().map(count_status_entries),
             ahead_count: ahead,
+            checkout_id,
         },
         head: record.head.clone(),
         holds_project: project_roots.iter().any(|root| {

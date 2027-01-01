@@ -4,6 +4,31 @@ use super::flag_settings::FlagSettingsError;
 use super::*;
 
 impl ClaudeSession {
+    /// Stage an inline context handoff to be consumed by the next ordinary user prompt (deferred
+    /// past slash commands and provider wake-up turns).
+    pub fn stage_inline_handoff(&self, handoff: String) {
+        if let Ok(mut state) = self.inner.state.lock() {
+            state.deferred.stage_inline_handoff(handoff);
+        }
+    }
+
+    /// Stage missed image attachments to be re-attached on the next ordinary user prompt
+    /// (deferred past slash commands and provider wake-up turns).
+    pub fn stage_missed_images(&self, images: impl IntoIterator<Item = ChatAttachment>) {
+        if let Ok(mut state) = self.inner.state.lock() {
+            state.deferred.stage_missed_images(images);
+        }
+    }
+
+    /// True when an inline handoff or missed image attachment is still waiting for an ordinary
+    /// user prompt.
+    pub fn has_pending_deferred_context(&self) -> bool {
+        self.inner
+            .state
+            .lock()
+            .is_ok_and(|state| !state.deferred.is_empty())
+    }
+
     /// [EngineSession::start_turn]; with a gate (P0-01.8, [EngineSession::start_turn_gated]) the
     /// user frame, which carries the turn's memory (recall, brief notes), is written only under a
     /// permit of it. A refusal writes nothing and the turn is Declined(SEND_REFUSED), never
@@ -36,12 +61,35 @@ impl ClaudeSession {
         if let Err(reason) = inner.apply_settings(settings).await {
             return TurnStartResult::Declined { reason };
         }
-        if let Ok(mut state) = inner.state.lock() {
-            state.prompt_effort = CompiledModel::compile(&settings.model_selection).prompt_effort;
-        }
-        let content = match inner.content(&inputs).await {
+        let (active_model, taken_deferred) = match inner.state.lock() {
+            Ok(mut state) => {
+                state.prompt_effort = CompiledModel::compile(&settings.model_selection).prompt_effort;
+                let taken = state.deferred.take_for_turn(&inputs, false);
+                (state.model.api_model_id.clone(), taken)
+            }
+            Err(_) => {
+                return TurnStartResult::Declined {
+                    reason: "Claude session state is unavailable".into(),
+                };
+            }
+        };
+        let restore_deferred = |taken: Option<handoff_deferral::TakenDeferredContext>| {
+            if let Some(taken) = taken
+                && let Ok(mut state) = inner.state.lock()
+            {
+                taken.restore_into(&mut state.deferred);
+            }
+        };
+        let effective_inputs = match taken_deferred.as_ref() {
+            Some(taken) => taken.apply_to_inputs(&inputs),
+            None => inputs,
+        };
+        let content = match inner.content(&effective_inputs).await {
             Ok(content) => content,
-            Err(reason) => return TurnStartResult::Declined { reason },
+            Err(reason) => {
+                restore_deferred(taken_deferred);
+                return TurnStartResult::Declined { reason };
+            }
         };
         // Claude review R1 P2: a turn that will take a pending wake announces itself and replays
         // the wake before its frame is written, so a refusal there would decline a turn the host
@@ -51,6 +99,7 @@ impl ClaudeSession {
         if let Some(gate) = gate.as_ref() {
             let wake_pending = inner.state.lock().is_ok_and(|state| state.wake.is_some());
             if wake_pending && gate.acquire().await.is_err() {
+                restore_deferred(taken_deferred);
                 return TurnStartResult::Declined {
                     reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
                 };
@@ -63,11 +112,15 @@ impl ClaudeSession {
         let turn_id = crate::session_removal::turn_id_of(&prompt_uuid);
         {
             let Ok(mut state) = inner.state.lock() else {
+                restore_deferred(taken_deferred);
                 return TurnStartResult::Declined {
                     reason: "Claude session state is unavailable".into(),
                 };
             };
             if state.turn.is_some() {
+                if let Some(taken) = taken_deferred {
+                    taken.restore_into(&mut state.deferred);
+                }
                 return TurnStartResult::Declined {
                     reason: "A Claude turn is already running".into(),
                 };
@@ -98,7 +151,12 @@ impl ClaudeSession {
         }
         let delivery = inner
             .deliver_gated(
-                &protocol::user_message(content, Some(&prompt_uuid), None),
+                &protocol::user_message_for_model(
+                    content,
+                    Some(&prompt_uuid),
+                    None,
+                    Some(&active_model),
+                ),
                 gate,
             )
             .await;
@@ -131,6 +189,9 @@ impl ClaudeSession {
                     state.turn = None;
                     state.auto_memory.cancel_turn(&prompt_uuid);
                 }
+                if let Some(taken) = taken_deferred {
+                    taken.restore_into(&mut state.deferred);
+                }
                 TurnStartResult::Declined {
                     reason: "Claude is not running".into(),
                 }
@@ -141,6 +202,9 @@ impl ClaudeSession {
                     state.turn = None;
                     state.auto_memory.cancel_turn(&prompt_uuid);
                 }
+                if let Some(taken) = taken_deferred {
+                    taken.restore_into(&mut state.deferred);
+                }
                 TurnStartResult::Declined {
                     reason: SEND_REFUSED_MEMORY_WITHDRAWN.into(),
                 }
@@ -148,6 +212,9 @@ impl ClaudeSession {
             Delivery::Failed(reason) => {
                 if ours {
                     state.turn = None;
+                }
+                if let Some(taken) = taken_deferred {
+                    taken.restore_into(&mut state.deferred);
                 }
                 TurnStartResult::Unknown { reason }
             }
@@ -341,8 +408,18 @@ impl EngineSession for ClaudeSession {
         // P0-01.8: a steer stays ungated. The host never puts GOAT memory in one (recall is
         // appended only to a turn start's input, the session's instructions go only in
         // `initialize`), so this frame carries none and never waits for a memory pause.
+        let active_model = inner
+            .state
+            .lock()
+            .ok()
+            .map(|state| state.model.api_model_id.clone());
         let delivery = inner
-            .deliver(&protocol::user_message(content, Some(&uuid), Some("next")))
+            .deliver(&protocol::user_message_for_model(
+                content,
+                Some(&uuid),
+                Some("next"),
+                active_model.as_deref(),
+            ))
             .await;
         let undelivered = match delivery {
             Delivery::Written => None,

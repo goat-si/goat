@@ -21,6 +21,7 @@ pub mod attach;
 pub mod blocking;
 pub mod build_artifacts;
 pub mod carry;
+pub mod checkout_id;
 pub mod cleanup_core;
 pub mod cleanup_fs;
 pub mod cleanup_preview;
@@ -48,6 +49,7 @@ pub mod lease_registry;
 pub mod list;
 pub mod managed_record;
 pub mod managed_repo;
+pub mod multi_repo_preflight;
 pub mod names;
 pub mod other_homes;
 pub mod preflight;
@@ -72,6 +74,8 @@ pub mod work_tree_check;
 pub use goat2_engine_api::verbatim;
 
 // The tests drive real git, sh and Unix permissions.
+#[cfg(all(test, unix))]
+mod checkout_id_tests;
 #[cfg(all(test, unix))]
 mod cow_seed_tests;
 #[cfg(all(test, unix))]

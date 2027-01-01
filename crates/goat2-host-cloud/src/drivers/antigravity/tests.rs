@@ -486,10 +486,12 @@ fn the_documented_models_are_offered_without_an_effort() {
         "gemini-4-hydrogen",
         "gemini-4-carbon",
         "gemini-4-neon",
+        "gemini-helium",
         "gemini-3.8-flash",
         "gemini-3.6-flash",
         "gemini-3.5-flash-lite",
     ];
     assert_eq!(ids, documented);
+    assert_eq!(models[3].label.as_deref(), Some("Gemini Helium"));
     assert!(models.iter().all(|model| model.efforts.is_empty()));
 }
