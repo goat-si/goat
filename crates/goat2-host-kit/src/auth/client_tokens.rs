@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 mod client_token_store;
 
 #[cfg(test)]
-#[path = "client_tokens_tests.rs"]
+#[path = "client_token_store_tests.rs"]
 mod tests;
 
 pub use client_token_store::ClientTokenStore;
