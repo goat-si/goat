@@ -7,10 +7,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,12 +40,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -58,11 +53,11 @@ import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatFormSheetBack
 import si.goat.mobile.designsystem.components.GoatSheetGrabber
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.designsystem.components.rememberGoatFormSheet
-import si.goat.mobile.designsystem.theme.GoatLayout
+import si.goat.mobile.designsystem.l10n.diffCopy
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
-import si.goat.mobile.designsystem.theme.GoatType
 import si.goat.mobile.designsystem.theme.icon
 import si.goat.mobile.designsystem.theme.sheet
 import si.goat.mobile.features.devtools.DiffLineItem
@@ -133,6 +128,7 @@ fun ReviewAddCommentSheetBody(
     onRemoveAttachment: ((String) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
+    val tr = diffCopy()
     val closeLabel = stringResource(R.string.fleet_close)
     val addCommentLabel = stringResource(R.string.review_inline_add_comment)
     val commentLabel = stringResource(R.string.review_inline_comment)
@@ -146,34 +142,7 @@ fun ReviewAddCommentSheetBody(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         if (showGrabber) GoatSheetGrabber()
-        Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = GoatLayout.MinTouchTarget),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(GoatLayout.MinTouchTarget)
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button, onClick = onDismiss)
-                    .semantics { contentDescription = closeLabel },
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    modifier = Modifier.size(40.dp).clip(CircleShape).background(colors.groupedCard),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Rounded.Close, contentDescription = null, tint = colors.icon, modifier = Modifier.size(18.dp))
-                }
-            }
-            Text(
-                text = addCommentLabel,
-                style = GoatType.HeaderTitle,
-                color = colors.foreground,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.weight(1f).semantics { heading() },
-            )
-            Spacer(modifier = Modifier.size(GoatLayout.MinTouchTarget))
-        }
+        GoatSheetHeader(addCommentLabel, onClose = onDismiss, closeContentDescription = closeLabel, parentPadding = 20.dp)
 
         if (target == null && !allowGeneralComment) {
             Surface(
@@ -202,14 +171,13 @@ fun ReviewAddCommentSheetBody(
             Column(modifier = Modifier.padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = target?.selectionLabel
-                            ?: if (!filePathFallback.isNullOrBlank()) "FILE COMMENT" else "REVIEW COMMENT",
+                        text = tr(target?.selectionLabel ?: if (!filePathFallback.isNullOrBlank()) "FILE COMMENT" else "REVIEW COMMENT"),
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                         color = colors.foregroundMuted,
                     )
                     if (target != null && target.lines.size > 1) {
                         Text(
-                            text = "${target.lines.size} lines selected",
+                            text = stringResource(R.string.label_lines_selected, target.lines.size),
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.foregroundMuted,
                         )
@@ -218,8 +186,7 @@ fun ReviewAddCommentSheetBody(
                 Text(
                     text = target?.filePath
                         ?: filePathFallback?.takeIf { it.isNotBlank() }
-                        ?: scopeTitleFallback?.takeIf { it.isNotBlank() }
-                        ?: "Review",
+                        ?: tr(scopeTitleFallback?.takeIf { it.isNotBlank() } ?: "Review"),
                     style = GoatTokens.MonoStyle,
                     color = colors.foregroundMuted,
                     maxLines = 2,
@@ -255,7 +222,7 @@ fun ReviewAddCommentSheetBody(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Paste image",
+                                text = stringResource(R.string.label_paste_image),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.foreground,
                             )
@@ -266,7 +233,7 @@ fun ReviewAddCommentSheetBody(
                     value = commentText,
                     onValueChange = onCommentTextChange,
                     placeholder = {
-                        Text("Leave a comment...", style = MaterialTheme.typography.bodyLarge, color = colors.foregroundTertiary)
+                        Text(stringResource(R.string.review_inline_comment_placeholder), style = MaterialTheme.typography.bodyLarge, color = colors.foregroundTertiary)
                     },
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.foreground),
                     shape = RoundedCornerShape(20.dp),
@@ -325,7 +292,7 @@ fun ReviewAddCommentSheetBody(
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.Close,
-                                                contentDescription = "Remove ${att.filename}",
+                                                contentDescription = stringResource(R.string.a8_composer_remove_attachment_a11y, att.filename),
                                                 tint = colors.foregroundMuted,
                                                 modifier = Modifier.size(16.dp),
                                             )
@@ -338,7 +305,7 @@ fun ReviewAddCommentSheetBody(
                 }
                 if (isAddingImage) {
                     Text(
-                        text = "Adding image...",
+                        text = stringResource(R.string.label_adding_image),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                         modifier = Modifier.padding(horizontal = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
@@ -346,7 +313,7 @@ fun ReviewAddCommentSheetBody(
                 }
                 if (!attachmentError.isNullOrBlank()) {
                     Text(
-                        text = attachmentError,
+                        text = tr.message(attachmentError),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.danger,
                         modifier = Modifier.padding(horizontal = 4.dp),
@@ -360,7 +327,7 @@ fun ReviewAddCommentSheetBody(
                         border = BorderStroke(GoatTokens.BorderWidth, colors.border),
                         modifier = Modifier.size(GoatTokens.MinTouchTarget),
                     ) {
-                        Icon(Icons.Rounded.Add, contentDescription = "Add image", tint = colors.icon, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.a8_media_add_image), tint = colors.icon, modifier = Modifier.size(20.dp))
                     }
                 }
                 Spacer(modifier = Modifier.weight(1f))

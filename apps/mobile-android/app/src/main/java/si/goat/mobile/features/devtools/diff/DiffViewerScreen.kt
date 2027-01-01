@@ -1,6 +1,7 @@
 package si.goat.mobile.features.devtools.diff
 
 import si.goat.mobile.designsystem.components.rememberBoundedClipboard
+import si.goat.mobile.designsystem.l10n.diffCopy
 import si.goat.mobile.designsystem.theme.GoatLayout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
@@ -209,7 +210,8 @@ fun DiffViewerScreen(
     }
 
     val snap = state.snapshot
-    val headerTitle = reviewScopeTitle(state.selectedScope)
+    val tr = diffCopy()
+    val headerTitle = tr(reviewScopeTitle(state.selectedScope))
     val countsAllFiles = state.hiddenTestFileCount == 0
     val additions = if (countsAllFiles) snap?.totalAdditions ?: 0 else state.shownFiles.sumOf { it.additions }
     val deletions = if (countsAllFiles) snap?.totalDeletions ?: 0 else state.shownFiles.sumOf { it.deletions }
@@ -217,8 +219,7 @@ fun DiffViewerScreen(
     val headerSubtitle = buildString {
         append("+$additions · -$deletions")
         if (pendingComments > 0) {
-            append(" · $pendingComments comment")
-            if (pendingComments != 1) append('s')
+            append(" · ").append(tr(if (pendingComments == 1) "1 comment" else "$pendingComments comments"))
         }
     }
 
@@ -232,9 +233,10 @@ fun DiffViewerScreen(
     val sectionMenuItems = remember(
         state.selectedScope, state.selectedRunId, state.selectedCommitSha, state.commits,
         state.reviewFilter, searchVisible, state.wordWrap, state.hideTestFiles, snap?.turns, state.selectedFilePath,
-        filesGroupTitle, searchFilesLabel, addCommentLabel, refreshLabel,
+        filesGroupTitle, searchFilesLabel, addCommentLabel, refreshLabel, tr,
     ) {
         buildReviewSectionMenuItems(
+            tr = tr,
             selectedScope = state.selectedScope,
             selectedRunId = state.selectedRunId,
             selectedCommitSha = state.selectedCommitSha,
@@ -263,9 +265,10 @@ fun DiffViewerScreen(
         )
     }
 
-    val gitMenuItems = remember(gitStatus, onOpenGitOverview, commitLabel, reviewChangesLabel, moreLabel) {
+    val gitMenuItems = remember(gitStatus, onOpenGitOverview, commitLabel, reviewChangesLabel, moreLabel, tr) {
         buildReviewGitControlsMenuItems(
             status = gitStatus,
+            tr = tr,
             commitLabel = commitLabel,
             reviewChangesLabel = reviewChangesLabel,
             moreLabel = moreLabel,
@@ -297,7 +300,7 @@ fun DiffViewerScreen(
             ) {
                 GoatSearchField(
                     query = state.searchQuery,
-                    placeholder = "Filter changed files",
+                    placeholder = tr("Filter changed files"),
                     onQueryChange = viewModel::updateSearchQuery,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -306,7 +309,7 @@ fun DiffViewerScreen(
 
         if (state.actionBannerMessage != null) {
             GoatFeedbackBanner(
-                message = state.actionBannerMessage.orEmpty(),
+                message = tr.message(state.actionBannerMessage.orEmpty()),
                 onDismiss = viewModel::dismissActionBanner,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
@@ -321,8 +324,8 @@ fun DiffViewerScreen(
                 Column(modifier = Modifier.padding(16.dp)) {
                     GoatStateCard(
                         icon = Icons.Rounded.Code,
-                        headline = "Loading unified diff",
-                        detail = "Reading changed files for ${reviewScopeTitle(state.selectedScope)}.",
+                        headline = tr("Loading unified diff"),
+                        detail = tr("Reading changed files for ${reviewScopeTitle(state.selectedScope)}."),
                         isLoading = true,
                     )
                 }
@@ -331,8 +334,8 @@ fun DiffViewerScreen(
                 Column(modifier = Modifier.padding(16.dp)) {
                     GoatStateCard(
                         icon = Icons.Rounded.Warning,
-                        headline = "Review unavailable",
-                        detail = snapState.message,
+                        headline = tr("Review unavailable"),
+                        detail = tr.message(snapState.message),
                         primaryLabel = stringResource(R.string.library_rn_1c79d42e902ff431),
                         onPrimaryClick = viewModel::load,
                     )
@@ -424,7 +427,7 @@ fun DiffViewerScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
                                         Text(
-                                            text = reviewedFilesLabel(state),
+                                            text = reviewedFilesLabel(state, tr),
                                             style = MaterialTheme.typography.titleMedium.copy(
                                                 fontFeatureSettings = GoatTokens.TabularFontFeature,
                                             ),
@@ -440,9 +443,9 @@ fun DiffViewerScreen(
                                     item(key = "diff-empty-filter") {
                                         GoatStateCard(
                                             icon = Icons.Rounded.Code,
-                                            headline = "No files match filter",
-                                            detail = "Reset search or review filters to show all ${loadedSnap.totalFiles} files.",
-                                            primaryLabel = "Reset filters",
+                                            headline = tr("No files match filter"),
+                                            detail = tr("Reset search or review filters to show all ${loadedSnap.totalFiles} files."),
+                                            primaryLabel = tr("Reset filters"),
                                             onPrimaryClick = viewModel::resetFilters,
                                         )
                                     }
@@ -499,7 +502,7 @@ fun DiffViewerScreen(
                                                 ) {
                                                     Icon(
                                                         imageVector = Icons.AutoMirrored.Rounded.WrapText,
-                                                        contentDescription = if (state.wordWrap) "Disable word wrap" else "Enable word wrap",
+                                                        contentDescription = stringResource(if (state.wordWrap) R.string.label_wrap_off else R.string.label_wrap_on),
                                                         tint = when {
                                                             !hasInteractiveHunks -> colors.foregroundTertiary
                                                             state.wordWrap -> colors.onPrimary
@@ -547,7 +550,7 @@ fun DiffViewerScreen(
                                         item(key = "hunks-loading") {
                                             GoatStateCard(
                                                 icon = Icons.Rounded.Code,
-                                                headline = "Loading file hunks",
+                                                headline = tr("Loading file hunks"),
                                                 detail = state.selectedFilePath.orEmpty(),
                                                 isLoading = true,
                                             )
@@ -557,8 +560,8 @@ fun DiffViewerScreen(
                                         item(key = "hunks-error") {
                                             GoatStateCard(
                                                 icon = Icons.Rounded.Warning,
-                                                headline = "Could not load file diff",
-                                                detail = fState.message,
+                                                headline = tr("Could not load file diff"),
+                                                detail = tr.message(fState.message),
                                                 primaryLabel = stringResource(R.string.library_rn_1c79d42e902ff431),
                                                 onPrimaryClick = { state.selectedFilePath?.let(viewModel::loadFile) },
                                             )
@@ -570,16 +573,18 @@ fun DiffViewerScreen(
                                             item(key = "binary-notice") {
                                                 GoatStateCard(
                                                     icon = Icons.Rounded.Warning,
-                                                    headline = "Binary file diff unavailable",
-                                                    detail = "Binary files cannot be rendered safely as unified text hunks.",
+                                                    headline = tr("Binary file diff unavailable"),
+                                                    detail = tr("Binary files cannot be rendered safely as unified text hunks."),
                                                 )
                                             }
                                         } else {
                                             if (detail.summary.isTruncated || detail.truncationReason != null) {
                                                 item(key = "truncation-banner") {
                                                     GoatFeedbackBanner(
-                                                        message = detail.truncationReason
-                                                            ?: "Diff output was truncated to protect mobile responsiveness.",
+                                                        message = tr.message(
+                                                            detail.truncationReason
+                                                                ?: "Diff output was truncated to protect mobile responsiveness.",
+                                                        ),
                                                         isWarning = true,
                                                         modifier = Modifier.padding(top = 6.dp),
                                                     )
@@ -717,7 +722,7 @@ private fun DiffRangeActionBar(
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = if (range != null) "Comment on ${range.rangeLabel}" else "Select range end",
+                text = diffCopy()(if (range != null) "Comment on ${range.rangeLabel}" else "Select range end"),
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.onPrimary,
                 maxLines = 1,
@@ -732,17 +737,17 @@ private fun DiffRangeActionBar(
                 .clickable(role = Role.Button, onClick = onClear),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.Close, contentDescription = "Clear selection", tint = colors.onPrimary, modifier = Modifier.size(18.dp))
+            Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.label_clear_selection), tint = colors.onPrimary, modifier = Modifier.size(18.dp))
         }
     }
 }
 
-private fun reviewedFilesLabel(state: DiffViewerUiState): String {
+private fun reviewedFilesLabel(state: DiffViewerUiState, tr: (String) -> String): String {
     val files = state.shownFiles
     val hidden = when (val count = state.hiddenTestFileCount) {
         0 -> ""
-        1 -> " · 1 test hidden"
-        else -> " · $count tests hidden"
+        1 -> " · " + tr("1 test hidden")
+        else -> " · " + tr("$count tests hidden")
     }
-    return "Changed files (${files.count { it.reviewed }}/${files.size} reviewed)$hidden"
+    return tr("Changed files (${files.count { it.reviewed }}/${files.size} reviewed)") + hidden
 }

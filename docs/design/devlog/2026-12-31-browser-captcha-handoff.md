@@ -243,3 +243,31 @@ pause check of goat2 and the mark this change puts around a call.
 - After these suites one test moved to `direct_cdp/contract_tests.rs`, because its file had passed 1,000 lines. The 43 tests of both
   files and of the handoff passed again.
 - NOT RUN: the workspace suite, the packaged app, a real paired phone and an attached Chrome session.
+
+### Code Mode first CAPTCHA card (follow-up on `51cca23a120e5f047f16d1ddd6d3f4793b9b5a64`)
+
+- `crates/goat2-host-ports/src/api/mcp_host.rs` exposes `McpHost::engine_router`, implemented in
+  `crates/goat2-host-mcp-dispatch/src/core/mcp_ops.rs`.
+- `crates/goat2-host-mcp/src/mcp/code_run.rs` wraps `supervisor.run` in `handoff_lease::scope` with
+  `(caller.run_id, cell_id)` (without setting `claim_run`, so borrowed person tabs stay refused) and holds a
+  `ReleaseUnopened` guard for the cell id. `crates/goat2-host-mcp-dispatch/src/core/mcp_ops/screen_run.rs` uses the
+  same cell-scoped `scope` and `ReleaseUnopened` guard.
+- `crates/goat2-host-mcp-dispatch/src/core/mcp_ops/environment.rs` persists the `ScreenCell` row through
+  `complete_screen_cell`, so a first CAPTCHA refusal caught in Code Mode opens one card and wakes on Done.
+- `crates/goat2-host-screen/src/screen/handoff_lease.rs` tags each hold with its cell id so `pending(thread, cell)`
+  and `ReleaseUnopened` never steal or drop another cell's hold, and a dropped/cancelled or post-run-end cell releases
+  any unopened hold cleanly.
+- Round-1 review (`396a768a39`) caught a misplaced `#[cfg(test)]` on `thread_spec` in
+  `crates/goat2-host-mcp-dispatch/src/mcp/extra_dispatch/test_support.rs` (would fail workspace clippy with
+  `test-support`), plus the cross-cell hold mix-up and dropped-cell cleanup. All fixed, and `handoffs.rs` now logs
+  `tracing::warn!` if `append` fails.
+- Checks:
+  - `cargo clippy --locked --all-targets -p goat2-host-screen -p goat2-host-ports -p goat2-host-mcp -p goat2-host-mcp-dispatch -p goat2-host-core --features goat2-host-mcp-dispatch/test-support,goat2-host-kit/test-support -- -D warnings`: 0 warnings.
+  - Focused tests: 3/3 in `goat2-host-screen`, 9/9 in `goat2-host-mcp-dispatch`.
+  - Library suites: `goat2-host-ports` 816 passed; `goat2-host-mcp-dispatch` 962 passed (1 ignored); `goat2-host-core`
+    854 passed (3 ignored); `goat2-host-mcp` 628 passed (1 ignored, 1 known env failure
+    `oauth::tests::records::dns_resolution_failure_keeps_pending_revocation_for_retry`, confirmed on plain `goat2`);
+    `goat2-host-screen` 1,429 passed (1 ignored, 2 known env failures
+    `a_selector_does_not_reach_into_a_frame_an_observation_withholds` and `a_real_headless_page_draws_webgl_and_webgl2`).
+  - `test-lines-total` delta: -2; `test-files-over-1000` delta: 0; `check-discipline.ts`: 0 findings; `check-ratchets.ts`: PASS.
+  - NOT RUN: full workspace test suite, packaged app, real paired phone, attached Chrome session.

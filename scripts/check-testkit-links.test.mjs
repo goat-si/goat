@@ -10,15 +10,16 @@ test('checks every testkit-dependent crate and requires host coverage', () => {
   try {
     const crate = (name, manifest, files) => {
       const dir = join(root, name);
-      mkdirSync(join(dir, 'tests'), { recursive: true });
+      for (const folder of ['src', 'tests']) mkdirSync(join(dir, folder), { recursive: true });
       writeFileSync(join(dir, 'Cargo.toml'), manifest);
-      for (const [file, source] of Object.entries(files)) writeFileSync(join(dir, 'tests', file), source);
+      for (const [file, source] of Object.entries(files)) writeFileSync(join(dir, file), source);
     };
-    crate('goat2-host', '  goat2-host-testkit = {}\n', { 'host.rs': 'use goat2_host_testkit as _;' });
-    crate('other', 'goat2-host-testkit = {}\n', { 'bad.rs': 'fn main() {}', 'ignored.txt': '' });
-    crate('unrelated', '[dependencies]\n', { 'ignored.rs': '' });
-    assert.deepEqual(checkLinks(root), ['other/tests/bad.rs']);
-    writeFileSync(join(root, 'other/tests/bad.rs'), 'use goat2_host_testkit as _;');
+    const linked = 'use goat2_host_testkit as _;';
+    crate('goat2-host', '  goat2-host-testkit = {}\n', { 'src/lib.rs': linked, 'tests/host.rs': linked });
+    crate('other', 'goat2-host-testkit = {}\n', { 'src/lib.rs': '', 'tests/bad.rs': 'fn main() {}', 'tests/ignored.txt': '' });
+    crate('unrelated', '[dependencies]\n', { 'tests/ignored.rs': '' });
+    assert.deepEqual(checkLinks(root), ['other/src/lib.rs', 'other/tests/bad.rs']);
+    for (const file of ['src/lib.rs', 'tests/bad.rs']) writeFileSync(join(root, 'other', file), linked);
     assert.deepEqual(checkLinks(root), []);
     rmSync(join(root, 'goat2-host/tests/host.rs'));
     assert.throws(() => checkLinks(root), /must see goat2-host/);

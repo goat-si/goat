@@ -83,12 +83,7 @@ struct MermaidSVGFullscreenSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(GoatL10n.sourceText("Done", locale: effectiveLocale)) {
-                        onDismiss()
-                    }
-                    .accessibilityLabel(GoatL10n.sourceText("Close \(title)", locale: effectiveLocale))
-                }
+                GoatSheetCloseItem(label: GoatL10n.sourceText("Close \(title)", locale: effectiveLocale), action: onDismiss)
             }
         }
         .presentationSizing(.page)

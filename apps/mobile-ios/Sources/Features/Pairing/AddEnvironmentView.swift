@@ -123,15 +123,14 @@ public struct AddEnvironmentView: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
-        // Mid-attempt the card's Back and the sheet's Close (the sheet cannot be swiped away then) ask
-        // "Cancel pairing?", as RN's leave guard does for every pairing route.
+        // Mid-attempt the card's Back and the sheet's Close ask "Cancel pairing?", as RN's leave guard does for every pairing route.
         if let control = Self.leaveControl(presentation: presentation, penPairingActive: viewModel.penPairingActive) {
             let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
             let backLabel = GoatL10n.string(.actionBack, locale: effectiveLocale)
             let closeLabel = GoatL10n.string(.actionClose, locale: effectiveLocale)
             ToolbarItem(placement: .cancellationAction) {
-                Button { showsLeaveConfirm = true } label: {
-                    Image(systemName: control == .back ? "chevron.backward" : "xmark")
+                Button { if viewModel.penPairingActive { showsLeaveConfirm = true } else { dismiss() } } label: {
+                    Image(systemName: control == .back ? "chevron.backward" : "xmark").foregroundStyle(palette.icon.color)
                 }
                 .accessibilityLabel(control == .back ? backLabel : closeLabel)
             }

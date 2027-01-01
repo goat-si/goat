@@ -338,7 +338,6 @@
     <string name="b26_terminal_close_exited_body">Ihr Verlauf wird gelöscht.</string>
     <string name="b26_terminal_close_exited_body_machines">Ihr Verlauf auf %1$s wird gelöscht.</string>
     <string name="b26_terminal_close_not_allowed">Dieses Handy darf Terminals auf %1$s nur ansehen. Erlaube dort die Terminalsteuerung, um sie zu schließen.</string>
-    <string name="b26_terminal_close_not_allowed_here">Dieses Handy darf Terminals auf diesem Computer nur ansehen. Erlaube dort die Terminalsteuerung, um sie zu schließen.</string>
     <string name="b26_terminal_close_failed">%1$s konnte nicht geschlossen werden. %2$s</string>
     <string name="b26_terminal_close_some_failed">Terminals, die nicht geschlossen werden konnten: %1$d</string>
     <string name="b26_terminal_link_refused">GOAT öffnet keine Kopplungs- oder Freigabelinks aus einem Terminal.</string>

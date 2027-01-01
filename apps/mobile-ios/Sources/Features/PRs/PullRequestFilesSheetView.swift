@@ -423,50 +423,15 @@ public struct PullRequestFilesSheetView: View {
     }
 
     private var sheetHeader: some View {
-        HStack(spacing: 10) {
-            Button {
-                closeSheet()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(palette.icon.color)
-                    .goatMinTouchTarget()
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(locale.sourceText("Close"))
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(locale.sourceText("Changed files"))
-                    .font(GoatTokens.Typography.headerTitle)
-                    .foregroundStyle(palette.foreground.color)
-                Text(subtitle)
-                    .font(GoatTokens.Typography.caption)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .goatTabularDigits()
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            Menu {
-                Button {
-                    coordinator.preferences.setHideTestFiles(!coordinator.preferences.hideTestFiles)
-                } label: {
-                    Label(
-                        locale.sourceText("Hide test files"),
-                        systemImage: coordinator.preferences.hideTestFiles ? "checkmark" : "line.3.horizontal.decrease"
-                    )
-                }
-            } label: {
-                Image(systemName: "line.3.horizontal.decrease")
-                    .font(.system(size: GoatTokens.Layout.headerIconSize, weight: .medium))
-                    .foregroundStyle(coordinator.preferences.hideTestFiles ? palette.focus.color : palette.icon.color)
-                    .goatMinTouchTarget()
-            }
-            .accessibilityLabel(locale.sourceText("Review files"))
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        let isHiding = coordinator.preferences.hideTestFiles
+        return GoatSheetHeader(
+            title: locale.sourceText("Changed files"), subtitle: subtitle, onClose: closeSheet,
+            action: .init(
+                label: isHiding ? locale.sourceText("Show test files") : locale.sourceText("Hide test files"),
+                systemImage: isHiding ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease", isEnabled: true,
+                run: { coordinator.preferences.setHideTestFiles(!isHiding) }
+            )
+        )
     }
 
     private func closeSheet() {

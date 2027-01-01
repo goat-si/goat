@@ -336,7 +336,6 @@
     <string name="b26_terminal_close_exited_body">它们的历史记录会被清除。</string>
     <string name="b26_terminal_close_exited_body_machines">它们在 %1$s 上的历史记录会被清除。</string>
     <string name="b26_terminal_close_not_allowed">这部手机只能查看 %1$s 上的终端。要关闭终端，请在那台电脑上允许终端操作。</string>
-    <string name="b26_terminal_close_not_allowed_here">这部手机只能查看这台电脑上的终端。要关闭终端，请在那台电脑上允许终端操作。</string>
     <string name="b26_terminal_close_failed">无法关闭 %1$s。%2$s</string>
     <string name="b26_terminal_close_some_failed">未能关闭的终端：%1$d</string>
     <string name="b26_terminal_link_refused">GOAT 不会打开终端中的配对或批准链接。</string>

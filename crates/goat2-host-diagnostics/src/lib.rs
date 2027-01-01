@@ -2,6 +2,10 @@
 //! stray monitoring and storage consent (CORE-P6-H1). The crate also provides MCP telemetry
 //! (PERF-P0-09) and opt-in OTLP export (P1-18). See `docs/structure/41_host_crates.md`.
 
+// Linked so its isolation runs before the tests.
+#[cfg(test)]
+use goat2_host_testkit as _;
+
 pub(crate) use crate as diagnostics;
 pub(crate) use goat2_host_kit::{auth, stall, util};
 

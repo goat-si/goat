@@ -19,6 +19,7 @@ import {
   type TabUpdatedFrame,
 } from "./protocol.ts";
 import type { UrlGuard } from "./urlGuard.ts";
+import { WindowStates } from "./windowStates.ts";
 
 export const AGENT_TAB_GROUP_TITLE = "GOAT";
 export const AGENT_TAB_GROUP_COLOR: chrome.tabGroups.ColorEnum = "blue";
@@ -61,7 +62,8 @@ export interface TabLifecycleChromeApi {
 }
 
 export interface TabLifecycleCallbacks {
-  readonly emitTabUpdated: (frame: TabUpdatedFrame) => void;
+  /** Answers false when the frame could not be sent. */
+  readonly emitTabUpdated: (frame: TabUpdatedFrame) => unknown;
   readonly emitTabRemoved: (frame: TabRemovedFrame) => void;
   readonly onTabDraggedOut: (tabId: number) => Promise<void>;
   /** Whether the person took this very tab, other than by pausing the agent as a whole. */
@@ -87,6 +89,7 @@ export class TabLifecycleManager {
   private readonly groupIdByThread = new Map<string, number>();
   private readonly threadByTabId = new Map<number, string>();
   private readonly expectedGroupByTabId = new Map<number, number>();
+  private readonly windowStates: WindowStates;
   private groupQueue: Promise<void> = Promise.resolve();
   private readonly making = new Set<Promise<unknown>>();
   /** The tabs that exist but belong to nobody except the opening that made them. A claim ends that. */
@@ -101,6 +104,7 @@ export class TabLifecycleManager {
     callbacks: TabLifecycleCallbacks,
   ) {
     this.api = api;
+    this.windowStates = new WindowStates((windowId) => api.getWindow(windowId));
     this.urlGuard = urlGuard;
     this.callbacks = callbacks;
   }
@@ -263,7 +267,7 @@ export class TabLifecycleManager {
   async listTabs(): Promise<ExternalTabSummary[]> {
     const allowFileScheme = await this.api.isAllowedFileSchemeAccess().catch(() => false);
     const tabs = await this.api.queryTabs({});
-    const windowMinCache = new Map<number, boolean>();
+    const windowMinCache = new Map<number, boolean | undefined>();
     const results: ExternalTabSummary[] = [];
 
     for (const tab of tabs) {
@@ -271,12 +275,11 @@ export class TabLifecycleManager {
       const decision = this.urlGuard.checkTab(tab, { allowFileScheme, allowAboutBlank: false });
       if (!decision.allowed) continue;
 
-      let minimized = windowMinCache.get(tab.windowId);
-      if (minimized === undefined) {
-        const win = await this.api.getWindow(tab.windowId).catch(() => null);
-        minimized = win?.state === "minimized";
-        windowMinCache.set(tab.windowId, minimized);
+      if (!windowMinCache.has(tab.windowId)) {
+        windowMinCache.set(tab.windowId, await this.windowStates.isMinimized(tab.windowId));
       }
+      const windowMinimized = windowMinCache.get(tab.windowId);
+      this.windowStates.noteAnswered(tab.id, windowMinimized);
       results.push({
         externalTabId: tab.id,
         windowId: tab.windowId,
@@ -287,7 +290,7 @@ export class TabLifecycleManager {
         pinned: tab.pinned,
         incognito: false,
         discarded: tab.discarded === true,
-        windowMinimized: minimized,
+        ...(windowMinimized !== undefined ? { windowMinimized } : {}),
         groupId:
           tab.groupId !== undefined && tab.groupId !== TAB_GROUP_ID_NONE ? tab.groupId : null,
         agentOwned: this.agentTabIds.has(tab.id),
@@ -495,11 +498,23 @@ export class TabLifecycleManager {
     }
   }
 
+  /**
+   * A window was moved, resized, minimized, restored or focused. Chrome sends no tab update for that, so the host
+   * hears about each tracked tab whose window went to or came back from minimized.
+   */
+  async handleWindowsChanged(): Promise<void> {
+    for (const tabId of new Set([...this.agentTabIds, ...this.claimedTabIds])) {
+      const tab = await this.api.getTab(tabId).catch(() => null);
+      if (!tab || !this.windowStates.isNews(tabId, await this.windowStates.isMinimized(tab.windowId))) continue;
+      await this.emitTabUpdatedWithWindowState(tabId, tab);
+    }
+  }
+
   private async emitTabUpdatedWithWindowState(tabId: number, seen: chrome.tabs.Tab): Promise<void> {
-    const win = await this.api.getWindow(seen.windowId).catch(() => null);
+    const minimized = await this.windowStates.isMinimized(seen.windowId);
     // The update waited for the tab's commands: an address from back then could undo a later navigation at the host.
     const tab = (await this.api.getTab(tabId).catch(() => null)) ?? seen;
-    this.callbacks.emitTabUpdated({
+    const sent = this.callbacks.emitTabUpdated({
       v: PROTOCOL_VERSION,
       t: "tab.updated",
       tabId,
@@ -507,8 +522,9 @@ export class TabLifecycleManager {
       ...(tab.title !== undefined ? { title: tab.title } : {}),
       ...(tab.status !== undefined ? { status: tab.status } : {}),
       discarded: tab.discarded === true,
-      minimized: win?.state === "minimized",
+      ...(minimized !== undefined ? { minimized } : {}),
     });
+    if (sent !== false) this.windowStates.noteReported(tabId, minimized);
   }
 
   private async assignTabToAgentGroup(
@@ -556,6 +572,7 @@ export class TabLifecycleManager {
 
   private cleanupTrackedTab(tabId: number): void {
     this.openingTabIds.delete(tabId);
+    this.windowStates.forget(tabId);
     const changed =
       this.agentTabIds.delete(tabId) ||
       this.claimedTabIds.delete(tabId) ||
@@ -575,8 +592,9 @@ export class TabLifecycleManager {
     origin: string,
     groupId: number | null,
   ): Promise<ExternalTabSummary> {
-    const win = await this.api.getWindow(tab.windowId).catch(() => null);
+    const windowMinimized = await this.windowStates.isMinimized(tab.windowId);
     const id = tab.id ?? -1;
+    this.windowStates.noteAnswered(id, windowMinimized);
     return {
       externalTabId: id,
       windowId: tab.windowId,
@@ -587,7 +605,7 @@ export class TabLifecycleManager {
       pinned: tab.pinned,
       incognito: tab.incognito,
       discarded: tab.discarded === true,
-      windowMinimized: win?.state === "minimized",
+      ...(windowMinimized !== undefined ? { windowMinimized } : {}),
       groupId,
       agentOwned: this.agentTabIds.has(id),
     };

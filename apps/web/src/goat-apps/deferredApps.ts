@@ -105,6 +105,12 @@ export function DeferredSidebarApps(props: ComponentProps<AppsShell["SidebarApps
   return apps && appsOffered() && createElement(apps.shell.SidebarApps, props);
 }
 
+/** The running pages of apps, in one place above every mode of the window. */
+export function DeferredAppPages() {
+  const apps = useSyncExternalStore(subscribe, readView, readView);
+  return apps && appsOffered() && createElement(apps.shell.GoatAppPages);
+}
+
 const hasChips = (draftKey: string) => (view?.shell.chips.getAppComposerChips(draftKey).length ?? 0) > 0;
 
 export function useHasAppChips(draftKey: string): boolean {

@@ -127,7 +127,7 @@ fn is_supported_raster_mime(mime: &str) -> bool {
     )
 }
 
-fn decode_bounded_base64(raw: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode_bounded_base64(raw: &str) -> Option<Vec<u8>> {
     let compact: std::borrow::Cow<'_, str> = if raw.bytes().any(|b| b.is_ascii_whitespace()) {
         // Bound scan before allocating so a huge whitespace-padded payload cannot blow up RAM.
         if raw.len() > MAX_BASE64_CHARS.saturating_mul(2) {

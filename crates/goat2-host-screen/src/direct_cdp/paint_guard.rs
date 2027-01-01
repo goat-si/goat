@@ -8,6 +8,8 @@ use super::lifecycle::ExternalTabSummary;
 use super::outcome::refused;
 use super::tab::{OpError, TabHandle};
 use serde_json::{Value, json};
+use std::time::Duration;
+use tokio::time::Instant;
 
 /// Wire refusal reason emitted when an unpainted, hidden, discarded, or zero-viewport tab is gated.
 pub const UNPAINTED_TAB_CODE: &str = "unpainted_tab";
@@ -36,6 +38,8 @@ pub struct TabPaintState {
     pub window_minimized: bool,
     pub discarded: bool,
     pub viewport: Option<(u32, u32)>,
+    /// Counts the reports of the browser, so an answer that was overtaken by one is not applied.
+    external_reports: u64,
 }
 
 impl TabPaintState {
@@ -45,7 +49,8 @@ impl TabPaintState {
     /// multi-tab extension flows are not falsely rejected solely for being non-foreground, while
     /// minimized windows and discarded tabs fail closed immediately.
     pub fn from_external_summary(summary: &ExternalTabSummary) -> Self {
-        let hidden = if summary.window_minimized {
+        let window_minimized = summary.window_minimized.unwrap_or_default();
+        let hidden = if window_minimized {
             Some(true)
         } else if summary.active {
             Some(false)
@@ -55,9 +60,10 @@ impl TabPaintState {
         Self {
             readiness: PaintReadiness::Unknown,
             hidden,
-            window_minimized: summary.window_minimized,
+            window_minimized,
             discarded: summary.discarded,
             viewport: None,
+            external_reports: 0,
         }
     }
 
@@ -88,9 +94,14 @@ impl TabPaintState {
         self.hidden = Some(hidden);
     }
 
-    /// Records live discard and window-minimized flags from external tab update events.
-    pub fn update_external_flags(&mut self, discarded: bool, minimized: bool) {
+    /// Records live discard and window-minimized flags from external tab update events. An unknown
+    /// window state leaves the known one.
+    pub fn update_external_flags(&mut self, discarded: bool, minimized: Option<bool>) {
+        self.external_reports += 1;
         self.discarded = discarded;
+        let Some(minimized) = minimized else {
+            return;
+        };
         self.window_minimized = minimized;
         if minimized {
             self.hidden = Some(true);
@@ -370,6 +381,31 @@ pub(crate) async fn wait_first_paint(handle: &TabHandle) -> Result<u64, Value> {
     }
 }
 
+/// Longest wait for the browser to say whether a window is still minimized.
+const WINDOW_STATE_WAIT: Duration = Duration::from_secs(2);
+
+/// Reads the live window state of an external tab: an extension may not report that a minimized window
+/// was restored. Without an answer the recorded state stands.
+async fn refresh_window_state(handle: &TabHandle) {
+    let Some(external_tab_id) = handle.external_tab_id else {
+        return;
+    };
+    let asked_at = handle.with_tab(|t| t.paint_state.external_reports);
+    let deadline = handle.deadline.min(Instant::now() + WINDOW_STATE_WAIT);
+    let Ok(tabs) = handle.browser.lifecycle().list_tabs(deadline).await else {
+        return;
+    };
+    let live = tabs.iter().find(|t| t.external_tab_id == external_tab_id);
+    if let Some(live) = live {
+        handle.with_tab(|t| {
+            if asked_at == Some(t.paint_state.external_reports) {
+                t.paint_state
+                    .update_external_flags(live.discarded, live.window_minimized);
+            }
+        });
+    }
+}
+
 /// Checks whether a tab is painted and visible before executing interactive input or capture.
 ///
 /// Fails closed with `{"kind": "refused", "reason": "unpainted_tab"}` when discarded, hidden,
@@ -381,18 +417,29 @@ pub(crate) async fn wait_first_paint(handle: &TabHandle) -> Result<u64, Value> {
 /// A tab in the background of its window passes that probe when its page is loaded and not blank: the
 /// tab in front says nothing about this one. In a person's Chrome it stays there; a headless one is
 /// brought to the front first ([probe_when_visible]). Minimized windows and discarded tabs are refused
-/// before the probe.
+/// before the probe, a minimized one only after the browser was asked once whether it still is.
 pub(crate) async fn verify_tab_painted(handle: &TabHandle) -> Result<(), Value> {
-    let Some((mut snapshot, has_dialog, doc_generation, window_minimized)) = handle.with_tab(|t| {
-        (
-            t.paint_state.snapshot(t.nav_phase),
-            t.dialog.is_some(),
-            t.doc_generation,
-            t.paint_state.window_minimized,
-        )
-    }) else {
+    let read = || {
+        handle.with_tab(|t| {
+            (
+                t.paint_state.snapshot(t.nav_phase),
+                t.dialog.is_some(),
+                t.doc_generation,
+                t.paint_state.window_minimized,
+            )
+        })
+    };
+    let Some(mut seen) = read() else {
         return Err(refused("tab_closed"));
     };
+    if seen.3 && !seen.0.discarded {
+        refresh_window_state(handle).await;
+        let Some(now) = read() else {
+            return Err(refused("tab_closed"));
+        };
+        seen = now;
+    }
+    let (mut snapshot, has_dialog, doc_generation, window_minimized) = seen;
 
     let err = match evaluate_paint_readiness(&snapshot, false) {
         Ok(()) => return Ok(()),
@@ -622,7 +669,7 @@ mod tests {
             pinned: false,
             incognito: false,
             discarded: false,
-            window_minimized: false,
+            window_minimized: Some(false),
             group_id: None,
             agent_owned: false,
         };
@@ -630,7 +677,7 @@ mod tests {
         assert!(evaluate_paint_readiness(&bg.snapshot("loaded"), false).is_ok());
 
         let minimized = TabPaintState::from_external_summary(&ExternalTabSummary {
-            window_minimized: true,
+            window_minimized: Some(true),
             ..base.clone()
         });
         assert_eq!(

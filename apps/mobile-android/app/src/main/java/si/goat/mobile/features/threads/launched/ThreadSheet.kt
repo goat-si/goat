@@ -89,7 +89,7 @@ internal fun ColumnScope.ThreadSheetContent(
 ) = OnSheet {
     val copy = appCopy()
     Column(Modifier.fillMaxWidth().fillMaxHeight(LAUNCHED_SHEET_HEIGHT)) {
-        GoatSheetHeader(state.title, onClose = onClose, closeContentDescription = stringResource(R.string.action_close)) {
+        GoatSheetHeader(state.title, onClose = onClose) {
             if (state.hasUnread) MarkAllReadButton(onMarkAllRead)
         }
         GroupSummaryText(state.parts, Modifier.padding(horizontal = 16.dp))

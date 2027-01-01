@@ -1,4 +1,5 @@
 {
+  "browser.addressRefused": "Saisissez une adresse web ou une recherche. Les fichiers, les scripts et les adresses avec mot de passe ne sont ni ouverts ni recherchés.",
   "browser.annotationAttached": "Annotation jointe à la saisie",
   "browser.annotationOne": "{count} annotation",
   "browser.annotationOther": "{count} annotations",

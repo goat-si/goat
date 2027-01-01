@@ -2,8 +2,6 @@ package si.goat.mobile.features.devtools.diff
 
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
-
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,20 +20,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
-import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -57,15 +51,15 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.designsystem.l10n.describedAs
+import si.goat.mobile.designsystem.l10n.diffCopy
 import si.goat.mobile.features.devtools.DiffFileStatus
 import si.goat.mobile.features.devtools.DiffFileSummaryItem
 import si.goat.mobile.features.devtools.DiffHunkItem
-import si.goat.mobile.features.devtools.DiffScope
 import si.goat.mobile.features.devtools.PrReviewCommentItem
 import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
 import si.goat.mobile.designsystem.components.GoatMenu
@@ -76,121 +70,6 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.theme.GoatType
 import si.goat.mobile.designsystem.theme.icon
-
-/**
- * Recessed concentric segmented selector for diff scopes (PHIL-03 / PHIL-05 / INV-05).
- */
-@Composable
-fun DiffScopeSegmentedBar(
-    selectedScope: DiffScope,
-    onSelectScope: (DiffScope) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = GoatTheme.colors
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(colors.groupedCard)
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        for (option in DiffScope.entries) {
-            val isSelected = option == selectedScope
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = GoatTokens.MinTouchTarget)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(if (isSelected) colors.primary else Color.Transparent)
-                    .semantics { this.selected = isSelected }
-                    .clickable(role = Role.Tab, onClick = { onSelectScope(option) })
-                    .padding(horizontal = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = option.label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (isSelected) colors.onPrimary else colors.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-
-/**
- * Fixed-width monochrome dropdown menu for the secondary review-state filter (PHIL-04 invariant
- * width so switching All/Unreviewed/Reviewed never resizes the adjacent search field; PHIL-05).
- */
-@Composable
-fun DiffReviewFilterDropdown(
-    selectedFilter: DiffReviewFilter,
-    onSelectFilter: (DiffReviewFilter) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = GoatTheme.colors
-    var expanded by remember { mutableStateOf(false) }
-
-    Box(modifier = modifier) {
-        Surface(
-            onClick = { expanded = true },
-            shape = RoundedCornerShape(10.dp),
-            color = colors.card,
-            border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-            modifier = Modifier
-                .width(126.dp)
-                .heightIn(min = GoatTokens.MinTouchTarget)
-                .semantics { stateDescription = selectedFilter.label },
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = selectedFilter.label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = colors.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Icon(
-                    imageVector = Icons.Rounded.ArrowDropDown,
-                    contentDescription = "Choose review filter",
-                    tint = colors.foregroundMuted,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            containerColor = colors.card,
-        ) {
-            for (option in DiffReviewFilter.entries) {
-                val isCurrent = option == selectedFilter
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = if (isCurrent) "${option.label}  ✓" else option.label,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = colors.foreground,
-                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                        )
-                    },
-                    onClick = {
-                        expanded = false
-                        onSelectFilter(option)
-                    },
-                )
-            }
-        }
-    }
-}
 
 /**
  * Flat borderless changed-file row inside one unified container (PHIL-01 single selection mark,
@@ -298,13 +177,11 @@ fun DiffFileRowCard(
                 onClick = onToggleReviewed,
                 modifier = Modifier
                     .size(GoatTokens.MinTouchTarget)
-                    .semantics {
-                        stateDescription = if (file.reviewed) "Reviewed" else "Unreviewed"
-                    },
+                    .describedAs(state = stringResource(if (file.reviewed) R.string.label_reviewed else R.string.label_unreviewed)),
             ) {
                 Icon(
                     imageVector = if (file.reviewed) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                    contentDescription = if (file.reviewed) "Mark ${file.path} unreviewed" else "Mark ${file.path} reviewed",
+                    contentDescription = stringResource(if (file.reviewed) R.string.label_mark_unreviewed else R.string.label_mark_reviewed, file.path),
                     tint = if (file.reviewed) colors.foreground else colors.foregroundTertiary,
                     modifier = Modifier.size(20.dp),
                 )
@@ -340,9 +217,7 @@ fun DiffHunkHeaderRow(
                 radius = GoatTokens.CardRadius,
             )
             .heightIn(min = GoatTokens.MinTouchTarget)
-            .semantics {
-                stateDescription = if (collapsed) "Collapsed" else "Expanded"
-            }
+            .describedAs(state = stringResource(if (!collapsed) R.string.rich_details_expanded else R.string.rich_details_collapsed))
             .clickable(onClick = onToggleCollapse)
             .padding(start = 10.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -368,7 +243,7 @@ fun DiffHunkHeaderRow(
         ) {
             Icon(
                 imageVector = Icons.Rounded.ContentCopy,
-                contentDescription = "Copy hunk ${hunk.oldStart} to ${hunk.newStart}",
+                contentDescription = stringResource(R.string.label_copy_hunk, hunk.oldStart, hunk.newStart),
                 tint = colors.foregroundMuted,
                 modifier = Modifier.size(16.dp),
             )
@@ -429,7 +304,7 @@ fun DiffReviewCommentCard(
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = comment.author,
+                    text = if (DiffReviewCommentDispatcher.isInDraft(comment)) stringResource(R.string.quote_author_you) else comment.author,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.foreground,
@@ -444,7 +319,7 @@ fun DiffReviewCommentCard(
             }
             if (!comment.resolved) {
                 Text(
-                    text = if (DiffReviewCommentDispatcher.isInDraft(comment)) "In draft" else stringResource(R.string.action_open),
+                    text = if (DiffReviewCommentDispatcher.isInDraft(comment)) diffCopy()("In draft") else stringResource(R.string.action_open),
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.foregroundMuted,
                 )
@@ -596,10 +471,7 @@ fun ReviewScreenHeader(
                             .sizeIn(minWidth = GoatLayout.MinTouchTarget, minHeight = GoatLayout.MinTouchTarget)
                             .clip(CircleShape)
                             .clickable(role = Role.Button) { sectionMenuExpanded = true }
-                            .semantics {
-                                contentDescription = "Select diff"
-                                stateDescription = "Menu"
-                            },
+                            .describedAs(stringResource(R.string.label_select_diff), stringResource(R.string.b25_a4_menu)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -613,7 +485,7 @@ fun ReviewScreenHeader(
                         expanded = sectionMenuExpanded,
                         onDismissRequest = { sectionMenuExpanded = false },
                         items = sectionMenuItems,
-                        title = "Select diff",
+                        title = stringResource(R.string.label_select_diff),
                     )
                 }
 
@@ -623,10 +495,7 @@ fun ReviewScreenHeader(
                             .sizeIn(minWidth = GoatLayout.MinTouchTarget, minHeight = GoatLayout.MinTouchTarget)
                             .clip(CircleShape)
                             .clickable(role = Role.Button) { gitMenuExpanded = true }
-                            .semantics {
-                                contentDescription = "Git controls"
-                                stateDescription = "Menu"
-                            },
+                            .describedAs(stringResource(R.string.label_git_controls), stringResource(R.string.b25_a4_menu)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -640,7 +509,7 @@ fun ReviewScreenHeader(
                         expanded = gitMenuExpanded,
                         onDismissRequest = { gitMenuExpanded = false },
                         items = gitMenuItems,
-                        title = "Git controls",
+                        title = stringResource(R.string.label_git_controls),
                     )
                 }
             }

@@ -38,6 +38,26 @@ export const KNOWN_NON_WEB_SCHEMES: ReadonlySet<string> = new Set([
   "wss:",
 ]);
 
+/** Starts of searches whose next word is often an email address, and times. */
+const SEARCH_START_PATTERN =
+  /^(?:-?(?:site|(?:all)?in(?:url|title|text)|filetype|ext|from|to|cc|author|lang|related|cache|define|before|after):|\d{1,2}:\d{2}\b)/i;
+/** user:password@host, where the user can be an email address. */
+const TYPED_PASSWORD_PATTERN = /^[^\s/?#:]+:[^\s@]\S*@[^\s@]/;
+/** The same with spaces in the password. The host has to look like one, because "node:fs types @types/node" is a search. */
+const SPACED_PASSWORD_PATTERN = /^[^\s/?#:]+:\S.*@(?:localhost|\[[\da-f:.]+\]|[^\s@/?#.:]+[.:][^\s@/?#]+)(?:[\s/?#:]|$)/is;
+
+/** A local file, a script, page content or an address with a password. A search engine must not get it. */
+export function isPrivateAddressText(text: string): boolean {
+  const start = text.replace(/^[\p{C}\s"'“”‘’]+/u, "");
+  // Paths of Windows, and an address with a password anywhere in the text.
+  if (/^(?:[a-z]:[\\/]|\\\\[^\s\\])/i.test(start) || /\/\/[^\s/?#@:]+:[^/?#]*@/.test(start)) return true;
+  if (/^file:\s+(?:[~./\\]|[a-z]:[\\/])/i.test(start) || /^javascript:.*[(){}=;]/is.test(start)) return true;
+  // "data: science" is a search. Without the space it is a data URL.
+  const protocol = previewUrlProtocol(start);
+  if (protocol !== undefined && KNOWN_NON_WEB_SCHEMES.has(protocol) && /^[^:]+:\S/.test(start)) return true;
+  return !SEARCH_START_PATTERN.test(start) && (TYPED_PASSWORD_PATTERN.test(start) || SPACED_PASSWORD_PATTERN.test(start));
+}
+
 export interface PreviewUrlErrorFields {
   readonly inputLength: number;
   readonly reason: "empty" | "parse" | "unsupported-protocol";

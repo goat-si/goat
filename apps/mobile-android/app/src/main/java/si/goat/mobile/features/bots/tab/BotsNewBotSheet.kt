@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots.tab
 
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.designsystem.components.clearFocusOnOutsideTouch
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,7 +14,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import si.goat.mobile.R
@@ -26,19 +26,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.collapse
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.Color
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.components.GoatFaceChoice
@@ -87,9 +82,7 @@ internal fun BotsNewBotSheet(initialName: String, machineName: String, busy: Boo
     ModalBottomSheet(onDismissRequest = { if (!effectiveBusy) onClose() }, modifier = Modifier.clearFocusOnOutsideTouch(), sheetState = sheet.state, properties = sheet.properties, containerColor = GoatTheme.colors.screen) {
         GoatFormSheetBack(sheet)
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextButton(onClick = sheet.close, enabled = !effectiveBusy) { Text(stringResource(R.string.bot_roster_cancel)) }
-                Text(stringResource(R.string.bot_roster_new), Modifier.padding(top = 12.dp).semantics { heading() }, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            GoatSheetHeader(stringResource(R.string.bot_roster_new), onClose = sheet.close, closeEnabled = !effectiveBusy, parentPadding = 16.dp) {
                 TextButton(onClick = { if (!effectiveBusy && canSubmit) { if (name.isBlank()) nameChecked = true else if (onCreateProfile != null) onCreateProfile(BotCreationProfile(name.trim(), purpose, avatar, sentColor, imageUrl, modelId, if (imageUrl == null) null else crop)) else onCreate(name.trim(), purpose, avatar) } }, enabled = !effectiveBusy && canSubmit,
                     modifier = Modifier.semantics { if (!canSubmit && unavailableReason != null) stateDescription = unavailableReason }) { Text(if (busy) stringResource(R.string.bot_roster_creating) else stringResource(R.string.bot_roster_create)) }
             }

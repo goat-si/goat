@@ -4,6 +4,7 @@
 //! `direct_cdp` suite) tabs open on a local page; without one the parts that open a tab print NOT RUN.
 
 use crate::HostMcp as _;
+use crate::mcp::extra_dispatch::test_support::mcp_grant;
 use crate::screen::headless_browser::{
     FallbackTabPort, HeadlessBrowser, HeadlessBrowserConfig, HeadlessReadiness,
 };
@@ -588,19 +589,7 @@ async fn disabled_code_mode_skill_turns_code_run_off_live() {
     use crate::api::McpHost;
     let dir = TempDir::new().unwrap();
     let (host, caller, _client) = headless_only_host(&dir, stand_in_browser(&dir)).await;
-    let grant = crate::api::McpGrant {
-        thread_id: caller.thread_id.clone(),
-        process_generation: 1,
-        host_generation: 1,
-        model_id: None,
-        screen_capable: true,
-        driver_kind: Some("claudeAgent".into()),
-        provider_instance_id: None,
-        code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
-        agent_tool_listing: goat2_contracts::AgentToolListing::Core,
-        client: None,
-        aside_turn: None,
-    };
+    let grant = mcp_grant(&caller.thread_id, 1, "claudeAgent");
     assert!(!host.mcp().is_code_mode_disabled_live(&grant));
     set_disabled_built_in(&host, &["code-mode"]);
     assert!(host.mcp().is_code_mode_disabled_live(&grant));
@@ -624,19 +613,7 @@ async fn disabled_code_mode_skill_keeps_goat_run_out_of_a_new_process_listing() 
         "current",
         crate::screen::win_sandbox::SandboxProbeOutcome::Ok,
     );
-    let grant = |process_generation| crate::api::McpGrant {
-        thread_id: caller.thread_id.clone(),
-        process_generation,
-        host_generation: 1,
-        model_id: None,
-        screen_capable: true,
-        driver_kind: Some("claudeAgent".into()),
-        provider_instance_id: None,
-        code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
-        agent_tool_listing: goat2_contracts::AgentToolListing::Core,
-        client: None,
-        aside_turn: None,
-    };
+    let grant = |generation| mcp_grant(&caller.thread_id, generation, "claudeAgent");
     assert!(
         host.mcp().resolve_code_mode_exposed(&grant(1)).await,
         "baseline"

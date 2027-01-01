@@ -653,9 +653,11 @@ pub(super) fn signed_manifest_mldsa_gate_here(
 }
 
 /// Execute an Ed25519-signed atomic binary update from CLI options using the default post-swap
-/// health check (or skipping the subprocess health check if `skip_health_check` is set).
+/// health check (or skipping the subprocess health check if `skip_health_check` is set). The hosts
+/// in `home` end their fenced sessions first.
 pub fn run_signed_cli_update(
     options: &SignedUpdateCliOptions,
+    home: Option<PathBuf>,
 ) -> Result<UpdateReceipt, UpdaterError> {
     signed_manifest_mldsa_gate_here(options)?;
     validate_cli_target_path(&options.target_path, &options.data_dir)?;
@@ -664,7 +666,7 @@ pub fn run_signed_cli_update(
     let expected_version = manifest.version.clone();
     let keyring = build_keyring_from_cli(options)?;
     let updater = AtomicBinaryUpdater::new();
-    let _ended = end_sessions_for(&updater, options, &manifest, &keyring)?;
+    let _ended = end_sessions_for(&updater, options, home.as_deref(), &manifest, &keyring)?;
     updater.stage_and_apply(
         &options.target_path,
         &options.candidate_path,
@@ -686,6 +688,7 @@ pub fn run_signed_cli_update(
 /// health-check callback.
 pub fn run_signed_cli_update_with_health_check<F>(
     options: &SignedUpdateCliOptions,
+    home: Option<PathBuf>,
     health_check: F,
 ) -> Result<UpdateReceipt, UpdaterError>
 where
@@ -696,7 +699,7 @@ where
     let manifest = load_manifest_from_file(&options.manifest_path)?;
     let keyring = build_keyring_from_cli(options)?;
     let updater = AtomicBinaryUpdater::new();
-    let _ended = end_sessions_for(&updater, options, &manifest, &keyring)?;
+    let _ended = end_sessions_for(&updater, options, home.as_deref(), &manifest, &keyring)?;
     updater.stage_and_apply(
         &options.target_path,
         &options.candidate_path,
@@ -712,6 +715,7 @@ where
 fn end_sessions_for(
     updater: &AtomicBinaryUpdater,
     options: &SignedUpdateCliOptions,
+    home: Option<&Path>,
     manifest: &UpdateManifest,
     keyring: &TrustedKeyring,
 ) -> Result<crate::update::end_sessions::FencedSessionsEnded, UpdaterError> {
@@ -726,7 +730,7 @@ fn end_sessions_for(
         &manifest.sha256,
         manifest.size_bytes,
     )?;
-    crate::update::end_sessions::end_fenced_sessions()
+    crate::update::end_sessions::end_fenced_sessions(home)
         .map_err(|error| io_error("end fenced sessions", error))
 }
 

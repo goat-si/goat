@@ -336,7 +336,6 @@
     <string name="b26_terminal_close_exited_body">履歴が消去されます。</string>
     <string name="b26_terminal_close_exited_body_machines">%1$s 上の履歴が消去されます。</string>
     <string name="b26_terminal_close_not_allowed">このスマートフォンは %1$s のターミナルを表示できるだけです。閉じるには、そのコンピューターでターミナルの操作を許可してください。</string>
-    <string name="b26_terminal_close_not_allowed_here">このスマートフォンは、このコンピューターのターミナルを表示できるだけです。閉じるには、そこでターミナルの操作を許可してください。</string>
     <string name="b26_terminal_close_failed">「%1$s」を閉じられませんでした。%2$s</string>
     <string name="b26_terminal_close_some_failed">閉じられなかったターミナル: %1$d</string>
     <string name="b26_terminal_link_refused">ターミナルに表示されたペアリングや承認のリンクは開きません。</string>

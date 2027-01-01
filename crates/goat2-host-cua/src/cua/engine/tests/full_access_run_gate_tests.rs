@@ -17,10 +17,8 @@ mod full_access_run_gate {
         /// `None`: as `run_full_access` (the trait's default).
         foreground_run: std::sync::Mutex<Option<bool>>,
         foreground_allowed: std::sync::atomic::AtomicBool,
-        foreground_asked: std::sync::Mutex<Vec<String>>,
         foreground_denied: std::sync::atomic::AtomicBool,
         answer: std::sync::Mutex<Option<AppAnswer>>,
-        person_started: std::sync::atomic::AtomicBool,
     }
 
     #[async_trait]
@@ -43,10 +41,6 @@ mod full_access_run_gate {
                 None => self.full_access_run(thread, run).await,
             }
         }
-        async fn ask_foreground(&self, _: &ThreadId, _: &RunId, why: &str) -> Result<(), ()> {
-            self.foreground_asked.lock().unwrap().push(why.to_owned());
-            Ok(())
-        }
         async fn foreground_allowed(&self, _: &ThreadId, _: &RunId) -> bool {
             self.foreground_allowed
                 .load(std::sync::atomic::Ordering::SeqCst)
@@ -66,10 +60,6 @@ mod full_access_run_gate {
         }
         async fn run_active(&self, _: &ThreadId) -> bool {
             true
-        }
-        async fn person_started(&self, _: &ThreadId, _: &RunId) -> bool {
-            self.person_started
-                .load(std::sync::atomic::Ordering::SeqCst)
         }
         fn take_revocations(&self) -> Vec<(ThreadId, String)> {
             Vec::new()
@@ -202,7 +192,6 @@ mod full_access_run_gate {
             local_thread_full_access: AtomicBool::new(false),
             run_full_access: AtomicBool::new(true),
             active_run_full_access: std::sync::Mutex::new(Some(true)),
-            person_started: AtomicBool::new(true),
             ..Default::default()
         });
         let (engine, _dir, server_task) = spawn_engine(desk.clone()).await;
@@ -364,10 +353,11 @@ mod full_access_run_gate {
         server_task.abort();
     }
 
-    /// Owner 2026-12-26: a full-access run nobody typed into takes the foreground without a card;
-    /// a saved secret there still waits for the person.
+    /// A full-access run takes the foreground without a card although no person is behind it, as when a
+    /// remote report came in, and types a saved secret there too (owner 2027-01-01). A Decline,
+    /// endForeground and a lower mode still refuse the secret.
     #[tokio::test]
-    async fn an_unattended_full_access_run_takes_the_foreground_but_a_secret_there_asks() {
+    async fn an_unattended_full_access_run_takes_the_foreground_and_types_a_secret_there() {
         use std::sync::atomic::Ordering::SeqCst;
         let desk = Arc::new(SplitFullAccessDesk::default());
         *desk.foreground_run.lock().unwrap() = Some(true);
@@ -408,47 +398,24 @@ mod full_access_run_gate {
             .await
             .expect("background fill needs no foreground");
         front().await.expect("no card for foreground");
-        engine
-            .call(bound(), AppMethod::EndForeground, json!({}))
-            .await
-            .expect("end");
-        front().await.expect("and again after endForeground");
+        secret().await.expect("no card for a secret there");
+        plain_secret().await.expect("nor in the raised window");
+        let refused = async |what: &str| {
+            for args in [json!({"deliveryMode": "foreground"}), json!({})] {
+                let err = secret_with(args).await.unwrap_err();
+                assert_eq!(err.code(), "foreground_not_approved", "{what}");
+            }
+        };
 
-        assert_eq!(
-            secret().await.unwrap_err().code(),
-            "foreground_not_approved"
-        );
-        assert_eq!(desk.foreground_asked.lock().unwrap().len(), 1);
-        assert_eq!(
-            plain_secret().await.unwrap_err().code(),
-            "foreground_not_approved"
-        );
-        assert_eq!(desk.foreground_asked.lock().unwrap().len(), 2);
+        desk.foreground_denied.store(true, SeqCst);
+        assert_eq!(front().await.unwrap_err().code(), "foreground_not_approved");
+        refused("declined").await;
+        desk.foreground_denied.store(false, SeqCst);
 
-        let mut other = bound();
-        other.thread = ThreadId::new("thr_other_child");
-        other.run_id = RunId::new("run_other_child");
-        engine
-            .call(
-                call_ctx(&other.thread, &other.run_id, None, None),
-                AppMethod::BindApp,
-                json!({"window_id": 7001}),
-            )
-            .await
-            .expect("bind other");
-        {
-            let mut inner = engine.inner.lock().await;
-            assert_eq!(
-                engine
-                    .prepare_secret_fill_context(&mut inner, &other, &Map::new())
-                    .await
-                    .unwrap_err()
-                    .code(),
-                "foreground_not_approved"
-            );
-        }
-        assert_eq!(desk.foreground_asked.lock().unwrap().len(), 3);
-
+        // A lower mode needs the person's approval in this run.
+        *desk.foreground_run.lock().unwrap() = Some(false);
+        assert_eq!(front().await.unwrap_err().code(), "foreground_not_approved");
+        refused("lower mode").await;
         desk.foreground_allowed.store(true, SeqCst);
         secret().await.expect("approved");
         plain_secret().await.expect("approved");
@@ -456,67 +423,44 @@ mod full_access_run_gate {
             .call(bound(), AppMethod::EndForeground, json!({}))
             .await
             .expect("end");
-        let ended = secret().await.unwrap_err();
-        assert_eq!(ended.code(), "foreground_not_approved");
-        assert!(format!("{ended:?}").contains("gave up"), "{ended:?}");
-        front().await.expect("full access keeps foreground");
-        assert_eq!(desk.foreground_asked.lock().unwrap().len(), 3);
+        refused("approval given up").await;
 
-        desk.foreground_allowed.store(false, SeqCst);
-        desk.foreground_denied.store(true, SeqCst);
-        assert_eq!(front().await.unwrap_err().code(), "foreground_not_approved");
-        assert_eq!(
-            secret().await.unwrap_err().code(),
-            "foreground_not_approved"
-        );
-        assert_eq!(desk.foreground_asked.lock().unwrap().len(), 3);
-        desk.foreground_denied.store(false, SeqCst);
-
-        desk.run_full_access.store(true, SeqCst);
-        plain_secret().await.expect("person's run");
-        desk.run_full_access.store(false, SeqCst);
-
-        *desk.foreground_run.lock().unwrap() = Some(false);
-        assert_eq!(front().await.unwrap_err().code(), "foreground_not_approved");
-        assert_eq!(
-            secret().await.unwrap_err().code(),
-            "foreground_not_approved"
-        );
-        assert_eq!(
-            plain_secret().await.unwrap_err().code(),
-            "foreground_not_approved"
-        );
-        assert_eq!(desk.foreground_asked.lock().unwrap().len(), 3);
-
-        let lower = || {
-            let mut c = bound();
-            c.run_id = RunId::new("run_lower_mode");
-            c
-        };
-        engine
-            .call(lower(), AppMethod::EndForeground, json!({}))
-            .await
-            .expect("end");
-        desk.foreground_allowed.store(true, SeqCst);
-        assert_eq!(
-            engine
-                .call(lower(), AppMethod::BringToFront, json!({"settle": false}))
-                .await
-                .unwrap_err()
-                .code(),
-            "foreground_not_approved"
-        );
+        // endForeground holds for the secret in full access too. Only a person's own run gets it back.
         desk.foreground_allowed.store(false, SeqCst);
         *desk.foreground_run.lock().unwrap() = Some(true);
-        {
+        front().await.expect("full access keeps foreground");
+        let ended = secret().await.unwrap_err();
+        assert!(format!("{ended:?}").contains("gave up"), "{ended:?}");
+        refused("ended").await;
+        desk.run_full_access.store(true, SeqCst);
+        secret().await.expect("person's run");
+        desk.run_full_access.store(false, SeqCst);
+
+        // The same in a run that had full access all along and never an approval.
+        let run = RunId::new("run_full_access_only");
+        let next = || {
+            let mut c = bound();
+            c.run_id = run.clone();
+            c
+        };
+        let fill = async || {
+            let args = json!({"deliveryMode": "foreground"});
             let mut inner = engine.inner.lock().await;
-            let refused = engine
-                .prepare_secret_fill_context(&mut inner, &lower(), &Map::new())
+            engine
+                .prepare_secret_fill_context(&mut inner, &next(), args.as_object().unwrap())
                 .await
-                .unwrap_err();
-            assert!(format!("{refused:?}").contains("gave up"), "{refused:?}");
-        }
-        assert_eq!(desk.foreground_asked.lock().unwrap().len(), 3);
+        };
+        fill().await.expect("full access");
+        engine
+            .call(next(), AppMethod::EndForeground, json!({}))
+            .await
+            .expect("end");
+        engine
+            .call(next(), AppMethod::BringToFront, json!({"settle": false}))
+            .await
+            .expect("full access raises a window again");
+        let ended = fill().await.unwrap_err();
+        assert!(format!("{ended:?}").contains("gave up"), "{ended:?}");
         drop(engine);
         server_task.abort();
     }
@@ -525,10 +469,6 @@ mod full_access_run_gate {
     async fn default_approval_desk_full_access_run_stays_fail_closed_when_full_access_is_false() {
         let desk = Arc::new(Desk::default());
         assert!(!desk.full_access(&ThreadId::new("t")).await);
-        assert!(
-            desk.person_started(&ThreadId::new("t"), &RunId::new("r"))
-                .await
-        );
         assert!(
             !desk
                 .full_access_run(&ThreadId::new("t"), &RunId::new("r"))

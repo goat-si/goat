@@ -1,12 +1,12 @@
-//! Live facts for the owner browser authorization boundary.
-use goat2_contracts::{Actor, CreationSource, InputSource, LogEvent, ThreadId, ThreadKind};
+//! Live thread and bot eligibility for the Chrome and Aside extension bridge.
+use goat2_contracts::{BotTrustOrigin, ThreadId, ThreadKind};
 use goat2_host_core::bot::capabilities::lineage_owned;
 use goat2_host_core::core::{Host, Inner};
 use goat2_host_core::screen::engines::chrome_authorizer::{
     ChromeAction, ChromeAuthContext, ChromeBotState, ChromeExecutionAuthorizer,
     ChromeInputProvenance,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::{Arc, Weak};
 
 pub(crate) struct ChromeAuthorizer(Weak<Inner>);
@@ -17,214 +17,87 @@ pub(crate) fn install(host: &Host) {
         .set_chrome_authorizer(Arc::new(ChromeAuthorizer(Arc::downgrade(&host.inner))));
 }
 
+// A channel conversation or a remote launch is eligible here. Check every local bot
+// behind the thread, including through forks, without granting other owner capabilities.
+fn bot_state(host: &Host, thread: &ThreadId) -> Option<ChromeBotState> {
+    let mut pending = vec![thread.clone()];
+    let mut seen = HashSet::new();
+    let mut state = ChromeBotState::NotBot;
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let card = host.store().card(&id)?;
+        if seen.len() > 1024 || matches!(card.kind, ThreadKind::Unknown(_)) {
+            return None;
+        }
+        let bot = match &card.bot_id {
+            Some(bot_id) => Some(host.bot(bot_id)?),
+            None => goat2_host_core::bot::registry::bot_of_thread(host, &id),
+        };
+        if let Some(bot) = bot {
+            if bot.archived_at.is_some() || bot.trust_origin != BotTrustOrigin::LocalOwner {
+                return None;
+            }
+            state = ChromeBotState::ActiveLocalOwner;
+        } else if card.kind == ThreadKind::Bot {
+            return None;
+        }
+        pending.extend(card.parent.map(|p| p.thread_id));
+        pending.extend(card.side_chat_of);
+        pending.extend(card.forked_from.map(|f| f.thread_id));
+        if let Some(launch) = card.launched_by
+            && launch.environment_id.is_none()
+        {
+            pending.push(ThreadId::new(launch.thread_id.as_str()));
+        }
+    }
+    Some(state)
+}
+
 fn facts(
     host: &Host,
     thread: &ThreadId,
-    depth: usize,
-    seen: &mut HashSet<(ThreadId, goat2_contracts::RunId, Option<u64>)>,
-    reported_run: Option<&goat2_contracts::RunId>,
-    cutoff: Option<u64>,
+    profile: Option<&str>,
+    action: ChromeAction,
 ) -> Option<ChromeAuthContext> {
-    if depth > 8 || !lineage_owned(host, thread) {
+    let runtime = host.runtime_of(thread)?;
+    let run = runtime.active_run?;
+    if runtime.stopping || runtime.fenced.is_some() {
         return None;
     }
+    // CAPTCHA completion still needs to distinguish a direct owner turn from a system wake.
+    let owner = runtime.agent_answered_run.as_ref() != Some(&run)
+        && host
+            .bot_state()
+            .run_origins()
+            .driven_by_person(host.store().as_ref(), thread, &run)
+            .unwrap_or(false)
+        && lineage_owned(host, thread);
+    let bot = bot_state(host, thread)?;
     let card = host.store().card(thread)?;
-    let bot = match card.kind {
-        ThreadKind::Bot => {
-            let bot = card
-                .bot_id
-                .as_ref()
-                .and_then(|id| host.bot(id))
-                .or_else(|| goat2_host_core::bot::registry::bot_of_thread(host, thread))?;
-            if bot.archived_at.is_some()
-                || bot.trust_origin != goat2_contracts::bot::BotTrustOrigin::LocalOwner
-            {
-                return None;
-            }
-            ChromeBotState::ActiveLocalOwner
-        }
-        ThreadKind::User | ThreadKind::Worker => ChromeBotState::NotBot,
-        ThreadKind::Unknown(_) => return None,
+    let current = host.runtime_of(thread)?;
+    if current.stopping
+        || current.fenced.is_some()
+        || current.active_run.as_ref() != Some(&run)
+        || card.active_run_id.as_ref() != Some(&run)
+        || current.process_generation != runtime.process_generation
+    {
+        return None;
+    }
+    let provenance = if owner && current.agent_answered_run.as_ref() != Some(&run) {
+        ChromeInputProvenance::Owner
+    } else {
+        ChromeInputProvenance::Other
     };
-    let runtime = host.runtime_of(thread);
-    if runtime
-        .as_ref()
-        .is_some_and(|r| r.stopping || r.fenced.is_some())
-    {
-        return None;
-    }
-    let mut lines = host.store().read_after(thread, 0).ok()?;
-    if let Some(cutoff) = cutoff {
-        lines.retain(|line| line.seq <= cutoff);
-    }
-    let run = reported_run
-        .cloned()
-        .or_else(|| runtime.as_ref().and_then(|r| r.active_run.clone()))?;
-    if !seen.insert((thread.clone(), run.clone(), cutoff)) {
-        return None;
-    }
-    if runtime
-        .as_ref()
-        .is_some_and(|r| r.agent_answered_run.as_ref() == Some(&run))
-    {
-        return None;
-    }
-    let starts: Vec<_> = lines
-        .iter()
-        .filter_map(|l| match &l.event {
-            LogEvent::RunStarted(s) if s.run_id == run => Some(s),
-            _ => None,
-        })
-        .collect();
-    if starts.len() != 1 || starts[0].input_ids.is_empty() {
-        return None;
-    }
-    let mut accepted = HashMap::new();
-    let mut ids = starts[0].input_ids.clone();
-    for line in &lines {
-        match &line.event {
-            LogEvent::InputAccepted(input)
-                if accepted.insert(input.input_id.clone(), input).is_some() =>
-            {
-                return None;
-            }
-            LogEvent::InputAccepted(_) => {}
-            LogEvent::InputSteering(s) if s.run_id == run => ids.push(s.input_id.clone()),
-            LogEvent::InputDelivered(d) if d.run_id == run => ids.push(d.input_id.clone()),
-            _ => {}
-        }
-    }
-    let mut provenance = ChromeInputProvenance::Owner;
-    for id in ids {
-        let input = *accepted.get(&id)?;
-        match &input.from {
-            InputSource::User | InputSource::Child { .. } => {}
-            InputSource::System
-            | InputSource::Slack { .. }
-            | InputSource::Discord { .. }
-            | InputSource::Telegram { .. }
-            | InputSource::Sidecar { .. } => return None,
-        }
-        match &input.kind {
-            None => {}
-            Some(
-                goat2_contracts::InputKind::MergeBack | goat2_contracts::InputKind::Unknown(_),
-            ) => return None,
-        }
-        match &input.created_by {
-            None | Some(Actor::User | Actor::Agent) => {}
-            Some(Actor::System | Actor::Unknown(_)) => return None,
-        }
-        match &input.creation_source {
-            None | Some(CreationSource::Web | CreationSource::Mobile | CreationSource::Mcp) => {}
-            Some(
-                CreationSource::Provider | CreationSource::Server | CreationSource::Unknown(_),
-            ) => return None,
-        }
-        // A paired peer's UI control is an owner input under the same trust as the local UI.
-        if input.source.is_none()
-            && goat2_host_ports::core::cross_thread::is_person_authored_input(input)
-        {
-            continue;
-        }
-        // Owner-scheduled routines are refused until their origin can be verified.
-        if input.kind.is_some() || input.source.is_some() {
-            return None;
-        }
-        let (parent, report_run, sender_cutoff) = match (
-            &input.from,
-            &input.created_by,
-            &input.creation_source,
-            &input.sender_thread_id,
-        ) {
-            (InputSource::User, Some(Actor::Agent), Some(CreationSource::Mcp), Some(sender)) => {
-                let dispatch =
-                    goat2_host_core::cua::desk::CuaProvenanceHost::lookup_dispatched_input(
-                        host,
-                        thread,
-                        &input.input_id,
-                    )?;
-                if dispatch.thread_id != *sender {
-                    return None;
-                }
-                let goat2_host_core::cua::desk_log::DispatchPoint::Seq(seq) = dispatch.point else {
-                    return None;
-                };
-                (sender, Some(dispatch.run_id), Some(seq))
-            }
-            (InputSource::Child { thread_id }, None, None, None) => {
-                let child = host.store().card(thread_id)?;
-                let parent_matches = child
-                    .parent
-                    .as_ref()
-                    .is_some_and(|p| p.thread_id == *thread);
-                let launch_matches = child.launched_by.as_ref().is_some_and(|launch| {
-                    launch.environment_id.is_none()
-                        && launch.thread_id.as_str() == thread.as_str()
-                        && launch.kind == goat2_contracts::LaunchLineageKind::Launch
-                });
-                if !parent_matches && !launch_matches {
-                    return None;
-                }
-                let prefix = format!("child:{thread_id}:");
-                let run = input.client_request_id.strip_prefix(&prefix)?;
-                if run.is_empty() || run == "restart" {
-                    return None;
-                }
-                (thread_id, Some(goat2_contracts::RunId::new(run)), None)
-            }
-            _ => return None,
-        };
-        let parent_facts = facts(
-            host,
-            parent,
-            depth + 1,
-            &mut seen.clone(),
-            report_run.as_ref(),
-            sender_cutoff,
-        )?;
-        if !goat2_host_core::screen::engines::chrome_authorizer::authorize_chrome_access(
-            &parent_facts,
-        ) {
-            return None;
-        }
-        if sender_cutoff.is_some()
-            && host.runtime_of(parent).and_then(|r| r.active_run) == report_run
-            && !seen.contains(&(parent.clone(), parent_facts.run_id.clone(), None))
-        {
-            let live = facts(host, parent, depth + 1, &mut seen.clone(), None, None)?;
-            if !goat2_host_core::screen::engines::chrome_authorizer::authorize_chrome_access(&live)
-            {
-                return None;
-            }
-        }
-        provenance = ChromeInputProvenance::TrustedDelegation;
-    }
-    if provenance == ChromeInputProvenance::Owner
-        && !goat2_host_ports::core::cross_thread::is_person_driven_run_in_log(&lines, &run)
-    {
-        return None;
-    }
-    if reported_run.is_none() {
-        let current = host.runtime_of(thread)?;
-        if current.stopping
-            || current.fenced.is_some()
-            || current.active_run.as_ref() != Some(&run)
-            || current.agent_answered_run.as_ref() == Some(&run)
-            || current.process_generation != runtime.as_ref()?.process_generation
-        {
-            return None;
-        }
-    }
     Some(ChromeAuthContext {
         thread_id: thread.clone(),
         run_id: run,
-        generation: starts[0].generation,
-        profile: None,
-        lineage_owned: true,
+        generation: host.options().host_generation,
+        profile: profile.map(str::to_owned),
         provenance,
         bot,
-        action: ChromeAction::UseClaimedTab,
+        action,
     })
 }
 
@@ -238,73 +111,34 @@ impl ChromeExecutionAuthorizer for ChromeAuthorizer {
         let host = Host {
             inner: self.0.upgrade()?,
         };
-        let mut ctx = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            facts(&host, thread, 0, &mut HashSet::new(), None, None)
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            goat2_thread_store::off_async_workers(|| facts(&host, thread, profile, action))
         }))
         .ok()
-        .flatten()?;
-        ctx.profile = profile.map(str::to_owned);
-        ctx.action = action;
-        Some(ctx)
+        .flatten()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::HostOptions;
     use crate::core::commands::{NewThread, create_thread};
-    use crate::engine::fake::{FakeEngine, FakeScript};
-    use crate::stall::StallRecorder;
-    use crate::store::{LaneAStore, ThreadStore};
-    use goat2_contracts::{
-        EngineConfig, InputAccepted, InputId, InputMode, ModelSelection, RunStarted, RuntimeMode,
+    use crate::mcp::extra_dispatch::test_support::{
+        codex_engine, host_options, manual_engine, open_fake_host, thread_spec,
     };
+    use goat2_contracts::{
+        Actor, CreationSource, DeliveredAs, DeliveryOutcome, InputAccepted, InputDelivered,
+        InputId, InputMode, InputSource, InputSteering, LogEvent, RunId, RunStarted, RuntimeMode,
+    };
+    use serde_json::json;
 
-    #[test]
-    fn live_owner_run_is_allowed_and_system_steer_revokes_it() {
+    #[tokio::test]
+    async fn extension_access_tracks_live_runs_and_bots_not_input_sources() {
         let dir = tempfile::tempdir().unwrap();
-        let store: Arc<dyn ThreadStore> = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
-        let opts = HostOptions::new(
-            dir.path().to_path_buf(),
-            1,
-            "token".into(),
-            dir.path().display().to_string(),
-        );
-        let host = Host::open(
-            opts,
-            store,
-            Arc::new(FakeEngine::new(FakeScript::default())),
-            StallRecorder::open(dir.path()).unwrap(),
-        )
-        .unwrap();
-        let card = create_thread(
-            &host,
-            None,
-            NewThread {
-                project_id: None,
-                kind: ThreadKind::User,
-                side_chat_of: None,
-                title: "Owner".into(),
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                bot_work_kind: None,
-                engine: EngineConfig {
-                    additional_workspace_roots: None,
-                    interaction_mode: None,
-                    provider_instance_id: "codex".into(),
-                    model_selection: ModelSelection {
-                        instance_id: "codex".into(),
-                        model: "test".into(),
-                        options: None,
-                    },
-                    runtime_mode: RuntimeMode::FullAccess,
-                    cwd: dir.path().display().to_string(),
-                },
-            },
-        )
-        .unwrap();
+        let opts = host_options(dir.path(), "test");
+        let engine = codex_engine("test", RuntimeMode::FullAccess, opts.default_cwd.clone());
+        let host = open_fake_host(opts, Arc::new(manual_engine()));
+        let card = create_thread(&host, None, thread_spec("Owner", engine.clone())).unwrap();
         let accepted = |id: &str, from: InputSource| InputAccepted {
             input_id: InputId::new(id),
             from,
@@ -324,314 +158,201 @@ mod tests {
             quoted_message: None,
             trigger: None,
         };
-        let run = goat2_contracts::RunId::new("run-owner");
-        host.append(
-            &card.id,
-            vec![
-                LogEvent::InputAccepted(accepted("owner", InputSource::User)),
-                LogEvent::RunStarted(RunStarted {
-                    run_id: run.clone(),
-                    input_ids: vec![InputId::new("owner")],
-                    generation: 1,
-                    engine_ref: None,
-                }),
-            ],
-        )
-        .unwrap();
-        host.runtime_update(&card.id, |rt| {
-            rt.active_run = Some(run.clone());
-            rt.process_generation = 1;
-        });
         let auth = ChromeAuthorizer(Arc::downgrade(&host.inner));
-        assert!(
-            auth.context(&card.id, None, ChromeAction::OpenTab)
-                .is_some()
-        );
-        assert!(
-            auth.context(&ThreadId::new("missing"), None, ChromeAction::OpenTab)
-                .is_none()
-        );
-        let delegated = create_thread(
-            &host,
-            None,
-            NewThread {
-                project_id: None,
-                kind: ThreadKind::Worker,
-                side_chat_of: None,
-                title: "Delegated".into(),
-                bot_id: None,
-                parent: Some(goat2_contracts::ParentRef::new(
-                    card.id.clone(),
-                    goat2_contracts::ItemId::new("delegation"),
-                )),
-                launched_by: None,
-                bot_work_kind: None,
-                engine: card.engine.clone(),
-            },
-        )
-        .unwrap();
-        let mut delegated_input = accepted("delegated", InputSource::User);
-        delegated_input.created_by = Some(Actor::Agent);
-        delegated_input.creation_source = Some(CreationSource::Mcp);
-        delegated_input.sender_thread_id = Some(card.id.clone());
-        let delegated_run = goat2_contracts::RunId::new("run-delegated");
-        host.screen_state().record_pending_dispatched_input(
-            &delegated.id,
-            "delegated",
-            &card.id,
-            &run,
-            Some(host.store().last_seq(&card.id).unwrap()),
-        );
-        host.append(
-            &delegated.id,
-            vec![
-                LogEvent::InputAccepted(delegated_input),
-                LogEvent::RunStarted(RunStarted {
-                    run_id: delegated_run.clone(),
-                    input_ids: vec![InputId::new("delegated")],
-                    generation: 1,
-                    engine_ref: None,
-                }),
-            ],
-        )
-        .unwrap();
-        host.runtime_update(&delegated.id, |rt| {
-            rt.active_run = Some(delegated_run);
-            rt.process_generation = 1;
-        });
-        assert!(
-            auth.context(&delegated.id, None, ChromeAction::OpenTab)
-                .is_none()
-        );
-        host.screen_state().bind_dispatched_input(
-            &delegated.id,
-            "delegated",
-            &InputId::new("delegated"),
-            &card.id,
-        );
-        assert!(
-            auth.context(&delegated.id, None, ChromeAction::OpenTab)
-                .is_some()
-        );
-        let mut wake = accepted(
-            "child-wake",
-            InputSource::Child {
-                thread_id: delegated.id.clone(),
-            },
-        );
-        wake.client_request_id = format!("child:{}:run-delegated", delegated.id);
-        host.append(
-            &card.id,
-            vec![
-                LogEvent::InputAccepted(wake),
-                LogEvent::InputSteering(goat2_contracts::InputSteering {
-                    input_id: InputId::new("child-wake"),
-                    run_id: run.clone(),
-                }),
-            ],
-        )
-        .unwrap();
-        assert!(
-            auth.context(&card.id, None, ChromeAction::OpenTab)
-                .is_some()
-        );
-        let channel = create_thread(
-            &host,
-            None,
-            NewThread {
-                project_id: None,
-                kind: ThreadKind::User,
-                side_chat_of: None,
-                title: "Channel".into(),
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                bot_work_kind: None,
-                engine: card.engine.clone(),
-            },
-        )
-        .unwrap();
-        let channel_run = goat2_contracts::RunId::new("run-channel");
-        let discord = InputSource::Discord {
-            connection_id: "connection".into(),
-            guild_id: None,
-            guild_name: None,
-            channel_id: "channel".into(),
-            channel_name: None,
-            thread_id: None,
-            user_id: "sender".into(),
-            user_name: None,
-            is_direct_message: Some(true),
-            message_id: "message".into(),
+        let context = |thread: &ThreadId, action| {
+            auth.context(thread, Some("profile"), action).filter(
+                goat2_host_core::screen::engines::chrome_authorizer::authorize_chrome_access,
+            )
         };
-        host.append(
-            &channel.id,
-            vec![
-                LogEvent::InputAccepted(accepted("channel", discord)),
-                LogEvent::RunStarted(RunStarted {
-                    run_id: channel_run.clone(),
-                    input_ids: vec![InputId::new("channel")],
-                    generation: 1,
-                    engine_ref: None,
-                }),
-            ],
-        )
-        .unwrap();
-        host.runtime_update(&channel.id, |rt| {
-            rt.active_run = Some(channel_run);
-            rt.process_generation = 1;
-        });
-        assert!(
-            auth.context(&channel.id, None, ChromeAction::OpenTab)
-                .is_none()
-        );
-        // A loopback sidecar relays an unlinked external sender: a run it starts, or an owner run it steers, is
-        // refused.
-        let sidecar = |id: &str| InputSource::Sidecar {
-            slot_id: "slot".into(),
-            slot_name: None,
-            platform_name: None,
-            sender_id: id.into(),
-            sender_name: None,
-            conversation_id: None,
-            room_name: None,
-            is_direct_message: None,
-            event_key: id.into(),
+        let start = |thread: &ThreadId, input: InputAccepted| {
+            let run = RunId::new(format!("run-{thread}"));
+            let input_ids = vec![input.input_id.clone()];
+            host.append(
+                thread,
+                vec![
+                    LogEvent::InputAccepted(input),
+                    LogEvent::RunStarted(RunStarted {
+                        run_id: run.clone(),
+                        input_ids,
+                        generation: 1,
+                        engine_ref: None,
+                    }),
+                ],
+            )
+            .unwrap();
+            host.runtime_update(thread, |rt| {
+                rt.active_run = Some(run.clone());
+                rt.process_generation = 2;
+            });
+            run
         };
-        let sidecar_thread = |title: &str| {
+        let worker_of = |parent: &ThreadId| {
             create_thread(
                 &host,
                 None,
                 NewThread {
-                    project_id: None,
-                    kind: ThreadKind::User,
-                    side_chat_of: None,
-                    title: title.into(),
-                    bot_id: None,
-                    parent: None,
-                    launched_by: None,
-                    bot_work_kind: None,
-                    engine: card.engine.clone(),
+                    kind: ThreadKind::Worker,
+                    parent: Some(goat2_contracts::ParentRef::new(
+                        parent.clone(),
+                        goat2_contracts::ItemId::new("item"),
+                    )),
+                    ..thread_spec("Child", engine.clone())
                 },
             )
             .unwrap()
+            .id
         };
-        let relayed = sidecar_thread("Sidecar");
-        let relayed_run = goat2_contracts::RunId::new("run-sidecar");
+        let access = |thread: &ThreadId| context(thread, ChromeAction::UseClaimedTab);
+        assert!(access(&card.id).is_none());
+        assert!(access(&ThreadId::new("missing")).is_none());
+        let run = start(&card.id, accepted("owner", InputSource::User));
+        assert_eq!(
+            context(&card.id, ChromeAction::OpenTab).unwrap().provenance,
+            ChromeInputProvenance::Owner
+        );
+        let worker = worker_of(&card.id);
+        let mut task = accepted("task", InputSource::System);
+        task.created_by = Some(Actor::Agent);
+        task.creation_source = Some(CreationSource::Mcp);
+        task.sender_thread_id = Some(card.id.clone());
+        let work = start(&worker, task);
+        host.runtime_update(&worker, |rt| rt.agent_answered_run = Some(work.clone()));
+        assert!(access(&worker).is_some());
         host.append(
-            &relayed.id,
-            vec![
-                LogEvent::InputAccepted(accepted("sidecar", sidecar("sidecar"))),
-                LogEvent::RunStarted(RunStarted {
-                    run_id: relayed_run.clone(),
-                    input_ids: vec![InputId::new("sidecar")],
-                    generation: 1,
-                    engine_ref: None,
-                }),
-            ],
+            &worker,
+            vec![LogEvent::RunFinished(goat2_contracts::RunFinished {
+                run_id: work.clone(),
+                outcome: goat2_contracts::RunOutcome::Completed,
+                stopped_by: None,
+                reason: None,
+                token_usage: None,
+                model_unavailable: None,
+            })],
         )
         .unwrap();
-        host.runtime_update(&relayed.id, |rt| {
-            rt.active_run = Some(relayed_run);
-            rt.process_generation = 1;
+        assert!(access(&worker).is_none());
+        host.runtime_update(&worker, |rt| rt.active_run = None);
+        let from = |value| serde_json::from_value::<InputSource>(value).unwrap();
+        let sources = [
+            ("human".to_owned(), InputSource::User),
+            (
+                format!("child:{worker}:{work}"),
+                InputSource::Child {
+                    thread_id: worker.clone(),
+                },
+            ),
+            (
+                "remote-report:corr:seq:1".into(),
+                InputSource::Child {
+                    thread_id: ThreadId::new("peer-worker"),
+                },
+            ),
+            ("pr-watch:progress:batch".into(), InputSource::System),
+            ("mcp-thread-send".into(), InputSource::System),
+            ("scheduled".into(), InputSource::System),
+            ("captcha".into(), InputSource::System),
+            (
+                "sidecar".into(),
+                from(json!({"kind":"sidecar","slotId":"s","senderId":"u","eventKey":"e"})),
+            ),
+            (
+                "slack".into(),
+                from(
+                    json!({"kind":"slack","connectionId":"c","teamId":"t","channelId":"ch","userId":"u","messageTs":"1","replyAddress":{"kind":"channel","channelId":"ch"}}),
+                ),
+            ),
+            (
+                "discord".into(),
+                from(
+                    json!({"kind":"discord","connectionId":"c","channelId":"ch","userId":"u","messageId":"m"}),
+                ),
+            ),
+            (
+                "telegram".into(),
+                from(
+                    json!({"kind":"telegram","connectionId":"c","chatId":"ch","userId":"u","messageId":"m"}),
+                ),
+            ),
+        ];
+        for (id, source) in sources {
+            let mut steer = accepted(&id, source.clone());
+            if id.starts_with("remote-report:") {
+                steer.text = "<remote_reports>progress</remote_reports>".into();
+            }
+            if id == "mcp-thread-send" {
+                steer.created_by = Some(Actor::Agent);
+                steer.creation_source = Some(CreationSource::Mcp);
+                steer.sender_thread_id = Some(worker.clone());
+            }
+            steer.mode = InputMode::Steer;
+            steer.starts_run = false;
+            let input_id = steer.input_id.clone();
+            host.append(
+                &card.id,
+                vec![
+                    LogEvent::InputAccepted(steer),
+                    LogEvent::InputSteering(InputSteering {
+                        input_id: input_id.clone(),
+                        run_id: run.clone(),
+                    }),
+                ],
+            )
+            .unwrap();
+            let current = access(&card.id).unwrap_or_else(|| panic!("steering {id}"));
+            assert_eq!(current.run_id, run);
+            assert_eq!(current.profile.as_deref(), Some("profile"));
+            host.append(
+                &card.id,
+                vec![LogEvent::InputDelivered(InputDelivered {
+                    input_id,
+                    run_id: run.clone(),
+                    delivered_as: DeliveredAs::Steer,
+                    outcome: DeliveryOutcome::Accepted,
+                })],
+            )
+            .unwrap();
+            assert!(access(&card.id).is_some(), "delivered {id}");
+            let other = create_thread(&host, None, thread_spec("Other", engine.clone()))
+                .unwrap()
+                .id;
+            start(&other, accepted(&id, source));
+            let started = context(&other, ChromeAction::ClaimTab)
+                .unwrap_or_else(|| panic!("started by {id}"));
+            assert_eq!(
+                started.provenance == ChromeInputProvenance::Owner,
+                id == "human",
+                "{id}"
+            );
+        }
+        assert_ne!(
+            access(&card.id).unwrap().provenance,
+            ChromeInputProvenance::Owner
+        );
+        host.runtime_update(&card.id, |rt| rt.active_run = Some(RunId::new("stale")));
+        assert!(access(&card.id).is_none());
+        host.runtime_update(&card.id, |rt| {
+            rt.active_run = Some(run);
+            rt.stopping = true;
         });
-        assert!(
-            auth.context(&relayed.id, None, ChromeAction::OpenTab)
-                .is_none()
-        );
-        let mixed = sidecar_thread("Owner then sidecar");
-        let mixed_run = goat2_contracts::RunId::new("run-mixed");
-        host.append(
-            &mixed.id,
-            vec![
-                LogEvent::InputAccepted(accepted("mixed-owner", InputSource::User)),
-                LogEvent::RunStarted(RunStarted {
-                    run_id: mixed_run.clone(),
-                    input_ids: vec![InputId::new("mixed-owner")],
-                    generation: 1,
-                    engine_ref: None,
-                }),
-            ],
-        )
-        .unwrap();
-        host.runtime_update(&mixed.id, |rt| {
-            rt.active_run = Some(mixed_run.clone());
-            rt.process_generation = 1;
+        assert!(access(&card.id).is_none());
+        host.runtime_update(&card.id, |rt| {
+            rt.stopping = false;
+            rt.fenced = Some(
+                serde_json::from_value(
+                    json!({"at":"2027-01-01T00:00:00Z","reason":"log_write_failed"}),
+                )
+                .unwrap(),
+            );
         });
-        assert!(
-            auth.context(&mixed.id, None, ChromeAction::OpenTab)
-                .is_some(),
-            "the owner's own run is allowed before the sidecar steers it"
-        );
-        host.append(
-            &mixed.id,
-            vec![
-                LogEvent::InputAccepted(accepted("mixed-sidecar", sidecar("mixed"))),
-                LogEvent::InputSteering(goat2_contracts::InputSteering {
-                    input_id: InputId::new("mixed-sidecar"),
-                    run_id: mixed_run,
-                }),
-            ],
-        )
-        .unwrap();
-        assert!(
-            auth.context(&mixed.id, None, ChromeAction::OpenTab)
-                .is_none(),
-            "a sidecar steer revokes the owner run's Chrome access"
-        );
-        let scheduled = create_thread(
-            &host,
-            None,
-            NewThread {
-                project_id: None,
-                kind: ThreadKind::User,
-                side_chat_of: None,
-                title: "System".into(),
-                bot_id: None,
-                parent: None,
-                launched_by: None,
-                bot_work_kind: None,
-                engine: card.engine.clone(),
-            },
-        )
-        .unwrap();
-        let scheduled_run = goat2_contracts::RunId::new("run-system");
-        host.append(
-            &scheduled.id,
-            vec![
-                LogEvent::InputAccepted(accepted("scheduled", InputSource::System)),
-                LogEvent::RunStarted(RunStarted {
-                    run_id: scheduled_run.clone(),
-                    input_ids: vec![InputId::new("scheduled")],
-                    generation: 1,
-                    engine_ref: None,
-                }),
-            ],
-        )
-        .unwrap();
-        host.runtime_update(&scheduled.id, |rt| {
-            rt.active_run = Some(scheduled_run);
-            rt.process_generation = 1;
-        });
-        assert!(
-            auth.context(&scheduled.id, None, ChromeAction::OpenTab)
-                .is_none()
-        );
+        assert!(access(&card.id).is_none());
+
         let remote = create_thread(
             &host,
             None,
             NewThread {
-                project_id: None,
-                kind: ThreadKind::User,
-                side_chat_of: None,
-                title: "Remote".into(),
-                bot_id: None,
-                parent: None,
-                bot_work_kind: None,
-                engine: card.engine.clone(),
                 launched_by: Some(goat2_contracts::LaunchLineage {
                     kind: goat2_contracts::LaunchLineageKind::Launch,
-                    thread_id: goat2_contracts::ProjectText::parse(card.id.as_str()).unwrap(),
+                    thread_id: goat2_contracts::ProjectText::parse("remote-origin").unwrap(),
                     environment_id: Some(goat2_contracts::ProjectText::parse("peer").unwrap()),
                     environment_label: None,
                     thread_title: None,
@@ -639,102 +360,80 @@ mod tests {
                     work_kind: None,
                     run_id: None,
                 }),
+                ..thread_spec("Remote", engine.clone())
             },
         )
         .unwrap();
-        assert!(!lineage_owned(&host, &remote.id));
+        start(&remote.id, accepted("remote", InputSource::User));
+        assert_ne!(
+            access(&remote.id).unwrap().provenance,
+            ChromeInputProvenance::Owner
+        );
+        let orphan = create_thread(
+            &host,
+            None,
+            NewThread {
+                kind: ThreadKind::Bot,
+                ..thread_spec("Missing bot", engine.clone())
+            },
+        )
+        .unwrap();
+        start(&orphan.id, accepted("orphan", InputSource::User));
+        assert!(access(&orphan.id).is_none());
+
         let bot = goat2_host_core::bot::registry::create_bot(
             &host,
-            "Owner bot".into(),
+            "Bot".into(),
             "test".into(),
-            serde_json::from_value(
-                serde_json::json!({"shape":"circle","color":"blue","goat":false}),
-            )
-            .unwrap(),
+            serde_json::from_value(json!({"shape":"circle","color":"blue","goat":false})).unwrap(),
             card.engine.model_selection.clone(),
             goat2_contracts::bot::BotRole::Member,
         )
         .unwrap();
-        let bot_run = goat2_contracts::RunId::new("run-bot");
-        host.append(
-            &bot.session_thread_id,
-            vec![
-                LogEvent::InputAccepted(accepted("bot-owner", InputSource::User)),
-                LogEvent::RunStarted(RunStarted {
-                    run_id: bot_run.clone(),
-                    input_ids: vec![InputId::new("bot-owner")],
-                    generation: 1,
-                    engine_ref: None,
-                }),
-            ],
-        )
-        .unwrap();
-        host.runtime_update(&bot.session_thread_id, |rt| {
-            rt.active_run = Some(bot_run);
-            rt.process_generation = 1;
-        });
-        assert!(
-            auth.context(&bot.session_thread_id, None, ChromeAction::OpenTab)
-                .is_some()
-        );
-        goat2_host_core::bot::registry::update_bot(&host, &bot.bot_id, |bot| {
-            bot.archived_at = Some("2026-12-19T00:00:00Z".into());
-        })
-        .unwrap();
-        assert!(
-            auth.context(&bot.session_thread_id, None, ChromeAction::OpenTab)
-                .is_none()
-        );
-        goat2_host_core::bot::registry::update_bot(&host, &bot.bot_id, |bot| {
-            bot.archived_at = None;
-        })
-        .unwrap();
-        let child = create_thread(
+        let chat = &bot.session_thread_id;
+        let child = worker_of(chat);
+        let channel = create_thread(
             &host,
-            None,
+            Some(ThreadId::new("thr_telegram_test")),
             NewThread {
-                project_id: None,
-                kind: ThreadKind::Worker,
-                side_chat_of: None,
-                title: "Child".into(),
-                bot_id: None,
-                parent: Some(goat2_contracts::ParentRef::new(
-                    bot.session_thread_id.clone(),
-                    goat2_contracts::ItemId::new("item"),
+                kind: ThreadKind::Bot,
+                parent: Some(goat2_contracts::ParentRef::escalation_only(
+                    chat.clone(),
+                    goat2_contracts::ItemId::new("channel"),
                 )),
-                launched_by: None,
-                bot_work_kind: None,
-                engine: card.engine.clone(),
+                bot_id: Some(bot.bot_id.clone()),
+                ..thread_spec("Telegram", engine)
             },
         )
         .unwrap();
-        goat2_host_core::bot::registry::update_bot(&host, &bot.bot_id, |bot| {
-            bot.trust_origin = goat2_contracts::bot::BotTrustOrigin::SharedExternal;
+        start(
+            &channel.id,
+            accepted(
+                "channel",
+                from(
+                    json!({"kind":"telegram","connectionId":"c","chatId":"ch","userId":"u","messageId":"m"}),
+                ),
+            ),
+        );
+        start(chat, accepted("cron", InputSource::System));
+        start(&child, accepted("task", InputSource::System));
+        let check_bot = |allowed| {
+            assert_eq!(context(chat, ChromeAction::ListTabs).is_some(), allowed);
+            assert_eq!(access(&child).is_some(), allowed);
+            assert_eq!(access(&channel.id).is_some(), allowed);
+        };
+        check_bot(true);
+        goat2_host_core::bot::registry::update_bot(&host, &bot.bot_id, |b| {
+            b.archived_at = Some("2027-01-01T00:00:00Z".into());
         })
         .unwrap();
-        assert!(
-            auth.context(&bot.session_thread_id, None, ChromeAction::OpenTab)
-                .is_none()
-        );
-        assert!(!lineage_owned(&host, &child.id));
-        host.append(
-            &card.id,
-            vec![
-                LogEvent::InputAccepted(accepted("system", InputSource::System)),
-                LogEvent::InputSteering(goat2_contracts::InputSteering {
-                    input_id: InputId::new("system"),
-                    run_id: run,
-                }),
-            ],
-        )
+        check_bot(false);
+        goat2_host_core::bot::registry::update_bot(&host, &bot.bot_id, |b| {
+            b.archived_at = None;
+            b.trust_origin = goat2_contracts::bot::BotTrustOrigin::SharedExternal;
+        })
         .unwrap();
-        assert!(
-            auth.context(&card.id, None, ChromeAction::OpenTab)
-                .is_none()
-        );
-        assert!(
-            auth.context(&delegated.id, None, ChromeAction::OpenTab)
-                .is_none()
-        );
+        check_bot(false);
+        host.shutdown().await;
     }
 }

@@ -391,6 +391,14 @@ interface ChromeGlobalApi {
       addListener(callback: (windowId: number) => void): void;
       removeListener(callback: (windowId: number) => void): void;
     };
+    readonly onBoundsChanged?: {
+      addListener(callback: (window: chrome.windows.Window) => void): void;
+      removeListener(callback: (window: chrome.windows.Window) => void): void;
+    };
+    readonly onFocusChanged?: {
+      addListener(callback: (windowId: number) => void): void;
+      removeListener(callback: (windowId: number) => void): void;
+    };
   };
   readonly sidePanel?: {
     open?(options: { readonly windowId?: number; readonly tabId?: number }): Promise<void>;

@@ -371,6 +371,12 @@ export class BridgeController {
     api.windows.onRemoved?.addListener((windowId) => {
       this.panelFallback.handleWindowRemoved(windowId);
     });
+    const onWindowsChanged = (): void => {
+      void this.readyPromise.then(() => this.tabLifecycle.handleWindowsChanged());
+    };
+    api.windows.onBoundsChanged?.addListener(onWindowsChanged);
+    // Firefox has no bounds event, and minimizing or restoring a window moves the focus.
+    api.windows.onFocusChanged?.addListener(onWindowsChanged);
 
     api.alarms.onAlarm.addListener((alarm) => {
       void this.readyPromise.then(() => {

@@ -202,6 +202,7 @@ class GoatDeepLinkTest {
         )
         assertNull(GoatDeepLink.parse("goat2://pull-requests/e/p/goat/twelve"))
         assertEquals(GoatDeepLink.Detail(GoatRoute.GoatBot("b1", "e1")), GoatDeepLink.parse("goat2://bot?botId=b1&rosterEnvironmentId=e1"))
+        assertEquals("A computer alone names no bot", GoatDeepLink.Detail(GoatRoute.GoatBot(null, "e1")), GoatDeepLink.parse("goat2://bot?rosterEnvironmentId=e1"))
     }
 
     @Test

@@ -40,9 +40,9 @@ import si.goat.mobile.designsystem.components.GoatMenu
 import si.goat.mobile.designsystem.components.GoatMenuAction
 import si.goat.mobile.designsystem.components.GoatPrimaryButton
 import si.goat.mobile.designsystem.components.GoatSearchField
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.designsystem.components.rememberGoatFormSheet
 import si.goat.mobile.designsystem.theme.GoatTheme
-import si.goat.mobile.features.prs.ui.PullRequestSheetHeader
 
 /** Title, description, labels and assignees of an existing issue (WEB forge/IssueWriteControls.tsx). */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -66,10 +66,11 @@ internal fun IssueEditSheet(editor: IssueEditorState, isSaving: Boolean, locale:
 internal fun IssueEditForm(editor: IssueEditorState, isSaving: Boolean, locale: Locale, viewModel: IssuesViewModel, onClose: () -> Unit = viewModel::closeEditor) {
     val colors = GoatTheme.colors
     Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()) {
-        PullRequestSheetHeader(
+        GoatSheetHeader(
             title = IssuesStrings.editIssue(locale),
             subtitle = "#${editor.original.number}",
             onClose = onClose,
+            closeEnabled = !isSaving,
         )
         Column(
             modifier = Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),

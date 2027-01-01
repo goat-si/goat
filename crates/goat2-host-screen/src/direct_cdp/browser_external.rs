@@ -75,6 +75,7 @@ impl Browser {
         let synthetic_id = format!("ext:{}", summary.external_tab_id);
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut frame_sessions = HashMap::new();
+        let mut paint_state = super::paint_guard::TabPaintState::from_external_summary(summary);
         if let Some(previous) = state.tabs.get_mut(&tab_id) {
             if previous.live.active {
                 return Err("user_in_control");
@@ -82,6 +83,9 @@ impl Browser {
             // The debugger may still be attached, and Chrome does not announce its frames again.
             frame_sessions = std::mem::take(&mut previous.frame_sessions);
             previous.changed.notify_waiters();
+            if summary.window_minimized.is_none() && previous.paint_state.window_minimized {
+                paint_state.update_external_flags(summary.discarded, Some(true));
+            }
         }
         state
             .sessions
@@ -130,7 +134,7 @@ impl Browser {
                 pending_file_chooser: None,
                 screenshot_scale: None,
                 op_lock: Arc::new(tokio::sync::Mutex::new(())),
-                paint_state: super::paint_guard::TabPaintState::from_external_summary(summary),
+                paint_state,
                 changed: Arc::new(Notify::new()),
                 load_fired: true,
             },

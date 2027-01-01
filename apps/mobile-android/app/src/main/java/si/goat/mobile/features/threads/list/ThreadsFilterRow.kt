@@ -55,8 +55,8 @@ import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.components.GoatCompactChip
 import si.goat.mobile.designsystem.components.GoatPillSpec
-import si.goat.mobile.designsystem.components.GoatPickerSheetHeader
 import si.goat.mobile.designsystem.components.GoatPickerSheetRow
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.designsystem.components.GoatWorkspaceSearchField
 import si.goat.mobile.designsystem.components.fleet.FleetSwitcherSheet
 import si.goat.mobile.designsystem.components.fleet.MachinePill
@@ -353,10 +353,9 @@ internal fun ThreadsProjectPickerSheet(
                 .fillMaxHeight(0.85f)
                 .navigationBarsPadding(),
         ) {
-            GoatPickerSheetHeader(
+            GoatSheetHeader(
                 title = stringResource(R.string.threads_projects_title),
-                count = projects.size,
-                closeContentDescription = stringResource(R.string.action_close),
+                subtitle = projects.size.toString(),
                 onClose = ::close,
             )
 

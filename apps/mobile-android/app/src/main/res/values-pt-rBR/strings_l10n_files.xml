@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="l10n_files_text">
+        <item>Espaço de trabalho</item>
+        <item>Buscando arquivos</item>
+        <item>Buscando “{0}”</item>
+        <item>Tente outra busca.</item>
+        <item>Carregando os arquivos do espaço de trabalho</item>
+        <item>Lendo o conteúdo da pasta.</item>
+        <item>Arquivos indisponíveis</item>
+        <item>Carregando a prévia do arquivo</item>
+        <item>Falha na prévia</item>
+        <item>{0} linhas</item>
+        <item>Sem prévia para arquivos binários</item>
+        <item>O arquivo binário ({0}) não é mostrado aqui por segurança.</item>
+        <item>O arquivo excede o limite de prévia</item>
+        <item>Este arquivo tem {0} e excede o limite de {1}. Abra-o no terminal ou no computador.</item>
+        <item>O arquivo ({0}) excede o limite de prévia de {1}.</item>
+        <item>Para criar pastas, é preciso ter um computador GOAT conectado.</item>
+        <item>O computador não está conectado.</item>
+        <item>O caminho não pode ficar vazio.</item>
+        <item>O caminho “{0}” do espaço de trabalho não é válido. Ele não pode sair do espaço de trabalho.</item>
+        <item>O caminho “{0}” não é válido. Ele não pode sair do espaço de trabalho.</item>
+        <item>O computador retornou um endereço de arquivo inválido.</item>
+        <item>Nomes</item>
+        <item>Conteúdo</item>
+        <item>Buscando no conteúdo dos arquivos</item>
+        <item>Procurando “{0}”</item>
+        <item>Falha na busca</item>
+        <item>Nenhum resultado</item>
+        <item>A busca parou antes de ler todos os arquivos. Digite um texto mais longo.</item>
+        <item>Nenhum arquivo contém “{0}”.</item>
+        <item>Salvar</item>
+        <item>Compartilhar</item>
+        <item>Não foi possível compartilhar este arquivo.</item>
+        <item>Não foi possível salvar este arquivo.</item>
+        <item>Carregando a prévia...</item>
+        <item>Prévia indisponível</item>
+        <item>Tentar novamente</item>
+        <item>Adicionar foto</item>
+        <item>Biblioteca de fotos</item>
+        <item>Limite de anexos atingido (máximo de {0})</item>
+        <item>Você pode escolher mais 1 foto</item>
+        <item>Escolha até {0} fotos</item>
+        <item>O seletor de fotos não está disponível neste dispositivo.</item>
+        <item>Tirar foto</item>
+        <item>Tire uma foto em resolução máxima com a câmera</item>
+        <item>Remova um anexo para tirar outra foto</item>
+        <item>O local para salvar fotos não está disponível neste dispositivo.</item>
+        <item>Não há nenhum app de câmera neste dispositivo.</item>
+        <item>Não foi possível abrir a imagem escolhida.</item>
+        <item>Não foi possível ler a foto tirada.</item>
+        <item>Não foi possível salvar a foto tirada.</item>
+        <item>Chaves dos provedores de voz</item>
+        <item>A chave está salva no Keystore ({0}) e no cofre do computador pareado. O OAuth de contas pessoais não é usado.</item>
+        <item>A chave está salva no Keystore e no cofre do computador pareado. O OAuth de contas pessoais não é usado.</item>
+        <item>A chave está salva no Keystore ({0}). O OAuth de contas pessoais não é usado.</item>
+        <item>A chave está salva no Keystore. O OAuth de contas pessoais não é usado.</item>
+        <item>A chave está salva no cofre do computador pareado. O OAuth de contas pessoais não é usado.</item>
+        <item>Digite uma chave de API de {0} (não use tokens OAuth).</item>
+        <item>Remover chave</item>
+        <item>Salvar chave</item>
+        <item>O arquivo de imagem está vazio ou não pode ser lido.</item>
+        <item>A imagem excede o limite de tamanho por arquivo.</item>
+        <item>Adicionar esta imagem excederia o limite de tamanho total dos anexos.</item>
+        <item>O número máximo de anexos foi atingido.</item>
+        <item>Esta imagem já está anexada.</item>
+        <item>Somente formatos de imagem comuns (JPEG, PNG, WebP, HEIC, GIF) são aceitos.</item>
+        <item>{0} fotos ignoradas ({1})</item>
+        <item>Não foi possível anexar a imagem escolhida.</item>
+    </string-array>
+</resources>

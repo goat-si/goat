@@ -45,6 +45,8 @@ export interface ChromeBridgeStatusPayload {
   readonly wrapperExists: boolean;
   readonly wrapperPath: string;
   readonly defaultExtensionId: string | null;
+  /** Null for a development build of the extension, absent on an older host. */
+  readonly chromeWebStoreUrl?: string | null;
   readonly allowedExtensionIds: readonly string[];
   readonly connectedProfiles: readonly ChromeBridgeProfileItem[];
   readonly browsers: readonly ChromeBridgeBrowserItem[];
@@ -112,7 +114,7 @@ export function resolveBridgeEndpoint(): ResolvedBridgeEndpoint | null {
 
 export function buildBridgeUrl(
   base: string,
-  path: "/api/browser/chrome-bridge/status" | "/api/browser/chrome-bridge/install" | "/api/browser/chrome-bridge/uninstall" | "/api/browser/chrome-bridge/ws",
+  path: `/api/browser/chrome-bridge/${"status" | "install" | "uninstall" | "ws" | "download-extension" | "extension.zip"}`,
   remoteMachineId: string | null,
 ): string {
   const query = remoteMachineId ? `?machine=${encodeURIComponent(remoteMachineId)}` : "";

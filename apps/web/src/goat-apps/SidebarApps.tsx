@@ -1,3 +1,4 @@
+import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import { useId, useState } from "react";
 import { PlusIcon } from "../components/solar/index.tsx";
 import { HintTooltip } from "../HintTooltip.tsx";
@@ -6,6 +7,7 @@ import { useWebT } from "../i18n/index.ts";
 import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { goatAppSurfaceId } from "../rightPanelContentTabs.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
+import { APPS_PAGE } from "./appPages.ts";
 import { callAppsRpc } from "./appsApi.ts";
 import { AppKindIcon, RefreshGlyph } from "./GoatAppsIcons.tsx";
 import { goatAppsStore, useGoatAppsState } from "./GoatAppsStore.ts";
@@ -58,7 +60,7 @@ export function SidebarApps({ threadId, dismiss, overlay }: { overlay?: boolean;
   function open(app: InstalledGoatApp, item: SidebarItem) {
     const { id: appId, name, ui } = app.manifest;
     const slot = item.openSlot ?? (ui?.defaultSlot === "tab" ? "tab" : "right_dock");
-    goatAppsStore.selectItem(appId, slot, item);
+    goatAppsStore.selectItem(appId, slot === "tab" ? APPS_PAGE : scopedThreadKey(rightPanelThreadRef(threadId)), item);
     if (slot === "tab") {
       goatAppsStore.openTab(appId);
       openGoatAppsHub(appId);

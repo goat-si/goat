@@ -468,7 +468,8 @@ class Wave8EMediaViewerAndQRTest {
         val resDupUri = state.add(dupUri)
         assertTrue(resDupUri.added.isEmpty())
         assertEquals(AttachmentRejectionReason.DUPLICATE, resDupUri.rejections.single().reason)
-        assertNotNull(formatAttachmentRejectionSummary(resDupUri.rejections))
+        val summary = formatAttachmentRejectionSummary(resDupUri.rejections) { "<$it>" }.orEmpty()
+        assertTrue(summary, summary.endsWith(": <This image is already attached.>"))
 
         // Duplicate by content hash rejected
         val dupHash = img1.copy(id = "p1-hash-dup", uriString = "content://media/picker/99")

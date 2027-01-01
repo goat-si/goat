@@ -273,6 +273,28 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
     }
   });
 
+  it("sends the host the window state of a tracked tab when the browser says a window changed", async () => {
+    const api = bareBrowserApi("b".repeat(32));
+    const events = [vi.fn(), vi.fn()] as const;
+    const [onBoundsChanged, onFocusChanged] = events.map((addListener) => ({ addListener, removeListener: vi.fn() }));
+    let state: chrome.windows.WindowState = "minimized";
+    const controller = new BridgeController({
+      ...api,
+      windows: { get: async () => ({ id: 1, focused: false, incognito: false, state }), onBoundsChanged, onFocusChanged },
+    } as unknown as ChromeGlobalApi);
+    // The first frame is lost, so the same state is sent again.
+    const sendFrame = vi.spyOn(controller.nativePort, "sendFrame").mockReturnValueOnce(false).mockReturnValue(true);
+    await controller.start();
+    await controller.tabLifecycle.claimUserTab({ threadKey: "thread-a", externalTabId: 1 });
+    const [bounds, focus] = events.map((addListener) => addListener.mock.calls[0]?.[0] as () => void);
+    for (const [at, [change, next]] of ([[bounds, "minimized"], [focus, "minimized"], [bounds, "normal"]] as const).entries()) {
+      state = next;
+      change?.();
+      await vi.waitFor(() => expect(sendFrame).toHaveBeenCalledTimes(at + 1));
+      expect(sendFrame).toHaveBeenLastCalledWith(expect.objectContaining({ t: "tab.updated", tabId: 1, minimized: next === "minimized" }));
+    }
+  });
+
   it("puts an update off while a tab is in use, and keeps the tabs a person has over it until the browser closes", async () => {
     const session = new Map<string, unknown>([[SESSION_STATE_KEY, { pausedTabIds: [7] }]]);
     const local = new Map<string, unknown>();

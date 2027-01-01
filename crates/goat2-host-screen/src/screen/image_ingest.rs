@@ -57,6 +57,9 @@ pub struct IngestOptions {
     pub quality: Option<u8>,
     /// A lower limit on the long edge than `detail` gives.
     pub max_edge: Option<u32>,
+    /// Encode the pixels again even when the bytes fit. For a picture from somebody else: whatever follows it in its file
+    /// would come along, and a JPEG that breaks off is read as far as it goes.
+    pub always_encode: bool,
 }
 
 impl Default for IngestOptions {
@@ -69,6 +72,7 @@ impl Default for IngestOptions {
             codec: None,
             quality: None,
             max_edge: None,
+            always_encode: false,
         }
     }
 }
@@ -242,7 +246,7 @@ pub fn encode(
     }
 }
 
-/// Cuts, shrinks and encodes one capture. Bytes that already fit are returned unchanged.
+/// Cuts, shrinks and encodes one capture. Bytes that already fit are returned unchanged, unless the options say otherwise.
 pub fn ingest(bytes: &[u8], options: &IngestOptions) -> Result<Ingested, IngestError> {
     let (format, mime_type) = sniff(bytes).ok_or(IngestError::Unreadable)?;
     let Some(decoded) = decode(bytes, format) else {
@@ -281,7 +285,8 @@ pub fn ingest(bytes: &[u8], options: &IngestOptions) -> Result<Ingested, IngestE
         Some(ImageCodec::Png) => format == ImageFormat::Png,
         Some(ImageCodec::Jpeg) => format == ImageFormat::Jpeg,
     };
-    let (bytes, mime_type) = if !resized && options.crop.is_none() && codec_kept {
+    let is_kept = !resized && options.crop.is_none() && codec_kept && !options.always_encode;
+    let (bytes, mime_type) = if is_kept {
         (bytes.to_vec(), mime_type)
     } else {
         encode(&shown, options.codec, options.quality)?

@@ -1,4 +1,4 @@
-// discipline-allow: test-bloat-ratio only this crate sees a bridge from its webhook to the answer of the owner's bot
+// discipline-allow: test-bloat-ratio only this crate sees a bridge from its webhook to the answer of the owner's bot, and a secret bound while the page of an app opens
 //! A bridge from end to end, on the rig of `goat_apps.rs`: an app without a page, its server, and a webhook that wakes a
 //! bot.
 
@@ -9,10 +9,12 @@ use axum::http::HeaderMap;
 use axum::response::IntoResponse as _;
 use goat2_contracts::SecretScope;
 use goat2_host::engine::SteerStatus;
+use goat2_host::scheduled_tasks::SchedulerPort as _;
 use goat2_host_kit::primitives::hex_encode;
 use goat2_host_mcp_dispatch::mcp::extra_dispatch::test_support::start_thread_with_parent_and_mode;
 use goat2_host_ports::apps::webhooks::{WebhookRefusal, WebhookRequest};
 use goat2_host_ports::untrusted::UNTRUSTED_EXTERNAL_APP_MARKER;
+use goat2_host_scheduler::SchedulerDispatch;
 use goat2_host_secrets::{CreateManagedSecretInput, ManagedSecretsVault, system_clock};
 
 use super::*;
@@ -58,8 +60,9 @@ async fn bridge_server() -> (String, Arc<Mutex<Vec<String>>>) {
 
 /// The owner's agent sets a bridge up without a window: an app from a folder, its secrets from the Vault, its server and
 /// its webhook. A message wakes the owner's bot, which reads and answers through the server. A wrong signature, the
-/// Vault fence, a worker, a client from outside and whatever that client has a part in get nowhere, and the secrets are in
-/// nothing GOAT says or keeps.
+/// Vault fence, a client from outside and its threads get nowhere. What such a client writes into the owner's own
+/// full-access run lets that run use apps, but none with a secret, and change nothing. The secrets are in nothing GOAT
+/// says or keeps.
 #[tokio::test]
 async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
     const READ: &str = "app.bridge.receive_messages";
@@ -107,6 +110,18 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
     let bind = |slot: &str, key: &str| json!({"appId": "bridge", "slot": slot, "vaultKeyRef": key});
     let wake = |target: Value| json!({"appId": "bridge", "hookId": "messages", "target": target});
     let install = json!({"path": folder.path()});
+    manage(&r.grant, "install_local", install).await.unwrap();
+    let with_page = tempfile::tempdir().unwrap();
+    let page = json!({
+        "schemaVersion": 1, "id": "page", "slug": "page", "name": "Page", "level": 1,
+        "runtime": {"entry": "index.html"}, "ui": {"slots": ["tab"], "defaultSlot": "tab"},
+        "secrets": [{"slot": "key", "target": "webhook_hmac"}],
+        "webhooks": [{"id": "messages", "secretSlot": "key"}],
+        "mcp": {"namespace": "app.page", "tools": [{"name": "read"}]}
+    });
+    std::fs::write(with_page.path().join("goat-app.json"), page.to_string()).unwrap();
+    std::fs::write(with_page.path().join("index.html"), "<p>page</p>").unwrap();
+    let install = json!({"path": with_page.path()});
     manage(&r.grant, "install_local", install).await.unwrap();
     // The same call with the same key, before the secret is there and after.
     let mut token = bind("token", "BRIDGE_TOKEN");
@@ -236,7 +251,43 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
     r.says(&fork, "go on").await;
     let at_fork = r.agent_of(&fork).await;
     others.push(("fork", at_fork.clone()));
-    // A message of theirs closes the owner's own thread for the run that it reaches, and no longer.
+    // A schedule begins a thread that names nobody. It is of whoever gave the schedule its prompt last.
+    let scheduled = async |by: &McpGrant, title: &str, rewritten_by: &[&McpGrant]| {
+        let task = json!({
+            "title": title, "prompt": "go", "bindToCurrentThread": false, "clientRequestId": title,
+            "schedule": {"type": "interval", "everyMs": 3_600_000}
+        });
+        let task = r.mcp(by, "schedule.create", task).await.unwrap()["scheduledTaskId"].clone();
+        for (n, writer) in rewritten_by.iter().enumerate() {
+            let key = format!("{title} {n}");
+            let update = json!({"scheduledTaskId": task, "prompt": key});
+            r.mcp(writer, "schedule.update", update).await.unwrap();
+        }
+        let id = task.as_str().unwrap();
+        let run = SchedulerDispatch.run_now(host.scheduled_tasks(), host, id, None);
+        let agent = r
+            .agent_of(&ThreadId::new(run.await.unwrap().thread_id))
+            .await;
+        // Its thread stays what it is without the task.
+        let delete = json!({"scheduledTaskId": task});
+        r.mcp(by, "schedule.delete", delete).await.unwrap();
+        agent
+    };
+    let theirs_by_making = scheduled(&at_theirs, "made by them", &[]).await;
+    others.push(("made by them", theirs_by_making));
+    let theirs_by_writing = scheduled(&r.grant, "written by them", &[&at_theirs]).await;
+    others.push(("written by them", theirs_by_writing));
+    for rewritten_by in [&[][..], &[&at_theirs, &r.grant]] {
+        let title = format!("own, rewritten {}", rewritten_by.len());
+        let own = scheduled(&r.grant, &title, rewritten_by).await;
+        let opened = manage(&own, "open", remove()).await;
+        assert_eq!(opened, Err("app_has_no_page".into()), "{title}");
+        let read = r.mcp(&own, READ, json!({})).await;
+        assert_eq!(read, Err("app_not_available".into()), "{title}");
+        let removed = manage(&own, "uninstall", remove()).await;
+        assert_eq!(removed, Err("not_allowed".into()), "{title}");
+    }
+    // A message of theirs keeps the run of the owner's own thread that it reaches from managing apps, and no longer.
     let (mine, _) = start_thread_with_options(host, codex, "mine", &cwd, full(), None, None).await;
     let agent = r.agent_of(&mine).await;
     let list = async |agent: &McpGrant| r.mcp(agent, "goat_apps.list", json!({})).await;
@@ -255,8 +306,45 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
         let steers = || r.codex.calls().iter().filter(|call| steered(call)).count();
         r.once(|| (steers() > n).then_some(())).await;
         assert_eq!(list(&agent).await, Err("not_allowed".into()));
+        // It can still use an app, but not one that has a secret of the owner.
+        let opened = manage(&agent, "open", remove()).await;
+        assert_eq!(opened, Err("app_has_no_page".into()));
         let read = r.mcp(&agent, READ, json!({})).await;
         assert_eq!(read, Err("app_not_available".into()));
+        let asked = json!({"query": READ});
+        let found = r.mcp(&agent, "goat_apps.discover", asked).await.unwrap();
+        assert_eq!(found["total"], 0, "{found}");
+        if n == 0 {
+            // An app without a secret gets its page for the call. The owner binds one while that opens, and it counts.
+            let mut window = r._apps.window_events();
+            let opens = async {
+                let asked = loop {
+                    let event = json!(window.recv().await.unwrap());
+                    if event["type"] == "goat_apps.page" {
+                        break event;
+                    }
+                };
+                r.rpc("answer_page", json!({"request": asked["request"]}))
+                    .await;
+                let key = json!({"appId": "page", "slot": "key", "vaultKeyRef": "BRIDGE_KEY"});
+                manage(&r.grant, "bind_secret", key).await.unwrap();
+                let shell = json!({"kind": "desktop", "origin": "goat2://app"});
+                let open = json!({"appId": "page", "shell": shell, "threadId": asked["threadId"]});
+                let page = r.rpc("open", open).await;
+                let waits = json!({"pages": [{
+                    "bridgeHandle": page["bridgeHandle"], "frameGeneration": page["frameGeneration"], "since": 0
+                }]});
+                let waits = r.rpc("events", waits);
+                let _ = tokio::time::timeout(Duration::from_millis(100), waits).await;
+                asked["threadId"].clone()
+            };
+            let read = r.mcp(&agent, "app.page.read", json!({}));
+            let (read, thread) = tokio::join!(read, opens);
+            assert_eq!(
+                (read, thread),
+                (Err("app_not_available".into()), json!(mine))
+            );
+        }
         let beside = side_chat(&format!("theirs-{n}")).await;
         assert_eq!(beside, Err("not_allowed".into()));
         // It may put its words into what the owner queued. Then that does not count as the owner's any more.
@@ -311,6 +399,14 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
         assert_eq!(list(other).await, refused, "{name}");
         let removed = manage(other, "uninstall", remove()).await;
         assert_eq!(removed, refused, "{name}");
+        let read = r.mcp(other, READ, json!({})).await;
+        let open = manage(other, "open", remove()).await;
+        let (reads, opens) = match *name {
+            // A worker of the owner uses apps as the owner's agent does. This one has no window to open.
+            "worker" => (None, "app_has_no_page"),
+            _ => (Some("app_not_available".to_owned()), reason),
+        };
+        assert_eq!((read.err(), open), (reads, Err(opens.into())), "{name}");
     }
     let refused = r.mcp(&outside, SEND, send).await;
     assert_eq!(refused, Err("app_not_available".into()));

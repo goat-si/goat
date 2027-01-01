@@ -201,17 +201,25 @@ pub(super) fn lifecycle_request(
                 "Pass a valid tab identity string.",
             )?;
             if let Some(ref mention) = mention_id {
-                if ctx.binding_hints.is_clashing(mention.as_str()) {
+                // Every message numbers its mentions from one, so a steer can reuse an id. The tabId then decides.
+                let hints = ctx.binding_hints;
+                let meant = (hints.tabs.iter().chain(&hints.clashing_tabs))
+                    .filter(|t| t.mention_id == mention.as_str());
+                let named = tab_id
+                    .as_ref()
+                    .and_then(|id| meant.clone().find(|t| t.tab_id == id.as_str()));
+                if named.is_none() && hints.is_clashing(mention.as_str()) {
+                    let ids: Vec<&str> = meant.map(|t| t.tab_id.as_str()).collect();
                     return Err((
                         refused(
                             "unsupported",
                             "Two messages of this turn use this mentionId for different targets; nothing was sent.",
-                            "Pass the mentioned tab's tabId instead of the mentionId.",
+                            &format!("Pass the tabId of the one you mean: {}.", ids.join(", ")),
                         ),
                         false,
                     ));
                 }
-                let Some(hint) = ctx.binding_hints.tab_by_mention_id(mention.as_str()) else {
+                let Some(hint) = named.or_else(|| hints.tab_by_mention_id(mention.as_str())) else {
                     return Err((
                         refused(
                             "unsupported",

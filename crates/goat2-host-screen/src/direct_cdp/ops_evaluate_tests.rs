@@ -2,33 +2,6 @@ use crate::direct_cdp::test_support::*;
 use serde_json::json;
 use std::sync::Arc;
 
-/// A result nested past the depth cap comes back cut, and says so with how many values were replaced; a whole
-/// result carries no truncation fields.
-#[tokio::test]
-async fn evaluate_reports_values_cut_at_the_depth_cap() {
-    let Some(port) = port_or_skip() else { return };
-    let server = Server::start(html("<html><body>deep</body></html>")).await;
-    let tab = open(&port, &server.url("/")).await;
-    let deep =
-        "(() => { let v = 'leaf'; for (let i = 0; i < 30; i++) v = { next: v }; return v; })()";
-    let (_, value) = answered(
-        &port,
-        json!({"op": "evaluate", "tabRef": tab, "expression": deep}),
-    )
-    .await;
-    let value = value.unwrap();
-    assert_eq!(value["truncated"], json!(true), "{value}");
-    assert_eq!(value["omittedValues"], json!(1), "{value}");
-    let (_, whole) = answered(
-        &port,
-        json!({"op": "evaluate", "tabRef": tab, "expression": "({ a: [1, 2], b: 'x' })"}),
-    )
-    .await;
-    let whole = whole.unwrap();
-    assert_eq!(whole, json!({"result": {"a": [1, 2], "b": "x"}}), "{whole}");
-    port.shutdown().await;
-}
-
 #[tokio::test]
 async fn evaluate_runs_in_the_page_and_redacts_secrets() {
     let Some(port) = port_or_skip() else { return };
@@ -36,31 +9,52 @@ async fn evaluate_runs_in_the_page_and_redacts_secrets() {
         (
             "text/html".to_owned(),
             vec![("Set-Cookie".to_owned(), "session=Zq81vXw2Lk9pRt5s; Path=/; HttpOnly".to_owned())],
-            "<html><body><script>window.answer = 42; window.leak = 'token Zq81vXw2Lk9pRt5s here';</script><li style='display:contents'><b>Bearer</b> <b>opaqueTokenValue12345678</b></li><li><script>document.write('word '.repeat(1100) + '<br>Cookie: a=b<br>Bearer <b></b><b>opaqueTokenValue12345678</b> ' + 'word '.repeat(500))</script></li><input type=password value='cafe&#x301; horse battery'><li>cafe&#x301; horse battery</li></body></html>".to_owned(),
+            "<html><body><script>window.answer = 42; window.leak = 'token Zq81vXw2Lk9pRt5s here';</script><li style='display:contents'><b>Bearer</b> <b>opaqueTokenValue12345678</b></li><li><script>document.write('word '.repeat(1100) + '<br>Cookie: a=b<br>Bearer <b></b><b>opaqueTokenValue12345678</b> ' + 'word '.repeat(500))</script></li><input type=password value='cafe&#x301; horse battery'><li aria-labelledby='q w'>cafe&#x301; horse battery</li><p id=q>Request</p><p id=w>Cookie: c=d</p></body></html>".to_owned(),
         )
     }))
     .await;
     let tab = open(&port, &server.url("/")).await;
-    let (_, value) = answered(
-        &port,
-        json!({"op": "evaluate", "tabRef": tab, "expression": "window.answer + 1"}),
-    )
-    .await;
-    assert_eq!(value.unwrap()["result"], 43);
+    let value_of = async |expression: &str| {
+        let read = json!({"op": "evaluate", "tabRef": tab, "expression": expression});
+        ok_parts(send(&port, read).await).1.unwrap()
+    };
+    let result = async |expression: &str| value_of(expression).await["result"].take();
+    // A result nested past the depth cap comes back cut, and says how many values were replaced. A whole one says nothing.
+    let deep =
+        "(() => { let v = 'leaf'; for (let i = 0; i < 30; i++) v = { next: v }; return v; })()";
+    let value = value_of(deep).await;
+    assert_eq!(value["truncated"], json!(true), "{value}");
+    assert_eq!(value["omittedValues"], json!(1), "{value}");
+    let whole = value_of("({ a: [1, 2], b: 'x' })").await;
+    assert_eq!(whole, json!({"result": {"a": [1, 2], "b": "x"}}), "{whole}");
+    assert_eq!(result("window.answer + 1").await, 43);
     // The page copied an httpOnly cookie value into a global: the result never shows it.
-    let (_, leaked) = answered(
-        &port,
-        json!({"op": "evaluate", "tabRef": tab, "expression": "window.leak"}),
-    )
-    .await;
-    let leaked = leaked.unwrap().to_string();
+    let leaked = result("window.leak").await.to_string();
     assert!(!leaked.contains("Zq81vXw2Lk9pRt5s"), "{leaked}");
+    let page_fn = |script: &'static str| &script[script.find("(function").unwrap()..];
+    // A locator's text and the names of several matches are masked as the page has them.
+    let locate = page_fn(include_str!(
+        "../../../goat2-screen-cell/src/locator_page.js"
+    ));
+    let steps = |index: usize| json!({"mode": "text", "steps": [{"kind": "css", "selector": "li"}, {"kind": "nth", "index": index}]});
+    let text = &result(&format!("{locate}({}, null)", steps(1))).await["text"][0];
+    assert!(
+        text.as_str().unwrap().contains("\nCookie: [REDACTED]\n"),
+        "{text}"
+    );
+    let several = json!({"mode": "text", "steps": [{"kind": "css", "selector": "li"}]});
+    let several = result(&format!("{locate}({several}, null)")).await;
+    assert_eq!(
+        several["candidates"][2]["name"][0], "Request\nCookie: [REDACTED]",
+        "{several}"
+    );
     // The rows of tab.extract come with the masked text around them, a row without a box included.
-    let script = include_str!("../../../goat2-screen-cell/src/extract_page.js");
+    let extract = page_fn(include_str!(
+        "../../../goat2-screen-cell/src/extract_page.js"
+    ));
     let spec = json!({"rows": "li", "maxRows": 9, "maxChars": 9000, "fields": [{"get": "text"}, {"selector": "b + b", "get": "text"}]});
-    let read = json!({"op": "evaluate", "tabRef": tab, "expression": format!("{}({spec})", &script[script.find("(function").unwrap()..])});
-    let (_, rows) = ok_parts(send(&port, read).await);
-    let (rows, token) = (&rows.unwrap()["result"][3], "opaqueTokenValue12345678");
+    let rows = result(&format!("{extract}({spec})")).await;
+    let (rows, token) = (&rows[3], "opaqueTokenValue12345678");
     assert_eq!(rows[0][0], json!(["Bearer [REDACTED]"]), "{rows}");
     assert_eq!(rows[0][1][1], token, "{rows}");
     let long = rows[1][0].as_array().unwrap();
@@ -68,6 +62,8 @@ async fn evaluate_runs_in_the_page_and_redacts_secrets() {
     assert!(!has(token) && has("Cookie: [REDACTED]"), "{rows}");
     // A known secret is hidden as the page writes it.
     assert_eq!(rows[2][1][0], "[REDACTED]", "{rows}");
+    let list = json!({"rows": "li", "maxRows": 2, "maxChars": 9000, "fields": [], "list": {"known": 0, "print": "", "before": null, "expected": [], "waitMs": 500}});
+    assert_eq!(result(&format!("{extract}({list})")).await[1], true);
     // Reading cookies is refused before anything runs.
     for cookies in ["document.cookie", "window['cookieStore']"] {
         let read = json!({"op": "evaluate", "tabRef": tab, "expression": cookies});

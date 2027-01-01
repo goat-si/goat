@@ -498,7 +498,7 @@ private fun AddProjectFlowScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (mode == AddProjectMode.NEW && (publishAccount.name != null || publishWanted)) {
-                    PublishToGitHubCard(publishAccount, publishWanted, enabled = !creating) { publisher.consume(); publishWanted = it }
+                    PublishToGitHubCard(publishAccount, publishWanted, enabled = !creating && !adding) { publisher.consume(); publishWanted = it }
                 }
                 if (mode == AddProjectMode.NEW) NewProjectProgress(publisher) { navigator.goBack() }
                 if (!publishes) {
@@ -575,7 +575,7 @@ private fun AddProjectFlowScreen(
                 Button(
                     // Only a new project can do without a folder: the computer makes one from the title.
                     enabled = when {
-                        publishes -> name.isNotBlank() && publishAccount.name != null && !creating
+                        publishes -> name.isNotBlank() && publishAccount.name != null && !creating && !adding
                         mode == AddProjectMode.NEW -> !adding && (pathOrUrl.isNotBlank() || name.isNotBlank())
                         else -> !adding && pathOrUrl.isNotBlank()
                     },
@@ -585,11 +585,11 @@ private fun AddProjectFlowScreen(
                             statusMessage = tr("Connect a live host to add projects.")
                             return@Button
                         }
+                        if (adding) return@Button
                         if (publishes) {
                             publisher.create(rpc, machineId, name.trim(), publishAccount.name ?: return@Button)
                             return@Button
                         }
-                        if (adding) return@Button
                         adding = true
                         scope.launch {
                             val trimmedPath = pathOrUrl.trim()
