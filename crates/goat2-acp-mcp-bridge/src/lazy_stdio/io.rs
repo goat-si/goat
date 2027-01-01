@@ -22,14 +22,15 @@ pub(super) const MAX_PENDING_BYTES: usize = 32 * 1024 * 1024;
 pub(super) const READ_AHEAD_LINES: usize = 4;
 /// Maximum raw bytes buffered when extracting a top-level JSON-RPC `id` from an oversized line.
 const MAX_OVERSIZED_ID_BYTES: usize = 1024;
-/// Maximum key length buffered when checking top-level `"id"` / `"method"` keys.
-const MAX_KEY_BYTES: usize = 16;
+/// Quotes plus a Unicode escape for every character of the longest routing key.
+const MAX_KEY_BYTES: usize = 2 + 6 * "method".len();
 
-/// Minimal top-level JSON-RPC metadata recovered while discarding a `>MAX_LINE_BYTES` line.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub(super) struct OversizedMeta {
-    pub(super) id: Option<Value>,
-    pub(super) has_method: bool,
+#[derive(Debug, PartialEq)]
+pub(super) enum OversizedMeta {
+    Request(Value),
+    Response(Value),
+    Notification,
+    Unrecoverable,
 }
 
 pub(super) enum Line {
@@ -126,11 +127,8 @@ enum ScanState {
     CaptureIdStart,
     CaptureIdString {
         escaped: bool,
-        overflow: bool,
     },
-    CaptureIdNumber {
-        overflow: bool,
-    },
+    CaptureIdNumber,
     SkipValueStart,
     SkipString {
         escaped: bool,
@@ -143,7 +141,7 @@ enum ScanState {
     SkipPrimitive,
     ObjExpectCommaOrEnd,
     Done,
-    NotObject,
+    Unrecoverable,
 }
 
 /// Streaming single-pass lexer that extracts top-level `"id"` (non-null string/number) and
@@ -152,7 +150,6 @@ struct TopLevelJsonScanner {
     state: ScanState,
     field: Field,
     key_buf: Vec<u8>,
-    key_overflow: bool,
     id_buf: Vec<u8>,
     id: Option<Value>,
     has_method: bool,
@@ -164,7 +161,6 @@ impl TopLevelJsonScanner {
             state: ScanState::Start,
             field: Field::Other,
             key_buf: Vec::with_capacity(MAX_KEY_BYTES),
-            key_overflow: false,
             id_buf: Vec::new(),
             id: None,
             has_method: false,
@@ -173,7 +169,7 @@ impl TopLevelJsonScanner {
 
     fn feed(&mut self, bytes: &[u8]) {
         for &b in bytes {
-            if matches!(self.state, ScanState::Done | ScanState::NotObject) {
+            if matches!(self.state, ScanState::Done | ScanState::Unrecoverable) {
                 return;
             }
             self.step(b);
@@ -181,10 +177,25 @@ impl TopLevelJsonScanner {
     }
 
     fn finish(self) -> OversizedMeta {
-        OversizedMeta {
-            id: self.id,
-            has_method: self.has_method,
+        if self.state != ScanState::Done {
+            return OversizedMeta::Unrecoverable;
         }
+        match (self.has_method, self.id) {
+            (true, Some(id)) => OversizedMeta::Request(id),
+            (false, Some(id)) => OversizedMeta::Response(id),
+            (true, None) => OversizedMeta::Notification,
+            (false, None) => OversizedMeta::Unrecoverable,
+        }
+    }
+
+    fn finish_id(&mut self) {
+        self.state = match serde_json::from_slice(&self.id_buf) {
+            Ok(id) => {
+                self.id = Some(id);
+                ScanState::ObjExpectCommaOrEnd
+            }
+            Err(_) => ScanState::Unrecoverable,
+        };
     }
 
     fn step(&mut self, b: u8) {
@@ -199,7 +210,7 @@ impl TopLevelJsonScanner {
                     self.state = if b == b'{' {
                         ScanState::ObjExpectKeyOrEnd
                     } else {
-                        ScanState::NotObject
+                        ScanState::Unrecoverable
                     };
                 }
                 ScanState::ObjExpectKeyOrEnd => {
@@ -210,36 +221,36 @@ impl TopLevelJsonScanner {
                         b'}' => self.state = ScanState::Done,
                         b'"' => {
                             self.key_buf.clear();
-                            self.key_overflow = false;
+                            self.key_buf.push(b'"');
                             self.state = ScanState::ObjKey { escaped: false };
                         }
-                        _ => self.state = ScanState::NotObject,
+                        _ => self.state = ScanState::Unrecoverable,
                     }
                 }
                 ScanState::ObjKey { escaped } => {
-                    if escaped {
-                        self.key_overflow = true;
-                        self.state = ScanState::ObjKey { escaped: false };
-                    } else if b == b'\\' {
-                        self.key_overflow = true;
-                        self.state = ScanState::ObjKey { escaped: true };
-                    } else if b == b'"' {
-                        self.field = if self.key_overflow {
-                            Field::Other
-                        } else if self.key_buf == b"id" {
-                            Field::Id
-                        } else if self.key_buf == b"method" {
-                            Field::Method
+                    let fits = self.key_buf.len() < MAX_KEY_BYTES;
+                    if fits {
+                        self.key_buf.push(b);
+                    }
+                    if !escaped && b == b'"' {
+                        self.field = if fits {
+                            match serde_json::from_slice::<String>(&self.key_buf).as_deref() {
+                                Ok("id") => Field::Id,
+                                Ok("method") => Field::Method,
+                                Ok(_) => Field::Other,
+                                Err(_) => {
+                                    self.state = ScanState::Unrecoverable;
+                                    return;
+                                }
+                            }
                         } else {
                             Field::Other
                         };
                         self.state = ScanState::ObjExpectColon;
-                    } else if !self.key_overflow {
-                        if self.key_buf.len() < MAX_KEY_BYTES {
-                            self.key_buf.push(b);
-                        } else {
-                            self.key_overflow = true;
-                        }
+                    } else {
+                        self.state = ScanState::ObjKey {
+                            escaped: !escaped && b == b'\\',
+                        };
                     }
                 }
                 ScanState::ObjExpectColon => {
@@ -247,14 +258,12 @@ impl TopLevelJsonScanner {
                         return;
                     }
                     if b != b':' {
-                        self.state = ScanState::NotObject;
+                        self.state = ScanState::Unrecoverable;
                         return;
                     }
                     match self.field {
-                        Field::Id if self.id.is_none() => {
-                            self.id_buf.clear();
-                            self.state = ScanState::CaptureIdStart;
-                        }
+                        Field::Id if self.id.is_some() => self.state = ScanState::Unrecoverable,
+                        Field::Id => self.state = ScanState::CaptureIdStart,
                         Field::Method => {
                             self.has_method = true;
                             self.state = ScanState::SkipValueStart;
@@ -266,82 +275,35 @@ impl TopLevelJsonScanner {
                     if b.is_ascii_whitespace() {
                         return;
                     }
-                    match b {
-                        b'"' => {
-                            self.id_buf.push(b'"');
-                            self.state = ScanState::CaptureIdString {
-                                escaped: false,
-                                overflow: false,
-                            };
-                        }
-                        b'-' | b'0'..=b'9' => {
-                            self.id_buf.push(b);
-                            self.state = ScanState::CaptureIdNumber { overflow: false };
-                        }
-                        b'{' | b'[' => {
-                            self.state = ScanState::SkipNested {
-                                depth: 1,
-                                in_string: false,
-                                escaped: false,
-                            };
-                        }
-                        _ => self.state = ScanState::SkipPrimitive,
-                    }
+                    self.id_buf.push(b);
+                    self.state = match b {
+                        b'"' => ScanState::CaptureIdString { escaped: false },
+                        b'-' | b'0'..=b'9' => ScanState::CaptureIdNumber,
+                        _ => ScanState::Unrecoverable,
+                    };
                 }
-                ScanState::CaptureIdString { escaped, overflow } => {
-                    let mut overflow = overflow;
-                    if !overflow {
-                        if self.id_buf.len() < MAX_OVERSIZED_ID_BYTES {
-                            self.id_buf.push(b);
-                        } else {
-                            overflow = true;
-                            self.id_buf.clear();
-                        }
+                ScanState::CaptureIdString { escaped } => {
+                    if self.id_buf.len() == MAX_OVERSIZED_ID_BYTES {
+                        self.state = ScanState::Unrecoverable;
+                        return;
                     }
-                    if escaped {
-                        self.state = ScanState::CaptureIdString {
-                            escaped: false,
-                            overflow,
-                        };
-                    } else if b == b'\\' {
-                        self.state = ScanState::CaptureIdString {
-                            escaped: true,
-                            overflow,
-                        };
-                    } else if b == b'"' {
-                        if !overflow
-                            && let Ok(val) = serde_json::from_slice::<Value>(&self.id_buf)
-                            && !val.is_null()
-                        {
-                            self.id = Some(val);
-                        }
-                        self.id_buf.clear();
-                        self.state = ScanState::ObjExpectCommaOrEnd;
+                    self.id_buf.push(b);
+                    if !escaped && b == b'"' {
+                        self.finish_id();
                     } else {
                         self.state = ScanState::CaptureIdString {
-                            escaped: false,
-                            overflow,
+                            escaped: !escaped && b == b'\\',
                         };
                     }
                 }
-                ScanState::CaptureIdNumber { overflow } => {
+                ScanState::CaptureIdNumber => {
                     if b.is_ascii_whitespace() || b == b',' || b == b'}' {
-                        if !overflow
-                            && let Ok(val) = serde_json::from_slice::<Value>(&self.id_buf)
-                            && !val.is_null()
-                        {
-                            self.id = Some(val);
-                        }
-                        self.id_buf.clear();
-                        self.state = ScanState::ObjExpectCommaOrEnd;
+                        self.finish_id();
                         reprocess = true;
-                    } else if !overflow {
-                        if self.id_buf.len() < MAX_OVERSIZED_ID_BYTES {
-                            self.id_buf.push(b);
-                        } else {
-                            self.id_buf.clear();
-                            self.state = ScanState::CaptureIdNumber { overflow: true };
-                        }
+                    } else if self.id_buf.len() == MAX_OVERSIZED_ID_BYTES {
+                        self.state = ScanState::Unrecoverable;
+                    } else {
+                        self.id_buf.push(b);
                     }
                 }
                 ScanState::SkipValueStart => {
@@ -436,10 +398,10 @@ impl TopLevelJsonScanner {
                     self.state = match b {
                         b',' => ScanState::ObjExpectKeyOrEnd,
                         b'}' => ScanState::Done,
-                        _ => ScanState::NotObject,
+                        _ => ScanState::Unrecoverable,
                     };
                 }
-                ScanState::Done | ScanState::NotObject => return,
+                ScanState::Done | ScanState::Unrecoverable => return,
             }
         }
     }
@@ -536,6 +498,32 @@ mod tests {
     use tokio::io::BufReader;
 
     #[tokio::test]
+    async fn oversized_escaped_keys_survive_one_byte_reads() {
+        use OversizedMeta::{Notification, Request, Response, Unrecoverable};
+        for (fields, expected) in [
+            (
+                r#""\u0069d":"req\u002d1","method":"ping""#,
+                Request(json!("req-1")),
+            ),
+            (
+                r#""id":"req-1","\u006d\u0065\u0074\u0068\u006f\u0064":"ping""#,
+                Request(json!("req-1")),
+            ),
+            (r#""result":{},"i\u0064":"req-1""#, Response(json!("req-1"))),
+            (r#""meth\u006fd":"ping","params":{"id":1}"#, Notification),
+            (r#""method":"ping","id":1,"i\u0064":2"#, Unrecoverable),
+            (r#""method":"ping","id":null"#, Unrecoverable),
+        ] {
+            let frame = format!(r#"{{"\uD834\uDD1E":0,"i\\d":42,{fields}}}"#);
+            let mut reader = BufReader::with_capacity(1, frame.as_bytes());
+            let Line::TooLong(meta) = read_line(&mut reader, 8).await.unwrap() else {
+                panic!("expected oversized frame");
+            };
+            assert_eq!(meta, expected, "{fields}");
+        }
+    }
+
+    #[tokio::test]
     async fn read_line_extracts_top_level_id_from_oversized_objects_in_any_key_order() {
         // ID first
         let line1 = format!(
@@ -544,10 +532,7 @@ mod tests {
         );
         let mut r = BufReader::with_capacity(17, line1.as_bytes());
         match read_line(&mut r, 64).await.unwrap() {
-            Line::TooLong(meta) => {
-                assert_eq!(meta.id, Some(json!(42)));
-                assert!(!meta.has_method);
-            }
+            Line::TooLong(meta) => assert_eq!(meta, OversizedMeta::Response(json!(42))),
             _ => panic!("expected TooLong"),
         }
 
@@ -558,10 +543,7 @@ mod tests {
         );
         let mut r = BufReader::with_capacity(13, line2.as_bytes());
         match read_line(&mut r, 64).await.unwrap() {
-            Line::TooLong(meta) => {
-                assert_eq!(meta.id, Some(json!("req-last")));
-                assert!(!meta.has_method);
-            }
+            Line::TooLong(meta) => assert_eq!(meta, OversizedMeta::Response(json!("req-last"))),
             _ => panic!("expected TooLong"),
         }
 
@@ -572,38 +554,29 @@ mod tests {
         );
         let mut r = BufReader::with_capacity(19, line3.as_bytes());
         match read_line(&mut r, 64).await.unwrap() {
-            Line::TooLong(meta) => {
-                assert_eq!(meta.id, Some(json!(-7)));
-                assert!(meta.has_method);
-            }
+            Line::TooLong(meta) => assert_eq!(meta, OversizedMeta::Request(json!(-7))),
             _ => panic!("expected TooLong"),
         }
 
-        // Batch array -> id must be None (unidentifiable)
+        // A batch has no single recoverable id.
         let line4 = format!(
             "[{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"{}\"}}]\n",
             "d".repeat(200)
         );
         let mut r = BufReader::with_capacity(23, line4.as_bytes());
         match read_line(&mut r, 64).await.unwrap() {
-            Line::TooLong(meta) => {
-                assert_eq!(meta.id, None);
-                assert!(!meta.has_method);
-            }
+            Line::TooLong(meta) => assert_eq!(meta, OversizedMeta::Unrecoverable),
             _ => panic!("expected TooLong"),
         }
 
-        // Oversized id string (> MAX_OVERSIZED_ID_BYTES) is dropped without OOM
+        // A present but over-limit id cannot be treated as a notification.
         let line5 = format!(
             "{{\"jsonrpc\":\"2.0\",\"id\":\"{}\",\"method\":\"ping\"}}\n",
             "z".repeat(MAX_OVERSIZED_ID_BYTES + 100)
         );
         let mut r = BufReader::with_capacity(31, line5.as_bytes());
         match read_line(&mut r, 64).await.unwrap() {
-            Line::TooLong(meta) => {
-                assert_eq!(meta.id, None);
-                assert!(meta.has_method);
-            }
+            Line::TooLong(meta) => assert_eq!(meta, OversizedMeta::Unrecoverable),
             _ => panic!("expected TooLong"),
         }
 
@@ -619,7 +592,7 @@ mod tests {
         let cr_eof = format!("{}\r", "x".repeat(64));
         let mut r = BufReader::with_capacity(65, cr_eof.as_bytes());
         match read_line(&mut r, 64).await.unwrap() {
-            Line::TooLong(meta) => assert_eq!(meta.id, None),
+            Line::TooLong(meta) => assert_eq!(meta, OversizedMeta::Unrecoverable),
             _ => panic!("expected TooLong for exact max + CR at EOF"),
         }
     }

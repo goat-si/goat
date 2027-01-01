@@ -52,8 +52,13 @@ for line in sys.stdin:
             big = "c" * (16 * 1024 * 1024 + 1024)
             write_raw('[{"jsonrpc":"2.0","id":' + json.dumps(rid) + ',"result":"' + big + '"}]')
         elif name == "ask_big_reply":
-            pending_ask[77] = rid
-            write({"jsonrpc": "2.0", "id": 77, "method": "roots/list", "params": {}})
+            args = msg["params"]["arguments"]
+            ask_id = "s" * 1018 if args.get("long") else 77
+            if args.get("huge"):
+                ask_id = "s" * 1025
+            pending_ask[ask_id] = rid
+            params = {"blob": "x" * (16 * 1024 * 1024)} if args.get("huge") else {}
+            write({"jsonrpc": "2.0", "id": ask_id, "method": "roots/list", "params": params})
     elif method is None and "id" in msg and msg["id"] in pending_ask:
         orig = pending_ask.pop(msg["id"])
         status = "client_err" if "error" in msg else "client_ok"
