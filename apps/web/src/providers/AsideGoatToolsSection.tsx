@@ -41,11 +41,20 @@ function CopyRow({ label, shown, copy }: { readonly label: string; readonly show
   );
 }
 
+/** Shows the section to a person who pressed something in Details, which is far below it. */
+function showSection(): void {
+  setTimeout(() => {
+    const section = document.querySelector<HTMLElement>("[data-aside-goat-tools]");
+    section?.scrollIntoView?.({ block: "nearest" });
+    section?.focus({ preventScroll: true });
+  }, 0);
+}
+
 export function AsideGoatToolsSection({ instanceId, config }: { readonly instanceId: string; readonly config: readonly string[] }) {
   const tr = useWebT();
   const machineId = useAsideMachineId();
   const tools = useAsideGoatTools(instanceId, machineId, [...config].sort().join(","));
-  const { state, address, canShow, account, made, step, key } = tools;
+  const { state, address, canShow, made, step, key } = tools;
   const waiting = waitingAsideKey(tools);
   const needsKey = state !== null && NEEDS_KEY.includes(state);
   const problem = state && !(waiting && needsKey) ? PROBLEMS[state] : undefined;
@@ -54,39 +63,41 @@ export function AsideGoatToolsSection({ instanceId, config }: { readonly instanc
   const hasEntry = state !== null && HAS_ENTRY.includes(state);
   const name = state === "other_goat" ? "goat-2" : "goat";
   return (
-    <Section title={tr("providers.aside.goatTools")}>
-      {step === "done" ? say(tr("providers.aside.goatTools.done")) : problem ? say(tr(problem, { address: address ?? "" })) : null}
-      {waiting ? say(tr("providers.aside.goatTools.keyWaiting", { time: waiting.endsAt.toLocaleTimeString(uiTimeLocale(), { timeStyle: "short" }) })) : null}
-      {step === "closed" || step === "failed" || step === "used" ? say(tr(`providers.aside.goatTools.${step}`)) : null}
-      {state === "key_used" ? <AsideKeyRows instanceId={instanceId} config={config} /> : null}
-      {made ? (
-        <>
-          <span style={text(13, INK)}>{tr(hasEntry ? "providers.aside.goatTools.stepsEdit" : "providers.aside.goatTools.steps", ASIDE)}</span>
-          {account ? <span style={text(13, INK)}>{tr("providers.aside.goatTools.inAccount", { account })}</span> : null}
-          {hasEntry ? null : (
-            <>
-              <CopyRow label={ASIDE.name} shown={name} copy={() => writeClipboardText(name)} />
-              <CopyRow label={ASIDE.url} shown={address ?? ""} copy={() => writeClipboardText(address ?? "")} />
-            </>
-          )}
-          <CopyRow label={ASIDE.headers} shown="Authorization=Bearer ••••••••" copy={() => copyAsideKey(made.header)} />
-          <span style={text(12, MUTED)}>{tr(hasEntry ? "providers.aside.goatTools.secretEdit" : "providers.aside.goatTools.secret")}</span>
-          <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 8 }}>
-            {canShow ? <Button primary onClick={() => void showAside(key)}>{tr("providers.aside.goatTools.show")}</Button> : null}
-            <Button onClick={() => void cancelAsideGoatTools(key)}>{tr("providers.aside.goatTools.cancel")}</Button>
-            <a href={HELP} target="_blank" rel="noreferrer" style={text(12, MUTED)}>{tr("providers.aside.goatTools.help")}</a>
-          </div>
-        </>
-      ) : (needsKey || waiting) && step !== "done" ? (
-        machineId ? (
-          <span style={text(12, MUTED)}>{tr("providers.aside.goatTools.elsewhere")}</span>
-        ) : (
-          <div style={{ display: "flex" }}>
-            <Button primary={!waiting} disabled={step === "making"} onClick={() => void connectAsideGoatTools(key)}>{tr(hasEntry || waiting ? "providers.aside.goatTools.newKey" : "providers.aside.goatTools.connect")}</Button>
-          </div>
-        )
-      ) : null}
-    </Section>
+    <div data-aside-goat-tools="" tabIndex={-1} style={{ outline: "none", scrollMarginTop: 16 }}>
+      <Section title={tr("providers.aside.goatTools")}>
+        {step === "done" ? say(tr("providers.aside.goatTools.done")) : problem ? say(tr(problem, { address: address ?? "" })) : null}
+        {waiting ? say(tr("providers.aside.goatTools.keyWaiting", { time: waiting.endsAt.toLocaleTimeString(uiTimeLocale(), { timeStyle: "short" }) })) : null}
+        {step === "closed" || step === "failed" || step === "used" ? say(tr(`providers.aside.goatTools.${step}`)) : null}
+        {state === "key_used" ? <AsideKeyRows instanceId={instanceId} config={config} /> : null}
+        {made ? (
+          <>
+            <span style={text(13, INK)}>{tr(hasEntry ? "providers.aside.goatTools.stepsEdit" : "providers.aside.goatTools.steps", ASIDE)}</span>
+            {made.account ? <span style={text(13, INK)}>{tr("providers.aside.goatTools.inAccount", { account: made.account })}</span> : null}
+            {hasEntry ? null : (
+              <>
+                <CopyRow label={ASIDE.name} shown={name} copy={() => writeClipboardText(name)} />
+                <CopyRow label={ASIDE.url} shown={address ?? ""} copy={() => writeClipboardText(address ?? "")} />
+              </>
+            )}
+            <CopyRow label={ASIDE.headers} shown="Authorization=Bearer ••••••••" copy={() => copyAsideKey(made.header)} />
+            <span style={text(12, MUTED)}>{tr(hasEntry ? "providers.aside.goatTools.secretEdit" : "providers.aside.goatTools.secret")}</span>
+            <div style={{ alignItems: "center", display: "flex", flexWrap: "wrap", gap: 8 }}>
+              {canShow ? <Button primary onClick={() => void showAside(key)}>{tr("providers.aside.goatTools.show")}</Button> : null}
+              <Button onClick={() => void cancelAsideGoatTools(key)}>{tr("providers.aside.goatTools.cancel")}</Button>
+              <a href={HELP} target="_blank" rel="noreferrer" style={text(12, MUTED)}>{tr("providers.aside.goatTools.help")}</a>
+            </div>
+          </>
+        ) : (needsKey || waiting) && step !== "done" ? (
+          machineId ? (
+            <span style={text(12, MUTED)}>{tr("providers.aside.goatTools.elsewhere")}</span>
+          ) : (
+            <div style={{ display: "flex" }}>
+              <Button primary={!waiting} disabled={step === "making"} onClick={() => void connectAsideGoatTools(key)}>{tr(hasEntry || waiting ? "providers.aside.goatTools.newKey" : "providers.aside.goatTools.connect")}</Button>
+            </div>
+          )
+        ) : null}
+      </Section>
+    </div>
   );
 }
 
@@ -98,12 +109,14 @@ export function AsideToolsListedRow({ instanceId, config }: { readonly instanceI
   const tools = useAsideGoatTools(instanceId, machineId, [...config].sort().join(","));
   if (tools.state !== "connected") return null;
   const offersKey = !machineId && !tools.made && !waitingAsideKey(tools) && !tools.keys.some(({ isOwn }) => isOwn);
+  const { step } = tools;
   return (
     <Row
       label={tr("providers.aside.goatTools")}
-      actions={offersKey ? <Button disabled={tools.step === "making"} onClick={() => void connectAsideGoatTools(tools.key)}>{tr("providers.aside.goatTools.newKey")}</Button> : undefined}
+      actions={offersKey ? <Button disabled={tools.step === "making"} onClick={() => void connectAsideGoatTools(tools.key).then(showSection)}>{tr("providers.aside.goatTools.newKey")}</Button> : undefined}
     >
       <span style={text(12, FAINT)}>{tr("providers.aside.goatTools.connected")}</span>
+      {offersKey && (step === "failed" || step === "closed") ? <ErrorLine error={tr(`providers.aside.goatTools.${step}`)} /> : null}
     </Row>
   );
 }
@@ -116,7 +129,11 @@ export function AsideKeyRows({ instanceId, config }: { readonly instanceId: stri
   const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(uiTimeLocale(), { dateStyle: "medium" }) : "");
   const revoke = async (id: string) => {
     const isSure = await confirmDialog(tr("providers.aside.goatTools.revokeConfirm"), { variant: "destructive", initialFocus: "cancel" });
-    if (isSure) setHasFailed(!(await revokeAsideKey(key, id)));
+    if (!isSure) return;
+    const isGone = await revokeAsideKey(key, id);
+    setHasFailed(!isGone);
+    // The section now offers a new key.
+    if (isGone) showSection();
   };
   return (
     <>

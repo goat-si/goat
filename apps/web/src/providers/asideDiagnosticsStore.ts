@@ -455,8 +455,8 @@ async function loadGoatTools(entry: GoatToolsEntry): Promise<void> {
   const isUsed = (id: string | undefined) => keys.some((key) => key.id === id && key.lastUsedAt !== null);
   // An entry that is listed can still have the old key, so only the first use counts.
   const isDone = state === "connected" && isUsed(made?.id ?? waitingAsideKey(entry.snapshot)?.id);
-  // The key was used, or the page is about another account now, where this key does not belong.
-  const isOver = isDone || (state === "key_used" && isUsed(made?.id)) || (account !== null && made?.account != null && account !== made.account);
+  // The key was used, or it is none of this account's keys any more. The name of an account can be missing from a slow look.
+  const isOver = isDone || (state === "key_used" && isUsed(made?.id)) || (account !== null && !keys.some((key) => key.isOwn && key.id === made?.id));
   if (made && isOver) void forgetCopied(made.header);
   goatToolsStore.emit(entry, {
     state, address: found.address ?? null, canShow: found.canShow ?? false, account, keys,
@@ -499,6 +499,8 @@ export async function connectAsideGoatTools(key: string): Promise<void> {
   goatToolsStore.emit(entry, { ...entry.snapshot, made: null, step: "making" });
   const res = await askGoatTools(entry, "goat-tools/key", "POST");
   const made = res?.ok ? ((await res.json().catch(() => null)) as { id: string; key: string; address: string; account: string | null } | null) : null;
+  // A look from before the press does not list this key.
+  entry.generation++;
   if (made) {
     const header = `Authorization=Bearer ${made.key}`;
     goatToolsStore.emit(entry, { ...entry.snapshot, address: made.address, made: { id: made.id, header, at: Date.now(), account: made.account }, account: made.account ?? entry.snapshot.account, step: null });
