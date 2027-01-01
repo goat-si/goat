@@ -1,4 +1,5 @@
 {
+  "browser.addressRefused": "Gib eine Webadresse oder eine Suche ein. Dateien, Skripte und Adressen mit Passwort werden weder geöffnet noch gesucht.",
   "browser.annotationAttached": "Anmerkung an Eingabe angehängt",
   "browser.annotationOne": "{count} Anmerkung",
   "browser.annotationOther": "{count} Anmerkungen",
@@ -102,7 +103,6 @@
   "browser.recordingSaved": "Aufnahme gespeichert",
   "browser.remote.addressAria": "URL auf {machine}",
   "browser.remote.addressPlaceholder": "URL auf {machine} öffnen…",
-  "browser.remote.addressRefused": "Gib eine Webadresse oder eine Suche ein. Dateien, Skripte und Adressen mit Passwort werden weder geöffnet noch gesucht.",
   "browser.remote.anotherViewer": "Von einem anderen Betrachter gesteuert",
   "browser.remote.back": "Zurück",
   "browser.remote.captureFailed": "Der Tab auf {machine} konnte nicht erfasst werden",

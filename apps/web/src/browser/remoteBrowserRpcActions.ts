@@ -145,7 +145,7 @@ export function executeNavigateRpc(args: {
     toastManager.add({
       type: "error",
       title: t("browser.remote.navigateFailed", { machine: machineName }),
-      description: t("browser.remote.addressRefused"),
+      description: t("browser.addressRefused"),
     });
     return;
   }

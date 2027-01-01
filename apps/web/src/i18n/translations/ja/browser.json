@@ -1,4 +1,5 @@
 {
+  "browser.addressRefused": "ウェブアドレスか検索語を入力してください。ファイル、スクリプト、パスワードを含むアドレスは開いたり検索したりしません。",
   "browser.annotationAttached": "注釈を入力欄に添付しました",
   "browser.annotationOne": "注釈 {count} 件",
   "browser.annotationOther": "注釈 {count} 件",
@@ -102,7 +103,6 @@
   "browser.recordingSaved": "録画を保存しました",
   "browser.remote.addressAria": "{machine} の URL",
   "browser.remote.addressPlaceholder": "{machine} で開く URL を入力…",
-  "browser.remote.addressRefused": "ウェブアドレスか検索語を入力してください。ファイル、スクリプト、パスワードを含むアドレスは開いたり検索したりしません。",
   "browser.remote.anotherViewer": "別のビューアが操作中",
   "browser.remote.back": "戻る",
   "browser.remote.captureFailed": "{machine} でタブをキャプチャできませんでした",
