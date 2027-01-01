@@ -15,6 +15,8 @@ type AppWindow = Pick<BrowserWindow, "isDestroyed" | "isVisible" | "isFullScreen
 const silentSince = new WeakMap<AppContents, number>();
 /** They go with GOAT, whoever shows or closes one of them meanwhile. */
 const quitting = new WeakSet<AppContents>();
+/** Hidden before that, a full screen window leaves an empty space behind on macOS. */
+const leavingFullScreen = new WeakSet<AppWindow>();
 /** Only being shown again keeps one of these. An update that does not come after all does not. */
 const closing = new WeakSet<AppContents>();
 
@@ -54,40 +56,56 @@ export function goesOn(contents: AppContents): void {
 
 const ended = (win: AppWindow) => new Promise<void>((resolve) => { win.webContents.once("destroyed", () => resolve()); });
 
-async function putAway(win: AppWindow, canComeBack: boolean): Promise<void> {
-  let isHidden = false, watch: ReturnType<typeof setInterval> | undefined;
+/** Whether somebody showed the window again, which a quit can have put away once more by now. */
+async function putAway(win: AppWindow, canComeBack: boolean): Promise<boolean> {
+  let isHidden = false, wasShown = false, watch: ReturnType<typeof setInterval> | undefined;
   const shown = new Promise<void>((resolve) => {
     // The system does not always say that a window is shown again, and can say it while this one still leaves full screen.
-    if (canComeBack) watch = setInterval(() => { if (isHidden && !win.isDestroyed() && win.isVisible()) resolve(); }, 50);
+    if (canComeBack) watch = setInterval(() => { if (isHidden && !win.isDestroyed() && win.isVisible()) { wasShown = true; resolve(); } }, 50);
   });
   // Without this the page of a window that an agent works in would go on as if it was seen.
   win.webContents.setBackgroundThrottling(true);
   const done = finish(win.webContents, Promise.race([ended(win), shown]));
-  // A full screen window that is only hidden leaves an empty space behind on macOS.
   if (win.isFullScreen()) {
+    leavingFullScreen.add(win);
     await atMost(FULL_SCREEN_MS, new Promise<void>((resolve) => {
       win.once("leave-full-screen", () => resolve());
       win.setFullScreen(false);
     }));
+    leavingFullScreen.delete(win);
   }
   if (!win.isDestroyed()) win.hide();
   isHidden = true;
   await done;
   clearInterval(watch);
+  return wasShown;
 }
 
-/** For a quit that nobody can stop any more, except an error. The answer then brings the windows back. */
-export async function putWindowsAway(windows: readonly AppWindow[]): Promise<() => void> {
-  const live = windows.filter((win) => !win.isDestroyed() && !win.webContents.isDestroyed());
-  const seen = live.filter((win) => win.isVisible());
+/**
+ * For a quit that nobody can stop any more, except an error. The answer then brings the windows back. Until GOAT ends, no
+ * window stays on screen, whether the Dock, a link or the system shows it: what is typed there would be lost.
+ */
+export async function putWindowsAway(windows: () => readonly AppWindow[]): Promise<() => void> {
+  const live = windows().filter((win) => !win.isDestroyed() && !win.webContents.isDestroyed());
+  const seen = new Set(live.filter((win) => win.isVisible()));
   for (const win of live) quitting.add(win.webContents);
-  // Somebody can show a window again meanwhile, and GOAT still quits. One that nobody sees, as a minimized one, stays as it is.
-  await Promise.all(live.map((win) => (isSilent(win.webContents) ? win.hide() : seen.includes(win) ? putAway(win, false) : finish(win.webContents, ended(win)))));
+  // One that nobody sees, as a minimized one, stays as it is.
+  const wait = Promise.all(live.map((win) => (isSilent(win.webContents) ? win.hide() : seen.has(win) ? putAway(win, false) : finish(win.webContents, ended(win)))));
+  const watch = setInterval(() => {
+    for (const win of windows()) {
+      if (win.isDestroyed() || !win.isVisible() || leavingFullScreen.has(win)) continue;
+      seen.add(win);
+      win.hide();
+    }
+  }, 50);
+  watch.unref();
+  await wait;
   return () => {
-    for (const win of live) {
+    clearInterval(watch);
+    for (const win of new Set([...live, ...seen])) {
       if (win.isDestroyed()) continue;
       quitting.delete(win.webContents);
-      if (seen.includes(win)) win.show();
+      if (seen.has(win)) win.show();
       goesOn(win.webContents);
     }
   };
@@ -104,9 +122,9 @@ export function closeWhenStored(win: AppWindow, { hasWaited, onAway }: { readonl
     state = "away";
     closing.add(win.webContents);
     onAway();
-    void putAway(win, true).then(() => {
+    void putAway(win, true).then((wasShown) => {
       if (win.isDestroyed()) return;
-      state = win.isVisible() ? "open" : "done";
+      state = wasShown || win.isVisible() ? "open" : "done";
       if (state === "done") return win.close();
       closing.delete(win.webContents);
       goesOn(win.webContents);

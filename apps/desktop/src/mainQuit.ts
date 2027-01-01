@@ -377,7 +377,7 @@ export function createMainQuit(ctx: MainQuitContext): {
           return;
         }
         // macOS starts GOAT again after a permission change and does not wait for it.
-        if (!fromTcc) showWindows = await putWindowsAway(ctx.appWindows());
+        if (!fromTcc) showWindows = await putWindowsAway(ctx.appWindows);
         if (myGen !== gen) return;
         if (answer === "keep" && !(await sup.detachAndRelease())) {
           if (myGen !== gen) return;

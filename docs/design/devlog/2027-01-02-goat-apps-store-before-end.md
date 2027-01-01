@@ -40,8 +40,13 @@ the person lost 3 of 3, closing by the agent 3 of 3, and a quit 2 of 3.
 - A window that is closed is hidden at once, and really ends when its apps are done, after at most the same time. A quit and an update do the
   same with every window, after the last question to the person (`finishWindows.ts`). If a quit fails after that, the windows come back.
 - A window that is shown again before it ended, in the Dock or by a link, goes on with the same pages. macOS does not always report this, so the
-  desktop app looks at the window itself. In a quit it changes nothing: the wait goes on, and then GOAT ends. Until then the pages get no calls, and
-  an agent that asks for an app gets no answer from this window. The host asks again after 3 seconds, and then finds the window on screen or none.
+  desktop app looks at the window itself. Until then the pages get no calls, and an agent that asks for an app gets no answer from this window. The
+  host asks again after 3 seconds, and then finds the window on screen or none.
+- Once it is certain that GOAT quits, no window stays on screen, whether the Dock, a link, a notification, a second start or macOS shows it. It is
+  put away again within 50 ms, until GOAT ends. Before this, a click in the Dock brought the window back for about 5.5 seconds. It looked as usual,
+  and an open text field that somebody wrote in then was lost 2 of 2, because its page had already heard that it is hidden. What was asked for in
+  that time is dropped. GOAT does not start again by itself, because an update may be replacing it just then. If the quit fails, every window that
+  was on screen or asked for comes back.
 - An update tells the apps once no draft can stop it any more, and before it stops the host. Its windows stay on screen until GOAT quits, so this is
   the only place where GOAT says that it is saving. If the update does not come after all, the pages go on.
 - A window that does not answer holds the quit for 4.5 seconds once.

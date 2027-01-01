@@ -223,11 +223,13 @@ const GOES = {
         if (!win || win.isVisible()) return;
         clearInterval(watch);
         app.emit("activate");
-        process.getBuiltinModule("fs").writeFileSync(path, String(win.isVisible()));
+        const isShown = win.isVisible();
+        // What the person writes in a window that stays is lost.
+        setTimeout(() => { process.getBuiltinModule("fs").writeFileSync(path, isShown + ", later " + win.isVisible()); }, 200);
       }, 20);
     }, clicked);
     await rig.quitDesktop();
-    expect(readFileSync(clicked, "utf8")).toBe("true");
+    expect(readFileSync(clicked, "utf8")).toBe("true, later false");
   },
 };
 /** Fields of an app that the person is in, and what they write goes in. */
