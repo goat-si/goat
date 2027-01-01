@@ -78,8 +78,7 @@ pub struct DriverCapabilities {
     #[serde(default)]
     pub drag_path: bool,
     /// Driver advertises display monitor enumeration (`list_monitors`/`list_displays`/`get_monitors`/
-    /// `display_monitors` tool, `monitors`/`include_monitors` on `get_desktop_state`, or
-    /// `monitor_id`/`display_id` on `list_windows`).
+    /// `display_monitors` tool, or `monitor_id`/`display_id` on `list_windows`).
     #[serde(default)]
     pub display_monitors: bool,
     /// Driver advertises smart-punctuation control on text input (`smart_punctuation` or
@@ -167,14 +166,11 @@ impl DriverCapabilities {
                         || props.contains("input_lock")
                 })
             });
-        let drag_path = advertised_tools
-            .get("drag_path")
-            .is_some_and(|props| {
-                props.contains("path") || props.contains("waypoints") || props.contains("points")
-            })
-            || advertised_tools.get("drag").is_some_and(|props| {
-                props.contains("path") || props.contains("waypoints") || props.contains("points")
-            });
+        let drag_path = advertised_tools.get("drag_path").is_some_and(|props| {
+            props.contains("path") || props.contains("waypoints") || props.contains("points")
+        }) || advertised_tools.get("drag").is_some_and(|props| {
+            props.contains("path") || props.contains("waypoints") || props.contains("points")
+        });
         let display_monitors = [
             "list_monitors",
             "list_displays",
@@ -183,9 +179,6 @@ impl DriverCapabilities {
         ]
         .iter()
         .any(|tool| advertised_tools.contains_key(*tool))
-            || advertised_tools
-                .get("get_desktop_state")
-                .is_some_and(|props| props.contains("monitors") || props.contains("include_monitors"))
             || advertised_tools
                 .get("list_windows")
                 .is_some_and(|props| props.contains("monitor_id") || props.contains("display_id"));

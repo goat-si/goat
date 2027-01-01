@@ -778,6 +778,8 @@ final class FrameCapture {
       done.signal()
     }
     let capturedAt = Int((Date().timeIntervalSince1970 * 1000).rounded(.down))
+    let totalBudgetNs = UInt64(max(1, Int((timeout * 1_000).rounded(.down)))) * 1_000_000
+    let deadlineNs = DispatchTime.now().uptimeNanoseconds &+ totalBudgetNs
     let watchdogBudgetMs = min(frameCaptureWatchdogMs, max(1, Int((timeout * 1_000).rounded(.down))))
     let lookupWatchdog = OneShotWatchdog<(SCShareableContent?, Error?)>(
       queue: queue, timeoutMs: watchdogBudgetMs
@@ -809,7 +811,15 @@ final class FrameCapture {
         {
           return fail(refusal, "Window refused for ephemeral capture.")
         }
-        self.captureImage(window, maxWidth: maxWidth, timeoutMs: watchdogBudgetMs) {
+        let nowNs = DispatchTime.now().uptimeNanoseconds
+        let remainingMs =
+          deadlineNs > nowNs ? Int((deadlineNs - nowNs) / 1_000_000) : 0
+        guard remainingMs > 0 else {
+          return fail("timeout", "The ephemeral capture timed out.")
+        }
+        self.captureImage(
+          window, maxWidth: maxWidth, timeoutMs: min(frameCaptureWatchdogMs, remainingMs)
+        ) {
           image, captureFailure in
           if let captureFailure, captureFailure.timedOut {
             return fail("timeout", "The ephemeral capture timed out.")

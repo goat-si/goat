@@ -245,7 +245,13 @@ fn minimized_frame_unblocks_only_bring_to_front_for_bound_window() {
         false
     ));
     // Non-bring_to_front tools stay fail-closed even when minimized.
-    for tool in ["click", "type_text", "press_key", "get_window_state", "run_steps"] {
+    for tool in [
+        "click",
+        "type_text",
+        "press_key",
+        "get_window_state",
+        "run_steps",
+    ] {
         assert!(
             !frame_call_allowed_for_tool(tool, Some(CALCULATOR), Some(&detached), true),
             "{tool} must stay fail-closed on minimized app: None frame"
@@ -277,7 +283,12 @@ fn minimized_frame_unblocks_only_bring_to_front_for_bound_window() {
         Some(&calculator),
         false
     ));
-    assert!(frame_call_allowed_for_tool("bring_to_front", None, None, true));
+    assert!(frame_call_allowed_for_tool(
+        "bring_to_front",
+        None,
+        None,
+        true
+    ));
 }
 
 #[tokio::test]

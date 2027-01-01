@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::cua::windows_hosted::{
-    CORE_WINDOW_REATTACH_TIMEOUT, check_windows_for_tool, verify_restored_frame_windows,
+    CORE_WINDOW_REATTACH_TIMEOUT, check_windows_for_tool,
     verify_restored_frame_windows_cancellable, windows_of_call, windows_stay_bound,
 };
 
@@ -207,14 +207,28 @@ impl CuaDriver {
                 reply_from_parts(tool, content, structured, is_error)
             }
         }?;
-        if !restoring_frames.is_empty()
-            && !verify_restored_frame_windows(
+        let restore_succeeded = reply.structured.as_ref().is_none_or(|structured| {
+            structured.get("effect").and_then(Value::as_str) != Some("refused")
+                && structured.get("status").and_then(Value::as_str) != Some("refused")
+        });
+        if !restoring_frames.is_empty() && restore_succeeded {
+            let mut abort_rx = self.abort_rx.clone();
+            match verify_restored_frame_windows_cancellable(
                 &restoring_frames,
                 tokio::time::Instant::now() + CORE_WINDOW_REATTACH_TIMEOUT,
+                &mut abort_rx,
             )
             .await
-        {
-            return Err(CuaError::NotAllowed { tool: tool.into() });
+            {
+                Some(true) => {}
+                Some(false) => return Err(CuaError::NotAllowed { tool: tool.into() }),
+                None => {
+                    return Err(CuaError::Unverifiable {
+                        tool: tool.into(),
+                        reason: "driver stopped".into(),
+                    });
+                }
+            }
         }
         Ok(reply)
     }

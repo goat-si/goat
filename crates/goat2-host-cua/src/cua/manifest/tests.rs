@@ -56,22 +56,19 @@ fn a_manifest_names_only_tools_of_the_drivers_generation() {
             [ALLOWED_TOOLS, HOST_ONLY_TOOLS].concat()
         );
     }
-    // Advertised-tool negotiation preserves Split for any future driver version advertising
-    // split wire tools, while selecting Merged for upstream-style merged-only listings.
-    let dual_surface = [
+    let dual = [
         "click",
         "hover",
-        "right_click",
         "move_cursor",
         "set_agent_cursor",
         "set_agent_cursor_enabled",
         "set_agent_cursor_badge",
     ];
-    for future_version in ["0.87.0-goat.1", "0.88.0-goat.1", "0.95.0", "2.0.0-goat.1"] {
+    for future in ["0.87.0-goat.1", "0.88.0-goat.1", "0.95.0", "2.0.0-goat.1"] {
         assert_eq!(
-            ToolSet::from_advertised_tools(future_version, dual_surface),
+            ToolSet::from_advertised_tools(future, dual),
             ToolSet::Split,
-            "{future_version} advertising split tools must negotiate Split"
+            "{future}"
         );
     }
     assert_eq!(
@@ -79,13 +76,11 @@ fn a_manifest_names_only_tools_of_the_drivers_generation() {
             super::super::pin::DRIVER_VERSION,
             released.keys().map(String::as_str)
         ),
-        ToolSet::Merged,
-        "merged-only advertised listing overrides version fallback"
+        ToolSet::Merged
     );
     assert_eq!(
         ToolSet::from_advertised_tools("0.88.0-goat.1", ["list_apps", "get_window_state"]),
-        ToolSet::Merged,
-        "read-only listing without distinguishing markers falls back to of_version"
+        ToolSet::Merged
     );
     let read_only = ToolSet::Merged.startup_tools(true);
     assert_eq!(

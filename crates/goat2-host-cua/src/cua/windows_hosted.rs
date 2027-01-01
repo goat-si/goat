@@ -354,8 +354,10 @@ pub fn check_windows_for_tool(
             .unwrap_or_else(|e| e.into_inner())
             .get(&(pid, window_id))
             .cloned();
+        let is_minimized_before =
+            tool == "bring_to_front" && approved.is_some() && live::is_window_minimized(window_id);
         let now = resolve_hosted_window(u64::from(pid), window_id);
-        let is_minimized = tool == "bring_to_front" && live::is_window_minimized(window_id);
+        let is_minimized = is_minimized_before && live::is_window_minimized(window_id);
         if !frame_call_allowed_for_tool(tool, approved.as_deref(), now.as_ref(), is_minimized) {
             return Err(());
         }
@@ -413,7 +415,8 @@ pub async fn verify_restored_frame_windows(
     restoring: &[RestoringFrameWindow],
     deadline: tokio::time::Instant,
 ) -> bool {
-    let reattach_deadline = (tokio::time::Instant::now() + CORE_WINDOW_REATTACH_TIMEOUT).min(deadline);
+    let reattach_deadline =
+        (tokio::time::Instant::now() + CORE_WINDOW_REATTACH_TIMEOUT).min(deadline);
     for frame in restoring {
         let verified = verify_one_live_restored_frame(frame, reattach_deadline).await;
         if !verified {

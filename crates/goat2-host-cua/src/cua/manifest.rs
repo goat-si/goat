@@ -59,10 +59,8 @@ const SPLIT_TOOL_MARKERS: &[&str] = &[
 const MERGED_TOOL_MARKERS: &[&str] = &["hover", "set_agent_cursor"];
 
 fn version_default_tool_set(version: &str) -> ToolSet {
-    if super::desktop::input_plan::driver_version_at_least(
-        version,
-        MERGED_TOOLS_MIN_DRIVER_VERSION,
-    ) {
+    if super::desktop::input_plan::driver_version_at_least(version, MERGED_TOOLS_MIN_DRIVER_VERSION)
+    {
         ToolSet::Merged
     } else {
         ToolSet::Split
@@ -70,12 +68,9 @@ fn version_default_tool_set(version: &str) -> ToolSet {
 }
 
 impl ToolSet {
-    /// Negotiates the wire tool set from advertised `tools/list` names, preserving [Self::Split]
-    /// whenever a driver advertises the split wire tools regardless of version. Falls back to
-    /// [Self::of_version] when the listing contains neither split nor merged-only markers.
-    pub fn from_advertised_tools<'a>(
-        version: &str,
+    fn from_advertised_tools_with_fallback<'a>(
         advertised_tools: impl IntoIterator<Item = &'a str>,
+        fallback: Self,
     ) -> Self {
         let mut seen_split = [false; 3];
         let mut has_merged_only = false;
@@ -94,19 +89,30 @@ impl ToolSet {
         } else if has_merged_only {
             Self::Merged
         } else {
-            Self::of_version(version)
+            fallback
         }
     }
 
+    /// Negotiates the wire tool set from advertised `tools/list` names, preserving [Self::Split]
+    /// whenever a driver advertises the split wire tools regardless of version. Falls back to
+    /// [Self::of_version] when the listing contains neither split nor merged-only markers.
+    pub fn from_advertised_tools<'a>(
+        version: &str,
+        advertised_tools: impl IntoIterator<Item = &'a str>,
+    ) -> Self {
+        Self::from_advertised_tools_with_fallback(advertised_tools, Self::of_version(version))
+    }
+
     pub fn of_version(version: &str) -> Self {
+        let default = version_default_tool_set(version);
         if version.trim() == super::pin::DRIVER_VERSION {
             let contract = cua_driver_contract::manifest();
-            return Self::from_advertised_tools(
-                version,
+            return Self::from_advertised_tools_with_fallback(
                 contract.tools.iter().map(|tool| tool.name.as_str()),
+                default,
             );
         }
-        version_default_tool_set(version)
+        default
     }
 
     /// The tools of the manifest a driver starts with.
