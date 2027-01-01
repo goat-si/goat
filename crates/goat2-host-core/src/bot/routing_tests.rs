@@ -228,9 +228,10 @@ async fn a_worker_question_rings_once_and_only_when_its_parent_can_no_longer_ans
         let fold = || host.store().fold(&parent).unwrap();
         let quiet = || is_parents() && recorded.lock().unwrap().is_empty();
         let once = [(PushKind::NeedsYou, Some("question".to_owned()))];
+        let asked;
         if joins {
             // The parent takes the question into the turn at work, reads it and ends without an answer.
-            tokio::spawn(asking);
+            asked = tokio::spawn(asking);
             until("the wake is noted", &noted).await;
             let taken = fold().steered_inputs;
             assert!(taken.len() == 1 && quiet());
@@ -249,7 +250,7 @@ async fn a_worker_question_rings_once_and_only_when_its_parent_can_no_longer_ans
             until("second turn", &|| fake.turn_inputs(&parent).len() == 2).await;
             assert!(quiet());
             if let Some(change) = change {
-                tokio::spawn(asking);
+                asked = tokio::spawn(asking);
                 until("the wake is noted", &noted).await;
                 assert!(quiet());
                 for _ in 0..2 {
@@ -262,12 +263,14 @@ async fn a_worker_question_rings_once_and_only_when_its_parent_can_no_longer_ans
                 until("queued again", &|| !fold().queued_inputs.is_empty()).await;
                 assert!(fake.finish_turn(&parent, "done"));
                 until("third turn", &|| fake.turn_inputs(&parent).len() == 3).await;
-                tokio::spawn(asking);
+                asked = tokio::spawn(asking);
             }
         }
         until("a ring", &|| !recorded.lock().unwrap().is_empty()).await;
         assert!(!is_parents());
         host.shutdown().await;
+        let asked = timeout(Duration::from_secs(10), asked).await;
+        asked.expect("the asking ends with the host").unwrap();
         assert_eq!(*recorded.lock().unwrap(), once);
     }
 }
