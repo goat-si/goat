@@ -674,7 +674,7 @@ pub async fn attach_session_channel(
     let deadline = tokio::time::Instant::now() + timeout;
     let mut stream = tokio::time::timeout_at(
         deadline,
-        tokio::net::UnixStream::connect(&descriptor.socket_path),
+        goat2_engine_api::spawn_guard::unix_connect(&descriptor.socket_path),
     )
     .await
     .map_err(|_| "timed out connecting to helper session socket".to_owned())?

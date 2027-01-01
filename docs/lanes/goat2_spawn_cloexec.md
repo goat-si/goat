@@ -8,7 +8,8 @@ One process-wide mutex in `goat2_engine_api::spawn_guard`. Every child spawn run
 `spawn_locked(|| cmd.spawn())`; every pipe or socketpair is made inside `create_locked(|| ...)` (or
 `unix_stream_pair()`) until close-on-exec is set on every end. Only the spawn goes inside the lock: wait,
 `output()`, `status()` and `.await` stay outside it. A nested call on one thread panics (it would deadlock
-or spawn while its own descriptor is open); never call it from a `pre_exec` hook.
+or spawn while its own descriptor is open); never call it from a `pre_exec` hook. `unix_connect(path)` makes the
+socket of a connection the same way, and waits for the lock off the runtime, so its caller's deadline still counts.
 
 - Spawns take the lock exclusively (the backlog proposed shared): std makes a child's `Stdio::piped()`
   pipes inside `spawn()` without atomic close-on-exec on macOS, so two spawns at once leak into each other.
@@ -30,7 +31,7 @@ any other file has cap 0. Caps only go down. Not caught lexically: macros, renam
 in the same file.
 
 ## Proof (slice 1)
-`crates/goat2-engine-api/tests/spawn_guard_stress.rs` (own test binary, every spawn and descriptor in it
+`crates/goat2-engine-api/tests/spawn_guard_stress.rs` (own test binary, every spawn and far end in it
 locked). A far end is checked from the near end after its owner closed it: EOF = closed, EAGAIN = some
 process holds it. macOS can close a child's copies a few ms after `posix_spawn`/`waitpid` returns (seen
 up to 100 ms under load, also with the lock), so an end closed within 1 s counts as "late" and only one
@@ -49,7 +50,9 @@ an earlier version also caught a spawn-to-spawn stdout pipe). With the lock: bot
 `UnixStream::pair`, green through `unix_stream_pair()`.
 
 ## Residuals
-socket()/accept() for TCP and Unix listeners are also non-atomic on macOS (std/mio) and not counted.
+socket()/accept() for TCP and Unix listeners are also non-atomic on macOS (std/mio) and not counted. Neither are
+connections to Unix sockets: only those to the computer use driver and its helper go through `unix_connect`, those of
+terminals, Pen, the Chrome bridge, passkeys, phones and the webhook probe do not.
 tokio's SIGCHLD and signal pipes, and third-party crates that spawn or make pipes inside, are outside it.
 A child shares every O_CLOEXEC descriptor from fork until exec, flock locks included (they belong to the open file):
 in production a worktree lease (lease_registry.rs) can look alive while a sibling child holds a copy between fork and
