@@ -1042,22 +1042,8 @@ async fn scheduler_status_reports_real_controller_state_and_honest_quotas() {
         "providerInstanceId": "codex",
         "checkedAt": "2026-12-01T12:00:00Z",
         "windows": [
-            {
-                "id": "session",
-                "kind": "session",
-                "label": "5h",
-                "usedPercent": 82.5,
-                "resetsAt": "2026-12-01T17:00:00Z",
-                "exhausted": false
-            },
-            {
-                "id": "weekly",
-                "kind": "weekly",
-                "label": "Weekly",
-                "usedPercent": 100.0,
-                "resetsAt": "2026-12-07T00:00:00Z",
-                "exhausted": true
-            }
+            {"id": "session", "kind": "session", "label": "5h", "usedPercent": 82.5, "resetsAt": "2026-12-01T17:00:00Z", "exhausted": false, "modelIds": ["gpt-6.1-sol"]},
+            {"id": "weekly", "kind": "weekly", "label": "Weekly", "usedPercent": 100.0, "resetsAt": "2026-12-07T00:00:00Z", "exhausted": true}
         ]
     }))
     .unwrap();
@@ -1097,6 +1083,13 @@ async fn scheduler_status_reports_real_controller_state_and_honest_quotas() {
     assert_eq!(quotas[0]["exhausted"], true);
     assert_eq!(quotas[0]["resetsAt"], "2026-12-07T00:00:00Z");
     assert_eq!(quotas[0]["stale"], false);
+    assert_eq!(
+        quotas[0]["windows"],
+        json!([
+            {"id": "session", "kind": "session", "label": "5h", "usedPercent": 82.5, "exhausted": false, "resetsAt": "2026-12-01T17:00:00Z", "modelIds": ["gpt-6.1-sol"]},
+            {"id": "weekly", "kind": "weekly", "label": "Weekly", "usedPercent": 100.0, "exhausted": true, "resetsAt": "2026-12-07T00:00:00Z"}
+        ])
+    );
 
     host.shutdown().await;
 }
