@@ -357,8 +357,12 @@ impl Actor {
                 )
                 .await;
         let mode_changed = !next_input_is_continuation && self.modes_outdated();
-        let live = self.session.as_ref();
-        let skills_changed = live.is_some_and(|s| self.skills_outdated(&s.skill_scope));
+        // Skills that were taken away go at once. Any other change waits for work that only this session can finish. A thread
+        // whose bot is gone keeps the limits it has.
+        let before = self.session.as_ref().and_then(|s| s.bot_tools.as_ref());
+        let skills_changed = (owning_bot.as_ref())
+            .and_then(|bot| crate::engine::SkillScope::changed(before, bot.tools.as_ref()))
+            .is_some_and(|narrowed| narrowed || !self.session_holds_work());
         if (rotate.is_some()
             || pending_handoff_fresh
             || fence_changed

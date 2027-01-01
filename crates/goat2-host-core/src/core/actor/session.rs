@@ -229,13 +229,6 @@ impl Actor {
         })
     }
 
-    /// Whether a session started with the skills in `scope` has other limits than the thread's bot has now (B-14). Only a
-    /// new process has those.
-    pub(super) fn skills_outdated(&self, scope: &crate::engine::SkillScope) -> bool {
-        (self.host.inner.store.card(&self.id))
-            .is_some_and(|card| crate::bot::tools::skill_scope(&self.host, &card) != *scope)
-    }
-
     /// The live session took these settings. An engine that fixed its mode at launch still runs in that one.
     pub(super) fn note_modes(&mut self, settings: &TurnSettings) {
         let plan = settings.interaction_mode == goat2_contracts::ProviderInteractionMode::Plan;

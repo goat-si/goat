@@ -88,6 +88,8 @@ pub async fn stop_running(host: &Host, bot: &BotProfile) -> Vec<goat2_contracts:
     let mut stopped = Vec::new();
     for card in &owned {
         let busy = card.active_run_id.is_some()
+            // A goal may be on its way into an idle session.
+            || host.runtime_of(&card.id).is_some_and(|rt| rt.session_alive)
             || matches!(
                 card.status,
                 ThreadStatus::Queued | ThreadStatus::Running | ThreadStatus::NeedsYou

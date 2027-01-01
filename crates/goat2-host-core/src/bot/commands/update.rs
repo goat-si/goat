@@ -339,8 +339,8 @@ pub(crate) async fn update_bot_with_memory_isolation(
     }
     drop(policy_fence);
     // v1 ChannelBotMembers.ts:693-704: the bot's running work stops once the narrower tools are
-    // saved; its session is replaced on its next start (brief::SessionRecord::tools), and so is one of
-    // its work (Actor::skills_outdated).
+    // saved; its session is replaced on its next start (brief::SessionRecord::tools), and so are those of
+    // its work when its skills changed (SkillScope::changed).
     if caps_narrowed {
         tools::stop_for_capabilities(host, &updated)
             .await

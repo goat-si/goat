@@ -251,9 +251,10 @@ pub(super) async fn finish_and_send_started(
     // other skills off), and GOAT's own built-ins obey them too.
     let mut session_skills = session_skills;
     if let Some(card) = host.inner.store.card(&spec.thread_id) {
-        session_skills.skill_scope = crate::bot::tools::skill_scope(&host, &card);
+        started_caps.bot_tools = crate::bot::tools::owner(&host, &card).and_then(|b| b.tools);
+        let skills = started_caps.bot_tools.as_ref().map(|t| &t.skills);
+        session_skills.skill_scope = crate::engine::SkillScope::from_bot_skills(skills);
         session_skills.keep_to_scope();
-        started_caps.skill_scope = session_skills.skill_scope.clone();
     }
     // P0-01.8: the memory policy this session's memory is gathered under; checked
     // again right before the engine starts.
