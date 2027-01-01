@@ -968,7 +968,7 @@ async fn a_cli_that_macos_asks_about_is_not_started() {
         ["codex_cli", "antigravity_cli", "grok_cli"].map(|name| {
             let row = caps.providers.iter().find(|row| row.provider == name);
             let row = row.expect("a row for each CLI");
-            (row.cli_auth, row.ready)
+            (row.cli_auth.clone(), row.ready)
         })
     };
     let asked_about = [NotSignedIn, NotSignedIn, NotSignedIn].map(|state| (Some(state), false));

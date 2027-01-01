@@ -845,7 +845,8 @@ async fn only_by_hand_a_routine_starts_a_program_that_macos_asks_about() {
     accept(&host, &delivery(&hook, "whdel-asks", r#"{"status":"x"}"#)).await;
     let row = delivery_row(&host, &hook, "whdel-asks");
     assert_eq!(row.outcome, "dispatch_failed");
-    assert!(row.error.unwrap().contains("macOS asks"));
+    let last = tasks.get_task(&hook).unwrap().unwrap().last_run.unwrap();
+    assert!(last.error.unwrap().contains("macOS asks"));
     let due = task().next_run_at_ms.unwrap();
     assert_eq!(tasks.fire_due_for_test(&host, due).await, 1);
     let last = task().last_run.unwrap();
