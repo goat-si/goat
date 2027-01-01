@@ -429,7 +429,7 @@ impl MemoryStore {
 
         let mut store = Self {
             root,
-            device_id,
+            device_id: sync_db.device_id().to_owned(),
             config,
             index,
             index_guard: Mutex::default(),

@@ -865,7 +865,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       : {}),
     onChannelChanged: (channel) => storage.writeSavedChannel(channel),
     onInstallPolicyChanged: (policy) => storage.writeSavedInstallPolicy(policy),
-    confirmWorkspaceMounted: () => confirmUpdateBoot(storage, updatesDir, platform === "win32" ? dirname(options.execPath) : swapTarget),
+    confirmWorkspaceMounted: () => confirmUpdateBoot(storage, platform === "win32" ? dirname(options.execPath) : swapTarget),
     openUpdateLog: async () => {
       if (options.openUpdateLog !== undefined) return options.openUpdateLog(updateLogPath);
       const err = await options.openVerifiedArtifact(updateLogPath).catch(() => "failed");
@@ -891,8 +891,8 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       void sweepLeftovers().catch((error: unknown) => {
         options.log?.(`updates: cleaning update leftovers failed: ${String(error)}`);
       });
-      // GOAT 2 (Nightly) has no update feed yet: it never checks or downloads in the background, where
-      // each check would only fail with "Update feed URL is not configured".
+      // A missing feed disables checks, but a pending install still needs its first boot recorded.
+      if (environment.channel === "dev" || (channelLocked && feedBaseUrl === null)) void storage.readNotAppliedInstallVersion().catch((error) => options.log?.(`updates: boot check failed: ${String(error)}`));
       if (channelLocked && feedBaseUrl === null) {
         options.log?.(`updates: no update feed for the ${environment.channel} channel; automatic checks are off`);
         return;

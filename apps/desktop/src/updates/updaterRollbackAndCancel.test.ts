@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import { createDesktopUpdaterBackend } from "./desktopUpdateBackend.ts";
+import { createFileUpdateStorage } from "./FileUpdateStorage.ts";
+import { confirmUpdateBoot, shouldDeferBlockedUpdate } from "./updaterRollbackAndCancel.ts";
 import { readSwapLock } from "./swapBootGuard.ts";
 import { SWAP_HELPER_SCRIPT } from "./swapHelperScript.ts";
 import { WINDOWS_INSTALL_HELPER_SCRIPT } from "./windowsHelperScript.ts";
@@ -46,6 +48,7 @@ describe("P0 #5: Desktop updater atomic rollback & cancelHandOff swap.lock race"
     const updatesDir = join(userData, "updates");
     const logPath = join(updatesDir, "install-helper.log");
     const installRecord = join(updatesDir, "desktop-update-install.json");
+    const lock = join(updatesDir, "swap.lock");
     const seenRollback = join(root, "seen-rollback.txt");
     const relaunchBin = join(root, "relaunch-ok.sh");
 
@@ -64,10 +67,12 @@ describe("P0 #5: Desktop updater atomic rollback & cancelHandOff swap.lock race"
       }),
     );
 
+    await writeFile(lock, JSON.stringify({ generation: "test-gen", helperPid: process.pid, oldPid: 42, targetPath: target,
+      targetVersion: "2.0.0", createdAtMs: 1, deadlineMs: Number.MAX_SAFE_INTEGER }));
     // Simulate healthy relaunched app: verify <target>.rollback exists with v1-good, then clear installRecord.
     await writeFile(
       relaunchBin,
-      `#!/bin/sh\nif [ -f "${target}.rollback/Contents/MacOS/GOAT 2" ]; then\n  cat "${target}.rollback/Contents/MacOS/GOAT 2" > "${seenRollback}.tmp" && mv "${seenRollback}.tmp" "${seenRollback}"\nfi\nrm -f "${installRecord}"\n`,
+      `#!/bin/sh\ncp "${lock}" "${lock}.seen"\nif [ -f "${target}.rollback/Contents/MacOS/GOAT 2" ]; then\n  cat "${target}.rollback/Contents/MacOS/GOAT 2" > "${seenRollback}.tmp" && mv "${seenRollback}.tmp" "${seenRollback}"\nfi\nrm -f "${installRecord}"\n`,
       { mode: 0o755 },
     );
 
@@ -78,7 +83,7 @@ describe("P0 #5: Desktop updater atomic rollback & cancelHandOff swap.lock race"
           "-c", SWAP_HELPER_SCRIPT, "goat2-update-helper",
           "99999999", target, newTmp, newTmp, backup, staging, logPath,
           "exec", relaunchBin, "1", "delete", "foreground", "",
-          "", "", "", "", "", userData, "", "", "", relaunchBin,
+          "", lock, "test-gen", "", "", userData, "", "", "", relaunchBin,
         ],
         { stdio: "ignore", env: { PATH: "/usr/bin:/bin", GOAT2_UPDATE_BOOT_HEALTH_TIMEOUT_S: "5" } },
       );
@@ -86,6 +91,10 @@ describe("P0 #5: Desktop updater atomic rollback & cancelHandOff swap.lock race"
       child.once("exit", resolve);
     });
 
+    const held = JSON.parse(await readFile(lock + ".seen", "utf8"));
+    assert.equal(held.generation, "test-gen");
+    assert.equal(typeof held.relaunchedAtMs, "number");
+    assert.equal(await pathExists(lock), false);
     assert.equal(code, 0, "helper should exit 0 once healthy relaunch clears install record");
     assert.equal(await readFile(join(target, "Contents", "MacOS", "GOAT 2"), "utf8"), "v2-healthy");
     assert.equal((await readFile(seenRollback, "utf8")).trim(), "v1-good", "old app must be preserved at <target>.rollback during boot");
@@ -163,7 +172,65 @@ describe("P0 #5: Desktop updater atomic rollback & cancelHandOff swap.lock race"
     assert.equal(marker, "v1-restored", "previous working app must be relaunched after rollback");
   });
 
+  it("refuses an occupied backup and monitors a stay-closed install through the next two boots", async () => {
+    if (process.platform === "win32") return;
+    const root = await makeTempDir("goat2-closed-");
+    const target = join(root, "app");
+    const updates = join(root, "updates");
+    const rollback = target + ".rollback";
+    await mkdir(updates);
+    await writeFile(target, "old");
+    await writeFile(rollback, "earlier backup");
+    const install = async () => {
+      await writeFile(target + ".new", "new", { mode: 0o700 });
+      return new Promise<number | null>((resolve, reject) => {
+        spawn("/bin/sh", ["-c", SWAP_HELPER_SCRIPT, "helper", "99999999", target, target + ".new", target + ".new",
+          target + ".old", join(root, "stage"), join(root, "log"), "exec", target, "1", "delete", "none",
+          "", "", "", "", "", "", root], { stdio: "ignore", env: { PATH: "/usr/bin:/bin" } })
+          .once("error", reject).once("exit", resolve);
+      });
+    };
+    assert.notEqual(await install(), 0);
+    assert.equal(await readFile(target, "utf8"), "old");
+    assert.equal(await readFile(rollback, "utf8"), "earlier backup");
+    await rm(rollback);
+    await createFileUpdateStorage(updates, "1.0.0").writeInstallRecord("2.0.0", [], true);
+    assert.equal(await install(), 0);
+    const first = createFileUpdateStorage(updates, "2.0.0");
+    await first.readNotAppliedInstallVersion();
+    await first.readNotAppliedInstallVersion();
+    assert.equal(await shouldDeferBlockedUpdate(updates, "2.0.0", true), false);
+    await assert.rejects(first.writeInstallRecord("3.0.0"));
+    await assert.rejects(first.removeInstallRecord());
+    const retry = createFileUpdateStorage(updates, "2.0.0");
+    await retry.readNotAppliedInstallVersion();
+    assert.equal(await shouldDeferBlockedUpdate(updates, "2.0.0", true), true);
+    assert.equal(await readFile(rollback, "utf8"), "old");
+    assert.equal((await confirmUpdateBoot(retry, target)).confirmed, true);
+    assert.equal(await pathExists(rollback), false);
+  });
+
+  it("blocks automatic and manual installs when the block marker cannot be trusted", async () => {
+    const dir = await makeTempDir("goat2-block-");
+    const path = join(dir, "blocked-update-version.json");
+    for (const body of ["{", "{}", '{"version":" "}', '{"version":"invalid"}', null]) {
+      if (body === null) await mkdir(path);
+      else await writeFile(path, body);
+      assert.equal(await shouldDeferBlockedUpdate(dir, "2.0.0", true), true);
+      await assert.rejects(shouldDeferBlockedUpdate(dir, "2.0.0", false));
+      await rm(path, { recursive: true });
+    }
+  });
+
   it("WINDOWS_INSTALL_HELPER_SCRIPT preserves .rollback backup, verifies boot health, and rolls back on failure", () => {
+    const install = WINDOWS_INSTALL_HELPER_SCRIPT.slice(WINDOWS_INSTALL_HELPER_SCRIPT.indexOf("$hasRollback = Backup-"));
+    assert.match(install.slice(0, install.indexOf("running the installer")), /if \(-not \$hasRollback\)[^}]+exit /u);
+    assert.match(install, /finally \{\s+Release-Lock\s+\}\s*$/u);
+    assert.equal(install.match(/Release-Lock/gu)?.length, 1);
+    const failures = install.slice(0, install.indexOf("$launchedProc ="));
+    assert.deepEqual(failures.match(/Remove-RollbackDir \$rollbackDir/gu), ["Remove-RollbackDir $rollbackDir"]);
+    assert.match(failures, /if \(\$restored\) \{\s+Remove-RollbackDir \$rollbackDir/u);
+    assert.match(WINDOWS_INSTALL_HELPER_SCRIPT, /\[IO.File\]::Replace\(\$tmpPath, \$blockedPath/u);
     assert.ok(WINDOWS_INSTALL_HELPER_SCRIPT.includes(".rollback"), "Windows helper must preserve a .rollback backup");
     assert.ok(WINDOWS_INSTALL_HELPER_SCRIPT.includes("desktop-update-install.json"), "Windows helper must verify install record clearance");
     assert.ok(WINDOWS_INSTALL_HELPER_SCRIPT.includes("blocked-update-version.json"), "Windows helper must record blocked bad version on rollback");
@@ -233,6 +300,9 @@ describe("P0 #5: Desktop updater atomic rollback & cancelHandOff swap.lock race"
       await backend.adapter.downloadUpdate();
       await backend.adapter.quitAndInstall();
       assert.ok((await readSwapLock(updatesDir)) !== null, "swap.lock must exist after handoff");
+      const competing = createFileUpdateStorage(updatesDir, "1.0.0");
+      await assert.rejects(competing.writeInstallRecord("3.0.0"));
+      await assert.rejects(competing.removeInstallRecord());
 
       // Overlapping cancelHandOff calls coalesce onto one in-flight wait and release swap.lock only after helper exits.
       const [cancelA, cancelB] = [backend.cancelHandOff(), backend.cancelHandOff()];

@@ -285,6 +285,15 @@ fn begin_webhook_post_claims_a_pending_admission_once() {
 }
 
 #[test]
+fn quarantine_requires_main_before_moving_sidecars() {
+    let dir = tempfile::tempdir().unwrap();
+    let wal = dir.path().join("db-wal");
+    std::fs::write(&wal, b"committed").unwrap();
+    assert!(quarantine_corrupt_schedule_db(&dir.path().join("db")).is_err());
+    assert_eq!(std::fs::read(&wal).unwrap(), b"committed");
+}
+
+#[test]
 fn schedule_store_open_quarantines_corrupt_db_and_recreates_clean_store() {
     let dir = tempfile::tempdir().unwrap();
     let path = |name: &str| dir.path().join(name);

@@ -605,9 +605,10 @@ describe("WINDOWS_INSTALL_HELPER_SCRIPT", () => {
     const install = script.indexOf("running the installer silently");
     assert.ok(atStart > 0 && atStart < waiting && waiting < gone && gone < install, "read before the wait, compared after it, before setup runs");
     const stop = script.slice(gone, script.indexOf("}", gone));
-    assert.match(stop, /Release-Lock\s+exit 0/u);
+    assert.match(stop, /exit 0/u);
+    assert.match(script, /finally \{\s+Release-Lock\s+\}\s*$/u);
     assert.doesNotMatch(stop, /Start-Previous|Start-App/u);
-    assert.match(script, /if \(\$code -ne 11\) \{ Start-Previous \}/u);
+    assert.match(script, /if \(\$code -ne 11\) \{[^]*?Restore-RollbackDir[^]*?exit 5 \}\s+Start-Previous\s+\}/u);
   });
 
   it("records a result for every exit after GOAT quit, before it starts the previous version (no silent failure)", () => {

@@ -1,3 +1,4 @@
+import { parseSemver } from "@goat2/client/semver";
 import { lstat, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { releaseSwapLock } from "./swapBootGuard.ts";
@@ -8,25 +9,26 @@ import type { FileUpdateStorage } from "./FileUpdateStorage.ts";
 /** Suffix appended to the target path for the preserved pre-update rollback copy until boot health is verified. */
 export const ROLLBACK_SUFFIX = ".rollback";
 /** Marker written by the update helper when an update crashes/times out on boot and is rolled back. */
-const BLOCKED_UPDATE_VERSION_FILENAME = "blocked-update-version.json";
+export const BLOCKED_UPDATE_VERSION_FILENAME = "blocked-update-version.json";
 /** Maximum time cancelHandOff() waits for a cancelled helper PID to exit before leaving swap.lock intact. */
 const CANCEL_HELPER_EXIT_WAIT_MS = 5_000;
 
-/** Reads the version string recorded in `blocked-update-version.json` after a boot-failure rollback, or null. */
 async function readBlockedUpdateVersion(updatesDir: string): Promise<string | null> {
-  try {
-    const raw = JSON.parse(await readFile(join(updatesDir, BLOCKED_UPDATE_VERSION_FILENAME), "utf8")) as { version?: unknown };
-    return typeof raw?.version === "string" && raw.version.trim().length > 0 ? raw.version.trim() : null;
-  } catch {
-    return null;
+  const path = join(updatesDir, BLOCKED_UPDATE_VERSION_FILENAME);
+  const info = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (!info) return null;
+  if (!info.isFile()) throw new Error("invalid blocked version marker");
+  const raw = JSON.parse(await readFile(path, "utf8")) as { version?: unknown };
+  if (typeof raw?.version !== "string" || raw.version.trim() !== raw.version || !parseSemver(raw.version)) {
+    throw new Error("invalid blocked version");
   }
+  return raw.version;
 }
 
-/** Safely removes `<targetPath>.rollback` (never following a symlink) and any stale blocked-version marker once boot health is confirmed. */
-async function removeRollbackBackup(targetPath: string | null, updatesDir?: string): Promise<void> {
-  if (updatesDir) {
-    await rm(join(updatesDir, BLOCKED_UPDATE_VERSION_FILENAME), { force: true }).catch(() => undefined);
-  }
+async function removeRollbackBackup(targetPath: string | null): Promise<void> {
   if (!targetPath) return;
   const rollbackPath = `${targetPath}${ROLLBACK_SUFFIX}`;
   const info = await lstat(rollbackPath).catch(() => null);
@@ -52,15 +54,21 @@ async function waitForHelperPidExit(
 export async function shouldDeferBlockedUpdate(
   updatesDir: string, version: string, automatic: boolean, log?: (message: string) => void,
 ): Promise<boolean> {
-  if (await readBlockedUpdateVersion(updatesDir) !== version) return false;
+  try {
+    if (await readBlockedUpdateVersion(updatesDir) !== version) return false;
+  } catch (error) {
+    log?.(`updates: cannot verify the blocked version marker: ${String(error)}`);
+    if (automatic) return true;
+    throw new UpdateDiagnostic("updateDiagnostic77", { v1: "cannot verify the blocked version marker" });
+  }
   log?.(`updates: blocking reinstall of rolled-back version ${version}`);
   if (automatic) return true;
   throw new UpdateDiagnostic("updateDiagnostic77", { v1: `version ${version} previously failed to start and was rolled back` });
 }
 
-export async function confirmUpdateBoot(storage: FileUpdateStorage, updatesDir: string, target: string | null) {
+export async function confirmUpdateBoot(storage: FileUpdateStorage, target: string | null) {
   const result = await storage.confirmWorkspaceMounted();
-  if (result.confirmed) await removeRollbackBackup(target, updatesDir).catch(() => undefined);
+  if (result.confirmed) await removeRollbackBackup(target);
   return result;
 }
 
@@ -122,6 +130,27 @@ export function createUpdateHandoff(
 }
 
 export const ROLLBACK_SH = [
+  // Allow the boot guard to proceed while the installer still owns the generation.
+  "transition_lock() {",
+  '  [ -n "$SWAP_LOCK" ] && [ -n "$SWAP_GEN" ] || return 0',
+  '  mu="${SWAP_LOCK}.mu"; m=0; got=0',
+  '  while [ "$m" -lt 100 ]; do',
+  '    if mkdir "$mu" 2>/dev/null; then got=1; break; fi',
+  "    sleep 0.02; m=$((m + 1))",
+  "  done",
+  '  [ "$got" = 1 ] || return 1',
+  '  result=1',
+  '  if [ -f "$SWAP_LOCK" ] && grep -F -q -- "$SWAP_GEN" "$SWAP_LOCK" 2>/dev/null; then',
+  '    if [ "$1" = release ]; then rm -f -- "$SWAP_LOCK" && result=0',
+  '    elif grep -q \'^{"relaunchedAtMs":\' "$SWAP_LOCK"; then result=0',
+  '    else',
+  '      tmp=$(mktemp "$SWAP_LOCK.XXXXXX") && sed "s/^{/{\\\"relaunchedAtMs\\\":$(date +%s)000,/" "$SWAP_LOCK" >"$tmp" && mv -f -- "$tmp" "$SWAP_LOCK" && result=0',
+  '    fi',
+  '  fi',
+  '  rmdir "$mu" 2>/dev/null || true',
+  '  return "$result"',
+  "}",
+  "trap 'transition_lock release' EXIT",
   // Atomic dirfd-anchored rollback exchange (restores previous app at $1 back to $2 without manifest check).
   "exchange_rollback() {",
   '  SRC=$1; DST=$2',
@@ -158,7 +187,7 @@ export const ROLLBACK_SH = [
   "  esac",
   "}",
   "record_blocked_version() {",
-  '  [ -n "$USER_DATA" ] && [ -f "$INSTALL_RECORD" ] || return 0',
+  '  [ -n "$USER_DATA" ] && [ -f "$INSTALL_RECORD" ] || return 1',
   '  bad_ver=""',
   '  if command -v python3 >/dev/null 2>&1; then',
   '    bad_ver=$(python3 -c \'import json, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); v = d.get("targetVersion"); print(v if isinstance(v, str) else "")\' "$INSTALL_RECORD" 2>/dev/null || true)',
@@ -167,9 +196,11 @@ export const ROLLBACK_SH = [
   "  else",
   '    bad_ver=$(sed -n \'s/.*"targetVersion"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p\' "$INSTALL_RECORD" 2>/dev/null | head -n 1)',
   "  fi",
-  '  case "$bad_ver" in ""|*[!A-Za-z0-9._+-]*) return 0 ;; esac',
+  '  case "$bad_ver" in ""|*[!A-Za-z0-9._+-]*) return 1 ;; esac',
   '  blk="$USER_DATA/updates/' + BLOCKED_UPDATE_VERSION_FILENAME + '"',
-  '  printf \'{"version":"%s","rolledBackAt":"%s"}\\n\' "$bad_ver" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"${blk}.tmp" 2>/dev/null && mv -f -- "${blk}.tmp" "$blk" 2>/dev/null || true',
+  '  [ ! -d "$blk" ] && tmp=$(mktemp "$blk.XXXXXX") || return 1',
+  '  printf \'{"version":"%s","rolledBackAt":"%s"}\\n\' "$bad_ver" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$tmp" && mv -f -- "$tmp" "$blk" && return 0',
+  '  rm -f -- "$tmp"; return 1',
   "}",
 ];
 
@@ -194,12 +225,12 @@ export const VERIFY_RELAUNCH_SH = [
   "  done",
   '  if [ "$boot_ok" = 1 ]; then',
   '    log "relaunch verified healthy; removing rollback backup"',
-  '    if [ "$KEEP" != keep ] && [ "$HAS_ROLLBACK" = 1 ] && [ -n "$ROLLBACK_PATH" ]; then rm -rf -- "$ROLLBACK_PATH" 2>/dev/null || true; fi',
+  '    if [ "$KEEP" != keep ] && [ -n "$ROLLBACK_PATH" ]; then rm -rf -- "$ROLLBACK_PATH" 2>/dev/null || true; fi',
   "    cleanup; exit 0",
   "  fi",
   '  log "new version failed boot-health check; initiating atomic rollback"',
-  "  record_blocked_version",
-  '  if [ "$HAS_ROLLBACK" = 1 ] && [ -n "$ROLLBACK_PATH" ] && [ -e "$ROLLBACK_PATH" ] && [ ! -L "$ROLLBACK_PATH" ]; then',
+  '  blocked=0; if record_blocked_version; then blocked=1; else log "could not persist blocked version; retaining install record"; fi',
+  '  if [ -n "$ROLLBACK_PATH" ] && [ -e "$ROLLBACK_PATH" ] && [ ! -L "$ROLLBACK_PATH" ]; then',
   '    if [ "$KIND" = exec ] && [ -n "$RELAUNCH_PID" ] && kill -0 "$RELAUNCH_PID" 2>/dev/null; then',
   '      kill -TERM "$RELAUNCH_PID" 2>/dev/null || true',
   '      rw=0; while kill -0 "$RELAUNCH_PID" 2>/dev/null && [ "$rw" -lt 20 ]; do sleep 0.1; rw=$((rw + 1)); done',
@@ -210,7 +241,7 @@ export const VERIFY_RELAUNCH_SH = [
   // Terminate any hung new-app process still holding SingletonLock from the swapped-out $ROLLBACK_PATH before deleting it.
   '      sweep_stray_singleton_holder "$ROLLBACK_PATH" rollback',
   '      if [ "$KEEP" != keep ]; then rm -rf -- "$ROLLBACK_PATH" 2>/dev/null || true; fi',
-  '      rm -f -- "$INSTALL_RECORD" 2>/dev/null || true',
+  '      if [ "$blocked" = 1 ]; then rm -f -- "$INSTALL_RECORD"; fi',
   "      refresh_macos_ls",
   '      RELAUNCH=$OLD_RELAUNCH',
   "      relaunch",
@@ -219,7 +250,7 @@ export const VERIFY_RELAUNCH_SH = [
   "    fi",
   "  fi",
   "  cleanup; exit 1",
-  'elif [ "$KIND" = open ] && [ "$RELAUNCH_RC" -ne 0 ] && [ "$HAS_ROLLBACK" = 1 ] && [ -n "$ROLLBACK_PATH" ]; then',
+  'elif [ "$KIND" = open ] && [ "$RELAUNCH_RC" -ne 0 ] && [ -n "$ROLLBACK_PATH" ]; then',
   '  log "relaunch command failed; rolling back to previous app"',
   '  if exchange_rollback "$ROLLBACK_PATH" "$TARGET"; then',
   '    if [ "$KEEP" != keep ]; then rm -rf -- "$ROLLBACK_PATH" 2>/dev/null || true; fi',
@@ -229,7 +260,7 @@ export const VERIFY_RELAUNCH_SH = [
   "  fi",
   "  cleanup; exit 1",
   "else",
-  '  if [ "$KEEP" != keep ] && [ "$HAS_ROLLBACK" = 1 ] && [ -n "$ROLLBACK_PATH" ]; then rm -rf -- "$ROLLBACK_PATH" 2>/dev/null || true; fi',
+  '  if [ "$KEEP" != keep ] && [ -n "$ROLLBACK_PATH" ]; then rm -rf -- "$ROLLBACK_PATH" 2>/dev/null || true; fi',
   "  cleanup; exit 0",
   "fi",
 ];
@@ -263,34 +294,40 @@ function Remove-RollbackDir([string]$Dir) {
 }
 
 function Backup-InstallForRollback([string]$Source, [string]$Dest) {
-  Remove-RollbackDir $Dest
+  if (Test-Path -LiteralPath $Dest) { return $false }
+  $partial = $Dest + '-' + [Guid]::NewGuid().ToString('N')
   if (-not (Test-Path -LiteralPath $Source -PathType Container)) { return $false }
   try {
-    Copy-Item -LiteralPath $Source -Destination $Dest -Recurse -Force -ErrorAction Stop
-    return (Test-Path -LiteralPath ([IO.Path]::Combine($Dest, $ExeName)) -PathType Leaf)
+    Copy-Item -LiteralPath $Source -Destination $partial -Recurse -Force -ErrorAction Stop
+    if (-not (Test-Path -LiteralPath ([IO.Path]::Combine($partial, $ExeName)) -PathType Leaf)) { throw 'backup executable missing' }
+    [IO.Directory]::Move($partial, $Dest)
+    return $true
   } catch {
     Write-Log ('could not create rollback backup at ' + $Dest + ': ' + $_.Exception.Message)
-    Remove-RollbackDir $Dest
+    Remove-RollbackDir $partial
     return $false
   }
 }
 
 function Write-BlockedUpdateVersion([string]$RecordPath, [string]$UpdatesFolder) {
-  if (-not (Test-Path -LiteralPath $RecordPath -PathType Leaf)) { return }
   try {
     $rec = ConvertFrom-Json ([IO.File]::ReadAllText($RecordPath))
     $badVer = [string]$rec.targetVersion
-    if ([string]::IsNullOrWhiteSpace($badVer)) { return }
+    if ($badVer -notmatch '^[a-zA-Z0-9._+-]+$') { throw 'invalid blocked version' }
     $blockedPath = [IO.Path]::Combine($UpdatesFolder, 'blocked-update-version.json')
-    $tmpPath = $blockedPath + '.tmp'
+    $tmpPath = $blockedPath + '.' + [Guid]::NewGuid().ToString('N')
     $body = ConvertTo-Json -Compress -InputObject @{
       version = $badVer
       rolledBackAt = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
     }
     [IO.File]::WriteAllText($tmpPath, $body)
-    if (Test-Path -LiteralPath $blockedPath -PathType Leaf) { Remove-Item -LiteralPath $blockedPath -Force -ErrorAction SilentlyContinue }
-    [IO.File]::Move($tmpPath, $blockedPath)
-  } catch { }
+    if ([IO.File]::Exists($blockedPath)) { [IO.File]::Replace($tmpPath, $blockedPath, $null) }
+    else { [IO.File]::Move($tmpPath, $blockedPath) }
+    return $true
+  } catch {
+    Write-Log ('could not persist blocked version; retaining install record: ' + $_.Exception.Message)
+    return $false
+  }
 }
 
 function Restore-RollbackDir([string]$RollbackDir, [string]$TargetDir) {
@@ -366,11 +403,11 @@ export const VERIFY_RELAUNCH_PS = String.raw`  $launchedProc = Start-App $instal
       exit 0
     }
     Write-Log 'new version failed boot-health check; initiating rollback to previous version'
-    Write-BlockedUpdateVersion $installRecordPath $updatesFolder
+    $blocked = Write-BlockedUpdateVersion $installRecordPath $updatesFolder
     [void](Wait-FileShareProbe $installedExe)
     if (Restore-RollbackDir $rollbackDir $installDir) {
       Write-Log 'rolled back to previous version cleanly'
-      try { [IO.File]::Delete($installRecordPath) } catch { }
+      if ($blocked) { [IO.File]::Delete($installRecordPath) }
       Write-Result -HelperExitCode 15 -Reason 'helper-error' -Detail 'new version failed boot-health check; rolled back to previous version'
       Start-Previous
       exit 15

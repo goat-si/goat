@@ -138,16 +138,16 @@ fn quarantine_corrupt_schedule_db(db_path: &Path) -> std::io::Result<std::path::
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let mut dest = schedule_sidecar(db_path, &format!(".corrupt-{ts}"));
-    if std::fs::symlink_metadata(&dest).is_ok() {
-        dest = schedule_sidecar(
-            db_path,
-            &format!(".corrupt-{ts}-{}", uuid::Uuid::new_v4().simple()),
-        );
-    }
-    // Validate every path read-only before renaming any sidecar so a symlinked DB never leaves
-    // partially-renamed sidecars behind.
+    let dest = schedule_sidecar(
+        db_path,
+        &format!(".corrupt-{ts}-{}", uuid::Uuid::new_v4().simple()),
+    );
     for suffix in ["", "-wal", "-shm", "-journal"] {
+        match std::fs::symlink_metadata(schedule_sidecar(&dest, suffix)) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+            Ok(_) => return Err(std::io::ErrorKind::AlreadyExists.into()),
+        }
         let from = schedule_sidecar(db_path, suffix);
         match std::fs::symlink_metadata(&from) {
             Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
@@ -161,7 +161,8 @@ fn quarantine_corrupt_schedule_db(db_path: &Path) -> std::io::Result<std::path::
             Err(err) => return Err(err),
         }
     }
-    for suffix in ["-wal", "-shm", "-journal", ""] {
+    std::fs::rename(db_path, &dest)?;
+    for suffix in ["-wal", "-shm", "-journal"] {
         let from = schedule_sidecar(db_path, suffix);
         let to = schedule_sidecar(&dest, suffix);
         if let Err(err) = std::fs::rename(&from, &to)

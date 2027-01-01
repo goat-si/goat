@@ -72,19 +72,20 @@ fn quarantine_corrupt_journal(db_path: &Path) -> Result<PathBuf, std::io::Error>
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let mut dest = sidecar_path(db_path, &format!(".corrupt-{ts}"));
-    if std::fs::symlink_metadata(&dest).is_ok() {
-        dest = sidecar_path(
-            db_path,
-            &format!(".corrupt-{ts}-{}", uuid::Uuid::new_v4().simple()),
-        );
-    }
-    // Validate all four paths before renaming any file so symlink/special refusal never leaves
-    // partially-renamed sidecars behind.
+    let dest = sidecar_path(
+        db_path,
+        &format!(".corrupt-{ts}-{}", uuid::Uuid::new_v4().simple()),
+    );
     for suffix in ["", "-wal", "-shm", "-journal"] {
+        match std::fs::symlink_metadata(sidecar_path(&dest, suffix)) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+            Ok(_) => return Err(std::io::ErrorKind::AlreadyExists.into()),
+        }
         ensure_not_symlink_or_special(&sidecar_path(db_path, suffix))?;
     }
-    for suffix in ["-wal", "-shm", "-journal", ""] {
+    std::fs::rename(db_path, &dest)?;
+    for suffix in ["-wal", "-shm", "-journal"] {
         let from = sidecar_path(db_path, suffix);
         let to = sidecar_path(&dest, suffix);
         match std::fs::rename(&from, &to) {
@@ -820,6 +821,15 @@ mod tests;
 mod corruption_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn quarantine_requires_main_before_moving_sidecars() {
+        let dir = tempfile::tempdir().unwrap();
+        let wal = dir.path().join("db-wal");
+        std::fs::write(&wal, b"committed").unwrap();
+        assert!(quarantine_corrupt_journal(&dir.path().join("db")).is_err());
+        assert_eq!(std::fs::read(&wal).unwrap(), b"committed");
+    }
 
     #[test]
     fn cell_journal_open_quarantines_corrupt_db_and_recreates_clean_store() {
