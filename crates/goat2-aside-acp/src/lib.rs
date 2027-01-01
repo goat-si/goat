@@ -6,6 +6,7 @@ pub mod cli;
 mod cli_args;
 mod cli_batch;
 mod cli_discovery;
+mod cli_process;
 mod cli_stderr;
 mod commands;
 pub mod config;
