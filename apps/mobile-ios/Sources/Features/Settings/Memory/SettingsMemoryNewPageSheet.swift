@@ -12,6 +12,7 @@ struct SettingsMemoryNewPageSheet: View {
     let exists: (String) -> Bool
     let onCreate: (Request) -> Void
     @State private var request = Request(folder: .projects, name: "")
+    @FocusState private var isFocused: Bool
 
     private var path: String? { SettingsMemoryNewPage.path(folder: request.folder, name: request.name) }
 
@@ -30,6 +31,8 @@ struct SettingsMemoryNewPageSheet: View {
                     }
                     TextField(SettingsMemoryNewPageL10n.pageName, text: $request.name)
                         .submitLabel(.done)
+                        .focused($isFocused)
+                        .onAppear { isFocused = true }
                         .onSubmit(create)
                 } footer: {
                     if let problem {

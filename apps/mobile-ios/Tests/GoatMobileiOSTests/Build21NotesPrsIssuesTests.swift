@@ -286,6 +286,17 @@ final class Build21NotesPrsIssuesTests: XCTestCase {
         await detailVM.loadAll()
         XCTAssertTrue(detailVM.detail?.bodyTruncated == true)
 
+        // A refresh that fails does not go on saying that there are no comments. A page that arrives does.
+        XCTAssertTrue(detailVM.hasLoadedComments)
+        let answers = bridge.rpcResponder
+        bridge.rpcResponder = { method, params in method == "issue_get" ? (false, nil, "offline") : answers!(method, params) }
+        await detailVM.loadAll()
+        XCTAssertNotNil(detailVM.errorMessage)
+        XCTAssertFalse(detailVM.hasLoadedComments)
+        await detailVM.loadComments(page: 1)
+        XCTAssertTrue(detailVM.hasLoadedComments)
+        bridge.rpcResponder = answers
+
         // A comment that was not sent waits for the next visit of its issue, and only there. A sent one does not come back.
         detailVM.draftComment = "On it"
         func nextVisit(_ number: Int) -> ForgeIssueDetailViewModel {
@@ -466,5 +477,6 @@ final class Build21NotesPrsIssuesTests: XCTestCase {
         await detailVM.loadAll()
         XCTAssertNotNil(detailVM.detail)
         XCTAssertNotNil(detailVM.actionErrorMessage, "P1 #4: comment load error must be surfaced, not swallowed")
+        XCTAssertFalse(detailVM.hasLoadedComments, "a failed load does not say that there are no comments")
     }
 }

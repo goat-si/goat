@@ -107,10 +107,10 @@ pub struct CodeCellCallMeta {
 #[async_trait::async_trait]
 pub trait GoatCallPort: Send + Sync {
     /// Resolve any tool alias (e.g. `goat_thread_wait`, `goat_task_create`, `goat_thread_read`)
-    /// to its canonical registry path (e.g. `thread.wait`, `task.create`, `thread.read`), or
-    /// `None` if unknown.
-    fn canonical_path(&self, _raw: &str) -> Option<String> {
-        None
+    /// to its canonical registry path (e.g. `thread.wait`, `task.create`, `thread.read`), with the
+    /// arguments as that path takes them. What is unknown stays as it is.
+    fn canonical_call(&self, raw: &str, args: Value) -> (String, Value) {
+        (raw.to_owned(), args)
     }
 
     /// Returns `Some(true)` if `path` is strictly read-only (admitted to the parallel read lane),

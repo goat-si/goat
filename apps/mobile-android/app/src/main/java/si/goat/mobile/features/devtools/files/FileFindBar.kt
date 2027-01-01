@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.designsystem.components.GoatDialogField
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -111,14 +112,13 @@ internal fun GoToLineDialog(onGo: (Int) -> Unit, onDismiss: () -> Unit) {
         containerColor = colors.card,
         title = { Text(stringResource(R.string.b25_files_go_to_line), style = MaterialTheme.typography.titleMedium, color = colors.foreground) },
         text = {
-            OutlinedTextField(
+            GoatDialogField(
                 value = typed,
                 onValueChange = { text -> typed = text.filter(Char::isDigit).take(9) },
-                singleLine = true,
-                label = { Text(stringResource(R.string.b25_files_line_number)) },
+                onDone = { go() },
+                label = stringResource(R.string.b25_files_line_number),
+                keyboardType = KeyboardType.Number,
                 textStyle = GoatTokens.MonoStyle.copy(color = colors.foreground),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
-                keyboardActions = KeyboardActions(onGo = { go() }),
             )
         },
         confirmButton = {

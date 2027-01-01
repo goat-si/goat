@@ -129,6 +129,14 @@ echo '{{"plan":{{"slug":"pro","name":"Pro"}},"weekly":{{"remainingPercent":64}}}
 #[cfg(unix)]
 #[tokio::test]
 async fn each_session_uses_the_account_aside_names_for_it() {
+    for setting in [None, Some("default")] {
+        sessions_follow_the_app(setting).await;
+        tokio::time::resume();
+    }
+}
+
+#[cfg(unix)]
+async fn sessions_follow_the_app(setting: Option<&str>) {
     let health = Json(json!({"service": "aside-daemon", "ready": true}));
     let (app, server) = serve(Router::new().route("/health", get(|| async { health }))).await;
     let dir = tempfile::tempdir().expect("tempdir");
@@ -152,6 +160,7 @@ esac"#,
         started.display()
     );
     let mut client = TestClient::start(AsideAcpConfig {
+        account: setting.map(str::to_owned),
         aside_home: Some(home),
         local_app: Some(app),
         ..cli_config(dir.path(), fake_cli(dir.path(), &body))

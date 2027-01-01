@@ -320,39 +320,16 @@ private fun GoatBotComposerBarContent(
         }
         var pendingSecretDispatch by remember(slice.conversationKey) { mutableStateOf<(() -> Unit)?>(null) }
         pendingSecretDispatch?.let { sendAnyway ->
-            val isKo = java.util.Locale.getDefault().language.equals("ko", ignoreCase = true)
-            AlertDialog(
-                onDismissRequest = { pendingSecretDispatch = null },
-                containerColor = colors.card,
-                titleContentColor = colors.foreground,
-                textContentColor = colors.foreground,
-                title = { Text(if (isKo) "메시지에 비밀 키가 포함되어 있습니다" else "Secret key detected in message") },
-                text = {
-                    Text(
-                        if (isKo) {
-                            "전송하기 전에 API 키나 토큰을 숨길 수 있습니다."
-                        } else {
-                            "You can remove detected API keys or tokens before sending."
-                        },
-                    )
+            si.goat.mobile.features.secrets.SecretWarningDialog(
+                onHide = {
+                    viewModel.updateComposerOf(slice.draftKey, si.goat.mobile.features.secrets.ComposerSecretScanner.redactDetected(slice.composerText))
+                    pendingSecretDispatch = null
                 },
-                confirmButton = {
-                    TextButton(onClick = {
-                        val cleaned = si.goat.mobile.features.secrets.ComposerSecretScanner.redactDetected(slice.composerText)
-                        viewModel.updateComposerOf(slice.draftKey, cleaned)
-                        pendingSecretDispatch = null
-                    }) {
-                        Text(if (isKo) "키 숨기기" else "Hide key")
-                    }
+                onSend = {
+                    pendingSecretDispatch = null
+                    sendAnyway()
                 },
-                dismissButton = {
-                    TextButton(onClick = {
-                        pendingSecretDispatch = null
-                        sendAnyway()
-                    }) {
-                        Text(if (isKo) "그대로 보내기" else "Send anyway", color = colors.danger)
-                    }
-                },
+                onCancel = { pendingSecretDispatch = null },
             )
         }
         fun guardSecretSend(dispatch: () -> Unit) {

@@ -1,16 +1,14 @@
 package si.goat.mobile.features.prs.list
 
 import androidx.compose.ui.res.stringResource
+import si.goat.mobile.designsystem.components.GoatDialogField
 import si.goat.mobile.R
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -18,7 +16,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.l10n.appCopy
@@ -138,20 +135,11 @@ fun PullRequestSavedViewNameDialog(
         },
         text = {
             Column {
-                OutlinedTextField(
+                GoatDialogField(
                     value = text,
                     onValueChange = { text = it.take(PULL_REQUEST_VIEW_NAME_MAX_LENGTH + 10) },
-                    singleLine = true,
-                    placeholder = {
-                        Text(tr("View name"), color = colors.foregroundTertiary)
-                    },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.focus,
-                        unfocusedBorderColor = colors.border,
-                        focusedTextColor = colors.foreground,
-                        unfocusedTextColor = colors.foreground,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
+                    onDone = { onConfirm(text) },
+                    placeholder = tr("View name"),
                 )
             }
         },

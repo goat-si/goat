@@ -228,6 +228,9 @@ public struct MediaStudioMaskCanvasSheet: View {
     @State private var resolvedURLPixelSize: CGSize?
     @State private var isExporting = false
     @State private var exportError: String?
+    @State private var asksToDiscard = false
+    /// Where the finger went down that the upload does not know about. Its stroke stays out when the upload fails, too.
+    @State private var ignoredStart: CGPoint?
     public let reference: MediaStudioReference
     public let onClose: () -> Void
 
@@ -322,7 +325,7 @@ public struct MediaStudioMaskCanvasSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(MediaL10n.cancel(locale: effectiveLocale), action: onClose)
+                    Button(MediaL10n.cancel(locale: effectiveLocale)) { if canvasModel.hasPaintedMask { asksToDiscard = true } else { onClose() } }
                         .disabled(isExporting)
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -336,6 +339,7 @@ public struct MediaStudioMaskCanvasSheet: View {
                 await loadRemotePixelSizeIfNeeded()
             }
         }
+        .goatKeepsUnsavedText(canvasModel.hasPaintedMask, isBusy: isExporting, asksToDiscard: $asksToDiscard, onDiscard: onClose)
     }
 
     private func loadRemotePixelSizeIfNeeded() async {
@@ -431,6 +435,9 @@ public struct MediaStudioMaskCanvasSheet: View {
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
+                            // The upload has the strokes of when Done was tapped.
+                            if isExporting { ignoredStart = value.startLocation }
+                            guard ignoredStart != value.startLocation else { return }
                             let normalized = CGPoint(
                                 x: value.location.x / safeSize.width,
                                 y: value.location.y / safeSize.height
@@ -442,6 +449,7 @@ public struct MediaStudioMaskCanvasSheet: View {
                             }
                         }
                         .onEnded { _ in
+                            ignoredStart = nil
                             canvasModel.endStroke()
                         }
                 )

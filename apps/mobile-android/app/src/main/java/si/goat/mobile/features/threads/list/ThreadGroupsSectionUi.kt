@@ -18,7 +18,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -40,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.Locale
+import si.goat.mobile.designsystem.components.GoatDialogField
 import si.goat.mobile.designsystem.components.GoatListSectionHeader
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -471,21 +471,20 @@ internal fun GroupTitleInputDialog(
         textContentColor = colors.foreground,
         title = { Text(title, style = MaterialTheme.typography.titleMedium) },
         text = {
-            OutlinedTextField(
+            GoatDialogField(
                 value = text,
                 onValueChange = { next ->
                     if (next.codePointCount(0, next.length) <= ThreadGroupsWireCodec.MAX_TITLE_CHARS) text = next
                 },
-                label = { Text(placeholder) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
+                onDone = { if (valid) onConfirm(trimmed) },
+                label = placeholder,
             )
         },
         confirmButton = {
             TextButton(
                 modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 enabled = valid,
-                onClick = { onConfirm(text.trim()) },
+                onClick = { onConfirm(trimmed) },
             ) { Text(confirmLabel, color = if (valid) colors.foreground else colors.foregroundMuted) }
         },
         dismissButton = {

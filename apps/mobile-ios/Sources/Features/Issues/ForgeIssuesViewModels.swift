@@ -308,6 +308,8 @@ public final class ForgeIssueDetailViewModel {
         comment = .box("issue:\(environmentID):\(issueRef.host)/\(issueRef.repository)#\(issueRef.number)")
     }
 
+    /// False until the computer has answered, so that an empty list does not pass for an issue without comments.
+    public private(set) var hasLoadedComments = false
     public var oldestLoadedCommentPage: Int? { commentPages.first?.page }
     public var newestLoadedCommentPage: Int? { commentPages.last?.page }
 
@@ -356,17 +358,20 @@ public final class ForgeIssueDetailViewModel {
             case .success(let page):
                 let actual = page.page ?? 1
                 commentPages = [(page: actual, items: page.items)]
+                hasLoadedComments = true
                 rebuildFlattenedComments()
                 currentCommentPage = actual
                 latestCommentPage = actual
                 hasOlderComments = page.hasOlder || actual > 1
                 actionErrorMessage = nil
             case .failure(let commentError):
+                hasLoadedComments = false
                 actionErrorMessage = commentError.localizedDescription
             }
             capabilities = loadedCaps
         } catch {
             guard gen == loadGeneration, !Task.isCancelled else { return }
+            hasLoadedComments = false
             errorMessage = error.localizedDescription
         }
     }
@@ -407,6 +412,7 @@ public final class ForgeIssueDetailViewModel {
                 }
             }
             commentPages = merged
+            hasLoadedComments = true
             rebuildFlattenedComments()
             currentCommentPage = actual
             let oldest = commentPages.first?.page ?? actual

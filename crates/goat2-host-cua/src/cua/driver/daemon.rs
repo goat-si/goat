@@ -303,7 +303,7 @@ pub(super) async fn daemon_exchange_raw_with_phase(
     let exchange_fut = async {
         #[cfg(unix)]
         {
-            let stream = tokio::net::UnixStream::connect(endpoint)
+            let stream = goat2_engine_api::spawn_guard::unix_connect(endpoint)
                 .await
                 .map_err(|e| DaemonExchangeError::Transport(format!("connect {endpoint}: {e}")))?;
             if let Some(tracker) = connected_phase {

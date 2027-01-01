@@ -272,9 +272,11 @@ public struct ForgeIssueDetailView: View {
             }
 
             if viewModel.comments.isEmpty {
-                Text(ForgeIssuesL10n.noComments(locale: effectiveLocale))
-                    .font(GoatTokens.Typography.caption)
-                    .foregroundStyle(palette.foregroundMuted.color)
+                if viewModel.hasLoadedComments {
+                    Text(ForgeIssuesL10n.noComments(locale: effectiveLocale))
+                        .font(GoatTokens.Typography.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                }
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(viewModel.comments.enumerated()), id: \.element.id) { idx, comment in

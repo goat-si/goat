@@ -47,6 +47,7 @@
   "providers.aside.goatTools.keyEndsSoon": "Aside がこの GOAT に使うキーはまもなく期限切れになります。新しいキーを作成し、Aside の GOAT の項目に入力してください。それまでは古いキーを使えます。",
   "providers.aside.goatTools.keyInUse": "Aside はこのアカウントの GOAT 用キーを使用しました。エージェントにまだ GOAT ツールがない場合、項目が別の Aside アカウントにある可能性があります。",
   "providers.aside.goatTools.keyNoAccount": "Aside アカウントのないキー",
+  "providers.aside.goatTools.keyOldToken": "以前の API トークン設定のキー ({provider})",
   "providers.aside.goatTools.keyOther": "Aside アカウント {account} 用のキー",
   "providers.aside.goatTools.keyRefused": "Aside がこの GOAT に使っていたキーは無効になっています。Aside にある GOAT の項目にまだそのキーがある場合は、新しいキーを作成してそこに入れてください。",
   "providers.aside.goatTools.keyUnused": "{made} に作成、未使用",

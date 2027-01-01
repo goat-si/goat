@@ -254,10 +254,13 @@ pub(super) async fn probe_member(
         // here and the member's own runtime rows show (to update there).
         (
             Some(TargetProbeOutcome::Completed {
-                servers, errors, ..
+                servers,
+                runtimes,
+                errors,
+                ..
             }),
             MemberReport::Answered(result),
-        ) if include_runtimes && !errors.is_empty() => {
+        ) if include_runtimes && runtimes.is_empty() && !errors.is_empty() => {
             let detail = errors[0].error.clone();
             return answered(
                 target,

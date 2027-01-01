@@ -16,6 +16,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import java.util.Locale
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -41,11 +42,16 @@ import si.goat.mobile.designsystem.components.rememberGoatFormSheet
 import si.goat.mobile.features.bots.tab.BotsNewBotSheet
 import si.goat.mobile.features.devtools.diff.ReviewAddCommentModalSheet
 import si.goat.mobile.features.devtools.terminal.TerminalComposeSheet
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.issues.IssueCommentPage
 import si.goat.mobile.features.issues.IssueCreateScreen
 import si.goat.mobile.features.issues.IssueDetail
+import si.goat.mobile.features.issues.IssueDetailScreen
 import si.goat.mobile.features.issues.IssueEditSheet
 import si.goat.mobile.features.issues.IssueEditorState
+import si.goat.mobile.features.issues.IssueRef
 import si.goat.mobile.features.issues.IssueState
+import si.goat.mobile.features.issues.IssueWriteInput
 import si.goat.mobile.features.issues.IssuesHostCalls
 import si.goat.mobile.features.issues.IssuesViewModel
 import si.goat.mobile.features.library.projects.IncomingShareIntentInbox
@@ -305,6 +311,28 @@ class FormsAskBeforeClosingTest {
         ui.click("Keep editing")
         ui.click("Close")
         assertTrue("Close asks: ${ui.texts()}", ui.has(question))
+    }
+
+    @Test
+    fun anIssueOnlyHasNoCommentsOnceTheComputerSaysSo() {
+        val answer = CompletableDeferred<CoreValueResult<IssueCommentPage>>()
+        val none = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(IssuesHostCalls::class.java)) { _, _, _ -> null } as IssuesHostCalls
+        val calls = object : IssuesHostCalls by none {
+            override suspend fun getIssue(environmentId: String, cwd: String, issue: IssueRef, threadId: String?) =
+                CoreValueResult.Success(this@FormsAskBeforeClosingTest.issue)
+            override suspend fun listIssueComments(environmentId: String, cwd: String, issue: IssueRef, page: Int, threadId: String?) = answer.await()
+            override suspend fun writeIssue(
+                environmentId: String, cwd: String, issue: IssueRef, input: IssueWriteInput, expectedAccountId: String?, threadId: String?,
+            ) = CoreValueResult.Failure("Read only.")
+        }
+        val viewModel = IssuesViewModel(calls, "mac", "/work", scope = CoroutineScope(Job() + Dispatchers.Main))
+        viewModel.openIssue(issue.ref)
+        val ui = page { IssueDetailScreen(viewModel, "comment", onRetry = {}, onNavigateBack = {}) }
+        assertTrue(ui.has("Lantern"))
+        assertFalse("still loading: ${ui.texts()}", ui.has("No comments yet."))
+        answer.complete(CoreValueResult.Success(IssueCommentPage(emptyList(), hasOlder = false)))
+        ui.settle()
+        assertTrue("answered: ${ui.texts()}", ui.has("No comments yet."))
     }
 
     @Test

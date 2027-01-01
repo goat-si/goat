@@ -401,3 +401,51 @@ Stacked on `8a389ed91c`. These forms asked before they closed with a dialog of t
 - Tests, iOS: 3,851 XCTest (13 skipped) and 440 Swift Testing, no failures, without the tests in `rust-list-tests.txt` and
   `Build26NewTaskListInboxTests`, which hangs on this Mac.
 - NOT RUN: the tests that need the Rust library, and an Android emulator or device (this Mac has no NDK for that library).
+
+## Remaining P1 (S7, S10, S12, F7, K10, K11)
+On `75ecd7e975`, where #8271 and #8298 have landed.
+
+- **Mask editor, iOS (S7):** Cancel and a link ask before painted strokes are lost, and a swipe does not close it. After Done it takes no more strokes,
+  as on Android. They were not in the upload, and a review found that they were lost.
+- **New bot, iOS (S12):** the sheet stays when the active computer changes and it has words or a picture in it, or is being sent. It names its computer.
+  Its list of computers did not follow the phone at first. See the next section.
+- **Issue comments (F7):** "No comments yet" shows once the computer has answered. Android said it while comments loaded. Both said it after a failed
+  load. iOS shows an issue together with its comments, so the audit was wrong about its loading.
+- **Warning about a key, Android (S10):** Cancel is a button of its own, and "Send anyway" no longer stands in its place. Three copies in English and
+  Korean are one dialog in nine languages. iOS has no such warning.
+- **Search key, Android (K10):** it closes the keyboard in the task search of a bot and in the model picker. Both filter while typing.
+- **Issue title, Android (K11):** the edit form keeps it on one line, as the new issue form does.
+- Already fixed on `goat2`: the GitHub switch in Add project is locked while an add runs.
+- Open, they need a device: N3, N4, N6, F4, F5. T6 (fixed font sizes on iOS) is a project of its own.
+- Observed on the iOS simulator, with the real mask editor on a temporary page, a sample picture and an upload held for 14 seconds: Cancel asks, Keep
+  editing keeps the strokes, a swipe down does not close it, Discard does. A stroke during the upload is not taken, and the sheet closes when it is done.
+- Tests, Android: 4,587 unit (22 skipped) and 557 Compose, no failures. The issue test fails without its change. Finding a key needs the Rust library,
+  so the warning is tested by itself.
+- Tests, iOS: 440 Swift Testing tests passed. Of 3,862 XCTest tests (13 skipped) two failed, `testARequestHasTheFieldsOfTheHelloOrTheCursor` and
+  `testAReconnectRaisesTheHeldMachineAgainOnTheNewSocket`. Both fail on `75ecd7e975` without this change, and passed on `99f0429743`.
+- NOT RUN: the tests that need the Rust library, an Android emulator or device, and a test of the Search key.
+
+## One-field dialogs (K12, K13) and the review of #8320
+Stacked on `7c5fc1987cb` (#8320), which has not landed yet.
+
+- **Android:** nine dialogs that ask for one thing share `GoatDialogField`: go to line, new folder, link a pull request (two), name a saved view, save a
+  plan, name a group, rename a thread, and the new task prompt. The cursor is in the field when the dialog opens, after the words that are there. Done
+  on the keyboard does what the confirm button does, and nothing while that button is off.
+- **iOS:** New folder and New memory page open with the cursor in the field. Renaming an artifact does too, its Return key saves, and VoiceOver names the
+  field. The same dialogs that are alerts on iOS already had the cursor.
+- **New bot, iOS:** the list of computers follows the phone while the sheet is open. If the chosen one goes away, the words stay, the sheet says so and
+  Create is off until it is back.
+- **Issue comments, iOS:** a refresh that fails no longer leaves "No comments yet" from before. A page that arrives afterwards counts as an answer.
+- **Mask editor, iOS:** a finger that goes down during an upload draws nothing until it is lifted, also when the upload fails.
+- Left alone: the provider account editor, which has its own Done and several controls, and searches, which have other rules.
+- Tests, Android: 4,589 unit (22 skipped) and 557 Compose, no failures. Tests, iOS: of 3,863 XCTest tests (13 skipped) the same two fail as on
+  `75ecd7e975`. #8317 is about those.
+- Review of `ee1c40528a` by another model approved it. Fixed from it in New bot: the picker stayed off when one other computer was left, a refresh after a
+  send could undo the move to a new Hub, and the list did not follow a changed name or permission.
+- Review of `c1a67ede82` approved it. Open from both, P2, all in New bot: a sheet that opened while the Hub was away keeps that notice when the Hub is back,
+  and the person picks the Hub from the list. A chosen computer that is renamed keeps its old name on the sheet. A change of the Hub that does not reach
+  the workspace is seen at the next one, and a late old list could still undo a move to a new Hub.
+- Observed on the iOS simulator with a paired scratch host: New folder and New page open with the cursor and the keyboard, and Done on a typed page name
+  opens its editor. With the host frozen, New bot keeps the typed name, says that the computer is offline and turns Create off.
+- NOT RUN: the iOS tests that need the Rust library, an Android emulator or device, a test of the mask gesture, and renaming an artifact in the app.
+  Create coming back with the computer is only in a unit test: the phone did not reconnect to the thawed host while it was watched.

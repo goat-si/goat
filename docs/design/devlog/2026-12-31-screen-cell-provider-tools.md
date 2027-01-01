@@ -169,7 +169,20 @@ Collecting rows (tenth pull request):
 - Many lists draw rows before their data comes. Two versions scrolled past them and called it the end: one waited for nothing, one only for
   rows without any content, and a checkbox or a row number was content enough. Loading is now told by the fields that were asked for, and
   by other elements in the place of rows. `incomplete` says when the data did not come in time.
-- An element in `in` that does not scroll is refused. The distance was measured on it and rows were lost.
+  Two versions looked for placeholders by their order in the document, and lost rows with a wrapper each and lists that reuse their
+  elements. What counts now is all that shows below the last row in view and is no row, also inside the wrapper of a row. Left out are a
+  heading element right above rows, what most other rows have as well, and what reaches less than half a row, all of it together. Words
+  alone say nothing, because a placeholder can say "Loading": what is the same for all rows counts unless it is a link or button. One
+  row with a line below is `incomplete` without need: too much is said there and not too little. Empty places between the rows and above
+  the first one matter too, because rows can load in any order. Waiting for each of them made feeds with room for advertisements stop
+  early. One that reaches below the last row in view is always waited for. One further up only matters when the list takes rows out of the
+  page again, so it is waited for, and not scrolled past, at the first read and in lists that did that. That shows by the places of the
+  first rows, because their texts can change. A kind of place that stayed empty for one whole wait is not waited for again, and the result
+  is `incomplete`. In others they only make the result `incomplete` when they are left at the end. Still lost without a word: placeholders
+  with words or a picture between loaded rows, a loader outside the element that holds the rows, and a loader of less than half a row.
+- An element in `in` that is taller than the view and has no room to scroll, or that does not hold the rows, is not used. The distance was
+  measured on it and rows were lost. A smaller one is used: its rows can all fit. A wrong one is refused only before the first scroll.
+- The first read did not wait when no row was there yet, and the scroll then left the first rows behind. It waits now.
 - The script waits in the page for new rows, so a scroll takes two of the 64 calls of a cell.
 - An error after the first rows ends the read and is named in `stopped`. The rows are kept.
 - The pause between writes has no smaller value for this, as once planned: it does not count scrolls.

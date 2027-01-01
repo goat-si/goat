@@ -244,7 +244,9 @@ fn a_question_that_panics_can_be_asked_again() {
 
 #[test]
 fn startup_disk_cache_avoids_repeated_readlinks_and_preserves_symlink_security() {
-    let base = std::env::temp_dir().join(format!("goat2-volume-cache-{}", std::process::id()));
+    // The temp folder of macOS is behind a link, and a link is read again for every path.
+    let temp = std::env::temp_dir().canonicalize().unwrap();
+    let base = temp.join(format!("goat2-volume-cache-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let (disk, startup, sibling) = (
         base.join("disk"),

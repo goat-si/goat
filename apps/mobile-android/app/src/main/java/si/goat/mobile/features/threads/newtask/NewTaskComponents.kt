@@ -26,8 +26,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -53,6 +51,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.designsystem.components.GoatDialogField
 import si.goat.mobile.R
 import si.goat.mobile.core.models.NewTaskConnectionPhase
 import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
@@ -440,6 +439,10 @@ internal fun NewTaskPromptDialog(
     val tr = appCopy()
     val colors = GoatTheme.colors
     var value by rememberSaveable { mutableStateOf("") }
+    fun confirm() {
+        onDismiss()
+        onConfirm(value)
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.card,
@@ -447,21 +450,10 @@ internal fun NewTaskPromptDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(tr.message(message), color = colors.foregroundMuted)
-                OutlinedTextField(
-                    value = value,
-                    onValueChange = { value = it },
-                    singleLine = true,
-                    placeholder = { Text(placeholder) },
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.focus,
-                        unfocusedBorderColor = colors.border,
-                        focusedTextColor = colors.foreground,
-                        unfocusedTextColor = colors.foreground,
-                    ),
-                )
+                GoatDialogField(value = value, onValueChange = { value = it }, onDone = ::confirm, placeholder = placeholder)
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.bot_roster_cancel), color = colors.foreground) } },
-        confirmButton = { TextButton(onClick = { onDismiss(); onConfirm(value) }) { Text(confirmLabel, color = colors.foreground) } },
+        confirmButton = { TextButton(onClick = ::confirm) { Text(confirmLabel, color = colors.foreground) } },
     )
 }

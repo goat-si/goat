@@ -47,6 +47,7 @@
   "providers.aside.goatTools.keyEndsSoon": "Aside 用于此 GOAT 的密钥即将过期。请创建新密钥，并填入 Aside 中 GOAT 的条目。在此之前旧密钥仍然有效。",
   "providers.aside.goatTools.keyInUse": "Aside 已使用过此账户用于此 GOAT 的密钥。如果智能体仍然没有 GOAT 工具，该条目可能在另一个 Aside 账户中。",
   "providers.aside.goatTools.keyNoAccount": "没有 Aside 账户的密钥",
+  "providers.aside.goatTools.keyOldToken": "以前 API 令牌设置的密钥（{provider}）",
   "providers.aside.goatTools.keyOther": "Aside 账户 {account} 的密钥",
   "providers.aside.goatTools.keyRefused": "Aside 用于此 GOAT 的密钥已失效。如果 Aside 中的 GOAT 条目仍在使用该密钥，请创建新密钥并填入该条目。",
   "providers.aside.goatTools.keyUnused": "创建于 {made}，尚未使用",

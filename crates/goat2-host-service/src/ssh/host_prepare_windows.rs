@@ -406,6 +406,9 @@ pub(crate) fn pen_identity_command(data_dir: &str) -> Result<String, String> {
 /// first as an application too, ahead of the .cmd when it is in an earlier PATH folder, and alone when the session has no
 /// PATHEXT (goat2-releases#3). An unset PATHEXT is Windows' default, as goat2-host reads it. Windows PowerShell adds .CPL
 /// to PATHEXT when it starts, so an unset one reads as .CPL alone.
+///
+/// As in the POSIX diagnosis a version check has 5 seconds, which tests change with GOAT2_PROVIDER_PROBE_SECS, and after one second
+/// the next one starts beside it. One without an answer is ended with everything it started.
 fn provider_diagnosis_command() -> Result<String, String> {
     let clis = PROVIDER_CLIS
         .iter()
@@ -415,14 +418,29 @@ fn provider_diagnosis_command() -> Result<String, String> {
     powershell_command(&format!(
         r#"$env:Path=(Join-Path $env:LOCALAPPDATA 'goat2-host\bin')+';'+$env:Path
 if($env:PATHEXT -in $null,'','.CPL'){{$env:PATHEXT='.COM;.EXE;.BAT;.CMD'}}
-foreach($n in @({clis})){{
+$s=$env:GOAT2_PROVIDER_PROBE_SECS -as [int];if(-not $s){{$s=5}}
+$all=foreach($n in @({clis})){{
 $c=Get-Command $n -CommandType Application -All -ErrorAction SilentlyContinue|Where-Object{{$_.Extension -in '.com','.exe','.bat','.cmd'}}|Select-Object -First 1
-if(-not $c){{"PROVIDER`t$n`t0`t`t0`tnot installed";continue}}
-$q=$c.Source -replace "[`t`r`n]",' '
-$global:LASTEXITCODE=0
-$l=[string](@(& $c.Source --version 2>&1|ForEach-Object{{"$_"}})|Select-Object -First 1) -replace "[`t`r`n]",' '
-$r=$LASTEXITCODE
-if($r -eq 0){{"PROVIDER`t$n`t1`t$q`t1`t$l"}}else{{"PROVIDER`t$n`t1`t$q`t0`texit ${{r}}: $l"}}
+$a=@{{n=$n;c=$c;e=[DateTime]::UtcNow.AddSeconds($s)}}
+if($c){{
+$i=New-Object Diagnostics.ProcessStartInfo $c.Source,'--version'
+$i.UseShellExecute=$false;$i.CreateNoWindow=$true
+$i.RedirectStandardInput=$true;$i.RedirectStandardOutput=$true;$i.RedirectStandardError=$true
+try{{$x=$a.x=[Diagnostics.Process]::Start($i)
+$a.o=$x.StandardOutput.ReadToEndAsync(),$x.StandardError.ReadToEndAsync()
+$x.StandardInput.Close()
+[void]$x.WaitForExit(1000)}}catch{{$a.l="$_"}}
+}}
+$a}}
+foreach($a in $all){{
+$n=$a.n;$x=$a.x;$l=$a.l;$h=0
+if(-not $a.c){{"PROVIDER`t$n`t0`t`t0`tnot installed";continue}}
+if(-not $x){{}}
+elseif($x.WaitForExit([int][Math]::Max(0,($a.e-[DateTime]::UtcNow).TotalMilliseconds))){{
+$l=@(@($a.o|Where-Object{{$_.Wait(1000)}}|ForEach-Object{{$_.Result}}) -split '\r?\n'|Where-Object{{$_.Trim()}})[0]
+if($x.ExitCode -eq 0){{$h=1}}else{{$l="exit $($x.ExitCode): $l"}}
+}}else{{& "$env:SystemRoot\System32\taskkill.exe" /T /F /PID $x.Id 2>&1|Out-Null;$l="no answer within $s s"}}
+"PROVIDER`t$n`t1`t"+($a.c.Source -replace "[`t`r`n]",' ')+"`t$h`t"+("$l" -replace "[`t`r`n]",' ')
 }}"#
     ))
 }

@@ -364,12 +364,12 @@ fn extract_keeps_only_what_the_masked_row_still_shows() {
         [["Bearer\nopaqueTokenValue12345678","Bearer [redacted]"],["Bearer","opaqueTokenValue12345678","https://a.example/x",null],"b c a a"],
         [["Name Ada"],["Name",false,null,null],"b a a a"]]]}}],
       ["tab_evaluate", {}, {"v":{"truncated":true,"result":["ok",false,0,[]]}}],
-      ["tab_evaluate", {}, {"v":{"result":["ok",false,2,[[["A"],["A"],"b"],[["B"],["B"],"b"]],[120,600,true,0,true],0,"\n","p"]}}],
+      ["tab_evaluate", {}, {"v":{"result":["ok",false,2,[[["A"],["A"],"b"],[["B"],["B"],"b"]],"\n",[120,600,true,0,true],0,"p"]}}],
       ["scroll", {"selector":"#box","deltaY":420}, {"v":{},"c":"confirmed"}],
-      ["tab_evaluate", {}, {"v":{"result":["ok",false,3,[[["C"],["C"],"b"]],[0,600,true,420,true],2,"\n","q"]}}],
-      ["tab_evaluate", {}, {"v":{"result":["ok",false,2,[[[],[null],"a"],[["C"],["C"],"b"]],[0,600,true,420,true],0,"\n","r"]}}],
+      ["tab_evaluate", {}, {"v":{"result":["ok",false,3,[[["C"],["C"],"b"]],"\n",[0,600,true,420,true],2,"q"]}}],
+      ["tab_evaluate", {}, {"v":{"result":["ok",false,2,[[[],[null],"a"],[["C"],["C"],"b"]],"\n",[0,600,true,420,true],0,"r"]}}],
       ["scroll", {"selector":"#box","deltaY":300}, {"v":{},"c":"confirmed"}],
-      ["tab_evaluate", {}, {"v":{"result":["ok",false,2,[[["B"],["B"],"b"],[["D"],["D"],"b"]],[0,600,true,720,true],0,"\n","s"]}}],
+      ["tab_evaluate", {}, {"v":{"result":["ok",false,2,[[["B"],["B"],"b"],[["D"],["D"],"b"]],"\n",[0,600,true,720,true],0,"s"]}}],
       ["scroll", {}, {"code":"user_in_control","effectStarted":false}]
     ]"##,
     );

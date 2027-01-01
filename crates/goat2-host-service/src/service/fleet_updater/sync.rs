@@ -121,11 +121,17 @@ impl FleetUpdater {
                             s.kind == FleetRuntimeKind::Opencodex
                                 || s.runtime.eq_ignore_ascii_case(OPENCODEX_RUNTIME)
                         })
-                        .and_then(|s| s.open_codex_role);
+                        .and_then(|s| s.open_codex_role.as_ref());
                     match role {
-                        Some(OpenCodexRole::Home) => homes.push(target),
-                        Some(OpenCodexRole::Child) => children.push(target),
-                        None => {}
+                        Some(RoleRead::Role(OpenCodexRole::Home)) => homes.push(target),
+                        Some(RoleRead::Role(OpenCodexRole::Child)) => children.push(target),
+                        Some(RoleRead::Silent) => probe_failures.push(OpenCodexHostSyncFailure {
+                            link_mismatch: None,
+                            host: target.host,
+                            role: None,
+                            error: format!("runtime probe failed: {SILENT_OPENCODEX}"),
+                        }),
+                        Some(RoleRead::Standalone | RoleRead::Unknown(_)) | None => {}
                     }
                 }
                 Ok((target, Err(err))) => {

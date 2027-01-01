@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -50,6 +51,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -364,6 +366,7 @@ private fun GoatBotTaskSearchBlock(
                     )
                 }
                 val searchA11y = stringResource(R.string.bot_home_search_tasks_a11y, botName)
+                val keyboard = LocalSoftwareKeyboardController.current
                 BasicTextField(
                     value = search.query,
                     onValueChange = onQueryChange,
@@ -371,6 +374,7 @@ private fun GoatBotTaskSearchBlock(
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.foreground),
                     cursorBrush = SolidColor(colors.foreground),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
                     modifier = Modifier
                         .fillMaxWidth()
                         .semantics { contentDescription = searchA11y },

@@ -7,10 +7,11 @@
 //! `Command::spawn` that way, so two spawns at once can leak into each other.
 //!
 //! Every child spawn runs inside [spawn_locked] and every pipe or socketpair is made inside
-//! [create_locked] (or [unix_stream_pair]) until both ends are close-on-exec. Both take the same lock
-//! exclusively. It protects only sites that use it: a spawn outside it can still inherit a descriptor
-//! made inside it, and the other way round, until every site goes through it (the
-//! `unlocked-spawns-and-pipes` ratchet in `scripts/lib/ratchet-source.ts` counts the rest).
+//! [create_locked] (or [unix_stream_pair]) until both ends are close-on-exec. [unix_connect] does
+//! the same for the socket of a connection. All take the same lock exclusively. It protects only
+//! sites that use it: a spawn outside it can still inherit a descriptor made inside it, and the
+//! other way round, until every site goes through it (the `unlocked-spawns-and-pipes` ratchet in
+//! `scripts/lib/ratchet-source.ts` counts the rest).
 //!
 //! The lock is taken on every Unix, Linux included where std creates both atomically, so there is one
 //! code path and the same proof runs on both. On other systems it is still taken (std on Windows
@@ -125,6 +126,19 @@ pub fn unix_stream_pair() -> std::io::Result<(
     create_locked(std::os::unix::net::UnixStream::pair)
 }
 
+/// A connection to the Unix socket at path, close-on-exec before any guarded spawn can run. tokio's own
+/// UnixStream::connect makes the socket outside the lock, and a child spawned meanwhile keeps the connection open.
+///
+/// A spawn that hangs holds the lock. The wait for it is off the runtime, so the deadline of the caller still counts.
+#[cfg(unix)]
+pub async fn unix_connect(
+    path: impl AsRef<std::path::Path>,
+) -> std::io::Result<tokio::net::UnixStream> {
+    let socket = tokio::task::spawn_blocking(|| create_locked(tokio::net::UnixSocket::new_stream));
+    let socket = socket.await.map_err(std::io::Error::other)??;
+    socket.connect(path).await
+}
+
 /// tokio's `Command::output()` with the spawn under the lock: stdout and stderr piped (overriding what
 /// the caller set, as tokio does), the child spawned now and the output collected by the returned future,
 /// outside the lock. A spawn error comes out of the future, as from tokio.
@@ -138,17 +152,25 @@ pub fn tokio_output(
 }
 
 /// [tokio_output] for a command that must leave nothing behind when it is stopped: dropping the
-/// future (a timeout does) ends everything the command started, on Windows too, where
-/// `kill_on_drop` alone ends one process. What it leaves running after its own exit goes on.
+/// future (a timeout does) ends everything the command started, where `kill_on_drop` alone ends one
+/// process. On Unix that is the process group it gets here, on Windows its job. What it leaves
+/// running after its own exit goes on.
 pub fn tokio_output_in_tree(
     cmd: &mut tokio::process::Command,
 ) -> impl Future<Output = std::io::Result<std::process::Output>> + use<> {
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
+    #[cfg(unix)]
+    cmd.process_group(0);
     let spawned = ProcessTree::spawn(cmd, |cmd| spawn_locked(|| cmd.spawn()));
+    let spawned = spawned.map(|(child, tree)| (crate::GroupGuard::new(child.id()), child, tree));
     async move {
-        let (child, tree) = spawned?;
-        output_until_exit(child, move || tree.release()).await
+        let (mut group, child, tree) = spawned?;
+        let on_exit = move || {
+            group.disarm();
+            tree.release();
+        };
+        output_until_exit(child, on_exit).await
     }
 }
 
@@ -566,6 +588,30 @@ mod tests {
         assert_eq!(spawn_locked(|| 7), 7, "the mark is cleared after the panic");
     }
 
+    /// A connection ends at its deadline although a spawn that hangs holds the lock.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_connection_keeps_its_deadline_while_the_lock_is_held() {
+        use super::unix_connect;
+        use std::time::Duration;
+        let nowhere = "/nonexistent/goat2-spawn-guard";
+        let (holds, held) = tokio::sync::oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            create_locked(|| {
+                holds.send(()).unwrap();
+                let _ = released.recv_timeout(Duration::from_secs(5));
+            });
+        });
+        held.await.unwrap();
+        let connection = tokio::time::timeout(Duration::from_millis(50), unix_connect(nowhere));
+        assert!(connection.await.is_err(), "it waited for the lock");
+        drop(release);
+        holder.join().unwrap();
+        let error = unix_connect(nowhere).await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    }
+
     /// Same results as tokio's output()/status(): both streams captured even when the caller nulled
     /// stderr, the exit status, and a spawn error delivered by the future.
     #[cfg(unix)]
@@ -592,6 +638,40 @@ mod tests {
         let error = tokio_output(&mut missing).await.unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
         assert!(tokio_status(&mut missing).await.is_err());
+    }
+
+    /// Stopping a command ends what it started, also what does not listen to SIGTERM. What a finished one left goes on.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stopped_command_takes_what_it_started_along() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let limit = std::time::Duration::from_secs(10);
+        for (then, is_stopped) in [("wait", true), ("exit", false)] {
+            let (near, far) = super::unix_stream_pair().unwrap();
+            near.set_nonblocking(true).unwrap();
+            let mut near = tokio::net::UnixStream::from_std(near).unwrap();
+            // cat sends back what it gets, and ends when this side closes.
+            let script =
+                format!("exec 3<&0; (trap '' TERM; echo >&3; exec cat <&3 >&3 2>&3) & {then}");
+            let mut cmd = tokio::process::Command::new("/bin/sh");
+            cmd.args(["-c", &script])
+                .stdin(std::os::fd::OwnedFd::from(far));
+            let output = super::tokio_output_in_tree(&mut cmd);
+            drop(cmd);
+            let started = tokio::time::timeout(limit, near.read_u8()).await;
+            started.expect("it did not start").unwrap();
+            if is_stopped {
+                drop(output);
+            } else {
+                let output = tokio::time::timeout(limit, output).await;
+                assert!(output.expect("it did not end").unwrap().status.success());
+                near.write_u8(7).await.unwrap();
+            }
+            // The end of the connection comes when no process holds its other side.
+            let next = tokio::time::timeout(limit, near.read_u8()).await;
+            let next = next.expect("it outlived the command that started it");
+            assert_eq!(next.ok(), (!is_stopped).then_some(7));
+        }
     }
 
     /// The closures replace both the spawn and the pause, so no real fork races here.

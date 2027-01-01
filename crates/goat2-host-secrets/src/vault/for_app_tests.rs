@@ -58,7 +58,8 @@ fn an_app_gets_only_what_fits_its_use() {
     let (site, other) = (to(SITE), to("https://b.example"));
     let (program, signature) = (AppUse::Program, AppUse::Signature);
     for (entry, usage, refused) in [
-        (plain.as_str(), other, None),
+        (plain.as_str(), other, Some(NoSite)),
+        (&plain, AppUse::Bearer(None), Some(NoSite)),
         (&plain, program, None),
         (&bound, site, None),
         (&bound, AppUse::Bearer(None), None),
@@ -82,8 +83,7 @@ fn an_app_gets_only_what_fits_its_use() {
     let used = used.map(|line| (line.item_id.as_deref().unwrap(), line.origin.as_deref()));
     let used: Vec<_> = used.collect();
     let expected = [
-        (plain.as_str(), Some("https://b.example")),
-        (&plain, None),
+        (plain.as_str(), None),
         (&bound, Some(SITE)),
         (&bound, None),
         (&bound, None),
@@ -119,16 +119,17 @@ fn an_app_gets_no_value_that_does_not_fit() {
     let dir = tempfile::tempdir().unwrap();
     let vault = open(&dir);
     let entry = plain(&vault, "KEY", None);
+    let sent = plain(&vault, "SENT", Some("api.example"));
     let named = vault.resolve_for_app("key", AppUse::Program).ok().unwrap();
     assert_eq!((&named.entry, named.value.as_str()), (&entry, VALUE));
-    for (value, usage, fits) in [
-        (" spaced-out ", AppUse::Signature, true),
-        ("spaced out", AppUse::Bearer(None), false),
-        ("nul\0inside", AppUse::Program, false),
-        ("seven77", AppUse::Signature, false),
+    for (entry, value, usage, fits) in [
+        (&entry, " spaced-out ", AppUse::Signature, true),
+        (&sent, "spaced out", AppUse::Bearer(None), false),
+        (&entry, "nul\0inside", AppUse::Program, false),
+        (&entry, "seven77", AppUse::Signature, false),
     ] {
-        vault.rotate(&entry, value.into()).unwrap();
-        let resolved = vault.resolve_for_app(&entry, usage);
+        vault.rotate(entry, value.into()).unwrap();
+        let resolved = vault.resolve_for_app(entry, usage);
         let text = resolved.as_ref().map(|v| v.value.as_str().to_owned()).ok();
         assert_eq!(text, fits.then(|| value.trim().to_owned()), "{value:?}");
         if let Err(error) = resolved {

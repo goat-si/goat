@@ -24,10 +24,12 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use futures_util::future::join_all;
 use tokio::process::Command;
+use tokio::time::Instant;
 
 use super::runtime_install::{
-    BunFacts, Candidate, InstallKind, NpmFacts, OPENCODEX, ProbeFacts, RUNTIME_PROGRAMS,
+    BunFacts, Candidate, InstallKind, NoVersion, NpmFacts, OPENCODEX, ProbeFacts, RUNTIME_PROGRAMS,
     RuntimeInstall, RuntimeLocations, Source, VitePlusFacts, is_plan_token, link_child_kind,
     npm_package, parse_link_child_status, program_of, same_windows_npm_shim_pair,
 };
@@ -36,8 +38,13 @@ use super::runtime_install::{
 pub const OPENCODEX_WINDOWS: &str =
     "GOAT does not update this OpenCodex install on Windows yet; run ocx update on that machine.";
 
-/// How long a `--version` or `npm prefix -g` may take.
-const READ_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long programs may take to answer: all that one probe asks together, or one that is asked alone.
+const READ_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// When an answer has to be there that is asked for now.
+fn answer_by() -> Instant {
+    Instant::now() + READ_TIMEOUT
+}
 
 /// The npm shim Windows starts by PATHEXT (`codex.cmd`; its `.ps1` and extensionless siblings are
 /// for PowerShell and POSIX shells).
@@ -436,17 +443,15 @@ pub fn native_command(program: &Path) -> Command {
     cmd
 }
 
-/// Runs `program args` with PATH set to `path`; its stdout, or None when it failed or timed out.
-async fn read_output(program: &Path, args: &[&OsStr], path: &OsStr) -> Option<String> {
+/// Runs `program args` with PATH set to `path`; its stdout, or None when it failed or did not end before `by`.
+async fn read_output(program: &Path, args: &[&OsStr], path: &OsStr, by: Instant) -> Option<String> {
+    if Instant::now() >= by {
+        return None;
+    }
     let mut cmd = native_command(program);
     cmd.args(args).env("PATH", path).kill_on_drop(true);
-    let output = tokio::time::timeout(
-        READ_TIMEOUT,
-        goat2_engine_api::spawn_guard::tokio_output_in_tree(&mut cmd),
-    )
-    .await
-    .ok()?
-    .ok()?;
+    let output = goat2_engine_api::spawn_guard::tokio_output_in_tree(&mut cmd);
+    let output = tokio::time::timeout_at(by, output).await.ok()?.ok()?;
     if !output.status.success() {
         return None;
     }
@@ -471,7 +476,7 @@ fn npm_shim_with_target(shim: &Path) -> bool {
 /// real paths (a junction such as nvm-windows' `C:\nvm4w\nodejs`, an 8.3 short name). Without an npm
 /// beside any node.exe GOAT can read, each node on PATH is asked where it really is
 /// (`node -p process.execPath`), which sees through Volta, Chocolatey and mise shims.
-async fn npm_facts(prefix: &Path, path: &OsStr, extensions: &[String]) -> NpmFacts {
+async fn npm_facts(prefix: &Path, path: &OsStr, extensions: &[String], by: Instant) -> NpmFacts {
     let mut facts = NpmFacts {
         prefix: prefix.to_string_lossy().into_owned(),
         npm_present: false,
@@ -483,7 +488,7 @@ async fn npm_facts(prefix: &Path, path: &OsStr, extensions: &[String]) -> NpmFac
     };
     let mut candidates = npm_candidates(prefix, path, extensions);
     // A shim GOAT cannot read may own the prefix although another node on PATH has an npm.
-    for found in exec_path_candidates(prefix, path, extensions).await {
+    for found in exec_path_candidates(prefix, path, extensions, by).await {
         if !candidates.iter().any(|(_, cli)| *cli == found.1) {
             candidates.push(found);
         }
@@ -495,6 +500,7 @@ async fn npm_facts(prefix: &Path, path: &OsStr, extensions: &[String]) -> NpmFac
             &node,
             &[cli.as_os_str(), OsStr::new("prefix"), OsStr::new("-g")],
             &path_with_node,
+            by,
         )
         .await
         .and_then(|out| {
@@ -528,6 +534,7 @@ async fn exec_path_candidates(
     prefix: &Path,
     path: &OsStr,
     extensions: &[String],
+    by: Instant,
 ) -> Vec<(PathBuf, PathBuf)> {
     let mut nodes: Vec<PathBuf> = Vec::new();
     for hit in path_hits("node", path, extensions)
@@ -545,6 +552,7 @@ async fn exec_path_candidates(
             &hit,
             &[OsStr::new("-p"), OsStr::new("process.execPath")],
             &path_with_node,
+            by,
         )
         .await
         else {
@@ -719,6 +727,7 @@ async fn candidate(
     command: &Path,
     path: &OsStr,
     extensions: &[String],
+    by: Instant,
 ) -> Candidate {
     let real = real_path(command);
     let mut cand = Candidate {
@@ -732,7 +741,7 @@ async fn candidate(
         bun: None,
         vite_plus: None,
         brew: None,
-        empty_version_exit_zero: false,
+        no_version: NoVersion::Unsaid,
         link_child: None,
         writable: None,
         windows: true,
@@ -762,7 +771,7 @@ async fn candidate(
         && let Some(prefix) = npm_prefix_of(command, &real, package)
     {
         cand.version_text = package_version(&prefix, package).unwrap_or_default();
-        cand.npm = Some(npm_facts(&prefix, path, extensions).await);
+        cand.npm = Some(npm_facts(&prefix, path, extensions, by).await);
         return cand;
     }
     if runtime == OPENCODEX
@@ -780,9 +789,7 @@ async fn candidate(
         };
         cand.writable = Some(real_ok && cmd_ok);
     }
-    let (ver, empty_zero) = native_version_probe(command, path).await;
-    cand.version_text = ver;
-    cand.empty_version_exit_zero = empty_zero;
+    (cand.version_text, cand.no_version) = native_version_probe(command, path, by).await;
     cand
 }
 
@@ -849,13 +856,12 @@ pub async fn probe_in(
         platform: super::fleet_latest::local_platform(),
         ..ProbeFacts::default()
     };
+    let mut found: Vec<(&str, Source, PathBuf)> = Vec::new();
     for (runtime, recorded) in record.iter().flat_map(|r| r.binaries.iter()) {
         let file = PathBuf::from(recorded);
         if program_of(runtime).is_some() && file.is_file() {
             let file = resolve_windows_npm_shim(&file).unwrap_or(file);
-            facts
-                .candidates
-                .push(candidate(runtime, Source::Provider, &file, path, &extensions).await);
+            found.push((runtime, Source::Provider, file));
         }
     }
     for (runtime, program) in RUNTIME_PROGRAMS {
@@ -864,9 +870,7 @@ pub async fn probe_in(
             continue;
         };
         let first_str = first.to_string_lossy().into_owned();
-        facts
-            .candidates
-            .push(candidate(runtime, Source::Path, &first, path, &extensions).await);
+        found.push((runtime, Source::Path, first));
         for other in hits {
             let other_str = other.to_string_lossy().into_owned();
             if same_windows_npm_shim_pair(&first_str, &other_str) {
@@ -889,12 +893,31 @@ pub async fn probe_in(
             children.push(hit);
         }
     }
-    for file in children {
-        let mut cand = candidate(OPENCODEX, Source::LinkChild, &file, path, &extensions).await;
-        let status = read_output(&file, &[OsStr::new("status"), OsStr::new("--json")], path).await;
+    // Each file once, and all at the same time, because one that never answers would use up the time of the others.
+    let by = answer_by();
+    let mut files: Vec<_> = (found.iter().map(|(runtime, _, file)| (*runtime, file))).collect();
+    files.sort();
+    files.dedup();
+    let asked = (files.iter())
+        .map(|(runtime, file)| candidate(runtime, Source::Path, file, path, &extensions, by));
+    let (extensions, status) = (&extensions, [OsStr::new("status"), OsStr::new("--json")]);
+    let children = children.iter().map(|file| async move {
+        let (mut cand, status) = tokio::join!(
+            candidate(OPENCODEX, Source::LinkChild, file, path, extensions, by),
+            read_output(file, &status, path, by)
+        );
         cand.link_child = Some(parse_link_child_status(status.as_deref().unwrap_or("")));
-        facts.candidates.push(cand);
-    }
+        cand
+    });
+    let (asked, children) = tokio::join!(join_all(asked), join_all(children));
+    facts.candidates = (found.iter())
+        .filter_map(|(runtime, source, file)| {
+            let mut found = asked[files.binary_search(&(*runtime, file)).ok()?].clone();
+            found.source = *source;
+            Some(found)
+        })
+        .chain(children)
+        .collect();
     facts
 }
 
@@ -911,7 +934,6 @@ mod tests;
 
 #[path = "runtime_install_windows_version.rs"]
 mod version;
-pub use version::native_version;
 #[cfg(test)]
 use version::version_lines;
 use version::{native_output, native_version_probe};

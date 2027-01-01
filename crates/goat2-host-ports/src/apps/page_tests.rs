@@ -35,7 +35,10 @@ pub(in crate::apps) async fn opens(r: &Rig, asked: &Value) -> Value {
 /// An agent opens, sees and closes the app in its own thread only, and one of several windows does it.
 #[tokio::test]
 async fn an_agent_has_the_page_of_its_own_thread() {
-    let r = rig(&[(SHA_1, web_app(), "")]);
+    let mut app = web_app();
+    app["secrets"] = json!([{"slot": "key", "target": "webhook_hmac"}]);
+    app["webhooks"] = json!([{"id": "in", "secretSlot": "key"}]);
+    let r = rig(&[(SHA_1, app, "")]);
     r.install().await;
     let ask = |action: &str| {
         let args = json!({"appId": "goat-canvas", "slot": "tab"});
@@ -63,7 +66,7 @@ async fn an_agent_has_the_page_of_its_own_thread() {
     );
     for (thread, is_open) in [(Some("thr_1"), true), (Some("thr_2"), false), (None, false)] {
         let query = json!({"query": "canvas"});
-        let apps = (r.hub).dispatch(LocalAgent, thread, "goat_apps.discover", query);
+        let apps = (r.hub).dispatch(user(LocalAgent), thread, "goat_apps.discover", query);
         let (apps, _) = apps.await.unwrap();
         assert_eq!(apps["apps"][0]["open"], is_open, "{thread:?}");
     }
@@ -78,4 +81,11 @@ async fn an_agent_has_the_page_of_its_own_thread() {
     };
     let (closed, ()) = tokio::join!(ask("close"), keep);
     assert_eq!(closed.unwrap_err().reason, "app_has_unsaved_input");
+    // The owner binds the first secret after an agent was let in: the open page does not get that call.
+    r.secret("KEY", &[], KEY);
+    let key = json!({"appId": "goat-canvas", "slot": "key", "vaultKeyRef": "KEY"});
+    r.rpc("bind_secret", key).await.unwrap();
+    let read = "app.goat_canvas.read_layers";
+    let late = r.hub.dispatch(LATE, Some("thr_1"), read, json!({}));
+    assert_eq!(late.await.unwrap_err().reason, "app_changed");
 }

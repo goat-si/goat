@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 export const SECRET_ACCESS_SYMBOLS = [
   "read_secret_value_by_name",
   "resolve_for_app",
+  "inspect_for_app",
   "resolve_for_origin",
   "load_sealed_connector_secret",
   "open_record",
