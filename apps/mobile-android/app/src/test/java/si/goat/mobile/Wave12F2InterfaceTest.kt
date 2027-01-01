@@ -28,6 +28,8 @@ import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.SettingsEnvironment
 import si.goat.mobile.features.settings.SettingsEnvironmentKind
 import si.goat.mobile.features.settings.memory.SettingsMemoryPresentation
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2HistoryFilter
+import si.goat.mobile.features.settings.memory.SettingsMemoryV2HistoryRun
 import si.goat.mobile.features.settings.pages.SettingsMicrophoneModel
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.SettingsNotificationPermission
@@ -333,5 +335,23 @@ class Wave12F2InterfaceTest {
         advanceUntilIdle()
         assertTrue(failVm.uiState.value.memoryUndo!!.failed)
         assertEquals("Try again", SettingsMemoryPresentation.undoPrimaryLabel(failVm.uiState.value.memoryUndo!!))
+    }
+
+    @Test
+    fun memoryHistoryIsOnlyEmptyWhenTheComputerSaysSo() = runTest(dispatcher) {
+        var answer: M4CResult<List<SettingsMemoryV2HistoryRun>> = M4CResult.Failure(M4CServiceError.Offline("offline"))
+        val service = object : SettingsSuiteService by PreviewSettingsSuiteService() {
+            override suspend fun loadMemoryHistoryRuns(environmentId: String, filter: SettingsMemoryV2HistoryFilter) = answer
+        }
+        val vm = SettingsSuiteViewModel(service)
+        fun load() {
+            vm.loadMemoryHistory("env-studio", SettingsMemoryV2HistoryFilter.ALL)
+            advanceUntilIdle()
+        }
+        load()
+        assertFalse("a failed load", vm.uiState.value.memoryV2HistoryLoaded)
+        answer = M4CResult.Success(emptyList())
+        load()
+        assertTrue("an empty answer", vm.uiState.value.memoryV2HistoryLoaded)
     }
 }
