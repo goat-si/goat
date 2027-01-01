@@ -106,20 +106,22 @@
     // A smaller one can have all its rows in view.
     if (named && !isPage(named) && (!row || named.contains(row)) && !/visible|clip/.test(getComputedStyle(named).overflowY) &&
       (named.scrollHeight > named.clientHeight + 1 || named.clientHeight <= (other ? list.clientHeight : innerHeight))) return [named, 'named'];
-    return other ? [list, 'other'] : [document.body.scrollTop > 0 ? document.body : root, 'page'];
+    // The rows of the named element can still come.
+    const early = named !== null && !isPage(named) && !named.contains(row);
+    return other ? [list, 'other', early] : [document.body.scrollTop > 0 ? document.body : root, 'page', early];
   };
   // Whether something stands in the place of rows below the last one in view. Placeholders have no common form: each can have a
   // wrapper, one can stand for many rows, and they can come before the rows in the document. So all that is no row counts, by where it
   // shows, except words that belong to a row.
   const standsIn = (rows, inView, { start, edge, low, usual, scroller, inner }) => {
-    if (rows.length === 0 || low >= edge - 1) return false;
+    if ((rows.length === 0 && !inner) || low >= edge - 1) return false;
     const around = (first, last) => {
       let list = first.parentElement;
       while (list && !list.contains(last)) list = list.parentElement;
       return list;
     };
     const lowest = inView.reduce((found, item) => (found && found.box.bottom >= item.box.bottom ? found : item), null)?.row ?? rows.at(-1);
-    let list = around(rows[0], rows.at(-1));
+    let list = rows.length === 0 ? scroller : around(rows[0], rows.at(-1));
     if (isPage(list) && inView.length > 1) list = around(inView[0].row, inView.at(-1).row);
     if (rows.length === 1) {
       while (!isPage(list) && list !== scroller && list.children.length === 1) list = list.parentElement;
@@ -142,21 +144,23 @@
     // A line below each title, the last one included.
     const lines = new Map();
     for (const { box, kind, words } of others) if (words && box.bottom > start && box.top < low) lines.set(kind, (lines.get(kind) ?? 0) + 1);
-    return others.some(({ el, box, kind, words }) => {
-      const tall = box.top < low ? Math.min(box.bottom, edge) - low : box.height;
-      if (box.top >= edge - 1 || tall <= usual / 2 || (loose && tall >= usual * 2) || getComputedStyle(el).visibility === 'hidden') return false;
-      if (!words) return true;
-      if (lines.has(kind) && lines.get(kind) * 2 >= inView.length - 1) {
-        lines.delete(kind);
-        return false;
-      }
+    const half = Math.max(usual, 20) / 2;
+    let end = low;
+    const left = others.filter(({ el, box, kind, words }) => {
+      if (box.top >= edge - 1 || box.height < 1 || box.bottom <= low + 2 || (loose && box.height >= usual * 2) || getComputedStyle(el).visibility === 'hidden') return false;
+      const line = words && lines.has(kind) && lines.get(kind) * 2 >= inView.length - 1;
+      if (line) lines.delete(kind);
       // A heading has its rows right below.
-      return !rows.some((row) => Math.abs(boxOf(row).top - box.bottom) < usual / 2);
+      if (!line && !(words && rows.some((row) => Math.abs(boxOf(row).top - box.bottom) < half))) return true;
+      end = Math.max(end, box.bottom);
+      return false;
     });
+    // Short ones count by how far they reach together.
+    return left.some(({ box }) => (box.top >= low && box.height > half) || Math.min(box.bottom, edge) - end > half);
   };
   const repeated = new Set();
   const placeOf = (shown) => {
-    const [scroller, kind] = scrollerOf(shown.some(isFilled) ? shown.filter(isFilled) : shown);
+    const [scroller, kind, early] = scrollerOf(shown.some(isFilled) ? shown.filter(isFilled) : shown);
     const inner = kind !== 'page';
     const rows = inner ? shown.filter((row) => scroller.contains(row)) : shown;
     const start = inner ? scroller.getBoundingClientRect().top + scroller.clientTop : 0;
@@ -197,7 +201,7 @@
     const low = Math.max(start, ...inView.map(({ box }) => box.bottom)) - 1;
     if (!loading) loading = standsIn(rows, inView, { start, edge, low, usual, scroller, inner });
     // A field that is empty in every row can be one that loads later. Waited for once, because it can be really empty.
-    const blank = before === null && all.length > 1 && spec.fields.some((_, index) => all.every((values) => values[index] === ''));
+    const blank = before === null && (early || (all.length > 1 && spec.fields.some((_, index) => all.every((values) => values[index] === ''))));
     // Not named top: the host takes that for the window and refuses the script.
     const offset = scroller.scrollTop;
     return { below: Math.round(reach - edge), height, inner, offset: Math.round(offset), room: scroller.scrollHeight - scroller.clientHeight - offset > 1,
