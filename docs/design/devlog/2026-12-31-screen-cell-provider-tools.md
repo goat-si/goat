@@ -201,9 +201,12 @@ Holding a key or a button (fourteenth pull request):
   a release that met an open dialog and counted it as sent, also for a click without a hold. Desktop now keeps it until the dialog closes.
   On the direct path the release waits for that before its own two seconds start, because the extension gives up behind a dialog.
 - Stop and a takeover end a hold on Desktop at once. Closing the tab ends one on the direct path as well.
-- Open: when a person takes a tab of their own Chrome during a hold, the extension detaches before the release goes out. The page then
-  sees that input down until the person uses it. The extension has to let go before it detaches.
 - An older desktop ignores the new field and would only tap, so the host refuses a hold there (`browser_holds`).
+- In a person's own Chrome the extension refused the host's release once the person had the tab, and detached. It now notes what it pressed
+  and lets go of it before it detaches, and waits half a second for the page at most (fifteenth pull request). A drag
+  that is on is cancelled: without that, Chrome gave the page none of the person's own mouse input after a takeover. A new page or a
+  finished drop clears the notes. The release is still lost when Chrome detaches first (its own Cancel, the page's DevTools), when the extension
+  restarts during a hold, and when a dialog is open at the takeover, because Chrome holds input back behind one.
 
 Collecting rows (tenth pull request):
 

@@ -18,6 +18,7 @@ import {
   buildOverlayVisibilityScript,
   pointerTarget,
 } from "./controlBar.ts";
+import type { DebuggerChromeApi } from "./debuggerPolicy.ts";
 import { SYSTEM_CLOCK, type ClockAdapter } from "./nativePort.ts";
 import { LISTEN_AGAIN_SCRIPT, FrameWatch, buildAgentInputWindowScript, buildTrustedInputWatcherScript, expectedInputEchoes, type WatchedFrame } from "./takeoverGuards.ts";
 
@@ -104,6 +105,8 @@ export class HumanYieldManager {
   private pauseChanges: Promise<unknown> = Promise.resolve();
   /** The tabs handed back one by one while the agent as a whole is paused. */
   private readonly releasedTabs = new Set<number>();
+  /** What the agent has down in the page of each tab, and how to let go of it. */
+  private readonly heldInput = new Map<number, Map<string, () => Promise<unknown>>>();
 
   constructor(callbacks: HumanYieldCallbacks, clock: ClockAdapter = SYSTEM_CLOCK) {
     this.callbacks = callbacks;
@@ -255,7 +258,8 @@ export class HumanYieldManager {
     this.callbacks.cancelPendingInput?.(tabId);
     this.callbacks.onPauseStateChanged?.(this.getPausedTabIds());
 
-    if (!options.alreadyDetached) {
+    if (options.alreadyDetached) this.heldInput.delete(tabId);
+    else {
       await this.removeOverlay(tabId).catch(() => {});
       await this.callbacks.detachTabOnYield(tabId).catch(() => {});
     }
@@ -285,12 +289,15 @@ export class HumanYieldManager {
   }
 
   resetOverlayForNavigation(tabId: number): void {
+    // A new page never saw the press.
+    this.heldInput.delete(tabId);
     this.frames.stop(tabId);
     this.activeOverlayTabs.delete(tabId);
     this.activeWatcherTabs.delete(tabId);
   }
 
   clearTab(tabId: number): void {
+    this.heldInput.delete(tabId);
     const wasPaused = this.pausedTabs.delete(tabId);
     this.releasedTabs.delete(tabId);
     const wasLookAgain = this.mustLookAgainTabs.delete(tabId);
@@ -395,6 +402,51 @@ export class HumanYieldManager {
     await this.callbacks.sendIsolatedEval?.(tabId, script, false).catch(() => {});
   }
 
+  /**
+   * Lets go of what the agent holds down in a page before the debugger leaves its tab. Once a person has the tab, the
+   * host's own release is refused, and the page would go on seeing the key or the button down.
+   */
+  releasingInputOnDetach(api: DebuggerChromeApi): DebuggerChromeApi {
+    return {
+      ...api,
+      attach: (target, version) => {
+        // The page may be another one by now.
+        this.heldInput.delete(target.tabId ?? -1);
+        return api.attach(target, version);
+      },
+      sendCommand: async (target, method, params) => {
+        const input = heldBy(method, params);
+        if (input === null || target.tabId === undefined) return api.sendCommand(target, method, params);
+        const held = this.heldInput.get(target.tabId) ?? new Map<string, () => Promise<unknown>>();
+        this.heldInput.set(target.tabId, held);
+        const id = `${target.sessionId ?? ""} ${input.id}`;
+        const { release } = input;
+        const before = held.get(id);
+        // A press without an answer may have reached the page, so it is noted first.
+        if (release) held.set(id, () => api.sendCommand(target, method, release));
+        else held.delete(id);
+        try {
+          return await api.sendCommand(target, method, params);
+        } catch (err) {
+          if (!release && before && !held.has(id)) held.set(id, before);
+          throw err;
+        }
+      },
+      detach: async (target) => {
+        const held = [...(this.heldInput.get(target.tabId ?? -1)?.values() ?? [])].reverse();
+        this.heldInput.delete(target.tabId ?? -1);
+        if (held.length > 0) {
+          const releases = held.map((release) => release().catch(() => {}));
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          // A page that stands still must not keep the tab from the person.
+          await Promise.race([Promise.all(releases), new Promise((resolve) => { timer = this.clock.setTimeout(() => resolve(undefined), PAGE_ANSWER_MS); })]);
+          if (timer !== undefined) this.clock.clearTimeout(timer);
+        }
+        return api.detach(target);
+      },
+    };
+  }
+
   private startTrustedInputWatcher(tabId: number): void {
     if (!this.callbacks.sendIsolatedEval || this.activeWatcherTabs.has(tabId)) {
       return;
@@ -411,6 +463,24 @@ export class HumanYieldManager {
         this.activeWatcherTabs.delete(tabId);
       });
   }
+}
+
+/** The press of a command, or what a command lets go of. Null for any other command. A drag takes over the press it began with. */
+function heldBy(method: string, params: Record<string, unknown> = {}): { readonly id: string; readonly release?: Record<string, unknown> } | null {
+  const { type, x, y, button, clickCount, modifiers, key, code, windowsVirtualKeyCode, nativeVirtualKeyCode } = params;
+  if (method === "Input.dispatchDragEvent" && type !== "dragOver") {
+    const release = { type: "dragCancel", x, y, data: { items: [], dragOperationsMask: 1 } };
+    return { id: "button left", ...(type === "dragEnter" ? { release } : {}) };
+  }
+  if (method === "Input.dispatchMouseEvent" && (type === "mousePressed" || type === "mouseReleased")) {
+    const release = { type: "mouseReleased", x, y, button, buttons: 0, clickCount, modifiers };
+    return { id: `button ${String(button)}`, ...(type === "mousePressed" ? { release } : {}) };
+  }
+  if (method === "Input.dispatchKeyEvent" && (type === "keyDown" || type === "rawKeyDown" || type === "keyUp")) {
+    const release = { type: "keyUp", key, code, windowsVirtualKeyCode, nativeVirtualKeyCode };
+    return { id: `key ${String(code || key)}`, ...(type !== "keyUp" ? { release } : {}) };
+  }
+  return null;
 }
 
 function extractYieldReason(evalResult: unknown): HumanYieldReason | null {
