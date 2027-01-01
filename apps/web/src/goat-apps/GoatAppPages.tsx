@@ -23,7 +23,9 @@ const UNSEEN = { width: 1280, height: 800 };
 
 export function GoatAppPages() {
   const client = useOptionalHostClient();
+  const t = useWebT();
   const pages = useAppPages((state) => state.pages);
+  const isSaving = useAppPages((state) => state.isSaving);
   const attach = useStableCallback((node: HTMLDivElement | null) => {
     if (!node) return undefined;
     const stops = [startAppPages(client), keepTypingFocus(node)];
@@ -34,6 +36,7 @@ export function GoatAppPages() {
   return (
     <div ref={attach} data-goat-app-pages="" style={{ display: "contents" }}>
       {inOrder.map((page) => <HostedAppPage key={page.id} page={page} />)}
+      {isSaving ? <div className="goat-app-saving" role="status">{t("goatApps.frame.saving")}</div> : null}
     </div>
   );
 }

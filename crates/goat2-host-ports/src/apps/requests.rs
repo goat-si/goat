@@ -293,6 +293,15 @@ pub(super) struct Close {
     pub frame_generation: u64,
 }
 
+/// A window ends a page once it stored what was done in it last, or keeps it after all.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Finish {
+    pub app_id: String,
+    pub frame_generation: u64,
+    pub finishing: bool,
+}
+
 /// An agent asks for the page of an app. It is always the one of its own thread, so `slot` changes nothing any more.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -302,12 +311,13 @@ pub(super) struct AskWindow {
     pub slot: Option<GoatAppSlot>,
 }
 
-/// Why a window leaves a page as it is.
+/// Why a window leaves a page as it is, or what went wrong when it ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum PageRefusal {
     UnsavedInput,
     OutdatedPage,
+    NotStored,
 }
 
 /// A window answers a request for a page.

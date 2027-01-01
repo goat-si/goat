@@ -1,6 +1,7 @@
 // Each trusted app renderer checks its drafts and freezes input in the same JS task. A separate
 // check then freeze would drop a keystroke typed while the other windows were answering.
 import type { WebContents } from "electron";
+import { finishWindows } from "../finishWindows.ts";
 
 type DraftWindow = Pick<WebContents, "isDestroyed" | "executeJavaScript">;
 let nextTicket = 0;
@@ -35,6 +36,7 @@ export async function cancelRendererRestart(contents: readonly DraftWindow[]): P
 }
 
 export async function prepareRendererRestart(contents: readonly DraftWindow[]): Promise<boolean> {
+  await finishWindows(contents);
   const deadline = Date.now() + 2000;
   const allowed = await Promise.all(contents.map(async (target) => {
     const ticket = held.get(target) ?? ++nextTicket;

@@ -64,11 +64,17 @@ struct Frame {
     opened: u64,
     waits: usize,
     last_wait: Option<Instant>,
+    /// Its window ends it, and only waits for what it still stores.
+    is_finishing: bool,
     calls: VecDeque<(String, Value)>,
 }
 
 impl Frame {
     fn is_open(&self) -> bool {
+        self.is_there() && !self.is_finishing
+    }
+
+    fn is_there(&self) -> bool {
         self.waits > 0 || (self.last_wait).is_some_and(|at| at.elapsed() < BETWEEN_WAITS)
     }
 }
@@ -163,6 +169,7 @@ impl ToolRelay {
             opened: state.opened,
             waits: 0,
             last_wait: None,
+            is_finishing: false,
             calls: VecDeque::new(),
         };
         state.frames.insert(handle.to_owned(), frame);
@@ -172,6 +179,19 @@ impl ToolRelay {
         let state = self.state();
         let mut frames = state.frames.values();
         frames.any(|frame| frame.app_id == app_id && place.has(frame) && frame.is_open())
+    }
+
+    /// Like [`Self::is_open`], and also while a page finishes.
+    pub(super) fn is_there(&self, app_id: &str, place: AppPlace<'_>) -> bool {
+        let state = self.state();
+        let mut frames = state.frames.values();
+        frames.any(|frame| frame.app_id == app_id && place.has(frame) && frame.is_there())
+    }
+
+    pub(super) fn finish(&self, handle: &str, is_finishing: bool) {
+        if let Some(frame) = self.state().frames.get_mut(handle) {
+            frame.is_finishing = is_finishing;
+        }
     }
 
     /// The handles of the frames whose thread has not been `alive` for longer than `grace`.

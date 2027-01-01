@@ -23,6 +23,8 @@ export interface GoatAppFrameProps {
   readonly onOpenFullTab?: (() => void) | undefined;
 }
 
+const ENDED = { no: "goatApps.frame.ended", maybe: "goatApps.frame.ended", yes: "goatApps.frame.endedUnsaved", change: "goatApps.frame.endedNotStored" } as const;
+
 /** Needs the place and the id of the app as its key. */
 export function GoatAppFrame(props: GoatAppFrameProps) {
   const { slot, place } = props;
@@ -34,7 +36,8 @@ export function GoatAppFrame(props: GoatAppFrameProps) {
   const [asked, setAsked] = useState(false);
   const ask = useStableCallback((node: HTMLDivElement | null) => {
     if (!node) return;
-    askForAppPage(place, appId);
+    // It would fail to store again, and closing the app would never end.
+    if (ended?.unsaved !== "change") askForAppPage(place, appId);
     setAsked(true);
   });
   // The app as the host had it when it opened the page.
@@ -43,7 +46,7 @@ export function GoatAppFrame(props: GoatAppFrameProps) {
   const { name } = app.manifest;
   const notice = ended ? (
     <div className="goat-app-inline-error" role="status" data-goat-app-ended={ended.unsaved}>
-      <span>{t(ended.unsaved === "yes" ? "goatApps.frame.endedUnsaved" : "goatApps.frame.ended", { name })}</span>{" "}
+      <span>{t(ENDED[ended.unsaved], { name })}</span>{" "}
       <button type="button" className="goat-app-btn-secondary" onClick={() => forgetEndedAppPage(id)}>{t("goatApps.actions.close")}</button>
     </div>
   ) : null;

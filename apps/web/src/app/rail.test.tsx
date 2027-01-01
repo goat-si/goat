@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
-// discipline-allow: test-bloat-ratio One suite covers rail.tsx and the window side of apps (deferredApps.ts, appsShell.tsx, railApps.tsx, keepTypingFocus.ts). No browser can be made to deliver a press, the focus and a key in the orders that count here.
+// discipline-allow: test-bloat-ratio One suite covers rail.tsx and the window side of apps (appPages.ts, appPageRequests.ts, deferredApps.ts, appsShell.tsx, railApps.tsx, keepTypingFocus.ts). No browser can be made to deliver a press, the focus and a key in the orders that count here.
 import { act, createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { KeyboardReport } from "../artifacts/ArtifactFrame.tsx";
-import { noteAppPageDead, noteAppPageFailed, noteUnsavedInput, startAppPages, useAppPages } from "../goat-apps/appPages.ts";
-import { setAppsHttpTransportForTest } from "../goat-apps/appsApi.ts";
+import { noteAppPageDead, noteAppPageFailed, noteAppPageHost, noteAppPageSettles, noteUnsavedInput, startAppPages, useAppPages } from "../goat-apps/appPages.ts";
+import { finishGoatAppRender, setAppsHttpTransportForTest } from "../goat-apps/appsApi.ts";
 import { followInstalledApps, preloadStartApps, useRailApps } from "../goat-apps/deferredApps.ts";
 import { goatAppsStore } from "../goat-apps/GoatAppsStore.ts";
+import type { LastChange } from "../goat-apps/unsavedInput.ts";
 import { keepTypingFocus, tellKeyboard } from "../goat-apps/keepTypingFocus.ts";
 import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
@@ -157,6 +158,80 @@ describe("pinned apps on the rail", () => {
     await ask({ threadId: "thr-2", open: false }, () => expect(tabs("thr-2")).toEqual([]));
     expect([tabs("thr-1"), tabs("thr-3")], "another window was faster for thr-3").toEqual([[], []]);
     expect(ui.set).not.toHaveBeenCalled();
+
+    // A page that is closed finishes what it stores, out of sight and without calls, and somebody can want it again meanwhile.
+    const running = () => Object.values(useAppPages.getState().pages).map((page) => page.load);
+    const settles = (at: number, last: LastChange = "open") => noteAppPageSettles(id, running()[0]!, at, last);
+    const stopClosing = startAppPages(null);
+    const told: boolean[] = [];
+    const close = async (at = Infinity, last: LastChange = "open") => {
+      await ask({ threadId: "thr-2" }, () => expect(running()).toHaveLength(1));
+      noteAppPageHost(id, running()[0]!, async (finishing) => { told.push(finishing); return true; });
+      settles(at, last);
+      await ask({ threadId: "thr-2", open: false }, () => expect(tabs("thr-2")).toEqual([]));
+    };
+    const passes = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const ended = () => [running(), tabs("thr-2"), useAppPages.getState().ended[id]?.unsaved];
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    await passes(5_000);
+    await close();
+    const [first] = running();
+    await ask({ threadId: "thr-2" }, () => expect(tabs("thr-2")).toEqual(["goat-app:notes"]));
+    expect([running(), told], "one page, and not a second one").toEqual([[first], [true, false]]);
+    await close(Date.now() + 1_000);
+    expect(running()).toEqual([first]);
+    await passes(1_100);
+    expect(ended()).toEqual([[], [], undefined]);
+    // An app that stores all the time is never quiet, and nothing of it is lost.
+    await close(Date.now() + 600);
+    for (let n = 0; n < 9 && running().length; n++) { settles(Date.now() + 600, "stored"); await passes(500); }
+    expect(ended()).toEqual([[], [], undefined]);
+    // What is not stored in time, or was refused, is told to the agent and in the thread.
+    for (const [at, last, ms] of [[Infinity, "open", 4_100], [Date.now() + 60_000, "open", 4_100], [0, "refused", 100]] as const) {
+      await close(at, last);
+      if (last === "open") expect(running()).toHaveLength(1);
+      await passes(ms);
+      expect(ended()).toEqual([[], ["goat-app:notes"], "change"]);
+      expect(answers.at(-1)).toContain("not_stored");
+    }
+    // A page that left its own document can store nothing any more.
+    await ask({ threadId: "thr-2" }, () => expect(running()).toHaveLength(1));
+    settles(Date.now() + 2_500);
+    noteAppPageDead(id, running()[0]!);
+    await ask({ threadId: "thr-2", open: false }, () => expect(running()).toEqual([]));
+    expect(useAppPages.getState().ended[id]?.unsaved).toBe("change");
+    // A quit waits for the same time, and says so once it lasts.
+    await ask({ threadId: "thr-2" }, () => expect(running()).toHaveLength(1));
+    const quits = async (at: number, ms: number) => {
+      settles(at);
+      const waits: Promise<void>[] = [];
+      window.dispatchEvent(new CustomEvent("goat2:before-quit", { detail: { waits } }));
+      let isDone = false;
+      void Promise.all(waits).then(() => { isDone = true; });
+      await passes(ms);
+      return [isDone, useAppPages.getState().isSaving];
+    };
+    expect(await quits(0, 0)).toEqual([true, false]);
+    expect(await quits(Infinity, 500)).toEqual([false, true]);
+    await passes(3_600);
+    expect(useAppPages.getState().isSaving).toBe(false);
+    // An app whose rights changed ends its page at once.
+    settles(0);
+    await close(0);
+    const [installed] = goatAppsStore.getSnapshot().installed;
+    const rights = (storage: boolean) => act(() => goatAppsStore.show({ ...installed!, permissions: { ...installed!.permissions, storage } }));
+    rights(true);
+    await close();
+    expect(running()).toHaveLength(1);
+    rights(false);
+    expect(running()).toEqual([]);
+    act(() => goatAppsStore.show(installed!));
+    stopClosing();
+    vi.useRealTimers();
+    // Only a host that knows the page is gone makes it count as dead.
+    for (const [answer, isThere] of [[Response.json({ code: "unknown_op" }, { status: 400 }), true], [Response.json({ isThere: false }), false]] as const) {
+      expect(await finishGoatAppRender("notes", 1, false, { base: "http://127.0.0.1:4567", token: "t", fetcher: async () => answer })).toBe(isThere);
+    }
 
     // The addresses of pictures go with the connection, and the apps and their pages stay. Another account ends both, and the
     // thread says what was not saved.

@@ -856,7 +856,7 @@ const mainQuit = createMainQuit({
   abandonSubsystems: () => { subsystemsAbandoned = true; },
   supervisor,
   dataDir: DATA_DIR,
-  mainWindow,
+  appWindows: allAppWindows,
   powerGuard,
   backgroundThrottling,
   updater: () => desktopUpdaterBackend,
