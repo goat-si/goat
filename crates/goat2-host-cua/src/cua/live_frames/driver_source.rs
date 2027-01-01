@@ -131,6 +131,15 @@ impl DriverCaptureBackend for LiveDriverCaptureBackend {
         timeout: Duration,
     ) -> Result<RawCaptureOutcome, String> {
         let mut guard = self.session.lock().await;
+        // The apps this target was opened for, when another conversation has bound the window since.
+        let still_shown = || {
+            let now = crate::cua::windows_hosted::resolve_hosted_window(
+                u64::from(target.pid),
+                target.window_id,
+            );
+            let apps = target.apps.as_deref().unwrap_or_default();
+            target.apps.is_none() || crate::cua::windows_hosted::shows_one_of(now.as_ref(), apps)
+        };
         let Some(driver) = self.ensure_driver(&mut guard, manifest_text).await? else {
             return Ok(RawCaptureOutcome::Unavailable(
                 PreviewFrameNoPicture::CaptureFailed,
@@ -151,6 +160,11 @@ impl DriverCaptureBackend for LiveDriverCaptureBackend {
             return Ok(RawCaptureOutcome::TransportLost);
         }
         let outcome = classify_driver_reply(&reply);
+        if !still_shown() {
+            return Ok(RawCaptureOutcome::Unavailable(
+                PreviewFrameNoPicture::CaptureFailed,
+            ));
+        }
         if matches!(outcome, RawCaptureOutcome::Image(_))
             && let Some(bounds) =
                 bounds_of(&reply.envelope["result"]["structuredContent"]["window_bounds"])
@@ -192,6 +206,11 @@ pub(super) fn build_preview_manifest(
 ) -> String {
     let mut app_ids = BTreeSet::new();
     for target in targets {
+        if let Some(window) =
+            crate::cua::windows_hosted::bound_frame_window_key(target.pid, target.window_id)
+        {
+            app_ids.insert(window);
+        }
         if let Some(apps) = target.apps.as_ref() {
             for app in apps {
                 let trimmed = app.trim();

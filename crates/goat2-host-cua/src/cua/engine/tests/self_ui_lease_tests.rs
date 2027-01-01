@@ -160,8 +160,8 @@ async fn other_excluded_apps_and_remote_callers_never_reach_a_lease() {
     engine.inner.lock().await.bindings.insert(
         (ThreadId::new("thread-a"), 43, 7),
         (
-            "com.1password.1password".into(),
-            Some("com.1password.1password".into()),
+            "com.apple.keychainaccess".into(),
+            Some("com.apple.keychainaccess".into()),
         ),
     );
     assert_eq!(refused_click(&engine).await, ("app_excluded", None));
@@ -215,7 +215,7 @@ async fn binding_goats_own_window_refuses_in_every_zone_and_is_audited() {
 
     // Another app's name beside GOAT's window id is that app's refusal.
     for args in [
-        json!({"bundle_id": "com.1password.1password", "window_id": 7}),
+        json!({"bundle_id": "com.apple.keychainaccess", "window_id": 7}),
         json!({"bundle_id": "si.goat.goat2.computer-use", "window_id": 7}),
         json!({"name": "1Password", "window_id": 7}),
         json!({"bundle_id": "si.goat.goat2", "window_id": 8}),
@@ -358,16 +358,16 @@ async fn a_bind_of_another_app_is_never_taken_for_goats() {
         window_title: None,
     };
     c.binding_hints.apps = vec![
-        app("vault-app", "com.1password.1password"),
+        app("vault-app", "com.apple.keychainaccess"),
         app("goat-app", "si.goat.goat2"),
     ];
     c.binding_hints.windows = vec![
-        window("vault-window", "com.1password.1password"),
+        window("vault-window", "com.apple.keychainaccess"),
         window("goat-window", "si.goat.goat2"),
     ];
     for (args, judged) in [
         (
-            json!({"bundle_id": "", "bundleId": "com.1password.1password", "windowId": 7}),
+            json!({"bundle_id": "", "bundleId": "com.apple.keychainaccess", "windowId": 7}),
             false,
         ),
         (
@@ -375,7 +375,7 @@ async fn a_bind_of_another_app_is_never_taken_for_goats() {
             true,
         ),
         (
-            json!({"bundle_id": 5, "bundleId": "com.1password.1password", "windowId": 7}),
+            json!({"bundle_id": 5, "bundleId": "com.apple.keychainaccess", "windowId": 7}),
             false,
         ),
         (json!({"mentionId": "vault-app", "windowId": 7}), false),

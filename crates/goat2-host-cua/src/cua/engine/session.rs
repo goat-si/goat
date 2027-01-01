@@ -136,6 +136,8 @@ impl CuaAppEngine {
             inner.zero_rt_consecutive_crashes = 0;
         }
         let mut wanted = inner.admitted.clone();
+        // Windows reuses the handles of closed frame windows for other apps.
+        wanted.retain(|id| crate::cua::windows_hosted::admission_holds(id));
         if let Some(app) = admit_app {
             wanted.insert(app.to_owned());
         }

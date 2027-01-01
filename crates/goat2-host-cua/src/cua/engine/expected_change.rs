@@ -92,8 +92,11 @@ impl CuaAppEngine {
                 WindowClosure::Unproven => return Ok(None),
                 WindowClosure::Present => {
                     // Abort extra settle polls immediately if a new dialog (e.g. "Save changes?")
-                    // appeared for this process while the bound window remained open.
-                    let new_dialog_appeared = before_window_ids.is_some_and(|before| {
+                    // appeared for this process while the bound window remained open. The other
+                    // windows of the shared frame host are other apps.
+                    let own_process = !crate::cua::windows_hosted::is_frame_host(pid);
+                    let dialogs_since = before_window_ids.filter(|_| own_process);
+                    let new_dialog_appeared = dialogs_since.is_some_and(|before| {
                         authoritative_ids(listed, pid_i64).is_some_and(|ids| {
                             ids.iter()
                                 .any(|id| *id != window_id && !before.contains(id))

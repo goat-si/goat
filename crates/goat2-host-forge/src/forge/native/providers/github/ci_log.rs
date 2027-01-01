@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use super::super::transport::{Ctx, GhError, Rest};
 use crate::forge::ForgeError;
 use regex::Regex;
@@ -32,12 +34,12 @@ pub(super) fn allowed(location: &str, host: &str, origin: &str) -> bool {
     storage || instance
 }
 
+static URL_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)https?://[^\s<>\"']+"#).expect("valid ci_log url regex"));
+
 fn redact(value: &str, host: &str, location: Option<&str>) -> String {
     let text = location.map_or_else(|| value.to_owned(), |loc| value.replace(loc, "[redacted]"));
-    let Ok(re) = Regex::new(r#"(?i)https?://[^\s<>\"']+"#) else {
-        return text;
-    };
-    re.replace_all(&text, |caps: &regex::Captures<'_>| {
+    let urls_redacted = URL_RE.replace_all(&text, |caps: &regex::Captures<'_>| {
         let raw = &caps[0];
         match url::Url::parse(raw) {
             Err(_) => "[redacted]".to_owned(),
@@ -54,8 +56,9 @@ fn redact(value: &str, host: &str, location: Option<&str>) -> String {
                 }
             }
         }
-    })
-    .into_owned()
+    });
+    let query_redacted = goat2_host_kit::util::redact_url_query_credentials(&urls_redacted);
+    goat2_secret_redaction::redact_text_with_replacement(&query_redacted, "[redacted]")
 }
 fn clean(v: &Value, max: usize, host: &str, location: Option<&str>) -> String {
     redact(v.as_str().unwrap_or_default(), host, location)
@@ -208,7 +211,7 @@ pub(super) async fn read(
 
 #[cfg(test)]
 mod tests {
-    use super::allowed;
+    use super::{allowed, redact};
     #[test]
     fn ghes_log_redirect_matches_instance_host_and_port() {
         assert!(allowed(
@@ -236,5 +239,31 @@ mod tests {
             "github.com",
             "https://api.github.com"
         ));
+    }
+
+    #[test]
+    fn redact_scrubs_storage_urls_and_shared_secrets() {
+        let loc = "https://pip.actions.githubusercontent.com/logs/1?sig=topsecret";
+        let raw = format!(
+            "loc {loc}\nblob https://x.blob.core.windows.net/c/1?sv=secret\n\
+             safe https://github.com/org/repo/pull/1?w=1\n\
+             gh ghp_0123456789abcdefghij key sk-abcdefghijklmnop \
+             aws AKIAIOSFODNN7EXAMPLE url https://u:pass123@example.com/r \
+             wsTicket=ticketSecret dpop=dpopSecret"
+        );
+        let cleaned = redact(&raw, "github.com", Some(loc));
+        for secret in [
+            "topsecret",
+            "sv=secret",
+            "ghp_0123456789abcdefghij",
+            "sk-abcdefghijklmnop",
+            "AKIAIOSFODNN7EXAMPLE",
+            "pass123",
+            "ticketSecret",
+            "dpopSecret",
+        ] {
+            assert!(!cleaned.contains(secret), "{secret} leaked: {cleaned}");
+        }
+        assert!(cleaned.contains("https://github.com/org/repo/pull/1?w=1"));
     }
 }

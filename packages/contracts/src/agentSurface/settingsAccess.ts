@@ -5,6 +5,7 @@ import type { AgentSurfacePath } from "./registry.ts";
  * Who may change each server setting through the agent surface: agent (environment.settings_update),
  * path (a dedicated path whose write does more than store the value) or person (with the reason).
  * Classifying a new setting makes it reachable without a new tool (agent-surface.md#settings).
+ * In GOAT 2 an agent also changes a person's setting in full access, or with the person's approval in control.run.
  * Settings GOAT 2 also has must agree with its control registry (goat2SettingsAccess.json, written by
  * crates/goat2-contracts/tests/control_registry.rs); settingsAccess.test.ts compares them.
  */

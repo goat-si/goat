@@ -327,7 +327,12 @@ impl CuaAppEngine {
                 .get(&tracker_key)
                 .and_then(|t| t.latest(bound_pid).or_else(|| t.hints(bound_pid)))
                 .map(<[WindowEntry]>::to_vec)
-                .or_else(|| inner.bound.get(&key).and_then(|b| b.bound_windows.clone()));
+                .or_else(|| inner.bound.get(&key).and_then(|b| b.bound_windows.clone()))
+                .map(|list| own_windows(list, bound_pid, bound_window_id))
+                // Empty when the cell's listing was made for another window of the frame host.
+                .filter(|list| {
+                    !list.is_empty() || !crate::cua::windows_hosted::is_frame_host(bound_pid)
+                });
             let list = if let Some(known) = existing {
                 Some(known)
             } else if let Some(driver) = inner.driver.as_ref()
@@ -344,6 +349,7 @@ impl CuaAppEngine {
                 }
                 if driver_error(&before_reply.envelope, Some("list_windows"), None).is_none() {
                     parse_window_list(driver_value(&before_reply.envelope), bound_pid, None)
+                        .map(|list| own_windows(list, bound_pid, bound_window_id))
                 } else {
                     None
                 }
@@ -603,6 +609,7 @@ impl CuaAppEngine {
             let after_err = driver_error(&after_reply.envelope, Some("list_windows"), None);
             let after_windows = if after_err.is_none() {
                 parse_window_list(driver_value(&after_reply.envelope), bound_pid, None)
+                    .map(|list| own_windows(list, bound_pid, bound_window_id))
             } else {
                 None
             };

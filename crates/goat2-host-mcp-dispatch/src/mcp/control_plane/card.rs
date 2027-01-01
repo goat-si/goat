@@ -1,5 +1,5 @@
 //! The words of a control plan's approval card. The host writes all of them from the plan it will run. The card is in
-//! the thread's log, which agents can read, so a person's current value is named as hidden.
+//! the thread's log, which agents can read, so secrets are written as marks.
 
 use goat2_contracts::human_approval::{
     ApprovalDisplayField, ApprovalRiskClass, MAX_DISPLAY_FIELDS, MAX_DISPLAY_VALUE_CHARS,
@@ -53,7 +53,6 @@ fn change(action: &ControlAction, name: Option<&str>, review: &ControlStepReview
         ControlAction::UpdateSetting(_) => {
             let before = match &review.diff.before {
                 Some(before) => before.to_string(),
-                None if review.diff.before_hidden => "(value hidden from agents)".to_owned(),
                 None => "(value not read)".to_owned(),
             };
             format!("{before} \u{2192} {}", review.diff.after)
@@ -86,6 +85,15 @@ fn change(action: &ControlAction, name: Option<&str>, review: &ControlStepReview
             }
             ControlFrame::DeleteBot { bot_id } => named("delete the bot", bot_id),
             ControlFrame::DeleteThread { thread_id } => named("delete the thread", thread_id),
+            ControlFrame::Listed(listed) => {
+                let mut args = review.diff.after.clone();
+                if let Some(args) = args.as_object_mut() {
+                    args.remove("type");
+                }
+                let summary = goat2_contracts::control(listed.id()).and_then(|c| c.summary);
+                let what = name.map_or_else(String::new, |name| format!(" \"{name}\""));
+                format!("{}{what} {args}", summary.unwrap_or_default())
+            }
         },
     }
 }

@@ -663,7 +663,7 @@ async fn a_remote_app_caller_skips_the_conversation_desk_but_not_excluded_apps()
     let desk = Arc::new(Desk::default());
     let engine = CuaAppEngine::new(None, None, desk.clone());
     let (thread, run) = goat2_contracts::remote_app_owner_ids("node-a", "thr_on_a", "run_on_a");
-    for (pid, app) in [(42, "com.apple.TextEdit"), (43, "com.1password.1password")] {
+    for (pid, app) in [(42, "com.apple.TextEdit"), (43, "com.apple.keychainaccess")] {
         engine
             .inner
             .lock()

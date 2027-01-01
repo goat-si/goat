@@ -171,7 +171,7 @@ pub(super) async fn resolve_sheet(
         }
     } else {
         let state = verify(bound, observations, reader, &reply, from, plan.has_query)?;
-        match sheet_parent_id(&state).filter(|p| !plan.capture && *p != from) {
+        match sheet_parent_id(&state).filter(|p| !plan.capture && !bound.pinned && *p != from) {
             Some(parent) if driver.now_ms() < reader.call.deadline_ms => {
                 reader.retired = true;
                 retire(bound, observations);

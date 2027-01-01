@@ -368,11 +368,11 @@ fn managed_context<'a>(fake: &'a Fake, dir: &'a Path, prefix: &Path, version: &s
     let stable = Stable::new(&root, dir);
     let mut ctx = context(fake, dir);
     ctx.spec.exe = stable.exe.clone();
-    ctx.binary = binary;
+    (ctx.binary, ctx.source) = (binary, Some(source));
     ctx.stable = Some(stable);
-    ctx.source = Some(source);
     ctx
 }
+mod prefix_lock;
 fn stable_of(prefix: &Path, dir: &Path) -> Stable {
     Stable::new(&canonical_prefix(prefix).unwrap(), dir)
 }

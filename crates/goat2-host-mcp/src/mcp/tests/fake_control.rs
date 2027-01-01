@@ -219,7 +219,11 @@ macro_rules! impl_fake_host {
                     .lock()
                     .unwrap()
                     .push("environment.settings_update");
-                SurfaceResult::ok(json!({}))
+                self.create_result
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap_or_else(|| SurfaceResult::ok(json!({})))
             }
             async fn environment_usage(
                 &self,

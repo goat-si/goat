@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
+// discipline-allow: test-bloat-ratio covers hostLoad.ts and threads/StatusBanners.tsx under another file stem
 // Review P2 (goat2_perf_load_warnings): after a reconnect the rail warning and the thread details' machine load show
 // nothing until the host sends a fleet snapshot on the new connection; the snapshot from before the drop is stale.
-import { act, createElement } from "react";
+import { act, createElement, Fragment } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FleetSnapshot } from "@goat2/contracts-rs";
@@ -53,6 +54,8 @@ class FakeClient {
 const host = vi.hoisted(() => ({ client: null as unknown }));
 vi.mock("./host/HostProvider", () => ({ useOptionalHostClient: () => host.client }));
 
+import { deriveStatusBanners, DiskPressureBanner, StatusBanners } from "./threads/StatusBanners.tsx";
+import { setGoat2Navigator } from "./npm-shims/tanstack-react-router.tsx";
 import { machineSample, strainedMachines, useFleetLoad } from "./hostLoad.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -87,11 +90,14 @@ function fleet(memory: "critical" | "ok"): FleetSnapshot {
 
 let root: Root | null = null;
 
-function mount() {
+function mount(withDisk = false) {
   let latest: ReturnType<typeof useFleetLoad> | null = null;
   function Probe() {
     latest = useFleetLoad();
-    return null;
+    return withDisk ? createElement(Fragment, null,
+      createElement(DiskPressureBanner),
+      createElement(StatusBanners, { items: deriveStatusBanners({ connection: "open", fenced: true, fencedReason: "write_failed" }) }),
+    ) : null;
   }
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -106,6 +112,7 @@ function mount() {
 afterEach(() => {
   act(() => root?.unmount());
   root = null;
+  setGoat2Navigator(() => {});
 });
 
 describe("useFleetLoad across a reconnect", () => {
@@ -131,6 +138,45 @@ describe("useFleetLoad across a reconnect", () => {
 
     act(() => client.publish({ snapshot: fleet("critical"), unavailable: null }));
     expect(read().warned).toBe(1);
+  });
+
+  it("keeps one disk warning with actions scoped to live critical machines", () => {
+    const client = new FakeClient();
+    host.client = client;
+    const destinations: unknown[] = [];
+    setGoat2Navigator(({ search }) => destinations.push(search));
+    mount(true);
+    const row = fleet("ok").machines[0]!;
+    const pressure = (local: boolean, remote: "critical" | "elevated", offline = false) => {
+      const peer = { ...row, status: { ...row.status, machine: { nodeId: "peer", name: "Mini" }, path: "direct", state: offline ? "offline" : "online" },
+        sample: { ...row.sample!, disk: { ...row.sample!.disk, level: remote } } };
+      const here = local ? { ...row, sample: { ...row.sample!, disk: { ...row.sample!.disk, level: "critical" } } } : row;
+      act(() => client.publish({ snapshot: { machines: [here, peer] } as FleetSnapshot, unavailable: null }));
+    };
+    const banners = () => document.querySelectorAll('[data-status-banner="disk-full"]');
+    const actions = () => [...document.querySelectorAll<HTMLButtonElement>('[data-status-banner-action="open-storage"]')];
+    pressure(false, "critical");
+    expect(banners()).toHaveLength(1);
+    expect(actions()).toHaveLength(1);
+    expect(document.querySelector('[data-status-banner="fenced"]')).not.toBeNull();
+    expect(actions()[0]?.textContent).toContain("Mini");
+    actions()[0]!.click();
+    act(() => client.publish({ snapshot: client.lastFleet!.snapshot, unavailable: "fleet_unavailable" }));
+    expect(banners()).toHaveLength(0);
+    pressure(true, "critical");
+    expect(banners()).toHaveLength(1);
+    expect(actions()).toHaveLength(2);
+    actions()[0]!.click();
+    expect(destinations).toEqual([{ scopeMachine: "peer" }, { scopeMachine: "" }]);
+    pressure(true, "elevated");
+    expect(actions()).toHaveLength(1);
+    pressure(false, "elevated");
+    expect(banners()).toHaveLength(0);
+    pressure(false, "critical", true);
+    expect(banners()).toHaveLength(0);
+    pressure(false, "critical");
+    act(() => client.blip());
+    expect(banners()).toHaveLength(0);
   });
 
   it("keeps a current snapshot for a view mounted later on the same connection", () => {

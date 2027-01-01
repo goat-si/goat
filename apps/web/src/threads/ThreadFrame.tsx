@@ -8,6 +8,7 @@ import { JoinAsidePlace } from "../onboarding/joinAsidePlace.tsx";
 import type { ReactNode } from "react";
 import { PanelBottomIcon, PanelRightIcon } from "../components/solar/index.tsx";
 import type { El } from "../paper/parts.tsx";
+import { DiskPressureBanner } from "./StatusBanners.tsx";
 import { TITLEBAR_CONTROLS_LEFT } from "../shell/TopBar.tsx";
 
 // The inline panel spans the row from the title bar down. Keep the header inside data-chat-column
@@ -49,6 +50,7 @@ export function ThreadFrame({ rail, main, header, headerActions, lights, sidebar
         <div data-workspace-row="" {...panelAnimation.attributes} ref={rowRef} style={{ ...panelAnimation.style, bottom: '0px', boxSizing: 'border-box', display: 'flex', left: mainLeft, position: 'absolute', right: '0px', top: '0px' }}>
           <div {...workspaceAreaProps("conversation", 1, t("workspace.conversation"))} data-chat-column="" data-chat-column-maximized-away={chatAway ? 'true' : 'false'} inert={chatAway} style={{ backgroundColor: 'var(--surface-shell)', ...(inlineOpen ? { backgroundImage: 'linear-gradient(var(--surface-sidebar), var(--surface-sidebar))', backgroundPosition: 'left bottom', backgroundRepeat: 'no-repeat', backgroundSize: 'calc(var(--well-radius) + 2px) calc(var(--well-radius) + 2px)' } : {}), boxSizing: 'border-box', flex: chatAway ? 'none' : '1 1 0%', minWidth: 0, overflow: 'clip', position: 'relative', width: chatAway ? 0 : undefined }}>
             <div data-main-well="" style={{ backgroundColor: 'var(--surface-well)', borderBottomLeftRadius: 'var(--well-radius)', borderLeftColor: 'var(--well-rim)', borderLeftStyle: 'solid', borderLeftWidth: '1px', borderTopColor: 'var(--well-rim-top)', borderTopLeftRadius: 'var(--well-radius)', borderTopStyle: 'solid', borderTopWidth: '1px', bottom: '0px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', left: '0px', overflow: 'clip', position: 'absolute', right: '0px', top: '40px' }}>
+              {!chatAway && <DiskPressureBanner />}
               {main}
             </div>
             <div data-topbar="" data-chat-header="" style={{ alignItems: 'center', backgroundColor: 'var(--surface-shell)', color: 'var(--fg-primary)', boxSizing: 'border-box', display: 'flex', height: '40px', left: '0px', paddingLeft: '20px', paddingRight: panelInline ? '13px' : 'max(13px, var(--workspace-native-controls-inset, 0px))', ...(headerInset !== undefined ? { paddingLeft: `${headerInset}px` } : {}), position: 'absolute', right: '0px', top: '0px' }}>

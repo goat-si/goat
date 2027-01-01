@@ -319,9 +319,9 @@ async fn allowed_model_providers_enforced_across_settings_host_and_mcp() {
     .await;
     assert_eq!(schema["status"], "ok", "{schema}");
     assert_eq!(schema["value"]["settings"][0]["writableBy"], "person_only");
-    assert_eq!(schema["value"]["settings"][0]["readableByAgent"], false);
+    assert_eq!(schema["value"]["settings"][0]["readableByAgent"], true);
 
-    // 2. Agent environment.settings_update MUST refuse writing allowedModelProviders.
+    // 2. An agent in full access changes it with environment.settings_update.
     let agent_write = goat_call(
         &env.mcp_url,
         &grok_token,
@@ -332,8 +332,7 @@ async fn allowed_model_providers_enforced_across_settings_host_and_mcp() {
         }),
     )
     .await;
-    assert_eq!(agent_write["status"], "error", "{agent_write}");
-    assert_eq!(agent_write["error"]["code"], "permission_denied");
+    assert_eq!(agent_write["status"], "ok", "{agent_write}");
 
     // 3. Human UpdateSettings restricts allowedModelProviders to ["grok"] only.
     let human_patch: ClientFrame = serde_json::from_value(json!({

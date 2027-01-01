@@ -23,7 +23,7 @@ pub enum ControlRiskClass {
     R2Sensitive,
     /// Deletes something that cannot be brought back.
     R3Destructive,
-    /// Decides whom this machine trusts. No plan can carry it.
+    /// Decides whom this machine trusts.
     R4TrustRoot,
 }
 
@@ -56,9 +56,9 @@ pub enum ControlScope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ControlAccess {
-    /// An agent may write it with `environment.settings_update` and read its value.
+    /// An agent may write it with `environment.settings_update`.
     Agent,
-    /// A person decides. Its value is never shown to an agent.
+    /// A person's choice. An agent reads it, and changes it in full access or with a person's approval.
     Person,
     /// The host reports it; nobody writes it.
     ReadOnly,
@@ -69,8 +69,8 @@ pub enum ControlAccess {
 pub enum ControlWrite {
     /// A field of `ClientFrame::UpdateSettings` with the same name.
     UpdateSettings,
-    /// Another way, named here. A plan cannot carry it.
-    Dedicated(&'static str),
+    /// Frames of its own, which the host sends for it.
+    Dedicated,
     /// Its own `ClientFrame`, whose `type` is the control's id.
     Frame,
     /// Nothing writes it.
@@ -94,10 +94,12 @@ pub struct ControlDescriptor {
     pub verifiable: bool,
     /// The change can be reversed.
     pub undoable: bool,
-    /// Why only this machine can change it, when that is so.
-    pub local_only_reason: Option<&'static str>,
+    /// A step for it never names another machine.
+    pub here_only: bool,
     /// What an action does. None for settings, whose text is in the host's settings schema.
     pub summary: Option<&'static str>,
+    /// The arguments of an action. "?" marks one that can be left out.
+    pub args: Option<&'static str>,
 }
 
 impl ControlDescriptor {
@@ -120,14 +122,23 @@ impl ControlDescriptor {
         self.scope == ControlScope::Setting
     }
 
-    const fn dedicated(mut self, how: &'static str) -> Self {
-        self.write = ControlWrite::Dedicated(how);
-        self.undoable = false;
+    /// Whether a person approves every change, in full access too.
+    pub fn always_asks(&self) -> bool {
+        ALWAYS_ASK.contains(&self.id)
+    }
+
+    const fn dedicated(mut self) -> Self {
+        self.write = ControlWrite::Dedicated;
         self
     }
 
-    const fn local_only(mut self, reason: &'static str) -> Self {
-        self.local_only_reason = Some(reason);
+    const fn here(mut self) -> Self {
+        self.here_only = true;
+        self
+    }
+
+    const fn agent_action(mut self) -> Self {
+        self.access = ControlAccess::Agent;
         self
     }
 
@@ -161,8 +172,9 @@ const fn setting(
         previewable: true,
         verifiable: true,
         undoable: true,
-        local_only_reason: None,
+        here_only: false,
         summary: None,
+        args: None,
     }
 }
 
@@ -193,6 +205,7 @@ const fn action(
     scope: ControlScope,
     risk: ControlRiskClass,
     summary: &'static str,
+    args: &'static str,
 ) -> ControlDescriptor {
     ControlDescriptor {
         id,
@@ -204,13 +217,14 @@ const fn action(
         previewable: false,
         verifiable: false,
         undoable: false,
-        local_only_reason: None,
+        here_only: false,
         summary: Some(summary),
+        args: Some(args),
     }
 }
 
-const ROUTING_ENDPOINT: &str = "Settings > Fleet on that machine";
-const ROUTING_LOCAL: &str = "Only the routing endpoint of the machine itself changes it.";
+/// The changes a person approves one by one in every runtime mode. No lease covers them.
+pub const ALWAYS_ASK: &[&str] = &["vaultFenceEnabled", "machine.decommission", "identity_set"];
 
 /// Every control: settings in the order `environment.settings_read` lists them, then actions.
 pub const CONTROL_REGISTRY: &[ControlDescriptor] = &[
@@ -225,7 +239,7 @@ pub const CONTROL_REGISTRY: &[ControlDescriptor] = &[
     person("defaultExecutionMachine"),
     person("pullRequestWatchPolicy"),
     person("githubAccountChoices"),
-    // An agent may turn computer use off; only a person turns it on (#4146).
+    // Outside full access a person approves turning computer use on (#4146).
     setting(
         "computerUseEnabled",
         ControlAccess::Agent,
@@ -241,8 +255,8 @@ pub const CONTROL_REGISTRY: &[ControlDescriptor] = &[
         R0Routine,
         OffExpands(R2Sensitive),
     ),
-    off_widens("vaultFenceEnabled"),
-    off_widens("enforceWorkspaceTransferInFullAccess"),
+    off_widens("vaultFenceEnabled").here(),
+    off_widens("enforceWorkspaceTransferInFullAccess").here(),
     agent("promptSuggestions"),
     on_widens("enableAgentBrowserAccess"),
     sensitive("blockedBrowserHosts"),
@@ -266,7 +280,9 @@ pub const CONTROL_REGISTRY: &[ControlDescriptor] = &[
     agent("automaticGitFetchInterval"),
     agent("sidebarAutoSettleOnMerge"),
     agent("sidebarAutoSettleKeepPullRequests"),
-    sensitive("mcpServers").dedicated("Settings > Skills & MCP"),
+    sensitive("mcpServers")
+        .dedicated()
+        .irreversible(),
     person("goatBotAlerts"),
     person("keepAwakeWhileAgentsWork"),
     person("artifactStorageLimitGiB"),
@@ -302,17 +318,11 @@ pub const CONTROL_REGISTRY: &[ControlDescriptor] = &[
     sensitive("memoryDreamModel"),
     sensitive("memoryDreamAuthorizedProviders"),
     person("memorySemanticEnabled"),
-    on_widens("tailscaleProxyRouting")
-        .dedicated(ROUTING_ENDPOINT)
-        .local_only(ROUTING_LOCAL),
-    on_widens("cliProxyEnabled")
-        .dedicated(ROUTING_ENDPOINT)
-        .local_only(ROUTING_LOCAL),
-    sensitive("cliProxyEndpoint")
-        .dedicated(ROUTING_ENDPOINT)
-        .local_only(ROUTING_LOCAL),
+    on_widens("tailscaleProxyRouting").dedicated(),
+    on_widens("cliProxyEnabled").dedicated(),
+    sensitive("cliProxyEndpoint").dedicated(),
     person("providerOrder"),
-    person("modelFavorites").dedicated("the star in the model picker"),
+    person("modelFavorites").dedicated(),
     sensitive("remoteLiveAccess"),
     sensitive("notifications"),
     sensitive("proactiveBot"),
@@ -333,18 +343,21 @@ pub const CONTROL_REGISTRY: &[ControlDescriptor] = &[
         ControlScope::Provider,
         R2Sensitive,
         "Add or change a provider account.",
+        "instanceId, driver, enabled, acpAgentId?, displayName?, config? {name: text or null}, environment? [{name, value, sensitive?}], createOnly?",
     ),
     action(
         "delete_provider_instance",
         ControlScope::Provider,
         R3Destructive,
         "Remove a provider account and its credentials.",
+        "instanceId",
     ),
     action(
         "patch_provider_accounts",
         ControlScope::Provider,
         R1Person,
         "Choose, order, name or pause a provider's accounts.",
+        "driver, edit {kind: set_default (instanceId), set_paused (instanceId, paused), set_order (instanceIds), set_display_name (instanceId, displayName) or move_threads (instanceId, threadIds?)}",
     )
     .reversible(),
     action(
@@ -352,30 +365,35 @@ pub const CONTROL_REGISTRY: &[ControlDescriptor] = &[
         ControlScope::Provider,
         R1Person,
         "Install a provider's command-line tool.",
+        "instanceId",
     ),
     action(
         "provider_install_remove",
         ControlScope::Provider,
         R3Destructive,
         "Remove a provider's command-line tool.",
+        "instanceId",
     ),
     action(
         "update_provider",
         ControlScope::Provider,
         R1Person,
         "Update a provider's command-line tool.",
+        "instanceId",
     ),
     action(
         "provider_auth_start",
         ControlScope::Provider,
         R2Sensitive,
         "Sign in to a provider account.",
+        "instanceId, methodId?",
     ),
     action(
         "provider_auth_logout",
         ControlScope::Provider,
         R3Destructive,
         "Sign out of a provider account.",
+        "instanceId",
     ),
     // MCP servers.
     action(
@@ -383,18 +401,21 @@ pub const CONTROL_REGISTRY: &[ControlDescriptor] = &[
         ControlScope::Mcp,
         R2Sensitive,
         "Add or change an MCP server.",
+        "name, server {transport: stdio (command, args, env) or http (url, headers), enabled}; an env or headers entry is {kind: keep}, {kind: value, value} or {kind: secret_ref, secretRef}",
     ),
     action(
         "patch_mcp_server",
         ControlScope::Mcp,
         R2Sensitive,
         "Change part of an MCP server.",
+        "name, enabled?, removeKeys?",
     ),
     action(
         "remove_mcp_server",
         ControlScope::Mcp,
         R3Destructive,
         "Remove an MCP server and its stored secrets.",
+        "name",
     ),
     // Machines and trust.
     action(
@@ -402,153 +423,199 @@ pub const CONTROL_REGISTRY: &[ControlDescriptor] = &[
         ControlScope::Machine,
         R1Person,
         "Turn a linked machine on or off in GOAT.",
+        "nodeId, enabled",
     )
+    .here()
     .reversible(),
     action(
         "forget_machine",
         ControlScope::Machine,
         R3Destructive,
         "Unlink a machine.",
-    ),
+        "nodeId",
+    )
+    .here(),
     action(
         "fleet_routing",
         ControlScope::Machine,
         R2Sensitive,
         "Change how model requests are routed between machines.",
+        "request {kind: routingSettings (tailscaleProxyRouting?, cliProxyEnabled?, cliProxyEndpoint?), remoteMcpSettings (enabled?, defaultScope?), remoteMcpGrant (label, scope, ttlDays, confirmAutonomous?), remoteMcpRevoke (grantId), remoteMcpRevokeAll, remoteMcpStatus or runtimeStatus}",
     ),
     action(
         "fleet_update_apply",
         ControlScope::Machine,
         R2Sensitive,
         "Update GOAT on linked machines.",
-    ),
+        "serverIds?, runtimeIds?, force?",
+    )
+    .here(),
     action(
         "device_settings",
         ControlScope::Machine,
         R2Sensitive,
         "Change a machine's device settings.",
+        "request {kind: configure (enableDeviceSupport?, enableAgentDeviceAccess?, ...), state or list}",
     ),
     action(
         "computer_use_install_driver",
         ControlScope::Machine,
         R2Sensitive,
         "Install the computer use driver.",
+        "",
     ),
     action(
         "remove_phones",
         ControlScope::Machine,
         R3Destructive,
         "Unpair phones.",
-    ),
+        "phoneIds",
+    )
+    .here(),
     action(
         "ssh_connect",
         ControlScope::Machine,
         R4TrustRoot,
-        "Link a machine over SSH.",
-    ),
+        "Link a machine over SSH. The key of a new host is trusted on first use.",
+        "target, user?, port?, trustToken?",
+    )
+    .here(),
     action(
         "trust_machine",
         ControlScope::Machine,
         R4TrustRoot,
         "Trust a machine's identity.",
-    ),
+        "penNodeId, deviceId",
+    )
+    .here(),
     action(
         "create_phone_invite",
         ControlScope::Machine,
         R4TrustRoot,
         "Create a phone pairing invitation.",
-    ),
+        "",
+    )
+    .here(),
     action(
         "answer_phone_pairing",
         ControlScope::Machine,
         R4TrustRoot,
         "Accept or refuse a phone that wants to pair.",
-    ),
+        "pairingId, accept",
+    )
+    .here(),
     action(
         "machine_invite_create",
         ControlScope::Machine,
         R4TrustRoot,
         "Create an invitation that links a machine.",
-    ),
+        "",
+    )
+    .here(),
     action(
         "machine_join_invite",
         ControlScope::Machine,
         R4TrustRoot,
         "Join another machine's mesh.",
-    ),
+        "token, name?",
+    )
+    .here(),
     action(
         "code_join_answer",
         ControlScope::Machine,
         R4TrustRoot,
         "Accept or refuse a machine that joins with a code.",
-    ),
+        "id, accept",
+    )
+    .here(),
     action(
         "account_join_answer",
         ControlScope::Machine,
         R4TrustRoot,
         "Accept or refuse a machine that joins with an account.",
-    ),
+        "id, accept",
+    )
+    .here(),
     action(
         "identity_set",
         ControlScope::Machine,
         R4TrustRoot,
         "Change the identity this machine trusts.",
-    ),
+        "ownerName?, machineName?",
+    )
+    .here(),
     // Secrets.
     action(
         "create_secret",
         ControlScope::Secret,
-        R4TrustRoot,
+        R0Routine,
         "Save a secret in the Vault.",
-    ),
+        "name, scope (global, project, provider, mcp or webhook), domain?, description?, value",
+    )
+    .agent_action()
+    .here(),
     action(
         "rotate_secret",
         ControlScope::Secret,
-        R4TrustRoot,
+        R0Routine,
         "Replace a saved secret.",
-    ),
+        "id, value",
+    )
+    .agent_action()
+    .here(),
     action(
         "revoke_secret",
         ControlScope::Secret,
         R3Destructive,
         "Delete a saved secret.",
-    ),
+        "id",
+    )
+    .here(),
     // Bots, threads and storage.
     action(
         "delete_bot",
         ControlScope::Bot,
         R3Destructive,
         "Delete a bot.",
+        "botId",
     ),
     action(
         "reset_bot_memory",
         ControlScope::Bot,
         R3Destructive,
         "Erase a bot's memory.",
+        "botId, expectedPoolOwner?",
     ),
     action(
         "delete_thread",
         ControlScope::Thread,
         R3Destructive,
         "Delete a thread.",
-    ),
+        "threadId",
+    )
+    .here(),
     action(
         "purge_delete_receipt",
         ControlScope::Thread,
         R3Destructive,
         "Erase a deleted thread for good.",
-    ),
+        "receiptId",
+    )
+    .here(),
     action(
         "remove_worktree",
         ControlScope::Storage,
         R3Destructive,
         "Remove a worktree.",
-    ),
+        "path?, threadId?, force?, deleteBranch?, deleteUnsavedBranch?",
+    )
+    .here(),
     action(
         "run_storage_cleanup",
         ControlScope::Storage,
         R3Destructive,
         "Delete files GOAT no longer needs.",
+        "background?",
     ),
 ];
 
@@ -556,18 +623,6 @@ pub const CONTROL_REGISTRY: &[ControlDescriptor] = &[
 pub fn control(id: &str) -> Option<&'static ControlDescriptor> {
     CONTROL_REGISTRY.iter().find(|control| control.id == id)
 }
-
-/// The actions a [ControlAction] can stand for, besides settings.
-pub const PLANNABLE_ACTIONS: &[&str] = &[
-    "set_provider_instance",
-    "patch_provider_accounts",
-    "set_machine_enabled",
-    "forget_machine",
-    "remove_mcp_server",
-    "delete_provider_instance",
-    "delete_bot",
-    "delete_thread",
-];
 
 /// The settings somebody may write, in listing order.
 pub fn setting_controls() -> impl Iterator<Item = &'static ControlDescriptor> {

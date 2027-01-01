@@ -486,6 +486,9 @@ describe("Settings machine scope across all host-backed pages", () => {
       return { resolved, outcome: saveScopedHostSettings(fakeClient, ctx, { newWorktreesStartFromOrigin: false }) };
     };
 
+    const storage = { pathname: "/settings/memory-storage", tab: "storage", machines: remoteOnlyMachines, fleetLoaded: true, remoteSettingsSupported: true };
+    expect(resolveSettingsMachineScope({ ...storage, selectedMachineId: null }).scope).toMatchObject({ isLocal: false, remoteMachine: MAC_B });
+    expect(resolveSettingsMachineScope({ ...storage, selectedMachineId: "" }).scope).toMatchObject({ isLocal: true, remoteMachine: null });
     const single = runSave(remoteOnlyMachines, true, true);
     expect(single.resolved.visible).toBe(true);
     expect(single.resolved.scope).toMatchObject({ kind: "environment", isLocal: false, remoteMachine: MAC_B });

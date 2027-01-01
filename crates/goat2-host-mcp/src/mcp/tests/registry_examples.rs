@@ -470,6 +470,12 @@ fn registry_examples_decode() {
                 "secret.fetch" => {
                     serde_json::from_value::<control_extended::SecretFetchArgs>(a).map(|_| ())
                 }
+                "secret.set" | "secret.create" | "secret.rotate" => {
+                    serde_json::from_value::<control_extended::SecretSaveArgs>(a).map(|_| ())
+                }
+                "secret.delete" => {
+                    serde_json::from_value::<control_extended::SecretDeleteArgs>(a).map(|_| ())
+                }
                 "secret.locate_peer_vault" => serde_json::from_value::<
                     goat2_host_ports::mcp::remote_vault::LocatePeerVaultArgs,
                 >(a)

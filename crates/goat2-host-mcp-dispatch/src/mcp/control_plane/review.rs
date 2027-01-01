@@ -4,8 +4,7 @@ use std::collections::BTreeMap;
 
 use futures_util::future::join_all;
 use goat2_contracts::{
-    ControlAccess, ControlAction, ControlDiff, ControlPlanReview, ControlStepReview, HostSettings,
-    MachineRef,
+    ControlAction, ControlDiff, ControlPlanReview, ControlStepReview, HostSettings, MachineRef,
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -13,25 +12,10 @@ use sha2::{Digest, Sha256};
 use super::Refused;
 use super::fleet;
 use super::resolve::Resolved;
-use crate::api::SurfaceResult;
 use crate::control::preflight::FleetPreflightReport;
-use crate::control::remote_settings;
-use crate::control::settings as rules;
+use crate::control::settings::{self as rules, settings_of};
 use crate::core::Host;
 use crate::providers::account_moves::default_account;
-
-/// The settings of this machine (None) or a linked one.
-pub(super) async fn settings_of(
-    host: &Host,
-    machine: Option<&MachineRef>,
-) -> Result<HostSettings, SurfaceResult> {
-    match machine {
-        None => Ok(host.settings_store().get()),
-        Some(machine) => Box::pin(remote_settings::fetch_remote_settings(host, machine))
-            .await
-            .map(|(settings, _)| settings),
-    }
-}
 
 /// The settings of each machine by id (None: this one), or why they could not be read.
 pub(super) type Snapshots = BTreeMap<Option<String>, Result<HostSettings, String>>;
@@ -48,17 +32,14 @@ pub(super) async fn snapshots(host: &Host, targets: Vec<Option<&MachineRef>>) ->
     join_all(reads).await.into_iter().collect()
 }
 
-/// What an agent may see of a setting: None when the value belongs to the person. The two cleanup settings are changed
-/// field by field, so theirs holds only the fields the patch names.
+/// The value of a setting, None for one nobody has decided. The two cleanup settings are changed field by field, so theirs
+/// holds only the fields the patch names.
 pub(super) fn shown_value(
     settings: &HostSettings,
     key: &str,
     patch: Option<&Value>,
 ) -> Option<Value> {
-    if !rules::is_agent_writable(key) {
-        return None;
-    }
-    let value = rules::agent_setting_value(settings, key).unwrap_or(Value::Null);
+    let value = rules::setting_value(settings, key)?;
     Some(match (key, patch) {
         ("storageCleanup", Some(patch)) => named_fields(&value, patch),
         ("worktreeCleanup", Some(patch))
@@ -79,32 +60,6 @@ fn named_fields(now: &Value, patch: &Value) -> Value {
             .map(|name| (name.clone(), now[name].clone()))
             .collect(),
     )
-}
-
-/// The value of any setting, a person's included. It stays inside the host. The file leaves some settings out at their
-/// defaults, and those are found by reading each empty value back.
-pub(super) fn private_value(settings: &HostSettings, key: &str) -> Option<Value> {
-    if let Some(value) = json!(settings).get(key) {
-        return Some(value.clone());
-    }
-    // Left out at a default that is not empty.
-    match key {
-        "artifactStorageLimitGiB" => return Some(json!(settings.artifact_storage_limit_gib)),
-        "projectServerIdleMinutes" => return Some(json!(settings.project_server_idle_minutes)),
-        "projectServerMaxPerProject" => {
-            return Some(json!(settings.project_server_max_per_project));
-        }
-        "projectServerMaxGlobal" => return Some(json!(settings.project_server_max_global)),
-        "projectServerMemoryCapMiB" => {
-            return Some(json!(settings.project_server_memory_cap_mib));
-        }
-        _ => {}
-    }
-    let empty = [json!(null), json!(true), json!(false), json!([]), json!({})];
-    empty.into_iter().find(|value| {
-        serde_json::from_value::<HostSettings>(json!({ key: value }))
-            .is_ok_and(|read| json!(read).get(key).is_none())
-    })
 }
 
 /// Everything a decision about a plan rests on, read at one moment.
@@ -162,7 +117,7 @@ impl Look {
 fn current(host: &Host, settings: &HostSettings, action: &ControlAction) -> Value {
     match action {
         ControlAction::UpdateSetting(update) => {
-            private_value(settings, update.key()).unwrap_or(Value::Null)
+            rules::setting_value(settings, update.key()).unwrap_or(Value::Null)
         }
         ControlAction::SetDefaultAccount { driver, .. } => {
             json!(default_account(settings, driver))
@@ -174,6 +129,9 @@ fn current(host: &Host, settings: &HostSettings, action: &ControlAction) -> Valu
             }
             goat2_contracts::ControlFrame::RemoveMcpServer { name } => {
                 json!(settings.mcp_servers.get(name))
+            }
+            goat2_contracts::ControlFrame::Listed(listed) => {
+                json!(settings.mcp_servers.get(listed.subject()))
             }
             _ => Value::Null,
         },
@@ -191,7 +149,8 @@ pub(super) fn review(host: &Host, resolved: &Resolved, look: &Look) -> ControlPl
         let mut after = step.action.after();
         let mut before = match (&step.action, settings) {
             (ControlAction::UpdateSetting(update), Some(Ok(settings))) => {
-                shown_value(settings, update.key(), Some(&after))
+                let before = shown_value(settings, update.key(), Some(&after));
+                before.map(|before| rules::masked_setting(update.key(), before))
             }
             _ => None,
         };
@@ -200,9 +159,6 @@ pub(super) fn review(host: &Host, resolved: &Resolved, look: &Look) -> ControlPl
         if let Some(before) = &mut before {
             crate::control::redact_host_value(host, before);
         }
-        let belongs_to_person = class.control.access == ControlAccess::Person
-            && class.control.previewable
-            || matches!(step.action, ControlAction::SetDefaultAccount { .. });
         let unavailable = settings.and_then(|settings| settings.as_ref().err());
         ControlStepReview {
             id: step.id.clone(),
@@ -212,7 +168,7 @@ pub(super) fn review(host: &Host, resolved: &Resolved, look: &Look) -> ControlPl
             expands_access: class.expands_access,
             undoable: class.control.undoable,
             diff: ControlDiff {
-                before_hidden: belongs_to_person,
+                before_hidden: matches!(step.action, ControlAction::SetDefaultAccount { .. }),
                 before,
                 after,
                 changes,
@@ -246,11 +202,11 @@ mod tests {
     fn every_setting_of_a_plan_has_a_value_to_compare_at_its_default() {
         let settings = HostSettings::default();
         let missing: Vec<&str> = (CONTROL_REGISTRY.iter())
-            .filter(|control| control.write == ControlWrite::UpdateSettings)
+            .filter(|control| control.is_setting() && control.write != ControlWrite::Never)
             .map(|control| control.id)
-            .filter(|key| private_value(&settings, key).is_none())
+            .filter(|key| rules::setting_value(&settings, key).is_none())
             .collect();
         // Nobody has decided these yet. There is no value to go back to, and the first one is seen as a change.
-        assert_eq!(missing, ["worktreeCleanup", "lanConnections", "directMode"]);
+        assert_eq!(missing, ["lanConnections", "directMode"]);
     }
 }

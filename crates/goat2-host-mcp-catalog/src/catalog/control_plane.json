@@ -3,8 +3,8 @@
     "path": "control.find",
     "name": "goat_control_find",
     "summary": "Find GOAT settings and actions, with who may change them.",
-    "description": "Search every GOAT setting and control action by words, id or scope. Each result says its risk, whether the risk depends on the direction of the change, and its current value when agents may see it.",
-    "guide": "Start here when something about GOAT itself has to change. A setting with access agent shows its value. One with access person shows valueHidden, because only the person sees it. Pass host to read the settings of a linked machine. Then build a plan for control.plan.",
+    "description": "Search every GOAT setting and control action by words, id or scope. Each result says its risk, whether the risk depends on the direction of the change, its current value, and the arguments an action takes.",
+    "guide": "Start here when something about GOAT itself has to change. alwaysAsks marks the changes a person approves in every mode, and hereOnly the ones that take no host. Pass host to read the settings of a linked machine. Then build a plan for control.plan.",
     "effect": "read",
     "requires": "thread",
     "hostRoutable": true,
@@ -76,7 +76,7 @@
     "name": "goat_control_plan",
     "summary": "Check a plan of GOAT changes without changing anything.",
     "description": "Dry run of a typed plan. Returns the difference and risk of every step, which steps run together, whether a person has to decide, and the planHash. When a step names a linked machine, preflight says which machines are ready, what holds the others, and which one goes first.",
-    "guide": "A plan has schema 1, 1 to 64 steps and maxParallel 1 to 4. Each step has its own id, an optional host, and one action: update_setting {key, value}, set_default_account {driver, instanceId, expected: {email, accountId}}, ensure_provider_account {driver, instanceId}, or invoke_control_frame {frame}. The first sensitive or destructive step always runs alone. For an account switch, expected names the account you mean by its full address: the switch is refused with account_mismatch or identity_unconfirmed when the entry is not signed in to it, and instanceId may be left out on this machine. A plan with preflight.blocked cannot run until the machine named in its remediation is ready. Pass the returned plan and planHash to control.run.",
+    "guide": "A plan has schema 1, 1 to 64 steps and maxParallel 1 to 4. Each step has its own id, an optional host, and one action: update_setting {key, value}, set_default_account {driver, instanceId, expected: {email, accountId}}, ensure_provider_account {driver, instanceId}, or invoke_control_frame {frame}, where frame is {type: the action's id, ...its args from control.find}. The first sensitive or destructive step always runs alone. For an account switch, expected names the account you mean by its full address: the switch is refused with account_mismatch or identity_unconfirmed when the entry is not signed in to it, and instanceId may be left out on this machine. A plan with preflight.blocked cannot run until the machine named in its remediation is ready. Pass the plan and the planHash to control.run. The returned plan hides secrets, so send your own when it holds one.",
     "effect": "read",
     "requires": "thread",
     "hostRoutable": false,
@@ -183,54 +183,13 @@
                       },
                       "frame": {
                         "type": "object",
-                        "additionalProperties": false,
-                        "description": "invoke_control_frame: the action and its own arguments.",
+                        "description": "invoke_control_frame: the action and its own arguments, as control.find shows them.",
                         "properties": {
                           "type": {
                             "type": "string",
-                            "enum": [
-                              "set_machine_enabled",
-                              "forget_machine",
-                              "remove_mcp_server",
-                              "delete_provider_instance",
-                              "delete_bot",
-                              "delete_thread"
-                            ],
-                            "description": "The action."
-                          },
-                          "nodeId": {
-                            "type": "string",
                             "minLength": 1,
-                            "maxLength": 256,
-                            "description": "Machine actions: the machine."
-                          },
-                          "enabled": {
-                            "type": "boolean",
-                            "description": "set_machine_enabled: on or off."
-                          },
-                          "name": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 256,
-                            "description": "remove_mcp_server: the server."
-                          },
-                          "instanceId": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 256,
-                            "description": "delete_provider_instance: the account."
-                          },
-                          "botId": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 256,
-                            "description": "delete_bot: the bot."
-                          },
-                          "threadId": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 256,
-                            "description": "delete_thread: the thread."
+                            "maxLength": 64,
+                            "description": "The action's id."
                           }
                         },
                         "required": [
@@ -291,12 +250,13 @@
   {
     "path": "control.run",
     "name": "goat_control_run",
-    "summary": "Apply a plan of GOAT changes. A person approves anything above routine with one click.",
-    "description": "Applies a plan. Routine steps (R0) run with settings.write authorization. When any step is above R0, GOAT opens one approval card in this thread with every change, waits for the person, applies the plan the moment they approve, and returns the result with its receiptId.",
-    "guide": "Pass the plan from control.plan with its planHash and a clientRequestId. The call waits while the person decides, up to 10 minutes. The click applies the plan even when this call was cut off: call again with the same arguments to read the result, nothing runs twice. In goat_run the call answers needs_human, and the cell goes on after the answer. capability_denied means the person declined, so do not ask again in this run. approval_state_changed means a value changed after the card opened: plan again. preflight_blocked means a machine of the plan is not ready and nothing was sent. The person may also allow the same personal or sensitive change for an hour in this run, and then no card opens for it. Destructive changes and changes that widen access always ask. Read the outcome per machine with control.status and take a run back with control.undo.",
+    "summary": "Apply a plan of GOAT changes. In full access it runs directly.",
+    "description": "Applies a plan. In full access it runs directly, except vaultFenceEnabled and identity_set, which always ask. In other modes GOAT opens one approval card with every change when a step is above R0, applies the plan the moment the person approves, and returns the result with its receiptId. Saving a secret never asks.",
+    "guide": "Pass the plan from control.plan with its planHash and a clientRequestId. When a card opens, the call waits for the person up to 10 minutes. The plan is applied even when this call was cut off: call again with the same arguments to read the result, nothing runs twice. In goat_run the call answers needs_human, and the cell goes on after the answer. capability_denied means the person declined, so do not ask again in this run. approval_state_changed means a value changed after the card opened: plan again. preflight_blocked means a machine of the plan is not ready and nothing was sent. The person may also allow the same personal or sensitive change for an hour in this run, and then no card opens for it. result holds what an action answered, such as an invite, and is returned only once. Read the outcome per machine with control.status and take a run back with control.undo.",
     "effect": "destructive",
     "capability": "settings.write",
-    "idempotency": "key",
+    "idempotency": "domain",
+    "idempotencyReason": "The control run receipts (control-runs.json) keep each run by its key, and an answer can hold a secret that is shown once.",
     "keyRequired": true,
     "reconcile": "control.status",
     "requires": "thread",
@@ -404,54 +364,13 @@
                       },
                       "frame": {
                         "type": "object",
-                        "additionalProperties": false,
-                        "description": "invoke_control_frame: the action and its own arguments.",
+                        "description": "invoke_control_frame: the action and its own arguments, as control.find shows them.",
                         "properties": {
                           "type": {
                             "type": "string",
-                            "enum": [
-                              "set_machine_enabled",
-                              "forget_machine",
-                              "remove_mcp_server",
-                              "delete_provider_instance",
-                              "delete_bot",
-                              "delete_thread"
-                            ],
-                            "description": "The action."
-                          },
-                          "nodeId": {
-                            "type": "string",
                             "minLength": 1,
-                            "maxLength": 256,
-                            "description": "Machine actions: the machine."
-                          },
-                          "enabled": {
-                            "type": "boolean",
-                            "description": "set_machine_enabled: on or off."
-                          },
-                          "name": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 256,
-                            "description": "remove_mcp_server: the server."
-                          },
-                          "instanceId": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 256,
-                            "description": "delete_provider_instance: the account."
-                          },
-                          "botId": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 256,
-                            "description": "delete_bot: the bot."
-                          },
-                          "threadId": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": 256,
-                            "description": "delete_thread: the thread."
+                            "maxLength": 64,
+                            "description": "The action's id."
                           }
                         },
                         "required": [
@@ -528,7 +447,7 @@
     "name": "goat_control_status",
     "summary": "Read what this thread's control runs did on each machine.",
     "description": "Lists the control.run receipts of this thread, with the state of every step per machine and whether the setting still has the value the run gave it.",
-    "guide": "Use it after control.run, or after an uncertain outcome. A step is applied, unchanged, failed, not_run or unknown. holds false means the setting was changed again later. holds is absent when it could not be checked or the value belongs to the person.",
+    "guide": "Use it after control.run, or after an uncertain outcome. A step is applied, unchanged, failed, not_run or unknown. holds false means the setting was changed again later. holds is absent when it could not be checked.",
     "effect": "read",
     "requires": "thread",
     "hostRoutable": false,
@@ -570,7 +489,7 @@
     "name": "goat_control_undo",
     "summary": "Build the plan that takes a control run back.",
     "description": "Builds the reverse plan of one control.run of this thread and changes nothing. The reverse is classed by its own direction, and control.run asks the person when it has to.",
-    "guide": "Pass the runId from control.run or control.status. Settings that changed again since the run are left alone and listed in skipped, and so are values only the person knows. The person can take those back in Settings > Agent approvals. Apply the returned plan with control.run.",
+    "guide": "Pass the runId from control.run or control.status. Settings that changed again since the run are left alone and listed in skipped. The person can also take a run back in Settings > Agent approvals. Apply the returned plan with control.run.",
     "effect": "read",
     "requires": "thread",
     "hostRoutable": false,

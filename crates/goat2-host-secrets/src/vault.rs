@@ -20,8 +20,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 use goat2_contracts::{
     HostSecret, KeychainTier, MAX_MANAGED_SECRET_DESCRIPTION_UTF16,
     MAX_MANAGED_SECRET_DOMAIN_CHARS, MAX_MANAGED_SECRET_NAME_UTF16, MAX_MANAGED_SECRET_VALUE_BYTES,
-    ManagedSecretEntry, SecretPlaintext, SecretScope, SecretSourceKind, ThreadId,
-    VaultAgentAccessPolicy, VaultAuditAction, VaultBackendKind, VaultItemKind, VaultLockStatus,
+    ManagedSecretEntry, SecretPlaintext, SecretScope, ThreadId, VaultAgentAccessPolicy,
+    VaultAuditAction, VaultBackendKind, VaultItemKind, VaultLockStatus,
 };
 use serde::{Deserialize, Serialize};
 
@@ -41,12 +41,14 @@ use records::{MigrationState, VaultCore};
 mod audit;
 mod edit;
 pub(crate) mod envelope;
+mod for_agent;
 mod for_app;
 pub mod items;
 mod logins;
 mod person_lock;
 pub(crate) mod records;
 
+pub use for_agent::{AgentSaveMode, AgentSaveOutcome, AgentVaultError};
 pub use for_app::{AppUse, AppValue, AppValueError};
 
 /// Metadata index filename inside `<data_dir>/secrets`.
@@ -199,6 +201,21 @@ fn vault_dir_lock(dir: &Path) -> Arc<Mutex<()>> {
     map.entry(key)
         .or_insert_with(|| Arc::new(Mutex::new(())))
         .clone()
+}
+
+/// Authoritative sealed form of an existing entry, verified under the vault lock.
+enum SealedEntry {
+    Item(VaultItem),
+    RawValue,
+}
+
+/// Validated metadata and content for a new vault entry.
+struct NewEntry {
+    name: String,
+    scope: SecretScope,
+    domain: Option<String>,
+    description: Option<String>,
+    content: Content,
 }
 
 /// What a new entry seals.
@@ -583,62 +600,18 @@ impl ManagedSecretsVault {
         description: Option<String>,
         content: Content,
     ) -> Result<ManagedSecretEntry, VaultError> {
-        let entry = ManagedSecretEntry {
-            id: new_secret_id(),
+        let entry = NewEntry {
             name,
             scope,
             domain,
-            project_title: None,
             description,
-            source: SecretSourceKind::LocalVault,
-            provider_hint: None,
-            created_at: goat2_engine_api::rfc3339_ms((self.clock)()),
-            rotated_at: None,
-            last_used_at: None,
-            allow_cross_machine_auto_transfer: false,
-            vault: match &content {
-                Content::Value(_) => None,
-                Content::Item(item) => Some(item.summary()),
-            },
+            content,
         };
-        let new = match &content {
-            Content::Value(_) => Identity::listed(&entry),
-            Content::Item(item) => item.identity(),
-        };
-        let mut index = self.read_index()?;
-        if index
-            .entries
-            .iter()
-            .any(|e| new.clashes(&Identity::listed(e)))
-        {
-            return Err(VaultError::AlreadyExists);
+        match self.add_held_checked(held, entry, || Ok::<(), std::convert::Infallible>(())) {
+            Ok(entry) => Ok(entry),
+            Err(AgentVaultError::Vault(err)) => Err(err),
+            Err(_) => Err(VaultError::Storage),
         }
-        if index.entries.len() >= MAX_MANAGED_SECRETS {
-            return Err(VaultError::CapacityReached);
-        }
-
-        let mut unlocked = self.core.unlock_to_write(held)?;
-        self.refuse_clash(&unlocked, &index.entries, &new)?;
-        let plain;
-        let (format, bytes) = match &content {
-            Content::Value(value) => (Format::Value, value.as_str().as_bytes()),
-            Content::Item(item) => {
-                plain = item.to_plain()?;
-                unlocked.allow_items()?;
-                (Format::Item, plain.as_slice())
-            }
-        };
-        let before = index.clone();
-        index.entries.push(entry.clone());
-        unlocked.replace_record(
-            format,
-            &managed_record(&entry),
-            bytes,
-            || self.write_index(&index),
-            || self.put_index_back(&before),
-        )?;
-        self.record_change(VaultAuditAction::Created, &entry.id);
-        Ok(entry)
     }
 
     /// By the list, and by what each item has sealed.
@@ -692,6 +665,27 @@ impl ManagedSecretsVault {
         blocking(|| self.replace_held(&self.core.hold()?, id, value, of_login))
     }
 
+    /// Opens the authoritative sealed form of `entry` under an already-held lock and unlocked key.
+    /// Fails closed if the record is missing, unreadable, or rolled back from a typed item.
+    fn open_entry_sealed(
+        &self,
+        unlocked: &records::Unlocked<'_>,
+        entry: &ManagedSecretEntry,
+    ) -> Result<SealedEntry, VaultError> {
+        let record = managed_record(entry);
+        match self.core.format_of(&record)? {
+            Some(Format::Item) => Ok(SealedEntry::Item(unlocked.open_item(&record)?)),
+            Some(Format::Value) => {
+                // Proves the record opens for the listed site and was not rolled back from a typed item.
+                unlocked
+                    .open_sealed_record(Format::Value, &record)?
+                    .ok_or(VaultError::Storage)?;
+                Ok(SealedEntry::RawValue)
+            }
+            None => Err(VaultError::Storage),
+        }
+    }
+
     fn replace_held(
         &self,
         held: &records::Held<'_>,
@@ -711,22 +705,18 @@ impl ManagedSecretsVault {
         let unlocked = self.core.unlock_to_write(held)?;
         let record = managed_record(entry);
         let plain;
-        let (format, bytes) = if self.core.is_item(&record)? {
-            let mut item = unlocked.open_item(&record)?;
-            if (item.kind() == VaultItemKind::Login) != of_login {
-                return Err(VaultError::Refused);
+        let (format, bytes) = match self.open_entry_sealed(&unlocked, entry)? {
+            SealedEntry::Item(mut item) => {
+                if (item.kind() == VaultItemKind::Login) != of_login {
+                    return Err(VaultError::Refused);
+                }
+                item.replace_value(value)?;
+                entry.vault = Some(item.summary());
+                plain = item.to_plain()?;
+                (Format::Item, plain.as_slice())
             }
-            item.replace_value(value)?;
-            entry.vault = Some(item.summary());
-            plain = item.to_plain()?;
-            (Format::Item, plain.as_slice())
-        } else if of_login {
-            return Err(VaultError::Refused);
-        } else {
-            // The new value is sealed for the listed site, which only the old record proves.
-            let old = unlocked.open_sealed_record(Format::Value, &record)?;
-            old.ok_or(VaultError::Storage)?;
-            (Format::Value, value.as_str().as_bytes())
+            SealedEntry::RawValue if of_login => return Err(VaultError::Refused),
+            SealedEntry::RawValue => (Format::Value, value.as_str().as_bytes()),
         };
         entry.rotated_at = Some(goat2_engine_api::rfc3339_ms((self.clock)()));
         let updated = entry.clone();

@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio These tests cover manifest.rs, whose production lines count under another path.
 use super::*;
 /// Tools the pinned driver still offers and later drivers dropped. GOAT sends none, so it names none, and the driver
 /// refuses what its manifest does not name.
@@ -170,12 +171,96 @@ fn protected_and_boundaries() {
         "com.apple.tccd",
         "com.apple.usernotificationcenter",
     ] {
-        assert!(is_excluded_application(s), "{s}");
+        assert!(is_excluded_application_on(s, false), "{s}");
     }
     for s in ["mybitwardenapp", "猫passwords猫", "TextEdit"] {
-        assert!(!is_excluded_application(s), "{s}");
+        assert!(!is_excluded_application_on(s, false), "{s}");
     }
 }
+/// Owner decision 2027-01-01: these are controllable on Windows, and nowhere else.
+#[test]
+fn windows_allows_the_owners_protected_apps_and_still_blocks_the_rest() {
+    for app in [
+        r"C:\Windows\regedit.exe",
+        "Registry Editor",
+        r"C:\Windows\System32\Taskmgr.exe",
+        "Task Manager",
+        r"C:\Program Files\WindowsApps\Microsoft.SecHealthUI_1_x64__8wekyb3d8bbwe\SecHealthUI.exe",
+        "Microsoft.SecHealthUI_8wekyb3d8bbwe!SecHealthUI",
+        "Windows Security",
+        r"C:\Windows\System32\CredentialUIBroker.exe",
+        r"C:\Windows\ImmersiveControlPanel\SystemSettings.exe",
+        "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
+        r"C:\Program Files\1Password\1Password.exe",
+        r"C:\Program Files\Bitwarden\Bitwarden.exe",
+        r"C:\Program Files\KeePassXC\KeePassXC.exe",
+        "Proton Pass",
+        "Enpass",
+        r"C:\Windows\System32\consent.exe",
+        r"C:\Windows\System32\credwiz.exe",
+        r"C:\Windows\System32\runas.exe",
+    ] {
+        assert!(!is_excluded_application_on(app, true), "{app}");
+        assert!(is_excluded_application_on(app, false), "{app}");
+        assert!(
+            is_sensitive_application(app),
+            "{app} keeps its privacy protection"
+        );
+    }
+    for app in [
+        // GOAT itself, however it is named.
+        r"C:\Program Files\GOAT 2\GOAT 2.exe",
+        r"C:\Program Files\GOAT 2\GOAT 2 (Dev).exe",
+        r"C:\Program Files\GOAT 2\GOAT 2 (Nightly).exe",
+        r"C:\Program Files\GOAT 2\resources\bin\goat2-host.exe",
+        r"C:\Program Files\GOAT 2\resources\bin\goat2-pen.exe",
+        r"C:\Program Files\GOAT 2\resources\bin\cua-driver-uia.exe",
+        "si.goat.goat2",
+        // The lock screen, and admin tools the owner did not name.
+        r"C:\Windows\System32\LogonUI.exe",
+        r"C:\Windows\System32\winlogon.exe",
+        r"C:\Windows\System32\mmc.exe",
+        // An allowed name does not open a blocked program.
+        r"C:\Registry Editor\mmc.exe",
+        "com.apple.keychainaccess",
+        "polkit",
+    ] {
+        assert!(is_excluded_application_on(app, true), "{app}");
+    }
+}
+
+#[test]
+fn a_frame_window_is_granted_alone_and_never_as_its_host_process() {
+    let key = window_grant_key(7000, 77);
+    assert_eq!(parse_window_grant_key(&key), Some((7000, 77)));
+    for other in [
+        "pid 7000",
+        "pid 7000 window 0",
+        "pid 7000 window 077",
+        "pid 7000 window 77 ",
+    ] {
+        assert_eq!(parse_window_grant_key(other), None, "{other:?}");
+    }
+    assert!(crate::cua::approvals::is_ephemeral_pid_key(&key));
+    let window = admitted_app_from_id(key);
+    assert_eq!(
+        window,
+        AdmittedApp::Window {
+            pid: 7000,
+            window_id: 77
+        }
+    );
+    let text = capability_manifest(
+        &[window, AdmittedApp::BundleId("org.example".into())],
+        Some(&["click"]),
+    );
+    assert!(text.contains(
+        "  desktop:\n    display: true\n    windows:\n      - pid: 7000\n        window_id: 77\n  apps:\n    - bundle_id: \"org.example\"\n"
+    ), "{text}");
+    assert!(!text.to_lowercase().contains("applicationframehost"));
+    assert_eq!(manifest_applications(&text).unwrap(), ["org.example"]);
+}
+
 #[test]
 fn admission_and_paths() {
     let apps: Vec<ListedApp> = serde_json::from_str(r#"[{"name":"Editor","executable":"/bin/editor","pid":1,"unknown":true},{"name":"Passwords","bundle_id":"com.apple.passwords"},{"name":"Text","bundle_id":"org.text","bundle_executable":"/bin/text"}]"#).unwrap();
@@ -231,6 +316,7 @@ fn matches_v1_typescript_on_a_real_listing() {
         .map(|a| match a {
             AdmittedApp::BundleId(id) => id.clone(),
             AdmittedApp::Executable { executable, .. } => executable.clone(),
+            AdmittedApp::Window { .. } => panic!("a listing admits apps only"),
         })
         .collect();
     assert_eq!(ours, v1_admitted);
@@ -265,7 +351,7 @@ fn matches_v1_typescript_on_a_real_listing() {
 
     for (name, excluded) in v1["excluded"].as_object().unwrap() {
         assert_eq!(
-            is_excluded_application(name),
+            is_excluded_application_on(name, false),
             excluded.as_bool().unwrap(),
             "{name}"
         );
@@ -347,7 +433,10 @@ fn windows_and_linux_sensitive_apps_are_excluded() {
         "/usr/libexec/gcr-prompter",
         "/usr/bin/pinentry-gnome3",
     ] {
-        assert!(is_excluded_application(s), "expected excluded: {s}");
+        assert!(
+            is_excluded_application_on(s, false),
+            "expected excluded: {s}"
+        );
     }
     for s in [
         r"C:\Program Files\Notepad++\notepad++.exe",
@@ -355,7 +444,10 @@ fn windows_and_linux_sensitive_apps_are_excluded() {
         "/usr/bin/gedit",
         "Firefox",
     ] {
-        assert!(!is_excluded_application(s), "expected allowed: {s}");
+        assert!(
+            !is_excluded_application_on(s, false),
+            "expected allowed: {s}"
+        );
     }
     // consent.exe, credwiz.exe and runas.exe are unblocked on Windows (matching cua-driver
     // 0.87.0-goat.2 session-only grants) while staying excluded off Windows.
@@ -434,6 +526,7 @@ fn admitted_applications_classifies_windows_paths_as_executable_not_bundle_id() 
                 executable.to_lowercase().contains("regedit")
                     || executable.to_lowercase().contains("sechealthui")
             }
+            AdmittedApp::Window { .. } => true,
         }),
         "no Windows path as BundleId and no excluded Windows tools admitted: {admitted:?}"
     );
@@ -453,7 +546,10 @@ fn windows_and_linux_settings_apps_are_excluded_like_macos_system_settings() {
         r"C:\Windows\ImmersiveControlPanel\SystemSettings.exe",
         "control.exe",
     ] {
-        assert!(is_excluded_application(app), "{app} must be excluded");
+        assert!(
+            is_excluded_application_on(app, false),
+            "{app} must be excluded"
+        );
     }
     for app in [
         "org.gnome.TextEditor",
@@ -462,7 +558,7 @@ fn windows_and_linux_settings_apps_are_excluded_like_macos_system_settings() {
         "Settings Sync Helper",
     ] {
         assert!(
-            !is_excluded_application(app),
+            !is_excluded_application_on(app, false),
             "{app} must stay controllable"
         );
     }
@@ -470,7 +566,7 @@ fn windows_and_linux_settings_apps_are_excluded_like_macos_system_settings() {
 
 #[test]
 fn excluded_bundle_ids_ssot_is_sorted_unique_and_complete() {
-    let all = excluded_bundle_ids();
+    let all = EXCLUDED_BUNDLE_IDS;
     assert!(!all.is_empty());
     let expected: BTreeSet<&str> = GOAT_EXCLUDED_BUNDLE_IDS
         .iter()
@@ -498,7 +594,7 @@ fn excluded_bundle_ids_ssot_is_sorted_unique_and_complete() {
             "bundle id must be lowercase: {id}"
         );
         assert!(
-            is_excluded_application(id),
+            is_excluded_application_on(id, false),
             "bundle id must be excluded: {id}"
         );
     }
@@ -510,7 +606,7 @@ fn excluded_bundle_ids_ssot_is_sorted_unique_and_complete() {
 
 #[test]
 fn excluded_name_literal_regex_compiles() {
-    assert!(is_excluded_application("Bitwarden"));
+    assert!(is_excluded_application_on("Bitwarden", false));
 }
 
 #[test]
@@ -530,7 +626,7 @@ fn every_vault_and_one_time_code_app_is_excluded() {
         "com.bitwarden.desktop.helper",
         "org.keepassxc.keepassxc.proxy",
     ] {
-        assert!(is_excluded_application(id), "{id}");
+        assert!(is_excluded_application_on(id, false), "{id}");
     }
     for id in [
         "com.apple.Notes",
@@ -538,7 +634,7 @@ fn every_vault_and_one_time_code_app_is_excluded() {
         "com.example.bookkeeper",
         "com.example.yubicolor",
     ] {
-        assert!(!is_excluded_application(id), "{id}");
+        assert!(!is_excluded_application_on(id, false), "{id}");
     }
     for id in [
         "com.keepersecurity.passwordmanager",
@@ -572,7 +668,10 @@ fn goat_linux_desktop_executables_are_never_admitted() {
         "/home/me/Applications/goat2-desktop-nightly",
         "/usr/lib/goat2/cua-driver",
     ] {
-        assert!(is_excluded_application(exe), "{exe}");
+        assert!(
+            is_excluded_application_on(exe, false) && is_excluded_application_on(exe, true),
+            "{exe}"
+        );
         assert!(
             admitted_applications(
                 &[ListedApp {
@@ -586,7 +685,10 @@ fn goat_linux_desktop_executables_are_never_admitted() {
             "{exe}"
         );
     }
-    assert!(!is_excluded_application("/usr/bin/gnome-text-editor"));
+    assert!(!is_excluded_application_on(
+        "/usr/bin/gnome-text-editor",
+        false
+    ));
 }
 
 /// The quoted strings of the Swift array literal that starts after the first marker.
@@ -643,9 +745,12 @@ fn password_manager_aliases_are_excluded() {
         "org.keepassx.keepassxc",
     ] {
         assert!(is_protected_bundle(id), "{id}");
-        assert!(is_excluded_application(id), "{id}");
+        assert!(is_excluded_application_on(id, false), "{id}");
     }
-    assert!(is_excluded_application("RoboForm") && is_excluded_application("MacPass"));
+    assert!(
+        is_excluded_application_on("RoboForm", false)
+            && is_excluded_application_on("MacPass", false)
+    );
     for id in [
         "com.nordsec.nordvpn",
         "me.proton.mail",

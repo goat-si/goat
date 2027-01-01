@@ -260,6 +260,24 @@ pub enum AdmittedApp {
         executable: String,
         names: Vec<String>,
     },
+    /// One window of a shared host process. Never covers the host's other windows.
+    Window {
+        pid: u32,
+        window_id: u64,
+    },
+}
+
+/// The admission key of one window of a shared host process (`ApplicationFrameHost.exe`).
+pub fn window_grant_key(pid: u32, window_id: u64) -> String {
+    format!("pid {pid} window {window_id}")
+}
+
+/// Reads a [window_grant_key] back, and nothing else.
+pub fn parse_window_grant_key(key: &str) -> Option<(u32, u64)> {
+    let (pid, window_id) = key.strip_prefix("pid ")?.split_once(" window ")?;
+    let (pid, window_id) = (pid.parse().ok()?, window_id.parse().ok()?);
+    (pid > 0 && window_id > 0 && window_grant_key(pid, window_id) == key)
+        .then_some((pid, window_id))
 }
 
 /// Returns true when `id` is an absolute executable path on Unix (`/…`) or Windows
@@ -280,7 +298,9 @@ pub fn is_executable_path(id: &str) -> bool {
 /// or Windows drive/UNC path) or a bundle identifier.
 pub fn admitted_app_from_id(id: String) -> AdmittedApp {
     let trimmed = id.trim();
-    if is_executable_path(trimmed) {
+    if let Some((pid, window_id)) = parse_window_grant_key(trimmed) {
+        AdmittedApp::Window { pid, window_id }
+    } else if is_executable_path(trimmed) {
         AdmittedApp::Executable {
             executable: trimmed.to_owned(),
             names: Vec::new(),
@@ -501,9 +521,16 @@ pub const EXCLUDED_BUNDLE_IDS: &[&str] = &[
     "si.goat.goat2.nightly.computer-use",
 ];
 
-/// Returns the canonical slice of excluded bundle/app identifiers for SSOT consumers.
+/// [EXCLUDED_BUNDLE_IDS] as this platform enforces them: Windows leaves out what the owner allows.
 pub fn excluded_bundle_ids() -> &'static [&'static str] {
-    EXCLUDED_BUNDLE_IDS
+    static ENFORCED: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
+        EXCLUDED_BUNDLE_IDS
+            .iter()
+            .copied()
+            .filter(|id| is_excluded_application(id))
+            .collect()
+    });
+    &ENFORCED
 }
 
 /// Sensitive Unix, Windows, and Linux executable basenames (lowercase) excluded by default.
@@ -579,10 +606,9 @@ const PROTECTED_EXECUTABLES: &[&str] = &[
     "pinentry-tty",
 ];
 
-/// Windows executables allowed on Windows per owner decision (2027-01-01) and accepted as
-/// session-only manifest grants by `cua-driver` `0.87.0-goat.2+` (respecting OS/UIPI boundaries
-/// without bypassing UAC); kept excluded off Windows.
-const NON_WINDOWS_PROTECTED_EXECUTABLES: &[&str] = &["consent.exe", "credwiz.exe", "runas.exe"];
+/// Windows consent and credential prompts: protected like [PROTECTED_EXECUTABLES], and allowed on Windows
+/// (owner 2027-01-01). The driver takes them since 0.87.0-goat.2, for a session only.
+const WINDOWS_PROMPT_EXECUTABLES: &[&str] = &["consent.exe", "credwiz.exe", "runas.exe"];
 
 /// The file name of a lowercase executable path.
 fn executable_basename(lower: &str) -> &str {
@@ -600,13 +626,7 @@ fn executable_basename(lower: &str) -> &str {
         .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
 }
 
-fn excluded_on(
-    app: &ListedApp,
-    id: &str,
-    host: &HashSet<String>,
-    protected: bool,
-    windows: bool,
-) -> bool {
+fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) -> bool {
     let lower = id.trim().to_lowercase();
     let basename = executable_basename(&lower);
     if host.contains(&app_key(id))
@@ -618,23 +638,12 @@ fn excluded_on(
     if protected {
         return false;
     }
-    if PROTECTED_EXECUTABLES.contains(&basename)
-        || (!windows && NON_WINDOWS_PROTECTED_EXECUTABLES.contains(&basename))
-    {
+    if PROTECTED_EXECUTABLES.contains(&basename) || WINDOWS_PROMPT_EXECUTABLES.contains(&basename) {
         return true;
     }
     if is_protected_bundle(&lower) {
         return true;
     }
-    // v1 EXCLUDED_NAME + Windows/Linux security & credential tools: any non-letter/digit character
-    // bounds a word (regex has no lookbehind).
-    #[allow(
-        clippy::expect_used,
-        reason = "literal pattern; manifest::tests forces it to compile"
-    )]
-    static EXCLUDED_NAME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)(1password|bitwarden|keepass(?:xc)?|lastpass|dashlane|nordpass|proton[ ._-]?pass|keychain access|passwords|system settings|system preferences|loginwindow|securityagent|coreauthd|screen time|windows security|windows defender|credential manager|registry editor|task manager|user account control|sechealthui|polkit|gnome[ ._-]?keyring|kwallet|gcr[ ._-]?prompter|seahorse|pinentry|org\.gnome\.settings|gnome[ ._-]?control[ ._-]?center)").expect("valid regex")
-    });
     // Vault and one-time-code app names matched as whole words, like the pattern above.
     const VAULT_NAME_WORDS: &[&str] = &[
         "keeper",
@@ -651,18 +660,34 @@ fn excluded_on(
     }) {
         return true;
     }
-    [id, app.name.as_deref().unwrap_or("")].iter().any(|s| {
-        EXCLUDED_NAME.find_iter(s).any(|m| {
-            !s[..m.start()]
+    [id, app.name.as_deref().unwrap_or("")]
+        .iter()
+        .any(|s| excluded_names(s).next().is_some())
+}
+
+/// The protected app names in `text`, each bounded by a non-letter/digit character (regex has no
+/// lookbehind): v1 EXCLUDED_NAME + Windows/Linux security & credential tools.
+fn excluded_names(text: &str) -> impl Iterator<Item = &str> {
+    #[allow(
+        clippy::expect_used,
+        reason = "literal pattern; manifest::tests forces it to compile"
+    )]
+    static EXCLUDED_NAME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)(1password|bitwarden|keepass(?:xc)?|lastpass|dashlane|nordpass|proton[ ._-]?pass|keychain access|passwords|system settings|system preferences|loginwindow|securityagent|coreauthd|screen time|windows security|windows defender|credential manager|registry editor|task manager|user account control|sechealthui|polkit|gnome[ ._-]?keyring|kwallet|gcr[ ._-]?prompter|seahorse|pinentry|org\.gnome\.settings|gnome[ ._-]?control[ ._-]?center)").expect("valid regex")
+    });
+    EXCLUDED_NAME
+        .find_iter(text)
+        .filter(|m| {
+            !text[..m.start()]
                 .chars()
                 .next_back()
                 .is_some_and(char::is_alphanumeric)
-                && !s[m.end()..]
+                && !text[m.end()..]
                     .chars()
                     .next()
                     .is_some_and(char::is_alphanumeric)
         })
-    })
+        .map(|m| m.as_str())
 }
 /// Whether app is a GOAT desktop app, the kind with windows a person works in. The driver, the helper,
 /// the host and Pen are excluded as well but have no such window.
@@ -675,14 +700,94 @@ pub fn is_goat_window_app(app: &str) -> bool {
         || (GOAT_EXCLUDED_EXECUTABLES.contains(&basename)
             && (basename.starts_with("goat 2") || basename.starts_with("goat2-desktop")))
 }
-fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) -> bool {
-    excluded_on(app, id, host, protected, cfg!(windows))
-}
-pub fn is_excluded_application_on(app: &str, windows: bool) -> bool {
-    excluded_on(&ListedApp::default(), app, &HashSet::new(), false, windows)
-}
 pub fn is_excluded_application(app: &str) -> bool {
     is_excluded_application_on(app, cfg!(windows))
+}
+
+/// Whether `app` can show secrets or system authority, on every platform. Input may be allowed
+/// ([is_excluded_application]), but its notifications, recordings and window metadata stay hidden.
+pub fn is_sensitive_application(app: &str) -> bool {
+    is_excluded_application_on(app, false) || is_excluded_application_on(&app_key(app), false)
+}
+
+/// [is_excluded_application] for a named platform, so both policies are testable anywhere.
+pub fn is_excluded_application_on(app: &str, windows: bool) -> bool {
+    let listed = ListedApp::default();
+    let protected_allowed = windows && windows_allows(app);
+    excluded(&listed, app, &HashSet::new(), protected_allowed)
+}
+
+/// Protected Windows apps the owner allows computer use to control (owner 2027-01-01): password
+/// managers, Windows Security, credential dialogs, Registry Editor, Task Manager and Settings.
+/// [WINDOWS_PROMPT_EXECUTABLES] are allowed as well.
+const WINDOWS_ALLOWED_EXECUTABLES: &[&str] = &[
+    "sechealthui",
+    "sechealthui.exe",
+    "securityhealthsystray",
+    "securityhealthsystray.exe",
+    "credentialuibroker",
+    "credentialuibroker.exe",
+    "regedit",
+    "regedit.exe",
+    "taskmgr",
+    "taskmgr.exe",
+    "1password.exe",
+    "bitwarden.exe",
+    "keepass.exe",
+    "keepassxc.exe",
+    "systemsettings",
+    "systemsettings.exe",
+];
+
+/// [EXCLUDED_NAME] matches, letters and digits only, that name an app allowed on Windows.
+const WINDOWS_ALLOWED_NAMES: &[&str] = &[
+    "1password",
+    "bitwarden",
+    "keepass",
+    "keepassxc",
+    "lastpass",
+    "dashlane",
+    "nordpass",
+    "protonpass",
+    "passwords",
+    "windowssecurity",
+    "windowsdefender",
+    "credentialmanager",
+    "registryeditor",
+    "taskmanager",
+    "sechealthui",
+];
+
+/// Whether `id` itself, or the program its path ends in, is an app the owner allows on Windows. Folder
+/// names never count.
+pub fn is_windows_allowed_program(id: &str) -> bool {
+    let lower = id.trim().to_lowercase();
+    let basename = executable_basename(&lower);
+    let name: String = basename.chars().filter(|c| c.is_alphanumeric()).collect();
+    WINDOWS_ALLOWED_EXECUTABLES.contains(&basename)
+        || WINDOWS_PROMPT_EXECUTABLES.contains(&basename)
+        || WINDOWS_ALLOWED_NAMES.contains(&name.as_str())
+}
+
+/// Whether nothing but an owner-allowed Windows app makes `id` protected.
+fn windows_allows(id: &str) -> bool {
+    let lower = id.trim().to_lowercase();
+    let basename = executable_basename(&lower);
+    if PROTECTED_EXECUTABLES.contains(&basename) && !WINDOWS_ALLOWED_EXECUTABLES.contains(&basename)
+    {
+        return false;
+    }
+    if is_protected_bundle(&lower) && lower.starts_with("com.apple.") {
+        return false;
+    }
+    excluded_names(id).all(|name| {
+        let name: String = name
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect::<String>()
+            .to_lowercase();
+        WINDOWS_ALLOWED_NAMES.contains(&name.as_str())
+    })
 }
 fn trimmed(s: &Option<String>) -> &str {
     s.as_deref().unwrap_or("").trim()
@@ -737,6 +842,7 @@ pub fn admitted_applications(
         match x {
             AdmittedApp::BundleId(s) => s.as_str(),
             AdmittedApp::Executable { executable, .. } => executable.as_str(),
+            AdmittedApp::Window { .. } => "",
         }
     }
     result.sort_by(|a, b| key(a).cmp(key(b)));
@@ -787,12 +893,25 @@ pub fn capability_manifest(applications: &[AdmittedApp], tools: Option<&[&str]>)
         "  desktop:".into(),
         "    display: true".into(),
     ];
+    let (windows, applications): (Vec<_>, Vec<_>) = applications
+        .iter()
+        .partition(|app| matches!(app, AdmittedApp::Window { .. }));
+    if !windows.is_empty() {
+        lines.push("    windows:".into());
+    }
+    for window in windows {
+        if let AdmittedApp::Window { pid, window_id } = window {
+            lines.push(format!("      - pid: {pid}"));
+            lines.push(format!("        window_id: {window_id}"));
+        }
+    }
     if applications.is_empty() {
         lines.push("  apps: []".into());
     } else {
         lines.push("  apps:".into());
         for app in applications {
             lines.push(match app {
+                AdmittedApp::Window { .. } => continue,
                 AdmittedApp::BundleId(id) => format!("    - bundle_id: {}", q(id)),
                 AdmittedApp::Executable { executable, names } => format!(
                     "    - executable: {} # names: {}",
