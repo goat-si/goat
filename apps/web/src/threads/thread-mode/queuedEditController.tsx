@@ -79,11 +79,16 @@ export function useQueuedEditState(inputRef: RefObject<V1ComposerEditorHandle | 
     queued: ReadonlyArray<{ readonly inputId: string }>,
     setError: (next: string | null) => void,
   ) => {
-    if (editing === null || (meta[2] === viewId && hasCard && queued.some((q) => q.inputId === editing))) return;
+    if (editing === null) return;
+    if (meta[2] !== viewId) return clear();
+    if (hasCard && queued.some((q) => q.inputId === editing)) return;
     // Switching draft identity discards any composition the editor hasn't sent to onChange.
-    const unsaved = meta[2] === viewId ? inputRef.current?.getDeferredImeValue() ?? editingDraft : "";
+    const unsaved = inputRef.current?.getDeferredImeValue() ?? editingDraft;
     clear();
-    if (unsaved.trim() && unsaved !== meta[1]) { setError(null); setRecovered([viewId, unsaved]); }
+    if (unsaved.trim() && unsaved !== meta[1]) {
+      setError(null);
+      setRecovered([viewId, unsaved]);
+    }
   };
 
   const start = (
