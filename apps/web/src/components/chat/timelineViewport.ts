@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import { registerCommands } from "../../shortcuts/dispatcher";
 import {
   eventPathContainsSelector,
@@ -63,12 +64,31 @@ export interface TimelineViewport {
   readonly onFollowReleased: (listener: () => void) => () => void;
   /** Re-seeds upward-scroll detection after LegendList adjusts scrollTop itself. */
   readonly resetScrollBaseline?: () => void;
+  /** True while the reader is dragging to select or holding selected text inside the timeline. */
+  readonly isSelectionActive?: () => boolean;
+  readonly onSelectionActiveChange?: (listener: (active: boolean) => void) => () => void;
 }
 
 const UP_KEYS = new Set(["PageUp", "Home", "ArrowUp"]);
 const DOWN_KEYS = new Set(["PageDown", "End", "ArrowDown", " "]);
 // Wide enough for an overlay scrollbar, which takes no layout space (macOS Firefox).
 const SCROLLBAR_HIT_PX = 16;
+const SELECTION_DRAG_THRESHOLD_PX = 3;
+
+export function hasActiveTimelineSelection(scrollNode: HTMLElement | null): boolean {
+  if (!scrollNode) return false;
+  const view = scrollNode.ownerDocument?.defaultView ?? (typeof window !== "undefined" ? window : null);
+  const selection = view?.getSelection?.();
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return false;
+  for (let index = 0; index < selection.rangeCount; index += 1) {
+    const range = selection.getRangeAt(index);
+    if (range.collapsed) continue;
+    if (scrollNode.contains(range.startContainer) || scrollNode.contains(range.endContainer)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Owns the timeline scroll node's input listeners for as long as the node is
@@ -79,7 +99,17 @@ export function attachTimelineViewport(scrollNode: HTMLElement): TimelineViewpor
 } {
   const listeners = new Set<(navigation: TimelineNavigation) => void>();
   const followReleasedListeners = new Set<() => void>();
+  const selectionActiveListeners = new Set<(active: boolean) => void>();
   let programmaticHolds = 0;
+  let dragOrigin: { x: number; y: number } | null = null;
+  let pointerSelecting = false;
+  let selectionActive = hasActiveTimelineSelection(scrollNode);
+  const syncSelectionActive = () => {
+    const next = pointerSelecting || hasActiveTimelineSelection(scrollNode);
+    if (next === selectionActive) return;
+    selectionActive = next;
+    for (const listener of selectionActiveListeners) listener(next);
+  };
   const emit = (navigation: TimelineNavigation) => {
     for (const listener of listeners) listener(navigation);
   };
@@ -91,14 +121,36 @@ export function attachTimelineViewport(scrollNode: HTMLElement): TimelineViewpor
   const handleTouchMove = () => emit({ source: "touch" });
   // Scrollbar drags produce no wheel/touch events. The scroll node's own padding
   // also targets it, so only a press at its trailing edge counts.
-  const handlePointerDown = (event: PointerEvent) =>
-    emit({
-      source: "pointer",
-      onScrollbar:
-        event.target === scrollNode &&
-        scrollNode.getBoundingClientRect().right - event.clientX <=
-          Math.max(SCROLLBAR_HIT_PX, scrollNode.offsetWidth - scrollNode.clientWidth),
-    });
+  const handlePointerDown = (event: PointerEvent) => {
+    const onScrollbar =
+      event.target === scrollNode &&
+      scrollNode.getBoundingClientRect().right - event.clientX <=
+        Math.max(SCROLLBAR_HIT_PX, scrollNode.offsetWidth - scrollNode.clientWidth);
+    if (!onScrollbar && event.button === 0) {
+      dragOrigin = { x: event.clientX, y: event.clientY };
+    }
+    emit({ source: "pointer", onScrollbar });
+  };
+  const handlePointerMove = (event: PointerEvent) => {
+    if (dragOrigin === null || pointerSelecting) return;
+    if ((event.buttons & 1) === 0) {
+      dragOrigin = null;
+      return;
+    }
+    if (Math.hypot(event.clientX - dragOrigin.x, event.clientY - dragOrigin.y) >= SELECTION_DRAG_THRESHOLD_PX) {
+      pointerSelecting = true;
+      syncSelectionActive();
+    }
+  };
+  const handlePointerEnd = () => {
+    if (dragOrigin === null && !pointerSelecting) return;
+    dragOrigin = null;
+    pointerSelecting = false;
+    syncSelectionActive();
+  };
+  const handleSelectionChange = () => {
+    syncSelectionActive();
+  };
   // Clicking message text can leave DOM focus on body, and keyboard scrolling
   // bypasses wheel and pointer events, so scroll keys are heard app-wide.
   const handleKeyDown = (event: KeyboardEvent, consumed: boolean) => {
@@ -156,6 +208,11 @@ export function attachTimelineViewport(scrollNode: HTMLElement): TimelineViewpor
   scrollNode.addEventListener("wheel", handleWheel, { passive: true });
   scrollNode.addEventListener("touchmove", handleTouchMove, { passive: true });
   scrollNode.addEventListener("pointerdown", handlePointerDown, { passive: true });
+  window.addEventListener("pointermove", handlePointerMove, { passive: true });
+  window.addEventListener("pointerup", handlePointerEnd, { passive: true });
+  window.addEventListener("pointercancel", handlePointerEnd, { passive: true });
+  window.addEventListener("blur", handlePointerEnd);
+  document.addEventListener("selectionchange", handleSelectionChange);
   const unregisterKeyDown = registerCommands({}, { observe: handleKeyDown });
   return {
     scrollNode,
@@ -183,14 +240,25 @@ export function attachTimelineViewport(scrollNode: HTMLElement): TimelineViewpor
     resetScrollBaseline: () => {
       scrolledUp = createUpwardScrollDetector(measuredPosition());
     },
+    isSelectionActive: () => selectionActive,
+    onSelectionActiveChange: (listener) => {
+      selectionActiveListeners.add(listener);
+      return () => selectionActiveListeners.delete(listener);
+    },
     dispose: () => {
       listeners.clear();
       followReleasedListeners.clear();
+      selectionActiveListeners.clear();
       stopObservingLayout();
       scrollNode.removeEventListener("scroll", handleScroll);
       scrollNode.removeEventListener("wheel", handleWheel);
       scrollNode.removeEventListener("touchmove", handleTouchMove);
       scrollNode.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerEnd);
+      window.removeEventListener("pointercancel", handlePointerEnd);
+      window.removeEventListener("blur", handlePointerEnd);
+      document.removeEventListener("selectionchange", handleSelectionChange);
       unregisterKeyDown();
     },
   };
@@ -241,6 +309,66 @@ export type TimelineFollowEvent =
   | { readonly type: "leftEnd" };
 
 export const FOLLOWING: TimelineFollow = { mode: "following" };
+
+export function useTimelineViewportSelection(viewport: TimelineViewport | null): boolean {
+  return useSyncExternalStore(
+    (listener) => viewport?.onSelectionActiveChange?.(listener) ?? (() => {}),
+    () => viewport?.isSelectionActive?.() ?? false,
+    () => false,
+  );
+}
+
+export function shouldPreserveTimelineReadingPosition(options: {
+  readonly liveFollowEnabled: boolean;
+  readonly selectionActive: boolean;
+  readonly anchoredEndSpace: unknown;
+  readonly findActive: boolean;
+  readonly citationPositioning: boolean;
+  readonly restoringThreadPosition: boolean;
+}): boolean {
+  return (
+    (!options.liveFollowEnabled || options.selectionActive) &&
+    !options.anchoredEndSpace &&
+    !options.findActive &&
+    !options.citationPositioning &&
+    !options.restoringThreadPosition
+  );
+}
+
+export function resolveTimelineEndMaintenance<TSmooth, TInstant>(options: {
+  readonly citationPositioning: boolean;
+  readonly restoringThreadPosition: boolean;
+  readonly rememberedAtEnd: boolean | undefined;
+  readonly anchoredEndSpace: unknown;
+  readonly liveFollowEnabled: boolean;
+  readonly selectionActive: boolean;
+  readonly fullscreenAppRowId: string | null;
+  readonly disclosureToggleSettling: boolean;
+  readonly isWorking: boolean;
+  readonly syncing: boolean;
+  readonly prefersReducedMotion: unknown;
+  readonly settlingListIdentity: string | null;
+  readonly smooth: TSmooth;
+  readonly instant: TInstant;
+}): false | TSmooth | TInstant {
+  if (
+    options.citationPositioning ||
+    (options.restoringThreadPosition && options.rememberedAtEnd === false) ||
+    options.anchoredEndSpace ||
+    !options.liveFollowEnabled ||
+    options.selectionActive ||
+    options.fullscreenAppRowId !== null ||
+    options.disclosureToggleSettling
+  ) {
+    return false;
+  }
+  return options.isWorking &&
+    !options.syncing &&
+    !options.prefersReducedMotion &&
+    options.settlingListIdentity === null
+    ? options.smooth
+    : options.instant;
+}
 
 export function initialTimelineFollow(followEnd: boolean): TimelineFollow {
   return followEnd ? FOLLOWING : { mode: "released", atEnd: false };

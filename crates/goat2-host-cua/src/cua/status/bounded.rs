@@ -28,12 +28,20 @@ pub(crate) struct Deadlines {
 /// What one caller got from a [ProbeSlot].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Bounded<T> {
-    /// The probe answered.
-    Ready(T),
+    /// The probe answered, along with the conservative monotonic instant captured when the probe
+    /// started (before OS grant reads, driver shutdown, or async finalization).
+    Ready {
+        value: T,
+        sampled_at: std::time::Instant,
+    },
     /// The probe is still running; `waited` is how long it has run so far.
     Pending { waited: Duration },
-    /// The probe ran past the hard deadline (or was lost) without answering.
-    TimedOut { after: Duration },
+    /// The probe ran past the hard deadline (or was lost) without answering, carrying the
+    /// monotonic instant when that probe started.
+    TimedOut {
+        after: Duration,
+        sampled_at: std::time::Instant,
+    },
 }
 
 enum State<T> {
@@ -41,12 +49,14 @@ enum State<T> {
     Running {
         run: u64,
         started: Instant,
-        done: watch::Receiver<Option<T>>,
+        sampled_at: std::time::Instant,
+        done: watch::Receiver<Option<(std::time::Instant, T)>>,
     },
     Finished {
         run: u64,
         value: T,
         at: Instant,
+        sampled_at: std::time::Instant,
         /// True once a waiter of this run took the value: it is then not handed out again.
         delivered: bool,
     },
@@ -156,30 +166,39 @@ impl<T: Clone + Send + Sync + 'static> ProbeSlot<T> {
         Fut: Future<Output = T> + Send + 'static,
     {
         let now = Instant::now();
-        let (run, started, mut done) = {
+        let (run, started, run_sampled_at, mut done) = {
             let mut inner = self.lock();
             match &inner.state {
                 State::Finished {
                     value,
                     at,
+                    sampled_at,
                     delivered: false,
                     ..
                 } if take_late
                     && now.saturating_duration_since(*at) <= deadlines.late_result_ttl =>
                 {
                     let value = value.clone();
+                    let sampled_at = *sampled_at;
                     inner.state = State::Idle;
-                    return Bounded::Ready(value);
+                    return Bounded::Ready { value, sampled_at };
                 }
-                State::Running { run, started, done } => (*run, *started, done.clone()),
+                State::Running {
+                    run,
+                    started,
+                    sampled_at,
+                    done,
+                } => (*run, *started, *sampled_at, done.clone()),
                 State::Idle | State::Finished { .. } => {
                     let run = inner.next_run;
                     inner.next_run += 1;
                     inner.started_probes += 1;
+                    let sampled_at = std::time::Instant::now();
                     let (tx, rx) = watch::channel(None);
                     inner.state = State::Running {
                         run,
                         started: now,
+                        sampled_at,
                         done: rx.clone(),
                     };
                     let probe = start();
@@ -199,13 +218,14 @@ impl<T: Clone + Send + Sync + 'static> ProbeSlot<T> {
                                     run,
                                     value: value.clone(),
                                     at: Instant::now(),
+                                    sampled_at,
                                     delivered: false,
                                 };
                             }
                         }
-                        let _ = tx.send(Some(value));
+                        let _ = tx.send(Some((sampled_at, value)));
                     });
-                    (run, now, rx)
+                    (run, now, sampled_at, rx)
                 }
             }
         };
@@ -218,7 +238,7 @@ impl<T: Clone + Send + Sync + 'static> ProbeSlot<T> {
         })
         .await;
         match answered {
-            Ok(Some(value)) => {
+            Ok(Some((sampled_at, value))) => {
                 let mut inner = self.lock();
                 if let State::Finished {
                     run: r, delivered, ..
@@ -227,20 +247,79 @@ impl<T: Clone + Send + Sync + 'static> ProbeSlot<T> {
                 {
                     *delivered = true;
                 }
-                Bounded::Ready(value)
+                Bounded::Ready { value, sampled_at }
             }
             // The owning task ended without a result: nothing was read.
             Ok(None) => Bounded::TimedOut {
                 after: Instant::now().saturating_duration_since(started),
+                sampled_at: run_sampled_at,
             },
             Err(_) => {
                 let ran = Instant::now().saturating_duration_since(started);
                 if ran >= deadlines.hard {
-                    Bounded::TimedOut { after: ran }
+                    Bounded::TimedOut {
+                        after: ran,
+                        sampled_at: run_sampled_at,
+                    }
                 } else {
                     Bounded::Pending { waited: ran }
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn sampled_at_preserves_start_instant() {
+    use tokio::task::yield_now;
+    let (slot, gate) = (
+        ProbeSlot::<u32>::new(),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let (s, ms) = (Duration::from_secs, Duration::from_millis);
+    let mk = |soft, hard| Deadlines {
+        soft,
+        hard,
+        late_result_ttl: s(30),
+    };
+    let (dl, sh) = (mk(s(2), s(5)), mk(ms(20), ms(40)));
+    let (g1, s1, s2) = (Arc::clone(&gate), slot.clone(), slot.clone());
+    let w1 = tokio::spawn(async move {
+        s1.run(dl, dl.soft, || async move {
+            g1.notified().await;
+            42
+        })
+        .await
+    });
+    while !matches!(slot.lock().state, State::Running { .. }) {
+        yield_now().await;
+    }
+    let after = std::time::Instant::now();
+    while std::time::Instant::now() <= after {
+        yield_now().await;
+    }
+    let w2 = s2.run(dl, dl.soft, || async { 99 });
+    tokio::pin!(w2);
+    tokio::select! { biased; _ = &mut w2 => panic!(), _ = std::future::ready(()) => {} }
+    gate.notify_one();
+    let at = |r| match r {
+        Bounded::Ready {
+            value: 42,
+            sampled_at,
+        } => sampled_at,
+        _ => panic!(),
+    };
+    let (t1, t2) = (at(w1.await.unwrap()), at(w2.await));
+    assert!(t1 == t2 && t1 <= after);
+    let hung = ProbeSlot::<u32>::new();
+    let _ = hung.run(sh, Duration::ZERO, std::future::pending).await;
+    let after_hung = std::time::Instant::now();
+    while std::time::Instant::now() <= after_hung {
+        yield_now().await;
+    }
+    match hung.run_fresh(sh, sh.hard, std::future::pending).await {
+        Bounded::TimedOut { sampled_at, .. } => assert!(sampled_at <= after_hung),
+        _ => panic!(),
     }
 }

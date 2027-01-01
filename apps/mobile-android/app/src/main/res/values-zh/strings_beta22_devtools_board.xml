@@ -24,10 +24,6 @@
     <string name="b22_plan_changed_elsewhere">已在别处改为“%1$s”。</string>
     <string name="b22_plan_removed_elsewhere">已在别处移除。</string>
     <string name="b22_plan_removed_here_changed_elsewhere">你移除了此项，但它在别处被更改。</string>
-    <string name="b22_plan_discard_title">放弃更改？</string>
-    <string name="b22_plan_discard_body">计划将保持原样。</string>
-    <string name="b22_plan_discard">放弃</string>
-    <string name="b22_plan_keep_editing">继续编辑</string>
     <string name="b22_diff_more_below">显示上方更改之后的 %1$d 行</string>
     <string name="b22_diff_more_above">显示下方更改之前的 %1$d 行</string>
     <string name="b22_files_actions">文件操作</string>

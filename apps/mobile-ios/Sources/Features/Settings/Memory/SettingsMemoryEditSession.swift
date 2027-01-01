@@ -452,12 +452,7 @@ public struct SettingsMemoryEditorView: View {
                 .accessibilityLabel(GoatL10n.sourceText("Close editor"))
             }
         }
-        .alert(GoatL10n.sourceText("Discard changes?"), isPresented: $model.showingDiscardConfirm) {
-            Button(GoatL10n.sourceText("Keep editing"), role: .cancel) {}
-            Button(GoatL10n.sourceText("Discard changes"), role: .destructive) { model.discardAndClose() }
-        } message: {
-            Text(GoatL10n.sourceText("Your unsaved changes will be lost."))
-        }
+        .goatKeepsUnsavedText(model.blocksInteractiveDismiss, isBusy: model.pending, asksToDiscard: $model.showingDiscardConfirm) { model.discardAndClose() }
         .alert(GoatL10n.sourceText("Saving memory"), isPresented: $model.showingSavingAlert) {
             Button(GoatL10n.sourceText("OK"), role: .cancel) {}
         } message: {

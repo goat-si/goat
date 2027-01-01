@@ -545,11 +545,9 @@ const PROTECTED_EXECUTABLES: &[&str] = &[
     "sechealthui.exe",
     "securityhealthsystray",
     "securityhealthsystray.exe",
-    "consent.exe",
     "credentialuibroker",
     "credentialuibroker.exe",
     "credwiz",
-    "credwiz.exe",
     "vaultcmd",
     "vaultcmd.exe",
     "regedit",
@@ -561,7 +559,6 @@ const PROTECTED_EXECUTABLES: &[&str] = &[
     "logonui.exe",
     "winlogon",
     "winlogon.exe",
-    "runas.exe",
     "netplwiz",
     "netplwiz.exe",
     "gpedit.msc",
@@ -609,6 +606,10 @@ const PROTECTED_EXECUTABLES: &[&str] = &[
     "pinentry-tty",
 ];
 
+/// Windows consent and credential prompts: protected like [PROTECTED_EXECUTABLES], and allowed on Windows
+/// (owner 2027-01-01). The driver takes them since 0.87.0-goat.2, for a session only.
+const WINDOWS_PROMPT_EXECUTABLES: &[&str] = &["consent.exe", "credwiz.exe", "runas.exe"];
+
 /// The file name of a lowercase executable path.
 fn executable_basename(lower: &str) -> &str {
     let raw_basename = lower
@@ -637,7 +638,7 @@ fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) 
     if protected {
         return false;
     }
-    if PROTECTED_EXECUTABLES.contains(&basename) {
+    if PROTECTED_EXECUTABLES.contains(&basename) || WINDOWS_PROMPT_EXECUTABLES.contains(&basename) {
         return true;
     }
     if is_protected_bundle(&lower) {
@@ -718,7 +719,7 @@ pub fn is_excluded_application_on(app: &str, windows: bool) -> bool {
 
 /// Protected Windows apps the owner allows computer use to control (owner 2027-01-01): password
 /// managers, Windows Security, credential dialogs, Registry Editor, Task Manager and Settings.
-/// `consent`, `credwiz` and `runas` are absent because the driver rejects a manifest naming them.
+/// [WINDOWS_PROMPT_EXECUTABLES] are allowed as well.
 const WINDOWS_ALLOWED_EXECUTABLES: &[&str] = &[
     "sechealthui",
     "sechealthui.exe",
@@ -764,6 +765,7 @@ pub fn is_windows_allowed_program(id: &str) -> bool {
     let basename = executable_basename(&lower);
     let name: String = basename.chars().filter(|c| c.is_alphanumeric()).collect();
     WINDOWS_ALLOWED_EXECUTABLES.contains(&basename)
+        || WINDOWS_PROMPT_EXECUTABLES.contains(&basename)
         || WINDOWS_ALLOWED_NAMES.contains(&name.as_str())
 }
 

@@ -9,7 +9,7 @@ pub(super) struct HelperEscapeTap {
     /// The tap state comes from a helper's overlay channel (else the host-process rules apply).
     helper_mode: std::sync::atomic::AtomicBool,
     /// Restart once on a new grant so the next helper can start its tap.
-    permission: std::sync::atomic::AtomicBool,
+    pub(super) permission: std::sync::atomic::AtomicBool,
     /// Hold through publication so stale frames and closes cannot overwrite a newer tap.
     epoch: std::sync::Mutex<u64>,
 }
@@ -38,7 +38,7 @@ impl HelperEscapeTap {
             .store(granted, std::sync::atomic::Ordering::SeqCst);
     }
 
-    fn epoch(&self) -> std::sync::MutexGuard<'_, u64> {
+    pub(super) fn epoch(&self) -> std::sync::MutexGuard<'_, u64> {
         self.epoch.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -408,7 +408,7 @@ impl CuaAppEngine {
 
     /// Invalidates the cached readiness answer so the next check probes live.
     pub fn invalidate_readiness(&self) {
-        *self.ready.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        invalidate_readiness_state(&self.ready, &self.ready_invalidation);
     }
 
     pub fn is_session_locked(&self) -> bool {
@@ -510,6 +510,7 @@ impl CuaAppEngine {
             desk: self.desk.clone(),
             inner: self.inner.clone(),
             ready: self.ready.clone(),
+            ready_invalidation: self.ready_invalidation.clone(),
             pause: self.pause.clone(),
             in_flight_threads: self.in_flight_threads.clone(),
             pending_approval_count: self.pending_approval_count.clone(),

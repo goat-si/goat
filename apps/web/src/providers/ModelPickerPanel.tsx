@@ -9,7 +9,7 @@ import { canOpenProviders, openProviders } from "./navigation.ts";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { addedProviders, providerState, title, titleParts, iconOf } from "./view.ts";
 import { useAction, useProviderCall } from "./context.tsx";
-import { ModelPickerSetup, setupFirstLabel } from "./ModelPickerSetup.tsx";
+import { ModelPickerNotice, setupFirstLabel } from "./ModelPickerSetup.tsx";
 import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
 import { findCatalogModel, type Selection } from "./defaultSelection.ts";
 import { Button, ErrorLine, FAINT, INK, MUTED, Logo, text } from "./ui.tsx";
@@ -24,6 +24,7 @@ import {
   ProviderSourceSwitcherPill,
   modelMatchesProviderSource,
   resolveActiveProviderSource,
+  sourceDetail,
   sourceForModel,
 } from "./ProviderSourceSwitcher.tsx";
 import { NoProvidersPanel } from "./ModelPickerNoProviders.tsx";
@@ -309,7 +310,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
                   {b.need && s.key === "favorites" && (groupOf(b.entry.instanceId)?.accounts.length ?? 1) > 1 && b.rows.every((r) => r.entry === b.entry) ? (
                     <div data-needs-you-account="" style={{ ...headerStyle, paddingBottom: 2, paddingInline: 8, paddingTop: 4 }}>{title(b.entry)}</div>
                   ) : null}
-                  {b.need ? <ModelPickerSetup entry={b.entry} need={b.need} machine={machine} remote={remote} onOpen={() => leaveFor({ instanceId: b.entry.instanceId })} /> : null}
+                  <ModelPickerNotice entry={b.entry} need={b.need} machine={machine} remote={remote} inFavorites={s.key === "favorites"} onOpen={() => leaveFor({ instanceId: b.entry.instanceId })} />
                   {b.rows.length > 0 ? (
                     <div role="list" aria-label={t("providers.modelChip.sectionModels", { name: s.key === "favorites" ? [...new Set(b.rows.map((r) => title(r.entry)))].join(", ") : s.title })} style={{ display: "flex", flexDirection: "column", gap: 1 }}>
                       {b.rows.map(({ entry, model }) => {
@@ -324,7 +325,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
                         const blockedHint = lockedOut
                           ? lockedProviderReason(entry, locked)
                           : sourceUnavailable
-                            ? `${modelSource.label}: ${modelSource.status ?? t("providers.source.unavailable")}`
+                            ? `${modelSource.label}: ${sourceDetail(modelSource, t)}`
                             : blocked
                               ? setupFirstLabel(t, needsYou(entry), title(entry), machine?.name.trim() || null)
                               : rowHandoffHint

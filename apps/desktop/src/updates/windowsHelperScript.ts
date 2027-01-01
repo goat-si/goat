@@ -1,3 +1,4 @@
+import { RECOVER_ON_QUIT_PS, ROLLBACK_PS, VERIFY_RELAUNCH_PS } from "./updaterRollbackAndCancel.ts";
 import { BACKGROUND_RELAUNCH_FLAG } from "./updatePresence.ts";
 
 export const WINDOWS_DEFAULT_INSTALLER_TIMEOUT_SECONDS = 240;
@@ -27,8 +28,7 @@ export const WINDOWS_HELPER_OWNED_PROGRAMS: readonly string[] = [
  * so names such as "GOAT 2 (Nightly).exe" are bound as plain strings and never parsed as PowerShell code.
  */
 export const WINDOWS_INSTALL_HELPER_SCRIPT = String.raw`param(
-  [Parameter(Mandatory = $true)][string]$SetupPath,
-  [Parameter(Mandatory = $true)][string]$ExpectedSetupSha256,
+  [switch]$RollbackOnly, [string]$SetupPath, [string]$ExpectedSetupSha256,
   [Parameter(Mandatory = $true)][string]$WaitPids,
   [Parameter(Mandatory = $true)][string]$RegKey,
   [Parameter(Mandatory = $true)][string]$AppName,
@@ -80,31 +80,7 @@ function Get-RegisteredDir {
   return ''
 }
 
-function Start-App([string]$Path) {
-  if ($Activation -eq 'none') { return }
-  try {
-    $info = New-Object System.Diagnostics.ProcessStartInfo
-    $info.FileName = $Path
-    if ($Activation -eq 'background') { $info.Arguments = '@@BACKGROUND_RELAUNCH_FLAG@@' }
-    $info.UseShellExecute = $false
-    $info.CreateNoWindow = $true
-    $info.WorkingDirectory = [IO.Path]::GetDirectoryName($Path)
-    if ($RelaunchDataDir) { $info.EnvironmentVariables['GOAT2_DATA_DIR'] = $RelaunchDataDir }
-    $started = [System.Diagnostics.Process]::Start($info)
-    Write-Log "started $Path (pid $($started.Id))"
-  } catch {
-    Write-Log ('could not start ' + $Path + ': ' + $_.Exception.Message)
-  }
-}
-
-function Start-Previous {
-  if (Test-Path -LiteralPath $CurrentExe -PathType Leaf) { Start-App $CurrentExe; return }
-  $installed = [IO.Path]::Combine((Get-InstallDir), $ExeName)
-  if (Test-Path -LiteralPath $installed -PathType Leaf) { Start-App $installed; return }
-  Write-Log 'no installed app to start again'
-}
-
-function Open-Lock {
+${ROLLBACK_PS}function Open-Lock {
   try {
     return [IO.File]::Open($LockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
   } catch {
@@ -405,7 +381,6 @@ function Exit-IfCancelled {
   $cancel = $ReadyPath + '.cancel'
   if ([IO.File]::Exists($cancel)) {
     Dispose-Watched
-    Release-Lock
     try { [IO.File]::Delete($cancel) } catch { }
     Write-Log 'cancelled before install; keeping the running version'
     exit 0
@@ -454,17 +429,15 @@ try {
     Dispose-Watched
     Write-Log "$blocker still runs after $TimeoutSeconds s; installed app left unchanged"
     Write-Result -HelperExitCode 2 -Reason 'blocked' -Blocker $blocker
-    Release-Lock
     if (-not $appStillAlive) { Start-Previous }
     exit 2
   }
   Dispose-Watched
   Start-Sleep -Milliseconds 250
-
+${RECOVER_ON_QUIT_PS}
   if (-not (Test-Path -LiteralPath $SetupPath -PathType Leaf)) {
     Write-Log 'the verified installer is missing; installed app left unchanged'
     Write-Result -HelperExitCode 3 -Reason 'setup-missing'
-    Release-Lock
     Start-Previous
     exit 3
   }
@@ -472,7 +445,6 @@ try {
   # A person uninstalled GOAT while this helper waited for it to quit: installing now would bring it back.
   if ((Get-RegisteredDir) -eq '' -and ($registeredAtStart -ne '' -or -not (Test-Path -LiteralPath $CurrentExe -PathType Leaf))) {
     Write-Log 'GOAT was uninstalled while the update waited; nothing installed'
-    Release-Lock
     exit 0
   }
   $registered = Get-RegisteredDir
@@ -484,7 +456,6 @@ try {
   if (-not $registeredOk) {
     Write-Log "the installer would update $registered, not $runningDir; installed app left unchanged"
     Write-Result -HelperExitCode 7 -Reason 'helper-error' -Detail ('Windows lists GOAT as installed in ' + $registered + ', not in ' + $runningDir)
-    Release-Lock
     Start-Previous
     exit 7
   }
@@ -498,7 +469,6 @@ try {
     if ($setupStatus -ne 'Valid') {
       Write-Log "the installer's Authenticode signature is $setupStatus; installed app left unchanged"
       Write-Result -HelperExitCode 8 -Reason 'helper-error' -Detail ('the installer is not validly signed (' + $setupStatus + ')')
-      Release-Lock
       Start-Previous
       exit 8
     }
@@ -523,10 +493,18 @@ try {
     if ($null -ne $setupLock) { $setupLock.Dispose() }
     Write-Log 'the installer digest changed; installed app left unchanged'
     Write-Result -HelperExitCode 8 -Reason 'helper-error' -Detail 'the installer digest could not be verified'
-    Release-Lock
     Start-Previous
     exit 8
   }
+  $rollbackDir = $installDir.TrimEnd('\') + '.rollback'
+  $hasRollback = Backup-InstallForRollback $installDir $rollbackDir
+  if (-not $hasRollback) {
+    $setupLock.Dispose()
+    Write-Result -HelperExitCode 8 -Reason 'helper-error' -Detail 'could not preserve the previous app for rollback'
+    Start-Previous
+    exit 8
+  }
+  Write-Log "previous app preserved at $rollbackDir until relaunch is verified"
   Write-Log 'running the installer silently'
   $info = New-Object System.Diagnostics.ProcessStartInfo
   $info.FileName = $SetupPath
@@ -581,7 +559,6 @@ try {
     if (-not $killOk -or -not $installerExited -or $strayFound) {
       Write-Log "stalled installer pid $($installer.Id) teardown unproven (killExit=$killExit exited=$installerExited stray=$strayFound); refusing to relaunch"
       Write-Result -HelperExitCode 4 -Reason 'installer-timeout' -Detail 'installer process tree could not be stopped cleanly; reinstall manually'
-      Release-Lock
       exit 4
     }
     $mainExePath = [IO.Path]::Combine($installDir, $ExeName)
@@ -619,44 +596,46 @@ try {
       $restored = $true
       Write-Log "verified existing install at $installDir stayed intact after installer timeout"
     }
+    if (-not $restored -and -not (Test-Path -LiteralPath $installDir)) {
+      $restored = Restore-RollbackDir $rollbackDir $installDir
+    }
     if ($restored) {
+      Remove-RollbackDir $rollbackDir
       Write-Result -HelperExitCode 4 -Reason 'installer-timeout'
-      Release-Lock
       Start-Previous
     } else {
       Write-Result -HelperExitCode 4 -Reason 'installer-timeout' -Detail 'installer timed out in an indeterminate state; reinstall manually'
-      Release-Lock
     }
     exit 4
   }
   $code = $installer.ExitCode
   if ($code -ne 0) {
-    Write-Log "the installer failed with exit code $code; the previous version stays installed"
+    Write-Log "the installer failed with exit code $code"
     Write-Result -HelperExitCode 5 -Reason 'installer' -Dir $installDir -InstallerExitCode $code
-    Release-Lock
     # 11: another setup or uninstall of this channel runs or just finished. Starting GOAT would hold the files it works on.
-    if ($code -ne 11) { Start-Previous }
+    if ($code -ne 11) {
+      if (-not (Test-Path -LiteralPath ([IO.Path]::Combine($installDir, $ExeName)) -PathType Leaf) -and
+          -not (Restore-RollbackDir $rollbackDir $installDir)) { exit 5 }
+      Start-Previous
+    }
     exit 5
   }
   $installedExe = [IO.Path]::Combine((Get-InstallDir), $ExeName)
   if (-not (Test-Path -LiteralPath $installedExe -PathType Leaf)) {
     Write-Log "the installer finished but $installedExe is missing"
     Write-Result -HelperExitCode 6 -Reason 'installed-missing'
-    Release-Lock
-    Start-Previous
+    if (Restore-RollbackDir $rollbackDir $installDir) { Start-Previous }
     exit 6
   }
   Write-Log 'update installed; starting the new version'
-  Release-Lock
-  Start-App $installedExe
-  exit 0
-} catch {
+${VERIFY_RELAUNCH_PS}} catch {
   Dispose-Watched
   Write-Log ('update helper failed: ' + $_.Exception.Message)
   Write-Result -HelperExitCode 9 -Reason 'helper-error' -Detail $_.Exception.Message
-  Release-Lock
-  Start-Previous
+  if (-not $RollbackOnly) { Start-Previous }
   exit 9
+} finally {
+  Release-Lock
 }
 `.replace("@@BACKGROUND_RELAUNCH_FLAG@@", BACKGROUND_RELAUNCH_FLAG)
   .replace("@@OWNED_PROGRAMS@@", () => WINDOWS_HELPER_OWNED_PROGRAMS.map((rel) => "'" + rel + "'").join(", "));

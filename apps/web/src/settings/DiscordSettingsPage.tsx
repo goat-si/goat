@@ -32,6 +32,7 @@ import {
   inputStyle,
   rowBetween,
   rowCenter,
+  unsavedDraftAttr,
 } from "./slackSettingsStyles.ts";
 
 /** Least-privilege Discord bot permissions: View Channels, Send Messages, Send in Threads, Read History, Attach Files. */
@@ -205,8 +206,7 @@ export function DiscordSettingsPage({
 
   return (
     <div
-      data-settings-page="discord"
-      data-channel-settings-surface=""
+      data-settings-page="discord" data-channel-settings-surface="" data-settings-unsaved-draft={unsavedDraftAttr(botToken.trim().length > 0)}
       style={{
         display: "flex",
         flex: "1 1 0%",

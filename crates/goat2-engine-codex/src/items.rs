@@ -89,6 +89,19 @@ pub const MAX_SUMMARY_ENTRIES: usize = 50;
 /// Limit summaries to one nonempty line of [SUMMARY_MAX_CHARS] characters including the truncation
 /// ellipsis. The locator preserves access to full detail.
 pub fn summary_line(text: &str) -> String {
+    if text.contains("acp-mcp-call") {
+        let mut command = text.to_owned();
+        if goat2_contracts::redact_vault_call_text(&mut command) {
+            return command;
+        }
+    }
+    let clean = goat2_secret_redaction::live::redact_prefix(
+        text,
+        goat2_secret_redaction::replacement().as_bytes(),
+        true,
+    )
+    .0;
+    let text = clean.as_deref().unwrap_or(text);
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
     let Some(first) = lines.next() else {
         return String::new();
@@ -203,6 +216,9 @@ fn goat_call_target(server: &str, tool: &str, arguments: &Value) -> Value {
         server,
         crate::protocol::client::GOAT_MCP_SERVER | crate::protocol::client::GOAT_DIRECT_MCP_SERVER
     );
+    if goat2_contracts::is_vault_call(Some(tool), arguments) {
+        return Value::from(goat2_contracts::VAULT_STORE_REDACTED);
+    }
     if !is_goat_server || tool != "goat_call" {
         return Value::Null;
     }
@@ -288,6 +304,7 @@ pub fn read_item(
         }
         _ => {}
     }
+    projected.redact_screen_tool();
     Some(projected)
 }
 
@@ -521,7 +538,7 @@ fn project(item: &ThreadItem, ctx: &ItemContext<'_>, completed: bool) -> Option<
         ThreadItem::DynamicToolCall {
             tool,
             namespace,
-            arguments: _,
+            arguments,
             status: s,
             success,
             content_items,
@@ -544,7 +561,12 @@ fn project(item: &ThreadItem, ctx: &ItemContext<'_>, completed: bool) -> Option<
             } else {
                 (None, None)
             };
-            tool_call(name, Value::Null, None, output, meta, completed)
+            let input = if goat2_contracts::is_vault_call(Some(tool), arguments) {
+                Value::from(goat2_contracts::VAULT_STORE_REDACTED)
+            } else {
+                Value::Null
+            };
+            tool_call(name, input, None, output, meta, completed)
         }
         ThreadItem::ImageView { path, .. } if completed => {
             // The viewed path is the call's one-line summary.

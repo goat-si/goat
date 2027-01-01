@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio Only the binary test exercises oversized replies across both pipes and idle reclaim.
 //! lazy-stdio end to end: the real binary (proxy and reaper) in front of a fake stdio MCP server
 //! (tests/fixtures/fake_mcp_server.py). Every deadline is armed only after the server proved it started (its pid
 //! file or an answered call), per AGENTS.md "Tests with a fake child and a short deadline".
@@ -63,6 +64,10 @@ fn start_timeout_ms(extra: &[(&str, &str)]) -> &'static str {
 }
 
 fn spawn_with(dir: &Path, opts: Opts<'_>, extra: &[(&str, &str)]) -> Session {
+    spawn_server(dir, opts, extra, FAKE)
+}
+
+fn spawn_server(dir: &Path, opts: Opts<'_>, extra: &[(&str, &str)], script: &str) -> Session {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_goat2-acp-mcp-bridge"));
     cmd.arg("lazy-stdio")
         .arg("--idle-ms")
@@ -78,7 +83,7 @@ fn spawn_with(dir: &Path, opts: Opts<'_>, extra: &[(&str, &str)]) -> Session {
         .args(extra.contains(&SHORT_LISTS).then_some("--short-lists"))
         .arg("--")
         .arg("python3")
-        .arg(FAKE)
+        .arg(script)
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("FAKE_MCP_DIR", dir)
@@ -119,6 +124,16 @@ impl Session {
         line.push(b'\n');
         let stdin = self.stdin.as_mut().expect("stdin open");
         stdin.write_all(&line).await.unwrap();
+        stdin.flush().await.unwrap();
+    }
+
+    async fn oversized(&mut self, fields: &str) {
+        let line = format!(
+            "{{\"jsonrpc\":\"2.0\",{fields}:{{\"blob\":\"{}\"}}}}\n",
+            "x".repeat(16 * 1024 * 1024 + 1024)
+        );
+        let stdin = self.stdin.as_mut().unwrap();
+        stdin.write_all(line.as_bytes()).await.unwrap();
         stdin.flush().await.unwrap();
     }
 
@@ -878,4 +893,104 @@ async fn a_tool_with_an_impossible_schema_is_left_out_and_the_others_work() {
         assert_eq!(broken["error"]["data"]["reason"], "tool_quarantined");
         s.close().await;
     }
+}
+
+async fn oversized_session(dir: &Path, idle_ms: u64) -> (Session, i32) {
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/oversized_mcp_server.py"
+    );
+    let cache = dir.join("server.json");
+    let mut s = spawn_server(dir, Opts::new(idle_ms, &cache), &[], script);
+    s.handshake().await;
+    (s, read_pid(dir, "pid"))
+}
+
+#[tokio::test]
+async fn oversized_unrecoverable_client_request_and_response_close_the_session() {
+    for response in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, pid) = oversized_session(dir.path(), 60_000).await;
+        if response {
+            let params = json!({"name":"ask_big_reply","arguments":{"long":true}});
+            s.send(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":params}))
+                .await;
+            let ask = s.next_matching(|m| m["method"] == "roots/list").await;
+            assert!(ask["id"].to_string().len() > 1024);
+            s.oversized(&format!(r#""id":{},"result""#, ask["id"]))
+                .await;
+        } else {
+            let id = "x".repeat(1025);
+            s.oversized(&format!(r#""id":"{id}","method":"ping","params""#))
+                .await;
+        }
+        let status = timeout(WAIT, s.child.wait()).await.unwrap().unwrap();
+        assert_eq!(status.code(), Some(1));
+        wait_gone(pid, "server after unidentifiable client frame").await;
+    }
+}
+
+#[tokio::test]
+async fn oversized_child_frames_with_long_ids_fail_the_waiting_call() {
+    for (tool, id) in [
+        ("ask_big_reply", json!(1)),
+        ("huge_id_first", json!("x".repeat(1025))),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, pid) = oversized_session(dir.path(), 60_000).await;
+        let params = json!({"name":tool,"arguments":{"huge":true}});
+        s.send(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":params}))
+            .await;
+        assert_eq!(s.response(id).await["error"]["code"], -32603);
+        wait_gone(pid, "server after unidentifiable child frame").await;
+        s.close().await;
+    }
+}
+
+#[tokio::test]
+async fn oversized_child_and_client_lines_do_not_wedge_inflight_or_idle_reclaim() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut s, pid) = oversized_session(dir.path(), 300).await;
+    s.request(1, "tools/list", json!({})).await;
+
+    let huge1 = s.call(10, "huge_id_first", json!({})).await;
+    assert_eq!(huge1["error"]["code"], -32603, "{huge1}");
+    let message = huge1["error"]["message"].as_str().unwrap();
+    assert!(message.contains("16 MiB"), "{huge1}");
+
+    let huge2 = s.call(11, "huge_id_last", json!({})).await;
+    assert_eq!(huge2["error"]["code"], -32603, "{huge2}");
+
+    // Server was not wedged or killed by identifiable oversized responses.
+    let ok = s.call(12, "echo", json!({})).await;
+    assert_eq!(text_of(&ok), format!("pid {pid}"));
+
+    // Oversized client request gets an immediate -32600 error with its matching id.
+    s.oversized(r#""\u0069d":13,"meth\u006fd":"tools/call","params""#)
+        .await;
+    let client_too_big = s.response(json!(13)).await;
+    assert_eq!(client_too_big["error"]["code"], -32600, "{client_too_big}");
+
+    // Oversized client response to a server-to-client request clears server_pending and notifies server.
+    s.send(json!({"jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": {"name": "ask_big_reply", "arguments": {}}}))
+        .await;
+    let ask = s.next_matching(|m| m["method"] == "roots/list").await;
+    let ask_id = ask["id"].as_str().expect("rewritten server id");
+    s.oversized(r#""meth\u006fd":"notifications/message","params""#)
+        .await;
+    s.oversized(&format!(r#""i\u0064":{},"result""#, json!(ask_id)))
+        .await;
+    let ask_done = s.response(json!(14)).await;
+    assert_eq!(text_of(&ask_done), "client_err", "{ask_done}");
+
+    assert!(s.seen.is_empty(), "unexpected reply to notification");
+    wait_gone(pid, "idle server after oversized messages").await;
+
+    // A batch has no single recoverable id.
+    let batch_err = s.call(20, "huge_batch", json!({})).await;
+    assert_eq!(batch_err["error"]["code"], -32603, "{batch_err}");
+    let pid2 = read_pid(dir.path(), "pid");
+    wait_gone(pid2, "server stopped after unidentifiable oversized line").await;
+
+    s.close().await;
 }

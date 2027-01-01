@@ -377,7 +377,7 @@ export declare const V1PullRequestsScreen: ComponentType<{
 /** Settings › Storage (Neon W8): v1 storage sections + mounted P5-U2 disk usage, worktree rules, and cleanup preview. */
 export declare const StorageSettingsScreen: ComponentType<{
   readonly diskUsageSection?: ReactNode;
-  readonly renderWorktreeSection?: (leadingRow: ReactNode) => ReactNode;
+  readonly renderWorktreeSection?: (leadingRow: ReactNode, isRemoteScope: boolean) => ReactNode;
   readonly previewPanel?: ReactNode;
 }>;
 /** Worktree cleanup adapter for the lifted v1 notice and storage panel. */

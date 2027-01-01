@@ -46,14 +46,16 @@ Launching a package id without its `!App` part opened File Explorer.
 
 ## Still refused on Windows
 
-- `consent.exe`, `credwiz.exe` and `runas.exe`: the pinned driver 0.87.0-goat.1 answers `hard_denied_app` to a manifest
-  that names one of them and does not start, so admitting one would stop computer use for every app.
 - The lock screen, `mmc.exe`, Control Panel and other admin tools the owner did not name.
 - Any window that runs as administrator: binding it answers `elevated_window_restricted`.
 
+`consent.exe`, `credwiz.exe` and `runas.exe` were refused here with driver 0.87.0-goat.1, which does not start with a
+manifest that names one of them. Since 0.87.0-goat.2 (#8303) they are allowed on Windows. They stay sensitive, so their
+notifications, recordings and window metadata remain hidden.
+
 ## Evidence
 
-- `cargo test -p goat2-host-cua` on Windows with a private temporary folder, after merging Batch #25: 668 passed, 3 failed,
+- `cargo test -p goat2-host-cua` on Windows with a private temporary folder, after merging Batch #26: 674 passed, 3 failed,
   6 ignored. The same 3 fail on base `aee688e6c9`: two in `open_file` and `a_disk_image_path_is_refused_before_launch`.
 - `cargo clippy -p goat2-host-cua --all-targets -- -D warnings`, `cargo fmt --check`, `cargo check -p goat2-host --tests`,
   `check-discipline` and `check-ratchets` pass.
@@ -91,8 +93,8 @@ Independent review:
 
 ## Known limits
 
-- A key sent to Calculator in the background does not arrive. The driver reports it as unverified and advises foreground
-  delivery. Clicks arrive.
+- With driver 0.87.0-goat.1 a key sent to Calculator in the background did not arrive. 0.87.0-goat.2 changes that route.
+  The pull request holds the live result.
 
 ## NOT RUN
 

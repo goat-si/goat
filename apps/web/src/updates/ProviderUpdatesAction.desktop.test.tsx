@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// discipline-allow: test-bloat-ratio exercises UpdateButton.tsx and ProviderUpdatesTrigger.tsx across stem boundaries
 import { act, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -225,23 +226,24 @@ describe("desktop update rail", () => {
       const { container } = mountWithHost(<ProviderUpdatesAction variant="sidebar" />);
       await flushMicrotasks();
       await act(async () => { container.querySelector<HTMLButtonElement>('[data-fleet-update-trigger="sidebar"]')?.click(); });
-      const button = document.querySelector<HTMLButtonElement>("[data-fleet-update-apply]");
-      expect(button?.textContent).toBe("Restart to update");
+      const button = document.querySelector<HTMLButtonElement>("[data-update-ready-restart]");
+      expect(button?.textContent).toBe("Restart now");
       await act(async () => { button?.click(); });
-      expect(installUpdate).toHaveBeenCalledOnce();
+      expect(installUpdate).not.toHaveBeenCalled();
     } finally { delete window.goat2Desktop; }
   });
-  it("restarts a verified staged update directly from the sidebar", async () => {
+  it("asks before restarting a staged update even when the host is offline", async () => {
     const state = { enabled: true, status: "ready", preStaged: true, currentVersion: "1.0.0", stagedVersion: "1.2.0", pendingRestartReason: null, errorContext: null };
     const installUpdate = vi.fn().mockResolvedValue({ state });
     Object.defineProperty(window, "goat2Desktop", { configurable: true, value: { getUpdateState: async () => state, onUpdateState: () => () => {}, checkForUpdate: vi.fn(), installUpdate } });
     try {
-      const { container } = mountWithHost(<ProviderUpdatesAction variant="sidebar" />);
+      const { container } = mountWithHost(<ProviderUpdatesAction variant="sidebar" />, { open: false });
       await flushMicrotasks();
       const trigger = container.querySelector<HTMLButtonElement>('[data-fleet-update-trigger="sidebar"]');
       expect(trigger?.getAttribute("aria-label")).toBe("Restart to update");
       await act(async () => { trigger?.click(); });
-      expect(installUpdate).toHaveBeenCalledOnce();
+      expect(installUpdate).not.toHaveBeenCalled();
+      expect(document.querySelector("[data-update-ready-restart]")?.textContent).toBe("Restart now");
       expect(document.querySelector('[data-fleet-row="local:desktop"]')).toBeNull();
     } finally { delete window.goat2Desktop; }
   });
@@ -314,6 +316,85 @@ describe("desktop update rail", () => {
       const app = document.querySelector('[data-fleet-row="local:desktop"]');
       expect(app?.textContent).toContain("Up to date");
       expect(app?.querySelector("button")).toBeNull();
+    } finally { delete window.goat2Desktop; }
+  });
+  it("offers a guarded restart only for an explicit, current ready menu result", async () => {
+    const state = { enabled: true, status: "available", currentVersion: "1.0.0", availableVersion: "1.1.0", epoch: "app", seq: 1 };
+    vi.useFakeTimers({ toFake: ["Date", "requestAnimationFrame", "cancelAnimationFrame"] });
+    const checkForUpdate = vi.fn(), installUpdate = vi.fn(), acknowledge = vi.fn(async (_stage: string) => true);
+    const downloadUpdate = vi.fn(async () => ({ completed: false, state: { message: "Read only" } }));
+    let menu: ((result: import("../env.d.ts").UpdateMenuResult) => void) | undefined;
+    let push!: (state: object) => void;
+    Object.defineProperty(window, "goat2Desktop", { configurable: true, value: {
+      getUpdateState: async () => state, onUpdateState: (f: typeof push) => { push = f; return () => {}; },
+      checkForUpdate, installUpdate, downloadUpdate, onUpdateMenu: (f: typeof menu) => { menu = f; return () => { menu = undefined; }; },
+    } });
+    try {
+      const { container } = mountWithHost(<ProviderUpdatesAction variant="sidebar" />);
+      await flushMicrotasks();
+      const result = () => document.querySelector("[data-update-menu-popover]");
+      const message = { deadline: Date.now() + 2000, title: "Check failed", message: "Latest check failed", detail: "Network unavailable", warning: true, acknowledge };
+      await act(async () => menu?.({ ...message, title: "Update available", message: "Version 1.1.0", warning: false, detail: "Running 1.0.0", download: { epoch: "app", seq: 1 } }));
+      result()!.querySelector("h2")!.checkVisibility = () => true;
+      await act(async () => [...document.querySelectorAll("button")].find(b => b.textContent === "Download")?.click());
+      expect(downloadUpdate).toHaveBeenCalledOnce();
+      expect(acknowledge.mock.calls).toEqual([["claim"], ["shown"]]);
+      expect(result()?.textContent).toContain("Read only");
+      acknowledge.mockClear();
+      await act(async () => menu?.(message));
+      expect(result()?.textContent).toContain("Network unavailable");
+      const title = result()!.querySelector("h2")!;
+      const frame = () => act(() => { vi.advanceTimersToNextFrame(); });
+      for (const visible of [false, true]) {
+        title.checkVisibility = options => visible && !!options?.opacityProperty;
+        frame();
+        expect(acknowledge.mock.calls).toEqual([["claim"]]);
+      }
+      frame();
+      expect(acknowledge.mock.calls).toEqual([["claim"], ["shown"]]);
+      let seq = 1;
+      for (const patch of [{}, { installPolicy: "paused" }, { pendingRestartReason: "running-work" },
+        { hostCore: { busyThreads: 2 } }, { errorContext: "install", message: "failed" }]) {
+        act(() => push({ ...state, status: "ready", stagedVersion: "1.1.0", seq: ++seq, ...patch }));
+        expect(result()?.textContent).toContain("Latest check failed");
+        expect(document.querySelector("[data-update-ready-restart], [data-fleet-update-dialog]")).toBeNull();
+      }
+      await act(async () => result()?.querySelector("button")?.click());
+      frame();
+      expect(document.activeElement).toBe(container.querySelector("[data-fleet-update-trigger]"));
+      act(() => push({ ...state, status: "ready", seq: ++seq, stagedVersion: "1.1.0" }));
+      expect(document.querySelector("[data-update-ready-popover]")).toBeNull();
+      await act(async () => menu?.({ ...message, acknowledge: async () => false }));
+      expect(result()).toBeNull();
+      expect(checkForUpdate).not.toHaveBeenCalled();
+      const restart = () => document.querySelector<HTMLButtonElement>("[data-update-ready-restart]");
+      const ready = { epoch: "app", seq, version: "1.1.0" };
+      const offer = { ...message, title: "Update ready", warning: false };
+      await act(async () => menu?.({ ...offer, ready: { ...ready, version: "old" } }));
+      expect(restart()).toBeNull();
+      await act(async () => menu?.({ ...offer, ready }));
+      expect(restart()?.textContent).toBe("Restart now");
+      expect(document.querySelector("[data-update-ready-popover]")?.textContent).toContain("Later");
+      act(() => { vi.advanceTimersByTime(600); restart()?.click(); });
+      expect(installUpdate).not.toHaveBeenCalled();
+      const show = async () => {
+        document.querySelector<HTMLElement>("[data-update-ready-popover] h2")!.checkVisibility = () => true;
+        frame(); frame();
+        await flushMicrotasks();
+      };
+      await show();
+      act(() => { vi.advanceTimersByTime(499); restart()?.click(); });
+      expect(installUpdate).not.toHaveBeenCalled();
+      act(() => push({ ...state, status: "ready", seq: ++seq, stagedVersion: "1.1.0" }));
+      expect(restart()).toBeNull();
+      const expectedReady = { ...ready, seq };
+      await act(async () => menu?.({ ...offer, ready: expectedReady }));
+      await show();
+      installUpdate.mockResolvedValue({ accepted: false, state: { message: "Stopped" } });
+      await act(async () => { vi.advanceTimersByTime(500); restart()?.click(); });
+      expect(installUpdate).toHaveBeenCalledExactlyOnceWith({ expectedReady });
+      expect(result()?.textContent).toContain("Stopped");
+      act(() => push({ ...state, seq: ++seq, status: "up-to-date" }));
     } finally { delete window.goat2Desktop; }
   });
   it("keeps the desktop rail update control visible when the fleet count falls to zero", async () => {

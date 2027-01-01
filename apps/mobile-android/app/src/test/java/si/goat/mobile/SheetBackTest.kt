@@ -16,6 +16,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -36,6 +37,13 @@ import si.goat.mobile.features.threads.board.BoardWriteResult
 import si.goat.mobile.features.threads.board.ThreadBoardClient
 import si.goat.mobile.features.threads.board.ThreadBoardSheet
 import si.goat.mobile.features.threads.board.ThreadBoardViewModel
+import si.goat.mobile.navigation.GoatDeepLink
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.LocalUnsavedForms
+import si.goat.mobile.navigation.WorkspaceTab
+import si.goat.mobile.navigation.open
 
 /** System Back asks before edits of a board plan are lost, and keeps an approval open while it is being signed. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -87,15 +95,26 @@ class SheetBackTest {
     @Test
     fun backInAnEditedBoardPlanAsksAndKeepsTheBoard() {
         val board = board()
-        val ui = overAPage { ThreadBoardSheet(board, onDismiss = { closed += 1 }) }
+        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry(), onUnregisteredRoute = {})
+        val ui = overAPage {
+            CompositionLocalProvider(LocalUnsavedForms provides navigator) { ThreadBoardSheet(board, onDismiss = { closed += 1 }) }
+        }
         board.openPlanEditor()
         ui.settle()
         ui.type("Goal title", "Ship it")
         ui.pressBack()
-        assertTrue("Back asks: ${ui.texts()}", ui.has("Discard your changes?"))
+        assertTrue("Back asks: ${ui.texts()}", ui.has("Discard changes?"))
         ui.click("Keep editing")
         assertEquals("Ship it", board.planEditor.value?.state?.value?.goalTitle)
         assertEquals(0, closed)
+
+        assertTrue(navigator.open(GoatDeepLink.Tab(WorkspaceTab.INBOX)))
+        repeat(4) { ui.settle() }
+        assertTrue("a link asks: ${ui.texts()}", ui.has("Discard changes?"))
+        assertEquals("Ship it", board.planEditor.value?.state?.value?.goalTitle)
+        ui.click("Discard")
+        assertNull(board.planEditor.value)
+        assertEquals(WorkspaceTab.INBOX, navigator.state.selectedTab)
     }
 
     private fun approval(phase: QrApprovalPhase) = overAPage {

@@ -52,6 +52,7 @@ import {
   setFilesBrowseRoot,
   stripSelectedPathForRoot,
   useFilesBrowseRoot,
+  usePersistedFilesSurfaceSelection,
 } from "./filesBrowseRoot";
 import { createWorkspaceFolder, registerFilesThread, setGoat2FilesClient, useWorkspaceMutationRevision } from "./hostFiles";
 import { ChatMarkdownVisualScopeContext } from "../components/chat/chatMarkdownVisualScope";
@@ -231,29 +232,20 @@ export function V1FilesSurface({
   const treeAsideRef = useRef<HTMLElement | null>(null);
   const [narrow, setNarrow] = useState(false);
   const [choice, setChoice] = useState(() => readChoice(surfaceId));
-  const [selected, setSelected] = useState<{
-    path: string;
-    line: number | null;
-    revealId: number;
-    folderTrail?: string;
-  } | null>(() =>
-    initialPath ? { path: initialPath, line: initialLine ?? null, revealId: initialRevealId ?? 1 } : null,
-  );
+  const { selected, updateSelected } = usePersistedFilesSurfaceSelection({
+    client,
+    rootScopeKey,
+    initialPath,
+    initialLine,
+    initialRevealId,
+    isCustomRoot,
+    activeRoot,
+    subRel,
+  });
   const [choiceSurfaceId, setChoiceSurfaceId] = useState(surfaceId);
   if (choiceSurfaceId !== surfaceId) {
     setChoiceSurfaceId(surfaceId);
     setChoice(readChoice(surfaceId));
-  }
-  // A Markdown file link opens this tab on a file and line (Wave 2C); each new link click bumps initialRevealId.
-  const [revealSource, setRevealSource] = useState({ path: initialPath, line: initialLine, revealId: initialRevealId });
-  if (revealSource.path !== initialPath || revealSource.line !== initialLine || revealSource.revealId !== initialRevealId) {
-    setRevealSource({ path: initialPath, line: initialLine, revealId: initialRevealId });
-    if (initialPath) {
-      setSelected({ path: initialPath, line: initialLine ?? null, revealId: initialRevealId ?? 1 });
-      if (isCustomRoot && !isHostFilePath(initialPath) && !isPathInsideBrowseRoot(initialPath, activeRoot, subRel)) {
-        queueMicrotask(() => setFilesBrowseRoot(rootScopeKey, null));
-      }
-    }
   }
   const treeOpen = choice === null ? !narrow : choice === "open";
   // The tree toggle is the last control of the Files header row (owner 2026-12-07): in the tree's header while the
@@ -316,11 +308,11 @@ export function V1FilesSurface({
   const projectName = activeRootName;
   const handleSelectBrowseRoot = (nextRoot: string) => {
     setFilesBrowseRoot(rootScopeKey, browsePathsEqual(nextRoot, cwd) ? null : nextRoot);
-    setSelected(null);
+    updateSelected(null);
   };
   const handleResetBrowseRoot = () => {
     setFilesBrowseRoot(rootScopeKey, null);
-    setSelected(null);
+    updateSelected(null);
   };
   const treeToggle = (
     <Button
@@ -350,7 +342,7 @@ export function V1FilesSurface({
       subRel && insideSub
         ? (joinSubdirRelativePath(subRel, insideSub) ?? path)
         : path;
-    setSelected((previous) => ({
+    updateSelected((previous) => ({
       path: nextPath,
       line: null,
       revealId: (previous?.revealId ?? 0) + 1,
@@ -358,7 +350,7 @@ export function V1FilesSurface({
   };
   // v1 FilePreviewPanel breadcrumbs: a folder opens as a listing, keeping the trail back to the file it came from.
   const navigateFolder = (path: string, folderTrail: string) =>
-    setSelected((previous) => ({
+    updateSelected((previous) => ({
       path,
       line: null,
       revealId: (previous?.revealId ?? 0) + 1,

@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+// discipline-allow: test-bloat-ratio exercises UpdateButton.tsx and updates/RestartCoordinators.tsx across directories
+import { UpdateButton } from "../updates/UpdateButton.tsx";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -6,12 +8,11 @@ import type { DesktopUpdateRestartPhase, DesktopUpdateState, Goat2DesktopBridge,
 import { ConfirmUpdateWorkspace, resetConfirmUpdateWorkspaceForTests } from "./ConfirmUpdateWorkspace.tsx";
 import { createDesktopUpdatesStore, describeDesktopUpdateStatus } from "./desktopUpdates.ts";
 import {
+  DesktopRestartCoordinator,
   RestartActiveWorkDialog,
   RestartProgressOverlay,
-  UpdateReadyBanner,
   UpdateRecoveryBanner,
-} from "./RestartCoordinators.tsx";
-import { DesktopRestartCoordinator } from "../updates/RestartCoordinators.tsx";
+} from "../updates/RestartCoordinators.tsx";
 
 beforeAll(() => DesktopRestartCoordinator.preload());
 
@@ -57,6 +58,7 @@ afterEach(() => {
   }
   resetConfirmUpdateWorkspaceForTests();
   delete (window as { goat2Desktop?: unknown }).goat2Desktop;
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -127,6 +129,7 @@ async function progressOverlay(initial: () => DesktopUpdateState, now: () => num
 
 describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
   it("restarts the guard when a new version appears and hides for paused or deferred updates", async () => {
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
     let now = 1000;
     let push: ((state: DesktopUpdateState) => void) | undefined;
     const install = vi.fn(async () => ({ accepted: true, completed: false, state: makeState() }));
@@ -139,19 +142,25 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
       installUpdate: install,
     }));
     await store.refresh();
-    const view = mount(<UpdateReadyBanner store={store} nowMs={() => now} />);
+    const view = mount(<UpdateButton store={store} nowMs={() => now} />);
+    const open = () => act(() => view.container.querySelector<HTMLButtonElement>("[data-fleet-update-trigger]")!.click());
+    open();
     now += 1000;
     act(() => push?.(makeState({ seq: 2, stagedVersion: "3", downloadedVersion: "3", availableVersion: "3" })));
+    expect(document.querySelector("[data-update-ready-restart]")).toBeNull();
+    open();
+    document.querySelector<HTMLElement>("[data-update-ready-popover] h2")!.checkVisibility = () => true;
+    act(() => { vi.advanceTimersToNextFrame(); vi.advanceTimersToNextFrame(); });
     now += 499;
-    act(() => view.container.querySelector<HTMLButtonElement>("[data-update-ready-restart]")?.click());
+    act(() => document.querySelector<HTMLButtonElement>("[data-update-ready-restart]")?.click());
     expect(install).not.toHaveBeenCalled();
     now++;
-    act(() => view.container.querySelector<HTMLButtonElement>("[data-update-ready-restart]")?.click());
+    act(() => document.querySelector<HTMLButtonElement>("[data-update-ready-restart]")?.click());
     expect(install).toHaveBeenCalledTimes(1);
     act(() => push?.(makeState({ seq: 3, installPolicy: "paused" })));
-    expect(view.container.querySelector("[data-update-ready-restart]")).toBeNull();
+    expect(view.container.querySelector("[data-fleet-update-trigger]")).toBeNull();
     act(() => push?.(makeState({ seq: 4, pendingRestartReason: "running-work" })));
-    expect(view.container.querySelector("[data-update-ready-restart]")).toBeNull();
+    expect(view.container.querySelector("[data-fleet-update-trigger]")).toBeNull();
     view.unmount();
     unsub();
   });
@@ -162,13 +171,14 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
       onUpdateState: () => () => {},
     }));
     await store.refresh();
-    const view = mount(<><UpdateRecoveryBanner store={store} /><UpdateReadyBanner store={store} /></>);
+    const view = mount(<><UpdateRecoveryBanner store={store} /><UpdateButton store={store} /></>);
     act(() => view.container.querySelector<HTMLButtonElement>("[data-recovery-dismiss]")?.click());
-    expect(view.container.querySelector("[data-update-ready-restart]")).toBeNull();
+    expect(view.container.querySelector("[data-fleet-update-trigger]")).toBeNull();
     view.unmount();
     unsub();
   });
-  it("shows a ready update and guards restart at 499ms, allowing it at 500ms", async () => {
+  it("opens only on press, dismisses with Escape and guards restart for 500ms on every open", async () => {
+    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame"] });
     let now = 1000;
     const install = vi.fn(async () => ({ accepted: true, completed: false, state: makeState() }));
     const { store, unsub } = subscribedStore(() => ({
@@ -177,9 +187,25 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
       installUpdate: install,
     }));
     await store.refresh();
-    const view = mount(<UpdateReadyBanner store={store} nowMs={() => now} />);
-    const button = view.container.querySelector<HTMLButtonElement>('[data-update-ready-restart]');
+    const view = mount(<UpdateButton store={store} nowMs={() => now} />);
+    const trigger = view.container.querySelector<HTMLButtonElement>("[data-fleet-update-trigger]")!;
+    await act(async () => trigger.focus());
+    expect(document.querySelector("[data-update-ready-restart]")).toBeNull();
+    await act(async () => trigger.click());
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(trigger.closest("[inert]")).toBeNull();
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    await act(async () => {
+      document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(trigger);
+    now += 1000;
+    await act(async () => trigger.click());
+    const button = document.querySelector<HTMLButtonElement>("[data-update-ready-restart]");
     expect(button).not.toBeNull();
+    document.querySelector<HTMLElement>("[data-update-ready-popover] h2")!.checkVisibility = () => true;
+    act(() => { vi.advanceTimersToNextFrame(); vi.advanceTimersToNextFrame(); });
     now += 499;
     act(() => button?.click());
     expect(install).not.toHaveBeenCalled();
@@ -303,7 +329,7 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
       const { installSpy, mounted } = await confirming({ uiOnlyAvailable: true });
       const target = mode === "cancel" ? document.querySelector<HTMLButtonElement>("[data-restart-confirm-cancel]") : answerRow(mode);
       await act(async () => { target?.click(); });
-      expect(installSpy).toHaveBeenCalledExactlyOnceWith({ mode });
+      expect(installSpy).toHaveBeenCalledExactlyOnceWith({ mode, attemptId: "a1" });
       mounted.unmount();
     });
   }
@@ -377,8 +403,7 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
     mounted.unmount();
   });
 
-  it("ConfirmUpdateWorkspace emits one-time 'Updated to vX.Y.Z' toast with What's changed action", async () => {
-    const notifyApplied = vi.fn();
+  it("opens changes once from the update dot after workspace confirmation", async () => {
     const onOpenAbout = vi.fn();
     (window as { goat2Desktop?: Partial<Goat2DesktopBridge> }).goat2Desktop = {
       confirmUpdateWorkspace: async () => ({
@@ -386,18 +411,15 @@ describe("Slice U1 — Frontier Restart UX & Store Convergence", () => {
         appliedUpdate: { fromVersion: "2.0.0", targetVersion: "2.1.0", releaseNotes: [] },
       }),
     };
-    const mounted = mount(
-      <ConfirmUpdateWorkspace onOpenAboutUpdates={onOpenAbout} notifyApplied={notifyApplied} />,
-    );
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(notifyApplied).toHaveBeenCalledTimes(1);
-    expect(notifyApplied).toHaveBeenCalledWith(
-      { fromVersion: "2.0.0", targetVersion: "2.1.0", releaseNotes: [] },
-      onOpenAbout,
-    );
+    const mounted = mount(<><ConfirmUpdateWorkspace onOpenAboutUpdates={onOpenAbout} />
+      <UpdateButton store={createDesktopUpdatesStore(() => ({}))} fleet={{ label: "Updates", count: 0, open: () => {}, prefetch: () => {} }} /></>);
+    await act(async () => {});
+    const button = mounted.container.querySelector("button")!;
+    expect(button.getAttribute("aria-label")).toBe("What's changed");
+    expect(button.querySelector("[data-update-applied]")).not.toBeNull();
+    act(() => button.click());
+    expect(onOpenAbout).toHaveBeenCalledTimes(1);
+    expect(button.querySelector("[data-update-applied]")).toBeNull();
     mounted.unmount();
   });
 

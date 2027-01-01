@@ -84,6 +84,16 @@ public final class GoatNavigator {
     @ObservationIgnored public var removalGuard: (@MainActor (GoatRoute) -> Bool)?
     /// Screens that store something before their page goes (`askBeforeLeaving`).
     @ObservationIgnored var leaveChecks: [GoatLeaveCheck] = []
+
+    /// The forms on screen, the one on top last.
+    private(set) var unsavedForms: [GoatUnsavedForm] = []
+
+    func keep(_ form: GoatUnsavedForm) {
+        release(form)
+        unsavedForms.append(form)
+    }
+
+    func release(_ form: GoatUnsavedForm) { unsavedForms.removeAll { $0 === form } }
     /// The URL schemes `open(url:)` takes: the ones this build registers (`GoatDeepLink.appSchemes`).
     @ObservationIgnored public var linkSchemes: Set<String> = GoatDeepLink.appSchemes
     /// Receives `goat2://new?prompt=...` links (RN `usePromptLinkResolver`). Links that arrive before a handler is

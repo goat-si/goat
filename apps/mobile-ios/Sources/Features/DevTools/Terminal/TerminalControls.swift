@@ -224,11 +224,12 @@ struct TerminalComposeView: View {
                             .foregroundStyle(palette.icon.color)
                     }
                     .accessibilityLabel(GoatL10n.string(.actionClose, locale: language))
+                    .disabled(sending)
                 }
             }
         }
         .presentationDetents([.medium, .large])
-        .goatKeepsUnsavedText(!text.isBlank, asksToDiscard: $asksToDiscard) { dismiss() }
+        .goatKeepsUnsavedText(!text.isBlank, isBusy: sending, asksToDiscard: $asksToDiscard) { dismiss() }
     }
 
     private func send(_ enter: Bool) {

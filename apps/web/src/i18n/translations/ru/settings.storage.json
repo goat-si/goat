@@ -114,6 +114,7 @@
   "settings.storage.worktrees.refusal.notAWorktree": "Эта папка больше не является рабочим деревом.",
   "settings.storage.worktrees.refusal.projectFolder": "Папку проекта удалить нельзя.",
   "settings.storage.worktrees.refusal.unsavedWork": "В этом рабочем дереве есть несохранённые изменения.",
+  "settings.storage.worktrees.remoteOnly": "Рабочие деревья на {environment} можно просматривать и удалять только на этом компьютере.",
   "settings.storage.worktrees.removalUnavailable": "Удаление рабочих деревьев на этом хосте пока недоступно.",
   "settings.storage.worktrees.restore": "Восстановить",
   "settings.storage.worktrees.snapshotRestored": "Восстановлено: {time}",

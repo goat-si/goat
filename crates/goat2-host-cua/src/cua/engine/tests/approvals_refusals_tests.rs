@@ -68,7 +68,7 @@ fn ctx(binding: Option<AppBinding>, target: Option<Value>) -> AppCallCtx {
     }
 }
 
-fn bound_ctx() -> AppCallCtx {
+pub(super) fn bound_ctx() -> AppCallCtx {
     ctx(
         Some(AppBinding {
             pid: 42,

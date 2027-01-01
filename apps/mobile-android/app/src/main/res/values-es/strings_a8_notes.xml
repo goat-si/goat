@@ -48,10 +48,6 @@
     <string name="a8_notes_this_hub">Este ordenador</string>
     <string name="a8_notes_no_result_reported">Sin resultado reportado</string>
     <string name="a8_notes_no_result_yet">Aún sin resultado</string>
-    <string name="a8_notes_unsaved_title">Nota sin guardar</string>
-    <string name="a8_notes_unsaved_message">Guarda tus cambios en este teléfono antes de salir o descártalos.</string>
-    <string name="a8_notes_keep_editing">Seguir editando</string>
-    <string name="a8_notes_discard_edits">Descartar cambios</string>
     <string name="a8_notes_delete_has_local_edits">Esta nota tiene cambios en este teléfono. Guárdalos o descártalos antes de eliminar.</string>
     <string name="a8_notes_delete_has_outbox_edits">Este teléfono tiene cambios para esta nota. Sincronízalos o descártalos antes de eliminar.</string>
     <string name="a8_notes_delete_conflict">Esta nota cambió en el ordenador. Revísala y vuelve a eliminarla si aún quieres hacerlo.</string>

@@ -247,11 +247,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
       }
       if (res.result?.status) setStatus(res.result.status);
       setDiscordTokenDraft("");
-      setTokenMessage(
-        token !== undefined
-          ? tr("settings.bot.proactive.discordTokenSaved")
-          : tr("settings.bot.proactive.discordTokenCleared"),
-      );
+      setTokenMessage(tr(token !== undefined ? "settings.bot.proactive.discordTokenSaved" : "settings.bot.proactive.discordTokenCleared"));
     } catch (err: unknown) {
       setTokenBusy(false);
       setError(err instanceof Error ? err.message : tr("settings.bot.commandFailed"));
@@ -351,6 +347,8 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
   ];
 
   const discordConfigured = effectiveStatus?.discordTokenConfigured === true;
+  const tokenDisabled = !editable || !settings.enabled || tokenBusy;
+  const discordToken = discordTokenDraft.trim();
 
   return (
     <BotCard
@@ -359,6 +357,7 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
       data="proactive"
       id={PROACTIVE_SETTINGS_ANCHOR}
       busy={saving || runBusy || tokenBusy}
+      unsaved={discordTokenDraft !== ""}
     >
       {/* The chat is the main way to control this. The card below is the secondary place. */}
       <span data-proactive-talk-note="" style={{ color: "var(--fg-muted)", fontSize: 12, lineHeight: "17px" }}>
@@ -712,19 +711,19 @@ export function ProactiveBotCard({ editable }: ProactiveBotCardProps): ReactNode
                 data-proactive-discord-token-input=""
                 value={discordTokenDraft}
                 placeholder={tr("settings.bot.proactive.discordTokenPlaceholder")}
-                disabled={!editable || !settings.enabled || tokenBusy}
+                disabled={tokenDisabled}
                 onChange={(e) => setDiscordTokenDraft(e.currentTarget.value)}
                 style={{ ...inputStyle, flex: "1 1 200px", minWidth: 0 }}
               />
               <Button
-                disabled={!editable || !settings.enabled || tokenBusy || discordTokenDraft.trim().length === 0}
-                onClick={() => void handleDiscordTokenAction(discordTokenDraft.trim())}
+                disabled={tokenDisabled || discordToken === ""}
+                onClick={() => void handleDiscordTokenAction(discordToken)}
               >
                 {tr("settings.bot.proactive.saveToken")}
               </Button>
               {discordConfigured ? (
                 <Button
-                  disabled={!editable || !settings.enabled || tokenBusy}
+                  disabled={tokenDisabled}
                   onClick={() => void handleDiscordTokenAction(undefined)}
                 >
                   {tr("settings.bot.proactive.clearToken")}

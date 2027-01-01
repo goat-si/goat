@@ -12,9 +12,15 @@ enum GoatLocalSheetsAnswer {
 
 extension GoatNavigator {
     /// Opens now, or after the sheets a screen presented by itself have closed, since a page would lie under them. A link
-    /// tapped in a sheet that must stay does nothing. One from outside the app still opens, under it, so it is not lost.
+    /// tapped in a sheet that must stay does nothing. One from outside the app still opens, under it, so it is not lost. A form with
+    /// unsaved text asks first, and the link opens when the form is gone.
     @discardableResult
     func aboveLocalSheets(fromOutside: Bool = false, _ open: @escaping @MainActor (GoatNavigator) -> Bool) -> Bool {
+        if let form = unsavedForms.last(where: \.hasUnsavedText) {
+            form.link = { [weak self] in _ = self?.aboveLocalSheets(fromOutside: fromOutside, open) }
+            form.ask()
+            return true
+        }
         switch closeLocalSheets?({ [weak self] in if let self { _ = open(self) } }) ?? .none {
         case .none: return open(self)
         case .closing: return true

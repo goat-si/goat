@@ -115,7 +115,7 @@ struct NewBotSheet: View {
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
-        .goatKeepsUnsavedText(hasUnsavedText || model.busy, asksToDiscard: $asksToDiscard, onDiscard: onCancel)
+        .goatKeepsUnsavedText(hasUnsavedText, isBusy: model.busy, asksToDiscard: $asksToDiscard, onDiscard: onCancel)
         .task(id: model.machineID) { await model.loadModels() }
     }
 

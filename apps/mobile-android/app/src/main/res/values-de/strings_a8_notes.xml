@@ -48,10 +48,6 @@
     <string name="a8_notes_this_hub">Dieser Computer</string>
     <string name="a8_notes_no_result_reported">Kein Ergebnis gemeldet</string>
     <string name="a8_notes_no_result_yet">Noch kein Ergebnis</string>
-    <string name="a8_notes_unsaved_title">Ungespeicherte Notiz</string>
-    <string name="a8_notes_unsaved_message">Speichere deine Änderungen auf diesem Telefon, bevor du gehst, oder verwirf sie.</string>
-    <string name="a8_notes_keep_editing">Weiter bearbeiten</string>
-    <string name="a8_notes_discard_edits">Änderungen verwerfen</string>
     <string name="a8_notes_delete_has_local_edits">Diese Notiz hat Änderungen auf diesem Telefon. Speichere oder verwirf sie vor dem Löschen.</string>
     <string name="a8_notes_delete_has_outbox_edits">Dieses Telefon hat Änderungen für diese Notiz. Synchronisiere oder verwirf sie vor dem Löschen.</string>
     <string name="a8_notes_delete_conflict">Diese Notiz wurde auf dem Computer geändert. Prüfe sie und lösche sie dann erneut, wenn du sie noch entfernen willst.</string>

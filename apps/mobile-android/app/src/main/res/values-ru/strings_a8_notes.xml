@@ -48,10 +48,6 @@
     <string name="a8_notes_this_hub">Этот компьютер</string>
     <string name="a8_notes_no_result_reported">Результат не передан</string>
     <string name="a8_notes_no_result_yet">Результата пока нет</string>
-    <string name="a8_notes_unsaved_title">Несохранённая заметка</string>
-    <string name="a8_notes_unsaved_message">Сохраните правки на этом телефоне перед выходом или отмените их.</string>
-    <string name="a8_notes_keep_editing">Продолжить редактирование</string>
-    <string name="a8_notes_discard_edits">Отменить правки</string>
     <string name="a8_notes_delete_has_local_edits">У этой заметки есть правки на этом телефоне. Сохраните или отмените их перед удалением.</string>
     <string name="a8_notes_delete_has_outbox_edits">На этом телефоне есть правки для этой заметки. Синхронизируйте или отмените их перед удалением.</string>
     <string name="a8_notes_delete_conflict">Эта заметка изменилась на компьютере. Проверьте её, затем удалите снова, если всё ещё хотите это сделать.</string>

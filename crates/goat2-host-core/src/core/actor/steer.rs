@@ -553,22 +553,22 @@ impl Actor {
             goat2_contracts::ItemId::new(format!("{SESSION_REQUEST_ITEM_PREFIX}{request_id}"));
         // A runless request carries its waiting card (approval, question with its choices)
         // inline: there is no run for an item.completed.
-        let item = item.map(|mut item| {
+        let mut item = item.map(|mut item| {
             item.thread_id = self.id.clone();
             item.run_id = None;
-            if kind == RequestKind::Approval {
-                redact_approval_item(&self.host, &mut item);
-            }
             item
         });
         let restart_questions = crate::core::restart_recovery_helpers::restart_questions(
             item.as_ref().map(Box::as_ref),
         );
-        let summary = if kind == RequestKind::Approval {
-            self.host.inner.secrets.approval_values().redact(&summary)
-        } else {
-            summary
-        };
+        let mut summary = summary;
+        if kind == RequestKind::Approval {
+            goat2_host_ports::core::redaction::redact_approval(
+                self.host.inner.secrets.approval_values(),
+                item.as_deref_mut(),
+                [&mut summary],
+            );
+        }
         let mut opened = RequestOpened {
             restart_questions,
             item_id: Some(item_id),

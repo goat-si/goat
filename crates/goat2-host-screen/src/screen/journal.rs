@@ -3,12 +3,14 @@
 //! (`goat_run`, D-2026-12-01-R §9.5).
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use goat2_contracts::CodeCellCompletedStep;
-use goat2_host_kit::sqlite_journal::Journal;
+use goat2_host_kit::sqlite_journal::{
+    Journal, quarantine_corrupt_sqlite, quarantine_orphan_sidecars, sqlite_sidecar_path,
+};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -54,10 +56,11 @@ fn ensure_not_symlink_or_special(path: &Path) -> Result<(), std::io::Error> {
     }
 }
 
-fn sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
-    let mut os = db_path.as_os_str().to_os_string();
-    os.push(suffix);
-    PathBuf::from(os)
+fn is_sqlite_corruption(err: &rusqlite::Error) -> bool {
+    matches!(
+        err.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+    )
 }
 
 #[cfg(unix)]
@@ -75,8 +78,8 @@ fn harden_sqlite_files(db_path: &Path) -> Result<(), std::io::Error> {
     #[cfg(unix)]
     {
         restrict_file_0600(db_path)?;
-        restrict_file_0600(&sidecar_path(db_path, "-wal"))?;
-        restrict_file_0600(&sidecar_path(db_path, "-shm"))?;
+        restrict_file_0600(&sqlite_sidecar_path(db_path, "-wal"))?;
+        restrict_file_0600(&sqlite_sidecar_path(db_path, "-shm"))?;
     }
     #[cfg(not(unix))]
     {
@@ -354,9 +357,28 @@ impl CellJournalStore {
             }
             _ => db_path,
         };
+        quarantine_orphan_sidecars(db_path).map_err(io_to_sqlite_err)?;
         ensure_not_symlink_or_special(db_path).map_err(io_to_sqlite_err)?;
-        ensure_not_symlink_or_special(&sidecar_path(db_path, "-wal")).map_err(io_to_sqlite_err)?;
-        ensure_not_symlink_or_special(&sidecar_path(db_path, "-shm")).map_err(io_to_sqlite_err)?;
+        ensure_not_symlink_or_special(&sqlite_sidecar_path(db_path, "-wal"))
+            .map_err(io_to_sqlite_err)?;
+        ensure_not_symlink_or_special(&sqlite_sidecar_path(db_path, "-shm"))
+            .map_err(io_to_sqlite_err)?;
+        let conn = match Self::open_file_conn(db_path) {
+            Err(err) if is_sqlite_corruption(&err) => {
+                let kept = quarantine_corrupt_sqlite(db_path).map_err(io_to_sqlite_err)?;
+                tracing::warn!(reason = %err, kept = %kept.display(), "corrupt code cell journal quarantined");
+                Self::open_file_conn(db_path)?
+            }
+            result => result?,
+        };
+        Ok(Self {
+            conn: Mutex::new(conn),
+            ttl_ms: duration_to_ms(ttl).max(1),
+            max_lineages: max_lineages.max(1),
+        })
+    }
+
+    fn open_file_conn(db_path: &Path) -> Result<Connection, rusqlite::Error> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt as _;
@@ -382,12 +404,7 @@ impl CellJournalStore {
         let conn = Connection::open_with_flags(db_path, open_flags)?;
         Self::init_conn(&conn, true)?;
         harden_sqlite_files(db_path).map_err(io_to_sqlite_err)?;
-        let store = Self {
-            conn: Mutex::new(conn),
-            ttl_ms: duration_to_ms(ttl).max(1),
-            max_lineages: max_lineages.max(1),
-        };
-        Ok(store)
+        Ok(conn)
     }
 
     /// Spawns a background thread to run [Self::background_upkeep] off the startup path.
@@ -466,6 +483,13 @@ impl CellJournalStore {
     fn init_conn(conn: &Connection, durable: bool) -> Result<(), rusqlite::Error> {
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;")?;
         if durable {
+            let check: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+            if check != "ok" {
+                return Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                    Some(format!("code_cell_journals quick_check failed: {check}")),
+                ));
+            }
             let journal = Journal::prepare(conn, "code-cells")?;
             conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
             journal.apply(conn, "NORMAL")?;
@@ -730,3 +754,38 @@ impl EphemeralScriptStore {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod corruption_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn cell_journal_open_quarantines_orphans_and_corrupt_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("code_cell_journals.sqlite");
+        let (wal, shm) = (
+            sqlite_sidecar_path(&db, "-wal"),
+            sqlite_sidecar_path(&db, "-shm"),
+        );
+        std::fs::write(&wal, b"orphan").unwrap();
+        std::fs::create_dir(&shm).unwrap();
+        assert!(CellJournalStore::open(&db).is_err() && !db.exists());
+        std::fs::remove_dir(&shm).unwrap();
+        drop(CellJournalStore::open(&db).unwrap());
+        assert!(db.is_file() && std::fs::read(&wal).unwrap_or_default() != b"orphan");
+        std::fs::write(&db, b"corrupt non-sqlite garbage bytes").unwrap();
+        std::fs::write(&wal, b"stale wal").unwrap();
+        std::fs::write(&shm, b"stale shm").unwrap();
+        let store = CellJournalStore::open(&db).unwrap();
+        assert!(std::fs::read_dir(dir.path()).unwrap().any(|e| {
+            let n = e.unwrap().file_name().to_string_lossy().into_owned();
+            n.contains(".corrupt-") && !n.ends_with("-wal") && !n.ends_with("-shm")
+        }));
+        assert_ne!(std::fs::read(&wal).unwrap_or_default(), b"stale wal");
+        let body = json!({"key": "k", "value": 42});
+        let res = store.kv_execute_step("thr-1", "lin-1", 0, "goat.store", &body);
+        assert!(matches!(res.unwrap(), ReplayDecision::ReplayHit { .. }));
+        store.reconcile_fences(|_| false).unwrap();
+    }
+}

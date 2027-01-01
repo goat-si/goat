@@ -49,8 +49,25 @@ pub(super) fn unavailable_for(reason: Option<super::super::relay::TabUnavailable
     unavailable_with(reason, None, downloads_are_on())
 }
 
-/// [unavailable_for] with the port's reason and, for a missing browser, where GOAT's own install stands.
-pub(super) fn unavailable_from<P: super::super::relay::TabPort + ?Sized>(port: &P) -> Value {
+/// [unavailable_for] with the port's reason, desktop attachment state, and requested browser
+/// engine so we never tell the caller to open the GOAT desktop app when GOAT Desktop is already
+/// connected or when an external engine (`chrome` / `aside` / `ego`) was requested.
+pub(super) fn unavailable_from_for<P: super::super::relay::TabPort + ?Sized>(
+    port: &P,
+    requested_engine: Option<&goat2_contracts::BrowserEngine>,
+) -> Value {
+    use goat2_contracts::BrowserEngine;
+    if let Some(
+        engine @ (BrowserEngine::Chrome
+        | BrowserEngine::Aside
+        | BrowserEngine::Ego
+        | BrowserEngine::Unknown(_)),
+    ) = requested_engine
+    {
+        let message = unavailable_message(Some(engine));
+        let step = unavailable_step(port.desktop_attached(), Some(engine));
+        return refused("unavailable", message, step);
+    }
     let reason = port.unavailable_reason();
     let note = matches!(
         reason,
@@ -58,13 +75,27 @@ pub(super) fn unavailable_from<P: super::super::relay::TabPort + ?Sized>(port: &
     )
     .then(|| port.browser_install_note())
     .flatten();
-    unavailable_with(reason, note, downloads_are_on())
+    unavailable_with_attachment(reason, note, downloads_are_on(), port.desktop_attached())
+}
+
+/// [unavailable_for] with the port's reason and, for a missing browser, where GOAT's own install stands.
+pub(super) fn unavailable_from<P: super::super::relay::TabPort + ?Sized>(port: &P) -> Value {
+    unavailable_from_for(port, None)
 }
 
 fn unavailable_with(
     reason: Option<super::super::relay::TabUnavailableReason>,
     note: Option<super::super::relay::BrowserInstallNote>,
     downloads_on: bool,
+) -> Value {
+    unavailable_with_attachment(reason, note, downloads_on, false)
+}
+
+fn unavailable_with_attachment(
+    reason: Option<super::super::relay::TabUnavailableReason>,
+    note: Option<super::super::relay::BrowserInstallNote>,
+    downloads_on: bool,
+    desktop_attached: bool,
 ) -> Value {
     use super::super::relay::{BrowserInstallNote, TabUnavailableReason};
     match reason {
@@ -79,7 +110,11 @@ fn unavailable_with(
             Some(BrowserInstallNote::Failed(_)) | None if vault_fence_is_on() => refused(
                 "browser_not_installed",
                 "While the Vault fence is on, GOAT uses only a browser that agents cannot change, and it has none on this host; nothing was sent.",
-                "Ask the person to remove GOAT2_BROWSER_HELPER_EXECUTABLE and GOAT2_CHROME_HEADLESS_SHELL_DIR if they are set, so that GOAT downloads its own browser, or to open the GOAT desktop app.",
+                if desktop_attached {
+                    "Ask the person to remove GOAT2_BROWSER_HELPER_EXECUTABLE and GOAT2_CHROME_HEADLESS_SHELL_DIR if they are set, so that GOAT downloads its own browser, or reopen the browser panel in GOAT Desktop."
+                } else {
+                    "Ask the person to remove GOAT2_BROWSER_HELPER_EXECUTABLE and GOAT2_CHROME_HEADLESS_SHELL_DIR if they are set, so that GOAT downloads its own browser, or to open the GOAT desktop app."
+                },
             ),
             Some(BrowserInstallNote::Failed(error)) if !downloads_on => refused(
                 "browser_not_installed",
@@ -95,16 +130,79 @@ fn unavailable_with(
             ),
             None => refused(
                 "browser_not_installed",
-                "No browser is installed for GOAT's headless browser on this host, and no GOAT desktop browser is attached; nothing was sent.",
-                "Install Google Chrome or Chromium on this machine (or open the GOAT desktop app here), then run the cell again.",
+                if desktop_attached {
+                    "GOAT Desktop is connected, but its browser surface is unavailable and no browser is installed for GOAT's headless fallback; nothing was sent."
+                } else {
+                    "No browser is installed for GOAT's headless browser on this host, and no GOAT desktop browser is attached; nothing was sent."
+                },
+                if desktop_attached {
+                    "Install Google Chrome or Chromium on this machine (or reopen/restart GOAT Desktop's browser surface), then run the cell again."
+                } else {
+                    "Install Google Chrome or Chromium on this machine (or open the GOAT desktop app here), then run the cell again."
+                },
             ),
         },
         Some(TabUnavailableReason::HelperUnavailable) => refused(
             "helper_unavailable",
-            "GOAT's headless browser is not running on this host and no GOAT desktop browser is attached; nothing was sent.",
-            "Open the GOAT desktop app on this machine, or wait a moment for the headless browser to restart, then run the cell again.",
+            if desktop_attached {
+                "GOAT Desktop is connected, but its browser surface and GOAT's headless browser are unavailable right now; nothing was sent."
+            } else {
+                "GOAT's headless browser is not running on this host and no GOAT desktop browser is attached; nothing was sent."
+            },
+            if desktop_attached {
+                "Wait a moment for the browser surface or headless helper to recover (or reopen the browser panel in GOAT Desktop), then run the cell again."
+            } else {
+                "Open the GOAT desktop app on this machine, or wait a moment for the headless browser to restart, then run the cell again."
+            },
+        ),
+        None if desktop_attached => refused(
+            "browser_unavailable",
+            "GOAT Desktop is connected, but its browser surface is unavailable right now; nothing was sent.",
+            "Retry shortly or reopen the browser panel in GOAT Desktop, then run the cell again.",
         ),
         None => unavailable_default(),
+    }
+}
+
+pub(super) fn unavailable_message(
+    requested_engine: Option<&goat2_contracts::BrowserEngine>,
+) -> &'static str {
+    use goat2_contracts::BrowserEngine;
+    match requested_engine {
+        Some(BrowserEngine::Chrome) => {
+            "Chrome Browser Bridge is unavailable right now; nothing was sent."
+        }
+        Some(BrowserEngine::Aside) => {
+            "Aside browser integration is unavailable right now; nothing was sent."
+        }
+        Some(BrowserEngine::Ego | BrowserEngine::Unknown(_)) => {
+            "The requested external browser engine is unavailable right now; nothing was sent."
+        }
+        Some(BrowserEngine::Builtin) | None => {
+            "The desktop refused the tab request (unavailable); nothing was sent."
+        }
+    }
+}
+
+pub(super) fn unavailable_step(
+    desktop_attached: bool,
+    requested_engine: Option<&goat2_contracts::BrowserEngine>,
+) -> &'static str {
+    use goat2_contracts::BrowserEngine;
+    match requested_engine {
+        Some(BrowserEngine::Chrome) => {
+            "Chrome Browser Bridge is unavailable or not connected; nothing was sent. Connect the GOAT Browser Bridge extension in Chrome (Settings > Browser, or run `goat2-host chrome-bridge install` / `goat2-host chrome-bridge doctor`), or fall back to engine: \"builtin\" for built-in browser tabs or screen.app() to operate Chrome as a desktop app."
+        }
+        Some(BrowserEngine::Aside) => {
+            "Aside browser integration is unavailable or not connected; nothing was sent. Open Chrome or Aside with the GOAT Browser Bridge extension enabled (Settings > Browser or `goat2-host chrome-bridge doctor`), or fall back to engine: \"builtin\" for built-in browser tabs or screen.app() to operate the browser window as a desktop app."
+        }
+        Some(BrowserEngine::Ego | BrowserEngine::Unknown(_)) => {
+            "The requested external browser engine is unavailable right now; nothing was sent. Retry shortly or use engine: \"builtin\" for built-in browser tabs."
+        }
+        Some(BrowserEngine::Builtin) | None if desktop_attached => {
+            "The desktop browser window or surface is temporarily unavailable right now while GOAT Desktop is connected; nothing was sent. Retry shortly or reopen the browser panel in GOAT Desktop."
+        }
+        Some(BrowserEngine::Builtin) | None => refusal_step("unavailable"),
     }
 }
 
@@ -201,7 +299,7 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
             "Another element covers the target, so the click was not sent. Close or dismiss the covering layer, observe again, then click."
         }
         "extension_not_connected" => {
-            "The requested browser profile is not connected to GOAT. Open that browser with the GOAT Browser Bridge extension enabled. If the bridge was never set up, the person installs the extension and runs `goat2-host chrome-bridge install` (`goat2-host chrome-bridge doctor` shows what is missing), then retry."
+            "The requested browser profile is not connected to GOAT. Open that browser with the GOAT Browser Bridge extension enabled. If the bridge was never set up, the person installs the extension (Settings > Browser) and runs `goat2-host chrome-bridge install` (`goat2-host chrome-bridge doctor` shows what is missing), then retry. To continue without the extension, use engine: \"builtin\" for built-in browser tabs or screen.app() to operate the browser window directly."
         }
         "profile_selection_required" => {
             "No single connected Chrome or Aside profile fits. Pass `profile: \"<label>\"` with one of the profiles named in engine.attempts."
@@ -594,5 +692,40 @@ mod install_note_tests {
         }
         let unknown = unavailable_with(reason, None, true);
         assert_eq!(unknown, unavailable_for(reason));
+
+        // Engine- and attachment-aware unavailable guidance never asks to open GOAT Desktop when
+        // GOAT Desktop is already attached or when an external engine (Chrome/Aside/Ego) was asked.
+        use goat2_contracts::BrowserEngine;
+        let ext = refusal_step("extension_not_connected");
+        assert!(
+            !ext.contains("--extension-id <id>")
+                && ext.contains("screen.app()")
+                && ext.contains("builtin")
+        );
+        for (attached, engine, must_have) in [
+            (true, None, "GOAT Desktop is connected"),
+            (true, Some(BrowserEngine::Chrome), "screen.app()"),
+            (false, Some(BrowserEngine::Chrome), "Chrome"),
+            (true, Some(BrowserEngine::Aside), "Aside"),
+            (true, Some(BrowserEngine::Ego), "builtin"),
+        ] {
+            let step = unavailable_step(attached, engine.as_ref());
+            assert!(
+                !step
+                    .to_ascii_lowercase()
+                    .contains("open the goat desktop app"),
+                "{step}"
+            );
+            assert!(step.contains(must_have), "{step}");
+        }
+        assert!(unavailable_step(false, None).contains("GOAT desktop app"));
+        let attached_unavail = unavailable_with_attachment(None, None, true, true);
+        assert!(
+            !attached_unavail["error"]["nextStep"]
+                .as_str()
+                .unwrap()
+                .to_ascii_lowercase()
+                .contains("open the goat desktop app")
+        );
     }
 }

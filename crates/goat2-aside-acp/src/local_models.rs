@@ -19,10 +19,14 @@ use crate::catalog::{
     EFFORT_ULTRABROWSE, SPEED_FAST, SPEED_STANDARD, SPEED_ULTRAFAST, human_provider_label,
     short_model_label,
 };
+use crate::cli_discovery::sanitize_non_secret_label;
 use crate::config::AsideAcpConfig;
 use crate::jsonc::blank_comments_and_trailing_commas;
 
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
+const MAX_LABEL_LEN: usize = 128;
+/// GOAT shows 256 models at most. The lists Aside fetched stop here, as Aside's own models come after them.
+const MAX_LOCAL_MODELS: usize = 250;
 const ASIDE_PROVIDER: &str = "aside";
 const CUSTOM_PROVIDER: &str = "custom";
 
@@ -253,10 +257,12 @@ impl<'de> Deserialize<'de> for NonNullValue {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct ThinkingMap {
     non_empty: bool,
     enabled: Vec<&'static str>,
+    /// Levels the map names as null.
+    absent: Vec<&'static str>,
 }
 
 struct LossyThinkingMap(Option<ThinkingMap>);
@@ -272,6 +278,7 @@ impl<'de> Deserialize<'de> for LossyThinkingMap {
             fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
                 let mut non_empty = false;
                 let mut enabled = Vec::new();
+                let mut absent = Vec::new();
                 while let Some(key) = map.next_key::<String>()? {
                     let present = map.next_value::<NonNullValue>()?.0;
                     non_empty = true;
@@ -282,12 +289,18 @@ impl<'de> Deserialize<'de> for LossyThinkingMap {
                             if !enabled.contains(&level) {
                                 enabled.push(level);
                             }
+                            absent.retain(|&existing| existing != level);
                         } else {
                             enabled.retain(|&existing| existing != level);
+                            absent.push(level);
                         }
                     }
                 }
-                Ok(LossyThinkingMap(Some(ThinkingMap { non_empty, enabled })))
+                Ok(LossyThinkingMap(Some(ThinkingMap {
+                    non_empty,
+                    enabled,
+                    absent,
+                })))
             }
             ignore_json!(unit, bool, num, str, seq => LossyThinkingMap(None));
         }
@@ -345,6 +358,8 @@ fn collect_lossy_strings(items: Vec<LossyString>) -> Vec<String> {
     items.into_iter().filter_map(|item| item.0).collect()
 }
 
+mod connected;
+
 #[derive(Default)]
 struct AccountsFile {
     current_account_id: Option<u32>,
@@ -375,6 +390,9 @@ lossy_map_deserialize!(ModelsFile, "a models file object", |file, key, map| {
 struct ProviderMetadata {
     name: Option<String>,
     models: Vec<ModelMetadata>,
+    /// The person disconnected it. Aside keeps its settings.
+    disconnected: bool,
+    access: Option<connected::ModelAccess>,
 }
 
 lossy_map_deserialize!(
@@ -382,8 +400,14 @@ lossy_map_deserialize!(
     "a provider metadata object",
     |meta, key, map| {
         match key.as_str() {
-            "name" => meta.name = map.next_value::<LossyString>()?.0,
+            "name" => {
+                meta.name = clean_label(map.next_value::<LossyString>()?.0.as_deref());
+            }
             "models" => meta.models = map.next_value::<LossyVec<ModelMetadata>>()?.0,
+            "asideDisconnected" => {
+                meta.disconnected = map.next_value::<LossyBool>()?.0 == Some(true);
+            }
+            "accountModelCatalog" => meta.access = map.next_value()?,
             _ => {
                 let _ = map.next_value::<IgnoredAny>()?;
             }
@@ -391,7 +415,7 @@ lossy_map_deserialize!(
     }
 );
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct ModelMetadata {
     id: Option<String>,
     name: Option<String>,
@@ -552,15 +576,23 @@ impl<'de> Deserialize<'de> for SettingsModelItem {
     }
 }
 
-/// The local models of the account the CLI uses. Empty when the CLI drives another machine, or when
-/// Aside has no readable files here.
+/// Aside's folder of this machine, while local turns use it. A token and another machine have their own
+/// account, which cannot run what an account here offers.
+fn home_in_use(config: &AsideAcpConfig) -> Option<&Path> {
+    let home = config.aside_home.as_deref()?;
+    (config.on_this_machine() && config.active_token().is_none()).then_some(home)
+}
+
+/// That folder, and the name of the folder of the account in it.
+pub(crate) fn account_in_use(config: &AsideAcpConfig) -> Option<(&Path, String)> {
+    let home = home_in_use(config)?;
+    Some((home, account_folder(home, config.account_selector())?))
+}
+
+/// The local models of the account the CLI uses. Empty when the CLI uses no account of this machine, or
+/// when Aside has no readable files here.
 pub fn load_local_models(config: &AsideAcpConfig) -> LocalAsideModels {
-    let Some((home, account)) = config
-        .aside_home
-        .as_deref()
-        .filter(|_| config.on_this_machine())
-        .and_then(|home| Some((home, account_folder(home, config.account.as_deref())?)))
-    else {
+    let Some((home, account)) = account_in_use(config) else {
         return LocalAsideModels::default();
     };
 
@@ -583,11 +615,17 @@ pub fn load_local_models(config: &AsideAcpConfig) -> LocalAsideModels {
     let providers = read_metadata::<ModelsFile>(home, &["u", &account, "models.json"])
         .map(|file| file.providers)
         .unwrap_or_default();
+    let mut connected = connected::connected_models(home, &account, &providers);
+    let mut disconnected = HashSet::new();
     for (slug, provider) in providers {
+        if provider.disconnected {
+            disconnected.insert(slug);
+            continue;
+        }
         if !is_valid_provider_slug(&slug) {
             continue;
         }
-        let provider_label = clean_label(provider.name.as_deref());
+        let provider_label = provider.name;
         if let Some(label) = &provider_label {
             provider_labels.insert(slug.clone(), label.clone());
         }
@@ -603,6 +641,7 @@ pub fn load_local_models(config: &AsideAcpConfig) -> LocalAsideModels {
 
     for item in custom_models {
         if let Some(entry) = custom_model_entry(item, &provider_labels)
+            && !disconnected.contains(&entry.provider)
             && !is_builtin_aside_model(&entry.id)
             && !is_aside_removed(&entry.id, &removed)
             && seen_ids.insert(entry.id.clone())
@@ -621,11 +660,32 @@ pub fn load_local_models(config: &AsideAcpConfig) -> LocalAsideModels {
         }
     }
 
+    // What the person entered goes first, then the default model, then the rest of the fetched lists.
+    let default_model = preferred_model(default_model);
+    connected.sort_by_key(|entry| default_model.as_ref().is_none_or(|d| d.id != entry.id));
+    for entry in connected {
+        if models.len() < MAX_LOCAL_MODELS && seen_ids.insert(entry.id.clone()) {
+            models.push(entry);
+        }
+    }
+
     LocalAsideModels {
         models,
-        default_model: preferred_model(default_model),
+        default_model,
         removed,
     }
+}
+
+/// Whether Aside has kept no account here yet, as on a machine where nobody has opened it.
+pub(crate) fn never_opened(config: &AsideAcpConfig) -> bool {
+    let home = config.aside_home.as_deref();
+    home.is_some_and(|home| !home.join("accounts.json").exists() && !home.join("u").exists())
+}
+
+/// The account the Aside app of this machine shows, when the settings name none.
+pub(crate) fn app_account(config: &AsideAcpConfig) -> Option<String> {
+    let home = home_in_use(config).filter(|_| config.account.is_none())?;
+    account_folder(home, None)
 }
 
 /// The name of the account's folder below <home>/u.
@@ -644,18 +704,20 @@ pub(crate) fn account_folder(home: &Path, selector: Option<&str>) -> Option<Stri
 }
 
 fn read_metadata<T: DeserializeOwned>(home: &Path, below: &[&str]) -> Option<T> {
+    read_json(home, below, MAX_FILE_BYTES)
+}
+
+fn read_json<T: DeserializeOwned>(home: &Path, below: &[&str], max_bytes: u64) -> Option<T> {
     let file = open_below(home, below)?;
     if !file
         .metadata()
-        .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_FILE_BYTES)
+        .is_ok_and(|meta| meta.is_file() && meta.len() <= max_bytes)
     {
         return None;
     }
     let mut content = Vec::new();
-    file.take(MAX_FILE_BYTES + 1)
-        .read_to_end(&mut content)
-        .ok()?;
-    if content.len() as u64 > MAX_FILE_BYTES {
+    file.take(max_bytes + 1).read_to_end(&mut content).ok()?;
+    if content.len() as u64 > max_bytes {
         return None;
     }
     blank_comments_and_trailing_commas(&mut content);
@@ -708,7 +770,10 @@ fn is_plain_text(id: &str) -> bool {
 }
 
 fn is_valid_provider_slug(slug: &str) -> bool {
-    is_plain_text(slug) && !slug.contains('/') && !slug.starts_with('-')
+    is_plain_text(slug)
+        && !slug.contains('/')
+        && !slug.starts_with('-')
+        && clean_label(Some(slug)).is_some()
 }
 
 fn is_valid_model_segment(model: &str) -> bool {
@@ -716,10 +781,7 @@ fn is_valid_model_segment(model: &str) -> bool {
 }
 
 fn clean_label(value: Option<&str>) -> Option<String> {
-    value
-        .map(str::trim)
-        .filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
-        .map(str::to_owned)
+    value.and_then(|text| sanitize_non_secret_label(text, MAX_LABEL_LEN))
 }
 
 fn strip_provider_prefix<'a>(provider: &str, model_id: &'a str) -> &'a str {

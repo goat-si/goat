@@ -80,7 +80,7 @@ internal fun PullRequestSheetContent(
 ) {
     // Block hardware/predictive back while an async submission is in flight (RN gestureEnabled = !busy),
     // and the sheet's scrim tap and drag dismissal through the navigator's beforeRemove guard (N7-307).
-    val discard = rememberDiscardGuard(isDirty = dirty, onClose = onClose)
+    val discard = rememberDiscardGuard(isDirty = dirty, isBusy = busy, onClose = onClose)
     BackHandler(enabled = busy || dirty) { if (!busy) discard.close() }
     GoatBeforeRemove { busy || discard.holds() }
     GoatDiscardDialog(discard)

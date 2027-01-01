@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ProactiveAction, ProactiveWatchRule } from "@goat2/contracts-rs";
 import { DEFAULT_PROACTIVE_BOT_SETTINGS } from "@goat2/client";
 import { setWebLocaleForTest } from "../../i18n/index.ts";
+import { hasUnsavedSettingsDraft } from "../settingsUnsavedDraft.ts";
 import { parseWatch, ProactiveWatchList } from "./ProactiveWatchList.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -81,9 +82,11 @@ describe("ProactiveWatchList", () => {
     await press("Mute outage");
     await press("Unmute hiring");
     await press("Remove outage");
-    type("[data-proactive-watch-input]", "release");
     type("[data-proactive-watch-end]", "2026-12-31");
+    expect(hasUnsavedSettingsDraft()).toBe(true);
+    type("[data-proactive-watch-input]", "release");
     await press("Add");
+    expect(hasUnsavedSettingsDraft()).toBe(false);
     expect(sent).toEqual([
       { action: "set_watch_muted", watchId: "a", muted: true },
       { action: "set_watch_muted", watchId: "b", muted: false },
@@ -97,6 +100,7 @@ describe("ProactiveWatchList", () => {
     const { host, press, type } = mount([], false);
     type("[data-proactive-watch-input]", "https://10.0.0.1/");
     await press("Add");
+    expect(hasUnsavedSettingsDraft()).toBe(true);
     expect(host.querySelector<HTMLInputElement>("[data-proactive-watch-input]")?.value).toBe("https://10.0.0.1/");
   });
 });

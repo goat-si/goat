@@ -355,6 +355,15 @@ public protocol NativeSupervisorBridgeProtocol: NativeNetworkPathBridge {
     func syncSupervisorLifecyclePhase(_ phase: NativeSupervisorLifecyclePhase, nowMs: UInt64)
     func syncSupervisorBackgroundQuiesce(nowMs: UInt64)
     func syncSupervisorRevokeHost(_ environmentID: String)
+    func setSupervisorParallelReplacementEnabled(_ enabled: Bool, nowMs: UInt64)
+    func syncSupervisorForegroundWake(nowMs: UInt64)
+    func syncSupervisorNetworkPathChange(nowMs: UInt64)
+}
+
+public extension NativeSupervisorBridgeProtocol {
+    func setSupervisorParallelReplacementEnabled(_ enabled: Bool, nowMs: UInt64) {}
+    func syncSupervisorForegroundWake(nowMs: UInt64) {}
+    func syncSupervisorNetworkPathChange(nowMs: UInt64) {}
 }
 
 // MARK: - UniFFINativeClientBridge R-17D & R-18A Conformances
@@ -541,6 +550,21 @@ extension UniFFINativeClientBridge: NativeCardSyncCursorBridge, NativeShellStore
         catch { GoatCoreLog.warning("SupervisorHandle.revokeHost(\(environmentID)) failed: \(error)") }
     }
 
+    public func setSupervisorParallelReplacementEnabled(_ enabled: Bool, nowMs: UInt64) {
+        do { try handle.supervisor().setParallelReplacementEnabled(enabled: enabled, nowMs: nowMs) }
+        catch { GoatCoreLog.warning("SupervisorHandle.setParallelReplacementEnabled(\(enabled)) failed: \(error)") }
+    }
+
+    public func syncSupervisorForegroundWake(nowMs: UInt64) {
+        do { _ = try handle.supervisor().onForegroundWake(nowMs: nowMs) }
+        catch { GoatCoreLog.warning("SupervisorHandle.onForegroundWake failed: \(error)") }
+    }
+
+    public func syncSupervisorNetworkPathChange(nowMs: UInt64) {
+        do { _ = try handle.supervisor().onNetworkPathChange(nowMs: nowMs) }
+        catch { GoatCoreLog.warning("SupervisorHandle.onNetworkPathChange failed: \(error)") }
+    }
+
     private static func toFfiHealth(_ h: NativeHubHealth) -> FfiHubHealth {
         switch h { case .healthy: .healthy; case .down: .down; case .paused: .paused; case .idle: .idle }
     }
@@ -627,5 +651,8 @@ extension UniFFINativeClientBridge: NativeCardSyncCursorBridge, NativeShellStore
     public func syncSupervisorNetworkPathChanged(nowMs: UInt64) {}
     public func syncSupervisorBackgroundQuiesce(nowMs: UInt64) {}
     public func syncSupervisorRevokeHost(_ environmentID: String) {}
+    public func setSupervisorParallelReplacementEnabled(_ enabled: Bool, nowMs: UInt64) {}
+    public func syncSupervisorForegroundWake(nowMs: UInt64) {}
+    public func syncSupervisorNetworkPathChange(nowMs: UInt64) {}
 }
 #endif

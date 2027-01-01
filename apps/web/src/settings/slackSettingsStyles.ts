@@ -43,4 +43,5 @@ export const primaryLinkStyle: CSSProperties = {
   boxSizing: "border-box", display: "inline-flex", alignItems: "center", gap: 6, height: 28, paddingInline: 12, borderRadius: "max(1px, calc(var(--radius-control) - 2px))",
   backgroundColor: INK, textDecoration: "none", ...text(13, PRIMARY_INK, 500), lineHeight: "16px", whiteSpace: "nowrap",
 };
+export const unsavedDraftAttr = (...dirty: readonly boolean[]): "true" | undefined => (dirty.some(Boolean) ? "true" : undefined);
 

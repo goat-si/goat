@@ -36,9 +36,10 @@ export interface WindowsInstallDeps {
   readonly paths?: WindowsInstallPathProbes;
 }
 
-export interface WindowsInstallRequest {
-  readonly setupPath: string;
-  readonly expectedSetupSha256: string;
+type WindowsSetup = { readonly setupPath: string; readonly expectedSetupSha256: string };
+type WindowsOperation = WindowsSetup | { readonly rollbackOnly: true };
+export type WindowsInstallRequest = WindowsSetup & WindowsHelperRequest;
+type WindowsHelperRequest = {
   readonly updatesDir: string;
   /** This app's process id. */
   readonly processId: number;
@@ -297,10 +298,8 @@ export function isWindowsDefaultInstallFolder(
   }
 }
 
-export interface WindowsHelperArgsInput {
+export type WindowsHelperArgsInput = WindowsOperation & {
   readonly scriptPath: string;
-  readonly setupPath: string;
-  readonly expectedSetupSha256: string;
   readonly waitPids: readonly number[];
   readonly identity: WindowsInstallIdentity;
   readonly currentExe: string;
@@ -329,10 +328,7 @@ export function buildWindowsHelperArgs(input: WindowsHelperArgsInput): string[] 
     "Hidden",
     "-File",
     input.scriptPath,
-    "-SetupPath",
-    input.setupPath,
-    "-ExpectedSetupSha256",
-    input.expectedSetupSha256,
+    ...("rollbackOnly" in input ? ["-RollbackOnly"] : ["-SetupPath", input.setupPath, "-ExpectedSetupSha256", input.expectedSetupSha256]),
     "-WaitPids",
     pids.join(","),
     "-RegKey",
@@ -464,11 +460,11 @@ const ANOTHER_UPDATE_RUNS =
  * quit. The script is removed once the helper answered: PowerShell has parsed it by then.
  */
 export async function startWindowsUpdateInstall(
-  request: WindowsInstallRequest,
+  request: WindowsHelperRequest & WindowsOperation,
   deps: WindowsInstallDeps,
 ): Promise<WindowsInstallStarted> {
-  if (!/^[a-f0-9]{64}$/iu.test(request.expectedSetupSha256)) fail("invalid installer digest");
-  if (!request.setupPath.toLowerCase().endsWith(".exe")) fail("the Windows update is not an .exe installer");
+  if (!("rollbackOnly" in request) && !/^[a-f0-9]{64}$/iu.test(request.expectedSetupSha256)) fail("invalid installer digest");
+  if (!("rollbackOnly" in request) && !request.setupPath.toLowerCase().endsWith(".exe")) fail("the Windows update is not an .exe installer");
   const identity = request.identity ?? resolveWindowsInstallIdentity(request.bundleId, request.execPath);
   const folder = assertDefaultInstallFolder(request.execPath, identity, request.env, deps.paths);
   // The helper compares the folder GOAT runs from with the registered InstallLocation (long form, written by NSIS).
@@ -477,7 +473,7 @@ export async function startWindowsUpdateInstall(
   // the folder, and stay open (#4262). In the exit-7 recovery GOAT runs from "<default>.update-old" itself.
   const inspect = deps.inspectUpdateFolder ?? inspectWindowsUpdateFolder;
   const besides = [folder.defaultDir + ".update-new", ...(folder.recovering ? [] : [folder.defaultDir + ".update-old"])];
-  for (const beside of besides) {
+  for (const beside of "rollbackOnly" in request ? [] : besides) {
     if ((await inspect(beside)) === "foreign") throw new UpdateDiagnostic("updateWindowsLeftover", { path: beside });
   }
   const logPath = join(request.updatesDir, WINDOWS_HELPER_LOG_FILENAME);
@@ -523,7 +519,7 @@ interface WindowsHelperFiles {
  * GOAT; that helper is ended and took no lock. Throws when it cannot start or finds another update running.
  */
 async function armWindowsHelper(
-  request: WindowsInstallRequest,
+  request: WindowsHelperRequest & WindowsOperation,
   { currentExe, identity, logPath, lockPath, resultPath }: WindowsHelperFiles,
   spawn: WindowsInstallDeps["spawnDetached"],
   killProcess: WindowsInstallDeps["killProcess"],
@@ -540,8 +536,7 @@ async function armWindowsHelper(
   if (typeof request.hostProcessId === "number") waitPids.push(request.hostProcessId);
   const args = buildWindowsHelperArgs({
     scriptPath,
-    setupPath: request.setupPath,
-    expectedSetupSha256: request.expectedSetupSha256,
+    ...request,
     waitPids,
     identity,
     currentExe,

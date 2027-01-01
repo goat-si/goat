@@ -114,6 +114,7 @@
   "settings.storage.worktrees.refusal.notAWorktree": "Ce dossier n’est plus un arbre de travail.",
   "settings.storage.worktrees.refusal.projectFolder": "Le dossier du projet ne peut pas être supprimé.",
   "settings.storage.worktrees.refusal.unsavedWork": "Cet arbre de travail contient du travail non enregistré.",
+  "settings.storage.worktrees.remoteOnly": "Les worktrees sur {environment} ne peuvent être consultés et supprimés que sur cette machine.",
   "settings.storage.worktrees.removalUnavailable": "La suppression des arbres de travail n’est pas encore disponible sur cet hôte.",
   "settings.storage.worktrees.restore": "Restaurer",
   "settings.storage.worktrees.snapshotRestored": "Restauré {time}",

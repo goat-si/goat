@@ -100,6 +100,10 @@ pub(super) async fn get_turn_item(
         }
         item
     };
+    goat2_host_ports::core::redaction::redact_approval_item(
+        host.inner.secrets.approval_values(),
+        &mut item,
+    );
     bound_item_detail(&mut item);
     let mut subagent_activity = None;
     if matches!(item.body, TurnItemBody::Subagent { .. })

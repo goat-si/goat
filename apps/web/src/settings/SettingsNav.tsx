@@ -53,6 +53,7 @@ import {
 } from "./settingsNavIcons.tsx";
 import { escapeOwnedAbove } from "../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
+import { leaveSettingsWithUnsavedGuard } from "./settingsUnsavedDraft.ts";
 import { useWebLocale, useWebT, type WebLocale, type WebTranslationKey } from "../i18n/index.ts";
 import { usePerceivedPerfPrewarmList } from "../hooks/usePerceivedPerfPrewarm.ts";
 
@@ -307,8 +308,7 @@ export function SettingsNav({
       !escapeOwnedBySettingsBanner &&
       returnRef.current
     ) {
-      e.preventDefault();
-      returnRef.current.onReturn();
+      leaveSettingsWithUnsavedGuard(e, returnRef.current.onReturn, webT);
     }
   }, { capture: true });
 

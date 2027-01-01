@@ -402,12 +402,13 @@ async fn text_only_mode_requires_audited_driver_version_when_include_ocr_absent(
 
     // Pure OS matrix: only Linux on the audited pinned driver release has zero implicit OCR.
     assert!(driver_version_confirms_no_implicit_ocr_for_os(
-        "0.87.0-goat.1",
+        "0.87.0-goat.2",
         "linux"
     ));
     for (ver, os) in [
-        ("0.87.0-goat.1", "windows"),
-        ("0.87.0-goat.1", "macos"),
+        ("0.87.0-goat.2", "windows"),
+        ("0.87.0-goat.2", "macos"),
+        ("0.87.0-goat.1", "linux"),
         ("0.79.2-goat.8", "linux"),
         ("0.79.2-goat.7", "linux"),
         ("0.79.2-goat.3", "linux"),

@@ -114,6 +114,7 @@
   "settings.storage.worktrees.refusal.notAWorktree": "Dieser Ordner ist kein Worktree mehr.",
   "settings.storage.worktrees.refusal.projectFolder": "Der Projektordner kann nicht entfernt werden.",
   "settings.storage.worktrees.refusal.unsavedWork": "Dieser Worktree enthält ungesicherte Arbeit.",
+  "settings.storage.worktrees.remoteOnly": "Worktrees auf {environment} können nur direkt auf diesem Computer eingesehen und entfernt werden.",
   "settings.storage.worktrees.removalUnavailable": "Das Entfernen von Worktrees ist auf diesem Host noch nicht verfügbar.",
   "settings.storage.worktrees.restore": "Wiederherstellen",
   "settings.storage.worktrees.snapshotRestored": "Wiederhergestellt {time}",

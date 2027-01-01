@@ -34,6 +34,7 @@ use crate::outbound_upload_compressed::{
     unsupported_compressed_magic_violation,
 };
 pub use crate::outbound_upload_path::{check_outbound_upload_filename, check_outbound_upload_path};
+use crate::outbound_upload_pdf::has_pdf_file_magic;
 use crate::outbound_upload_zip_meta::tail_has_eocd;
 
 /// Stable non-retryable error code emitted when an outbound upload is blocked for secret content.
@@ -397,7 +398,9 @@ pub fn check_outbound_upload_file(path: &Path) -> Result<(), OutboundUploadViola
         return Ok(());
     }
 
-    let mut prefix = [0u8; 512];
+    // 1032 bytes = MAX_PDF_HEADER_SEARCH (1024) + 8-byte `%PDF-X.Y` signature so on-disk
+    // header probing matches in-memory `find_pdf_header_offset` across the full [0..1024) window.
+    let mut prefix = [0u8; 1032];
     let mut prefix_len = 0usize;
     while prefix_len < prefix.len() {
         match file.read(&mut prefix[prefix_len..]) {
@@ -434,13 +437,47 @@ pub fn check_outbound_upload_file(path: &Path) -> Result<(), OutboundUploadViola
 
     // 3. Inspectable non-ZIP archives/compressed streams (GZIP, TAR, TAR.GZ) must never fall
     //    through to raw-byte scanning when oversized; fail closed above MAX_ARCHIVE_MEMBER_BYTES.
-    if has_gzip_magic(head) || (prefix_len == 512 && has_tar_header(head)) {
+    if has_gzip_magic(head) || (prefix_len >= 512 && has_tar_header(&head[..512])) {
         if file_len > MAX_ARCHIVE_MEMBER_BYTES {
             return Err(archive_violation(
                 OutboundUploadFindingKind::SensitivePath,
                 "archive_limit_exceeded",
                 None,
                 "compressed archive exceeds safe scan limit",
+            ));
+        }
+        if file.seek(SeekFrom::Start(0)).is_err() {
+            return Err(OutboundUploadViolation {
+                code: ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED,
+                kind: OutboundUploadFindingKind::SensitivePath,
+                pattern: Some("unreadable_file".to_owned()),
+                location: None,
+                message: "Outbound upload blocked: file could not be scanned safely.".to_owned(),
+            });
+        }
+        let mut bytes = Vec::with_capacity(file_len as usize);
+        if file.read_to_end(&mut bytes).is_err() {
+            return Err(OutboundUploadViolation {
+                code: ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED,
+                kind: OutboundUploadFindingKind::SensitivePath,
+                pattern: Some("unreadable_file".to_owned()),
+                location: None,
+                message: "Outbound upload blocked: file could not be scanned safely.".to_owned(),
+            });
+        }
+        let mut total_decompressed = 0u64;
+        return inspect_payload_bytes(&bytes, None, 0, &mut total_decompressed);
+    }
+
+    // 4. PDF documents are structurally parsed so compressed image streams do not false-positive
+    //    text regexes while text, URIs, metadata, object streams, and embedded files are scanned.
+    if has_pdf_file_magic(head, &mut file, file_len) {
+        if file_len > MAX_ARCHIVE_MEMBER_BYTES {
+            return Err(archive_violation(
+                OutboundUploadFindingKind::SensitivePath,
+                "pdf_limit_exceeded",
+                None,
+                "PDF document exceeds safe scan limit",
             ));
         }
         if file.seek(SeekFrom::Start(0)).is_err() {

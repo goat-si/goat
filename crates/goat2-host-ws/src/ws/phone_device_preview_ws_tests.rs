@@ -785,3 +785,6 @@ async fn b19_ws_routes_reject_bad_queries_origin_unauthorized_and_keep_serve_sim
     let v: Value = off.json().await.expect("json");
     assert_eq!(v["code"], "live_access_off");
 }
+
+#[path = "phone_device_preview_ws_writer_tests.rs"]
+mod writer_tests;

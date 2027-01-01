@@ -224,7 +224,9 @@ pub fn tool_body(
             // A goat_call to GOAT's own server keeps only the target it names (its args are
             // never kept), as the Codex driver does. Universal Code Mode (`goat_run`) strips raw
             // JS `code` while keeping safe structural fields (`path`, `title`, `lineageId`, `reset`).
-            input: if goat2_contracts::is_code_run_tool_call(Some(tool_name), input) {
+            input: if goat2_contracts::is_vault_call(Some(tool_name), input) {
+                Value::from(goat2_contracts::VAULT_STORE_REDACTED)
+            } else if goat2_contracts::is_code_run_tool_call(Some(tool_name), input) {
                 goat2_contracts::sanitize_code_run_input(input)
             } else if tool_name == GOAT_CALL_TOOL {
                 goat_call_target(input)

@@ -24,10 +24,6 @@
     <string name="b22_plan_changed_elsewhere">Anderswo geändert zu „%1$s“.</string>
     <string name="b22_plan_removed_elsewhere">Anderswo entfernt.</string>
     <string name="b22_plan_removed_here_changed_elsewhere">Du hast dies entfernt. Es wurde anderswo geändert.</string>
-    <string name="b22_plan_discard_title">Änderungen verwerfen?</string>
-    <string name="b22_plan_discard_body">Der Plan bleibt, wie er war.</string>
-    <string name="b22_plan_discard">Verwerfen</string>
-    <string name="b22_plan_keep_editing">Weiter bearbeiten</string>
     <string name="b22_diff_more_below">%1$d Zeilen nach der Änderung darüber anzeigen</string>
     <string name="b22_diff_more_above">%1$d Zeilen vor der Änderung darunter anzeigen</string>
     <string name="b22_files_actions">Dateiaktionen</string>
