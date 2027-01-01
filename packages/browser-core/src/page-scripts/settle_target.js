@@ -1,9 +1,8 @@
 (async function (args, node) {
-  // Waits while an animation is about to carry an input's target away from the point where it is now. Answers null when
-  // the target is gone, else "still", "moving" when that did not end within waitMs, or "turned" when the
-  // page turned on or off what the click acts on, or "changed": after a wait the words
-  // of the page must be the same with pinned "page", those of the target alone with "name". node is the element for a
-  // closed shadow root, else args.backendNodeId names it.
+  // Waits while an animation is about to carry an input's target away. Answers null when the target is gone, "still",
+  // "moving" when that did not end within waitMs, and after a wait "turned" when the page turned on or off what the click
+  // acts on, or "changed" when the page (pinned "page") or the name of the target ("name") says something else. node is
+  // the element for a closed shadow root, else args.backendNodeId names it.
   var REG_KEY = "__goat2_isolated_reg__";
   var reg = globalThis[REG_KEY];
   if (!reg || !(reg.elToId instanceof WeakMap) || !(reg.idToEl instanceof Map)) {
