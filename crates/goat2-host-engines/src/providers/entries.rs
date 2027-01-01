@@ -19,15 +19,22 @@ impl Providers {
         read(self.list.borrow().as_deref())
     }
 
-    /// Whether macOS would ask a person about the program of this instance, as its last check saw it. What nobody asked for
-    /// leaves it alone.
-    pub fn is_held(&self, instance_id: &str) -> bool {
-        self.with_current(|list| {
-            let row = list
-                .into_iter()
-                .flatten()
-                .find(|row| row.instance_id.as_str() == instance_id);
-            row.is_some_and(|row| goat2_engine_api::macos_asks::is_held(&row.probe))
+    /// Refuses a start that no person asks for when macOS would ask one about the program, as its last check saw it.
+    pub fn check_not_held(&self, instance_id: &str) -> Result<(), AccountRefusal> {
+        use goat2_engine_api::macos_asks::{MACOS_ASKS, is_held};
+        let held = self.with_current(|list| {
+            let mut rows = list.into_iter().flatten();
+            let row = rows.find(|row| row.instance_id.as_str() == instance_id);
+            row.is_some_and(|row| is_held(&row.probe))
+        });
+        if !held {
+            return Ok(());
+        }
+        Err(AccountRefusal {
+            reason: "provider_unavailable",
+            message: format!("{instance_id} was not started. {MACOS_ASKS}"),
+            retry_at: None,
+            retryable: false,
         })
     }
 

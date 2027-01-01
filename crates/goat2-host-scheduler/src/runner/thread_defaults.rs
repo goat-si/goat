@@ -45,15 +45,97 @@ fn task_project_and_folder(
     Ok((project, cwd))
 }
 
-/// Refuses a run that no person starts when macOS asks a person about its program. The run would wait for the answer.
-pub(crate) fn refuse_held(host: &Host, instance: &str) -> Result<(), ScheduleError> {
-    if host.provider_registry().is_held(instance) {
-        return Err(ScheduleError::PermissionDenied(format!(
-            "{instance} was not started. {}",
-            goat2_engine_api::macos_asks::MACOS_ASKS
-        )));
+/// The instances whose programs a firing of this task starts.
+fn started_by(host: &Host, task: &TaskRecord) -> Vec<goat2_contracts::ProviderInstanceId> {
+    let of_thread = |thread: &ThreadId| {
+        // With the policy on, a bot has another model for the time when its own cannot run.
+        let has_another = crate::bot::model_policy::enabled(host)
+            && crate::bot::registry::bot_of_thread(host, thread).is_some();
+        let card = host.store().card(thread).filter(|_| !has_another)?;
+        Some(card.engine.provider_instance_id)
+    };
+    let data_dir = &host.options().data_dir;
+    let team = crate::team_routines::resolve_team_routine_from_prompt(data_dir, &task.prompt);
+    if let Ok(Some(team)) = team {
+        let bots = team.steps.iter().filter_map(|step| step.bot(host));
+        return bots
+            .filter_map(|bot| of_thread(&bot.session_thread_id))
+            .collect();
     }
-    Ok(())
+    let one = match &task.bound_thread_id {
+        Some(bound) => of_thread(&ThreadId::new(bound.clone())),
+        // A new thread without a model fails later, and says why.
+        None => resolve_new_thread_defaults(host, task)
+            .ok()
+            .map(|(_, selection, ..)| selection.instance_id),
+    };
+    one.into_iter().collect()
+}
+
+impl Runner {
+    /// Waits, for a while, until the first check of the providers is in.
+    pub(super) async fn know_providers(
+        &self,
+        host: &Host,
+        task: &TaskRecord,
+        automatic: bool,
+    ) -> Result<(), ScheduleError> {
+        if host
+            .provider_registry()
+            .current()
+            .as_deref()
+            .is_none_or(|l| !goat2_host_core::providers::list_settled(l))
+        {
+            let _ = host
+                .providers_ready(goat2_host_core::providers::FIRST_LIST_WAIT)
+                .await;
+            // The wait is long enough for the end to come or a later start to be set.
+            self.check_still_runs(
+                &self.store().lock().unwrap_or_else(|p| p.into_inner()),
+                task,
+                automatic,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Refuses a firing that no person starts while macOS asks one about a program of it. Its run would wait for the answer.
+    pub(super) async fn refuse_held(
+        &self,
+        host: &Host,
+        task: &TaskRecord,
+        delivery: Option<&str>,
+        now_ms: i64,
+        automatic: bool,
+    ) -> Result<(), ScheduleError> {
+        self.know_providers(host, task, automatic).await?;
+        let check = |id: &goat2_contracts::ProviderInstanceId| {
+            host.provider_registry().check_not_held(id.as_str()).err()
+        };
+        let Some(refusal) = started_by(host, task).iter().find_map(check) else {
+            return Ok(());
+        };
+        let why = Some(refusal.message.clone());
+        // A delivery comes again within seconds. Its first try is on the record.
+        let is_known = task.last_run.as_ref().is_some_and(|last| last.error == why);
+        if delivery.is_none() || !is_known {
+            let failed_run = LastRunRecord {
+                firing_id: delivery.map_or_else(|| crate::util::new_id("fire"), str::to_owned),
+                run_id: None,
+                thread_id: task.bound_thread_id.clone(),
+                status: "failed".to_owned(),
+                dispatch_status: "failed".to_owned(),
+                requested_at: format_rfc3339_ms(now_ms),
+                dispatched_at: None,
+                completed_at: Some(format_rfc3339_ms(self.now_ms())),
+                error: why,
+                notification_suppressed: None,
+                nothing_to_do: None,
+            };
+            self.record_failed_firing(host, task, now_ms, failed_run, automatic, true);
+        }
+        Err(ScheduleError::Conflict(refusal.message))
+    }
 }
 
 pub(crate) fn resolve_new_thread_defaults(

@@ -1,7 +1,7 @@
 //! The ticker and the dispatch of one firing into a bound or fresh thread. Split out of
 //! scheduled_tasks/runner.rs (Wave F).
 
-use super::thread_defaults::{refuse_held, resolve_gate_context, resolve_new_thread_defaults};
+use super::thread_defaults::{resolve_gate_context, resolve_new_thread_defaults};
 use super::*;
 use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use goat2_host_ports::scheduled_tasks::TimerClaim;
@@ -194,7 +194,7 @@ impl Runner {
     /// The routine still exists, its end has not come, and an automatic run was not given a later start since
     /// `claimed` was read. A manual run may start one that is off or whose start is ahead (`schedule run` in the
     /// terminal comes through the ticker, with that start already on the claimed record).
-    fn check_still_runs(
+    pub(super) fn check_still_runs(
         &self,
         store: &ScheduleStore,
         claimed: &TaskRecord,
@@ -479,7 +479,6 @@ impl Runner {
         automatic: bool,
     ) -> Result<RunNowOutcome, ScheduleError> {
         let webhook_id = webhook.as_ref().map(|firing| firing.delivery_id);
-        let by_itself = automatic || webhook_id.is_some();
         if host.is_shutting_down() {
             return Err(ScheduleError::Internal("host is shutting down".to_owned()));
         }
@@ -548,6 +547,12 @@ impl Runner {
                 true,
             );
             return Err(err);
+        }
+
+        if automatic || webhook_id.is_some() {
+            // Before its script, which would run again with every new try.
+            self.refuse_held(host, &task, webhook_id, now_ms, automatic)
+                .await?;
         }
 
         // 0-token `gate_script` pre-check: runs BEFORE thread creation or LLM turn admission.
@@ -685,8 +690,9 @@ impl Runner {
                         bound_id
                     )));
                 }
-                let bot = crate::bot::registry::bot_of_thread(host, &tid);
-                if bot.as_ref().is_some_and(|b| b.archived_at.is_some()) {
+                if crate::bot::registry::bot_of_thread(host, &tid)
+                    .is_some_and(|b| b.archived_at.is_some())
+                {
                     let err_msg = "bound bot is archived";
                     let failed_run = mk_failed(Some(bound_id.clone()), err_msg);
                     self.record_failed_firing(host, &task, now_ms, failed_run, automatic, true);
@@ -696,7 +702,7 @@ impl Runner {
                     ));
                 }
                 // #7240: a routine never runs an archived thread; the skipped firing is recorded.
-                if bound.as_ref().is_some_and(|c| c.archived_at.is_some()) {
+                if bound.is_some_and(|c| c.archived_at.is_some()) {
                     let err_msg = "bound thread is archived";
                     let failed_run = mk_failed(Some(bound_id.clone()), err_msg);
                     self.record_failed_firing(host, &task, now_ms, failed_run, automatic, true);
@@ -705,47 +711,22 @@ impl Runner {
                             .to_owned(),
                     ));
                 }
-                // A bot has another model for the time when its own cannot run.
-                if let Some(card) = bound.filter(|_| by_itself && bot.is_none())
-                    && let Err(err) = refuse_held(host, card.engine.provider_instance_id.as_str())
-                {
-                    let failed_run = mk_failed(Some(bound_id.clone()), &err.to_string());
-                    self.record_failed_firing(host, &task, now_ms, failed_run, automatic, true);
-                    return Err(err);
-                }
                 (tid, None)
             }
             None => {
-                if host
-                    .provider_registry()
-                    .current()
-                    .as_deref()
-                    .is_none_or(|l| !goat2_host_core::providers::list_settled(l))
-                {
-                    let _ = host
-                        .providers_ready(goat2_host_core::providers::FIRST_LIST_WAIT)
-                        .await;
-                    // The wait is long enough for the end to come or a later start to be set.
-                    self.check_still_runs(
-                        &self.store().lock().unwrap_or_else(|p| p.into_inner()),
-                        &task,
-                        automatic,
-                    )?;
-                }
-                let resolved = resolve_new_thread_defaults(host, &task).and_then(|resolved| {
-                    if by_itself {
-                        refuse_held(host, resolved.1.instance_id.as_str())?;
-                    }
-                    Ok(resolved)
-                });
-                let (cwd, selection, runtime_mode, project_id) = match resolved {
-                    Ok(resolved) => resolved,
-                    Err(err) => {
-                        let failed_run = mk_failed(None, &err.to_string());
-                        self.record_failed_firing(host, &task, now_ms, failed_run, automatic, true);
-                        return Err(err);
-                    }
-                };
+                self.know_providers(host, &task, automatic).await?;
+                let (cwd, selection, runtime_mode, project_id) =
+                    match resolve_new_thread_defaults(host, &task) {
+                        Ok(resolved) => resolved,
+                        Err(err) => {
+                            let err_msg = err.to_string();
+                            let failed_run = mk_failed(None, &err_msg);
+                            self.record_failed_firing(
+                                host, &task, now_ms, failed_run, automatic, true,
+                            );
+                            return Err(err);
+                        }
+                    };
                 let title = clamp_chars(&task.title, CARD_TITLE_MAX_CHARS);
                 let deterministic_target = webhook_id.map(|id| ThreadId::new(format!("thr-{id}")));
                 let card = create_thread(

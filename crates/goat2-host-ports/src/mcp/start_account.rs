@@ -130,5 +130,9 @@ pub fn resolve_start(
             selection.model = model;
         }
     }
+    if runs {
+        let id = selection.instance_id.as_str();
+        providers.check_not_held(id).map_err(account_refused)?;
+    }
     Ok(selection)
 }

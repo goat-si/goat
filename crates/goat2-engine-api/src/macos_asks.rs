@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use goat2_contracts::ProviderProbeResult;
 
 /// What GOAT says about such a program. Shell scripts print it between single quotes.
-pub const MACOS_ASKS: &str = "macOS asks before it opens this program. Start it once, and the question comes up on the screen of that Mac. Press Open there. Without an Open button, allow it in System Settings under Privacy & Security.";
+pub const MACOS_ASKS: &str = "macOS asks before it opens this program. Start it once, in GOAT or in Terminal on that Mac, and the question comes up on its screen. Press Open there. Without an Open button, allow it in System Settings under Privacy & Security.";
 
 /// Whether macOS would ask about `program` now. Only reads the mark that a download leaves on a file. False without a mark, and when it
 /// cannot be read.

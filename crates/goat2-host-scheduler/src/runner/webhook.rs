@@ -181,6 +181,17 @@ impl Runner {
             .semantic_filter
             .as_ref()
             .filter(|_| filter_reason.is_none());
+        if classify.is_some() && !post {
+            // A delivery that waits would ask the model again with every try.
+            self.refuse_held(
+                host,
+                &task,
+                Some(&delivery.delivery_id),
+                self.now_ms(),
+                false,
+            )
+            .await?;
+        }
         let semantic_reason = match classify {
             None => None,
             Some(filter) => {
@@ -286,9 +297,7 @@ impl Runner {
             .await;
         match result {
             Ok(_) => self.finish_webhook_delivery(&delivery.delivery_id, true, None)?,
-            Err(ScheduleError::Conflict(_)) => {
-                return Err(ScheduleError::Conflict("webhook task dispatch busy".into()));
-            }
+            Err(err @ ScheduleError::Conflict(_)) => return Err(err),
             Err(err) => {
                 // Internal failures may follow actor admission, including a scheduler DB error.
                 // Retry reconciliation against the persisted target log instead of marking failure.

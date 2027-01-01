@@ -69,7 +69,7 @@ impl<'a> ProgramAttempts<'a> {
         }
     }
 
-    /// For a check, which passes over later copies that macOS would ask about.
+    /// For a check or a background text, which passes over later copies that macOS would ask about.
     pub(crate) fn for_a_check(launch: &'a Launch) -> Self {
         Self {
             is_check: true,

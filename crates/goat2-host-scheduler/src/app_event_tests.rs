@@ -412,6 +412,57 @@ async fn email_batches_wait_for_the_gateway_instead_of_being_refused() {
     host.shutdown().await;
 }
 
+/// Nothing brings an event again, so the queue keeps it until a person has answered.
+#[tokio::test]
+async fn an_event_waits_while_macos_asks_about_the_program() {
+    let (dir, host, fake) = crate::tests::open_test_host(true).await;
+    let program = dir.path().join("codex");
+    fake.set_checked_program(&program);
+    let asks = goat2_engine_api::macos_asks::test_support::ask_about(&program);
+    let svc = host.scheduled_tasks();
+    install(
+        &host,
+        true,
+        vec![catalog_item(AppEventProvider::Email, "relay-1")],
+    );
+    let id = create(&host, AppEventProvider::Email, "relay-1", strict_email()).await;
+    let mut ev = crate::app_events::gateway_envelope(
+        &email_delivery("d9", "relay-1", "ops@example.com", true),
+        true,
+    )
+    .unwrap();
+    ev.received_at_ms = 1;
+    svc.admit_app_event(ev, None).unwrap();
+    let runner = svc.runner();
+    let later = || {
+        let in_a_minute = crate::app_events::now_ms() + 60_000;
+        let mut store = svc.store().lock().unwrap();
+        let kept = store.claim_due_app_event_batches(in_a_minute, "epoch-1", 8);
+        kept.unwrap()
+    };
+    for _ in 0..2 {
+        for batch in later() {
+            runner.run_batch(&host, batch).await;
+        }
+    }
+    assert_eq!(attempts(&host, &id), [(O::Started, None)]);
+    let task = svc.get_task(&id).unwrap().unwrap();
+    assert!(task.last_run.unwrap().error.unwrap().contains("macOS asks"));
+    assert_eq!(task.recent_runs.len(), 1, "an event fails once");
+    assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+
+    drop(asks);
+    let providers = host.providers_service();
+    providers.refresh(&host, Some("codex")).await.unwrap();
+    for batch in later() {
+        runner.run_batch(&host, batch).await;
+    }
+    let last = svc.get_task(&id).unwrap().unwrap().last_run.unwrap();
+    assert_eq!(last.error, None);
+    assert!(later().is_empty(), "the event is done");
+    host.shutdown().await;
+}
+
 /// Signature proof is read per delivery: only deliveries listed in `signed` carry it.
 struct ProofCatalog {
     signed: Vec<String>,

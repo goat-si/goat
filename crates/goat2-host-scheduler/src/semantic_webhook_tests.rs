@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    ClientFrame, LogEvent, ModelSelection, NotificationSource, NotifyKind, RuntimeMode, ThreadId,
+    BotRole, ClientFrame, LogEvent, ModelSelection, NotificationSource, NotifyKind, RuntimeMode,
+    ThreadId,
 };
 use goat2_host_ports::scheduled_tasks::semantic_filter::{
     ClassificationRequest, ClassificationVerdict, ClassifierError, EventClassifier,
@@ -17,9 +18,9 @@ use crate::api::WsHost as _;
 use crate::core::Host;
 use crate::runner::ServiceRunnerTestExt as _;
 use crate::scheduled_tasks::{
-    CreateTaskRequest, StoredNotificationPolicy, StoredSchedule, StoredSemanticFilter,
-    StoredWebhookDeliveryMode, StoredWebhookFilter, StoredWebhookFilterOp, StoredWebhookRouting,
-    WebhookDeliveryRecord,
+    CreateTaskRequest, ScheduleError, StoredNotificationPolicy, StoredSchedule,
+    StoredSemanticFilter, StoredWebhookDeliveryMode, StoredWebhookFilter, StoredWebhookFilterOp,
+    StoredWebhookRouting, WebhookDeliveryRecord,
 };
 use crate::tests::{open_test_host, start_target};
 
@@ -808,24 +809,24 @@ async fn only_by_hand_a_routine_starts_a_program_that_macos_asks_about() {
     let program = dir.path().join("codex");
     fake.set_checked_program(&program);
     let asks = goat2_engine_api::macos_asks::test_support::ask_about(&program);
-    let check = || host.providers_service().refresh(&host, Some("codex"));
-    check().await.unwrap();
+    let classified = install(&host, Ok(verdict(true, 0.9)));
     let hook = create_task(
         &host,
         "Hook",
         "Status {{body.status}}",
         Some(thread.as_str()),
         webhook_schedule(None),
-        None,
+        Some(semantic("anything", 0.5)),
         &cwd,
     );
     let tasks = host.scheduled_tasks();
-    let hourly = tasks
-        .create_task(CreateTaskRequest {
+    let hourly = |title: &str, prompt: &str, bound: Option<&ThreadId>| {
+        let request = CreateTaskRequest {
             project_id: "default".into(),
-            title: "Hourly".into(),
-            prompt: "Check in".into(),
+            title: title.into(),
+            prompt: prompt.into(),
             enabled: true,
+            bound_thread_id: bound.map(|id| id.as_str().to_owned()),
             schedule: StoredSchedule::Interval {
                 every_ms: 3_600_000,
             },
@@ -837,26 +838,62 @@ async fn only_by_hand_a_routine_starts_a_program_that_macos_asks_about() {
             creator_runtime_mode: Some(RuntimeMode::FullAccess),
             creator_cwd: Some(cwd.clone()),
             ..Default::default()
-        })
-        .unwrap()
-        .scheduled_task_id;
-    let task = || tasks.get_task(&hourly).unwrap().unwrap();
+        };
+        tasks.create_task(request).unwrap().scheduled_task_id
+    };
+    let bots = host.bots_snapshot();
+    let bot = bots.iter().find(|bot| bot.role == BotRole::Main).unwrap();
+    let team = r#"goat-team-routine/v1
+id = "one-step"
+name = "One step"
+[schedule]
+type = "interval"
+everyMs = 3600000
+[[steps]]
+id = "only"
+prompt = "Check in"
+"#;
+    let routines = [
+        hourly("New thread", "Check in", None),
+        hourly("Bot", "Check in", Some(&bot.session_thread_id)),
+        hourly("Team", team, None),
+    ];
+    let task = |id: &str| tasks.get_task(id).unwrap().unwrap();
 
-    accept(&host, &delivery(&hook, "whdel-asks", r#"{"status":"x"}"#)).await;
-    let row = delivery_row(&host, &hook, "whdel-asks");
-    assert_eq!(row.outcome, "dispatch_failed");
-    let last = tasks.get_task(&hook).unwrap().unwrap().last_run.unwrap();
-    assert!(last.error.unwrap().contains("macOS asks"));
-    let due = task().next_run_at_ms.unwrap();
-    assert_eq!(tasks.fire_due_for_test(&host, due).await, 1);
-    let last = task().last_run.unwrap();
-    assert!(last.error.unwrap().contains("macOS asks"));
+    // No check of the providers has run yet, so the first firing waits for it.
+    let waits = delivery(&hook, "whdel-asks", r#"{"status":"x"}"#);
+    for _ in 0..2 {
+        let refused = tasks.accept_webhook(&host, &waits).await.unwrap_err();
+        let waiting =
+            matches!(&refused, ScheduleError::Conflict(why) if why.contains("macOS asks"));
+        assert!(waiting, "{refused:?}");
+    }
+    assert_eq!(delivery_row(&host, &hook, "whdel-asks").outcome, "pending");
+    assert_eq!(classified.load(Ordering::SeqCst), 0);
+    let why = task(&hook).last_run.unwrap().error.unwrap();
+    assert!(why.contains("macOS asks"), "{why}");
+    assert_eq!(task(&hook).recent_runs.len(), 1, "a delivery fails once");
+    let due = routines.iter().filter_map(|id| task(id).next_run_at_ms);
+    let fired = tasks.fire_due_for_test(&host, due.max().unwrap()).await;
+    assert_eq!(fired, routines.len());
+    for id in &routines {
+        let last = task(id).last_run.unwrap();
+        let why = last.error.unwrap();
+        assert!(why.contains("macOS asks"), "{}: {why}", task(id).title);
+    }
+    let last = task(&routines[0]).last_run.unwrap();
     assert_eq!(last.thread_id, None, "no empty thread is left behind");
     assert!(fake.calls().is_empty(), "{:?}", fake.calls());
 
-    tasks.run_now(&host, &hourly, None).await.unwrap();
+    // With the policy on, the bot has a rule of its own for a model that cannot run.
+    crate::bot::model_policy::set_enabled(&host, true);
+    let of_bot = tasks.dispatch_claimed_for_test(&host, task(&routines[1]));
+    assert_eq!(of_bot.await.unwrap().dispatch_status, "accepted");
+
+    tasks.run_now(&host, &routines[0], None).await.unwrap();
     let start = async {
         while fake.calls().is_empty() {
+            // discipline-allow: test-fixed-sleep bounded poll step (10 s deadline) for the start of the run
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
     };
@@ -865,16 +902,11 @@ async fn only_by_hand_a_routine_starts_a_program_that_macos_asks_about() {
         .expect("a person asked for this run");
 
     drop(asks);
-    check().await.unwrap();
-    accept(
-        &host,
-        &delivery(&hook, "whdel-allowed", r#"{"status":"y"}"#),
-    )
-    .await;
-    assert_ne!(
-        delivery_row(&host, &hook, "whdel-allowed").outcome,
-        "dispatch_failed"
-    );
+    let providers = host.providers_service();
+    providers.refresh(&host, Some("codex")).await.unwrap();
+    accept(&host, &waits).await;
+    assert_eq!(delivery_row(&host, &hook, "whdel-asks").outcome, "accepted");
+    assert_eq!(classified.load(Ordering::SeqCst), 1);
     host.shutdown().await;
 }
 
