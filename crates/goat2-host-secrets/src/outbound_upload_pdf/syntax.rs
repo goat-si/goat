@@ -15,6 +15,7 @@ pub(crate) const MAX_PDF_OBJECTS: usize = 100_000;
 pub(crate) const MAX_PDF_STREAMS: usize = 32_768;
 pub(crate) const MAX_PDF_NESTING: usize = 64;
 pub(crate) const MAX_PDF_WORK: usize = 4_000_000;
+pub(crate) const MAX_PDF_SCAN_BYTES: usize = 256 * 1024 * 1024;
 pub(crate) const MAX_PDF_RETAINED_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_PDF_CONTENT_SCAN_BYTES: usize = 128 * 1024 * 1024;
 
@@ -39,6 +40,7 @@ pub(crate) enum Pv {
 
 pub(crate) struct PdfBudget {
     pub(crate) work: usize,
+    pub(crate) scan_bytes: usize,
     pub(crate) objects: usize,
     pub(crate) streams: usize,
     pub(crate) cmap_entries: usize,
@@ -50,6 +52,7 @@ impl PdfBudget {
     pub(crate) fn new() -> Self {
         Self {
             work: 0,
+            scan_bytes: 0,
             objects: 0,
             streams: 0,
             cmap_entries: 0,
@@ -69,6 +72,22 @@ impl PdfBudget {
                 "pdf_limit_exceeded",
                 member,
                 "PDF structural scan work budget exceeded",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn charge_scan_bytes(
+        &mut self,
+        bytes: usize,
+        member: Option<&str>,
+    ) -> Result<(), OutboundUploadViolation> {
+        self.scan_bytes = self.scan_bytes.saturating_add(bytes);
+        if self.scan_bytes > MAX_PDF_SCAN_BYTES {
+            return Err(pdf_violation(
+                "pdf_limit_exceeded",
+                member,
+                "PDF parser scan byte budget exceeded",
             ));
         }
         Ok(())
@@ -520,7 +539,22 @@ pub(crate) fn next_top_level_obj_header(b: &[u8], from: usize) -> Option<(ObjId,
     None
 }
 
-pub(crate) fn find_endstream_for_indirect_length(b: &[u8], start: usize) -> Option<(usize, usize)> {
+pub(crate) fn find_endstream_for_indirect_length(
+    b: &[u8],
+    start: usize,
+    no_endstream_endobj_from: &mut usize,
+    budget: &mut PdfBudget,
+    member: Option<&str>,
+) -> Result<Option<(usize, usize)>, OutboundUploadViolation> {
+    if start >= *no_endstream_endobj_from {
+        let Some(pos) = find_subslice(b, b"endstream", start) else {
+            budget.charge_scan_bytes(b.len().saturating_sub(start), member)?;
+            return Ok(None);
+        };
+        budget.charge_scan_bytes((pos + 9).saturating_sub(start), member)?;
+        budget.spend(1, member)?;
+        return Ok(Some((strip_stream_eol(b, start, pos), pos + 9)));
+    }
     let mut from = start;
     let mut first_pos = None;
     while let Some(pos) = find_subslice(b, b"endstream", from) {
@@ -528,17 +562,22 @@ pub(crate) fn find_endstream_for_indirect_length(b: &[u8], start: usize) -> Opti
             first_pos = Some(pos);
         }
         let after = pos + 9;
-        let mut k = after;
-        while k < b.len() && is_ws(b[k]) {
-            k += 1;
+        budget.charge_scan_bytes(after.saturating_sub(from), member)?;
+        budget.spend(1, member)?;
+        let mut lx = Lexer::new(b, after);
+        lx.skip_ws();
+        budget.charge_scan_bytes(lx.pos.saturating_sub(after), member)?;
+        if b.get(lx.pos..lx.pos + 6) == Some(b"endobj") {
+            return Ok(Some((strip_stream_eol(b, start, pos), after)));
         }
-        if b.get(k..k + 6) == Some(b"endobj") {
-            return Some((strip_stream_eol(b, start, pos), after));
-        }
-        from = pos + 9;
+        from = lx.pos.max(after);
     }
-    let pos = first_pos?;
-    Some((strip_stream_eol(b, start, pos), pos + 9))
+    budget.charge_scan_bytes(b.len().saturating_sub(from), member)?;
+    *no_endstream_endobj_from = (*no_endstream_endobj_from).min(start);
+    let Some(pos) = first_pos else {
+        return Ok(None);
+    };
+    Ok(Some((strip_stream_eol(b, start, pos), pos + 9)))
 }
 
 fn strip_stream_eol(b: &[u8], start: usize, pos: usize) -> usize {
@@ -584,8 +623,9 @@ pub(crate) fn non_stream_spans(
 }
 
 /// Invokes `f(abs_pos, budget)` for every occurrence of `needle` inside the complementary
-/// non-stream `spans` of `body`, charging `PdfBudget` per candidate match and never scanning
-/// bytes inside excluded stream bodies.
+/// non-stream `spans` of `body`, charging `PdfBudget` work and searched bytes while advancing
+/// monotonically to the absolute byte position returned by `f` so skipped comments/tokens are
+/// never rescanned.
 pub(crate) fn for_each_match_outside_ranges<F>(
     body: &[u8],
     needle: &[u8],
@@ -595,21 +635,30 @@ pub(crate) fn for_each_match_outside_ranges<F>(
     mut f: F,
 ) -> Result<(), OutboundUploadViolation>
 where
-    F: FnMut(usize, &mut PdfBudget) -> Result<(), OutboundUploadViolation>,
+    F: FnMut(usize, &mut PdfBudget) -> Result<usize, OutboundUploadViolation>,
 {
     if needle.is_empty() {
         return Ok(());
     }
+    let mut resume_abs = 0usize;
     for &(span_start, span_end) in spans {
-        if span_end.saturating_sub(span_start) < needle.len() {
+        let effective_start = span_start.max(resume_abs);
+        if span_end.saturating_sub(effective_start) < needle.len() {
             continue;
         }
         let slice = &body[span_start..span_end];
-        let mut rel = 0;
-        while let Some(found) = find_subslice(slice, needle, rel) {
-            rel = found + needle.len();
+        let mut rel = effective_start - span_start;
+        while rel < slice.len() {
+            let Some(found) = find_subslice(slice, needle, rel) else {
+                budget.charge_scan_bytes(slice.len().saturating_sub(rel), member)?;
+                break;
+            };
+            let after_match = found + needle.len();
+            budget.charge_scan_bytes(after_match.saturating_sub(rel), member)?;
             budget.spend(1, member)?;
-            f(span_start + found, budget)?;
+            let next_abs = f(span_start + found, budget)?;
+            resume_abs = resume_abs.max(next_abs);
+            rel = after_match.max(resume_abs.saturating_sub(span_start));
         }
     }
     Ok(())
@@ -628,13 +677,19 @@ pub(crate) fn collect_classic_xref_offsets(
     for_each_match_outside_ranges(body, b"xref", spans, budget, member, |pos, b| {
         let at = pos + 4;
         if pos > 0 && !is_ws(body[pos - 1]) && !is_delim(body[pos - 1]) {
-            return Ok(());
+            return Ok(at);
         }
         if !body.get(at).is_some_and(|&c| c == b'\n' || c == b'\r') {
-            return Ok(());
+            return Ok(at);
         }
         let mut lx = Lexer::new(body, at);
-        while let Tok::Int(_first_obj) = lx.next() {
+        let mut resume = at;
+        loop {
+            lx.skip_ws();
+            resume = lx.pos;
+            let Tok::Int(_first_obj) = lx.next() else {
+                break;
+            };
             let Tok::Int(count) = lx.next() else { break };
             if count <= 0 || count > MAX_PDF_OBJECTS as i64 {
                 break;
@@ -653,7 +708,8 @@ pub(crate) fn collect_classic_xref_offsets(
                 }
             }
         }
-        Ok(())
+        b.charge_scan_bytes(lx.pos.saturating_sub(at), member)?;
+        Ok(resume)
     })
 }
 

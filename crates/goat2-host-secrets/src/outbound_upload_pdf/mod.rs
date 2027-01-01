@@ -122,6 +122,7 @@ fn parse_object_at(
     obj_id: ObjId,
     hdr_end: usize,
     archive_member: Option<&str>,
+    no_endstream_endobj_from: &mut usize,
     budget: &mut PdfBudget,
     objects: &mut HashMap<ObjId, Pv>,
     all_revs: &mut HashMap<ObjId, Vec<Pv>>,
@@ -138,12 +139,16 @@ fn parse_object_at(
         ));
     }
     let mut lx = Lexer::new(body, hdr_end);
+    lx.skip_ws();
+    let resume_after_ws = lx.pos;
     let parsed = parse_value(&mut lx, 0, None, budget, archive_member)?;
     let after_val = lx.pos;
     let Some(val) = parsed else {
-        return Ok(hdr_end);
+        budget.charge_scan_bytes(lx.pos.saturating_sub(hdr_end), archive_member)?;
+        return Ok(lx.pos.max(hdr_end));
     };
     let next_tok = lx.next();
+    budget.charge_scan_bytes(lx.pos.saturating_sub(hdr_end), archive_member)?;
     let is_stream = matches!(next_tok, Tok::Kw(ref k) if k == "stream");
     let is_endobj = matches!(next_tok, Tok::Kw(ref k) if k == "endobj");
     if is_stream && let Pv::Dict(ref dict) = val {
@@ -180,9 +185,17 @@ fn parse_object_at(
         } else {
             None
         };
-        let Some((raw_end, endstream_end)) =
-            direct_end.or_else(|| find_endstream_for_indirect_length(body, raw_start))
-        else {
+        let end_opt = match direct_end {
+            Some(found) => Some(found),
+            None => find_endstream_for_indirect_length(
+                body,
+                raw_start,
+                no_endstream_endobj_from,
+                budget,
+                archive_member,
+            )?,
+        };
+        let Some((raw_end, endstream_end)) = end_opt else {
             scan_bytes_in_scope(
                 &body[raw_start..],
                 SecretMatchScope::AllText,
@@ -226,7 +239,7 @@ fn parse_object_at(
         all_values.push(val);
         return Ok(lx.pos.max(after_val));
     }
-    Ok(hdr_end)
+    Ok(resume_after_ws.max(hdr_end))
 }
 
 fn has_encrypt_key(
@@ -307,6 +320,7 @@ pub(crate) fn try_inspect_pdf(
     let mut streams: Vec<PdfStreamRec> = Vec::new();
     let mut trailers: Vec<HashMap<String, Pv>> = Vec::new();
     let mut parsed_obj_offsets: HashSet<usize> = HashSet::new();
+    let mut no_endstream_endobj_from = usize::MAX;
 
     // Linear pass over all top-level indirect objects and streams (every incremental revision).
     let mut cursor = pdf_offset;
@@ -317,6 +331,7 @@ pub(crate) fn try_inspect_pdf(
             obj_id,
             hdr_end,
             archive_member,
+            &mut no_endstream_endobj_from,
             &mut budget,
             &mut objects,
             &mut all_revs,
@@ -332,7 +347,8 @@ pub(crate) fn try_inspect_pdf(
         streams.iter().map(|s| (s.raw_start, s.raw_end)).collect();
     let initial_spans = non_stream_spans(pdf_offset, body.len(), &initial_ranges);
 
-    // Parse all trailer dictionaries inside non-stream spans.
+    // Parse all trailer dictionaries inside non-stream spans (advancing monotonically past
+    // skipped comments/parsed dicts so comment runs never rescan quadratically).
     for_each_match_outside_ranges(
         body,
         b"trailer",
@@ -340,15 +356,16 @@ pub(crate) fn try_inspect_pdf(
         &mut budget,
         archive_member,
         |pos, b| {
-            let mut lx = Lexer::new(body, pos + 7);
+            let start = pos + 7;
+            let mut lx = Lexer::new(body, start);
             lx.skip_ws();
-            if !body[lx.pos.min(body.len())..].starts_with(b"<<") {
-                return Ok(());
-            }
-            if let Some(Pv::Dict(d)) = parse_value(&mut lx, 0, None, b, archive_member)? {
+            if body[lx.pos.min(body.len())..].starts_with(b"<<")
+                && let Some(Pv::Dict(d)) = parse_value(&mut lx, 0, None, b, archive_member)?
+            {
                 trailers.push(d);
             }
-            Ok(())
+            b.charge_scan_bytes(lx.pos.saturating_sub(start), archive_member)?;
+            Ok(lx.pos)
         },
     )?;
 
@@ -383,6 +400,7 @@ pub(crate) fn try_inspect_pdf(
                     obj_id,
                     hdr_end,
                     archive_member,
+                    &mut no_endstream_endobj_from,
                     &mut budget,
                     &mut objects,
                     &mut all_revs,
@@ -596,7 +614,8 @@ pub(crate) fn try_inspect_pdf(
         &mut budget,
         archive_member,
         |pos, _b| {
-            revision_ends.push(pos + 5);
+            let end = pos + 5;
+            revision_ends.push(end);
             if revision_ends.len() > MAX_PDF_REVISIONS {
                 return Err(pdf_violation(
                     "pdf_limit_exceeded",
@@ -604,7 +623,7 @@ pub(crate) fn try_inspect_pdf(
                     "PDF incremental revision count exceeds safe scan limit",
                 ));
             }
-            Ok(())
+            Ok(end)
         },
     )?;
     if revision_ends.last().copied() != Some(pdf_end) {

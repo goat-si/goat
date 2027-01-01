@@ -519,7 +519,7 @@ fn blocks_filter_ambiguity_duplicate_keys_objstm_dups_polyglots_and_bombs() {
         None,
         |pos, _b| {
             found.push(pos);
-            Ok(())
+            Ok(pos + 5)
         },
     )
     .expect("complementary span search must succeed");
@@ -527,6 +527,138 @@ fn blocks_filter_ambiguity_duplicate_keys_objstm_dups_polyglots_and_bombs() {
     assert_eq!(
         budget.work, 3,
         "only outside-range candidates may be scanned and charged"
+    );
+    assert!(
+        budget.scan_bytes < 6_000,
+        "inside-stream 50 KB marker block must not be scanned (scan_bytes={})",
+        budget.scan_bytes
+    );
+
+    // Monotone lexer advance & scan-byte budget proof for commented `trailer` and `xref` runs
+    // (2,000 consecutive comment lines ending in `trailer` / `xref` followed by a real entry).
+    let mut trailer_comments = Vec::new();
+    for _ in 0..2_000 {
+        trailer_comments.extend_from_slice(b"% padding comment trailer\n");
+    }
+    let real_trailer_pos = trailer_comments.len();
+    trailer_comments.extend_from_slice(b"trailer\n<< /Size 2 >>\n");
+    let t_spans = vec![(0, trailer_comments.len())];
+    let mut t_budget = super::syntax::PdfBudget::new();
+    let mut parsed_trailers = Vec::new();
+    super::syntax::for_each_match_outside_ranges(
+        &trailer_comments,
+        b"trailer",
+        &t_spans,
+        &mut t_budget,
+        None,
+        |pos, b| {
+            let start = pos + 7;
+            let mut lx = super::syntax::Lexer::new(&trailer_comments, start);
+            lx.skip_ws();
+            if trailer_comments[lx.pos.min(trailer_comments.len())..].starts_with(b"<<") {
+                parsed_trailers.push(pos);
+            }
+            b.charge_scan_bytes(lx.pos.saturating_sub(start), None)?;
+            Ok(lx.pos)
+        },
+    )
+    .expect("monotone trailer comment run must succeed");
+    assert_eq!(parsed_trailers, vec![real_trailer_pos]);
+    assert_eq!(t_budget.work, 2, "comment run skipped in one step");
+    assert!(
+        t_budget.scan_bytes <= trailer_comments.len() * 2,
+        "trailer comment scan must stay linear (scan_bytes={}, len={})",
+        t_budget.scan_bytes,
+        trailer_comments.len()
+    );
+
+    let mut xref_comments = Vec::new();
+    for _ in 0..2_000 {
+        xref_comments.extend_from_slice(b"% padding comment xref\n");
+    }
+    xref_comments.extend_from_slice(b"xref\n0 1\n0000000015 00000 n \n");
+    let x_spans = vec![(0, xref_comments.len())];
+    let mut x_budget = super::syntax::PdfBudget::new();
+    let mut x_offs = std::collections::HashSet::new();
+    super::syntax::collect_classic_xref_offsets(
+        &xref_comments,
+        0,
+        &x_spans,
+        &mut x_offs,
+        &mut x_budget,
+        None,
+    )
+    .expect("monotone xref comment run must succeed");
+    assert!(x_offs.contains(&15), "real xref entry must still be parsed");
+    assert!(
+        x_budget.work <= 4,
+        "commented xref lines must not each rescan (work={})",
+        x_budget.work
+    );
+    assert!(
+        x_budget.scan_bytes <= xref_comments.len() * 2,
+        "xref comment scan must stay linear (scan_bytes={}, len={})",
+        x_budget.scan_bytes,
+        xref_comments.len()
+    );
+
+    // Indirect-length `endstream` search with comments before `endobj` AND with missing `endobj`:
+    // both must stay O(N) with zero quadratic suffix rescanning.
+    let mut commented_streams = Vec::new();
+    let mut c_starts = Vec::new();
+    for _ in 0..500 {
+        let s = commented_streams.len();
+        c_starts.push(s);
+        commented_streams.extend_from_slice(b"abc\nendstream\n% comment before endobj\nendobj\n");
+    }
+    let mut c_budget = super::syntax::PdfBudget::new();
+    let mut c_no_from = usize::MAX;
+    for s in c_starts {
+        let res = super::syntax::find_endstream_for_indirect_length(
+            &commented_streams,
+            s,
+            &mut c_no_from,
+            &mut c_budget,
+            None,
+        )
+        .expect("commented endstream search must succeed")
+        .expect("endstream must be found");
+        assert_eq!(res.0, s + 3);
+    }
+    assert_eq!(c_budget.work, 500);
+    assert!(
+        c_budget.scan_bytes <= commented_streams.len(),
+        "commented endstream must not rescan suffix (scan_bytes={}, len={})",
+        c_budget.scan_bytes,
+        commented_streams.len()
+    );
+
+    let mut no_endobj_streams = Vec::new();
+    let mut n_starts = Vec::new();
+    for _ in 0..500 {
+        let s = no_endobj_streams.len();
+        n_starts.push(s);
+        no_endobj_streams.extend_from_slice(b"abc\nendstream\n");
+    }
+    let mut n_budget = super::syntax::PdfBudget::new();
+    let mut n_no_from = usize::MAX;
+    for s in n_starts {
+        let res = super::syntax::find_endstream_for_indirect_length(
+            &no_endobj_streams,
+            s,
+            &mut n_no_from,
+            &mut n_budget,
+            None,
+        )
+        .expect("missing-endobj endstream search must succeed")
+        .expect("first endstream fallback must be found");
+        assert_eq!(res.0, s + 3);
+    }
+    assert!(
+        n_budget.scan_bytes <= no_endobj_streams.len() * 2,
+        "missing-endobj fallback must latch and stay linear (scan_bytes={}, len={})",
+        n_budget.scan_bytes,
+        no_endobj_streams.len()
     );
 
     // End-to-end check: raw uncompressed image stream containing 200 `%%EOF`/`trailer`/`xref`

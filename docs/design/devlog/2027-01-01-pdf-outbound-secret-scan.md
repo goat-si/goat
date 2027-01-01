@@ -46,8 +46,11 @@ Eliminate false-positive `outbound_upload_secret_blocked` (`query-secret-param`,
   1. Track Form/stream `/Resources` per `(ObjId, raw_start)` (`stream_rev_res`) and resolve `res_idx` per selected Form revision inside the cutoff loop so revised Form XObjects rebinding `/F1` from Font A to Font B scan with Font B's CMap (verified with `form_rebind_font.pdf` regression test).
   2. Compact interned `offsets` via `shrink_to_fit()` and charge `offsets.capacity() * size_of::<usize>() + 32` in `mod.rs`.
 
-- C-Gate Security Review R7 (`gpt-6.3-astra`, `REQUEST_CHANGES` on `cf059239d1`): surfaced 1 P1, closed in the next commit:
-  1. Replace linear per-candidate stream membership scans for `trailer`, classic `xref`, and `%%EOF` with sorted/merged complementary non-stream spans (`non_stream_spans` + `for_each_match_outside_ranges` in `syntax.rs`) charging `PdfBudget` per outside-range candidate and skipping stream bodies completely (verified with 1,000-range / 10,000-inside-marker exact operation-count test and end-to-end marker-in-stream PDF test).
+- C-Gate Security Review R7 (`gpt-6.3-astra`, `REQUEST_CHANGES` on `cf059239d1`): surfaced 1 P1, closed in `39b3780b71`:
+  1. Replace linear per-candidate stream membership scans for `trailer`, classic `xref`, and `%%EOF` with sorted/merged complementary non-stream spans (`non_stream_spans` + `for_each_match_outside_ranges` in `syntax.rs`) charging `PdfBudget` per outside-range candidate and skipping stream bodies completely.
+
+- C-Gate Security Review R8 (`gpt-6.3-astra`, `REQUEST_CHANGES` on `39b3780b71`): surfaced 1 P1, closed in the next commit:
+  1. Add aggregate `scan_bytes` budget (`MAX_PDF_SCAN_BYTES = 256 MiB`) across `for_each_match_outside_ranges`, `parse_object_at`, `trailer`/`xref` lexing, and `find_endstream_for_indirect_length`; advance `for_each_match_outside_ranges` and `parse_object_at` monotonically past skipped comment/whitespace runs; make `find_endstream_for_indirect_length` comment-aware (`Lexer::skip_ws`) with a monotone `no_endstream_endobj_from` latch so commented or missing `endobj` streams never rescan the file suffix (verified with exact `work` + `scan_bytes` operation-count tests for 2,000-line `trailer`/`xref` comment runs and 500 commented/missing-`endobj` indirect-length streams).
 
 ## Decisions
 
