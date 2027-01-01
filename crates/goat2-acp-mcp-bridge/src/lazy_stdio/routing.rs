@@ -4,7 +4,7 @@ use crate::tool_catalog;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use super::io::{has_cursor, id_key};
+use super::io::{MAX_LINE_BYTES, OversizedMeta, error_reply, has_cursor, id_key};
 use super::proxy::{
     ChildEvent, INTERNAL_ERROR, INVALID_REQUEST, Inflight, PROXY_ID_PREFIX, Phase, Proxy, Running,
     SERVER_ID_PREFIX,
@@ -12,6 +12,42 @@ use super::proxy::{
 use super::state::{Cache, load_quarantine_state};
 
 impl Proxy {
+    pub(super) fn on_client_too_long(&mut self, meta: OversizedMeta) {
+        self.last_activity = Instant::now();
+        eprintln!("lazy-stdio: client line exceeded {MAX_LINE_BYTES} bytes");
+        if let Some(id) = meta.id {
+            if !meta.has_method {
+                if let Some(text) = id.as_str()
+                    && let Some(original) = self.server_pending.remove(text)
+                    && let Some(rest) = text.strip_prefix(SERVER_ID_PREFIX)
+                    && let Some((generation, _)) = rest.split_once(':')
+                    && self
+                        .running
+                        .as_ref()
+                        .is_some_and(|r| r.generation.to_string() == generation)
+                {
+                    self.send_child(&error_reply(
+                        original,
+                        INVALID_REQUEST,
+                        "Client response exceeded the 16 MiB message limit.",
+                    ));
+                }
+                return;
+            }
+            self.reply_error(
+                id,
+                INVALID_REQUEST,
+                "Message exceeds the 16 MiB message limit.",
+            );
+        } else if !meta.has_method {
+            self.send_client(&error_reply(
+                Value::Null,
+                INVALID_REQUEST,
+                "Message exceeds the 16 MiB message limit.",
+            ));
+        }
+    }
+
     pub(super) async fn on_client_line(&mut self, bytes: &[u8]) {
         self.last_activity = Instant::now();
         let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
@@ -267,6 +303,7 @@ impl Proxy {
         }
         match event {
             ChildEvent::Eof => self.on_server_gone(generation).await,
+            ChildEvent::TooLong(meta) => self.on_child_too_long(generation, meta).await,
             ChildEvent::Line(bytes, _permit) => {
                 self.last_activity = Instant::now();
                 match serde_json::from_slice::<Value>(&bytes) {
@@ -279,6 +316,65 @@ impl Proxy {
                     _ => {}
                 }
             }
+        }
+    }
+
+    async fn on_child_too_long(&mut self, generation: u64, meta: OversizedMeta) {
+        if self.running.as_ref().map(|r| r.generation) != Some(generation) {
+            return;
+        }
+        self.last_activity = Instant::now();
+        eprintln!("lazy-stdio: MCP server line exceeded {MAX_LINE_BYTES} bytes");
+        if let Some(id) = meta.id {
+            if meta.has_method {
+                self.send_child(&error_reply(
+                    id,
+                    INVALID_REQUEST,
+                    "Message exceeds the 16 MiB message limit.",
+                ));
+                return;
+            }
+            if let Some(text) = id.as_str()
+                && let Some(rest) = text.strip_prefix(PROXY_ID_PREFIX)
+            {
+                if rest == format!("init:{generation}") {
+                    self.fail_running(
+                        "The MCP server's initialize response exceeded the 16 MiB message limit.",
+                    )
+                    .await;
+                }
+                return;
+            }
+            let key = id_key(&id);
+            if self.pending_client_init.as_deref() == Some(key.as_str()) {
+                self.fail_running(
+                    "The MCP server's initialize response exceeded the 16 MiB message limit.",
+                )
+                .await;
+                return;
+            }
+            if let Some(req) = self.inflight.remove(&key) {
+                self.describes.remove(&key);
+                if req.cancelled_at.is_none() {
+                    self.reply_error(
+                        id,
+                        INTERNAL_ERROR,
+                        "The MCP server response exceeded the 16 MiB message limit.",
+                    );
+                }
+            }
+            return;
+        }
+        if meta.has_method {
+            return;
+        }
+        let starting = matches!(
+            self.running.as_ref().map(|r| &r.phase),
+            Some(Phase::Starting { .. })
+        );
+        if !self.inflight.is_empty() || self.pending_client_init.is_some() || starting {
+            self.fail_running("The MCP server sent a message larger than the 16 MiB limit.")
+                .await;
         }
     }
 

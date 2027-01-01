@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio Only the binary test exercises oversized replies across both pipes and idle reclaim.
 //! lazy-stdio end to end: the real binary (proxy and reaper) in front of a fake stdio MCP server
 //! (tests/fixtures/fake_mcp_server.py). Every deadline is armed only after the server proved it started (its pid
 //! file or an answered call), per AGENTS.md "Tests with a fake child and a short deadline".
@@ -63,6 +64,10 @@ fn start_timeout_ms(extra: &[(&str, &str)]) -> &'static str {
 }
 
 fn spawn_with(dir: &Path, opts: Opts<'_>, extra: &[(&str, &str)]) -> Session {
+    spawn_server(dir, opts, extra, FAKE)
+}
+
+fn spawn_server(dir: &Path, opts: Opts<'_>, extra: &[(&str, &str)], script: &str) -> Session {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_goat2-acp-mcp-bridge"));
     cmd.arg("lazy-stdio")
         .arg("--idle-ms")
@@ -78,7 +83,7 @@ fn spawn_with(dir: &Path, opts: Opts<'_>, extra: &[(&str, &str)]) -> Session {
         .args(extra.contains(&SHORT_LISTS).then_some("--short-lists"))
         .arg("--")
         .arg("python3")
-        .arg(FAKE)
+        .arg(script)
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("FAKE_MCP_DIR", dir)
@@ -878,4 +883,78 @@ async fn a_tool_with_an_impossible_schema_is_left_out_and_the_others_work() {
         assert_eq!(broken["error"]["data"]["reason"], "tool_quarantined");
         s.close().await;
     }
+}
+
+#[tokio::test]
+async fn oversized_child_and_client_lines_do_not_wedge_inflight_or_idle_reclaim() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("server.json");
+
+    // 1. Oversized child responses (id first & id last with decoy nested id) fail cleanly,
+    //    keep the server usable, and still allow idle reclaim.
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/oversized_mcp_server.py"
+    );
+    let mut s = spawn_server(dir.path(), Opts::new(300, &cache), &[], script);
+    s.handshake().await;
+    let _ = s.request(1, "tools/list", json!({})).await;
+    let pid = read_pid(dir.path(), "pid");
+
+    let huge1 = s.call(10, "huge_id_first", json!({})).await;
+    assert_eq!(huge1["error"]["code"], -32603, "{huge1}");
+    assert!(
+        huge1["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("16 MiB"),
+        "{huge1}"
+    );
+
+    let huge2 = s.call(11, "huge_id_last", json!({})).await;
+    assert_eq!(huge2["error"]["code"], -32603, "{huge2}");
+
+    // Server was not wedged or killed by identifiable oversized responses.
+    let ok = s.call(12, "echo", json!({})).await;
+    assert_eq!(text_of(&ok), format!("pid {pid}"));
+
+    // Oversized client request gets an immediate -32600 error with its matching id.
+    let huge_req = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"tools/call\",\"params\":{{\"name\":\"echo\",\"arguments\":{{\"blob\":\"{}\"}}}}}}\n",
+        "x".repeat(16 * 1024 * 1024 + 1024)
+    );
+    let stdin = s.stdin.as_mut().unwrap();
+    stdin.write_all(huge_req.as_bytes()).await.unwrap();
+    stdin.flush().await.unwrap();
+    let client_too_big = s.response(json!(13)).await;
+    assert_eq!(client_too_big["error"]["code"], -32600, "{client_too_big}");
+
+    // Oversized client response to a server-to-client request clears server_pending and notifies server.
+    s.send(json!({"jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": {"name": "ask_big_reply", "arguments": {}}}))
+        .await;
+    let ask = s
+        .next_matching(|m| m.get("method").and_then(Value::as_str) == Some("roots/list"))
+        .await;
+    let ask_id = ask["id"].as_str().expect("rewritten server id");
+    let huge_reply = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"blob\":\"{}\"}}}}\n",
+        serde_json::to_string(ask_id).unwrap(),
+        "y".repeat(16 * 1024 * 1024 + 1024)
+    );
+    let stdin = s.stdin.as_mut().unwrap();
+    stdin.write_all(huge_reply.as_bytes()).await.unwrap();
+    stdin.flush().await.unwrap();
+    let ask_done = s.response(json!(14)).await;
+    assert_eq!(text_of(&ask_done), "client_err", "{ask_done}");
+
+    // Idle reclaim MUST still reclaim the server (proving inflight and server_pending are empty!).
+    wait_gone(pid, "idle server after oversized messages").await;
+
+    // 2. Unidentifiable oversized child line (array batch) fails open inflight without wedging.
+    let batch_err = s.call(20, "huge_batch", json!({})).await;
+    assert_eq!(batch_err["error"]["code"], -32603, "{batch_err}");
+    let pid2 = read_pid(dir.path(), "pid");
+    wait_gone(pid2, "server stopped after unidentifiable oversized line").await;
+
+    s.close().await;
 }

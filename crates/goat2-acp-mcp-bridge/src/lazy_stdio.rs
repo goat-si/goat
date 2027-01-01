@@ -217,7 +217,9 @@ where
                     proxy.on_client_line(&bytes).await;
                     drop(permit);
                 }
-                Some((Line::TooLong, _)) => {}
+                Some((Line::TooLong(meta), _)) => {
+                    proxy.on_client_too_long(meta);
+                }
                 Some((Line::Eof, _)) | None => break,
             },
             Some((generation, event)) = child_rx.recv(), if read_child => {
@@ -305,7 +307,15 @@ impl Proxy {
                                 return;
                             }
                         }
-                        Ok(Line::TooLong) => {}
+                        Ok(Line::TooLong(meta)) => {
+                            if tx
+                                .send((generation, ChildEvent::TooLong(meta)))
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
                         Ok(Line::Eof) | Err(_) => {
                             let _ = tx.send((generation, ChildEvent::Eof)).await;
                             return;

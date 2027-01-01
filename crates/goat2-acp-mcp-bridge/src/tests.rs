@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio Socket tests cover relay.rs framing at actual HTTP EOF and truncated SSE responses.
 use super::*;
 use std::{
     io::{Read, Write},
@@ -114,4 +115,150 @@ async fn relay_times_out_when_sse_body_stalls_after_headers() {
         "unexpected error: {}",
         err.message
     );
+}
+
+#[tokio::test]
+async fn sse_response_without_trailing_blank_line_or_newline_is_delivered_at_eof() {
+    let cases: [(&str, Option<&str>); 4] = [
+        // Single LF without trailing blank line before EOF
+        (
+            "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"no-blank-line\"}\n",
+            Some("no-blank-line"),
+        ),
+        // No trailing newline at all before EOF
+        (
+            "data: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":\"no-newline\"}",
+            Some("no-newline"),
+        ),
+        // Multi-line data: payload without trailing blank line before EOF
+        (
+            "data: {\"jsonrpc\":\"2.0\",\ndata: \"id\":3,\"result\":\"multiline\"}",
+            Some("multiline"),
+        ),
+        // Truncated/invalid JSON at SSE EOF must fail instead of being silently dropped
+        ("data: {\"jsonrpc\":\"2.0\",\"id\":4", None),
+    ];
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        for (body, _) in cases {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = stream.read(&mut buf);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.flush();
+        }
+    });
+
+    let relay = HttpRelay::with_timeouts(
+        endpoint,
+        "Bearer token",
+        HttpTimeouts {
+            connect: Duration::from_secs(2),
+            request: Duration::from_secs(5),
+        },
+    );
+
+    for (idx, (_, expected)) in cases.iter().enumerate() {
+        let id = (idx + 1) as i64;
+        let req = json!({"jsonrpc":"2.0","id":id,"method":"tools/list"}).to_string();
+        let mut received = Vec::new();
+        let res = relay.send_raw(&req, |v| received.push(v)).await;
+        match expected {
+            Some(want) => {
+                assert!(res.is_ok(), "case {id} failed: {res:?}");
+                assert_eq!(received.len(), 1, "case {id} emitted {received:?}");
+                assert_eq!(received[0]["id"], id);
+                assert_eq!(received[0]["result"], *want);
+            }
+            None => {
+                let err = res.expect_err("truncated SSE JSON at EOF must fail");
+                assert_eq!(err.kind, ErrorKind::Transport, "{err:?}");
+                assert!(received.is_empty());
+            }
+        }
+    }
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn empty_http_response_for_read_only_request_fails_instead_of_hanging() {
+    let responses = [
+        // 1: 200 OK 0B JSON for tools/list
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        // 2: 204 No Content for tools/list
+        "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n",
+        // 3: 202 Accepted for tools/list
+        "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        // 4: 200 OK 0B SSE for tools/list
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        // 5: 200 OK SSE with only a notification (no answer for id)
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 56\r\nConnection: close\r\n\r\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/ping\"}\n\n",
+        // 6: 200 OK JSON batch missing one answer
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 39\r\nConnection: close\r\n\r\n[{\"jsonrpc\":\"2.0\",\"id\":10,\"result\":{}}]",
+        // 7: 202 Accepted for notification must still succeed
+        "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    ];
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        for raw in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(raw.as_bytes());
+            let _ = stream.flush();
+        }
+    });
+
+    let relay = HttpRelay::with_timeouts(
+        endpoint,
+        "Bearer token",
+        HttpTimeouts {
+            connect: Duration::from_secs(2),
+            request: Duration::from_secs(5),
+        },
+    );
+
+    // Cases 1..=5: single read-only request must return Transport error (not Ok(()), not UnknownOutcome).
+    for id in 1..=5 {
+        let req = json!({"jsonrpc":"2.0","id":id,"method":"tools/list"}).to_string();
+        let err = relay.send_raw(&req, |_| {}).await.expect_err(&format!(
+            "case {id} must not silently succeed with no answer"
+        ));
+        assert_eq!(err.kind, ErrorKind::Transport, "case {id}: {err:?}");
+        assert!(!err.rpc_may_have_started, "case {id}: {err:?}");
+    }
+
+    // Case 6: batch of read-only requests where id 11 is unanswered -> error emitted for id 11.
+    let batch = json!([
+        {"jsonrpc":"2.0","id":10,"method":"tools/list"},
+        {"jsonrpc":"2.0","id":11,"method":"resources/list"}
+    ])
+    .to_string();
+    let mut batch_out = Vec::new();
+    relay
+        .send_raw(&batch, |v| batch_out.push(v))
+        .await
+        .expect("batch emits per-id error");
+    assert!(
+        batch_out
+            .iter()
+            .any(|v| v["id"] == 11 && v.get("error").is_some()),
+        "unanswered read-only batch entry must get an error: {batch_out:?}"
+    );
+
+    // Case 7: notification receiving 202 Accepted still succeeds cleanly.
+    let note = json!({"jsonrpc":"2.0","method":"notifications/initialized"}).to_string();
+    relay
+        .send_raw(&note, |_| {})
+        .await
+        .expect("notification 202 must succeed");
+
+    server.join().unwrap();
 }
