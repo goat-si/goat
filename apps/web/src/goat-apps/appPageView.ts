@@ -1,6 +1,7 @@
 // The page of an app in the desktop app, which main draws in a view above this window. Here it is an empty slot with the
 // place of the page. The slot says when nothing of GOAT lies over it, and shows a still picture while something does.
 
+import { AGENT_STEP, PAGE_FINISHES, type AgentStep } from "./appBridge.ts";
 import { observeResize } from "../lib/observeResize.ts";
 import { visibleInterval } from "../lib/visibleInterval.ts";
 
@@ -127,6 +128,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   const { page } = request;
   const { frame, source } = frameOf(slot);
   const detach = attachFrame(frame);
+  frame.addEventListener(PAGE_FINISHES, (event) => views.finish(page, (event as CustomEvent<boolean>).detail));
   let free = false;
   let ended = false;
   const moves = focusMoves(slot);
@@ -216,6 +218,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     if (event.type === "gone") failed();
     if (event.type === "focus") enter(3);
     if (event.type === "load") frame.dispatchEvent(new Event("load"));
+    if (event.type === "stepStarts" || event.type === "stepEnds" || event.type === "personActs") frame.dispatchEvent(new CustomEvent<AgentStep>(AGENT_STEP, { detail: event.type }));
     if (event.type === "tabOut") {
       focus.move();
       views.tabOn(page, event.backward);

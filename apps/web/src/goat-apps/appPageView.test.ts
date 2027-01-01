@@ -33,7 +33,7 @@ beforeEach(async () => {
     disconnect() {}
   });
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
-  views = { open: vi.fn(async () => true), close: vi.fn(), place: vi.fn(), tabIn: vi.fn(), tabOn: vi.fn(), onEvent: vi.fn((listener) => { hears = listener; return () => undefined; }) };
+  views = { open: vi.fn(async () => true), close: vi.fn(), place: vi.fn(), finish: vi.fn(), tabIn: vi.fn(), tabOn: vi.fn(), onEvent: vi.fn((listener) => { hears = listener; return () => undefined; }) };
   slot = document.createElement("div");
   slot.tabIndex = 0;
   document.body.append(slot);
@@ -77,6 +77,18 @@ it("says when main did not open the page, and when its process is gone", async (
   detach();
   port.dispatchEvent(new Event("close"));
   expect(failed, "a page that was closed on purpose did not stop").toHaveBeenCalledTimes(3);
+});
+
+it("passes on an agent's steps to the page's bridge, and to main that the page only finishes", () => {
+  detach();
+  const steps: string[] = [];
+  let frame: HTMLIFrameElement | undefined;
+  detach = attachAppPageView(views as unknown as AppPageViews, slot, PAGE, { ...GOAT, attachFrame: (it) => { frame = it; it.addEventListener("goat:agent-step", (event) => steps.push((event as CustomEvent<string>).detail)); return undefined; } });
+  for (const type of ["stepStarts", "personActs", "stepEnds"] as const) hears({ page: PAGE.page, type });
+  hears({ page: "another", type: "stepStarts" });
+  expect(steps).toEqual(["stepStarts", "personActs", "stepEnds"]);
+  for (const detail of [true, false]) frame!.dispatchEvent(new CustomEvent("goat:page-finishes", { detail }));
+  expect(views.finish.mock.calls).toEqual([["p", true], ["p", false]]);
 });
 
 const lastSaid = () => views.place.mock.calls.at(-1)?.[0].free as boolean | undefined;

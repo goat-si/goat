@@ -9,7 +9,7 @@ import { clipToWindow, createAppPageViews, FREE_FOR_MS } from "./AppPageViews.ts
 import { addressMask, appAddress } from "./appPageAddress.ts";
 import { appPageContents } from "./appPageContents.ts";
 import { isAppPageUrl } from "./appPageRules.ts";
-import { appPageViewsEnabled, APP_PAGE_CLOSE, APP_PAGE_EDGE, APP_PAGE_EVENT, APP_PAGE_HELLO, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_TAB_IN } from "./channels.ts";
+import { appPageViewsEnabled, APP_PAGE_CLOSE, APP_PAGE_EDGE, APP_PAGE_EVENT, APP_PAGE_FINISH, APP_PAGE_HELLO, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_TAB_IN } from "./channels.ts";
 import { namesApp, servedOp } from "./appPageRelay.ts";
 import { joinAutomation } from "./joinAutomation.ts";
 
@@ -50,7 +50,7 @@ async function setup() {
   const view = { webContents: page, visible: false, setVisible(on: boolean) { this.visible = on; if (!on) page.focused = false; }, setBounds: mock.fn() };
   const win = { isFocused: () => win.focused, focused: true, contentView: { addChildView: () => {}, removeChildView: () => {}, getBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }) } };
   const manage = { setMainWindow: mock.fn(), createTab: async () => {}, registerWebview: mock.fn(async (_tab: string, _contents: number) => {}), closeTab: mock.fn(async () => {}), passShortcut: mock.fn(), setZoomFactor: async () => {} };
-  createAppPageViews({
+  const { stepStarts } = createAppPageViews({
     session, ipcMain, applicationUrl: "goat2://app/", preload: "/preload.cjs", makeView: () => view, windowOf: () => win,
     trustedInvoke: (event: { sender: unknown }) => event.sender === owner, manage: () => manage, log: () => {},
   } as unknown as Parameters<typeof createAppPageViews>[0]);
@@ -61,7 +61,7 @@ async function setup() {
     session.webRequest.onBeforeRequest.mock.calls[0]!.arguments[0]({ webContentsId: page.id, ...details }, (answer: { cancel: boolean }) => { cancelled = answer.cancel; });
     return !cancelled;
   };
-  return { session, ipcMain, owner, page, view, win, manage, open, place, loads, shellFrame: page.mainFrame };
+  return { stepStarts, session, ipcMain, owner, page, view, win, manage, open, place, loads, shellFrame: page.mainFrame };
 }
 
 it("the pages of apps get views only with the switch, and never on Windows", () => {
@@ -227,6 +227,34 @@ describe("the pages of apps", () => {
     assert.equal(now.page.close.mock.callCount(), 3);
   });
 
+  it("leave the agent the page that goes on while another one of its thread finishes", async () => {
+    const second = REQUEST.page + ":second";
+    await now.open(now.owner);
+    await now.open(now.owner, { ...REQUEST, page: second });
+    const finish = async (page: string, finishing: boolean, sender = now.owner) => { now.ipcMain.emit(APP_PAGE_FINISH, { sender }, page, finishing); await new Promise(setImmediate); };
+    const steps = () => { now.owner.send.mock.resetCalls(); now.stepStarts("goat2-local:thr_1", "app:notes")?.(); return now.owner.send.mock.calls.map((call) => { const { page, type } = call.arguments[1] as { page: string; type: string }; return [page, type]; }); };
+    assert.deepEqual(steps(), [[second, "stepStarts"], [second, "stepEnds"]]);
+    await finish(second, true, now.page);
+    assert.equal(now.manage.closeTab.mock.callCount(), 1, "only GOAT's window says so");
+    await finish(second, true);
+    assert.equal(steps()[0]![0], REQUEST.page);
+    await finish(REQUEST.page, true);
+    assert.equal(steps()[0]![0], second, "the last one stays, and the host lets nobody act there");
+    assert.equal(now.stepStarts("goat2-local:thr_2", "app:notes"), undefined);
+  });
+
+  it("tell GOAT's window once when the person comes in between an agent's steps", async () => {
+    await now.open(now.owner);
+    const key = () => now.page.emit("before-input-event", {}, { type: "keyDown", key: "a" });
+    const told = () => now.owner.send.mock.calls.map((call) => (call.arguments[1] as { type: string }).type);
+    key();
+    assert.deepEqual(told(), []);
+    const ends = now.stepStarts("goat2-local:thr_1", "app:notes")!;
+    key(), key();
+    ends();
+    assert.deepEqual(told(), ["stepStarts", "personActs", "stepEnds"]);
+  });
+
   it("pass the shortcuts of GOAT, also from a page that no agent can reach", async () => {
     const press = () => now.page.emit("before-input-event", { preventDefault() {} }, { type: "keyDown", key: "b", control: true, meta: false });
     const passed = () => now.manage.passShortcut.mock.callCount();
@@ -292,11 +320,15 @@ describe("what an agent gets of the page of an app", () => {
       return { calls, epoch: "e", portFor: (_threadKey: string) => port as unknown as AutomationPort };
     };
     const browser = source("browser"), apps = source("apps");
-    const port = joinAutomation(browser, apps).portFor("thr_1") as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const steps: string[] = [];
+    const stepStarts = (threadKey: string, page: string) => { steps.push(threadKey + " " + page); return () => steps.push("done"); };
+    const port = joinAutomation(browser, apps, stepStarts).portFor("thr_1") as unknown as Record<string, (...args: unknown[]) => unknown>;
     assert.equal(port["observe"]!({ tabId: inApp.tabRef.tabId }), "apps");
     assert.equal(port["observe"]!({ tabId: "tab_1" }), "browser");
     assert.equal(port["claimPersonTab"]!("request", { tabId: "app:notes" }), "apps");
     assert.equal(port["listTabs"]!(), "browser");
+    for (const request of [{ op: "set_value", ...inApp }, { op: "observe", ...inApp }, { op: "click", tabRef: { tabId: "tab_1" } }]) (port["stepStarts"]!(request) as (() => void) | undefined)?.();
+    assert.deepEqual(steps, ["thr_1 app:notes", "done"]);
     assert.deepEqual([port["receipt"]!("apps"), port["receipt"]!("browser"), port["receipt"]!("else")], [{ kind: "ok" }, { kind: "ok" }, { kind: "unknown" }]);
     assert.equal(port["releaseClaimedTabs"]!("run"), true);
     (port["subscribe"]!(() => undefined) as () => void)();

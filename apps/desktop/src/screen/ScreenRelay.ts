@@ -689,7 +689,8 @@ export function createScreenRelay(deps: ScreenRelayDeps) {
     serving.set(id, entry);
     const clock = () => (entry.cancelled ? Number.POSITIVE_INFINITY : monotonic());
     const reqObj = request as Record<string, unknown>;
-    void serveRequest(port, id, reqObj, deadline, clock, deps.log).then((outcome) => {
+    const stepEnds = port.stepStarts?.(reqObj);
+    void serveRequest(port, id, reqObj, deadline, clock, deps.log).finally(stepEnds).then((outcome) => {
       if (serving.get(id) === entry) {
         serving.delete(id);
         settleRelayRequest(id);

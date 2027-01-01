@@ -13,6 +13,9 @@ const APP_PAGE_OPS: ReadonlySet<string> = new Set([
   "click", "hover", "drag", "scroll", "type_text", "paste", "press_key", "set_value", "select", "select_text",
 ]);
 
+/** Those of them that can change something in the app. */
+const CHANGING_OPS: ReadonlySet<string> = new Set(["click", "drag", "type_text", "paste", "press_key", "set_value", "select"]);
+
 const named = (value: unknown): string | null => (typeof value === "string" ? value : null);
 
 /** The id of a tab without its thread. */
@@ -26,13 +29,18 @@ function bareId(id: string): string | null {
   }
 }
 
-/** Whether a request or a reference names the page of an app, in any of its ids. */
-export function namesApp(value: unknown): boolean {
-  if (typeof value !== "object" || value === null) return false;
+/** The page of an app that a request or a reference names in any of its ids, as an agent names it. */
+function appNamed(value: unknown): string | null {
+  if (typeof value !== "object" || value === null) return null;
   const { tabId, tabRef } = value as { readonly tabId?: unknown; readonly tabRef?: unknown };
   const ids = [tabId, (tabRef as { readonly tabId?: unknown } | null | undefined)?.tabId];
-  return ids.some((id) => typeof id === "string" && bareId(id)?.startsWith(APP_TAB_PREFIX) === true);
+  return ids.map((id) => (typeof id === "string" ? bareId(id) : null)).find((id) => id?.startsWith(APP_TAB_PREFIX)) ?? null;
 }
+
+export const namesApp = (value: unknown): boolean => appNamed(value) !== null;
+
+/** The page of an app in which a request can change something. */
+export const changedApp = (request: Readonly<Record<string, unknown>>): string | null => (CHANGING_OPS.has(named(request["op"]) ?? "") ? appNamed(request) : null);
 
 /** The operation of a request that this desktop may carry out, or null. */
 export function servedOp(request: Readonly<Record<string, unknown>>, known: ReadonlySet<string>): string | null {

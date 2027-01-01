@@ -7,6 +7,9 @@ export type LastChange = "open" | "stored" | "refused";
 /** What an agent's call stores right after it says nothing about the words of the person. */
 const AFTER_CALL_MS = 5_000;
 
+/** What an agent does in the page itself can arrive here a little after the word that the step is over. */
+const AFTER_STEP_MS = 250;
+
 /** An app stores a change a moment after it. GOAT Canvas takes 0.9 s on screen and up to 2.1 s out of sight, where timers are slower. */
 const STORES_WITHIN_MS = 2_500;
 /** One change can take several writes, each after the one before. */
@@ -22,6 +25,8 @@ export class UnsavedInput {
   private saved = 0;
   private calls = 0;
   private lastCall = -Infinity;
+  private steps = 0;
+  private lastStep = -Infinity;
   /** Keys whose last write was refused, and whether it was an agent's. */
   private readonly failed = new Map<string, boolean>();
   private reported: Unsaved = "no";
@@ -53,12 +58,30 @@ export class UnsavedInput {
 
   /** `changed`: typed, pasted, dropped or dragged, and not only pressed. */
   input(changed: boolean): void {
+    if (changed) this.waits(STORES_WITHIN_MS, true);
+    if (this.steps > 0 || Date.now() - this.lastStep < AFTER_STEP_MS) return;
     this.presses += 1;
-    if (changed) {
-      this.changedAt = this.presses;
-      this.waits(STORES_WITHIN_MS, true);
-    }
+    if (changed) this.changedAt = this.presses;
     this.tell(true);
+  }
+
+  /** An agent uses the mouse and the keyboard in the page itself. Until the person comes in between, what arrives is not theirs. */
+  stepStarts(): void {
+    this.steps += 1;
+    this.callStarts();
+  }
+
+  stepEnds(): void {
+    if (this.steps > 0) {
+      this.steps -= 1;
+      this.lastStep = Date.now();
+    }
+    this.callEnds();
+  }
+
+  personActs(): void {
+    this.steps = 0;
+    this.lastStep = -Infinity;
   }
 
   callStarts(): void {

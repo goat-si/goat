@@ -17,7 +17,7 @@ export function withAppPages(browser: PreviewManager, deps: Pick<AppPageViewsDep
 }): PreviewManager {
   if (!appPageViewsEnabled(process.env)) return browser;
   let apps: PreviewManager | undefined;
-  createAppPageViews({
+  const { stepStarts } = createAppPageViews({
     ...deps,
     session: session.fromPartition(APP_PAGES_PARTITION),
     ipcMain,
@@ -35,7 +35,7 @@ export function withAppPages(browser: PreviewManager, deps: Pick<AppPageViewsDep
   const { automation, setForwardedShortcuts } = apps;
   return {
     ...browser,
-    automation: joinAutomation(browser.automation, automation),
+    automation: joinAutomation(browser.automation, automation, stepStarts),
     setForwardedShortcuts: (shortcuts) => [browser.setForwardedShortcuts, setForwardedShortcuts].forEach((set) => set(shortcuts)),
   };
 }

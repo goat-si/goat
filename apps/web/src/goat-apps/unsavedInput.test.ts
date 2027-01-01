@@ -20,6 +20,35 @@ it("takes what the person typed for stored only after a write of their own", asy
   expect(await write(true)).toBe("no");
 });
 
+it("takes what an agent does in the page itself for a call, until the person comes in between", async () => {
+  vi.useFakeTimers();
+  let at = 0, last: LastChange = "stored", unsaved: Unsaved = "no";
+  const input = new UnsavedInput((is) => { unsaved = is; }, (until, change) => { at = until; last = change; });
+  input.stepStarts();
+  expect([at, last]).toEqual([Infinity, "open"]);
+  input.input(true);
+  input.stepEnds();
+  // What the agent typed last can come after the word that it is done, and a script that sets a value tells nothing.
+  await vi.advanceTimersByTimeAsync(200);
+  input.input(true);
+  expect([at - Date.now(), last, unsaved], "a change to wait for, and no words of the person").toEqual([2_500, "open", "no"]);
+  await vi.advanceTimersByTimeAsync(300);
+  input.input(true);
+  expect(unsaved, "the person typed").toBe("yes");
+  await vi.advanceTimersByTimeAsync(5_000);
+  input.write("doc", Promise.resolve({ ok: true }));
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect([last, unsaved]).toEqual(["stored", "no"]);
+  input.stepStarts();
+  input.personActs();
+  input.input(true);
+  expect(unsaved, "in the middle of a step").toBe("yes");
+  input.stepEnds();
+  input.stepStarts();
+  input.stepEnds();
+  expect([at - Date.now(), last], "and every step is over").toEqual([2_500, "open"]);
+});
+
 it("says until when the last change may still have to be stored", async () => {
   vi.useFakeTimers();
   let at = 0, last: LastChange = "stored", unsaved: Unsaved = "no";

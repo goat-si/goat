@@ -7,7 +7,7 @@ import { mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type ElectronApplication, type Frame, type Page } from "@playwright/test";
 import { AppsRig } from "./support/goatAppsHost.ts";
-import { CANVAS, canvasSaved, hub } from "./support/goatApps.ts";
+import { CANVAS, canvasSaved, hub, stored } from "./support/goatApps.ts";
 import { clickAt, pressKey, typeText } from "./support/realInput.ts";
 
 
@@ -278,6 +278,27 @@ test("agents work in the page of an app while the person types, and the person g
     await page.waitForTimeout(5_000);
     expect(ofA!.isDetached(), "the page goes on").toBe(false);
     expect(await cell(a, "await t.observe(); await t.click({ x: 8, y: 320 });")).toMatch(/status\W+completed/);
+
+    // An agent that closes the app right after its own step loses nothing of it. A script that sets a slider tells the page
+    // nothing, and what the agent typed is no word of the person, which would keep the app open.
+    const close = { path: "goat_apps.manage", args: { action: "close", args: { appId: CANVAS.id }, clientRequestId: "" } };
+    for (const [type, step, value] of [["range", 'await t.setValue("#late", "7");', "7"], ["text", 'await t.click({ x: 120, y: 120 }); await t.type("늦게");', "늦게"]] as const) {
+      const frame = type === "range" ? ofA! : (await pagesOf(app, 3)).at(-1)!;
+      await frame.evaluate((kind) => {
+        const late = document.createElement("input");
+        late.id = "late";
+        late.type = kind;
+        late.style.cssText = "position:fixed;left:40px;top:100px;width:300px;height:40px;z-index:99999";
+        late.addEventListener("input", () => { setTimeout(() => void window.goat.storage.set("late-" + kind, late.value, {}), 900); });
+        document.body.append(late);
+      }, type);
+      const [did, closed] = await rig.tell(a, [cellCall("await t.observe(); " + step), { ...close, args: { ...close.args, clientRequestId: randomUUID() } }]);
+      expect(did!.text, type).toMatch(/status\W+completed/);
+      expect(closed!.ok, type + ": " + closed!.text).toBe(true);
+      await expect.poll(async () => (await stored(ofB!, "late-" + type))?.value, type).toBe(value);
+      await pagesOf(app, 2);
+      expect(await cell(a, 'return "let in";')).toContain("let in");
+    }
 
     // The switch of the app for agents ends a batch in the middle, and lets nobody in again.
     const switched = await atWork(b, ofB!);

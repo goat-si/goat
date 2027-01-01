@@ -1,7 +1,7 @@
 // The browser tabs of a thread and the pages of its apps behind one port. What a call names decides where it goes, and a call
 // that names no app goes to the browser, which knows no page of an app.
 import type { AutomationPort } from "../preview/automation/AutomationPort.ts";
-import { namesApp } from "./appPageRelay.ts";
+import { changedApp, namesApp } from "./appPageRelay.ts";
 
 interface Source {
   readonly epoch: string;
@@ -9,11 +9,17 @@ interface Source {
   openAgentTabs?(): ReturnType<NonNullable<import("../screen/ScreenRelay.ts").ScreenRelayDeps["automation"]["openAgentTabs"]>>;
 }
 
-function joinPorts(browser: AutomationPort, apps: AutomationPort): AutomationPort {
+type StepStarts = (threadKey: string, page: string) => (() => void) | undefined;
+
+function joinPorts(browser: AutomationPort, apps: AutomationPort, stepStarts: (page: string) => (() => void) | undefined): AutomationPort {
   const both: Partial<AutomationPort> = {
     subscribe: (...args) => {
       const offs = [browser.subscribe(...args), apps.subscribe(...args)];
       return () => offs.forEach((off) => off());
+    },
+    stepStarts: (request) => {
+      const page = changedApp(request);
+      return page === null ? undefined : stepStarts(page);
     },
     dispose: () => [browser, apps].forEach((port) => port.dispose()),
     receipt: (id) => {
@@ -40,10 +46,10 @@ function joinPorts(browser: AutomationPort, apps: AutomationPort): AutomationPor
   });
 }
 
-export function joinAutomation<Browser extends Source>(browser: Browser, apps: Source): Browser {
+export function joinAutomation<Browser extends Source>(browser: Browser, apps: Source, stepStarts: StepStarts): Browser {
   return {
     ...browser,
-    portFor: (threadKey: string) => joinPorts(browser.portFor(threadKey), apps.portFor(threadKey)),
+    portFor: (threadKey: string) => joinPorts(browser.portFor(threadKey), apps.portFor(threadKey), (page) => stepStarts(threadKey, page)),
     openAgentTabs: () => [...(browser.openAgentTabs?.() ?? []), ...(apps.openAgentTabs?.() ?? [])],
   };
 }

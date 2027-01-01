@@ -3,7 +3,7 @@
 // shows only while the window keeps saying that its rectangle is free.
 import { randomBytes } from "node:crypto";
 import type { BrowserWindow, IpcMain, IpcMainEvent, Session, WebContents, WebContentsView, WebContentsViewConstructorOptions } from "electron";
-import { APP_PAGE_CLOSE, APP_PAGE_EDGE, APP_PAGE_EVENT, APP_PAGE_HELLO, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_PORT, APP_PAGE_TAB_IN, APP_PAGE_TAB_ON } from "./channels.ts";
+import { APP_PAGE_CLOSE, APP_PAGE_EDGE, APP_PAGE_EVENT, APP_PAGE_FINISH, APP_PAGE_HELLO, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_PORT, APP_PAGE_TAB_IN, APP_PAGE_TAB_ON } from "./channels.ts";
 import { isInputOverCdp, PERSON_ACTS } from "../preview/cdpInput.ts";
 import { isImeComposingInput } from "../preview/Input.ts";
 import type { PreviewManager } from "../preview/Manager.ts";
@@ -35,6 +35,10 @@ interface Page {
   readonly tabId: string | null;
   shown: boolean;
   loaded: boolean;
+  /** GOAT's window ends it. Another page of the thread, in another window, is the one for agents then. */
+  finishing: boolean;
+  /** An agent acted there, and the person has not since. */
+  isAgents: boolean;
   /** When the person last pressed Tab in the page. */
   tabbedAt: number;
   lease: ReturnType<typeof setTimeout> | undefined;
@@ -77,9 +81,13 @@ function goBackInto({ owner, view }: Page, win: BrowserWindow) {
 }
 
 /** What the person does in a page counts at once, whatever an agent is doing there. Agents send all of theirs over CDP. */
-function watchPerson(page: Page) {
+function watchPerson(page: Page, overtakes: () => void) {
   const contents = page.view.webContents;
-  const acts = (kind: "pointer" | "key") => contents.emit(PERSON_ACTS, { kind });
+  const acts = (kind: "pointer" | "key") => {
+    if (page.isAgents) overtakes();
+    page.isAgents = false;
+    contents.emit(PERSON_ACTS, { kind });
+  };
   contents.on("before-input-event", (_event, input) => {
     if (input.type !== "keyDown" || isInputOverCdp(contents)) return;
     if (input.key === "Tab") page.tabbedAt = Date.now();
@@ -116,6 +124,7 @@ interface Pages {
   readonly open: (owner: WebContents, request: AppPageRequest) => Promise<boolean>;
   readonly end: (page: Page) => void;
   readonly place: (owner: WebContents, to: AppPagePlace) => void;
+  readonly finish: (page: Page, finishing: boolean) => void;
   readonly tell: (page: Page, event: AppPageEvent) => void;
   readonly pageOf: (owner: WebContents, id: string) => Page | undefined;
   /** By the contents that the page itself runs in. */
@@ -131,6 +140,10 @@ function listen({ ipcMain, trustedInvoke }: AppPageViewsDeps, pages: Pages) {
   });
   ipcMain.on(APP_PAGE_PLACE, (event: IpcMainEvent, to: AppPagePlace) => {
     if (trustedInvoke(event)) pages.place(event.sender, to);
+  });
+  ipcMain.on(APP_PAGE_FINISH, (event: IpcMainEvent, id: string, finishing: boolean) => {
+    const page = trustedInvoke(event) ? pages.pageOf(event.sender, id) : undefined;
+    if (page) pages.finish(page, finishing === true);
   });
   /** The page that a message came from, if GOAT's own document around the app sent it. */
   const shellOf = (event: IpcMainEvent): Page | undefined => {
@@ -198,9 +211,10 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     const taken = await page.view.webContents.capturePage(undefined, { stayHidden: true }).catch(() => null);
     if (!page.shown) tell(page, { page: page.request.page, type: "picture", picture: taken && !taken.isEmpty() ? taken.toDataURL() : null });
   };
-  /** Two windows can show one thread. Its agent works in the page that opened last and is still there. */
+  /** Two windows can show one thread. Its agent works in the page that opened last and goes on. */
   const bindLatest = async (tabId: string): Promise<void> => {
-    const page = [...pages.values()].findLast((each) => each.tabId === tabId && each.loaded);
+    const ofTab = [...pages.values()].filter((each) => each.tabId === tabId && each.loaded);
+    const page = ofTab.findLast(({ finishing }) => !finishing) ?? ofTab.at(-1);
     const bound = byTab.get(tabId);
     if (bound === page) return;
     if (bound) {
@@ -215,11 +229,18 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     agentWindow = win;
     await agents.createTab(tabId, { zoomFactor: page.owner.getZoomFactor() }).then(() => agents.registerWebview(tabId, page.guest.id)).catch(failed("opening a page for agents"));
   };
+  /** One after the other, or the tab of one page could close that of the next. */
+  let binding = Promise.resolve();
+  const bind = ({ tabId }: Page) => (tabId === null ? binding : (binding = binding.then(() => bindLatest(tabId)).catch(failed("finding the page for agents"))));
+  const finish = (page: Page, finishing: boolean) => {
+    page.finishing = finishing;
+    void bind(page);
+  };
   const end = (page: Page) => {
     hide(page);
     if (hasKeyboard(deps, page)) page.owner.focus();
     pages.delete(page.key);
-    if (page.tabId !== null) void bindLatest(page.tabId);
+    void bind(page);
     byContents.delete(page.contentsId);
     const win = page.owner.isDestroyed() ? null : deps.windowOf(page.owner);
     win?.contentView.removeChildView(page.view);
@@ -248,11 +269,11 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     const url = appAddress(request.app);
     const mask = addressMask([shellOrigin + "/app-page", new URL(request.url).origin + "/"], url);
     const guest = appPageContents(contents, { owner, url, title: request.name, mask });
-    const page: Page = { key, contentsId: contents.id, request, owner, view, guest, shell: shellOrigin + "/app-page?" + randomBytes(16).toString("hex"), tabId: request.thread === null ? null : runtimeTabIdFor(request.thread, APP_TAB_PREFIX + request.app), shown: false, loaded: false, tabbedAt: 0, lease: undefined };
+    const page: Page = { key, contentsId: contents.id, request, owner, view, guest, shell: shellOrigin + "/app-page?" + randomBytes(16).toString("hex"), tabId: request.thread === null ? null : runtimeTabIdFor(request.thread, APP_TAB_PREFIX + request.app), shown: false, loaded: false, finishing: false, isAgents: false, tabbedAt: 0, lease: undefined };
     pages.set(key, page);
     byContents.set(contents.id, page);
     guardContents(contents, request.url);
-    watchPerson(page);
+    watchPerson(page, () => tell(page, { page: request.page, type: "personActs" }));
     passShortcuts(page, agents);
     endWithWindow(owner);
     contents.on("did-frame-finish-load", (_event, _isMainFrame, process, routing) => {
@@ -269,7 +290,7 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     await contents.loadURL(page.shell).catch((error: unknown) => deps.log("app page did not load: " + String(error)));
     const isOpen = () => pages.get(key) === page;
     page.loaded = true;
-    if (isOpen() && page.tabId !== null) await bindLatest(page.tabId);
+    if (isOpen()) await bind(page);
     return isOpen();
   };
 
@@ -300,8 +321,20 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     open,
     end,
     place,
+    finish,
     tell,
     pageOf: (owner, id) => pages.get(keyOf(owner, id)),
     pageAround: (contents) => byContents.get(contents.id),
   });
+
+  /** An agent is about to change something in its page. The page itself cannot tell that from the person, and sees nothing of
+      what a script sets. */
+  const stepStarts = (thread: string, id: string): (() => void) | undefined => {
+    const page = byTab.get(runtimeTabIdFor(thread, id) ?? "");
+    if (!page) return undefined;
+    page.isAgents = true;
+    tell(page, { page: page.request.page, type: "stepStarts" });
+    return () => tell(page, { page: page.request.page, type: "stepEnds" });
+  };
+  return { stepStarts };
 }

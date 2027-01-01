@@ -1,6 +1,6 @@
 // What GOAT's own window can do with the pages of apps. A port cannot go through the context bridge, so it comes as a message.
 import type { IpcRenderer } from "electron";
-import { appPageViewsEnabled, APP_PAGE_CLOSE, APP_PAGE_EVENT, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_PORT, APP_PAGE_TAB_IN, APP_PAGE_TAB_ON } from "./channels.ts";
+import { appPageViewsEnabled, APP_PAGE_CLOSE, APP_PAGE_EVENT, APP_PAGE_FINISH, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_PORT, APP_PAGE_TAB_IN, APP_PAGE_TAB_ON } from "./channels.ts";
 
 export interface AppPageRequest {
   readonly page: string;
@@ -21,11 +21,14 @@ export interface AppPagePlace {
   /** The person was in the page before something of GOAT took the keyboard, which is done now. */
   readonly back?: boolean;
 }
-export type AppPageEvent = { readonly page: string } & ({ readonly type: "load" } | { readonly type: "focus" } | { readonly type: "tabOut"; readonly backward: boolean } | { readonly type: "gone" } | { readonly type: "picture"; readonly picture: string | null });
+/** An agent's step in the page that can change something, and that the person came in between. */
+type AgentStep = "stepStarts" | "stepEnds" | "personActs";
+export type AppPageEvent = { readonly page: string } & ({ readonly type: "load" | "focus" | "gone" | AgentStep } | { readonly type: "tabOut"; readonly backward: boolean } | { readonly type: "picture"; readonly picture: string | null });
 export interface AppPagesBridge {
   readonly open: (request: AppPageRequest) => Promise<boolean>;
   readonly close: (page: string) => void;
   readonly place: (place: AppPagePlace) => void;
+  readonly finish: (page: string, finishing: boolean) => void;
   /** Moves the person from the slot into the page, and on from the slot to what comes after it. */
   readonly tabIn: (page: string, backward: boolean) => void;
   readonly tabOn: (page: string, backward: boolean) => void;
@@ -42,6 +45,7 @@ export function appPagesBridge(ipc: Pick<IpcRenderer, "invoke" | "send" | "on" |
       open: (request: AppPageRequest) => ipc.invoke(APP_PAGE_OPEN, request) as Promise<boolean>,
       close: (page: string) => ipc.send(APP_PAGE_CLOSE, page),
       place: (place: AppPagePlace) => ipc.send(APP_PAGE_PLACE, place),
+      finish: (page: string, finishing: boolean) => ipc.send(APP_PAGE_FINISH, page, finishing),
       tabIn: (page: string, backward: boolean) => ipc.send(APP_PAGE_TAB_IN, page, backward),
       tabOn: (page: string, backward: boolean) => ipc.send(APP_PAGE_TAB_ON, page, backward),
       onEvent: (listener: (event: AppPageEvent) => void) => {

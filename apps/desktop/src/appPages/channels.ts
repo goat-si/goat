@@ -5,6 +5,8 @@ export const appPageViewsEnabled = (env: NodeJS.ProcessEnv, platform: NodeJS.Pla
 export const APP_PAGE_OPEN = "goat2:app-page-open";
 export const APP_PAGE_CLOSE = "goat2:app-page-close";
 export const APP_PAGE_PLACE = "goat2:app-page-place";
+/** GOAT's window ends a page and only waits for what it still stores, or keeps it after all. */
+export const APP_PAGE_FINISH = "goat2:app-page-finish";
 /** From the page around an app to main: the two ports that the page made for GOAT, its bridge and what it says of the keyboard. */
 export const APP_PAGE_HELLO = "goat2:app-page-hello";
 /** Tab reached the slot of a page in GOAT's window, or Tab goes on there from the slot. */
