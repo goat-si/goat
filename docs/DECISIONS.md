@@ -335,3 +335,19 @@ Newest at the bottom.
   target machine name, node/key fingerprint or 6-digit SAS code, and action summary) counts as valid user presence. No Face
   ID, Touch ID, or hardware biometry gate is required. `DeviceKey` (unattended signing without explicit human confirmation)
   still never proves user presence and stays strictly refused for R2/R3/R4.
+
+## 2026-12-31
+
+- **In full access agents change every GOAT setting and run every control action directly** (owner, 2026-12-31; devlog
+  [2026-12-31-ucp-unlock-settings-and-actions](design/devlog/2026-12-31-ucp-unlock-settings-and-actions.md)). This covers
+  `control.*` and `environment.settings_update`, for threads and for bots, and replaces what the entries of 2026-12-09 and
+  2026-12-29 say about these two paths.
+  - Three changes always ask a person with one click and take no lease: `vaultFenceEnabled`, `machine.decommission` and
+    `identity_set`.
+  - Outside full access everything above routine opens the approval card of `control.run`. Saving or replacing a secret
+    never asks.
+  - Agents read the value of every setting. The value of a saved secret stays private. Agents never change or delete a
+    login, a card, a code generator or an item marked never share.
+  - The run that makes an invite or a client token gets it once, in the answer of `control.run`. GOAT writes it to no
+    receipt.
+  - A secret for another machine still travels sealed or not at all, so a step that carries one takes no host.

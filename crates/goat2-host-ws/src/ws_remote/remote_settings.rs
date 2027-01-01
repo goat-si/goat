@@ -32,9 +32,7 @@ use guards::{
 };
 #[cfg(all(test, unix))]
 use peer_ops::PEER_KEY_SALT_FILE;
-use peer_ops::{
-    filtered_value, peer_device_relay, peer_fleet_routing, run_filtered, scope_peer_request_id,
-};
+use peer_ops::{filtered_value, peer_device_relay, run_filtered, scope_peer_request_id};
 #[cfg(test)]
 use {
     goat2_contracts::{HostSettings, McpServerConfig, ProviderCodeMode, ProviderInstanceId},
@@ -500,7 +498,12 @@ pub(crate) async fn execute_peer_settings_frame(
             // Fleet > Routing's Remote MCP Connect (MESH_CAP_UI_REMOTE_FLEET_ROUTING): every string of the
             // answer passes the filter except a new client token, which goes to the person once.
             ClientFrame::FleetRouting { request, .. } => {
-                let mut value = peer_fleet_routing(host, request).await?;
+                let mut value = goat2_host_ports::control::fleet_routing::apply_fleet_routing(
+                    host,
+                    host.settings_store(),
+                    request,
+                )
+                .await?;
                 let token = value.get_mut("token").map(Value::take);
                 filter.redact_host_and_value(&mut value);
                 if let (Some(token), Some(fields)) = (token, value.as_object_mut()) {

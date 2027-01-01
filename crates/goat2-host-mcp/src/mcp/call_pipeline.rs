@@ -29,7 +29,7 @@ mod validate;
 fn sensitive_arguments(path: &str) -> bool {
     matches!(
         path,
-        "control.run" | "control.plan" | "environment.settings_update"
+        "control.run" | "control.plan" | "environment.settings_update" | "secret.fetch"
     ) || goat2_contracts::is_vault_call(Some(path), &Value::Null)
 }
 

@@ -1,5 +1,4 @@
-//! The plan that takes a run back. An agent's control.undo sees what agents may see. The person's own Undo also knows the
-//! values that were kept for the person.
+//! The plan that takes a run back. Which account was the default before is kept for the person's own Undo only.
 
 use goat2_contracts::{
     ActionPlan, ActionStep, ControlAction, ControlFrame, ControlSkippedStep, HostSettings,
@@ -9,14 +8,13 @@ use serde_json::{Value, json};
 
 use super::approval::Kept;
 use super::receipts::{Receipt, ReceiptStep, StepState};
-use super::review::{Snapshots, machine_enabled, private_value, shown_value};
+use super::review::{Snapshots, machine_enabled, shown_value};
 use super::{Refused, invalid};
 use crate::api::{ErrorCode, SurfaceError};
-use crate::control::settings as rules;
 use crate::core::Host;
 use crate::providers::account_moves::default_account;
 
-/// Whether a setting still has the value the run left. None when it cannot be told or is not the agent's to see.
+/// Whether a setting still has the value the run left. None when it cannot be told.
 pub(super) fn holds(step: &ReceiptStep, now: &Snapshots) -> Option<bool> {
     let machine = step.machine.as_ref().map(|machine| machine.node_id.clone());
     let settings = now.get(&machine)?.as_ref().ok()?;
@@ -24,8 +22,14 @@ pub(super) fn holds(step: &ReceiptStep, now: &Snapshots) -> Option<bool> {
 }
 
 fn holds_in(step: &ReceiptStep, settings: &HostSettings) -> Option<bool> {
-    let result = step.result.as_ref()?;
+    let result = step.result.as_ref().filter(|result| !is_hidden(result))?;
     Some(shown_value(settings, &step.control, Some(&step.after))? == *result)
+}
+
+/// Whether a saved value lost a secret, so nothing can be compared with it or set back to it.
+fn is_hidden(value: &Value) -> bool {
+    let text = value.to_string();
+    text.contains("[REDACTED") || text.contains("[hidden:")
 }
 
 fn step_back(step: &ReceiptStep, action: ControlAction) -> ActionStep {
@@ -83,10 +87,12 @@ pub(super) fn for_agent(
         "patch_provider_accounts" => return Err("belongs_to_person"),
         _ => {}
     }
-    if !rules::is_agent_writable(&step.control) {
-        // What a person's switch was before stays hidden. Its reverse is the other position, and a person decides.
-        let on = step.after.as_bool().ok_or("belongs_to_person")?;
-        return setting(step, json!(!on));
+    if [&step.before, &step.result]
+        .into_iter()
+        .flatten()
+        .any(is_hidden)
+    {
+        return Err("holds_a_secret");
     }
     match holds(step, now) {
         Some(true) => {}
@@ -96,8 +102,7 @@ pub(super) fn for_agent(
     let before = step.before.clone().ok_or("not_checked")?;
     let mut shown = before.clone();
     crate::control::redact_host_value(host, &mut shown);
-    // A linked machine hides secrets before it answers, so its text can hold the mark already.
-    if shown != before || before.to_string().contains("[REDACTED") {
+    if shown != before {
         return Err("holds_a_secret");
     }
     setting(step, before)
@@ -141,25 +146,16 @@ pub(super) fn for_person(
         }
         _ => {}
     }
-    if rules::is_agent_writable(&step.control) {
-        if settings.is_some_and(|now| holds_in(step, now) != Some(true)) {
-            return Err("changed_since");
-        }
-        let before = step.before.clone().ok_or("not_checked")?;
-        if before.to_string().contains("[REDACTED") {
-            return Err("holds_a_secret");
-        }
-        return setting(step, before);
+    let saved = || step.before.clone().zip(step.result.clone());
+    let kept = kept.map(|kept| (kept.before.clone(), kept.left.clone()));
+    let (before, left) = kept.or_else(saved).ok_or("not_checked")?;
+    // A linked machine hides secrets before it answers, so its text can hold the mark already.
+    if is_hidden(&before) || is_hidden(&left) {
+        return Err("holds_a_secret");
     }
-    let now = settings.and_then(|now| private_value(now, &step.control));
-    // Kept in memory only. Without it nobody knows whether the run changed the value at all, so the other position of a
-    // switch would be a guess, and that guess can widen access.
-    let kept = kept.ok_or("not_kept")?;
-    still(&kept.left, now)?;
-    if kept.before == kept.left {
-        return Err("not_applied");
-    }
-    setting(step, kept.before.clone())
+    let now = settings.and_then(|now| shown_value(now, &step.control, Some(&step.after)));
+    still(&left, now)?;
+    setting(step, before)
 }
 
 /// The reverse plan of receipt, last step first, and what it leaves out.

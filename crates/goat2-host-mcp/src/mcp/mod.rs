@@ -549,7 +549,7 @@ impl Service {
             aside_turn::note_hidden_text(path, value);
         }
         redact_surface_result_client_tokens(&mut result);
-        remote_mcp_policy::redact_surface_result_remote_tokens(&mut result);
+        remote_mcp_policy::redact_answer_remote_tokens(path, &mut result);
         result
     }
 }
