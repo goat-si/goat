@@ -11,7 +11,8 @@ returns true only for a `★ Insight` block. Any other answer is parsed without 
 **GOAT 2.** In the thread view `shouldPreserveAssistantLineBreaks` is true for every assistant answer, so ChatMarkdown uses v1's
 `CHAT_MARKDOWN_REMARK_PLUGINS_WITH_BREAKS` (`markdownPipeline.ts:302`, `remark-breaks`). A single newline inside a
 paragraph becomes a line break; a blank line still starts a paragraph; code blocks, tables and lists are unchanged
-(`remark-breaks` only rewrites soft breaks in phrasing content). 
+(`remark-breaks` only rewrites soft breaks in phrasing content).
+
 **Bot chat.** `apps/web/src/BotMarkdown.tsx` (the bot chat and the worker panel) uses the function of the same name in
 `packages/goat2-client/src/shared/assistantInsights.ts`, which is v1's rule: only a `★ Insight` block keeps its breaks.
 
