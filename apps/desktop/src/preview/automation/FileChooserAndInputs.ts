@@ -16,7 +16,7 @@ export interface FileChooserSession {
   readonly runAsAgentInput?: <T>(opts: { readonly kind: "pointer" | "key"; readonly presses?: boolean }, fn: () => Promise<T>) => Promise<T>;
 }
 
-export type EditableInputKind = "specialized" | "rich_editor" | "native_textarea" | "native_input";
+export type EditableInputKind = "specialized" | "rich_editor" | "native_textarea" | "native_input" | "canvas";
 
 export type FileUploadStatus =
   | "ok"
@@ -432,7 +432,7 @@ export async function classifyEditableInputViaCdp(
       if (typeof el.closest === "function" && el.closest(${JSON.stringify(RICH_EDITOR_SELECTOR)})) return "rich_editor";
       if (tag === "TEXTAREA") return locked(el) ? "field_mismatch" : "native_textarea";
       // What draws its own text surface, or puts the caret into the one field it holds, takes the text after a click.
-      if (tag === "CANVAS" || tag === "IFRAME" || tag.includes("-") || el.ownerDocument?.designMode === "on") return "native_input";
+      if (tag === "CANVAS") return "canvas"; if (tag === "IFRAME" || tag.includes("-") || el.ownerDocument?.designMode === "on") return "native_input";
       if (typeof el.matches === "function" && el.matches('[role="textbox"],[role="searchbox"],[role="combobox"],[role="spinbutton"]')) return "native_input";
       const fields = tag === "LABEL" ? [el.control] : typeof el.querySelectorAll === "function" ? [...el.querySelectorAll('input:not([type="hidden"]),textarea,[contenteditable]')] : [];
       const field = fields.length === 1 ? fields[0] : null;
@@ -450,7 +450,7 @@ export async function classifyEditableInputViaCdp(
       val === "specialized" ||
       val === "rich_editor" ||
       val === "native_textarea" ||
-      val === "native_input" ||
+      val === "native_input" || val === "canvas" ||
       val === "field_mismatch"
     ) {
       return val;
