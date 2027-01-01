@@ -42,7 +42,8 @@ async function freePort(): Promise<number> {
 
 function programOf(pid: number): string {
   try {
-    return process.platform === "linux" ? readlinkSync("/proc/" + pid + "/exe") : execFileSync("/bin/ps", ["-o", "comm=", "-p", String(pid)], { encoding: "utf8", windowsHide: true }).trim();
+    // Linux says so when the program was built again meanwhile.
+    return process.platform === "linux" ? readlinkSync("/proc/" + pid + "/exe").replace(/ \(deleted\)$/, "") : execFileSync("/bin/ps", ["-o", "comm=", "-p", String(pid)], { encoding: "utf8", windowsHide: true }).trim();
   } catch {
     return "";
   }
@@ -92,7 +93,8 @@ export class AppsRig {
   }
 
   private noteStarted() {
-    if (this.ownerPid() !== process.pid) return;
+    // Without one this is a case that was stopped, and still started a host after its rig had ended.
+    if (![0, process.pid].includes(this.ownerPid())) return;
     for (const file of ["host.json", "pen/daemon.json"]) {
       const path = join(this.dataDir, file);
       // A host that was killed while it wrote can leave half a record.
@@ -106,7 +108,8 @@ export class AppsRig {
     const other = this.ownerPid();
     if (other > 0 && other !== process.pid && basename(programOf(other)) === "node") throw new Error("Another run uses " + this.dir + ". Its worker is process " + other + ".");
     mkdirSync(dirname(this.owner), { recursive: true });
-    writeFileSync(this.owner, String(process.pid));
+    if (other > 0) rmSync(this.owner, { force: true });
+    writeFileSync(this.owner, String(process.pid), { flag: "wx" });
     // A run that was killed with its worker could end nothing.
     this.endStarted();
     rmSync(this.dir, { recursive: true, force: true });
