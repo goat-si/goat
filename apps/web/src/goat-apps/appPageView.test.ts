@@ -115,6 +115,32 @@ it("asks for the keyboard when GOAT waits for it, once, and not for a notice", (
   for (const field of [message, dialog]) field.remove();
 });
 
+it("gives the keyboard to what a command moved the focus to before anybody else heard of it", () => {
+  const answer = document.createElement("input");
+  document.body.append(answer);
+  hears({ page: PAGE.page, type: "focus" } as Event);
+  sees({ isVisible: true, intersectionRatio: 1 });
+  vi.advanceTimersByTime(3_000);
+  // GOAT's own listener was there first and moved the focus at once.
+  answer.focus();
+  desktop.heard.forEach((listener) => listener());
+  expect(views.place.mock.calls.at(-1)?.[0].keyboard).toBe(true);
+  answer.remove();
+});
+
+it("keeps the person in the app when a notice covers it long after GOAT moved its own focus", () => {
+  const box = document.createElement("input");
+  document.body.append(box);
+  hears({ page: PAGE.page, type: "focus" } as Event);
+  sees({ isVisible: true, intersectionRatio: 1 });
+  box.focus();
+  vi.advanceTimersByTime(3_000);
+  sees({ isVisible: false, intersectionRatio: 1 });
+  vi.advanceTimersByTime(3_000);
+  expect(views.place.mock.calls.filter(([said]) => said.keyboard)).toEqual([]);
+  box.remove();
+});
+
 it("takes the person into the page by Tab, and by nothing else", () => {
   const tab = (shiftKey = false) => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey }));
   tab();
@@ -146,11 +172,13 @@ it("gives the keyboard away as soon as a command of GOAT wants it, and not befor
   detach = attachAppPageView(views as unknown as AppPageViews, slot, PAGE, () => undefined);
   const box = document.createElement("input");
   document.body.append(box);
+  sees({ isVisible: true, intersectionRatio: 1 });
   hears({ page: PAGE.page, type: "focus" } as Event);
   const asked = () => views.place.mock.calls.filter(([said]) => said.keyboard).length;
   box.focus();
   vi.advanceTimersByTime(100);
   expect(asked(), "what moves the focus by itself does not").toBe(0);
+  vi.advanceTimersByTime(3_000);
   // GOAT moved its own focus long ago, for example to the message box when a terminal ended.
   command();
   vi.advanceTimersByTime(50);

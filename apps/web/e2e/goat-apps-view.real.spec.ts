@@ -191,7 +191,7 @@ test("agents work in the page of an app while the person types, and the person g
     await page.keyboard.press("Escape");
     await expect.poll(async () => (await drawn(app)).length).toBe(1);
 
-    // An agent's key never reaches GOAT's menu, also right after the person typed there.
+    // An agent's reload does nothing to GOAT, also right after the person typed there. Only macOS shows the menu such a key.
     await page.evaluate(() => { Object.assign(window, { isSameWindow: true }); });
     await intoField();
     await typeText("x", 28);

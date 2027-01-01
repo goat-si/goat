@@ -152,18 +152,11 @@ function useAppRender(page: AppPage) {
     ? attachPage(iframe, page, openRender, session.current, { shown: () => setShown(true), failed, paused: t("goatApps.sidebar.paused") })
     : undefined));
 
-  /** The host counts a page as open for a while after its last word, and would ask nobody to open another one. */
-  const stopped = () => {
-    const { generation } = session.current;
-    session.current.generation = null;
-    if (generation !== null) void closeGoatAppRender(app.manifest.id, generation, transport);
-    failed(t("goatApps.frame.stopped"));
-  };
   // Each session of a page has a name of its own in main, so that a late word about the last one is not taken for this one.
   const attachView = useStableCallback((slot: HTMLElement | null) => {
     const views = appViews(page);
     return slot && views && resolvedRenderSrc
-      ? attachAppPageView(views, slot, { page: id + "#" + openRender?.frameGeneration, app: app.manifest.id, name: app.manifest.name, thread: page.threadId === null ? null : page.place, url: resolvedRenderSrc, allowForms: app.permissions.network === true }, attachFrame, stopped)
+      ? attachAppPageView(views, slot, { page: id + "#" + openRender?.frameGeneration, app: app.manifest.id, name: app.manifest.name, thread: page.threadId === null ? null : page.place, url: resolvedRenderSrc, allowForms: app.permissions.network === true }, attachFrame, () => failed(t("goatApps.frame.stopped")))
       : undefined;
   });
 

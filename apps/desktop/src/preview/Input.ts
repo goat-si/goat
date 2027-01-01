@@ -1,5 +1,5 @@
 import { isAppContents } from "../appPages/appPageContents.ts";
-import { forwardCommand, isReload, shortcutsOf } from "../appPages/appPageShortcuts.ts";
+import { forwardCommand, shortcutsOf, stopsReload } from "../appPages/appPageShortcuts.ts";
 import type { AgentKeyboardShield } from "./AgentKeyboardShield.ts";
 import { createBackgroundPointerGuard } from "./backgroundPointerGuard.ts";
 import { isInputOverCdp, PERSON_ACTS } from "./cdpInput.ts";
@@ -451,7 +451,8 @@ export const createGuestInput = (deps: {
   };
   const syncMenuShortcuts = (contents: Electron.WebContents, input: Electron.Input): void => {
     if (input.type !== "keyDown" || (!input.meta && !input.control && isImeComposingInput(input))) return;
-    if (isAppContents(contents)) return applyIgnoreMenuShortcuts(contents, forwardedCommandOf(input, contents) !== undefined || isReload(input, hostPlatform));
+    // GOAT's menu works in the page of an app, where the system shows it the keys. What GOAT forwards never gets that far.
+    if (isAppContents(contents)) return applyIgnoreMenuShortcuts(contents, false);
     applyIgnoreMenuShortcuts(
       contents,
       !isPreviewEditingShortcut(input, hostPlatform) || !holdsKeyboardFocus(contents),
@@ -622,6 +623,7 @@ export const createGuestInput = (deps: {
         if (isAppContents(wc)) applyIgnoreMenuShortcuts(wc, true);
         return;
       }
+      if (stopsReload(event, input, wc, hostPlatform)) return;
       if (keyboardShield?.shields(tabId)) {
         event.preventDefault();
         const host = wc.hostWebContents;
@@ -720,7 +722,7 @@ export const createGuestInput = (deps: {
     attach,
     /** For a page that no agent has. In the others `attach` does it. */
     passShortcut: (event: Electron.Event, input: Electron.Input, wc: Electron.WebContents): void => {
-      if (!attached.has(wc)) passShortcut(event, input, wc);
+      if (!attached.has(wc) && !stopsReload(event, input, wc, hostPlatform)) passShortcut(event, input, wc);
     },
     noteRemoteInput,
     withRemotePointerInput,

@@ -2,7 +2,6 @@
 import { IPC_CHANNELS } from "../ipcChannels.ts";
 import type { PreviewForwardedShortcut } from "../preview/previewContracts.ts";
 import { isPreviewHardReloadShortcut } from "../preview/previewHardReload.ts";
-import { isPreviewRefreshShortcut } from "../preview/previewRefresh.ts";
 import { forwardPreviewCommand } from "../preview/workspaceFocus.ts";
 import type { MainWindowZoomDirection } from "../window/DesktopApplicationMenu.ts";
 import { isAppContents } from "./appPageContents.ts";
@@ -20,5 +19,10 @@ export function forwardCommand(host: Electron.WebContents, contents: Electron.We
   else host.send(IPC_CHANNELS.ZOOM_REQUEST, zoom);
 }
 
-/** The menu of GOAT works in an app, where the system shows it the keys. A reload would cost the person what is open. */
-export const isReload = (input: Electron.Input, platform: NodeJS.Platform): boolean => isPreviewRefreshShortcut(input, platform) || isPreviewHardReloadShortcut(input, platform);
+/** A reload would cost the person what is open, and the menu of macOS has one. The page does not get the key at all: it could
+    answer late, and the menu looks at the key after that. */
+export function stopsReload(event: Electron.Event, input: Electron.Input, contents: Electron.WebContents, platform: NodeJS.Platform): boolean {
+  if (!isAppContents(contents) || !isPreviewHardReloadShortcut({ ...input, shift: true }, platform)) return false;
+  event.preventDefault();
+  return true;
+}

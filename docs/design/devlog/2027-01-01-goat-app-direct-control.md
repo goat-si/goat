@@ -99,7 +99,21 @@ The review of these additions, at `eaa9122d148`, found no P0 or P1, four P2 and 
 keyboard when GOAT had moved its own focus long before, Ctrl+L left the app and opened nothing, zoom did not work from the full tab, this
 file was wrong about Ctrl+K, a shortcut could pass twice while an agent's code let go of a page, a window that was minimized could take
 the keyboard long after a command, and the host counted a page that had stopped as open. Open are the two points about hosts and
-processes below. These fixes were not reviewed again.
+processes below. 
+
+The look at these fixes, at `ad6cbe7142b`, found no P0 or P1, two P2 and five P3. Both P2 came with the fixes. A command can move GOAT's
+focus before the page hears of it, which left the keyboard in the app at a jump to a waiting question. The page now notes when GOAT
+moved its focus last, and only a move of the last moment counts, in whatever order the two hear of it. And on macOS the menu could
+still reload GOAT after Cmd+R in an app, by the source of Electron. The page no longer gets that key, also with a Korean keyboard.
+Closing the session of a page that stopped is out again: it could come before the last write of the app. Until #8321 is in, an agent may
+be refused for about ten seconds after a crash.
+
+## For people who write apps
+
+On a desktop that gives apps views of their own, GOAT takes the same keys in an app as in a tab of its browser, and the app does not
+hear them. With the default shortcuts these are among others Ctrl/Cmd+K for the command palette, Ctrl/Cmd+P for the file picker and
+Ctrl/Cmd+Shift+F for the search in the project, as well as the zoom and the reload. In an iframe the same app hears the first three. So
+an app needs another way to whatever it has on them, such as a button. Ctrl/Cmd+F and Ctrl/Cmd+L belong to the app.
 
 ## Open before the switch is turned on
 

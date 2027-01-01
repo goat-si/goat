@@ -8,13 +8,10 @@ export type AppPageViews = NonNullable<NonNullable<Window["goat2Desktop"]>["appP
 
 /** Main takes the page away when it has not heard for a second that its place is free. */
 const SAY_AGAIN_MS = 300;
-/** How long a command that the person gave from inside the page can take until it moves the focus in GOAT. */
-const COMMAND_TAKES_MS = 1_000;
+/** How long a command that the person gave from inside the page can take until it moves the focus in GOAT, and how long after
+    that the browser can tell that something lies over the page. */
+const OPENS_MS = 1_000;
 const PORT = "goat2:app-page-port";
-
-/** What had the focus in GOAT when the last command came. Heard here before anything else of GOAT acts on the command. */
-let activeAtCommand: Element | null = null;
-window.goat2Desktop?.onMenuAction?.(() => { activeAtCommand = document.activeElement; });
 
 interface Request {
   readonly page: string;
@@ -38,32 +35,38 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   const detach = attachFrame(frame);
   let free = false;
   let ended = false;
-  // The window has no focus while the person types in the page, so no event tells that a dialog of GOAT waits for the keyboard.
-  // It does when something else became active since the page got the keyboard. Asked once, until the page is free again.
-  let activeBefore = document.activeElement;
-  let asked = false;
-  const wantsKeyboard = (since = activeBefore) => {
-    const active = document.activeElement;
-    return slot.closest("[inert]") !== null || (active !== since && active !== document.body && active !== slot);
+  // The window has no focus while the person types in the page, so no event tells that something of GOAT waits for the keyboard.
+  // It does when something else became active a moment ago. GOAT also moves its own focus when nobody is there, for example to
+  // the message when a terminal ends, and that is no reason to take the person out of the app later.
+  let active = document.activeElement, movedAt = -Infinity;
+  const noteFocus = () => {
+    if (active === document.activeElement) return;
+    active = document.activeElement;
+    movedAt = performance.now();
   };
-  const place = () => {
+  const wantsKeyboard = (since: number) => {
+    noteFocus();
+    return slot.closest("[inert]") !== null || (movedAt >= since && active !== document.body && active !== slot);
+  };
+  const isOpening = () => wantsKeyboard(performance.now() - OPENS_MS);
+  /** Asked once, until the page is free again. */
+  let asked = false;
+  const place = (keyboard = !free && isOpening()) => {
     const { x, y, width, height } = slot.getBoundingClientRect();
-    asked = !free && wantsKeyboard();
-    views.place({ page, rect: { x, y, width, height }, free, keyboard: asked });
+    asked = keyboard;
+    views.place({ page, rect: { x, y, width, height }, free, keyboard });
   };
   // A command of GOAT leaves the page for the window, and what is typed next belongs to what it opened. Waiting until the page
   // counts as covered would give the first letters to the app.
   let looking = 0;
   const onCommand = () => {
-    const until = performance.now() + COMMAND_TAKES_MS;
+    // Something of GOAT can have acted on the command already, which shows here as moved now.
+    const from = performance.now();
     const look = () => {
       // No frame is drawn while the window is minimized, and the next one can come much later.
-      if (performance.now() > until) return;
-      if (wantsKeyboard(activeAtCommand)) {
-        asked = true;
-        const { x, y, width, height } = slot.getBoundingClientRect();
-        views.place({ page, rect: { x, y, width, height }, free, keyboard: true });
-      } else looking = requestAnimationFrame(look);
+      if (performance.now() - from > OPENS_MS) return;
+      if (wantsKeyboard(from)) place(true);
+      else looking = requestAnimationFrame(look);
     };
     cancelAnimationFrame(looking);
     look();
@@ -90,7 +93,10 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   const stopEvents = views.onEvent((event) => {
     if (event.page !== page) return;
     if (event.type === "gone") failed();
-    if (event.type === "focus") activeBefore = document.activeElement;
+    if (event.type === "focus") {
+      noteFocus();
+      movedAt = -Infinity;
+    }
     if (event.type === "load") frame.dispatchEvent(new Event("load"));
     if (event.type === "tabOut") {
       leaving = true;
@@ -114,7 +120,10 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   const moved = new MutationObserver(() => { if (free) place(); });
   const body = slot.closest(".goat-app-page");
   if (body) moved.observe(body, { attributeFilter: ["style"] });
-  const stopSaying = visibleInterval(() => { if (free || (!asked && wantsKeyboard())) place(); }, SAY_AGAIN_MS);
+  const stopSaying = visibleInterval(() => {
+    noteFocus();
+    if (free || (!asked && isOpening())) place();
+  }, SAY_AGAIN_MS);
   window.addEventListener("message", onPort);
   window.addEventListener("keydown", onKey, true);
   slot.addEventListener("focus", onFocus);
