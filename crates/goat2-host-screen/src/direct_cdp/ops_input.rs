@@ -17,6 +17,7 @@ mod checked;
 mod dispatch;
 mod drag;
 mod landing;
+mod set_value;
 mod target;
 
 pub(crate) use {
@@ -186,42 +187,6 @@ fn one_newline(text: &str) -> String {
         .collect()
 }
 
-/// The outcome of a set_value by what the field holds after it. Only the value that was asked for confirms it. A field
-/// that left with its page, or that a dialog hides, took the value, and nothing says what it holds.
-async fn set_outcome(
-    handle: &TabHandle,
-    on: &TabHandle,
-    element: Element,
-    text: &str,
-    documents: &actions::Documents,
-) -> Value {
-    let hidden = || on.with_tab(|t| t.dialog.is_some()) == Some(true);
-    let unknown = dispatched_ok(&handle.request_id, None);
-    if hidden() {
-        return unknown;
-    }
-    let args = json!({"key": &handle.request_id, "phase": "took", "text": text});
-    let said = field_step(on, Some(element), super::scripts::REPLACE_FIELD_FN, args).await;
-    let matches = match said.as_str() {
-        "ok" => true,
-        "differs" => false,
-        "gone" => return unknown,
-        "" if hidden() || actions::documents_of(on) != *documents => return unknown,
-        _ => return lost_channel(),
-    };
-    let mut outcome = dispatched_ok(&handle.request_id, Some(json!({"matches": matches})));
-    if matches {
-        super::scripts::attach_evidence(&mut outcome, &["observed:value_matches".to_owned()]);
-    }
-    outcome
-}
-
-/// How set_value writes: into a secret field too, and into an editor with its lines and tabs as keys.
-#[derive(Clone, Copy)]
-struct SetValue {
-    keys: bool,
-}
-
 /// Replaces the text of a field with one insert, and says ok only when the field then holds something new. Until the
 /// click nothing is sent. After it, text goes out only while the same field has the focus and, but for a set_value, is
 /// no secret.
@@ -229,7 +194,7 @@ async fn replace_field(
     handle: &TabHandle,
     target: Option<Target>,
     text: &str,
-    set: Option<SetValue>,
+    set: Option<set_value::Write>,
     effect: &mut Effect,
 ) -> Value {
     let Some(target) =
@@ -281,7 +246,7 @@ async fn replace_field(
     };
     let sent = race_with_dialog(&on, sent).await;
     if set.is_some() && sent.is_ok() {
-        return set_outcome(handle, &on, element, &text, &documents).await;
+        return set_value::outcome(handle, &on, element, &text, &documents).await;
     }
     if !matches!(sent, Ok(Some(_))) {
         return lost_channel();
@@ -324,7 +289,7 @@ pub(crate) async fn run(
         "paste" => paste(handle, request, &mut effect).await,
         "press_key" => actions::run_press_key(handle, request, &mut effect).await,
         "scroll" => actions::run_scroll(handle, request, &mut effect).await,
-        "set_value" => actions::run_set_value(handle, request, &mut effect).await,
+        "set_value" => set_value::run(handle, request, &mut effect).await,
         "select" => actions::run_select(handle, request).await,
         "select_text" => actions::run_select_text(handle, request).await,
         "drag" => drag::run(handle, request).await,

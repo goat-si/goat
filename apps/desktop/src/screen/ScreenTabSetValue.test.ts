@@ -1,5 +1,5 @@
-// Real headless Chrome under type_text and set_value: where typed text goes in a field that already holds some, and what
-// a replaced value says about the field afterwards. Skipped when no Chrome or Chromium is installed.
+// Real headless Chrome under set_value: no old text stays in a field, and only the value that was asked for confirms it.
+// Skipped when no Chrome or Chromium is installed.
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { TEST_CHROME } from "../preview/automation/testing/headlessChrome.test.harness.ts";
@@ -7,10 +7,6 @@ import { openChromiumTab, type ChromiumTab } from "./testing/chromiumTab.test.ha
 import type { ScreenTabOutcome } from "./ScreenTabVerify.ts";
 
 const PAGES: Record<string, string> = {
-  "/fields": `<!doctype html><style>input,textarea,div[contenteditable]{width:120px;font:14px monospace}</style>
-    <input id="text"><textarea id="area" rows="3"></textarea><div id="rich" contenteditable></div>
-    <input id="mail" type="email"><input id="num" type="number"><label id="label">Name <input id="labelled"></label>
-    <span id="wrap"><input id="wrapped"></span><iframe id="frame" srcdoc="<input id=framed style='width:60px'>"></iframe>`,
   "/values": `<!doctype html><style>input{width:160px}</style><input id="text"><textarea id="area"></textarea><div id="rich" contenteditable>old</div>
     <input id="upper"><input id="phone"><input id="day" type="date"><input id="range" type="range" min="0" max="100">
     <input id="pass" type="password" value="before"><input id="loose" value="0123456789"><input id="kept" value="old">
@@ -27,7 +23,7 @@ const PAGES: Record<string, string> = {
     </script>`,
 };
 
-describe("typing accuracy on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome or Chromium installed" : false }, () => {
+describe("set_value on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome or Chromium installed" : false }, () => {
   let tab: ChromiumTab;
   const css = (selector: string) => ({ kind: "selector", selector });
   const verdictOf = (said: ScreenTabOutcome) => {
@@ -36,33 +32,6 @@ describe("typing accuracy on real Chrome", { skip: TEST_CHROME === undefined ? "
   };
   before(async () => { tab = await openChromiumTab(PAGES); });
   after(async () => { await tab?.close(); });
-
-  it("type_text on a named field adds to the end of what it holds", async () => {
-    await tab.open("/fields");
-    const chunks = ["A", "B", "C", "D"].map((letter) => letter.repeat(10));
-    for (const [target, read] of [
-      ["text", "text.value"], ["area", "area.value"], ["rich", "rich.textContent"], ["label", "labelled.value"], ["wrap", "wrapped.value"],
-      ["framed", "frame.contentDocument.querySelector('input').value"],
-    ] as const) {
-      for (const chunk of chunks) assert.equal((await tab.run("type_text", { target: css("#" + target), text: chunk })).kind, "ok", target);
-      assert.equal(await tab.evaluate(read), chunks.join(""), target);
-    }
-    // These fields do not tell or take a caret position.
-    for (const text of ["aaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbb@c.kr"]) await tab.run("type_text", { target: css("#mail"), text });
-    assert.equal(await tab.evaluate("mail.value"), "aaaaaaaaaaaaaaabbbbbbbbbbbbbbb@c.kr");
-    for (const text of ["1111111111", "2222222222"]) await tab.run("type_text", { target: css("#num"), text });
-    assert.equal(await tab.evaluate("num.value"), "11111111112222222222");
-  });
-
-  it("type_text without a target leaves the caret and the selection alone", async () => {
-    await tab.open("/fields");
-    await tab.evaluate("text.value = 'one two'; text.focus(); text.setSelectionRange(4, 7)");
-    assert.equal((await tab.run("type_text", { text: "2" })).kind, "ok");
-    assert.equal(await tab.evaluate("text.value"), "one 2");
-    await tab.evaluate("text.setSelectionRange(0, 0)");
-    await tab.run("type_text", { text: "no " });
-    assert.equal(await tab.evaluate("text.value"), "no one 2");
-  });
 
   it("set_value never mixes the old and the new text", async () => {
     await tab.open("/values");

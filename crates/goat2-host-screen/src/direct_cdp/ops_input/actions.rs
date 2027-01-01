@@ -13,7 +13,6 @@ use super::target::{Target, parse_target, resolve_element};
 use super::{Click, Effect};
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
-use unicode_normalization::UnicodeNormalization;
 
 /// Refusals that waiting may turn around: the target is not there yet, or a layer still covers it.
 fn is_not_yet_actionable(outcome: &Value) -> bool {
@@ -384,115 +383,6 @@ pub(super) async fn run_scroll(
     }
     match mouse(&on, "mouseWheel", x, y, json!({"deltaX": dx, "deltaY": dy})).await {
         Ok(()) => dispatched_ok(&handle.request_id, None),
-        Err(_) => lost_channel(),
-    }
-}
-
-async fn replace_text(
-    handle: &TabHandle,
-    target: &Target,
-    text: &str,
-    translation: Option<(bool, bool)>,
-    effect: &mut Effect,
-) -> Value {
-    let mut keyboard = match focus_by_click(handle, target, effect).await {
-        Ok(focused) => focused,
-        Err(o) => return o,
-    };
-    if check_focus(&keyboard.on, keyboard.element).await.is_err() {
-        return refused("focus_mismatch");
-    }
-    keyboard.translation = translation.or(keyboard.translation);
-    match keyboard.clear_and_insert(text).await {
-        Ok(()) => dispatched_ok(&handle.request_id, None),
-        Err(_) => lost_channel(),
-    }
-}
-
-pub(super) async fn run_set_value(
-    handle: &TabHandle,
-    request: &Map<String, Value>,
-    effect: &mut Effect,
-) -> Value {
-    let (Some(target), Some(text)) = (parse_target(request.get("target")), text_param(request))
-    else {
-        return refused("params_not_allowed");
-    };
-    if matches!(target, Target::Point(..) | Target::ScreenshotPoint(..)) {
-        return replace_text(handle, &target, &text, None, effect).await;
-    }
-    let (on, id) = match resolve_element(handle, &target).await {
-        Ok(found) => found,
-        Err(o) => return o,
-    };
-    let handle = &on;
-    if expired(handle) {
-        return refused("expired");
-    }
-    let normalized: String = text.nfc().collect();
-    let documents = documents_of(handle);
-    let value = json!({"backendNodeId": id, "text": normalized, "key": &handle.request_id});
-    let (direct, translate_enter, translate_tab) =
-        if let Some(raw_bid) = id.checked_sub(super::super::pierce::CLOSED_SHADOW_ID_OFFSET) {
-            let admitted = raw_bid > 0
-                && handle.with_tab(|t| t.pierced_closed_nodes.contains(&raw_bid)) == Some(true);
-            if !admitted {
-                return refused("field_mismatch");
-            }
-            let Ok(meta) = super::super::pierce::describe_closed_shadow_node(handle, raw_bid).await
-            else {
-                return refused("field_mismatch");
-            };
-            let editable = meta.contenteditable
-                || meta.tag_name == "TEXTAREA"
-                || (meta.tag_name == "INPUT"
-                    && !matches!(
-                        meta.input_type.as_str(),
-                        "button"
-                            | "submit"
-                            | "reset"
-                            | "checkbox"
-                            | "radio"
-                            | "file"
-                            | "image"
-                            | "hidden"
-                    ));
-            if meta.disabled || meta.readonly || !editable {
-                return refused("field_mismatch");
-            }
-            (
-                Ok(Value::String("rich_editor".to_owned())),
-                meta.contenteditable || meta.tag_name == "TEXTAREA",
-                meta.contenteditable,
-            )
-        } else {
-            (
-                handle
-                    .call_world(scripts::SET_VALUE_BY_ID_FN, &[value])
-                    .await,
-                true,
-                true,
-            )
-        };
-    match direct {
-        Ok(Value::String(s)) if s == "ok" => {
-            super::set_outcome(handle, handle, Element::Walker(id), &normalized, &documents).await
-        }
-        Ok(Value::String(s)) if s == "rich_editor" => {
-            let target = Target::Ref(id);
-            let set = super::SetValue {
-                keys: translate_tab,
-            };
-            let wrote =
-                super::replace_field(handle, Some(target.clone()), &text, Some(set), effect).await;
-            if effect.started || wrote != refused("field_mismatch") {
-                return wrote;
-            }
-            // A code editor keeps its text to itself: it takes keys, and nothing says what it holds then.
-            let translation = Some((translate_enter, translate_tab));
-            replace_text(handle, &target, &text, translation, effect).await
-        }
-        Ok(_) => refused("field_mismatch"),
         Err(_) => lost_channel(),
     }
 }
