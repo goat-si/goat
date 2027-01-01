@@ -72,6 +72,15 @@ const runtimeIdOf = (threadKey: string, tabId: string): string | null => {
   return bareTabId(threadKey, tabId) === null ? null : tabId;
 };
 
+const until = async (ready: () => boolean, ms: number, gaveUp: () => boolean): Promise<boolean> => {
+  const end = deadlineClock() + ms;
+  while (!ready()) {
+    if (gaveUp() || deadlineClock() >= end) return false;
+    await pause(POLL_MS);
+  }
+  return true;
+};
+
 export function createPersonTabs(deps: {
   readonly tabs: AutomationTabSource;
   readonly renderer: AgentTabRenderer;
@@ -146,15 +155,6 @@ export function createPersonTabs(deps: {
     return null;
   };
 
-  const until = async (ready: () => boolean, ms: number, gaveUp: () => boolean): Promise<boolean> => {
-    const end = deadlineClock() + ms;
-    while (!ready()) {
-      if (gaveUp() || deadlineClock() >= end) return false;
-      await pause(POLL_MS);
-    }
-    return true;
-  };
-
   const answerOf = (threadKey: string, runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState): ClaimedPersonTab | AutomationRefusal => {
     const blocked = controlRefusal(tabs, runtimeTabId, state, tab);
     if (blocked) return blocked;
@@ -190,6 +190,14 @@ export function createPersonTabs(deps: {
     if (tab.controller === "human") deps.reclaim(runtimeTabId, tab, state);
     const at = relayRequestSeq(requestId);
     if (tab.claim && at) tab.claim = { ...tab.claim, ...at };
+    return answerOf(threadKey, runtimeTabId, tab, state);
+  };
+
+  const afterWake = (threadKey: string, runtimeTabId: string, tab: AgentTab, claim: PersonTabClaim): ClaimedPersonTab | AutomationRefusal => {
+    const state = tabs.state(runtimeTabId);
+    if (!state || state.webContentsId === null) return refusal("tab_closed", "The page closed while waking.");
+    if (personControlsTab(tabs, runtimeTabId, state, tab)) return refusal("user_in_control", "The person is using this tab.");
+    if (moved(addressOf(state), claim)) return refusal("stale_tab_mention", "The tab shows another page than expected.");
     return answerOf(threadKey, runtimeTabId, tab, state);
   };
 
@@ -242,13 +250,16 @@ export function createPersonTabs(deps: {
       closed: false, kept: false, lastTouchAt: claimedAt, lastEffectStartedAt: claimedAt,
       claim: { ...at, privatePopups: new Set(popups.map((popup) => popup.tabId)), privateContents: new Set(popups.map((popup) => popup.webContents.id)) },
     };
+    const initialClaim = tab.claim;
     agentTabs.set(runtimeTabId, tab);
     deps.opened(runtimeTabId, tab, now.state);
-    // A page that stays frozen fails the step that needs it; the claim itself holds.
+    // A page that stays frozen fails the step that needs it. A lost hold must never return a usable reference.
     await tabs.wakeGuest?.(runtimeTabId).catch(() => undefined);
-    const current = tabs.state(runtimeTabId);
-    if (agentTabs.get(runtimeTabId) !== tab || !current || tab.closed) return refusal("tab_closed", "The tab was closed or released during the claim.");
-    return answerOf(threadKey, runtimeTabId, tab, current);
+    if (agentTabs.get(runtimeTabId) !== tab || tab.closed) return refusal("tab_closed", "The tab was closed or released during the claim.");
+    const answer = over() ?? afterWake(threadKey, runtimeTabId, tab, claim);
+    // A later claim renews the same tab with its own release sequence.
+    if ("kind" in answer && tab.claim === initialClaim) release(runtimeTabId);
+    return answer;
   };
 
   const isPrivatePopup = (popupTabId: string): boolean => {

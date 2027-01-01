@@ -797,9 +797,11 @@ impl DirectCdpTabPort {
         {
             return refused(conflict.wire_code());
         }
+        // Active viewer and presence leases were checked above. A released tab still needs an explicit claim.
+        let needs_claim = controller == Controller::Human && !person_closes;
         if op == "close" {
-            if controller == Controller::Human && !person_closes {
-                return refused("user_in_control");
+            if needs_claim {
+                return refused("not_in_control");
             }
             if external_tab_id.is_some() && !agent_owned {
                 return refused("user_owned_tab");
@@ -824,8 +826,8 @@ impl DirectCdpTabPort {
             };
         }
         if effecting && op != "claim" && op != "keep" && !clears_routes {
-            if controller == Controller::Human {
-                return refused("user_in_control");
+            if needs_claim {
+                return refused("not_in_control");
             }
             if unknown_effect {
                 return refused("unavailable");

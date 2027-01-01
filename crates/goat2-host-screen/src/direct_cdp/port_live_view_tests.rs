@@ -41,7 +41,12 @@ async fn a_person_closes_a_headless_tab_they_took_control_of_and_an_agent_cannot
             json!({"op": "close", "tabRef": tab}),
             json!({"op": "close", "tabRef": tab, "byPerson": false}),
         ] {
-            assert_eq!(refusal(send(&port, by_agent).await), "user_in_control");
+            let reason = if give_back {
+                "not_in_control"
+            } else {
+                "user_in_control"
+            };
+            assert_eq!(refusal(send(&port, by_agent).await), reason);
         }
         let closed = send(
             &port,

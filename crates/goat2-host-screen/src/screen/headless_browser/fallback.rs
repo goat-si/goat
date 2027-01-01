@@ -510,8 +510,7 @@ impl FallbackTabPort {
     }
 }
 
-/// Sends to the headless browser. Every tab there is the thread's own, so claiming one only selects it, after
-/// the same address checks.
+/// Selecting finds the thread's tab. Only a claim checks the live viewer's lease and restores agent control.
 async fn send_headless(
     headless: &HeadlessBrowser,
     thread_key: &ScreenRelayThreadKey,
@@ -539,7 +538,7 @@ async fn send_headless(
     let sent = headless
         .send_with_upload_roots(thread_key, select, deadline, upload_roots)
         .await;
-    let TabSend::Answered(ScreenTabOutcome::Ok { value, .. }) = &sent else {
+    let TabSend::Answered(ScreenTabOutcome::Ok { tab_ref, value, .. }) = &sent else {
         return sent;
     };
     let shown = value
@@ -556,7 +555,16 @@ async fn send_headless(
             diagnostic: None,
         });
     }
-    sent
+    let Some(tab_ref) = tab_ref.clone() else {
+        return TabSend::Unavailable;
+    };
+    match headless
+        .send(thread_key, ScreenTabRequest::Claim { tab_ref }, deadline)
+        .await
+    {
+        TabSend::Answered(ScreenTabOutcome::Ok { .. }) => sent,
+        refused => refused,
+    }
 }
 
 /// The entries of a listing's answer.

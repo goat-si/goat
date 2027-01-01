@@ -126,6 +126,15 @@ test("claiming an agent tab respects local and remote control and reclaims only 
   const mentioned = open("mine", { controller: "human" });
   assert.equal(reasonOf(await claim(port, 10, mentioned, { mentionId: "tab_1" })), "user_in_control");
   assert.equal(h.ports.isAgentTab(mentioned), false);
+
+  const waking = open("waking");
+  port.subscribe((event) => {
+    if (event.kind === "state" && event.ref.tabId === waking && event.reset === "opened") {
+      h.set(waking, { ...h.tabs.get(waking)!, controller: "human" });
+    }
+  });
+  assert.equal(reasonOf(await claim(port, 11, waking)), "user_in_control");
+  assert.equal(h.ports.isAgentTab(waking), false);
 });
 
 test("S9-S12: agent never closes person tab, secret fence survives release, pre-claim popups stay private, held inputs release", async () => {
