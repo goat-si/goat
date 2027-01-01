@@ -84,7 +84,7 @@ import { isSameOriginRendererNavigation } from "./window/rendererNavigation.ts";
 import { createBackgroundThrottlingController } from "./window/backgroundThrottling.ts";
 import { mainWindowWebPreferences } from "./window/mainWindowWebPreferences.ts";
 import type { IdleMemoryReclaim } from "./window/idleMemoryReclaimWindow.ts";
-import { startMainCompileCache } from "./runtime/compileCache.ts";
+import { startMainCompileCache } from "./runtime/compileCacheBoot.ts";
 import { PREVIEW_CREATE_LOCAL_FILE_URL_CHANNEL, PREVIEW_PERMISSION_DOCK_READY_CHANNEL, PREVIEW_PERMISSION_LIST_CHANNEL, PREVIEW_PERMISSION_RESPOND_CHANNEL, PREVIEW_PROMPT_READY_CHANNEL } from "./preview/mainChannels.ts";
 import { LOCAL_PREVIEW_CUSTOM_SCHEME } from "./preview/localPreviewScheme.ts";
 import { DOC_VIEWER_CUSTOM_SCHEME } from "./security/docViewerScheme.ts";
