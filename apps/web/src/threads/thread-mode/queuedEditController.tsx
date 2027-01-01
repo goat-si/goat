@@ -65,7 +65,7 @@ function buildEditStart(
   return [item.inputId, text, [[annParts.blocks, reviewParts.blocks].filter(Boolean).join("\n\n"), text, viewId]];
 }
 
-export function useQueuedEditState() {
+export function useQueuedEditState(inputRef: RefObject<V1ComposerEditorHandle | null>) {
   const [editing, setEditing] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState("");
   const [meta, setMeta] = useState<EditMeta>(EMPTY_META);
@@ -80,9 +80,10 @@ export function useQueuedEditState() {
     setError: (next: string | null) => void,
   ) => {
     if (editing === null || (meta[2] === viewId && hasCard && queued.some((q) => q.inputId === editing))) return;
-    const unsaved = meta[2] === viewId && editingDraft.trim().length > 0 && editingDraft !== meta[1] ? editingDraft : null;
+    // Switching draft identity discards any composition the editor hasn't sent to onChange.
+    const unsaved = meta[2] === viewId ? inputRef.current?.getDeferredImeValue() ?? editingDraft : "";
     clear();
-    if (unsaved !== null) { setError(null); setRecovered([viewId, unsaved]); }
+    if (unsaved.trim() && unsaved !== meta[1]) { setError(null); setRecovered([viewId, unsaved]); }
   };
 
   const start = (

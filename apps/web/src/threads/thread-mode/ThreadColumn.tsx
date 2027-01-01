@@ -159,7 +159,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
     setComposerAreaNode(element);
     composerAreaRefProp.current?.(element);
   });
-  const [editing, editingDraft, setEditingDraft, editingBlocks, recoveredEdit, clearEditing, syncQueuedEdit, startQueuedEdit, restoreQueuedEdit, dismissQueuedEdit] = useQueuedEditState();
+  const [editing, editingDraft, setEditingDraft, editingBlocks, recoveredEdit, clearEditing, syncQueuedEdit, startQueuedEdit, restoreQueuedEdit, dismissQueuedEdit] = useQueuedEditState(inputRef);
   const splitBotRowsFilter = useBotChatRowsFilter(card?.botId ?? "", card?.machine?.nodeId ?? null, viewId ?? "", card?.kind === "bot" ? view?.lines : undefined);
   const timelinePrompts = ((): string[] => {
     if (!view) return [];

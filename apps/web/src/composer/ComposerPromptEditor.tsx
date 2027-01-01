@@ -84,6 +84,7 @@ export interface ComposerEditorHandle {
   readonly insertTextAtCursor: (text: string) => void;
   readonly insertChips: (chips: ReadonlyArray<ComposerChipInsertion>) => void;
   readonly getValue: () => string;
+  readonly getDeferredImeValue: () => string | null;
   readonly getContextRecords: () => ComposerContextRecord[];
   readonly setValue: (markdown: string, options?: { readonly focus?: "start" | "end" | false }) => void;
   readonly isCaretAtVisualEdge: (edge: "start" | "end") => boolean;
@@ -733,6 +734,9 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           if (!editor) return callbacksRef.current.value;
           return serializeComposerDoc(editor.state.doc, callbacksRef.current.richText);
         },
+        getDeferredImeValue: () => deferredImeUpdateRef.current && editor && !editor.isDestroyed
+          ? serializeComposerDoc(editor.state.doc, callbacksRef.current.richText)
+          : null,
         getContextRecords: () => {
           if (!editor) {
             return extractContextRecordsFromMarkdown(

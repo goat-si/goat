@@ -371,6 +371,7 @@ export interface V1ComposerEditorHandle {
   readonly insertTextAtCursor: (text: string) => void;
   readonly insertChips: (chips: ReadonlyArray<V1ComposerChipInsertion>) => void;
   readonly getValue: () => string;
+  readonly getDeferredImeValue: () => string | null;
   readonly getContextRecords: () => import("@goat2/contracts-rs").ComposerContextRecord[];
   readonly setValue: (markdown: string, options?: { readonly focus?: "start" | "end" | false }) => void;
   readonly isCaretAtVisualEdge: (edge: "start" | "end") => boolean;
@@ -379,7 +380,6 @@ export interface V1ComposerEditorHandle {
   readonly clearTrigger: (trigger: V1ComposerTriggerMatch) => void;
   readonly openAddSecret?: () => void; readonly holdForSecrets?: (options?: { readonly alternateModifier?: boolean }, resend?: () => void) => boolean;
 }
-
 export declare function addComposerFolders(input: { readonly folders: ReadonlyArray<File>; readonly editor: V1ComposerEditorHandle | null | undefined; readonly remote?: boolean | undefined }): void;
 export declare function notifyFileAttachmentsUnavailable(reason?: string | null): void;
 

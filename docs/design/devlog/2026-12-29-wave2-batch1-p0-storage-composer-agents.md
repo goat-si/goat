@@ -80,3 +80,19 @@ Carried PR #7869 cleanly onto `origin/goat2` (`bccea66027f51c224143ebcd2956177bb
   - `node scripts/check-discipline.ts origin/goat2 HEAD` → exit 0 (`0 finding(s)`, zero waivers).
   - `node apps/web/scripts/check-web-flat.mjs` → 0 findings on touched/added files (2 pre-existing untouched `apps/web/src/preview-sessions/{FinalScreenshotCard,PreviewCardHeader}.tsx` findings on `origin/goat2` `bccea66027`).
   - `NOT RUN:` `cargo clippy -- -D warnings` / `cargo fmt --check` (Rust untouched, `+0L`; host lacks `kache`/`libssl-dev`); `pnpm --filter @goat2/web test:browser` (Playwright headless shell not installed on host; live UI verified via GOAT `screen.openTab`).
+
+## PR #8289 follow-up, 2027-01-01
+
+On `5512eb1b2c`, `apps/web/src/composer/ComposerPromptEditor.tsx:473-477` deferred non-empty IME changes.
+The dequeue path in `apps/web/src/threads/thread-mode/queuedEditController.tsx:83-85` read the last React value before
+`ThreadColumn.tsx:942` switched drafts. GOAT 1 at `916b5ccc1b2:apps/web/src/components/chat/useQueuedRunEdit.ts:327-338`
+recovers from a separate draft store. Here the editor owns the pending text until composition ends.
+
+On same-thread dequeue, read pending IME text from the editor before clearing the edit. Otherwise retain the
+controlled draft so editor normalization alone cannot trigger recovery. Keep the existing Restore action and layout.
+
+- Red on `5512eb1b2c` with the new regression in `queuedEditController.test.tsx`. The textbox showed
+  `안녕하세요` but the Restore button was absent after dequeue.
+- The first implementation passed all 40 tests across the unit and unit-compiled projects, but a render-time
+  ref argument caused a React Compiler bailout. Passing the editor ref into the hook instead yielded
+  `0 bailout(s) in 3 file(s)` from `node scripts/react-compiler-bailouts.ts` on the editor, controller and column.

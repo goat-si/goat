@@ -47,7 +47,7 @@ function mountHarness(initialQueued: ReadonlyArray<QueuedItem>, initialError: st
     const [error, setError] = useState<string | null>(initialError);
     const paneRef = useRef<HTMLDivElement | null>(null);
     const inputRef = useRef<ComposerEditorHandle | null>(null);
-    const [editing, editingDraft, setEditingDraft, , recoveredEdit, clearEditing, syncQueued, startQueued, restoreQueued, dismissQueued] = useQueuedEditState();
+    const [editing, editingDraft, setEditingDraft, , recoveredEdit, clearEditing, syncQueued, startQueued, restoreQueued, dismissQueued] = useQueuedEditState(inputRef);
     syncQueued(true, "t-1", queued, setError);
     useQueuedEditEscape(editing, false, paneRef, inputRef, clearEditing, setError);
     setQueuedItems = setQueued;
@@ -61,6 +61,7 @@ function mountHarness(initialQueued: ReadonlyArray<QueuedItem>, initialError: st
         <QueuedEditStatusBars editing={editing !== null} recovered={recoveredEdit} viewId="t-1" locale="en" onCancel={() => { clearEditing(); setError(null); }} onRestore={() => restoreQueued(draft, setDraft, () => inputRef.current?.focusAtEnd())} onDismiss={dismissQueued} />
         <ComposerPromptEditor
           ref={inputRef}
+          draftIdentity={`thread:t-1:${editing ?? "draft"}`}
           value={editing !== null ? editingDraft : draft}
           placeholder="Message"
           onChange={editing !== null ? setEditingDraft : setDraft}
@@ -111,11 +112,32 @@ describe("queuedEditController", () => {
     expect(h.host.querySelector("[data-queued-edit-recovery]")).toBeNull();
     expect(h.getDraft()).toContain("+ extra");
 
-    h.setQueuedItems([{ inputId: "q-2", text: "unchanged" }]);
-    h.startEdit({ inputId: "q-2", text: "unchanged" });
+    const unchanged = { inputId: "q-2", text: "unchanged\r\nsecond line" };
+    h.setQueuedItems([unchanged]);
+    h.startEdit(unchanged);
     h.setQueuedItems([]);
     expect(h.host.querySelector("[data-volatile-composer-edit]")).toBeNull();
     expect(h.host.querySelector("[data-queued-edit-recovery]")).toBeNull();
+  });
+
+  it("recovers deferred Hangul if the queued item leaves during composition", () => {
+    const item = { inputId: "q-1", text: "안녕" };
+    const h = mountHarness([item]);
+    h.insertText("regular draft");
+    h.startEdit(item);
+    const textbox = h.host.querySelector<HTMLElement>('[role="textbox"]')!;
+    act(() => { textbox.dispatchEvent(new Event("compositionstart", { bubbles: true })); });
+    h.insertText("하세요");
+    expect(textbox.textContent).toBe("안녕하세요");
+
+    h.setQueuedItems([]);
+    expect(textbox.textContent).toBe("regular draft");
+    act(() => { textbox.dispatchEvent(new Event("compositionend", { bubbles: true })); });
+    expect(h.getDraft()).toBe("regular draft");
+    const restore = h.host.querySelector<HTMLButtonElement>("[data-queued-edit-restore]");
+    expect(restore).not.toBeNull();
+    act(() => { restore!.click(); });
+    expect(h.getDraft()).toBe("regular draft\n안녕하세요");
   });
 
   it("routes Finder-pasted local workspace non-media files into zero-copy mention chips", async () => {
