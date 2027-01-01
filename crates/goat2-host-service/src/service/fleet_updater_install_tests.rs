@@ -326,6 +326,19 @@ async fn backend(m: &Machine) -> LiveFleetBackend {
         .without_updater_fence()
 }
 
+/// Whether that came true within 100 s.
+#[cfg(unix)]
+async fn until(done: impl Fn() -> bool) -> bool {
+    for _ in 0..2000 {
+        if done() {
+            return true;
+        }
+        // discipline-allow: test-fixed-sleep bounded poll for what a fake program does
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
 #[cfg(unix)]
 fn local() -> FleetTarget {
     mk_target("local", "local", "This machine", true, &[])
@@ -883,27 +896,15 @@ async fn a_slow_update_is_left_running_and_blocks_a_second_one() {
     assert!(second.contains("still running"), "{second}");
     assert!(!live.close_installs(), "GOAT must not stop under it");
     std::fs::write(gate, "").unwrap();
-    // Bounded: the installer ends within its own 30 s loop once the gate exists.
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    while std::fs::read_to_string(agy.with_extension("version")).unwrap() != "1.5.24\n" {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the installer never finished"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let version = || std::fs::read_to_string(agy.with_extension("version")).unwrap();
+    assert!(until(|| version() == "1.5.24\n").await, "it never finished");
     assert_eq!(
         m.changes(),
         "agy update\n",
         "the installer ran once and was not killed"
     );
     // Its command ends a moment after its last write.
-    while !live.close_installs() {
-        // discipline-allow: test-wall-clock bounds the poll at the deadline above, no timing is asserted
-        assert!(std::time::Instant::now() < deadline, "still installing");
-        // discipline-allow: test-fixed-sleep bounded poll of in-process state, no child output read
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    assert!(until(|| live.close_installs()).await, "still installing");
     let wait = Duration::from_secs(10);
     let here = local();
     let again = live
@@ -1595,13 +1596,7 @@ async fn a_slow_update_is_reported_inside_the_apply_limit() {
     let apply = super::entries::execute_runtime_apply_with_timeout(&live, &target, row, limit);
     // When the installer runs, the clock jumps to the limit. What comes before it may take its time on a slow machine.
     let installing = async {
-        for _ in 0..2000 {
-            if m.log().contains("agy update") {
-                break;
-            }
-            // discipline-allow: test-fixed-sleep bounded poll for the line that the fake installer writes
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        until(|| m.log().contains("agy update")).await;
         tokio::time::pause();
     };
     let (result, ()) = tokio::join!(apply, installing);
@@ -1609,17 +1604,10 @@ async fn a_slow_update_is_reported_inside_the_apply_limit() {
     let error = result.error.unwrap_or_default();
     assert!(error.contains("still running"), "{error}");
     std::fs::write(gate, "").unwrap();
-    // Bounded: the installer ends within its own 30 s loop once the gate exists.
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    while std::fs::read_to_string(agy.with_extension("version")).unwrap() != "1.5.24\n" {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the installer never finished"
-        );
-        // discipline-allow: test-fixed-sleep bounded poll for the installer's own end
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let version = || std::fs::read_to_string(agy.with_extension("version")).unwrap();
+    assert!(until(|| version() == "1.5.24\n").await, "it never finished");
 }
+
 /// The install fixtures run beside tests that claim this process's server updater (one at a time,
 /// `CLAIM_TEST_LOCK`): a claim held by an unrelated test never refuses a fixture's update.
 #[cfg(unix)]
