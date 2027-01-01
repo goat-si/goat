@@ -396,7 +396,8 @@ Stacked on `8a389ed91c`. These forms asked before they closed with a dialog of t
   the save fails, Back and Discard go back to Settings. A link over the open list of conversations asks. Discard opens the thread.
 - Known limit (Android): a note that is saving asks even when its words are already stored on the phone, and drops the link.
 - Tests, Android: 4,575 unit (22 skipped) and 557 Compose, no failures. `A8NotesRestoreTest` runs in `contactSheetPreviewDebug`, not in those two, and
-  passes. The new tests fail without the changes they are about.
+  passes. The tests of the saving note and of the one dialog fail without
+  their changes.
 - Tests, iOS: 3,851 XCTest (13 skipped) and 440 Swift Testing, no failures, without the tests in `rust-list-tests.txt` and
   `Build26NewTaskListInboxTests`, which hangs on this Mac.
 - NOT RUN: the tests that need the Rust library, and an Android emulator or device (this Mac has no NDK for that library).

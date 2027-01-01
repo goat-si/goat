@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio A note sent twice that conflicts with its own words, whose production file is in features/notes/.
 package si.goat.mobile
 
 import android.app.Application
