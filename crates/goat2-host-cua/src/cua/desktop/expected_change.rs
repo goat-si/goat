@@ -193,15 +193,6 @@ mod tests {
     use crate::cua::screen_error::fail;
     use serde_json::json;
 
-    fn button(name: &str) -> DesktopRow {
-        DesktopRow {
-            role: "AXButton".into(),
-            name: name.into(),
-            driver_token: "t".into(),
-            ..DesktopRow::default()
-        }
-    }
-
     fn map(value: Value) -> Map<String, Value> {
         value.as_object().cloned().unwrap_or_default()
     }
@@ -209,99 +200,68 @@ mod tests {
     #[test]
     fn only_dismissing_and_value_writing_inputs_expect_a_change() {
         let none = Map::new();
-        for name in [
-            "close button",
-            "Close",
-            "Close Tab",
-            "탭 닫기",
-            "Close Window",
-            "창 닫기",
-            " Done ",
-            "OK",
-            "취소",
-            "닫기 버튼",
-        ] {
-            assert_eq!(
-                expected_change_of("click", &none, Some(&button(name)), false, None),
-                Some(ExpectedChange::Dismissal),
-                "{name}"
-            );
-        }
-        // Windows 11 Notepad WinUI3 CloseButton (AutomationId + UIA Button role).
-        for id in [
-            "CloseButton",
-            "Close",
-            "PART_CloseButton",
-            "CloseTabButton",
-            "CloseWindowButton",
-        ] {
-            let win_btn = DesktopRow {
-                role: "Button".into(),
-                name: String::new(),
-                id: Some(id.into()),
-                driver_token: "t".into(),
-                ..DesktopRow::default()
-            };
-            assert_eq!(
-                expected_change_of("click", &none, Some(&win_btn), false, None),
-                Some(ExpectedChange::Dismissal),
-                "{id}"
-            );
-        }
-        let non_button_with_close_id = DesktopRow {
-            role: "Text".into(),
-            name: "Close".into(),
-            id: Some("CloseButton".into()),
+        let row = |role: &str, name: &str, id: Option<&str>| DesktopRow {
+            role: role.into(),
+            name: name.into(),
+            id: id.map(str::to_owned),
             driver_token: "t".into(),
             ..DesktopRow::default()
         };
-        assert_eq!(
-            expected_change_of("click", &none, Some(&non_button_with_close_id), false, None),
-            None
-        );
-        for name in ["Apply", "Close Tab Group", "Save", "Delete"] {
+        let dismiss = Some(ExpectedChange::Dismissal);
+        for (role, name, id, want) in [
+            ("AXButton", "close button", None, dismiss),
+            ("AXButton", "Close", None, dismiss),
+            ("AXButton", "Close Tab", None, dismiss),
+            ("AXButton", "탭 닫기", None, dismiss),
+            ("AXButton", "Close Window", None, dismiss),
+            ("AXButton", "창 닫기", None, dismiss),
+            ("AXButton", " Done ", None, dismiss),
+            ("AXButton", "OK", None, dismiss),
+            ("AXButton", "취소", None, dismiss),
+            ("AXButton", "닫기 버튼", None, dismiss),
+            ("Button", "", Some("CloseButton"), dismiss),
+            ("Button", "", Some("Close"), dismiss),
+            ("Button", "", Some("PART_CloseButton"), dismiss),
+            ("Button", "", Some("CloseTabButton"), dismiss),
+            ("Button", "", Some("CloseWindowButton"), dismiss),
+            ("Text", "Close", Some("CloseButton"), None),
+            ("AXButton", "Apply", None, None),
+            ("AXButton", "Close Tab Group", None, None),
+            ("AXButton", "Save", None, None),
+            ("AXButton", "Delete", None, None),
+            ("AXStaticText", "Close", None, None),
+        ] {
+            let target = row(role, name, id);
             assert_eq!(
-                expected_change_of("click", &none, Some(&button(name)), false, None),
-                None,
-                "{name}"
+                expected_change_of("click", &none, Some(&target), false, None),
+                want,
+                "{role}:{name}:{id:?}"
             );
         }
-        let close_row = DesktopRow {
-            role: "AXStaticText".into(),
-            ..button("Close")
-        };
-        assert_eq!(
-            expected_change_of("click", &none, Some(&close_row), false, None),
-            None
-        );
         assert_eq!(
             expected_change_of("click", &none, None, true, None),
-            Some(ExpectedChange::Dismissal)
+            dismiss
         );
-        for chord in [
-            json!({"key": "cmd+w"}),
-            json!({"key": "alt+f4"}),
-            json!({"key": "f4", "modifiers": ["option"]}),
-            json!({"key": "ctrl+w"}),
-            json!({"key": "w", "modifiers": ["control"]}),
+        for (chord, want) in [
+            (json!({"key": "cmd+w"}), dismiss),
+            (json!({"key": "alt+f4"}), dismiss),
+            (json!({"key": "f4", "modifiers": ["option"]}), dismiss),
+            (json!({"key": "ctrl+w"}), dismiss),
+            (json!({"key": "w", "modifiers": ["control"]}), dismiss),
+            (json!({"key": "Return"}), None),
+            (json!({"key": "ctrl+q"}), None),
+            (json!({"key": "ctrl+shift+w"}), None),
+            (json!({"key": "w", "modifiers": ["control", "shift"]}), None),
+            (json!({"key": "ctrl+alt+f4"}), None),
+            (
+                json!({"key": "f4", "modifiers": ["control", "option"]}),
+                None,
+            ),
         ] {
             assert_eq!(
                 expected_change_of("press_key", &map(chord.clone()), None, false, None),
-                Some(ExpectedChange::Dismissal),
+                want,
                 "{chord}"
-            );
-        }
-        for non_close in [
-            json!({"key": "Return"}),
-            json!({"key": "ctrl+shift+w"}),
-            json!({"key": "w", "modifiers": ["control", "shift"]}),
-            json!({"key": "ctrl+alt+f4"}),
-            json!({"key": "f4", "modifiers": ["control", "option"]}),
-        ] {
-            assert_eq!(
-                expected_change_of("press_key", &map(non_close.clone()), None, false, None),
-                None,
-                "{non_close}"
             );
         }
         assert_eq!(

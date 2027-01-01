@@ -90,6 +90,7 @@ fn authoritative_ids_for_platform(
         return None;
     }
     if reply.get("truncated") == Some(&Value::Bool(true))
+        || reply.get("degraded") == Some(&Value::Bool(true))
         || reply.get("degraded_reason").is_some_and(|v| !v.is_null())
     {
         return None;
@@ -228,6 +229,7 @@ mod tests {
         for bad in [
             json!({"enumeration_complete": false, "windows": []}),
             json!({"windows": [], "truncated": true}),
+            json!({"windows": [], "degraded": true}),
             json!({"windows": [], "degraded_reason": "screen_locked:desktop"}),
             json!({"windows": [{"window_id": 0, "pid": 42}]}),
             json!({"windows": [{"window_id": 77, "pid": "42"}]}),

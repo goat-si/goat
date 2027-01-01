@@ -43,16 +43,17 @@ fn notes_return_app_and_browser_guidance_on_win32_windows_and_linux() {
         assert!(!notepad.contains("cmd+"), "{platform}: {notepad}");
 
         let kakao = eval_note(platform, "app", "kakaotalk.exe").expect("kakaotalk.exe note");
-        assert!(kakao.contains("send: true"), "{platform}: {kakao}");
-        assert!(kakao.contains("1006"), "{platform}: {kakao}");
-        assert!(kakao.contains("메시지 입력"), "{platform}: {kakao}");
-        assert!(kakao.contains("bringToFront()"), "{platform}: {kakao}");
-        assert!(
-            kakao.contains("delivery_mode: \"foreground\""),
-            "{platform}: {kakao}"
-        );
-        assert!(kakao.contains("setValue"), "{platform}: {kakao}");
-        assert!(kakao.contains("endForeground()"), "{platform}: {kakao}");
+        for token in [
+            "send: true",
+            "1006",
+            "메시지 입력",
+            "bringToFront()",
+            "delivery_mode: \"foreground\"",
+            "setValue",
+            "endForeground()",
+        ] {
+            assert!(kakao.contains(token), "{platform} missing {token}: {kakao}");
+        }
 
         let vscode = eval_note(platform, "app", "code.exe").expect("code.exe note");
         assert!(vscode.contains("ctrl+a"), "{platform}: {vscode}");

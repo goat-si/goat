@@ -878,8 +878,7 @@ impl CuaAppEngine {
                     ctx,
                     change,
                     &reply,
-                    bound_pid,
-                    bound_window_id,
+                    (bound_pid, bound_window_id),
                     before_window_ids.as_deref(),
                 )
                 .await?;

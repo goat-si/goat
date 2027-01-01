@@ -15,17 +15,16 @@ const CLOSE_SETTLE_DELAYS_MS: [u64; 3] = [60, 120, 200];
 impl CuaAppEngine {
     /// The evidence of the expected change when it happened; None means unproven (a read failed,
     /// came back incomplete, still lists the window, or the driver did not report a commit).
-    #[allow(clippy::too_many_arguments)]
     pub(super) async fn prove_expected_change(
         &self,
         inner: &mut Inner,
         ctx: &AppCallCtx,
         change: ExpectedChange,
         reply: &Value,
-        pid: u64,
-        window_id: u64,
+        target: (u64, u64),
         before_window_ids: Option<&[u64]>,
     ) -> Result<Option<Vec<String>>, AppError> {
+        let (pid, window_id) = target;
         if change == ExpectedChange::Reconfiguration {
             return Ok(
                 driver_committed_the_edit(reply).then(|| vec![COMMITTED_EVIDENCE.to_owned()])
@@ -107,5 +106,94 @@ impl CuaAppEngine {
             }
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cua::engine::tests::{allow_desk, bound_ctx};
+    use crate::cua::{manifest::capability_manifest, pin::DRIVER_VERSION};
+    use rmcp::ServiceExt as _;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+    const NP_STATE: &str = r#"{"content":[{"type":"text","text":"ok"}],"isError":false,"structuredContent":{"pid":42,"window_id":7,"title":"Untitled - Notepad","snapshot_id":"s1","tree_markdown":"- [0] Window \"Untitled - Notepad\"\n  - [1] Button \"Close Tab\" [id=CloseButton]\n  - [2] Button \"Apply\"","elements":[{"element_index":0,"element_token":"t0","role":"Window","label":"Untitled - Notepad","frame":{"x":0,"y":0,"w":640,"h":480}},{"element_index":1,"element_token":"t1","parent_index":0,"role":"Button","label":"Close Tab","identifier":"CloseButton","actions":["invoke"],"frame":{"x":180,"y":8,"w":24,"h":24}},{"element_index":2,"element_token":"t2","parent_index":0,"role":"Button","label":"Apply","actions":["invoke"],"frame":{"x":20,"y":40,"w":60,"h":24}}]}}"#;
+
+    #[tokio::test]
+    async fn windows_notepad_close_button_confirms_only_when_window_closes_cleanly() {
+        for (mode, ok, want_polls) in [(0, true, 1), (1, true, 2), (2, false, 1), (3, false, 0)] {
+            let (polls, (c_io, s_io)) = (Arc::new(AtomicUsize::new(0)), tokio::io::duplex(65536));
+            let ps = polls.clone();
+            tokio::spawn(async move {
+                let (rh, mut wh) = tokio::io::split(s_io);
+                let (mut lines, mut clicked) = (BufReader::new(rh).lines(), false);
+                let w = |&id| json!({"window_id":id,"pid":42,"title":"NP","is_on_screen":true,"layer":0});
+                let reply = |sc| json!({"content":[{"type":"text","text":"ok"}],"isError":false,"structuredContent":sc});
+                let init = json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"f","version":DRIVER_VERSION}});
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let m: Value = serde_json::from_str(&line).unwrap();
+                    let Some(id) = m.get("id") else { continue };
+                    let res = match (m["method"].as_str(), m["params"]["name"].as_str()) {
+                        (Some("initialize"), _) => init.clone(),
+                        (_, Some("get_window_state")) => serde_json::from_str(NP_STATE).unwrap(),
+                        (_, Some("click")) => {
+                            clicked = true;
+                            json!({"content":[{"type":"text","text":"UIA"}],"isError":mode != 1,"structuredContent":{"path":"ax","verified":false,"effect":"unverifiable"}})
+                        }
+                        (_, Some("list_windows")) => {
+                            let n = if clicked {
+                                ps.fetch_add(1, SeqCst) + 1
+                            } else {
+                                0
+                            };
+                            let ids: &[u64] = match (clicked, mode, n) {
+                                (false, _, _) | (true, 1, 1) => &[7],
+                                (true, 2, _) => &[7, 88],
+                                _ => &[],
+                            };
+                            let mut sc = json!({"windows": ids.iter().map(w).collect::<Vec<_>>()});
+                            if !cfg!(windows) {
+                                sc["enumeration_complete"] = json!(true);
+                                sc["authoritative_window_ids"] = json!(ids);
+                            }
+                            reply(sc)
+                        }
+                        _ => reply(json!({"ok":true})),
+                    };
+                    let msg = format!("{}\n", json!({"jsonrpc":"2.0","id":id,"result":res}));
+                    let _ = wh.write_all(msg.as_bytes()).await;
+                }
+            });
+            let c = ().serve(c_io).await.unwrap();
+            let mf = capability_manifest(&[admitted_app_from_id("Notepad.exe".into())], None);
+            let drv = CuaDriver::from_test_mcp_service(c, DRIVER_VERSION.into(), mf);
+            let eng = CuaAppEngine::new(None, None, allow_desk());
+            {
+                let mut g = eng.inner.lock().await;
+                (g.driver, g.generation) = (Some(drv), 1);
+                g.admitted.insert("Notepad.exe".into());
+                let np = ("Notepad.exe".into(), Some("Notepad.exe".into()));
+                g.bindings.insert((ThreadId::new("thread-a"), 42, 7), np);
+            }
+            let obs_call = eng.call(bound_ctx(), AppMethod::GetWindowState, json!({}));
+            let obs = obs_call.await.unwrap();
+            let (mut cc, idx) = (bound_ctx(), if mode == 3 { 2 } else { 1 });
+            cc.call_id = 2;
+            let eref = &obs.value["elements"].as_array().unwrap()[idx]["ref"];
+            let click_call = eng.call(cc, AppMethod::Click, json!({"elementRef": eref}));
+            let res = click_call.await;
+            assert_eq!(polls.load(SeqCst), want_polls, "mode {mode}");
+            match (ok, res) {
+                (true, Ok(r)) => {
+                    let ev = r.value["evidence"].to_string();
+                    assert_eq!(r.value["category"], "confirmed", "mode {mode}");
+                    assert!(ev.contains(WINDOW_CLOSED_EVIDENCE));
+                    assert!(ev.contains("observed:expected_dismissal"));
+                }
+                (false, Err(e)) => assert_eq!(e.code(), "unknown_outcome", "mode {mode}"),
+                (w, got) => panic!("mode {mode}: want ok={w}, got {got:?}"),
+            }
+        }
     }
 }
