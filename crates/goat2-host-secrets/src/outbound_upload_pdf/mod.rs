@@ -34,6 +34,7 @@ use crate::outbound_upload_guard::{OutboundUploadViolation, scan_bytes_in_scope}
 mod ccitt;
 mod filters;
 mod image;
+mod plan;
 mod syntax;
 mod text;
 
@@ -41,17 +42,17 @@ use self::filters::{
     decode_non_image_stream, inspect_trailing_slack, pdf_violation, resolve_filters,
 };
 use self::image::inspect_image_stream;
+use self::plan::build_roles_and_content_plan;
 use self::syntax::{
     Lexer, MAX_PDF_OBJECTS, MAX_PDF_STREAMS, ObjId, PdfBudget, Pv, Tok, check_filespec_filenames,
     collect_classic_xref_offsets, collect_xref_stream_offsets, find_endstream_for_indirect_length,
     find_pdf_header_offset, find_subslice, is_ws, next_top_level_obj_header, parse_obj_header_at,
     parse_value, resolve_int, resolve_name, resolve_strict, rfind_subslice, scan_pdf_value_strings,
 };
-use self::text::{
-    ToUnicodeMap, build_roles_and_content_plan, parse_tounicode_cmap, scan_content_stream_sequence,
-};
+use self::text::{ToUnicodeMap, parse_tounicode_cmap, scan_content_stream_sequence};
 
 const MAX_CLOSURE_ROUNDS: usize = 16;
+const MAX_PDF_REVISIONS: usize = 64;
 
 /// Quick check used by `check_outbound_upload_file` to route on-disk PDFs through structural
 /// inspection, matching `check_outbound_upload_bytes` for all files up to `MAX_ARCHIVE_MEMBER_BYTES`.
@@ -88,10 +89,15 @@ struct PdfStreamRec {
 
 fn insert_object(
     objects: &mut HashMap<ObjId, Pv>,
+    all_revs: &mut HashMap<ObjId, Vec<Pv>>,
     ambiguous: &mut HashSet<ObjId>,
     id: ObjId,
     val: Pv,
 ) {
+    let revs = all_revs.entry(id).or_default();
+    if !revs.contains(&val) {
+        revs.push(val.clone());
+    }
     if let Some(prev) = objects.insert(id, val.clone())
         && prev != val
     {
@@ -107,6 +113,7 @@ fn parse_object_at(
     archive_member: Option<&str>,
     budget: &mut PdfBudget,
     objects: &mut HashMap<ObjId, Pv>,
+    all_revs: &mut HashMap<ObjId, Vec<Pv>>,
     ambiguous: &mut HashSet<ObjId>,
     all_values: &mut Vec<Pv>,
     streams: &mut Vec<PdfStreamRec>,
@@ -185,12 +192,12 @@ fn parse_object_at(
             raw_end,
             endstream_end,
         });
-        insert_object(objects, ambiguous, obj_id, val.clone());
+        insert_object(objects, all_revs, ambiguous, obj_id, val.clone());
         all_values.push(val);
         return Ok(endstream_end.max(after_val));
     }
     if is_endobj {
-        insert_object(objects, ambiguous, obj_id, val.clone());
+        insert_object(objects, all_revs, ambiguous, obj_id, val.clone());
         all_values.push(val);
         return Ok(lx.pos.max(after_val));
     }
@@ -269,6 +276,7 @@ pub(crate) fn try_inspect_pdf(
     let body = &bytes[..pdf_end];
     let mut budget = PdfBudget::new();
     let mut objects: HashMap<ObjId, Pv> = HashMap::new();
+    let mut all_revs: HashMap<ObjId, Vec<Pv>> = HashMap::new();
     let mut ambiguous: HashSet<ObjId> = HashSet::new();
     let mut all_values: Vec<Pv> = Vec::new();
     let mut streams: Vec<PdfStreamRec> = Vec::new();
@@ -286,6 +294,7 @@ pub(crate) fn try_inspect_pdf(
             archive_member,
             &mut budget,
             &mut objects,
+            &mut all_revs,
             &mut ambiguous,
             &mut all_values,
             &mut streams,
@@ -347,6 +356,7 @@ pub(crate) fn try_inspect_pdf(
                     archive_member,
                     &mut budget,
                     &mut objects,
+                    &mut all_revs,
                     &mut ambiguous,
                     &mut all_values,
                     &mut streams,
@@ -496,7 +506,7 @@ pub(crate) fn try_inspect_pdf(
                 let mut obj_lx = Lexer::new(&decoded[start..end], 0);
                 if let Some(v) = parse_value(&mut obj_lx, 0, None, &mut budget, Some(&label))? {
                     all_values.push(v.clone());
-                    insert_object(&mut objects, &mut ambiguous, (num, 0), v);
+                    insert_object(&mut objects, &mut all_revs, &mut ambiguous, (num, 0), v);
                 }
             }
         }
@@ -550,7 +560,7 @@ pub(crate) fn try_inspect_pdf(
     }
 
     let plan = build_roles_and_content_plan(
-        &objects,
+        &all_revs,
         &all_values,
         &trailers,
         streams.iter().map(|s| (s.obj_id, &s.dict)),
@@ -558,11 +568,35 @@ pub(crate) fn try_inspect_pdf(
         archive_member,
     )?;
 
+    // Collect every `%%EOF` boundary outside streams so incremental revisions are reconstructed
+    // as revision-consistent snapshots (e.g. A0+B0, A1+B0, A1+B1) rather than zipped by ordinal.
+    let mut revision_ends: Vec<usize> = Vec::new();
+    let mut eof_at = pdf_offset;
+    while let Some(pos) = find_subslice(body, b"%%EOF", eof_at) {
+        eof_at = pos + 5;
+        if !streams
+            .iter()
+            .any(|s| pos >= s.raw_start && pos < s.raw_end)
+        {
+            revision_ends.push(eof_at);
+            if revision_ends.len() > MAX_PDF_REVISIONS {
+                return Err(pdf_violation(
+                    "pdf_limit_exceeded",
+                    archive_member,
+                    "PDF incremental revision count exceeds safe scan limit",
+                ));
+            }
+        }
+    }
+    if revision_ends.last().copied() != Some(pdf_end) {
+        revision_ends.push(pdf_end);
+    }
+
     // Pass 2: inspect all remaining streams. Attachment and content/document roles are enforced
     // BEFORE any image exemption, and conflicting roles fail closed. All revision payloads for
-    // the same ObjId are retained so incremental saves cannot overwrite earlier kerning/CMap text.
+    // the same ObjId are retained with their byte offsets for revision-consistent reconstruction.
     let mut cmaps: HashMap<ObjId, Vec<ToUnicodeMap>> = HashMap::new();
-    let mut decoded_streams_by_id: HashMap<ObjId, Vec<(String, Vec<u8>)>> = HashMap::new();
+    let mut decoded_streams_by_id: HashMap<ObjId, Vec<(usize, String, Vec<u8>)>> = HashMap::new();
     let mut decoded_stream_order: Vec<ObjId> = Vec::new();
 
     for s in &streams {
@@ -714,39 +748,39 @@ pub(crate) fn try_inspect_pdf(
             if !decoded_streams_by_id.contains_key(&s.obj_id) {
                 decoded_stream_order.push(s.obj_id);
             }
-            decoded_streams_by_id
-                .entry(s.obj_id)
-                .or_default()
-                .push((stream_label, decoded));
+            decoded_streams_by_id.entry(s.obj_id).or_default().push((
+                s.raw_start,
+                stream_label,
+                decoded,
+            ));
         }
     }
 
-    // Extract and scan ordered Page `/Contents` arrays (preserving active font, text state, and
-    // earlier revisions), then scan any remaining Form/unreferenced content stream revisions.
+    // Extract and scan ordered Page `/Contents` arrays at each revision cutoff (deduplicating
+    // identical `(stream_offsets, res_idx)` scans so shared streams are not needlessly replayed),
+    // then scan any remaining Form/unreferenced content stream revisions.
     let mut visited_revs: HashSet<(ObjId, usize)> = HashSet::new();
+    let mut seen_page_scans: HashSet<(Vec<usize>, Option<usize>)> = HashSet::new();
     for page in &plan.pages {
         let local_fonts = page.res_idx.and_then(|idx| plan.resource_maps.get(idx));
-        let max_revs = page
-            .stream_ids
-            .iter()
-            .filter_map(|sid| decoded_streams_by_id.get(sid).map(Vec::len))
-            .max()
-            .unwrap_or(0);
-        for rev in 0..max_revs {
+        for &cutoff in &revision_ends {
             let mut seq: Vec<&[u8]> = Vec::new();
+            let mut picked_offsets: Vec<usize> = Vec::new();
             let mut label: Option<&str> = archive_member;
             for &sid in &page.stream_ids {
-                if let Some(revs) = decoded_streams_by_id.get(&sid) {
-                    let pick = rev.min(revs.len() - 1);
-                    visited_revs.insert((sid, pick));
-                    let (lbl, data) = &revs[pick];
+                if let Some(revs) = decoded_streams_by_id.get(&sid)
+                    && let Some(rev_idx) = revs.iter().rposition(|(off, _, _)| *off <= cutoff)
+                {
+                    visited_revs.insert((sid, rev_idx));
+                    let (off, lbl, data) = &revs[rev_idx];
                     if seq.is_empty() {
                         label = Some(lbl.as_str());
                     }
+                    picked_offsets.push(*off);
                     seq.push(data.as_slice());
                 }
             }
-            if !seq.is_empty() {
+            if !seq.is_empty() && seen_page_scans.insert((picked_offsets, page.res_idx)) {
                 scan_content_stream_sequence(
                     &seq,
                     local_fonts,
@@ -765,7 +799,7 @@ pub(crate) fn try_inspect_pdf(
             .get(&sid)
             .and_then(|&idx| plan.resource_maps.get(idx));
         if let Some(revs) = decoded_streams_by_id.get(&sid) {
-            for (rev_idx, (lbl, data)) in revs.iter().enumerate() {
+            for (rev_idx, (_, lbl, data)) in revs.iter().enumerate() {
                 if visited_revs.contains(&(sid, rev_idx)) {
                     continue;
                 }

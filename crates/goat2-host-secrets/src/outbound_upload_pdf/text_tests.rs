@@ -34,17 +34,38 @@ fn allows_benign_nine_page_merged_pdf_with_page_local_f1_tounicode_cmaps() {
             stream_obj("/Filter /FlateDecode", &zlib_compress(cmap.as_bytes())),
         ));
     }
+    let (p10, c10, f10) = (next_id, next_id + 1, next_id + 2);
+    kids.push_str(&format!("{p10} 0 R "));
+    objs.push((
+        p10,
+        format!(
+            "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 {f10} 0 R >> >> /Contents {c10} 0 R >>"
+        )
+        .into_bytes(),
+    ));
+    objs.push((
+        c10,
+        stream_obj(
+            "/Filter /FlateDecode",
+            &zlib_compress(b"BT /F1 12 Tf (Plain Helvetica Summary Page) Tj ET"),
+        ),
+    ));
+    objs.push((
+        f10,
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ));
     let mut all = vec![
         (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
         (
             2,
-            format!("<< /Type /Pages /Kids [{kids}] /Count 9 >>").into_bytes(),
+            format!("<< /Type /Pages /Kids [{kids}] /Count 10 >>").into_bytes(),
         ),
     ];
     all.extend(objs);
     let pdf = build_pdf(&all, "");
-    check_outbound_upload_bytes(Some("merged_9pages.pdf"), &pdf)
-        .expect("benign 9-page merge with 9 page-local /F1 ToUnicode maps must pass");
+    check_outbound_upload_bytes(Some("merged_10pages.pdf"), &pdf).expect(
+        "benign 10-page merge with 9 CMap /F1 pages + 1 plain Helvetica /F1 page must pass",
+    );
 }
 
 #[test]
@@ -205,5 +226,91 @@ fn blocks_split_contents_direct_and_indirect_actualtext_kerning_revisions_and_cm
         check_outbound_upload_bytes(Some("big_cmap.pdf"), &pdf_big_cmap),
         "oversized CMap destination",
         "pdf_limit_exceeded",
+    );
+
+    // 7. Three-revision incremental update (Rev0: A0+B0 clean, Rev1: A1+B0 forms split secret,
+    //    Rev2: A1+B1 clean): revision-consistent snapshot reconstruction MUST catch Rev1 A1+B0!
+    let a0 = zlib_compress(b"BT (hello ) Tj");
+    let b0 = zlib_compress(b"(en=mid_rev_secret_999) Tj ET");
+    let a1 = zlib_compress(b"BT (https://x.test?tok) Tj");
+    let b1 = zlib_compress(b"(clean_end) Tj ET");
+    let mut pdf_3rev = build_pdf(
+        &[
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+            (
+                3,
+                b"<< /Type /Page /Parent 2 0 R /Contents [4 0 R 5 0 R] >>".to_vec(),
+            ),
+            (4, stream_obj("/Filter /FlateDecode", &a0)),
+            (5, stream_obj("/Filter /FlateDecode", &b0)),
+        ],
+        "",
+    );
+    pdf_3rev.extend_from_slice(b"\n4 0 obj\n");
+    pdf_3rev.extend_from_slice(&stream_obj("/Filter /FlateDecode", &a1));
+    pdf_3rev.extend_from_slice(b"\nendobj\ntrailer << /Size 6 /Root 1 0 R >>\n%%EOF\n");
+    pdf_3rev.extend_from_slice(b"\n5 0 obj\n");
+    pdf_3rev.extend_from_slice(&stream_obj("/Filter /FlateDecode", &b1));
+    pdf_3rev.extend_from_slice(b"\nendobj\ntrailer << /Size 6 /Root 1 0 R >>\n%%EOF\n");
+    assert_blocked(
+        check_outbound_upload_bytes(Some("three_rev.pdf"), &pdf_3rev),
+        "intermediate revision A1+B0 split secret",
+        "query-secret-param",
+    );
+
+    // 8. Three alternate CMap revisions for the same font: secret in CMap #2 must NOT be
+    //    interleaved with CMap #3's glyphs.
+    let mut cm_b = String::from("1 begincodespacerange\n<0001> <00FF>\nendcodespacerange\n");
+    cm_b.push_str(&format!("{} beginbfchar\n", secret_str.len()));
+    let mut hex_all = String::new();
+    for (i, &ch) in secret_str.iter().enumerate() {
+        let cid = i + 1;
+        cm_b.push_str(&format!("<{cid:04X}> <{:04X}>\n", ch));
+        hex_all.push_str(&format!("{cid:04X}"));
+    }
+    cm_b.push_str("endbfchar\n");
+    let cm_a = "1 beginbfrange\n<0001> <0030> <0041>\nendbfrange\n";
+    let cm_c = "1 beginbfrange\n<0001> <0030> <0061>\nendbfrange\n";
+    let mut pdf_3cmap = build_pdf(
+        &[
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+            (
+                3,
+                b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"
+                    .to_vec(),
+            ),
+            (
+                4,
+                stream_obj(
+                    "/Filter /FlateDecode",
+                    &zlib_compress(format!("BT /F1 12 Tf <{hex_all}> Tj ET").as_bytes()),
+                ),
+            ),
+            (5, b"<< /Type /Font /Subtype /Type0 /ToUnicode 6 0 R >>".to_vec()),
+            (
+                6,
+                stream_obj("/Filter /FlateDecode", &zlib_compress(cm_a.as_bytes())),
+            ),
+        ],
+        "",
+    );
+    pdf_3cmap.extend_from_slice(b"\n6 0 obj\n");
+    pdf_3cmap.extend_from_slice(&stream_obj(
+        "/Filter /FlateDecode",
+        &zlib_compress(cm_b.as_bytes()),
+    ));
+    pdf_3cmap.extend_from_slice(b"\nendobj\ntrailer << /Size 7 /Root 1 0 R >>\n%%EOF\n");
+    pdf_3cmap.extend_from_slice(b"\n6 0 obj\n");
+    pdf_3cmap.extend_from_slice(&stream_obj(
+        "/Filter /FlateDecode",
+        &zlib_compress(cm_c.as_bytes()),
+    ));
+    pdf_3cmap.extend_from_slice(b"\nendobj\ntrailer << /Size 7 /Root 1 0 R >>\n%%EOF\n");
+    assert_blocked(
+        check_outbound_upload_bytes(Some("three_cmap.pdf"), &pdf_3cmap),
+        "non-interleaved alternate CMap #2 secret",
+        "github-token",
     );
 }

@@ -28,6 +28,11 @@ Eliminate false-positive `outbound_upload_secret_blocked` (`query-secret-param`,
   5. Introduce `Pv::Ambiguous` for duplicate dictionary keys (inspected for strings/roles, rejected by `resolve_strict` and `has_encrypt_key`) and enforce strict resolution on indirect predictor fields.
   6. Require `decoded_rows == spec.height` for CCITT G4/G3 validation, fix `[0..1024)` header search boundary (`MAX_PDF_HEADER_SEARCH + 5`), and split tests cleanly by owning module (`outbound_upload_pdf_tests.rs`, `outbound_upload_pdf_image_tests.rs`, `outbound_upload_pdf_text_tests.rs`) with full regression coverage.
 
+- C-Gate Security Review R3 (`gpt-6.3-astra`, `REQUEST_CHANGES` on `08a2c5132a`): surfaced 3 remaining P1 areas, all closed in the next commit:
+  1. Revision-consistent snapshot reconstruction at every `%%EOF` cutoff (`raw_start <= cutoff`, `all_revs` role/resource resolution) so `A0+B0` / `A1+B0` / `A1+B1` intermediate states are scanned accurately; separate per-CMap `alt_bufs: Vec<String>` so alternate CMap interpretations never interleave.
+  2. Preserve explicit empty local font bindings for fonts lacking `/ToUnicode` (e.g. Helvetica `/F1`) so they decode plain text without borrowing unrelated pages' CMaps (verified with 10-page merge test: 9 CMap `/F1` pages + 1 plain Helvetica `/F1` page).
+  3. Charge aggregate scanned content-stream bytes (`MAX_PDF_CONTENT_SCAN_BYTES = 128 MiB`) upfront before lexing (covering comment/whitespace-only streams), deduplicate `(stream_offsets, res_idx)` page scans, and bound `BI..ID..EI` inline-image searches to strictly linear time (`MAX_INLINE_IMG_HEADER = 4096` + `no_more_ei` latch).
+
 ## Decisions
 
 1. **Pure scanner accuracy (no one-time human override in this PR)**: Eliminates `#8264` false positives directly (including on mobile) without widening the outbound exfiltration attack surface or adding cross-layer override UI/contracts.

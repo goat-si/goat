@@ -1,21 +1,22 @@
 //! PDF `/ToUnicode` CMap parsing, shared resource indexing, role/page planning, ordered page
 //! `/Contents` state tracking, `/ActualText` extraction, and bounded text scanning.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use goat2_secret_redaction::SecretMatchScope;
 
 use super::filters::{IMAGE_SCAN_CHUNK, IMAGE_SCAN_OVERLAP, MAX_PDF_STREAM_BYTES, pdf_violation};
 use super::syntax::{
     Lexer, MAX_PDF_NESTING, ObjId, PdfBudget, Pv, Tok, decode_pdf_text_bytes, find_subslice,
-    is_delim, is_ws, parse_value, resolve, resolve_dict,
+    is_delim, is_ws, parse_value,
 };
 use crate::outbound_upload_archive::MAX_ARCHIVE_TOTAL_BYTES;
 use crate::outbound_upload_guard::{OutboundUploadViolation, scan_bytes_in_scope};
 
 const MAX_PDF_CMAP_ENTRIES: usize = 1_000_000;
 const MAX_CMAP_DST_BYTES: usize = 64;
-const MAX_FONT_CMAP_FANOUT: usize = 8;
+pub(crate) const MAX_FONT_CMAP_FANOUT: usize = 8;
+const MAX_INLINE_IMG_HEADER: usize = 4096;
 
 #[derive(Default)]
 pub(crate) struct ToUnicodeMap {
@@ -93,18 +94,13 @@ pub(crate) fn parse_tounicode_cmap(
                             && let Some(code) = hex_bytes_to_u32(&src)
                         {
                             budget.cmap_entries += 1;
-                            if budget.cmap_entries > MAX_PDF_CMAP_ENTRIES {
+                            if budget.cmap_entries > MAX_PDF_CMAP_ENTRIES
+                                || dst.len() > MAX_CMAP_DST_BYTES
+                            {
                                 return Err(pdf_violation(
                                     "pdf_limit_exceeded",
                                     member,
-                                    "PDF ToUnicode CMap entry limit exceeded",
-                                ));
-                            }
-                            if dst.len() > MAX_CMAP_DST_BYTES {
-                                return Err(pdf_violation(
-                                    "pdf_limit_exceeded",
-                                    member,
-                                    "PDF ToUnicode CMap destination exceeds safe length",
+                                    "PDF ToUnicode CMap limit exceeded",
                                 ));
                             }
                             map.insert(
@@ -181,18 +177,13 @@ pub(crate) fn parse_tounicode_cmap(
                                     match lx.next() {
                                         Tok::Str(dst) => {
                                             budget.cmap_entries += 1;
-                                            if budget.cmap_entries > MAX_PDF_CMAP_ENTRIES {
+                                            if budget.cmap_entries > MAX_PDF_CMAP_ENTRIES
+                                                || dst.len() > MAX_CMAP_DST_BYTES
+                                            {
                                                 return Err(pdf_violation(
                                                     "pdf_limit_exceeded",
                                                     member,
-                                                    "PDF ToUnicode CMap entry limit exceeded",
-                                                ));
-                                            }
-                                            if dst.len() > MAX_CMAP_DST_BYTES {
-                                                return Err(pdf_violation(
-                                                    "pdf_limit_exceeded",
-                                                    member,
-                                                    "PDF ToUnicode CMap destination exceeds safe length",
+                                                    "PDF ToUnicode CMap limit exceeded",
                                                 ));
                                             }
                                             map.insert(
@@ -218,398 +209,6 @@ pub(crate) fn parse_tounicode_cmap(
         }
     }
     Ok((!map.entries.is_empty()).then_some(map))
-}
-
-fn collect_tounicode_refs(val: &Pv, out: &mut Vec<ObjId>) {
-    match val {
-        Pv::Ref(id) if !out.contains(id) => {
-            out.push(*id);
-        }
-        Pv::Ambiguous(items) => {
-            for item in items {
-                collect_tounicode_refs(item, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn build_resource_font_map(
-    res_dict: &HashMap<String, Pv>,
-    objects: &HashMap<ObjId, Pv>,
-    fallback_fonts: &mut HashMap<String, Vec<ObjId>>,
-    budget: &mut PdfBudget,
-    member: Option<&str>,
-) -> Result<HashMap<String, Vec<ObjId>>, OutboundUploadViolation> {
-    let mut local = HashMap::new();
-    let Some(fonts) = resolve_dict(objects, res_dict.get("Font")) else {
-        return Ok(local);
-    };
-    for (font_name, font_val) in fonts {
-        budget.spend(1, member)?;
-        let Some(font_dict) = resolve_dict(objects, Some(font_val)) else {
-            continue;
-        };
-        let Some(tu_val) = font_dict.get("ToUnicode") else {
-            continue;
-        };
-        let mut cmap_ids = Vec::new();
-        collect_tounicode_refs(tu_val, &mut cmap_ids);
-        if cmap_ids.is_empty() {
-            continue;
-        }
-        if cmap_ids.len() > MAX_FONT_CMAP_FANOUT {
-            return Err(pdf_violation(
-                "pdf_limit_exceeded",
-                member,
-                "PDF font ToUnicode CMap fanout exceeds safe scan limit",
-            ));
-        }
-        budget.charge_retained(font_name.len().saturating_add(cmap_ids.len() * 16), member)?;
-        let fb = fallback_fonts.entry(font_name.clone()).or_default();
-        for &cid in &cmap_ids {
-            // Cap stored fallback entries at MAX_FONT_CMAP_FANOUT + 1 (sentinel for ambiguous
-            // fallback) without failing benign multi-page merges whose pages have unique maps.
-            if fb.len() <= MAX_FONT_CMAP_FANOUT && !fb.contains(&cid) {
-                budget.charge_retained(16, member)?;
-                fb.push(cid);
-            }
-        }
-        local.insert(font_name.clone(), cmap_ids);
-    }
-    Ok(local)
-}
-
-fn resolve_contents_stream_ids(
-    val: Option<&Pv>,
-    objects: &HashMap<ObjId, Pv>,
-    out: &mut Vec<ObjId>,
-    depth: usize,
-    budget: &mut PdfBudget,
-    member: Option<&str>,
-) -> Result<(), OutboundUploadViolation> {
-    if depth > MAX_PDF_NESTING {
-        return Err(pdf_violation(
-            "pdf_limit_exceeded",
-            member,
-            "PDF /Contents nesting depth exceeded",
-        ));
-    }
-    let Some(v) = val else { return Ok(()) };
-    budget.spend(1, member)?;
-    match v {
-        Pv::Ref(id) => {
-            if let Some(Pv::Arr(items)) = objects.get(id) {
-                for item in items {
-                    resolve_contents_stream_ids(
-                        Some(item),
-                        objects,
-                        out,
-                        depth + 1,
-                        budget,
-                        member,
-                    )?;
-                }
-            } else {
-                out.push(*id);
-            }
-        }
-        Pv::Arr(items) | Pv::Ambiguous(items) => {
-            for item in items {
-                resolve_contents_stream_ids(Some(item), objects, out, depth + 1, budget, member)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-fn collect_refs_recursive(
-    val: Option<&Pv>,
-    objects: &HashMap<ObjId, Pv>,
-    out: &mut HashSet<ObjId>,
-    depth: usize,
-    budget: &mut PdfBudget,
-    member: Option<&str>,
-) -> Result<(), OutboundUploadViolation> {
-    if depth > MAX_PDF_NESTING {
-        return Err(pdf_violation(
-            "pdf_limit_exceeded",
-            member,
-            "PDF role reference nesting depth exceeded",
-        ));
-    }
-    let Some(v) = val else { return Ok(()) };
-    budget.spend(1, member)?;
-    match v {
-        Pv::Ref(id) => {
-            out.insert(*id);
-            if let Some(Pv::Arr(items)) = objects.get(id) {
-                for item in items {
-                    collect_refs_recursive(Some(item), objects, out, depth + 1, budget, member)?;
-                }
-            }
-        }
-        Pv::Arr(items) | Pv::Ambiguous(items) => {
-            for item in items {
-                collect_refs_recursive(Some(item), objects, out, depth + 1, budget, member)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-pub(crate) struct PageContentPlan {
-    pub(crate) stream_ids: Vec<ObjId>,
-    pub(crate) res_idx: Option<usize>,
-}
-
-pub(crate) struct PdfRoleAndContentPlan {
-    pub(crate) embedded_file_objs: HashSet<ObjId>,
-    pub(crate) non_image_role_objs: HashSet<ObjId>,
-    pub(crate) resource_maps: Vec<HashMap<String, Vec<ObjId>>>,
-    pub(crate) pages: Vec<PageContentPlan>,
-    pub(crate) stream_res: HashMap<ObjId, usize>,
-    pub(crate) fallback_fonts: HashMap<String, Vec<ObjId>>,
-}
-
-struct PlanBuilder<'a> {
-    objects: &'a HashMap<ObjId, Pv>,
-    embedded_file_objs: HashSet<ObjId>,
-    non_image_role_objs: HashSet<ObjId>,
-    resource_maps: Vec<HashMap<String, Vec<ObjId>>>,
-    indirect_res_cache: HashMap<ObjId, usize>,
-    pages: Vec<PageContentPlan>,
-    stream_res: HashMap<ObjId, usize>,
-    fallback_fonts: HashMap<String, Vec<ObjId>>,
-    member: Option<&'a str>,
-}
-
-impl<'a> PlanBuilder<'a> {
-    fn intern_resources(
-        &mut self,
-        res_val: Option<&Pv>,
-        budget: &mut PdfBudget,
-    ) -> Result<Option<usize>, OutboundUploadViolation> {
-        let Some(val) = res_val else {
-            return Ok(None);
-        };
-        if let Pv::Ref(res_id) = val {
-            if let Some(&idx) = self.indirect_res_cache.get(res_id) {
-                return Ok(Some(idx));
-            }
-            let Some(res_dict) = resolve_dict(self.objects, Some(val)) else {
-                return Ok(None);
-            };
-            let map = build_resource_font_map(
-                res_dict,
-                self.objects,
-                &mut self.fallback_fonts,
-                budget,
-                self.member,
-            )?;
-            let idx = self.resource_maps.len();
-            self.resource_maps.push(map);
-            self.indirect_res_cache.insert(*res_id, idx);
-            return Ok(Some(idx));
-        }
-        let Some(res_dict) = resolve_dict(self.objects, Some(val)) else {
-            return Ok(None);
-        };
-        let map = build_resource_font_map(
-            res_dict,
-            self.objects,
-            &mut self.fallback_fonts,
-            budget,
-            self.member,
-        )?;
-        let idx = self.resource_maps.len();
-        self.resource_maps.push(map);
-        Ok(Some(idx))
-    }
-
-    fn resolve_inherited_res_idx(
-        &mut self,
-        dict: &HashMap<String, Pv>,
-        budget: &mut PdfBudget,
-    ) -> Result<Option<usize>, OutboundUploadViolation> {
-        if let Some(idx) = self.intern_resources(dict.get("Resources"), budget)? {
-            return Ok(Some(idx));
-        }
-        let mut parent = resolve_dict(self.objects, dict.get("Parent"));
-        for _ in 0..16 {
-            let Some(p) = parent else { break };
-            if let Some(idx) = self.intern_resources(p.get("Resources"), budget)? {
-                return Ok(Some(idx));
-            }
-            parent = resolve_dict(self.objects, p.get("Parent"));
-        }
-        Ok(None)
-    }
-
-    fn visit_value(
-        &mut self,
-        val: &Pv,
-        depth: usize,
-        budget: &mut PdfBudget,
-    ) -> Result<(), OutboundUploadViolation> {
-        if depth > MAX_PDF_NESTING {
-            return Err(pdf_violation(
-                "pdf_limit_exceeded",
-                self.member,
-                "PDF structure nesting depth exceeded during planning",
-            ));
-        }
-        budget.spend(1, self.member)?;
-        match val {
-            Pv::Arr(items) | Pv::Ambiguous(items) => {
-                for item in items {
-                    self.visit_value(item, depth + 1, budget)?;
-                }
-            }
-            Pv::Dict(d) => {
-                if let Some(ef_val) = d.get("EF") {
-                    self.visit_ef_value(ef_val, 0, budget)?;
-                }
-                for key in [
-                    "Contents",
-                    "Metadata",
-                    "ToUnicode",
-                    "JS",
-                    "OpenAction",
-                    "AA",
-                ] {
-                    if let Some(v) = d.get(key) {
-                        collect_refs_recursive(
-                            Some(v),
-                            self.objects,
-                            &mut self.non_image_role_objs,
-                            0,
-                            budget,
-                            self.member,
-                        )?;
-                    }
-                }
-                if let Some(contents_val) = d.get("Contents") {
-                    let mut ids = Vec::new();
-                    resolve_contents_stream_ids(
-                        Some(contents_val),
-                        self.objects,
-                        &mut ids,
-                        0,
-                        budget,
-                        self.member,
-                    )?;
-                    if !ids.is_empty() {
-                        let res_idx = self.resolve_inherited_res_idx(d, budget)?;
-                        if let Some(idx) = res_idx {
-                            for &sid in &ids {
-                                self.stream_res.entry(sid).or_insert(idx);
-                            }
-                        }
-                        self.pages.push(PageContentPlan {
-                            stream_ids: ids,
-                            res_idx,
-                        });
-                    }
-                }
-                for v in d.values() {
-                    self.visit_value(v, depth + 1, budget)?;
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
-    fn visit_ef_value(
-        &mut self,
-        val: &Pv,
-        depth: usize,
-        budget: &mut PdfBudget,
-    ) -> Result<(), OutboundUploadViolation> {
-        if depth > MAX_PDF_NESTING {
-            return Err(pdf_violation(
-                "pdf_limit_exceeded",
-                self.member,
-                "PDF /EF nesting depth exceeded",
-            ));
-        }
-        match val {
-            Pv::Ambiguous(items) => {
-                for item in items {
-                    self.visit_ef_value(item, depth + 1, budget)?;
-                }
-            }
-            _ => {
-                if let Some(Pv::Dict(ef)) = resolve(self.objects, Some(val)) {
-                    for v in ef.values() {
-                        collect_refs_recursive(
-                            Some(v),
-                            self.objects,
-                            &mut self.embedded_file_objs,
-                            0,
-                            budget,
-                            self.member,
-                        )?;
-                        collect_refs_recursive(
-                            Some(v),
-                            self.objects,
-                            &mut self.non_image_role_objs,
-                            0,
-                            budget,
-                            self.member,
-                        )?;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Shared bounded traversal that collects both stream roles (`/EF`, `/Contents`, `/Metadata`,
-/// `/ToUnicode`, `/JS`, `/OpenAction`, `/AA` — including nested direct dicts and indirect
-/// `/Contents` arrays) and shared, deduplicated Page/Form font resource maps.
-pub(crate) fn build_roles_and_content_plan<'a>(
-    objects: &'a HashMap<ObjId, Pv>,
-    all_values: &[Pv],
-    trailers: &[HashMap<String, Pv>],
-    stream_dicts: impl Iterator<Item = (ObjId, &'a HashMap<String, Pv>)>,
-    budget: &mut PdfBudget,
-    member: Option<&'a str>,
-) -> Result<PdfRoleAndContentPlan, OutboundUploadViolation> {
-    let mut b = PlanBuilder {
-        objects,
-        embedded_file_objs: HashSet::new(),
-        non_image_role_objs: HashSet::new(),
-        resource_maps: Vec::new(),
-        indirect_res_cache: HashMap::new(),
-        pages: Vec::new(),
-        stream_res: HashMap::new(),
-        fallback_fonts: HashMap::new(),
-        member,
-    };
-    for val in all_values {
-        b.visit_value(val, 0, budget)?;
-    }
-    for t in trailers {
-        b.visit_value(&Pv::Dict(t.clone()), 0, budget)?;
-    }
-    for (obj_id, dict) in stream_dicts {
-        if let Some(idx) = b.intern_resources(dict.get("Resources"), budget)? {
-            b.stream_res.entry(obj_id).or_insert(idx);
-        }
-    }
-    Ok(PdfRoleAndContentPlan {
-        embedded_file_objs: b.embedded_file_objs,
-        non_image_role_objs: b.non_image_role_objs,
-        resource_maps: b.resource_maps,
-        pages: b.pages,
-        stream_res: b.stream_res,
-        fallback_fonts: b.fallback_fonts,
-    })
 }
 
 fn decode_content_string(
@@ -694,8 +293,7 @@ fn flush_text_window(
     if final_flush {
         buf.clear();
     } else {
-        let keep_target = buf.len().saturating_sub(IMAGE_SCAN_OVERLAP);
-        let mut cut = keep_target;
+        let mut cut = buf.len().saturating_sub(IMAGE_SCAN_OVERLAP);
         while cut < buf.len() && !buf.is_char_boundary(cut) {
             cut += 1;
         }
@@ -748,6 +346,9 @@ fn inspect_operand_value(
     Ok(())
 }
 
+/// Resolves active ToUnicode CMaps for `font`. An explicit local binding with an empty `Vec`
+/// (e.g. ordinary Helvetica `/F1` with no `/ToUnicode`) stays plain-text and NEVER falls back
+/// to unrelated pages' same-name CMaps.
 fn resolve_active_cmaps<'a>(
     font: Option<&str>,
     local_fonts: Option<&HashMap<String, Vec<ObjId>>>,
@@ -790,9 +391,39 @@ fn resolve_active_cmaps<'a>(
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)] // reason: text emitter updates primary + separate per-CMap alternate buffers
+fn emit_decoded_str(
+    raw: &[u8],
+    maps: &[&ToUnicodeMap],
+    spaced: &mut String,
+    compact: &mut String,
+    alt_bufs: &mut Vec<String>,
+    remaining: &mut usize,
+    total_decompressed: &mut u64,
+    member: Option<&str>,
+) -> Result<(), OutboundUploadViolation> {
+    let piece = decode_content_string(
+        raw,
+        maps.first().copied(),
+        remaining,
+        total_decompressed,
+        member,
+    )?;
+    spaced.push_str(&piece);
+    compact.push_str(&piece);
+    for (idx, extra) in maps.iter().skip(1).enumerate() {
+        if alt_bufs.len() <= idx {
+            alt_bufs.resize_with(idx + 1, String::new);
+        }
+        let alt = decode_content_string(raw, Some(extra), remaining, total_decompressed, member)?;
+        alt_bufs[idx].push_str(&alt);
+    }
+    Ok(())
+}
+
 /// Scans an ordered sequence of PDF content streams (e.g. a Page's `/Contents` array) while
-/// preserving `active_font`, text buffers (`spaced`/`compact`), and `/ActualText` across stream
-/// boundaries under strict expansion and memory bounds.
+/// preserving `active_font`, text buffers (`spaced`/`compact`), separate per-CMap alternate
+/// buffers, and `/ActualText` across stream boundaries under strict byte and work bounds.
 #[allow(clippy::too_many_arguments)] // reason: sequence scanner needs stream slice, font maps, CMaps, and shared budgets
 pub(crate) fn scan_content_stream_sequence(
     streams: &[&[u8]],
@@ -806,12 +437,16 @@ pub(crate) fn scan_content_stream_sequence(
     let mut active_font: Option<String> = None;
     let mut spaced = String::new();
     let mut compact = String::new();
-    let mut alt_spaced = String::new();
+    let mut alt_bufs: Vec<String> = Vec::new();
     let mut remaining = MAX_PDF_STREAM_BYTES;
 
     for &data in streams {
+        // Charge aggregate content-stream input bytes upfront (including comment/whitespace-only
+        // streams) so shared-stream replays cannot perform unbounded scanning work.
+        budget.charge_content_bytes(data.len(), member)?;
         let mut lx = Lexer::new(data, 0);
         let mut operands: Vec<Pv> = Vec::new();
+        let mut no_more_ei = false;
 
         loop {
             budget.spend(1, member)?;
@@ -819,16 +454,22 @@ pub(crate) fn scan_content_stream_sequence(
                 Tok::Eof => break,
                 Tok::Kw(op) => {
                     match op.as_str() {
-                        "BI" => {
-                            if let Some(id_pos) = find_subslice(data, b"ID", lx.pos)
+                        "BI" if !no_more_ei => {
+                            let id_limit = data.len().min(lx.pos + MAX_INLINE_IMG_HEADER);
+                            if let Some(id_pos) = find_subslice(&data[..id_limit], b"ID", lx.pos)
                                 && data.get(id_pos + 2).is_some_and(|&c| is_ws(c))
-                                && let Some(ei_pos) = find_subslice(data, b"EI", id_pos + 3)
-                                && data.get(ei_pos - 1).is_some_and(|&c| is_ws(c))
-                                && data
-                                    .get(ei_pos + 2)
-                                    .is_none_or(|&c| is_ws(c) || is_delim(c))
                             {
-                                lx.pos = ei_pos + 2;
+                                if let Some(ei_pos) = find_subslice(data, b"EI", id_pos + 3) {
+                                    if data.get(ei_pos - 1).is_some_and(|&c| is_ws(c))
+                                        && data
+                                            .get(ei_pos + 2)
+                                            .is_none_or(|&c| is_ws(c) || is_delim(c))
+                                    {
+                                        lx.pos = ei_pos + 2;
+                                    }
+                                } else {
+                                    no_more_ei = true;
+                                }
                             }
                         }
                         "Tf" => {
@@ -847,29 +488,20 @@ pub(crate) fn scan_content_stream_sequence(
                                     cmaps,
                                     member,
                                 )?;
-                                let piece = decode_content_string(
-                                    s,
-                                    maps.first().copied(),
-                                    &mut remaining,
-                                    total_decompressed,
-                                    member,
-                                )?;
                                 if op != "Tj" {
                                     spaced.push('\n');
                                     compact.push('\n');
                                 }
-                                spaced.push_str(&piece);
-                                compact.push_str(&piece);
-                                for extra in maps.iter().skip(1) {
-                                    let alt = decode_content_string(
-                                        s,
-                                        Some(extra),
-                                        &mut remaining,
-                                        total_decompressed,
-                                        member,
-                                    )?;
-                                    alt_spaced.push_str(&alt);
-                                }
+                                emit_decoded_str(
+                                    s,
+                                    &maps,
+                                    &mut spaced,
+                                    &mut compact,
+                                    &mut alt_bufs,
+                                    &mut remaining,
+                                    total_decompressed,
+                                    member,
+                                )?;
                             }
                         }
                         "TJ" => {
@@ -883,27 +515,16 @@ pub(crate) fn scan_content_stream_sequence(
                                 )?;
                                 for item in items {
                                     match item {
-                                        Pv::Str(s) => {
-                                            let piece = decode_content_string(
-                                                s,
-                                                maps.first().copied(),
-                                                &mut remaining,
-                                                total_decompressed,
-                                                member,
-                                            )?;
-                                            spaced.push_str(&piece);
-                                            compact.push_str(&piece);
-                                            for extra in maps.iter().skip(1) {
-                                                let alt = decode_content_string(
-                                                    s,
-                                                    Some(extra),
-                                                    &mut remaining,
-                                                    total_decompressed,
-                                                    member,
-                                                )?;
-                                                alt_spaced.push_str(&alt);
-                                            }
-                                        }
+                                        Pv::Str(s) => emit_decoded_str(
+                                            s,
+                                            &maps,
+                                            &mut spaced,
+                                            &mut compact,
+                                            &mut alt_bufs,
+                                            &mut remaining,
+                                            total_decompressed,
+                                            member,
+                                        )?,
                                         Pv::Int(n) if *n < -200 => spaced.push(' '),
                                         _ => {}
                                     }
@@ -913,8 +534,10 @@ pub(crate) fn scan_content_stream_sequence(
                         "Td" | "TD" | "Tm" | "T*" | "ET" => {
                             spaced.push('\n');
                             compact.push('\n');
-                            if !alt_spaced.is_empty() {
-                                alt_spaced.push('\n');
+                            for alt in &mut alt_bufs {
+                                if !alt.is_empty() {
+                                    alt.push('\n');
+                                }
                             }
                         }
                         _ => {
@@ -932,7 +555,9 @@ pub(crate) fn scan_content_stream_sequence(
                     }
                     flush_text_window(&mut spaced, member, false)?;
                     flush_text_window(&mut compact, member, false)?;
-                    flush_text_window(&mut alt_spaced, member, false)?;
+                    for alt in &mut alt_bufs {
+                        flush_text_window(alt, member, false)?;
+                    }
                     operands.clear();
                 }
                 tok => {
@@ -952,7 +577,9 @@ pub(crate) fn scan_content_stream_sequence(
 
     flush_text_window(&mut spaced, member, true)?;
     flush_text_window(&mut compact, member, true)?;
-    flush_text_window(&mut alt_spaced, member, true)?;
+    for alt in &mut alt_bufs {
+        flush_text_window(alt, member, true)?;
+    }
     Ok(())
 }
 

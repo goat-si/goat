@@ -16,6 +16,7 @@ pub(crate) const MAX_PDF_STREAMS: usize = 32_768;
 pub(crate) const MAX_PDF_NESTING: usize = 64;
 pub(crate) const MAX_PDF_WORK: usize = 4_000_000;
 pub(crate) const MAX_PDF_RETAINED_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_PDF_CONTENT_SCAN_BYTES: usize = 128 * 1024 * 1024;
 
 /// Generation-aware indirect object identifier `(obj_num, gen_num)`.
 pub(crate) type ObjId = (u64, u16);
@@ -42,6 +43,7 @@ pub(crate) struct PdfBudget {
     pub(crate) streams: usize,
     pub(crate) cmap_entries: usize,
     pub(crate) retained_bytes: usize,
+    pub(crate) content_scan_bytes: usize,
 }
 
 impl PdfBudget {
@@ -52,6 +54,7 @@ impl PdfBudget {
             streams: 0,
             cmap_entries: 0,
             retained_bytes: 0,
+            content_scan_bytes: 0,
         }
     }
 
@@ -82,6 +85,22 @@ impl PdfBudget {
                 "pdf_limit_exceeded",
                 member,
                 "PDF structural scan retained-memory budget exceeded",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn charge_content_bytes(
+        &mut self,
+        bytes: usize,
+        member: Option<&str>,
+    ) -> Result<(), OutboundUploadViolation> {
+        self.content_scan_bytes = self.content_scan_bytes.saturating_add(bytes);
+        if self.content_scan_bytes > MAX_PDF_CONTENT_SCAN_BYTES {
+            return Err(pdf_violation(
+                "pdf_limit_exceeded",
+                member,
+                "PDF content-stream scan byte budget exceeded",
             ));
         }
         Ok(())
