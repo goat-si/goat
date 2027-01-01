@@ -1,7 +1,7 @@
 import { useEffect, useReducer, useSyncExternalStore } from "react";
 import { useRenderPhase } from "../lib/renderPhase.ts";
 import { isKnownTurnItem, type ScreenCellImageRef, type ScreenTargetLabel } from "@goat2/contracts-rs";
-import { extractBrowserTabIdFromCursorTargetId, extractRuntimeTabId, isPhoneCursorTargetId } from "@goat2/client";
+import { extractBrowserTabIdFromCursorTargetId, extractRuntimeTabId, isBrowserTabCursorTargetId, isPhoneCursorTargetId } from "@goat2/client";
 import { deriveThreadCached, useOptionalHostClient } from "../host/HostProvider.tsx";
 import { emptyState, type HostState } from "../host/store.ts";
 import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";
@@ -13,7 +13,7 @@ import {
   type SessionState,
 } from "./activeProjectionController.ts";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
-import { extensionTabSite, isTabCursor, shownCursors } from "./extensionTabs.ts";
+import { extensionTabId, isTabCursor, placeExtensionTabCards } from "./extensionTabs.ts";
 import { browserTabCardId, setCardPreservingOrder, withTabIdentity } from "./previewCardIdentity.ts";
 import { UNNAMED_BROWSER_TARGET } from "./shownCardTarget.ts";
 import {
@@ -357,11 +357,14 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
         ...(handoffReason ? { handoffReason } : {}),
       });
     }
-    // Cursor target IDs do not carry an authoritative kind or call identity. Only enrich an already identified browser
-    // card or update live status; never resolve a running call from it. An extension tab is the exception.
-    for (const { cursor, extensionTab, mayAdopt } of shownCursors(cursors, key, runId, machine !== undefined)) {
-      const nextStatus: PreviewCard["status"] = openHandoff || cursor.needsYou ? "waiting" : "working";
-      if (!isTabCursor(cursor.targetId)) {
+    // Cursor target IDs do not carry an authoritative kind or call identity. Only
+    // enrich an already identified browser card or update live status; never resolve a running call from it.
+    for (const cursor of cursors) {
+      if (cursor.threadId !== key || cursor.runId !== card.activeRunId || cursor.phase === "hidden" || cursor.phase === "resting") continue;
+      if (isPhoneCursorTargetId(cursor.targetId) || extensionTabId(cursor.targetId) !== null) continue;
+      if (!isBrowserTabCursorTargetId(cursor.targetId)) {
+        const nextStatus: PreviewCard["status"] =
+          openHandoff || cursor.needsYou ? "waiting" : "working";
         for (const entry of result.values()) {
           if (entry.threadId === key && entry.runId === runId && entry.kind === "desktop") {
             result.set(entry.id, { ...entry, status: nextStatus });
@@ -369,7 +372,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
         }
         continue;
       }
-      const tabId = extensionTab ?? extractBrowserTabIdFromCursorTargetId(cursor.targetId);
+      const tabId = extractBrowserTabIdFromCursorTargetId(cursor.targetId);
       const runtimeTabId = extractRuntimeTabId(cursor.targetId) !== null ? cursor.targetId : undefined;
       if (!tabId) continue;
       const parts = cursor.label?.replace(/^GOAT\s*[·—-]\s*/i, "").split(/\s*·\s*/);
@@ -386,23 +389,21 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
           ? byTabId
           : byLabel.length === 1
             ? byLabel
-            : singleBrowserCard && !singleBrowserCard.tabId && (!label || !label.includes(".")) && mayAdopt
+            : singleBrowserCard && !singleBrowserCard.tabId && (!label || !label.includes("."))
               ? [singleBrowserCard]
               : [];
       const found = matched.length === 1 ? matched[0] : undefined;
-      if (!found && extensionTab === null) continue;
-      const id = browserTabCardId(key, tabId);
-      const site = found?.target ?? label ?? extensionTabSite(view, runId, tabId, mayAdopt) ?? UNNAMED_BROWSER_TARGET;
-      setCardPreservingOrder(result, found?.id, id, {
-        ...(found ?? { threadId: key, thread: card.title, kind: "browser" as const, runId }),
-        id,
-        target: site,
-        tabId,
-        ...(runtimeTabId ? { runtimeTabId } : {}),
-        status: nextStatus,
-        keepLive: true,
-      });
+      if (found) {
+        result.set(found.id, {
+          ...found,
+          tabId,
+          ...(runtimeTabId ? { runtimeTabId } : {}),
+          status: openHandoff || cursor.needsYou ? "waiting" : "working",
+          keepLive: true,
+        });
+      }
     }
+    if (!machine) placeExtensionTabCards(result, cursors, view, { threadId: key, runId, thread: card.title }, openHandoff !== undefined, handoffReason);
   }
   return [...result.values()];
 }

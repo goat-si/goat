@@ -22,7 +22,8 @@ the model picker and Send.
 - **The page's path is shown without its query,** because a query can hold a token.
 - **The cursor makes the card of an extension tab.** Nothing else names the tab during a call. Calls of Aside carry a name that GOAT
   does not read as its own on purpose, and the recorded targets of a live test had no tab id. The cursor rests after every call, so it
-  is kept until the run is over.
+  is kept until the run is over. A finished call that names no tab gives its site to a tab only if the run knew no other then.
+- **No "Take over" on an extension tab.** It opened an empty tab of GOAT's own browser.
 
 ## Open
 

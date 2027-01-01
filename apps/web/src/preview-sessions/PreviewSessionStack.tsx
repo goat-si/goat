@@ -15,6 +15,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover"
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
 import { AGENT_CARD_WIDTH_PX, EXPANDED_CARD_WIDTH_PX, expandedCardWidth } from "./agentCardsPlacement.ts";
+import { canTakeOver } from "./extensionTabs.ts";
 import { FinalScreenshotCard } from "./FinalScreenshotCard.tsx";
 import { CardTooltip, PreviewCardHeader } from "./PreviewCardHeader.tsx";
 import { isCardOf } from "./previewCardIdentity.ts";
@@ -352,11 +353,11 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
       });
     }
   };
-  const isHiddenCard = (id: string) => hidden.includes(id) || localHidden.includes(id);
+  const isHiddenCard = (card: PreviewCard) => [...hidden, ...localHidden].some((id) => isCardOf(card, id));
   const visible = [
-    ...cards.filter((card) => !isHiddenCard(card.id)),
+    ...cards.filter((card) => !isHiddenCard(card)),
     ...pinnedValues
-      .filter((card) => (!threadId || card.threadId === threadId) && !isHiddenCard(card.id) && !cards.some((active) => isCardOf(active, card.id)))
+      .filter((card) => (!threadId || card.threadId === threadId) && !isHiddenCard(card) && !cards.some((active) => isCardOf(active, card.id)))
       .map((card) => ({ ...card, status: "stopped" as const, keepLive: false })),
   ];
   const autoDismissIds = visible
@@ -430,8 +431,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
         ).length;
         const showResume = desktopStopped || browserTakenOver || devicePaused;
         const showOpenDevice = isDevice && !showResume && card.status !== "stopped";
-        const showTakeOver =
-          !showResume && card.status !== "stopped" && (card.kind === "desktop" || card.kind === "browser");
+        const showTakeOver = !showResume && canTakeOver(card);
         const controls = () => (
           <div
             data-card-hover-controls=""

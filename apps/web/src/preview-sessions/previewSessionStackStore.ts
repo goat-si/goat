@@ -118,9 +118,11 @@ export const usePreviewSessionStack = create<State>()((set, get) => ({
     const current = state.pinned[thread] ?? {};
     const nextThread: Record<string, PreviewCard> = { ...current };
     let expanded = state.expanded[thread] ?? null;
+    let hidden = state.hidden[thread] ?? [];
     let changed = false;
     for (const card of cards) {
       const replaced = card.priorId;
+      if (replaced !== undefined && hidden.includes(replaced) && !hidden.includes(card.id)) { hidden = [...hidden, card.id]; changed = true; }
       if (replaced !== undefined && expanded === replaced) { expanded = card.id; changed = true; }
       if (replaced !== undefined && replaced in nextThread) delete nextThread[replaced];
       else if (!(card.id in current) || JSON.stringify(current[card.id]) === JSON.stringify(card)) continue;
@@ -128,7 +130,7 @@ export const usePreviewSessionStack = create<State>()((set, get) => ({
       changed = true;
     }
     if (!changed) return state;
-    return { pinned: { ...state.pinned, [thread]: nextThread }, expanded: { ...state.expanded, [thread]: expanded } };
+    return { pinned: { ...state.pinned, [thread]: nextThread }, expanded: { ...state.expanded, [thread]: expanded }, hidden: { ...state.hidden, [thread]: hidden } };
   }),
   setStage: (thread, open) => set((state) => {
     const stage = withFlag(state.stage, thread, open);

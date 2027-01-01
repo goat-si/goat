@@ -13,7 +13,7 @@ export const MAX_RUN_WATCHES = 0;
 /** Closed transcripts a hidden window keeps, so the threads a person just left open at once. */
 const CLOSED_THREADS_KEPT_HIDDEN = 2;
 
-export type Cursor = { readonly threadId: string; readonly targetId: string; readonly label?: string; readonly phase: string; readonly runId: string; readonly needsYou?: boolean };
+export type Cursor = { readonly threadId: string; readonly targetId: string; readonly label?: string; readonly phase: string; readonly runId: string; readonly needsYou?: boolean; /** When an extension tab's first cursor arrived. */ readonly since?: number };
 export const NO_CURSORS: readonly Cursor[] = [];
 
 export type HostSnapshotLike = { readonly state: HostState; readonly computerUseState?: { readonly emergencyStopped?: boolean } | undefined };
@@ -228,11 +228,17 @@ function createActiveProjectionController(client: HostClient): ActiveProjectionC
 
   const onCursor: Parameters<HostClient["subscribeAgentCursor"]>[0] = ({ threadId, snapshot: cursor }) => {
     const { targetId, runId } = cursor.identity;
-    const kept = cursors.filter((entry) => runOf(entry.threadId) === entry.runId && (entry.threadId !== threadId || entry.targetId !== targetId));
-    // The cursor rests after every call. An extension tab has nothing else to keep its card between two calls.
-    const isOver = cursor.phase === "hidden" || (cursor.phase === "resting" && extensionTabId(targetId) === null);
-    if (isOver || runOf(threadId) !== runId) setCursors(kept);
-    else setCursors([...kept, { threadId, targetId, phase: cursor.phase, runId, ...(cursor.label ? { label: cursor.label } : {}), ...(cursor.needsYou ? { needsYou: true } : {}) }]);
+    const isSame = (entry: Cursor) => entry.threadId === threadId && entry.targetId === targetId;
+    const current = cursors.filter((entry) => runOf(entry.threadId) === entry.runId);
+    const next = { threadId, targetId, phase: cursor.phase, runId, ...(cursor.label ? { label: cursor.label } : {}), ...(cursor.needsYou ? { needsYou: true } : {}) };
+    if (runOf(threadId) !== runId) setCursors(current.filter((entry) => !isSame(entry)));
+    else if (extensionTabId(targetId) !== null) {
+      // The cursor rests after every call. An extension tab has nothing else to keep its card, its place and its name by.
+      const known = current.find(isSame);
+      const tab = { ...next, since: known?.since ?? Date.now() };
+      setCursors(known ? current.map((entry) => (entry === known ? tab : entry)) : [...current, tab]);
+    } else if (cursor.phase === "hidden" || cursor.phase === "resting") setCursors(current.filter((entry) => !isSame(entry)));
+    else setCursors([...current.filter((entry) => !isSame(entry)), next]);
   };
   const onCursorReset = (threadId: string | null) => setCursors(threadId === null ? NO_CURSORS : cursors.filter((entry) => entry.threadId !== threadId));
   const reclaim = ({ reason }: IdleReclaimPass) => {

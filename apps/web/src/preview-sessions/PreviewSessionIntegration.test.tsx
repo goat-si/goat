@@ -660,25 +660,62 @@ it("keeps a pinned tab card on its tab while a cell works on several tabs, and n
   expect(pinned?.querySelector('[aria-label="Unpin"]')).not.toBeNull();
 });
 
-it.each(["tab:chrome:work:7", "chrome:work:7"])("shows a tab the extension drives (%s) from its cursor and keeps it between clicks until the run is over", async (targetId) => {
-  const old = new Date(Date.now() - 120_000).toISOString();
+it.each(["tab:chrome:work:", "chrome:work:"])("shows each tab the extension drives (%s) once, between clicks and across sites, until its cursor is hidden", async (prefix) => {
+  const start = Date.now();
+  vi.useFakeTimers({ toFake: ["Date"], now: start });
+  cleanups.push(() => vi.useRealTimers());
   const state = emptyState();
   state.cards["t-ext"] = makeCard("t-ext");
   const view = { ...emptyThread("t-ext", "s-ext"), caughtUp: true };
-  state.threads["t-ext"] = { ...view, running: { call: item("t-ext", "run", "call", old, { type: "dynamic_tool", toolName: "aside(goat2.goat_screen_run)" }) } };
+  state.threads["t-ext"] = { ...view, running: { call: screenRunItem("t-ext", "run", "call", new Date().toISOString()) } };
   const { container, publish, emitCursor } = await mountHost(state, <><AgentScreenCardsToggle threadId="t-ext" /><PreviewSessionStack threadId="t-ext" onOpenThread={() => {}} /></>);
   const names = () => [...container.querySelectorAll("article")].map((article) => article.getAttribute("aria-label"));
-  const cursor = (phase: string) => act(async () => emitCursor({ threadId: "t-ext", snapshot: { identity: { targetId, runId: "run" }, phase } }));
-  expect(names()).toEqual([]);
+  const cursor = (tab: number, phase: string) => act(async () => emitCursor({ threadId: "t-ext", snapshot: { identity: { targetId: `${prefix}${tab}`, runId: "run" }, phase } }));
   for (const phase of ["thinking", "acting", "resting"]) {
-    await cursor(phase);
+    await cursor(7, phase);
     expect(names()).toEqual(["Browser: Working"]);
   }
   expect(container.querySelector('button[aria-label="Agents on screen"]')).not.toBeNull();
   expect(container.querySelector('button[aria-label="Stop all screen sessions"]')).not.toBeNull();
-  const cell = screenRunItem("t-ext", "run", "call", old, [{ kind: "tab", label: "selenium.dev" }]);
-  await publish({ state: { ...state, threads: { "t-ext": { ...view, lines: [completedLine(1, old, "run", cell)] } } } });
-  expect(names()).toEqual(["selenium.dev: Working"]);
-  await cursor("hidden");
-  expect(names()).toEqual([]);
+  expect(container.querySelector('article [aria-label="Take over"]')).toBeNull();
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Pin"]')!.click());
+
+  const lines = ["a.test", "b.test"].map((label, index) => {
+    const at = new Date(start + 1_000 * (index + 1)).toISOString();
+    return completedLine(index + 1, at, "run", screenRunItem("t-ext", "run", `call-${label}`, at, [{ kind: "tab", label }]));
+  });
+  vi.setSystemTime(start + 3_000);
+  await publish({ state: { ...state, threads: { "t-ext": { ...view, lines } } } });
+  expect(names()).toEqual(["b.test: Working"]);
+  await cursor(7, "yielded");
+  expect(names()).toEqual(["b.test: Paused"]);
+
+  await cursor(8, "acting");
+  await cursor(7, "acting");
+  expect(names()).toEqual(["b.test: Working", "Browser: Working"]);
+  expect(container.querySelector("article")?.querySelector('[aria-label="Unpin"]')).not.toBeNull();
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Unpin"]')!.click());
+  await cursor(7, "hidden");
+  await cursor(8, "hidden");
+  await cursor(9, "acting");
+  expect(names()).toEqual(["Browser: Working"]);
+});
+
+it("keeps a tab card pinned or closed while a cursor names its tab and then rests", async () => {
+  const now = new Date().toISOString();
+  const state = emptyState();
+  state.cards["t-rest"] = makeCard("t-rest");
+  const call = screenRunItem("t-rest", "run", "call", now, [{ kind: "tab", label: "example.test" }]);
+  state.threads["t-rest"] = { ...emptyThread("t-rest", "s-rest"), caughtUp: true, lines: [completedLine(1, now, "run", call)] };
+  const { container, emitCursor } = await mountHost(state, <PreviewSessionStack threadId="t-rest" onOpenThread={() => {}} />);
+  const cursor = (phase: string) => act(async () => emitCursor({ threadId: "t-rest", snapshot: { identity: { targetId: "tab:one", runId: "run" }, phase } }));
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Pin"]')!.click());
+  for (const phase of ["acting", "resting"]) {
+    await cursor(phase);
+    expect(container.querySelectorAll("article")).toHaveLength(1);
+    expect(container.querySelector('[aria-label="Unpin"]')).not.toBeNull();
+  }
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click());
+  await cursor("acting");
+  expect(container.querySelector("article")).toBeNull();
 });
