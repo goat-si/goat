@@ -458,9 +458,12 @@ async function loadGoatTools(entry: GoatToolsEntry): Promise<void> {
   // The key was used, or it is none of this account's keys any more. The name of an account can be missing from a slow look.
   const isOver = isDone || (state === "key_used" && isUsed(made?.id)) || (account !== null && !keys.some((key) => key.isOwn && key.id === made?.id));
   if (made && isOver) void forgetCopied(made.header);
+  const open = made && !isOver && Date.now() - made.at < KEY_MS ? made : null;
+  // The steps of an open form stay the same until a look knows better.
+  const known = open ? entry.snapshot : null;
   goatToolsStore.emit(entry, {
-    state, address: found.address ?? null, canShow: found.canShow ?? false, account, keys,
-    made: made && !isOver && Date.now() - made.at < KEY_MS ? made : null, step: isDone ? "done" : step,
+    state: state ?? known?.state ?? null, address: found.address ?? known?.address ?? null, canShow: found.canShow ?? false, account, keys,
+    made: open, step: isDone ? "done" : step,
   });
 }
 

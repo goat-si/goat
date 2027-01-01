@@ -509,9 +509,10 @@ describe("Aside diagnostics & folder grants panel", () => {
     await press("Make a new key");
     // The entry is listed with the old key still, so that alone is no sign that it has the new one.
     await tick({ state: "connected", keys: [key] });
+    await tick({ state: null, address: null });
     expect(section()?.textContent).toContain("Put the line below in place of the old one");
     // A look that takes longer than the time between two is not thrown away.
-    goatTools.keys = [{ ...key, lastUsedAt: AT }];
+    Object.assign(goatTools, { state: "connected", keys: [{ ...key, lastUsedAt: AT }] });
     const slow = Promise.withResolvers<void>();
     const [before, answer] = [fetchSpy.mock.calls.length, fetchSpy.getMockImplementation()!];
     fetchSpy.mockImplementation(async () => slow.promise.then(() => reply(goatTools)));
