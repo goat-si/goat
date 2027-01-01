@@ -47,7 +47,7 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
 
     /** The cards subscriptions a connection has ended. Their last frames can still be on the way. */
     private val ended = ConcurrentHashMap<String, MutableSet<String>>()
-
+    private val fallbackCursors = ConcurrentHashMap<String, String>()
     private val listStarts = ConcurrentHashMap<String, Int>()
 
     private fun socketOf(environmentId: String): String? = rt.attachedSockets[environmentId]?.socketId
@@ -69,8 +69,19 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
     /** Whether the computer said on this connection what it can do. */
     fun hasHello(environmentId: String): Boolean = hellos[environmentId]?.let { it.socketId == socketOf(environmentId) } == true
 
+    /** Remembers a valid cursor retained by the RPC coordinator before `ws:cards` scope reset while waiting for hello. */
+    fun rememberFallbackCursor(environmentId: String, cursor: String?) {
+        val clean = cursor?.trim()?.takeIf { it.isNotEmpty() }
+        if (clean != null) fallbackCursors[environmentId] = clean else fallbackCursors.remove(environmentId)
+    }
+
+    fun forgetFallbackCursor(environmentId: String) {
+        fallbackCursors.remove(environmentId)
+    }
+
     /** Null when the computer has to be asked for its whole list. */
-    fun cursor(environmentId: String): String? = if (sendsOnlyActive(environmentId)) null else rt.frames.cardsCursorFor(environmentId)
+    fun cursor(environmentId: String): String? =
+        if (sendsOnlyActive(environmentId)) null else (rt.frames.cardsCursorFor(environmentId) ?: fallbackCursors[environmentId])
 
     /** Parameters of the request that follows the list of this computer. */
     fun params(environmentId: String, cursor: String?, includeRemote: Boolean, existingParamsJson: String? = null): JSONObject {
@@ -133,6 +144,7 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
     /** Asks a computer for its list, or for what changed since the saved cursor. */
     fun send(environmentId: String, includeRemote: Boolean): Boolean {
         val cursor = cursor(environmentId)
+        fallbackCursors.remove(environmentId)
         return rt.subscribeOnHost(
             "ws:cards:$environmentId", environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS, params(environmentId, cursor, includeRemote), cursor,
         )
@@ -149,6 +161,7 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
 
     /** The answer of this computer is on the screen. The rest of its list follows in the background. */
     fun noteShown(environmentId: String) {
+        fallbackCursors.remove(environmentId)
         noteAnswer(environmentId, isHeard = true)
         if (sendsOnlyActive(environmentId)) rt.threadFill.start(environmentId)
     }
@@ -156,6 +169,7 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
     fun noteRemoved(environmentId: String, threadId: String) = rt.threadFill.noteRemoved(environmentId, threadId)
 
     fun noteReset(environmentId: String, frame: JSONObject) {
+        if (frame.optJSONObject("machine") == null) fallbackCursors.remove(environmentId)
         listStarts.merge(environmentId, 1, Int::plus)
         rt.threadFill.reset(environmentId, frame.optJSONObject("machine")?.optNullableString("nodeId"))
     }
@@ -307,6 +321,7 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
     fun clearEnvironment(environmentId: String) {
         hellos.remove(environmentId)
         asked.remove(environmentId)
+        fallbackCursors.remove(environmentId)
         endConnection(environmentId)
         synchronized(unanswered) { heard.remove(environmentId) }
         rt.threadFill.forget(environmentId)
