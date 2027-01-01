@@ -104,6 +104,11 @@ pub fn publish_version(stage: &Stage, versions: &Path, version: &str) -> Result<
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    rename_noreplace_with(from, to, raw_rename_noreplace)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn raw_rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     let from = std::ffi::CString::new(from.as_os_str().as_bytes())
         .map_err(|_| io::Error::other("NUL in path"))?;
@@ -128,6 +133,81 @@ pub(super) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     } else {
         Err(io::Error::last_os_error())
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn is_noreplace_unsupported(err: &io::Error) -> bool {
+    match err.raw_os_error() {
+        Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP) => true,
+        #[cfg(target_os = "macos")]
+        Some(libc::ENOTSUP) => true,
+        _ => false,
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn rename_noreplace_with(
+    from: &Path,
+    to: &Path,
+    raw: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    match raw(from, to) {
+        Ok(()) => Ok(()),
+        Err(err) if is_noreplace_unsupported(&err) => rename_noreplace_nfs_fallback(from, to),
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn rename_noreplace_nfs_fallback(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let meta = fs::symlink_metadata(from)?;
+    if meta.file_type().is_dir() {
+        match fs::symlink_metadata(to) {
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "destination already exists",
+                ));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        return fs::rename(from, to).map_err(|e| {
+            if e.raw_os_error() == Some(libc::ENOTEMPTY) {
+                io::Error::new(io::ErrorKind::AlreadyExists, e)
+            } else {
+                e
+            }
+        });
+    }
+    let from_c = std::ffi::CString::new(from.as_os_str().as_bytes())
+        .map_err(|_| io::Error::other("NUL in path"))?;
+    let to_c = std::ffi::CString::new(to.as_os_str().as_bytes())
+        .map_err(|_| io::Error::other("NUL in path"))?;
+    // SAFETY: both paths are NUL-terminated and live through the syscall; flags=0 does not follow symlinks.
+    if unsafe {
+        libc::linkat(
+            libc::AT_FDCWD,
+            from_c.as_ptr(),
+            libc::AT_FDCWD,
+            to_c.as_ptr(),
+            0,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `from_c` is NUL-terminated and lives through the syscall.
+    if unsafe { libc::unlink(from_c.as_ptr()) } != 0 {
+        let unlink_err = io::Error::last_os_error();
+        if unlink_err.kind() != io::ErrorKind::NotFound {
+            // SAFETY: `to_c` is NUL-terminated; roll back the newly created link on unlink failure.
+            unsafe { libc::unlink(to_c.as_ptr()) };
+            return Err(unlink_err);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -411,5 +491,63 @@ mod tests {
             fs::read_link(bin.join("goat2-pen-rust")).unwrap(),
             fs::canonicalize(&v2).unwrap().join("goat2-pen-rust")
         );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn rename_noreplace_falls_back_on_nfs_unsupported_errnos_and_rejects_existing_dst() {
+        let dir = tempfile::tempdir().unwrap();
+        for errno in [libc::ENOSYS, libc::EINVAL, libc::EOPNOTSUPP] {
+            let src = dir.path().join(format!("src-file-{errno}"));
+            let dst = dir.path().join(format!("dst-file-{errno}"));
+            fs::write(&src, format!("payload-{errno}")).unwrap();
+            rename_noreplace_with(&src, &dst, |_, _| Err(io::Error::from_raw_os_error(errno)))
+                .unwrap();
+            assert!(!src.exists());
+            assert_eq!(
+                fs::read_to_string(&dst).unwrap(),
+                format!("payload-{errno}")
+            );
+
+            let clash = dir.path().join(format!("clash-file-{errno}"));
+            fs::write(&clash, "new").unwrap();
+            let err = rename_noreplace_with(&clash, &dst, |_, _| {
+                Err(io::Error::from_raw_os_error(errno))
+            })
+            .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+            assert!(clash.exists());
+            assert_eq!(
+                fs::read_to_string(&dst).unwrap(),
+                format!("payload-{errno}")
+            );
+
+            let src_dir = dir.path().join(format!("src-dir-{errno}"));
+            let dst_dir = dir.path().join(format!("dst-dir-{errno}"));
+            fs::create_dir(&src_dir).unwrap();
+            fs::write(src_dir.join("bin"), "v1").unwrap();
+            rename_noreplace_with(&src_dir, &dst_dir, |_, _| {
+                Err(io::Error::from_raw_os_error(errno))
+            })
+            .unwrap();
+            assert!(!src_dir.exists());
+            assert_eq!(fs::read_to_string(dst_dir.join("bin")).unwrap(), "v1");
+
+            let clash_dir = dir.path().join(format!("clash-dir-{errno}"));
+            fs::create_dir(&clash_dir).unwrap();
+            let err = rename_noreplace_with(&clash_dir, &dst_dir, |_, _| {
+                Err(io::Error::from_raw_os_error(errno))
+            })
+            .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+            assert!(clash_dir.exists());
+        }
+        let other = rename_noreplace_with(
+            &dir.path().join("missing"),
+            &dir.path().join("unused"),
+            |_, _| Err(io::Error::from_raw_os_error(libc::EACCES)),
+        )
+        .unwrap_err();
+        assert_eq!(other.kind(), io::ErrorKind::PermissionDenied);
     }
 }
