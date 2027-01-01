@@ -440,4 +440,7 @@ Stacked on `7c5fc1987cb` (#8320), which has not landed yet.
 - Left alone: the provider account editor, which has its own Done and several controls, and searches, which have other rules.
 - Tests, Android: 4,589 unit (22 skipped) and 557 Compose, no failures. Tests, iOS: of 3,863 XCTest tests (13 skipped) the same two fail as on
   `75ecd7e975`. #8317 is about those.
+- Review of `ee1c40528a` by another model approved it. Fixed from it in New bot: the picker stayed off when one other computer was left, a refresh after a
+  send could undo the move to a new Hub, and a changed name or permission did not arrive. Open, P2: a sheet that opened while the Hub was away keeps
+  that notice when the Hub is back, and the person picks the Hub from the list.
 - NOT RUN: the iOS tests that need the Rust library, an Android emulator or device, and a test of the mask gesture.

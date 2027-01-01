@@ -86,6 +86,7 @@ extension Build25BotsVoiceTests {
         model.updateMachines([.init(id: "env-2", name: "Mini")])
         XCTAssertFalse(model.canSubmit)
         XCTAssertNotNil(model.unavailableReason)
+        XCTAssertTrue(model.machinePickerEnabled, "the one that is left can be chosen")
         XCTAssertEqual(model.machineID, "env-1")
         XCTAssertEqual(model.purpose, "Watches the lantern")
         model.updateMachines([.init(id: "env-1", name: "Studio")])

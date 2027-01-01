@@ -46,17 +46,12 @@ public struct BotsTabView: View {
         }
     }
 
-    private var reachableMachineIDs: [String] {
-        (workspace.snapshot?.machines ?? []).filter { $0.status.countsAsOnline }.map(\.id)
-    }
-
     private func newBotSheet(_ model: NewBotSheetModel) -> some View {
         NewBotSheet(model: model, onCancel: { sheet = nil }) {
             Task { await submit(model) }
         }
         .environment(\.goatPalette, palette)
-        .onChange(of: reachableMachineIDs) { _, _ in model.updateMachines(newBotMachines(hubSnapshot())) }
-        .onChange(of: model.busy) { _, _ in model.updateMachines(newBotMachines(hubSnapshot())) }
+        .onChange(of: newBotMachines(hubSnapshot())) { _, online in model.updateMachines(online) }
     }
 
     private func sendKeptBotMessages() {
