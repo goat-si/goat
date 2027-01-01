@@ -472,12 +472,12 @@ struct Inner {
     implicit_window_bindings: HashSet<(ThreadId, u64, u64)>,
     /// Bound windows by (thread, targetRef id).
     bound: HashMap<(ThreadId, String), BoundWindow>,
-    /// Runs that explicitly called `end_foreground` to relinquish an explicit (non-full-access)
-    /// foreground approval.
+    /// Runs that called `end_foreground`. Each gave up its foreground approval and typing a saved
+    /// secret in the foreground. Full access still lets it raise a window again.
     foreground_ended: HashSet<(ThreadId, RunId)>,
     /// Processes whose windows a run raised, or tried to, with nobody's approval but full access. The
-    /// window may stay in front after the lease, so a saved secret typed there needs the person
-    /// whatever delivery the fill names, in every run.
+    /// window may stay in front after the lease, so a saved secret typed there is checked like
+    /// one typed in the foreground, whatever delivery the fill names, in every run.
     raised_unattended: HashSet<u64>,
     /// Successful `bring_to_front` leases end on `end_foreground`, turn end, stop, pause,
     /// revocation or target drop.

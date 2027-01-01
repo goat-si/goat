@@ -1,3 +1,4 @@
+// discipline-allow: test-no-duplicate-sibling-file full_access_app_tests.rs is at its line cap and shares this harness
 // Included inside mod remote_launch_person_turn, whose harness it uses. Owner 2027-01-01: who starts a run or
 // steers into it never decides computer use. Only the mode, a revoke, a Decline and the other guards do.
 

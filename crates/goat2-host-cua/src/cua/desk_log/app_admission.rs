@@ -269,7 +269,7 @@ fn whole_lineage<H: CuaProvenanceHost>(
 }
 
 /// `thread` and every ancestor on this machine are full-access now, not in Plan mode and not of a bot
-/// that is archived or somebody else's, so a child never gets more than its parents have. Where the
+/// that is somebody else's, so a child never gets more than its parents have. Where the
 /// thread came from does not matter: a channel conversation or a launch from another machine is
 /// full-access only when the owner's settings there allow it.
 pub fn is_full_access_app_thread<H: CuaProvenanceHost>(host: &H, thread: &ThreadId) -> bool {
@@ -696,8 +696,28 @@ pub async fn is_full_access_app_run_with_views<H: CuaProvenanceHost>(
     app: Option<&str>,
 ) -> bool {
     // A person's own run may also use an app the person revoked here.
-    admits_any_run(host, views, thread, run, app).await
-        || is_full_access_cua_run_with_views(host, views, thread, run).await
+    !is_under_archived_bot(host, thread)
+        && (admits_any_run(host, views, thread, run, app).await
+            || is_full_access_cua_run_with_views(host, views, thread, run).await)
+}
+
+/// Whether `thread` or a thread above it is one of an archived bot. Only the thread that asks counts: what a
+/// bot sent before it was archived does not change the run it sent it to.
+fn is_under_archived_bot<H: CuaProvenanceHost>(host: &H, thread: &ThreadId) -> bool {
+    let (mut next, mut seen) = (vec![thread.clone()], HashSet::new());
+    while let Some(id) = next.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let Some(card) = host.store().card(&id) else {
+            continue;
+        };
+        if host.is_archived_bot(&id, &card) {
+            return true;
+        }
+        next.extend(local_links(host, &card));
+    }
+    false
 }
 
 /// The same whoever started `run` and whatever was steered into it. The log has to show the run, and

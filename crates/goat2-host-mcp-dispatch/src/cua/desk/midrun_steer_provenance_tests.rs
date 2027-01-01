@@ -172,8 +172,7 @@ mod midrun_steer_provenance {
                 .to_owned()
         }
 
-        /// Whether the caller's run leads back to a person, which the control gates and a saved secret
-        /// typed in the foreground need. Computer use itself never depends on it in full access, so
+        /// Whether the caller's run leads back to a person, which the control gates need. Computer use itself never depends on it in full access, so
         /// every state of these runs also opens the app.
         async fn traced(&self, caller: &Caller) -> &'static str {
             assert_eq!(self.cua(caller).await, ADMITTED, "computer use in full access");

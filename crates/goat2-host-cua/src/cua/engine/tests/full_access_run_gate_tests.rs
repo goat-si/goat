@@ -434,6 +434,33 @@ mod full_access_run_gate {
         refused("ended").await;
         desk.run_full_access.store(true, SeqCst);
         secret().await.expect("person's run");
+        desk.run_full_access.store(false, SeqCst);
+
+        // The same in a run that had full access all along and never an approval.
+        let run = RunId::new("run_full_access_only");
+        let next = || {
+            let mut c = bound();
+            c.run_id = run.clone();
+            c
+        };
+        let fill = async || {
+            let args = json!({"deliveryMode": "foreground"});
+            let mut inner = engine.inner.lock().await;
+            engine
+                .prepare_secret_fill_context(&mut inner, &next(), args.as_object().unwrap())
+                .await
+        };
+        fill().await.expect("full access");
+        engine
+            .call(next(), AppMethod::EndForeground, json!({}))
+            .await
+            .expect("end");
+        engine
+            .call(next(), AppMethod::BringToFront, json!({"settle": false}))
+            .await
+            .expect("full access raises a window again");
+        let ended = fill().await.unwrap_err();
+        assert!(format!("{ended:?}").contains("gave up"), "{ended:?}");
         drop(engine);
         server_task.abort();
     }

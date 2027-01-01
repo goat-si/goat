@@ -573,7 +573,11 @@ async fn full_access_runs_from_outside_never_ask_for_an_app() {
         })
         .unwrap();
     };
+    let told = h.new_thread(h.plain("told", RuntimeMode::FullAccess), None);
+    let told = h.relays(&run, &told).await;
     archive(Some("2027-01-01T00:00:00Z"));
+    h.assert_no_card(&told, "what the bot sent before it was archived").await;
+    assert!(h.vouches(&told).await, "what the bot sent before it was archived");
     for app in ["com.apple.finder", "com.apple.Notes"] {
         assert_eq!(h.launch_app_code(&run, app).await, ASKS, "archived bot: {app}");
     }

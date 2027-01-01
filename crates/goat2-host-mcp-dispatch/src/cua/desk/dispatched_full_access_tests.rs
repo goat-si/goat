@@ -1250,11 +1250,8 @@ async fn dispatched_full_access_from_outside_uses_apps_but_is_not_traced_to_a_pe
     )
     .await;
     assert!(matches!(wake_mcp, SurfaceResult::Ok { .. }));
-    assert!(
-        !desk
-            .full_access_run(&laundered_wake_caller.thread_id, &laundered_wake_caller.run_id)
-            .await
-    );
+    let wake = &laundered_wake_caller;
+    assert!(!desk.full_access_run(&wake.thread_id, &wake.run_id).await);
 }
 
 #[tokio::test]
