@@ -964,6 +964,8 @@ async fn a_cli_that_macos_asks_about_is_not_started() {
                 ..ByosRuntime::default()
             },
         );
+        // Kept for a while for every service of a data folder.
+        service.invalidate_live_capabilities_cache().await;
         let caps = service.capabilities_live().await;
         ["codex_cli", "antigravity_cli", "grok_cli"].map(|name| {
             let row = caps.providers.iter().find(|row| row.provider == name);
