@@ -55,9 +55,10 @@ elsewhere. Every tool call reaches the page of the thread it comes from.
   app cannot reach (`bootstrap.rs`): how long ago the person pressed it, and that it has the focus. The press comes first, so
   a page that says it has the focus without a press loses it at once. One that says nothing loses it after 100 ms, and the
   next time at once. Only a pointer counts as a press. Tab works too. Focus that assistive technology gives without a press
-  stays once the person has done nothing in GOAT for 5.5 seconds, because the window cannot tell it from an app's own.
+  stays once the person has typed nothing in GOAT for 5.5 seconds, because the window cannot tell it from an app's own.
 - While the person is elsewhere, what would move the focus into the page (dialogs, popovers, `select()`, form checks, a
-  click by script) works without it. Giving the keys back afterwards is too late for a Korean syllable.
+  click by script) works without it. Giving the keys back afterwards is too late for a Korean syllable. The page is inert
+  for the time of the call, by a style sheet. An attribute would wake a `MutationObserver` of the app without end.
 - A call to a page that is not drawn waits in the page until its document has a layout, one second at most. A page that is
   not drawn still knows the size of its window, but everything in it measures nothing for the first 11 to 26 ms.
 - Not being drawn is `display: none`, which takes the area of the page away. `content-visibility: hidden` keeps the area, but

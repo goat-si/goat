@@ -83,22 +83,20 @@ pub fn bridge_bootstrap(shell_origin: &str, granted: impl Into<FrameBridges>) ->
     }
     if granted.input {
         bridges.push("\"input\"");
-        // Ahead of every listener of the app, so that none can keep an event back, and with everything that an app could
-        // replace taken before it runs. The page focuses itself only while the person is in it or has just pressed it. For
-        // five seconds after a press Chromium would let it take the keys of somebody who types elsewhere in GOAT by now
-        // (keepTypingFocus.ts). What also moves the focus, as a dialog does, finds the page inert meanwhile. The
-        // window would give the keys back, but not a syllable that was being put together. Only a pointer counts as a press:
-        // a click can come from a script (`label.click()`), and a key from somebody whose keyboard the page has just taken.
+        // Ahead of the app, with everything it could replace taken first. keepTypingFocus.ts gives the keys back too late for
+        // a syllable, so what moves the focus finds the page inert unless the person is in it. By a style sheet: an attribute
+        // would wake a MutationObserver of the app, which can make the same call again, without end. Only a pointer is a
+        // press: `label.click()` makes a trusted click, and a key can come from somebody whose keyboard the page just took.
         objects.push_str(
-            "(function(){var of=Object.getOwnPropertyDescriptor,apply=Reflect.apply,target=of(Event.prototype,\"target\").get,stamp=of(Event.prototype,\"timeStamp\").get,inert=of(HTMLElement.prototype,\"inert\"),now=performance.now.bind(performance),has=document.hasFocus.bind(document),pressed=-1e4;\
+            "(function(){var of=Object.getOwnPropertyDescriptor,apply=Reflect.apply,target=of(Event.prototype,\"target\").get,stamp=of(Event.prototype,\"timeStamp\").get,still=null,now=performance.now.bind(performance),has=document.hasFocus.bind(document),pressed=-1e4;\
 function may(){return has()||now()-pressed<500;}\
 addEventListener(\"pointerdown\",function(e){if(!e.isTrusted)return;pressed=now();if(tell)tell(now()-apply(stamp,e,[]));},true);\
 addEventListener(\"focus\",function(e){if(e.isTrusted&&tell&&apply(target,e,[])===window)tell(\"focus\");},true);\
 addEventListener(\"blur\",function(e){if(apply(target,e,[])===window)pressed=-1e4;},true);\
 [\"HTMLElement\",\"SVGElement\",\"MathMLElement\"].forEach(function(n){if(!window[n])return;var own=window[n].prototype.focus;window[n].prototype.focus=function(o){if(may())apply(own,this,[o]);};});\
-function mute(n){try{if(apply(inert.get,n,[]))return false;apply(inert.set,n,[true]);return true;}catch(_){return false;}}\
-function quiet(type,names,only){var on=window[type]&&window[type].prototype;names.forEach(function(name){var own=on&&on[name];if(own)on[name]=function(e){if(may()||only&&!(e&&e.type===only))return apply(own,this,arguments);var root=document.documentElement,a=mute(this),b=mute(root);try{return apply(own,this,arguments);}finally{if(a)apply(inert.set,this,[false]);if(b)apply(inert.set,root,[false]);}};});}\
-quiet(\"HTMLDialogElement\",[\"show\",\"showModal\",\"close\",\"requestClose\"]);quiet(\"HTMLElement\",[\"click\",\"showPopover\",\"hidePopover\",\"togglePopover\"]);quiet(\"HTMLInputElement\",[\"select\",\"reportValidity\"]);quiet(\"HTMLTextAreaElement\",[\"select\",\"reportValidity\"]);quiet(\"HTMLSelectElement\",[\"reportValidity\"]);quiet(\"HTMLFormElement\",[\"reportValidity\",\"requestSubmit\"]);quiet(\"EventTarget\",[\"dispatchEvent\"],\"click\");\
+if(window.CSS&&CSS.supports(\"interactivity\",\"inert\")){still=new CSSStyleSheet();still.replaceSync(\"*{interactivity:inert!important}\");}\
+function quiet(type,names,only){var on=window[type]&&window[type].prototype;names.forEach(function(name){var own=on&&on[name];if(own)on[name]=function(e){if(!still||may()||only&&!(e&&e.type===only))return apply(own,this,arguments);var near=this&&this.getRootNode&&this.getRootNode(),roots=[document];if(near!==document&&near&&near.adoptedStyleSheets)roots.push(near);roots.forEach(function(r){r.adoptedStyleSheets.push(still);});try{return apply(own,this,arguments);}finally{roots.forEach(function(r){var all=r.adoptedStyleSheets,at=all.lastIndexOf(still);if(at>=0)all.splice(at,1);});}};});}\
+quiet(\"HTMLDialogElement\",[\"show\",\"showModal\",\"close\",\"requestClose\"]);quiet(\"HTMLElement\",[\"click\",\"showPopover\",\"hidePopover\",\"togglePopover\"]);quiet(\"HTMLInputElement\",[\"select\",\"reportValidity\"]);quiet(\"HTMLTextAreaElement\",[\"select\",\"reportValidity\"]);quiet(\"HTMLSelectElement\",[\"reportValidity\"]);quiet(\"HTMLButtonElement\",[\"reportValidity\"]);quiet(\"ElementInternals\",[\"reportValidity\"]);quiet(\"HTMLFormElement\",[\"reportValidity\",\"requestSubmit\"]);quiet(\"EventTarget\",[\"dispatchEvent\"],\"click\");\
 window.focus=function(){};var dragged=false;function told(changed){return function(e){if(e.isTrusted&&port)port.postMessage({type:\"goat.page.input\",changed:changed});};}[\"keydown\",\"pointerdown\"].forEach(function(t){addEventListener(t,told(false),true);});[\"input\",\"paste\",\"cut\",\"drop\",\"compositionend\"].forEach(function(t){addEventListener(t,told(true),true);});addEventListener(\"pointerdown\",function(){dragged=false;},true);addEventListener(\"pointermove\",function(e){if(e.buttons&&!dragged){dragged=true;told(true)(e);}},true);})();",
         );
     }

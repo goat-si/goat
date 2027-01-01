@@ -1,4 +1,4 @@
-// discipline-allow: test-bloat-ratio The rig of the real-host suite. It drives crates/goat2-host and apps/web together, so no one production file is beside it.
+// discipline-allow: test-bloat-ratio The rig of the real-host suite. It drives crates/goat2-host, apps/web and apps/desktop together, so no one production file is beside it.
 // A real goat2-host on a scratch data folder for the GOAT Apps suite, the built web app in front of it, and an agent whose
 // every tool call the test names. Nothing here is a mock of the host, of an app or of its bridge.
 import { spawn, type ChildProcess } from "node:child_process";

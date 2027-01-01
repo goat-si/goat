@@ -1,5 +1,5 @@
 // discipline-allow: test-no-duplicate-sibling-file The cases of two threads. The other suite of apps is at its size limit.
-// discipline-allow: test-bloat-ratio It proves host, window, agents and a published app together, which no unit suite can.
+// discipline-allow: test-bloat-ratio It proves host, window, agents and the page of an app together, also in the desktop app, where a press into that page and its focus cross processes. No unit suite can.
 // An app belongs to the thread it was opened in, on a real host with two threads and GOAT Canvas at its pinned commit.
 // The small headless browser of Playwright proves nothing about focus, visibility or frames: an app has no process of its own
 // there. Those cases count in the window of the desktop app (GOAT2_E2E_WINDOW=electron) and in a full Google Chrome
@@ -54,6 +54,8 @@ test.describe("threads", () => {
       + "document.querySelectorAll('button')[5].addEventListener('click', () => { const get = Map.prototype.get, call = Function.prototype.call; Map.prototype.get = function (key) { if (window.event?.target instanceof MessagePort) port = window.event.target; return Reflect.apply(get, this, [key]); };"
       + "goat.storage.keys(''); document.hasFocus = () => true; Function.prototype.call = function (...args) { if (['focus', 'showModal'].includes(this.name)) window.native = this; return Reflect.apply(call, this, args); }; Object.defineProperty(Event.prototype, 'target', { get: () => null }); });"
       + "grab.later = grab.nothing = () => {}; document.querySelector('button:last-of-type').addEventListener('click', () => setTimeout(() => box.showModal(), 900));"
+      // Answers every change of an attribute with a call that moves the focus, which must not change an attribute itself.
+      + "new MutationObserver(() => field.select()).observe(document, { attributes: true, subtree: true });"
       + "setInterval(() => grab[way](), 1); grab.focus();"));
     await rig.rpc("install_local", { path, bundleId: (await rig.rpc("preview_local", { path })).json.bundleId });
   }
@@ -200,6 +202,17 @@ test.describe("threads", () => {
       expect.soft(await textOf(composer), when).toBe("and back 한글");
       expect.soft(await field.inputValue(), when).toBe("for the app 한글");
     }
+    // An app that is busy when the person presses it gets the keys from then on.
+    const place = await field.boundingBox();
+    await composer.click();
+    await page.keyboard.type("x");
+    await app.evaluate(() => { requestAnimationFrame((start) => { while (performance.now() < start + 500); }); });
+    await page.mouse.click(place!.x + 20, place!.y + 5);
+    await page.keyboard.type("early");
+    await app.evaluate(() => undefined);
+    await field.press(all);
+    await types(page, keys, "late ");
+    expect(await field.inputValue()).toBe("late 한글");
     // Without a pointer: the person types, goes into the app with Tab alone and types on.
     await app.getByRole("button", { name: "nothing" }).click();
     await page.getByRole("tab", { name: /Notes grabber/ }).first().click();

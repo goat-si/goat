@@ -5,7 +5,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Frame, type Page } from "@playwright/test";
 import { AGENT, AppsRig, prompt } from "./support/goatAppsHost.ts";
-import { type App, CANVAS, canvasSaved, frameOf, frameSelector, goat, hub, install, localApp, newWindow, NOVEL, openTab, ready, retype, said, shot, show, stored, storedKeys, test } from "./support/goatApps.ts";
+import { type App, CANVAS, canvasSaved, drawn, frameOf, frameSelector, goat, hub, install, localApp, newWindow, NOVEL, openTab, ready, retype, said, shot, show, stored, storedKeys, test } from "./support/goatApps.ts";
 
 const OLDER_CANVAS = "505c6253089a5019d3508316af9a3fa717702866";
 const NO_SUCH_COMMIT = "0123456789abcdef0123456789abcdef01234567";
@@ -297,7 +297,11 @@ test.describe("keeping work", () => {
     app = await openTab(page, CANVAS);
     await canvasSaved(app);
     await retype(app, /^Choose Team$/, "Typed before the crash");
+    const top = async () => (await page.locator(frameSelector(CANVAS)).boundingBox())?.y, before = await top();
     await rig.stopHost("SIGKILL");
+    // The line about the lost host moves the app down, and the double click would meet another layer.
+    await expect.poll(top).not.toBe(before);
+    await drawn(page);
     await retype(app, /^Typed before the crash$/, "Typed after the crash");
     await expect(app.getByTestId("save-status")).not.toHaveText("Saved");
     await expect(app.locator("[data-layer-id]", { hasText: /^Typed after the crash$/ })).toBeVisible();
@@ -541,6 +545,8 @@ test.describe("rights", () => {
     await shot(page, "changed-elsewhere");
     // What the person changes themselves without a question leaves it there too.
     await page.locator(".goat-app-surface-actions button").first().click();
+    await page.locator("[data-permission-toggle=owner]").waitFor();
+    await drawn(page);
     await page.locator("[data-permission-toggle=owner]").click();
     await expect(page.locator("[data-permission-toggle=owner]")).toHaveAttribute("aria-checked", "false");
     expect(await typed()).toBe("typed and not saved");

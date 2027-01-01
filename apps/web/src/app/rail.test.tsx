@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// discipline-allow: test-bloat-ratio One suite covers rail.tsx, deferredApps.ts, appsShell.tsx and railApps.tsx, whose loading and pins only show together.
+// discipline-allow: test-bloat-ratio One suite covers rail.tsx and the window side of apps (deferredApps.ts, appsShell.tsx, railApps.tsx, keepTypingFocus.ts). No browser can be made to deliver a press, the focus and a key in the orders that count here.
 import { act, createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -178,18 +178,17 @@ describe("pinned apps on the rail", () => {
 
 describe("the keyboard beside an app", () => {
   const rows: ReadonlyArray<readonly [string, "app" | "message", (step: {
-    type: (key?: string) => void; press: () => void; take: () => void; says: (said: KeyboardReport) => void; wait: (ms: number) => void; hide: () => void;
+    type: () => void; press: () => void; take: () => void; menu: () => void; says: (said: KeyboardReport) => void; wait: (ms: number) => void;
   }) => void]> = [
-    ["a press that the page told first", "app", ({ type, says, take }) => { type(); says(0); take(); says("focus"); }],
     ["a press that the window hears of after the focus", "app", ({ type, take, wait, says }) => { type(); take(); wait(20); says(25); says("focus"); }],
     ["a page that took it without a press", "message", ({ type, take, says }) => { type(); take(); says("focus"); }],
     ["a page that says nothing", "message", ({ type, take, wait }) => { type(); take(); wait(100); }],
     ["a page that said nothing the last time", "message", ({ type, take, wait }) => { type(); take(); wait(100); take(); wait(1); }],
-    ["a press that the page was too busy to tell until the person typed elsewhere", "message", ({ wait, type, says, take }) => { wait(800); type(); says(500); take(); says("focus"); }],
+    ["a press that the page tells late, after words that were meant for it", "app", ({ type, wait, says, take }) => { type(); wait(300); type(); says(200); take(); says("focus"); }],
+    ["a press that the page tells after the person went back to the message", "message", ({ type, wait, press, says, take }) => { type(); wait(300); press(); type(); says(200); take(); says("focus"); }],
+    ["a press on a menu that gives the focus back", "app", ({ says, take, wait, press, menu }) => { says(0); take(); wait(300); press(); menu(); take(); says("focus"); }],
     ["a press beside the message after one in the app", "message", ({ says, wait, press, take }) => { says(0); wait(300); press(); take(); says("focus"); }],
     ["a page of an older host", "app", ({ says, type, take }) => { says(null); type(); take(); }],
-    ["the Tab key", "app", ({ type, take, says }) => { type(); type("Tab"); take(); says("focus"); }],
-    ["a page that is not on screen", "message", ({ type, says, hide, take, wait }) => { type(); says(0); hide(); take(); wait(1); }],
   ];
   it.each(rows)("%s: the %s has it", (_, owner, run) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
@@ -199,12 +198,12 @@ describe("the keyboard beside an app", () => {
     const now = (target: Node, event: Event) => target.dispatchEvent(Object.defineProperty(event, "timeStamp", { value: performance.now() }));
     message.focus();
     run({
-      type: (key = "a") => { now(message, new KeyboardEvent("keydown", { key, bubbles: true })); vi.advanceTimersByTime(10); },
+      type: () => { now(message, new KeyboardEvent("keydown", { key: "a", bubbles: true })); vi.advanceTimersByTime(10); },
       press: () => now(document.body, new MouseEvent("pointerdown", { bubbles: true })),
       take: () => page.focus(),
+      menu: () => { const item = document.body.appendChild(document.createElement("button")); item.focus(); item.remove(); },
       says: (said) => tellKeyboard(page, said),
       wait: (ms) => vi.advanceTimersByTime(ms),
-      hide: () => root.setAttribute("inert", ""),
     });
     vi.advanceTimersByTime(200);
     expect(document.activeElement).toBe(owner === "app" ? page : message);

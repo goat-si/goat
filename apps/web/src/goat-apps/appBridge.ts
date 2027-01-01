@@ -147,7 +147,11 @@ export function attachGoatAppBridge(
   const bridgeOptions: ArtifactBridgeOptions = {
     appId: options.appId,
     composerChipAllowed: options.composerChipAllowed,
-    onKeyboard: (said) => tellKeyboard(iframe, said),
+    onKeyboard: (said) => {
+      tellKeyboard(iframe, said);
+      // The app can keep back what its page says on the other port, and a page that was pressed is hidden when the person goes.
+      if (typeof said === "number") unsaved.input(false);
+    },
     onInput: (changed) => unsaved.input(changed),
     // An older host does not say what the person does, so anything may have happened.
     onInputUnknown: () => unsaved.input(true),

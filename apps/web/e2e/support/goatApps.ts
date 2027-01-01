@@ -1,4 +1,4 @@
-// discipline-allow: test-bloat-ratio What the two suites of GOAT Apps on a real host share. It drives crates/goat2-host and apps/web together.
+// discipline-allow: test-bloat-ratio What the suites of GOAT Apps on a real host share, in a browser and in the window of the desktop app. It drives crates/goat2-host and apps/web together.
 // The public apps at their pinned commits, a window with GOAT in it, and the pages of apps in that window.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -54,6 +54,8 @@ export async function newWindow(browser: Browser, rig: AppsRig, options: Browser
   await goat(page, rig);
   return page;
 }
+/** Waits until the window has drawn what it shows. An app has a process of its own, and a click goes to it by what was drawn last. */
+export const drawn = (page: Page) => page.evaluate(() => new Promise<void>((done) => { requestAnimationFrame(() => { requestAnimationFrame(() => { done(); }); }); }));
 export const hub = (page: Page) => page.locator("[data-rail-apps]").click();
 /** The page of the app on screen. GOAT keeps those of other threads, where nobody reaches them. */
 export const frameSelector = (app: App) => 'iframe[data-goat-app-frame="' + app.id + '"]:not([inert] *)';
