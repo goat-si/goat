@@ -113,6 +113,9 @@ public final class NewBotSheetModel: Identifiable {
         return BotL10n.hubBlockNotice(hubTarget, locale)
     }
 
+    /// Words or a picture of the person. A generated name does not count.
+    public var hasUnsavedText: Bool { nameTyped && !trimmedName.isEmpty || !purpose.isBlank || imagePath != nil }
+
     public var trimmedName: String {
         name.trimmingCharacters(in: .whitespacesAndNewlines)
     }

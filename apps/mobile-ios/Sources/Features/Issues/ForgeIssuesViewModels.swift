@@ -308,6 +308,8 @@ public final class ForgeIssueDetailViewModel {
         comment = .box("issue:\(environmentID):\(issueRef.host)/\(issueRef.repository)#\(issueRef.number)")
     }
 
+    /// False until the computer has answered, so that an empty list does not pass for an issue without comments.
+    public var hasLoadedComments: Bool { !commentPages.isEmpty }
     public var oldestLoadedCommentPage: Int? { commentPages.first?.page }
     public var newestLoadedCommentPage: Int? { commentPages.last?.page }
 

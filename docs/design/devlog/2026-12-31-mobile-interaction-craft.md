@@ -401,3 +401,22 @@ Stacked on `8a389ed91c`. These forms asked before they closed with a dialog of t
 - Tests, iOS: 3,851 XCTest (13 skipped) and 440 Swift Testing, no failures, without the tests in `rust-list-tests.txt` and
   `Build26NewTaskListInboxTests`, which hangs on this Mac.
 - NOT RUN: the tests that need the Rust library, and an Android emulator or device (this Mac has no NDK for that library).
+
+## Remaining P1 (S7, S10, S12, F7, K10, K11)
+On `75ecd7e975`, where #8271 and #8298 have landed.
+
+- **Mask editor, iOS (S7):** Cancel, a swipe and a link ask before painted strokes are lost.
+- **New bot, iOS (S12):** the sheet stays when the active computer changes and it has words or a picture in it, or is being sent. It names its computer.
+- **Issue comments (F7):** "No comments yet" shows once the computer has answered. Android said it while comments loaded. Both said it after a failed
+  load. iOS shows an issue together with its comments, so the audit was wrong about its loading.
+- **Warning about a key, Android (S10):** Cancel is a button of its own, and "Send anyway" no longer stands in its place. Three copies in English and
+  Korean are one dialog in nine languages. iOS has no such warning.
+- **Search key, Android (K10):** it closes the keyboard in the task search of a bot and in the model picker. Both filter while typing.
+- **Issue title, Android (K11):** the edit form keeps it on one line, as the new issue form does.
+- Already fixed on `goat2`: the GitHub switch in Add project is locked while an add runs.
+- Open, they need a device: N3, N4, N6, F4, F5. T6 (fixed font sizes on iOS) is a project of its own.
+- Tests, Android: 4,587 unit (22 skipped) and 557 Compose, no failures. The issue test fails without its change. Finding a key needs the Rust library,
+  so the warning is tested by itself.
+- Tests, iOS: 440 Swift Testing tests passed. Of 3,862 XCTest tests (13 skipped) two failed, `testARequestHasTheFieldsOfTheHelloOrTheCursor` and
+  `testAReconnectRaisesTheHeldMachineAgainOnTheNewSocket`. Both fail on `75ecd7e975` without this change, and passed on `99f0429743`.
+- NOT RUN: the tests that need the Rust library, an Android emulator or device, and a test of the Search key.

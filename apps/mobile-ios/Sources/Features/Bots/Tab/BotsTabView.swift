@@ -83,7 +83,9 @@ public struct BotsTabView: View {
         }
         .onChange(of: workspace.snapshot?.activeMachine?.id) { _, _ in
             syncComputer()
-            if let sheet, !sheet.isHubTarget, !sheet.openedOnMachineID.isEmpty, sheet.openedOnMachineID != viewModel.computerID {
+            // A sheet with something in it stays. It names its computer, and the bot is still made there.
+            if let sheet, !sheet.hasUnsavedText, !sheet.busy, !sheet.isHubTarget, !sheet.openedOnMachineID.isEmpty,
+               sheet.openedOnMachineID != viewModel.computerID {
                 self.sheet = nil
             }
             armRecovery()

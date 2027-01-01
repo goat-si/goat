@@ -23,6 +23,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.StarOutline
@@ -60,6 +61,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
@@ -336,6 +338,7 @@ private fun ModelSearchFilterLine(
             tint = colors.foregroundTertiary,
             modifier = Modifier.size(16.dp),
         )
+        val keyboard = LocalSoftwareKeyboardController.current
         BasicTextField(
             value = query,
             onValueChange = onQueryChange,
@@ -352,6 +355,7 @@ private fun ModelSearchFilterLine(
                 autoCorrectEnabled = false,
                 imeAction = ImeAction.Search,
             ),
+            keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
             modifier = Modifier
                 .weight(1f)
                 .heightIn(min = GoatTokens.MinTouchTarget)

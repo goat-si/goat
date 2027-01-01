@@ -228,6 +228,7 @@ public struct MediaStudioMaskCanvasSheet: View {
     @State private var resolvedURLPixelSize: CGSize?
     @State private var isExporting = false
     @State private var exportError: String?
+    @State private var asksToDiscard = false
     public let reference: MediaStudioReference
     public let onClose: () -> Void
 
@@ -322,7 +323,7 @@ public struct MediaStudioMaskCanvasSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(MediaL10n.cancel(locale: effectiveLocale), action: onClose)
+                    Button(MediaL10n.cancel(locale: effectiveLocale)) { if canvasModel.hasPaintedMask { asksToDiscard = true } else { onClose() } }
                         .disabled(isExporting)
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -336,6 +337,7 @@ public struct MediaStudioMaskCanvasSheet: View {
                 await loadRemotePixelSizeIfNeeded()
             }
         }
+        .goatKeepsUnsavedText(canvasModel.hasPaintedMask, isBusy: isExporting, asksToDiscard: $asksToDiscard, onDiscard: onClose)
     }
 
     private func loadRemotePixelSizeIfNeeded() async {
