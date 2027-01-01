@@ -314,34 +314,61 @@ test.describe("keeping work", () => {
   });
 });
 
+/** How long the apps are left open. Less than 61 only tries this case itself and proves nothing about the hour. */
+const LEFT_MINUTES = Number(process.env.GOAT2_E2E_HOUR_MINUTES ?? 62);
+
+// The host ends a session an hour after the window last waited for news, and a window waits all the time. So both apps have to
+// stay the same page for the whole time, and work on without a new session.
 test("an app that was left open for more than an hour still saves and answers its agent @hour", async ({ page, rig }) => {
+  const started = Date.now();
+  const say = (stage: string) => { console.log("HOUR " + new Date().toTimeString().slice(0, 8) + " +" + Math.round((Date.now() - started) / 1000) + "s " + stage); };
   await install(rig, CANVAS, NOVEL);
+  say("1 of 7: both apps are installed");
   await goat(page, rig);
+  // The second window of the same browser knows already how the person came in, so it asks nothing. It shows the thread of an
+  // agent with the app of that agent, which therefore stays.
+  const { threadId } = await rig.agent([{ path: "goat_apps.manage", args: { action: "open", args: { appId: CANVAS.id }, clientRequestId: "open" } }], { title: "Agent" });
   const behind = await page.context().newPage();
-  await goat(behind, rig);
-  const canvas = await openTab(behind, CANVAS);
+  await behind.addInitScript((config) => { if (window === window.top) Object.assign(window, { goat2Host: config }); }, rig.windowConfig);
+  await behind.goto(rig.webUrl);
+  await behind.getByRole("button", { name: "Threads" }).first().click();
+  await show(behind, "Agent");
+  const canvas = await ready(await frameOf(behind, CANVAS), CANVAS);
   await canvasSaved(canvas);
   await retype(canvas, /^Choose Team$/, "Before the hour");
+  await canvasSaved(canvas);
   const novel = await openTab(page, NOVEL);
   await page.bringToFront();
   await startWriting(novel);
   await writer(novel).fill("한 시간 전의 원고");
   await novelSaved(novel);
-  const refused = [canvas, novel].map((frame) => frame.page().waitForResponse((answer) => answer.url().includes("/api/artifacts/storage/") && answer.status() === 403, { timeout: 70 * 60_000 }));
-  await Promise.all(refused);
-  const edit = [{ path: "app.goat_canvas.find_layers", args: { query: "Before the hour" } }];
-  const [seen] = (await rig.agent(edit)).answers;
+  say("2 of 7: both apps are open and have saved their work");
+  const both = [["Canvas", canvas], ["Novel", novel]] as const;
+  for (const [, frame] of both) await frame.evaluate(() => { document.documentElement.dataset.left = "here"; });
+  let sessions = 0;
+  for (const window of [behind, page]) window.on("request", (request) => { if (request.url().endsWith("/api/apps/rpc/open")) sessions += 1; });
+  for (let minute = 0; minute < LEFT_MINUTES; minute++) {
+    if (minute % 5 === 0) say("3 of 7: waiting, " + minute + " of " + LEFT_MINUTES + " minutes, new sessions so far: " + sessions);
+    await page.waitForTimeout(60_000);
+    for (const [name, frame] of both) expect(frame.isDetached(), name + " lost its page after " + (minute + 1) + " minutes").toBe(false);
+  }
+  for (const [name, frame] of both) expect(await frame.evaluate(() => document.documentElement.dataset.left), name + " is still the same page").toBe("here");
+  say("4 of 7: the time is over, both are the same page, new sessions: " + sessions);
+  const [seen] = await rig.tell(threadId, [{ path: "app.goat_canvas.find_layers", args: { query: "Before the hour" } }]);
   expect(seen!.text, said(seen)).toContain("Before the hour");
+  say("5 of 7: Canvas answered its agent");
   await writer(novel).fill("한 시간 뒤의 원고");
   await behind.bringToFront();
   await retype(canvas, /^Before the hour$/, "After the hour");
   await canvasSaved(canvas);
   await novelSaved(novel);
+  say("6 of 7: both apps say that they saved");
   await Promise.all([page.reload(), behind.reload()]);
   const [again, book] = [await openTab(behind, CANVAS), await openTab(page, NOVEL)];
   await expect(again.locator("[data-layer-id]", { hasText: /^After the hour$/ })).toBeVisible();
   await startWriting(book);
   await expect(writer(book)).toHaveValue("한 시간 뒤의 원고");
+  say("7 of 7: after a reload both show what was written after the time");
 });
 
 test.describe("agents", () => {
