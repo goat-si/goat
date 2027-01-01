@@ -684,7 +684,7 @@ pub(crate) fn never_opened(config: &AsideAcpConfig) -> bool {
 
 /// The account the Aside app of this machine shows, when the settings name none.
 pub(crate) fn app_account(config: &AsideAcpConfig) -> Option<String> {
-    let home = home_in_use(config).filter(|_| config.account.is_none())?;
+    let home = home_in_use(config).filter(|_| config.account_selector().is_none())?;
     account_folder(home, None)
 }
 
