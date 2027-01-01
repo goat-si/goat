@@ -1,6 +1,5 @@
 import { autoStagedWindows } from "./autoStagedWindows.ts";
 import { screen, type BrowserWindow } from "electron";
-import { closeWhenStored } from "../finishWindows.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import {
   MIN_MAIN_WINDOW_HEIGHT,
@@ -70,6 +69,7 @@ export function attachMainWindowLifecycle(
     readonly liveWindowCount: () => number;
     readonly log: (line: string) => void;
     readonly onClosed: () => void;
+    readonly closeWhenStored: Subsystems["closeWhenStored"];
     readonly hasWaited: () => boolean;
     /** The person closed the window. It is gone for them, and ends a moment later. */
     readonly onAway: () => void;
@@ -82,7 +82,7 @@ export function attachMainWindowLifecycle(
     deps.log(`main window ${event}: id=${winId} contentsId=${contentsId} hidden=${deps.stayHidden} liveWindows=${deps.liveWindowCount()}`);
   logWin("created");
   win.webContents.once("destroyed", () => logWin("webContents destroyed"));
-  closeWhenStored(win, deps);
+  deps.closeWhenStored(win, deps);
   win.on("show", deps.onShown);
   win.once("closed", () => {
     deps.onAway();

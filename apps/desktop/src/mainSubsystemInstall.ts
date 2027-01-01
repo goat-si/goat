@@ -75,6 +75,7 @@ export interface DesktopSubsystemInstallDeps {
   readonly getAvailableEditors: () => Promise<unknown>;
   readonly dataDir: string;
   readonly popupPreload: string;
+  readonly onUnloadRefused: () => void;
 }
 
 const guestWindowInBackground = (contents: Electron.WebContents): boolean =>
@@ -230,7 +231,9 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
           message: desktopText("beforeUnloadTitle"),
           detail: desktopText("beforeUnloadDetail"),
         };
-        return (parent ? dialog.showMessageBoxSync(parent, opts) : dialog.showMessageBoxSync(opts)) === 0;
+        const leaves = (parent ? dialog.showMessageBoxSync(parent, opts) : dialog.showMessageBoxSync(opts)) === 0;
+        if (!leaves) deps.onUnloadRefused();
+        return leaves;
       },
       artifacts: {
         directory: join(app.getPath("userData"), "browser-artifacts"),

@@ -17,6 +17,8 @@ const silentSince = new WeakMap<AppContents, number>();
 const quitting = new WeakSet<AppContents>();
 /** Hidden before that, a full screen window leaves an empty space behind on macOS. */
 const leavingFullScreen = new WeakSet<AppWindow>();
+/** Somebody showed one of these after it was closed. A quit can have put it away once more before its own look at it. */
+const shownAgain = new WeakSet<AppWindow>();
 /** Only being shown again keeps one of these. An update that does not come after all does not. */
 const closing = new WeakSet<AppContents>();
 
@@ -56,17 +58,21 @@ export function goesOn(contents: AppContents): void {
 
 const ended = (win: AppWindow) => new Promise<void>((resolve) => { win.webContents.once("destroyed", () => resolve()); });
 
-/** Whether somebody showed the window again, which a quit can have put away once more by now. */
-async function putAway(win: AppWindow, canComeBack: boolean): Promise<boolean> {
-  let isHidden = false, wasShown = false, watch: ReturnType<typeof setInterval> | undefined;
+async function putAway(win: AppWindow, canComeBack: boolean): Promise<void> {
+  let isHidden = false, watch: ReturnType<typeof setInterval> | undefined;
   const shown = new Promise<void>((resolve) => {
     // The system does not always say that a window is shown again, and can say it while this one still leaves full screen.
-    if (canComeBack) watch = setInterval(() => { if (isHidden && !win.isDestroyed() && win.isVisible()) { wasShown = true; resolve(); } }, 50);
+    if (canComeBack) watch = setInterval(() => {
+      if (!isHidden || win.isDestroyed()) return;
+      if (win.isVisible()) shownAgain.add(win);
+      if (shownAgain.has(win)) resolve();
+    }, 50);
   });
   // Without this the page of a window that an agent works in would go on as if it was seen.
   win.webContents.setBackgroundThrottling(true);
   const done = finish(win.webContents, Promise.race([ended(win), shown]));
-  if (win.isFullScreen()) {
+  // One that was closed just before a quit can be on its way out of full screen already.
+  if (win.isFullScreen() || leavingFullScreen.has(win)) {
     leavingFullScreen.add(win);
     await atMost(FULL_SCREEN_MS, new Promise<void>((resolve) => {
       win.once("leave-full-screen", () => resolve());
@@ -78,7 +84,6 @@ async function putAway(win: AppWindow, canComeBack: boolean): Promise<boolean> {
   isHidden = true;
   await done;
   clearInterval(watch);
-  return wasShown;
 }
 
 /**
@@ -95,6 +100,7 @@ export async function putWindowsAway(windows: () => readonly AppWindow[]): Promi
     for (const win of windows()) {
       if (win.isDestroyed() || !win.isVisible() || leavingFullScreen.has(win)) continue;
       seen.add(win);
+      shownAgain.add(win);
       win.hide();
     }
   }, 50);
@@ -121,10 +127,11 @@ export function closeWhenStored(win: AppWindow, { hasWaited, onAway }: { readonl
     if (state === "away") return;
     state = "away";
     closing.add(win.webContents);
+    shownAgain.delete(win);
     onAway();
-    void putAway(win, true).then((wasShown) => {
+    void putAway(win, true).then(() => {
       if (win.isDestroyed()) return;
-      state = wasShown || win.isVisible() ? "open" : "done";
+      state = shownAgain.has(win) || win.isVisible() ? "open" : "done";
       if (state === "done") return win.close();
       closing.delete(win.webContents);
       goesOn(win.webContents);

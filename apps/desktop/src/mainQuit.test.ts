@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { DesktopPowerGuard } from "./app/DesktopPowerGuard.ts";
+import { putWindowsAway } from "./finishWindows.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
 import { classifyMacTccQuitEvent, type MacQuitSenderIdentity } from "./macTccQuitFilter.ts";
 import { createMainQuit, findMatchingCrashpadPids, findStaleCrashpadPids, sweepStaleMacCrashpadHandlers, type MainQuitContext } from "./mainQuit.ts";
@@ -36,7 +37,7 @@ function createHarness(overrides: {
   readonly attached?: { readonly stop: "stopped" | "busy" | "refused" | "none" };
   readonly installOnQuitVersion?: string;
   readonly executeJavaScript?: () => Promise<unknown>;
-  readonly detaches?: boolean;
+  readonly detaches?: boolean | "throws";
 } = {}) {
   let isShown = true;
   const window = {
@@ -95,7 +96,10 @@ function createHarness(overrides: {
       return { kind };
     },
     workStatus: async () => ({ busyThreads: overrides.busyThreads ?? 2 }),
-    detachAndRelease: async () => overrides.detaches ?? true,
+    detachAndRelease: async () => {
+      if (overrides.detaches === "throws") throw new Error("no answer");
+      return overrides.detaches ?? true;
+    },
     stop: async () => {
       hostStopCalls += 1;
     },
@@ -123,6 +127,7 @@ function createHarness(overrides: {
     abandonSubsystems: () => {},
     supervisor: supervisor as unknown as HostSupervisor,
     appWindows: () => (overrides.executeJavaScript ? [window] : []),
+    putWindowsAway,
     powerGuard,
     backgroundThrottling: { releaseAll() {} },
     updater: () => ({
@@ -199,12 +204,23 @@ it("takes the windows away after the question, and stops the host once the apps 
   stored.resolve();
   await flushMicrotasks();
   assert.deepEqual([quit.counts().hostStopCalls, quit.mainQuit.hasWaited()], [1, true]);
+  // A website popup can still stop the quit here, and every window would be put away for good.
+  quit.mainQuit.unloadRefused();
+  assert.equal(quit.isShown(), true);
   // A host that cannot go on without GOAT keeps it, and the windows come back before the warning.
   const shown: boolean[] = [];
   const stays = createHarness({ detaches: false, dialogHandler: async () => { shown.push(stays.isShown()); return { response: 0 }; }, executeJavaScript: async () => undefined });
   stays.emitBeforeQuit(makeQuitEvent());
   await flushMicrotasks();
   assert.deepEqual([shown, stays.isShown(), stays.counts().hostStopCalls], [[true, true], true, 0]);
+  const fails = createHarness({ detaches: "throws", dialogHandler: async () => ({ response: 0 }), executeJavaScript: async () => undefined });
+  for (const quits of [1, 2]) {
+    fails.emitBeforeQuit(makeQuitEvent());
+    // Somebody answers Cancel in a website while the apps still store. That does not stop this quit.
+    fails.mainQuit.unloadRefused();
+    await flushMicrotasks();
+    assert.deepEqual([fails.isShown(), fails.counts().dialogCalls], [true, quits]);
+  }
 });
 
 describe("macTccQuitFilter", () => {
@@ -513,6 +529,7 @@ describe("crashpad handler cleanup on quit/update exit (P1-2)", () => {
       supervisor: { state: { phase: "ready", mode: "owned", pid: 4242 }, workStatus: async () => ({ busyThreads: 0 }), detachAndRelease: async () => true, stop: async () => {} } as unknown as HostSupervisor,
       dataDir: "/tmp/goat-test-dir",
       appWindows: () => [],
+      putWindowsAway,
       powerGuard: { releaseAll() {} } as unknown as DesktopPowerGuard,
       backgroundThrottling: { releaseAll() {} },
       updater: () => ({

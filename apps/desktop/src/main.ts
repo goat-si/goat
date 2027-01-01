@@ -535,7 +535,7 @@ function createWindow(): BrowserWindow {
     onClosed: () => {
       appWindows.delete(win); hiddenWindows.clear(win); backgroundThrottling.detachWindow(win); powerGuard.releaseOwner(contentsId);
     },
-    hasWaited: () => mainQuit.hasWaited(), onAway: () => { hiddenWindows.noteAway(win); mainIpc.closeThreadPopouts(); }, onShown: () => backgroundThrottling.reconcile(win),
+    closeWhenStored: lazy.closeWhenStored, hasWaited: () => mainQuit.hasWaited(), onAway: () => { hiddenWindows.noteAway(win); mainIpc.closeThreadPopouts(); }, onShown: () => backgroundThrottling.reconcile(win),
   });
   attachPreviewWebviews(win, {
     guestPreload: GUEST_PRELOAD,
@@ -691,7 +691,7 @@ function subsystemInstallDeps(): DesktopSubsystemInstallDeps {
     livePermissionDockContents: () => mainIpc.livePermissionDockContents(), livePromptContents: () => mainIpc.livePromptContents(),
     reclaimRenderersOnPressure: (severity) => idleReclaim.reclaimOnMemoryPressure(severity),
     getAvailableEditors: () => externalLauncher.getAvailableEditors(),
-    dataDir: DATA_DIR, popupPreload: join(HERE, "preview", "popupPreload.cjs"),
+    dataDir: DATA_DIR, popupPreload: join(HERE, "preview", "popupPreload.cjs"), onUnloadRefused: () => mainQuit.unloadRefused(),
   };
 }
 
@@ -857,6 +857,7 @@ const mainQuit = createMainQuit({
   supervisor,
   dataDir: DATA_DIR,
   appWindows: allAppWindows,
+  putWindowsAway: (windows) => lazy.putWindowsAway(windows),
   powerGuard,
   backgroundThrottling,
   updater: () => desktopUpdaterBackend,

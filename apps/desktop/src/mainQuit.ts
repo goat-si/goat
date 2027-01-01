@@ -8,7 +8,6 @@ import { desktopText } from "./i18n/desktopText.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
 import type { MacTccQuitClassification } from "./macTccQuitFilter.ts";
 import { quitButtons, quitDialogText, quitPrompt } from "./quitPrompt.ts";
-import { putWindowsAway } from "./finishWindows.ts";
 
 const PREVIEW_CLOSE_ON_QUIT_MS = 2_000;
 const CRASHPAD_PS_TIMEOUT_MS = 500;
@@ -180,6 +179,7 @@ export interface MainQuitContext {
   readonly dataDir?: string;
   /** The main window first. */
   readonly appWindows: () => readonly BrowserWindow[];
+  readonly putWindowsAway: typeof import("./finishWindows.ts").putWindowsAway;
   readonly powerGuard: DesktopPowerGuard;
   readonly backgroundThrottling: { releaseAll(): void };
   readonly updater: () => {
@@ -227,6 +227,8 @@ export function createMainQuit(ctx: MainQuitContext): {
   registerBeforeQuit(): void;
   /** The windows had their time, and end with the app now. */
   hasWaited(): boolean;
+  /** A page asked whether to leave it, and the person stays. Electron then gives up a quit that had come this far. */
+  unloadRefused(): void;
 } {
   const platform = ctx.platform ?? process.platform;
   const onSig = ctx.onSignal ?? ((s: "SIGINT" | "SIGTERM" | "SIGHUP", fn: () => void) => { process.on(s, fn); });
@@ -377,7 +379,7 @@ export function createMainQuit(ctx: MainQuitContext): {
           return;
         }
         // macOS starts GOAT again after a permission change and does not wait for it.
-        if (!fromTcc) showWindows = await putWindowsAway(ctx.appWindows);
+        if (!fromTcc && inst()) showWindows = await ctx.putWindowsAway(ctx.appWindows);
         if (myGen !== gen) return;
         if (answer === "keep" && !(await sup.detachAndRelease())) {
           if (myGen !== gen) return;
@@ -391,12 +393,15 @@ export function createMainQuit(ctx: MainQuitContext): {
         }
         if (myGen !== gen) return;
         await stopHostAndQuit(trace);
-      })();
+      })().catch((error: unknown) => {
+        ctx.log("quit: failed, GOAT stays open: " + String(error));
+        reset();
+      });
     });
     const quitNow = () => { fromSignal = true; ctx.app.quit(); };
     for (const s of ["SIGINT", "SIGTERM", "SIGHUP"] as const) onSig(s, quitNow);
     if (platform === "win32") (ctx.app as MainQuitApp).on("session-end", quitNow);
   }
 
-  return { finishWillQuit, registerBeforeQuit, hasWaited: () => hostStopped };
+  return { finishWillQuit, registerBeforeQuit, hasWaited: () => hostStopped, unloadRefused: () => { if (hostStopped) bringBack(); } };
 }
