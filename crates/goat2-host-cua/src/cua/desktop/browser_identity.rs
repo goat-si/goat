@@ -8,6 +8,7 @@ use unicode_general_category::{GeneralCategory, get_general_category};
 const BUNDLE_FAMILIES: &[&str] = &[
     "ai.perplexity.comet",
     "app.zen-browser.zen",
+    "at.studio.asidebrowser",
     "com.apple.safari",
     "com.apple.safaritechnologypreview",
     "com.brave.browser",
@@ -97,6 +98,7 @@ mod tests {
             "com.google.Chrome.canary",
             "com.microsoft.edgemac.Beta",
             "company.thebrowser.Browser",
+            "at.studio.AsideBrowser",
             "com.apple.Safari.WebApp.ABC",
             "com.apple.Safari\u{200B}.WebApp.ABC",
             "com.kagi.kagimacOS.WebApp.1",

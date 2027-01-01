@@ -452,7 +452,8 @@ impl CuaAppEngine {
                 "Open the site with screen.openTab({ url }) and use tab.fillSecret or tab.fillLogin, or ask the person to enter it.",
             ));
         }
-        if crate::cua::approvals::is_ephemeral_pid_key(&app) {
+        // Without a bundle id or program path the app is known only by a name or a pid, which proves nothing.
+        if bundle_id.is_none() {
             return Err(not_sent(
                 "unsupported",
                 "GOAT can't tell which program owns this window, so it does not type a saved secret there.",

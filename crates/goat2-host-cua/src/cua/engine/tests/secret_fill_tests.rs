@@ -269,14 +269,16 @@ async fn app_fill_secret_and_fill_login_never_leak_canary_and_refund_on_pre_type
         "com.google.Chrome",
         "com.apple.Safari.WebApp.ABC",
         "/opt/google/chrome/chrome",
+        "at.studio.AsideBrowser",
         "pid 42",
+        "Some Name",
     ] {
         let real = {
             let mut inner = engine.inner.lock().await;
             let bound = inner.bound.values_mut().next().unwrap();
             let real = (bound.app_id.clone(), bound.bundle_id.clone());
             bound.app_id = app.into();
-            bound.bundle_id = (!app.starts_with("pid")).then(|| app.into());
+            bound.bundle_id = app.contains(['.', '/']).then(|| app.into());
             real
         };
         for (method, secret_ref) in [

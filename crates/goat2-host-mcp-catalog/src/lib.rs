@@ -156,7 +156,7 @@ interface App extends TargetBase { menu(path: string[], o?: { send?: boolean; ve
 type AppBatch = { ok: boolean; verdict: string; completedSteps: number; halted: boolean; nothingSent: boolean; steps: object[]; settle?: Settle; observation?: Observation; observationError?: object };
 // batch checks all steps before sending, stops on first failure, throws unsent on secrets/copy/paste/password/foreground/quit keys (local only). Repeated labels: { name, rowAnchor } or { name, nearLabel }; else ambiguous_target.
 declare const screen: {
-  // Native apps & browser dialogs only; web pages go through tab()/openTab().
+  // Native apps, installed web apps & browser windows; for web pages try tab()/openTab() first.
   // app() without window_id binds sole running window (never launches second); closed app launches in background (5s wait); minimized/hidden needs window_id from discover(); path picks macOS copy.
   app(q: string | { bundle_id?: string; bundleId?: string; name?: string; path?: string; window_id?: number; windowId?: number }): Promise<App>;
   phone(q?: string | { deviceId?: string; device_id?: string; target?: string; host?: string }): Promise<Phone>; // physical iPhone, iOS Simulator, Android; claimControl() (0 args) before input
@@ -251,7 +251,7 @@ pub const SCREEN_TARGET_API_TAB: &str = r#"// screen.run topic=tab (contract scr
 // waitForFunction(expr) read-only; annotatedScreenshot() marks [n]; pdf() -> { path } (refused on secret/cross-site frame); exportHar() redacted; route(pattern, spec) / unroute() per-cell, never sign-in/payment hosts. More: browser skill references/sites.md."#;
 
 /// Detailed desktop / `App` topic notes for `goat_describe { path: "screen.run", topic: "app" }`.
-pub const SCREEN_TARGET_API_APP: &str = r#"// screen.run topic=app (contract screen-target/36): native apps & browser dialogs via screen.app().
+pub const SCREEN_TARGET_API_APP: &str = r#"// screen.run topic=app (contract screen-target/36): native apps, installed web apps & browser windows via screen.app(); for web pages try screen.tab() first.
 // app() without windowId binds sole running window (never launches second); multiple windows/processes are ambiguous; pass windowId from screen.discover() for minimized/hidden windows.
 // Closed app launches in background and binds its first window; running app never relaunches (windowless macOS apps: app.menu(["File", "New"])).
 // Multiple copies: running wins, else /Applications; path (launch_path from discover) picks macOS copy. bundleId/windowId preferred (bundle_id/window_id aliases accepted).

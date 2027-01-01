@@ -23,7 +23,6 @@ async fn browser_fixture_config(
     );
     let extra = match variant {
         "focus_web" => extra.replace("\"element_token\":\"t2\"", "\"element_token\":\"t2\",\"focused\":True"),
-        "focus_native" => extra.replace("\"element_token\":\"t5\"", "\"element_token\":\"t5\",\"focused\":True"),
         "filtered" => extra.replace("        elif name == \"get_window_state\":", "        elif name == \"get_window_state\" and not args.get(\"query\"):\n            send({\"jsonrpc\":\"2.0\",\"id\":req_id,\"result\":ok_result({\"code\":\"primitive_reply_too_large\"})})\n            handled = True\n        elif name == \"get_window_state\":"),
         "degraded" => extra.replace("\"elements_complete\":True", "\"degraded\":True,\"elements_complete\":True"),
         "incomplete" => extra.replace("  - [6] AXTextField", "      - [6] AXTextField"),
@@ -200,19 +199,19 @@ async fn browser_groups_may_mix_page_and_native_elements() {
     }
     let refused = engine.preflight_batch(&calls).await;
     assert!(refused.is_none(), "{refused:?}");
-    engine
-        .call(
-            calls[1].0.clone(),
-            AppMethod::Click,
-            json!({"elementRef": refs[2], "batch": {"index": 0, "size": 2}}),
-        )
-        .await
-        .expect("a page click in a group");
+    for (index, (ctx, method, mut args)) in calls.into_iter().enumerate() {
+        args["batch"] = json!({"index": index, "size": 2});
+        engine
+            .call(ctx, method, args)
+            .await
+            .unwrap_or_else(|error| panic!("member {index}: {error:?}"));
+    }
     let log = std::fs::read_to_string(dir.path().join("browser-calls.jsonl")).unwrap();
-    assert!(
-        log.lines()
-            .any(|line| serde_json::from_str::<Value>(line).unwrap()["tool"] == "click")
-    );
+    let clicks = log
+        .lines()
+        .filter(|line| serde_json::from_str::<Value>(line).unwrap()["tool"] == "click")
+        .count();
+    assert_eq!(clicks, 2);
 }
 
 #[cfg(unix)]
