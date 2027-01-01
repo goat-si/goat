@@ -233,19 +233,28 @@ extension LiveGoatCoreClient {
         let (resolvedSocket, supersededSocket, staleRPCs, cancelledWatchdog): (String?, String?, [CheckedContinuation<String?, any Error>], DispatchWorkItem?) = lock.withLock {
             let candidate = socketID.isEmpty ? (socketIDByEnv[environmentID] ?? pendingSocketIDByEnv[environmentID]) : socketID
             guard let candidate, !candidate.isEmpty else { return (nil, nil, [], nil) }
-            // A managed ID includes its generation. Only a previously live socket can return during transient backoff.
-            if candidate.hasPrefix("pen-\(environmentID)-") {
-                let returning = candidate == interruptedSocketIDByEnv[environmentID] && reconnectTokenByEnv[environmentID] != nil
-                guard candidate == pendingSocketIDByEnv[environmentID] || candidate == socketIDByEnv[environmentID] || returning else { return (nil, nil, [], nil) }
-            }
             let previous = socketIDByEnv[environmentID]
             let currentPending = pendingSocketIDByEnv[environmentID]
-            // Reject late connected/hello from a superseded socket when another live socket is already active.
-            if let previous, previous != candidate, currentPending != candidate {
+            // A managed ID includes its generation. Only a previously live socket can return during transient backoff when no live socket exists.
+            if candidate.hasPrefix("pen-\(environmentID)-") {
+                let returning = previous == nil && candidate == interruptedSocketIDByEnv[environmentID] && reconnectTokenByEnv[environmentID] != nil
+                guard candidate == currentPending || candidate == previous || returning else { return (nil, nil, [], nil) }
+            } else if let previous, previous != candidate, currentPending != candidate,
+                      supersededSocketIDsByEnv[environmentID]?.contains(candidate) == true {
+                // Reject late connected/hello from a previously superseded unmanaged socket while another live socket is active.
                 return (nil, nil, [], nil)
             }
             interruptedSocketIDByEnv.removeValue(forKey: environmentID)
             if currentPending == candidate { pendingSocketIDByEnv.removeValue(forKey: environmentID) }
+            if let previous, previous != candidate {
+                var history = supersededSocketIDsByEnv[environmentID] ?? []
+                history.removeAll { $0 == previous || $0 == candidate }
+                history.append(previous)
+                if history.count > 8 { history.removeFirst(history.count - 8) }
+                supersededSocketIDsByEnv[environmentID] = history
+            } else if previous == nil {
+                supersededSocketIDsByEnv[environmentID]?.removeAll { $0 == candidate }
+            }
             socketIDByEnv[environmentID] = candidate
             connectionStatusByEnv[environmentID] = .online
             invalidateOfflineShellSummaryLocked(); workspaceStateGeneration &+= 1

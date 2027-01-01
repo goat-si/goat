@@ -10,9 +10,9 @@ import UIKit
 /// foreground healthy-tunnel preservation, and reconnect `cardCursor` retention.
 extension LiveGoatCoreClient {
     /// Resolves the freshest valid `subscribe_cards` cursor across reconnects without discarding
-    /// previously synced state when the host does not require `zero_idle_bootstrap/1`.
+    /// previously synced state. Callers must gate on the atomic `isZeroIdle` decision rather than
+    /// re-reading `supportsZeroIdle` here, which would race with a concurrent `phone_hello`.
     func resolvedReconnectCardsCursor(for environmentID: String, replayedCursor: String?) -> String? {
-        guard !frames.fleetPages.supportsZeroIdle(for: environmentID) else { return nil }
         let freshest: String?
         if frames.hasLiveCards(environmentID: environmentID),
            let liveCursor = frames.cardCursorStore.cursor(for: environmentID),

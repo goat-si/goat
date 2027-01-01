@@ -568,6 +568,30 @@ final class Wave2B3MobileWakeRoamingTests: XCTestCase {
         await client.waitForDrainIdle()
         XCTAssertEqual(client.lock.withLock { client.socketIDByEnv["env-b3-1"] }, sock2, "Stale socket must NOT hijack active live socket")
         XCTAssertFalse(bridge.closedSockets.contains(where: { $0.socketID == sock2 }), "Active replacement socket must NOT be closed by stale event")
+
+        // A fresh unmanaged reconnect socket promotes cleanly over the active socket, while a late
+        // connected event from the superseded unmanaged socket is still rejected.
+        bridge.inner.triggerWake(with: NativeChangeBatch(
+            changes: [.socketStateChanged(environmentID: "env-b3-1", socketID: "sock-fresh-1", state: "connected", detail: nil)],
+            hasMore: false
+        ))
+        await client.waitForDrainIdle()
+        XCTAssertEqual(client.lock.withLock { client.socketIDByEnv["env-b3-1"] }, "sock-fresh-1")
+
+        bridge.inner.triggerWake(with: NativeChangeBatch(
+            changes: [.socketStateChanged(environmentID: "env-b3-1", socketID: "sock-fresh-2", state: "connected", detail: nil)],
+            hasMore: false
+        ))
+        await client.waitForDrainIdle()
+        XCTAssertEqual(client.lock.withLock { client.socketIDByEnv["env-b3-1"] }, "sock-fresh-2")
+
+        bridge.inner.triggerWake(with: NativeChangeBatch(
+            changes: [.socketStateChanged(environmentID: "env-b3-1", socketID: "sock-fresh-1", state: "connected", detail: nil)],
+            hasMore: false
+        ))
+        await client.waitForDrainIdle()
+        XCTAssertEqual(client.lock.withLock { client.socketIDByEnv["env-b3-1"] }, "sock-fresh-2", "Superseded unmanaged socket must NOT hijack active socket")
+        XCTAssertFalse(bridge.closedSockets.contains(where: { $0.socketID == "sock-fresh-2" }))
     }
 
     func testGovernorPreservesSlotOwnershipWhenPrimaryDropsDuringParallelDial() {
