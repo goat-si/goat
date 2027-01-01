@@ -384,20 +384,9 @@ impl CdpTransport for RecordingTransport {
             params.clone(),
         ));
         self.notify.notify_waiters();
-        if method == "Page.createIsolatedWorld" {
-            return Ok(json!({ "executionContextId": 7 }));
-        }
+        if method == "Page.createIsolatedWorld" { return Ok(json!({ "executionContextId": 7 })); }
         if method == "Page.getFrameTree" {
-            return Ok(json!({
-                "frameTree": {
-                    "frame": {
-                        "id": "main",
-                        "url": "https://example.test",
-                        "securityOrigin": "https://example.test",
-                        "loaderId": "loader-1"
-                    }
-                }
-            }));
+            return Ok(json!({"frameTree":{"frame":{"id":"main","url":"https://example.test","securityOrigin":"https://example.test","loaderId":"loader-1"}}}));
         }
         if method == "Network.getCookies" {
             return Ok(json!({ "cookies": [] }));
@@ -417,17 +406,7 @@ impl CdpTransport for RecordingTransport {
                 return Ok(json!({ "result": { "type": "number", "value": changes } }));
             }
             if fn_decl == super::scripts::SENSITIVE_BLANK_FN {
-                return Ok(json!({
-                    "result": {
-                        "type": "object",
-                        "value": {
-                            "ok": true,
-                            "timeOrigin": 1_700_000_000_000.0,
-                            "paintedTimestamp": 1_700_000_000_050.0,
-                            "holdCount": 1
-                        }
-                    }
-                }));
+                return Ok(json!({"result":{"type":"object","value":{"ok":true,"timeOrigin":1_700_000_000_000.0,"paintedTimestamp":1_700_000_000_050.0,"holdCount":1}}}));
             }
             if fn_decl == super::scripts::SENSITIVE_VALUES_FN {
                 return Ok(json!({

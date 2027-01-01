@@ -11,9 +11,26 @@ import {
   type RedactionRect,
 } from "./captureRedactionPage.ts";
 import { captureRedactionChanges } from "./captureRedactionChanges.ts";
-import { capturePrePaintBlank } from "./capturePrePaintBlank.ts";
+import {
+  applyPrePaintRoot,
+  capturePrePaintBlank,
+  checkFrameTimeOrigin,
+  PREPAINT_BLANK_LEASE_MS,
+  PREPAINT_CSS_CONFIG,
+  settleVerifiedFrames,
+  shouldAdmitScreencastFrame,
+  verifyPrePaintElementStyle,
+  verifyPrePaintRoots,
+} from "./capturePrePaintBlank.ts";
 import { captureRedactionGenerated } from "./captureRedactionGenerated.ts";
-import type { DomNode, FrameRecord, FrameTreeNode } from "./captureRedactionFrame.ts";
+import {
+  collectShadowRoots,
+  findNavigatedShownFrames,
+  hasFrameAncestorIn,
+  type DomNode,
+  type FrameRecord,
+  type FrameTreeNode,
+} from "./captureRedactionFrame.ts";
 import { shownArea, topViewportRects } from "./captureRedactionRects.ts";
 import { PreviewCaptureRedactionError, type CaptureRefusalDiagnostic, type PreviewCaptureRedactionSubreason } from "./ManagerErrors.ts";
 import { mayHideFilled, showFrame, textsOf, type CaptureExemption } from "./captureRedactionPolicy.ts";
@@ -21,25 +38,13 @@ import { redactPngBuffer, type RedactCssRect } from "./pngRedaction.ts";
 import { mergeDriftedGeometry } from "./redactionDrift.ts";
 import { isSensitiveSubframeUrl } from "./sensitiveOriginHosts.ts";
 
-export { decideFrame, isSensitiveSubframeUrl, matchesFilledSecret };
+export { decideFrame, isSensitiveSubframeUrl, matchesFilledSecret, shouldAdmitScreencastFrame };
 
 export const CAPTURE_TEXT_BUDGET_BYTES = 256 * 1024;
 export const CAPTURE_REDACTION_COMMAND_TIMEOUT_MS = 2_000;
 export const CAPTURE_REDACTION_DOCUMENT_TIMEOUT_MS = 8_000;
-export const PREPAINT_BLANK_LEASE_MS = 10_000;
-export const PREPAINT_PAINT_SETTLE_TIMEOUT_MS = 1_000;
 const WORLD_NAME = "goat2-capture-redaction";
 const OBJECT_GROUP = "goat2-capture-redaction";
-
-/** Admission filter for compositor screencast frames: drops any frame whose metadata.timestamp (Unix seconds) precedes blankSince. */
-export const shouldAdmitScreencastFrame = (
-  metadataTimestampSecs: number | undefined,
-  blankSinceSecs: number | undefined,
-): boolean => {
-  if (blankSinceSecs === undefined || !Number.isFinite(blankSinceSecs) || blankSinceSecs <= 0) return true;
-  if (metadataTimestampSecs === undefined || !Number.isFinite(metadataTimestampSecs) || metadataTimestampSecs <= 0) return false;
-  return metadataTimestampSecs >= blankSinceSecs;
-};
 
 export class CaptureRedactionCommandTimeoutError extends Error {
   readonly method: string;
@@ -231,27 +236,8 @@ export const prepareCaptureRedaction = async (input: {
   let allFramesKnown = true;
   let blankSinceSecs: number | undefined;
 
-  const isFrameNavigated = (frame: FrameRecord): boolean => {
-    let cur: FrameRecord | undefined = frame;
-    const visited = new Set<string>();
-    while (cur && !cur.isTop && !visited.has(cur.frameId)) {
-      if (navigatedFrames.has(cur.frameId)) return true;
-      visited.add(cur.frameId);
-      cur = cur.parentId !== undefined ? frames.get(cur.parentId) : undefined;
-    }
-    return false;
-  };
-
-  const isFrameDetached = (frame: FrameRecord): boolean => {
-    let cur: FrameRecord | undefined = frame;
-    const visited = new Set<string>();
-    while (cur && !cur.isTop && !visited.has(cur.frameId)) {
-      if (detachedFrames.has(cur.frameId)) return true;
-      visited.add(cur.frameId);
-      cur = cur.parentId !== undefined ? frames.get(cur.parentId) : undefined;
-    }
-    return false;
-  };
+  const isFrameNavigated = (frame: FrameRecord): boolean => hasFrameAncestorIn(frame, frames, navigatedFrames);
+  const isFrameDetached = (frame: FrameRecord): boolean => hasFrameAncestorIn(frame, frames, detachedFrames);
 
   const onMessage: RedactionMessageListener = (_event, method, params, sessionId) => {
     if (method.startsWith("DOM.") || method.startsWith("Page.frame") || method.startsWith("Target.")) {
@@ -342,27 +328,6 @@ export const prepareCaptureRedaction = async (input: {
     log(`capture redaction: frame ${frame.frameId} stays hidden (${step}: ${String(cause)})`);
   };
 
-  const collectShadowRoots = (
-    rootNode: DomNode,
-    topFrameId: string,
-  ): Array<{ readonly frameId: string; readonly backendNodeId: number }> => {
-    const found: Array<{ readonly frameId: string; readonly backendNodeId: number }> = [];
-    const walk = (node: DomNode, frameId: string) => {
-      for (const sr of node.shadowRoots ?? []) {
-        if (sr.shadowRootType === "user-agent") continue;
-        found.push({ frameId, backendNodeId: sr.backendNodeId });
-        walk(sr, frameId);
-      }
-      for (const child of node.children ?? []) walk(child, frameId);
-      // Only descend into a contentDocument whose frameId is tracked; unknown contentDocuments stay hidden behind OWNERS.
-      if (node.contentDocument && typeof node.frameId === "string" && frames.has(node.frameId)) {
-        walk(node.contentDocument, node.frameId);
-      }
-    };
-    walk(rootNode, topFrameId);
-    return found;
-  };
-
   const adoptShadowRoots = async (reuseSnapshot = false): Promise<void> => {
     for (const sessionId of touchedSessions) {
       const sessionFrames = [...frames.values()].filter((frame) => frame.sessionId === sessionId);
@@ -377,7 +342,7 @@ export const prepareCaptureRedaction = async (input: {
           root = document?.root;
           if (root && generation === domGeneration) snapshots.set(sessionId, root);
         }
-        if (root) roots = collectShadowRoots(root, top.frameId);
+        if (root) roots = collectShadowRoots(root, top.frameId, frames);
       } catch (cause) {
         for (const frame of sessionFrames) if (frame.state !== "failed") failFrame(frame, "DOM.getDocument", cause);
         continue;
@@ -389,7 +354,7 @@ export const prepareCaptureRedaction = async (input: {
           const generation = domGeneration;
           const document = await send<{ root?: DomNode }>("DOM.getDocument", { depth: -1, pierce: true }, sessionId, documentTimeoutMs);
           if (document?.root && generation === domGeneration) snapshots.set(sessionId, document.root);
-          const refreshed = document?.root ? collectShadowRoots(document.root, top.frameId) : [];
+          const refreshed = document?.root ? collectShadowRoots(document.root, top.frameId, frames) : [];
           refreshedRootIds = new Set(refreshed.map((r) => r.backendNodeId));
           for (const candidate of refreshed) {
             const candidateKey = `${candidate.frameId}:${candidate.backendNodeId}`;
@@ -475,21 +440,12 @@ export const prepareCaptureRedaction = async (input: {
 
   const verifyFrames = async (preparing = false): Promise<void> => {
     await adoptShadowRoots(preparing);
-    if (topFrameId !== undefined && navigatedFrames.has(topFrameId)) {
-      throw refuse("verification-mismatch", new Error(`top frame ${topFrameId} navigated during capture`), {
-        subreason: "top-frame-navigated",
-        navigatedFrameIds: [topFrameId],
-      });
+    const nav = findNavigatedShownFrames(topFrameId, frames, navigatedFrames);
+    if (nav.top !== undefined) {
+      throw refuse("verification-mismatch", new Error(`top frame ${nav.top} navigated during capture`), { subreason: "top-frame-navigated", navigatedFrameIds: [nav.top] });
     }
-    const navigatedShownIds = [...frames.values()]
-      .filter((frame) => !frame.isTop && frame.ownerShown && isFrameNavigated(frame))
-      .map((frame) => frame.frameId);
-    if (navigatedShownIds.length > 0) {
-      throw refuse(
-        "verification-mismatch",
-        new Error(`shown frame ${navigatedShownIds[0]} navigated during capture`),
-        { subreason: "subframe-navigated", navigatedFrameIds: navigatedShownIds },
-      );
+    if (nav.shown.length > 0) {
+      throw refuse("verification-mismatch", new Error(`shown frame ${nav.shown[0]} navigated during capture`), { subreason: "subframe-navigated", navigatedFrameIds: nav.shown });
     }
     const drifted: FrameRecord[] = [];
     for (const frame of frames.values()) {
@@ -539,22 +495,7 @@ export const prepareCaptureRedaction = async (input: {
         continue;
       }
       const exempt = frame.exemptOrigin !== undefined;
-      if (typeof result?.timeOrigin === "number" && Number.isFinite(result.timeOrigin)) {
-        if (frame.timeOrigin === undefined) {
-          frame.timeOrigin = result.timeOrigin;
-        } else if (result.timeOrigin !== frame.timeOrigin) {
-          const navError = new Error(`frame ${frame.frameId} performance.timeOrigin changed during capture`);
-          if (!frame.isTop && !frame.ownerShown) {
-            failFrame(frame, "verify", navError);
-            continue;
-          }
-          throw refuse("verification-mismatch", navError, {
-            subreason: frame.isTop ? "top-frame-navigated" : "subframe-navigated",
-            navigatedFrameIds: [frame.frameId],
-            frame,
-          });
-        }
-      }
+      if (!checkFrameTimeOrigin(frame, result, failFrame, refuse)) continue;
       if (exempt && (!exemption?.frame(frame.exemptOrigin) || mayHideFilled(exemption, frame.unread)))
         throw refuse("verification-mismatch", new Error("a frame shown as it is must be screened now"), { subreason: "mask-broken", rule: "page_changed", frame });
       if (result?.ok && result.takenOut && !exempt) {
@@ -734,13 +675,15 @@ export const prepareCaptureRedaction = async (input: {
       };
       if (!tree?.frameTree) {
         if (sessionId === undefined) throw refuse("mask-failed", new Error("no frame tree"));
+        allFramesKnown = false;
         continue;
       }
       walk(tree.frameTree, undefined, true);
     }
 
     const leaseMs = input.prePaintLeaseMs ?? PREPAINT_BLANK_LEASE_MS;
-    const install = (frame: FrameRecord) => `(${captureRedactionPage.toString()})(${JSON.stringify(showAttribute)}, ${JSON.stringify(maskAttribute)}, ${JSON.stringify(key)}, false, ${captureRedactionChanges.toString()}, ${JSON.stringify(frame.isTop ? input.documentSize : undefined)}, ${captureRedactionGenerated.toString()}, ${capturePrePaintBlank.toString()}, ${JSON.stringify(leaseMs)})`;
+    const prePaintSpecExpr = `{make:${capturePrePaintBlank.toString()},leaseMs:${JSON.stringify(leaseMs)},config:${JSON.stringify(PREPAINT_CSS_CONFIG)},apply:${applyPrePaintRoot.toString()},verify:${verifyPrePaintRoots.toString()},checkStyle:${verifyPrePaintElementStyle.toString()}}`;
+    const install = (frame: FrameRecord) => `(${captureRedactionPage.toString()})(${JSON.stringify(showAttribute)}, ${JSON.stringify(maskAttribute)}, ${JSON.stringify(key)}, false, ${captureRedactionChanges.toString()}, ${JSON.stringify(frame.isTop ? input.documentSize : undefined)}, ${captureRedactionGenerated.toString()}, ${prePaintSpecExpr})`;
     for (const frame of frames.values()) {
       try {
         const world = await send<{ executionContextId?: unknown }>(
@@ -842,29 +785,7 @@ export const prepareCaptureRedaction = async (input: {
   let framesPainted = false;
   const waitForPaint = async (): Promise<void> => {
     if (framesPainted) return;
-    let maxPaintedMs = 0;
-    await Promise.all([...frames.values()].filter((frame) => frame.state === "verified").map(async (frame) => {
-      try {
-        // Shorter timeout for subframes since off-screen iframes do not paint.
-        const painted = await callHelper<boolean | { readonly ok?: boolean; readonly paintedTimestamp?: number }>(
-          frame,
-          "painted",
-          frame.isTop ? PREPAINT_PAINT_SETTLE_TIMEOUT_MS : 250,
-        );
-        if (painted === false || (typeof painted === "object" && painted !== null && painted.ok === false)) {
-          throw new Error(`paint settle timed out in frame ${frame.frameId}`);
-        }
-        const ts = typeof painted === "object" && painted !== null && typeof painted.paintedTimestamp === "number" && Number.isFinite(painted.paintedTimestamp)
-          ? painted.paintedTimestamp
-          : Date.now();
-        frame.paintedTimestamp = ts;
-        if (ts > maxPaintedMs) maxPaintedMs = ts;
-      } catch (cause: unknown) {
-        if (frame.isTop) throw cause;
-        log(`capture redaction: no paint seen in frame ${frame.frameId}: ${String(cause)}`);
-      }
-    }));
-    if (maxPaintedMs > 0) blankSinceSecs = maxPaintedMs / 1_000;
+    blankSinceSecs = await settleVerifiedFrames(frames.values(), callHelper, log);
     framesPainted = true;
   };
 

@@ -5,7 +5,8 @@ import { AsyncLock } from "./asyncLock.ts";
 import { captureWithExponentialBackoff } from "./captureBackoff.ts";
 import { artifactSiteSlug } from "./artifactSiteSlug.ts";
 import type { CaptureExemption } from "./captureRedactionPolicy.ts";
-import { prepareCaptureRedaction, shouldAdmitScreencastFrame, type RedactionDebuggee } from "./CaptureRedaction.ts";
+import { prepareCaptureRedaction, type RedactionDebuggee } from "./CaptureRedaction.ts";
+import { runWithCaptureRetries, shouldAdmitScreencastFrame } from "./capturePrePaintBlank.ts";
 import { confirmPreviewPaint } from "./confirmPreviewPaint.ts";
 import type { ControlSessions } from "./ControlSession.ts";
 import { RECORDING_CURSOR_CHANNEL } from "./GuestProtocol.ts";
@@ -40,7 +41,6 @@ const CAPTURE_PAGE_RETRY_ATTEMPTS = 3;
 const CAPTURE_PAGE_RETRY_DELAY_MS = 120;
 const CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS = 2_000;
 const SUBFRAME_SETTLE_RETRY_DELAY_MS = 250;
-const MAX_NAVIGATION_RETRY_ATTEMPTS = 3;
 const MAX_AUTOMATION_SCREENSHOT_WIDTH = 1280;
 const MAX_AUTOMATION_SCREENSHOT_BYTES = 2 * 1024 * 1024;
 const MAX_AUTOMATION_DOWNSCALE_STEPS = 4;
@@ -673,47 +673,19 @@ export const createScreencast = (deps: {
           await redaction.cleanup();
         }
       };
-      const keepHidden = new Set<string>();
-      let timeoutRetries = 0;
-      let navRetries = 0;
-      for (;;) {
-        try {
-          const result = await attemptRedactedCapture([...keepHidden], timeoutRetries > 0);
-          image = result.image;
-          cssWidth = result.cssWidth;
-          cssHeight = result.cssHeight;
-          pageScaleFactor = result.pageScaleFactor;
-          visualViewport = result.visualViewport;
-          sensitive = result.sensitive;
-          break;
-        } catch (attemptError) {
-          const timedOut = options?.idlePoster !== true && timeoutRetries === 0 && isCapturePageTimeout(attemptError);
-          const isNavRace =
-            attemptError instanceof PreviewCaptureRedactionError &&
-            (attemptError.subreason === "subframe-navigated" || attemptError.subreason === "top-frame-navigated") &&
-            !options?.filledSecrets?.length &&
-            navRetries + 1 < MAX_NAVIGATION_RETRY_ATTEMPTS;
-          if (!timedOut && !isNavRace) throw attemptError;
-          const navigated =
-            attemptError instanceof PreviewCaptureRedactionError && attemptError.subreason === "subframe-navigated"
-              ? (attemptError.navigatedFrameIds ?? [])
-              : [];
-          for (const frameId of navigated) keepHidden.add(frameId);
-          if (timedOut) timeoutRetries += 1;
-          else navRetries += 1;
-          port.log(
-            `Preview screenshot retrying ${timedOut ? "once" : `(${navRetries}/${MAX_NAVIGATION_RETRY_ATTEMPTS - 1})`} after ${SUBFRAME_SETTLE_RETRY_DELAY_MS}ms ${timedOut ? "timeout" : "subframe settle"}. tabId=${tabId} frames=${navigated.join(",")}`,
-          );
+      const result = await runWithCaptureRetries({
+        attempt: attemptRedactedCapture,
+        allowTimeoutRetry: options?.idlePoster !== true,
+        allowNavigationRetry: !options?.filledSecrets?.length,
+        onRetry: async ({ timedOut, navigated }) => {
+          port.log(`Preview screenshot retrying once after ${SUBFRAME_SETTLE_RETRY_DELAY_MS}ms ${timedOut ? "timeout" : "subframe settle"}. tabId=${tabId} frames=${navigated.join(",")}`);
           await delay(SUBFRAME_SETTLE_RETRY_DELAY_MS);
           const stillLive = resolveCurrentGuest(tabId);
-          if (!stillLive || stillLive.wc !== wc || wc.isDestroyed()) {
-            throw new PreviewWebContentsNotFoundError({ tabId, webContentsId: wc.id });
-          }
-          if (!deps.control.get(wc.id)) {
-            throw new PreviewCaptureRedactionError({ tabId, webContentsId: wc.id, reason: "no-control-session" });
-          }
-        }
-      }
+          if (!stillLive || stillLive.wc !== wc || wc.isDestroyed()) throw new PreviewWebContentsNotFoundError({ tabId, webContentsId: wc.id });
+          if (!deps.control.get(wc.id)) throw new PreviewCaptureRedactionError({ tabId, webContentsId: wc.id, reason: "no-control-session" });
+        },
+      });
+      ({ image, cssWidth, cssHeight, pageScaleFactor, visualViewport, sensitive } = result);
     } finally {
       await stopFrameCapture(tabId, consumer);
     }

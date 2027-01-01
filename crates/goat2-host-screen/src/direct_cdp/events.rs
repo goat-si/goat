@@ -914,11 +914,22 @@ fn on_attached(
                 super::ops_logs::enable_if_wanted(&browser, tab_id, &child, deadline).await;
             }
         }
-        let _ = call(
+        let auto_attach_ok = call(
             "Target.setAutoAttach",
             json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}),
         )
-        .await;
+        .await
+        .is_ok();
+        if is_frame
+            && !auto_attach_ok
+            && let Some(tab_id) = _attach_guard.tab_id.as_deref()
+        {
+            browser.with_tab(tab_id, |entry| {
+                if entry.frame_sessions.contains_key(&target_id) {
+                    entry.oopif.set_auto_attach_ready(false);
+                }
+            });
+        }
         let _ = call("Runtime.runIfWaitingForDebugger", json!({})).await;
     });
 }

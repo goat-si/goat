@@ -1,6 +1,7 @@
 //! Pre-paint isolated-world visual secret-field blanking across main, same-origin, shadow DOM,
 //! and attached OOP iframe sessions.
 
+use super::browser::Browser;
 use super::oopif::{MAX_SESSIONS, TREE_BUDGET, add_tree, is_opaque_origin};
 use super::scripts::SENSITIVE_BLANK_FN;
 use super::tab::TabHandle;
@@ -8,6 +9,7 @@ use super::transport::{CdpError, CdpTarget};
 use futures_util::future::join_all;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+use std::sync::Weak;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -166,12 +168,35 @@ struct BlankedFrame {
 }
 
 /// Active pre-paint blanking hold across all known frames of a tab.
-#[derive(Debug)]
 pub(crate) struct PrePaintBlankGuard {
+    browser: Weak<Browser>,
+    tab_id: String,
     hold_id: String,
     include_main: bool,
     frames: Vec<BlankedFrame>,
     blank_since_secs: f64,
+    tracked_live: bool,
+}
+
+impl std::fmt::Debug for PrePaintBlankGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrePaintBlankGuard")
+            .field("hold_id", &self.hold_id)
+            .field("frames", &self.frames.len())
+            .field("blank_since_secs", &self.blank_since_secs)
+            .finish()
+    }
+}
+
+impl Drop for PrePaintBlankGuard {
+    fn drop(&mut self) {
+        if self.tracked_live {
+            self.tracked_live = false;
+            if let Some(browser) = self.browser.upgrade() {
+                browser.with_tab(&self.tab_id, |t| t.live.pop_blank_since());
+            }
+        }
+    }
 }
 
 impl PrePaintBlankGuard {
@@ -192,10 +217,13 @@ impl PrePaintBlankGuard {
         let hold_id = format!("pb-{}", NEXT_HOLD_ID.fetch_add(1, Ordering::Relaxed));
         if targets.is_empty() {
             return Ok(Self {
+                browser: std::sync::Arc::downgrade(&handle.browser),
+                tab_id: handle.tab_id.clone(),
                 hold_id,
                 include_main,
                 frames: Vec::new(),
                 blank_since_secs: 0.0,
+                tracked_live: false,
             });
         }
         let results = join_all(
@@ -210,7 +238,7 @@ impl PrePaintBlankGuard {
             match result {
                 Ok(frame) => acquired.push(frame),
                 Err(err) => {
-                    if first_error.is_none() || err == BlankError::NavigationRace {
+                    if first_error.is_none() || err == BlankError::Refused {
                         first_error = Some(err);
                     }
                 }
@@ -229,13 +257,19 @@ impl PrePaintBlankGuard {
         } else {
             0.0
         };
-        let guard = Self {
+        let mut guard = Self {
+            browser: std::sync::Arc::downgrade(&handle.browser),
+            tab_id: handle.tab_id.clone(),
             hold_id,
             include_main,
             frames: acquired,
             blank_since_secs,
+            tracked_live: false,
         };
-        handle.with_tab(|t| t.live.push_blank_since_secs(guard.blank_since_secs()));
+        let blank_since = guard.blank_since_secs();
+        guard.tracked_live = handle
+            .with_tab(|t| t.live.push_blank_since_secs(blank_since))
+            .is_some();
         Ok(guard)
     }
 
@@ -248,12 +282,16 @@ impl PrePaintBlankGuard {
     /// remained invariant, and computed `filter` still includes `brightness(0)` in every frame.
     pub(crate) async fn verify(&self, handle: &TabHandle) -> Result<(), BlankError> {
         let known: KnownFrames = frames_known(handle).await.ok_or(BlankError::Refused)?;
-        let expected_ids: HashSet<&str> = self.frames.iter().map(|f| f.frame_id.as_str()).collect();
+        let expected_keys: HashSet<(&str, Option<&str>)> = self
+            .frames
+            .iter()
+            .map(|f| (f.frame_id.as_str(), f.session_id.as_deref()))
+            .collect();
         for target in &known.targets {
             if !self.include_main && target.is_main {
                 continue;
             }
-            if !expected_ids.contains(target.frame_id.as_str()) {
+            if !expected_keys.contains(&(target.frame_id.as_str(), target.session_id.as_deref())) {
                 return Err(BlankError::NavigationRace);
             }
         }
@@ -273,9 +311,10 @@ impl PrePaintBlankGuard {
     }
 
     /// Release all holds on this guard; only unrolls CSS once ref-count reaches zero.
-    pub(crate) async fn release(self, handle: &TabHandle) {
+    pub(crate) async fn release(mut self, handle: &TabHandle) {
         release_frames(handle, &self.hold_id, &self.frames).await;
-        if !self.frames.is_empty() {
+        if self.tracked_live {
+            self.tracked_live = false;
             handle.with_tab(|t| t.live.pop_blank_since());
         }
     }
@@ -399,11 +438,21 @@ async fn acquire_frame(
         .get("timeOrigin")
         .and_then(Value::as_f64)
         .filter(|v| v.is_finite());
-    let painted_timestamp_ms = val
+    let Some(painted_timestamp_ms) = val
         .get("paintedTimestamp")
         .and_then(Value::as_f64)
         .filter(|v| v.is_finite() && *v > 0.0)
-        .ok_or(BlankError::Refused)?;
+    else {
+        let orphan = BlankedFrame {
+            frame_id: target.frame_id.clone(),
+            session_id: target.session_id.clone(),
+            execution_context_id: context_id,
+            time_origin,
+            painted_timestamp_ms: 0.0,
+        };
+        release_frames(handle, hold_id, &[orphan]).await;
+        return Err(BlankError::Refused);
+    };
     Ok(BlankedFrame {
         frame_id: target.frame_id.clone(),
         session_id: target.session_id.clone(),

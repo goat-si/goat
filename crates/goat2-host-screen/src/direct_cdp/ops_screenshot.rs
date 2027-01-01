@@ -232,6 +232,7 @@ async fn collect(
         }
         collection.fields.clear();
         collection.texts.clear();
+        collection.opaque.retain(|o| o.reason != "data-sensitive");
         collection.overflow = false;
         if screening == Screening::Off {
             collection.opaque.clear();

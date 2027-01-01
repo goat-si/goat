@@ -470,11 +470,12 @@ impl CastTask {
             return false;
         };
         // Else something newer came meanwhile, and rests later.
-        if self.settle_at.is_none()
-            && taken_at >= tab.blank_since
-            && let Some(Value::String(data)) = shot.map(|mut shot| shot["data"].take())
-        {
-            self.show(data, ImageFormat::WebP, &tab, taken_at).await;
+        if self.settle_at.is_none() {
+            if taken_at < tab.blank_since {
+                self.settle_at = Some(Instant::now() + REST);
+            } else if let Some(Value::String(data)) = shot.map(|mut shot| shot["data"].take()) {
+                self.show(data, ImageFormat::WebP, &tab, taken_at).await;
+            }
         }
         true
     }

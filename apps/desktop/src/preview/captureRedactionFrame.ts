@@ -53,3 +53,51 @@ export interface FrameRecord {
   timeOrigin?: number | undefined;
   paintedTimestamp?: number | undefined;
 }
+
+export function hasFrameAncestorIn(
+  frame: FrameRecord,
+  frames: ReadonlyMap<string, FrameRecord>,
+  set: ReadonlySet<string>,
+): boolean {
+  let cur: FrameRecord | undefined = frame;
+  const visited = new Set<string>();
+  while (cur && !cur.isTop && !visited.has(cur.frameId)) {
+    if (set.has(cur.frameId)) return true;
+    visited.add(cur.frameId);
+    cur = cur.parentId !== undefined ? frames.get(cur.parentId) : undefined;
+  }
+  return false;
+}
+
+export function collectShadowRoots(
+  rootNode: DomNode,
+  topFrameId: string,
+  frames: ReadonlyMap<string, FrameRecord>,
+): Array<{ readonly frameId: string; readonly backendNodeId: number }> {
+  const found: Array<{ readonly frameId: string; readonly backendNodeId: number }> = [];
+  const walk = (node: DomNode, frameId: string) => {
+    for (const sr of node.shadowRoots ?? []) {
+      if (sr.shadowRootType === "user-agent") continue;
+      found.push({ frameId, backendNodeId: sr.backendNodeId });
+      walk(sr, frameId);
+    }
+    for (const child of node.children ?? []) walk(child, frameId);
+    if (node.contentDocument && typeof node.frameId === "string" && frames.has(node.frameId)) {
+      walk(node.contentDocument, node.frameId);
+    }
+  };
+  walk(rootNode, topFrameId);
+  return found;
+}
+
+export function findNavigatedShownFrames(
+  topFrameId: string | undefined,
+  frames: ReadonlyMap<string, FrameRecord>,
+  navigatedFrames: ReadonlySet<string>,
+): { readonly top?: string; readonly shown: ReadonlyArray<string> } {
+  if (topFrameId !== undefined && navigatedFrames.has(topFrameId)) return { top: topFrameId, shown: [] };
+  const shown = [...frames.values()]
+    .filter((frame) => !frame.isTop && frame.ownerShown && hasFrameAncestorIn(frame, frames, navigatedFrames))
+    .map((frame) => frame.frameId);
+  return { shown };
+}
