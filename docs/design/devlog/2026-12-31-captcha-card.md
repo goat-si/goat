@@ -9,7 +9,8 @@ the agent.
 - **Its own card, chosen by `need: "captcha"` and a browser target.** The general card called every browser handoff a sign-in, and its
   "Take over" opened nothing.
 - **"Solve in browser" shows the agent's own tab as it is.** Loading it again would replace the CAPTCHA.
-- **The card takes no lasting hold on the tab.** The host refuses Done until such a hold is handed back. A click or a key press returns by itself after at most three seconds, so Done tries again for four.
+- **The card takes no lasting hold on the tab.** The host refuses Done until such a hold is handed back. A click or a key
+  press returns by itself after at most three seconds, so Done tries again for four.
 - **The picture of a tab is asked for by the host's whole tab id**, and its control is released before Done.
 - **A tab in the person's own Chrome, on another machine or in a browser without a window is not opened here.** The card says where to
   go. The browser panel would open an empty tab.

@@ -63,6 +63,13 @@ export interface PreviewCardControls {
   readonly reportError: (title: string, error: unknown) => void;
 }
 
+function handBackBrowserTabs(threadId: string, onError: (error: unknown) => void): void {
+  for (const tabId of explicitTakeoverTabIdsForThread(threadId)) {
+    noteExplicitBrowserTakeover(threadId, tabId, false);
+    if (isRealRuntimeTabId(tabId)) void clearDesktopExplicitHumanTakeover(tabId, onError);
+  }
+}
+
 /** Take over, Stop and Resume for the cards of `threadId` (or every thread), with an error toast per action. */
 export function usePreviewCardControls({
   client,
@@ -209,14 +216,7 @@ export function usePreviewCardControls({
       if (card.machine || !stopped) return;
     }
     // A browser tab the person took over has its own Resume.
-    if (targetThreadId && card?.kind !== "desktop") {
-      for (const tabId of explicitTakeoverTabIdsForThread(targetThreadId)) {
-        noteExplicitBrowserTakeover(targetThreadId, tabId, false);
-        if (isRealRuntimeTabId(tabId)) {
-          void clearDesktopExplicitHumanTakeover(tabId, reportResumeError);
-        }
-      }
-    }
+    if (targetThreadId && card?.kind !== "desktop") handBackBrowserTabs(targetThreadId, reportResumeError);
     if (!client) return;
     if (card?.machine && typeof client.command === "function") {
       void Promise.resolve(client.command({ type: "resume_computer_use", machine: card.machine } as never))
