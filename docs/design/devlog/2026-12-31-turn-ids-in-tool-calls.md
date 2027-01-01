@@ -10,6 +10,8 @@ IDs of turns are taken out of tool calls and stored messages. Only the top-level
   own client tokens are taken out already.
 - The caller reads a note when something was replaced. Calls inside `goat_run` code run as the thread of the call and need no ID.
 - A file an agent attaches or uploads is refused when it holds an ID, because its bytes are not changed. A person may send any file.
+- An app is refused when one of its files holds an ID this host knows: from a folder or GitHub, in an update, and in a file of
+  `remix_local`. Text that only has the form of an ID may stay in an app.
 - The digits of a turn that runs on this host are found in any spelling. Of an ID from another host the form is needed.
 - `workspace.read` says in a note that `[goatTurn]` stands for text of the file. `workspace.write` refuses to save that in its place.
 - The line in a message for Aside says where the ID belongs.
