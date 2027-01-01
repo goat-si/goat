@@ -2385,28 +2385,25 @@ fn extract_version_text_strips_ansi_escape_codes() {
 }
 
 #[test]
-fn opencode_empty_exit_zero_surfaces_damaged_or_unsigned_diagnostic() {
+fn a_row_without_a_version_says_why() {
     let output = "CAND\topencode\tpath\t/Users/junny/.bun/bin/opencode\t/Users/junny/.bun/install/global/node_modules/opencode-ai/bin/opencode\t\n\
                   BUN\t/Users/junny/.bun/bin/opencode\t/Users/junny/.bun\t/Users/junny/.bun\t/Users/junny/.bun/bin/bun\t../install/global/node_modules/opencode-ai/bin/opencode\topencode-ai\n\
-                  MISS\t/Users/junny/.bun/bin/opencode\tempty\n";
-    let facts = runtime_install::parse_probe(output);
-    let install = runtime_install::installs(&facts)
-        .into_iter()
-        .find(|r| r.runtime == "opencode")
-        .unwrap();
-    let snap = install_snapshot(
-        &install,
-        None,
-        Ok("1.0.2".into()),
-        true,
-        &RoleRead::Standalone,
-    );
-    assert!(!snap.selectable);
-    let reason = snap.reason.unwrap();
-    assert!(
-        reason.contains("empty version output") && reason.contains("damaged or unsigned"),
-        "{reason}"
-    );
+                  MISS\t/Users/junny/.bun/bin/opencode\t";
+    for (why, said) in [
+        ("empty", ["empty version output", "damaged or unsigned"]),
+        ("held", ["will not update it", runtime_install::MACOS_ASKS]),
+    ] {
+        let facts = runtime_install::parse_probe(&format!("{output}{why}\n"));
+        let install = runtime_install::installs(&facts)
+            .into_iter()
+            .find(|r| r.runtime == "opencode")
+            .unwrap();
+        let latest = Ok("1.0.2".into());
+        let snap = install_snapshot(&install, None, latest, true, &RoleRead::Standalone);
+        assert!(!snap.selectable);
+        let reason = snap.reason.unwrap();
+        assert!(said.iter().all(|part| reason.contains(part)), "{reason}");
+    }
 }
 
 #[test]

@@ -169,13 +169,15 @@ pub enum NoVersion {
     Late,
     /// Another check of it does not end, so the probe started none.
     Busy,
+    /// macOS asks a person on that machine before it opens it, so the probe did not start it.
+    Held,
 }
 
 impl NoVersion {
     /// It gave no answer just now, so there is no use in asking it something else.
     #[must_use]
     pub fn is_silent(self) -> bool {
-        matches!(self, Self::Late | Self::Busy)
+        matches!(self, Self::Late | Self::Busy | Self::Held)
     }
 }
 

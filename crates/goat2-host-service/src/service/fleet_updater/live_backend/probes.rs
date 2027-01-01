@@ -391,6 +391,11 @@ pub(in crate::service::fleet_updater) fn install_snapshot_with_details(
             "The version of {} is unknown, so GOAT will not update it. Another version check of it still runs on that machine. Check again in a minute. If it still runs then, end it or restart the machine.",
             install.command
         )),
+        runtime_install::NoVersion::Held => Some(format!(
+            "The version of {} is unknown, so GOAT will not update it. {}",
+            install.command,
+            runtime_install::MACOS_ASKS
+        )),
         runtime_install::NoVersion::Empty | runtime_install::NoVersion::Unsaid => None,
     };
     let refusal = silent.or_else(|| install.refusal()).or(unknown_role);
