@@ -242,7 +242,7 @@ waits for the owner.
 Stacked on `b9a1be582fe`.
 - **New folder (iOS):** the sheet closed itself on the first try after a path was typed, and stayed on the second. Reproduced on `b9a1be582fe` with a
   paired scratch host. The sheet was attached to the `Section`, so it belonged to rows that move when the keyboard closes. It is on the form now, for
-  Local folder and Clone destination, and stayed open in two out of two tries.
+  Local folder and Clone destination, and stayed open in three out of three tries.
 - **Skills (iOS):** a search for the same shape found `SettingsSkillsSection`. Filtering and then tapping a skill closed its sheet in the same way,
   reproduced too. It is on the page now, for Agent behavior and for a computer's page. MOB-CRAFT-06 says where a sheet goes.
 - Six sections carry an alert or a confirmation instead. None was reproduced, and none sits under a search field, so they are unchanged.
@@ -252,3 +252,15 @@ Stacked on `b9a1be582fe`.
 - **Add project (Android):** GitHub publishing cannot be switched on, or started, while an ordinary add runs (design audit P2 on PR 5). The new test in
   `Beta25NewTaskTest` failed before the fix.
 - The sheet fixes have no automated test: the fault needs a real keyboard and presentation. The live runs are the proof.
+- Review of `0cda3760a3` by a Gemini model, one P1 (iOS): the folder list has a third page, Project overview in Settings, which the first fix had missed.
+  New folder did nothing there. It has the sheet now, and a live run on that page opened it over the keyboard. From the same review, two sheets on a
+  single row below a text field moved to their page: New page in Memory, which stayed open live, and Choose photo in Edit profile. Neither was
+  reproduced on the old code.
+- Open, P2: the bot page in Settings keeps the sheets of Edit profile and of each tool list on their rows. Its text fields are further down, and the
+  fault was not seen there. Also open, from the review: when the computer changes while New folder is open, its name is lost and a late answer goes
+  to the computer chosen since, as before this work. New page in Memory still has Cancel and Create as text.
+- Tests after the review: iOS 3,851 XCTest (13 skipped) and 440 Swift Testing, no failures. Android 4,558 unit (22 skipped), no failures, and 557
+  Compose with the four failures that `goat2` has since #8129. Live on the iOS Simulator with a paired scratch host: New folder in Add project (a folder
+  was made, and the path moved to it) and in Project overview, the skill sheet and New page. Custom snooze was only rendered headless.
+- NOT RUN: the iOS tests that need the Rust library (no macOS build of it here, and no change near them), `Build26NewTaskListInboxTests`, an Android
+  emulator, and a live look at linked pull requests, the filter search, the diff comment sheet and Choose photo.
