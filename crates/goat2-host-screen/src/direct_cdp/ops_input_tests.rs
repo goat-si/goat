@@ -1441,6 +1441,7 @@ async fn a_waiting_click_reaches_its_target_and_by_ref_no_other_content_or_docum
         (renamed, Value::Null, "stale_reference", "log:\""),
         (renamed, selector("#ann"), "ok", "log: Log 12:04:41"),
         (inside, Value::Null, "stale_reference", "log:\""),
+        (renamed, role("Drop"), "ok", "log: Log 12:04:41"),
         (kept, role("Drop"), "stale_reference", "log:\""),
         (loads, role("Save"), "stale_reference", "log:\""),
         (checks, selector("#box"), "ok", "log:\""),

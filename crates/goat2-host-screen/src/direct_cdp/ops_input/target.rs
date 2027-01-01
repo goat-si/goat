@@ -13,25 +13,23 @@ pub(crate) enum Target {
     ScreenshotPoint(f64, f64),
 }
 
-/// What must still say the same after a wait for a moving target.
+/// What must still hold after a wait for a moving target.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Pinned {
+pub(crate) enum Pinned<'a> {
     /// Nothing: a CSS selector names no words.
     Nothing,
-    /// The control itself, which a role selector names.
-    Name,
-    /// The whole page, for which a ref was given out.
+    /// The role selector still finds the same control.
+    Role(&'a Target),
+    /// The whole page, for which a ref was given out, still says the same.
     Page,
 }
 
 impl Target {
-    pub(crate) fn pinned(&self) -> Pinned {
+    pub(crate) fn pinned(&self) -> Pinned<'_> {
         match self {
             Self::Ref(_) => Pinned::Page,
-            Self::Selector(selector)
-                if parse_role_selector_spec(split_nth(selector).0).is_some() =>
-            {
-                Pinned::Name
+            Self::Selector(all) if parse_role_selector_spec(split_nth(all).0).is_some() => {
+                Pinned::Role(self)
             }
             _ => Pinned::Nothing,
         }

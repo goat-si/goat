@@ -1,8 +1,8 @@
 (async function (args, node) {
   // Waits while an animation is about to carry an input's target away. Answers null when the target is gone, "still",
-  // "moving" when that did not end within waitMs, and after a wait "turned" when the page turned on or off what the click
-  // acts on, or "changed" when the page (pinned "page") or the name of the target ("name") says something else. node is
-  // the element for a closed shadow root, else args.backendNodeId names it.
+  // "moving" when that did not end within waitMs, and after a wait "waited", "turned" when the page turned on or off what
+  // a click toggles, or "changed" when it says something else, which page asks for. node is the element for a closed
+  // shadow root, else args.backendNodeId names it.
   var REG_KEY = "__goat2_isolated_reg__";
   var reg = globalThis[REG_KEY];
   if (!reg || !(reg.elToId instanceof WeakMap) || !(reg.idToEl instanceof Map)) {
@@ -49,12 +49,11 @@
   var shadowOf = native(Element.prototype, "shadowRoot");
   var typeOf = native(Node.prototype, "nodeType");
   var nameOf = native(Node.prototype, "nodeName");
-  var childrenOf = native(Node.prototype, "childNodes");
   // The title of a drawing names it, unlike that of the document.
   function isUnseen(node) {
     return nameOf(node) === "TITLE" || /^(?:SCRIPT|STYLE|LINK|META|NOSCRIPT|TEMPLATE)$/i.test(nameOf(node));
   }
-  var LABELS = ["alt", "aria-label", "href", "placeholder", "title"];
+  var LABELS = ["alt", "aria-label", "href", "placeholder", "title", "xlink:href"];
   // What each element says itself, in order, through open shadow roots and frames of the same origin. holder is what is
   // around root.
   function readWords(root, holder, words) {
@@ -85,33 +84,17 @@
     words.forEach(function (one) { one.said = one.said.replace(/\s+/g, " ").trim(); });
     return words;
   }
-  // What a control is called, which is what a role selector names: its label, its text through slots, or its title.
-  function nameFrom(node) {
-    if (typeOf(node) === 3) return node.data;
-    if (typeOf(node) !== 1 || isUnseen(node)) return "";
-    var label = getAttribute.call(node, "aria-label") || getAttribute.call(node, "alt");
-    if (label) return label;
-    if (nameOf(node) === "INPUT" && /^(?:button|submit|reset)$/.test(node.type)) return node.value;
-    var inside = nameOf(node) === "SLOT" ? node.assignedNodes({ flatten: true }) : childrenOf(shadowOf(node) || node);
-    var text = Array.from(inside, nameFrom).join("");
-    return text.trim() ? text : getAttribute.call(node, "title") || getAttribute.call(node, "placeholder") || "";
-  }
-  function nameNow() {
-    var root = Node.prototype.getRootNode.call(el);
-    var labels = (getAttribute.call(el, "aria-labelledby") || "").split(/\s+/).map(function (id) { return id && root.getElementById(id); });
-    return [el].concat(labels, Array.from(el.labels || [])).filter(Boolean).map(nameFrom).join("\n").replace(/\s+/g, " ").trim();
-  }
-  // Whether what the click acts on is on or open. A click that waited must not turn back what the page did meanwhile.
+  // Whether what a click toggles is on or open. One that waited must not turn back what the page did meanwhile.
   function stateNow() {
-    var STATES = ["aria-checked", "aria-pressed", "aria-expanded"];
     var at = around.find(function (one) {
-      return /^(?:LABEL|SUMMARY|INPUT)$/.test(nameOf(one)) || STATES.some(function (name) { return getAttribute.call(one, name); });
+      return /^(?:LABEL|SUMMARY|INPUT|SELECT|TEXTAREA|BUTTON|A)$/.test(nameOf(one)) || getAttribute.call(one, "role");
     });
     if (!at) return "";
     if (nameOf(at) === "SUMMARY") return String(parentOf(at) && parentOf(at).open);
     at = (nameOf(at) === "LABEL" && at.control) || at;
-    var states = STATES.map(function (name) { return getAttribute.call(at, name) || "false"; });
-    return states.concat(nameOf(at) === "INPUT" && [at.checked, at.indeterminate]).join();
+    if (nameOf(at) === "INPUT" && at.type === "checkbox") return [at.checked, at.indeterminate].join();
+    if (nameOf(at) !== "BUTTON" && !/^(?:button|switch|checkbox|menuitemcheckbox)$/.test(getAttribute.call(at, "role"))) return "";
+    return ["aria-checked", "aria-pressed", "aria-expanded"].map(function (name) { return getAttribute.call(at, name) || "false"; }).join();
   }
   var TIME = /\b(\d{1,2}):(\d\d):(\d\d)\b/g;
   function secondsIn(text) {
@@ -197,6 +180,8 @@
     if (moving.some(function (animation) { return animation.pending && animation.startTime !== null; })) return false;
     var now = boxNow();
     var was = moving.map(function (animation) { return [animation.startTime, animation.currentTime]; });
+    // A page that gets shorter on the way is scrolled up.
+    var scrolled = around.map(function (one) { return one.scrollTop; });
     try {
       for (var ahead = 10; ahead <= milliseconds; ahead += 10) {
         moving.forEach(function (animation, i) {
@@ -215,6 +200,7 @@
         if (was[i][0] === null) animation.currentTime = was[i][1];
         else animation.startTime = was[i][0];
       });
+      around.forEach(function (one, i) { if (one.scrollTop !== scrolled[i]) one.scrollTop = scrolled[i]; });
     }
   }
 
@@ -267,12 +253,12 @@
       waited = true;
       if (isOver && !(endsNow && now < until + 200)) return "moving";
     }
-    if (state === null) state = stateNow();
-    if (args.pinned && !words) words = args.pinned === "page" ? wordsNow() : { name: nameNow() };
+    if (args.toggles && state === null) state = stateNow();
+    if (args.page && !words) words = wordsNow();
     await nextFrame();
     if (isGone()) return null;
   }
-  if (words && parentOf(el) !== home) return "changed";
-  if (words && (args.pinned === "page" ? gaveWay(words) : words.name !== nameNow())) return "changed";
-  return state !== null && state !== stateNow() ? "turned" : "still";
+  if (words && (parentOf(el) !== home || gaveWay(words))) return "changed";
+  if (state !== null && state !== stateNow()) return "turned";
+  return waited ? "waited" : "still";
 })

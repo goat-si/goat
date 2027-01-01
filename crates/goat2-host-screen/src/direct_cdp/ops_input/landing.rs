@@ -46,7 +46,9 @@ pub(super) struct HitTest<'a> {
     pub(super) button: &'a str,
     /// The click opens a file chooser: a file input laid over its styled button counts as the button.
     pub(super) file_input: bool,
-    pub(super) pinned: Pinned,
+    pub(super) pinned: Pinned<'a>,
+    /// A left click turns what it lands on on or off.
+    pub(super) toggles: bool,
     /// When the caller's own timeout ends, before which the target has to slow down.
     pub(super) until: Option<Instant>,
 }
@@ -55,6 +57,7 @@ const LEFT: HitTest<'static> = HitTest {
     button: "left",
     file_input: false,
     pinned: Pinned::Nothing,
+    toggles: false,
     until: None,
 };
 
@@ -382,7 +385,7 @@ async fn closed_verdict(
 pub(super) async fn resolve_typed(
     handle: &TabHandle,
     target: &Target,
-    pinned: Pinned,
+    pinned: Pinned<'_>,
     effect: &mut Effect,
 ) -> Result<Landing, Value> {
     if matches!(target, Target::Point(..) | Target::ScreenshotPoint(..)) {
@@ -439,7 +442,7 @@ pub(super) async fn resolve_point(
     // A hover or a drag presses where it is told to. Its two ends are scrolled one after the other, so a wait for the
     // second would let the page change around the first.
     if let Some(hit) = hit {
-        settle(&on, element, hit, effect).await?;
+        settle(&on, (element, id), hit, effect).await?;
     }
     if expired(&on) {
         return Err(effect.fail("expired"));
@@ -473,7 +476,7 @@ fn loaders_of(on: &TabHandle) -> [Option<String>; 2] {
 /// no longer says what the agent's ref was given for. A page that does not answer is left to the calls that follow.
 async fn settle(
     on: &TabHandle,
-    element: Element,
+    (element, id): (Element, u64),
     hit: HitTest<'_>,
     effect: &mut Effect,
 ) -> Result<(), Value> {
@@ -484,13 +487,8 @@ async fn settle(
         .until
         .map_or(limit, |until| until.min(on.deadline - SETTLE_GRACE));
     let wait = until.saturating_duration_since(now);
-    let pinned = match hit.pinned {
-        Pinned::Nothing => Value::Null,
-        Pinned::Name => json!("name"),
-        Pinned::Page => json!("page"),
-    };
     let args = json!({
-        "pinned": pinned, "waitMs": wait.as_millis() as u64,
+        "page": matches!(hit.pinned, Pinned::Page), "toggles": hit.toggles, "waitMs": wait.as_millis() as u64,
     });
     let asked = race_with_dialog(on, element.call(on, scripts::SETTLE_TARGET_FN, args));
     // A page that is busy for longer answers late, as it would to the calls that follow. What it says then still counts.
@@ -498,6 +496,22 @@ async fn settle(
         // A dialog holds the page back, and with it every call that would follow.
         Ok(None) => Err(effect.fail("dialog_open")),
         Ok(Some(state)) if state == "changed" => Err(effect.fail("stale_reference")),
+        Ok(Some(state)) if state == "waited" => {
+            let Pinned::Role(target) = hit.pinned else {
+                return Ok(());
+            };
+            let page = TabHandle {
+                frame: None,
+                ..on.clone()
+            };
+            let found =
+                race_with_dialog(on, async { Ok(resolve_clicked(&page, target).await) }).await;
+            match found {
+                Ok(Some(Ok((_, same)))) if same == id => Ok(()),
+                Ok(None) => Err(effect.fail("dialog_open")),
+                _ => Err(effect.fail("stale_reference")),
+            }
+        }
         Ok(Some(state)) if state == "turned" => {
             effect.turned = true;
             Err(effect.fail("stale_reference"))

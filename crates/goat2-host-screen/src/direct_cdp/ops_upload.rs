@@ -465,7 +465,7 @@ async fn trigger_frame(handle: &TabHandle, node: u64, own: String) -> Option<Str
 async fn upload_via_file_chooser(
     handle: &TabHandle,
     trigger: u64,
-    pinned: super::ops_input::Pinned,
+    pinned: super::ops_input::Pinned<'_>,
     staged: Vec<Staged>,
     directory: bool,
 ) -> Value {

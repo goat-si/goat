@@ -199,7 +199,7 @@ pub(super) async fn run_hover(
 pub(super) async fn focus_by_click(
     handle: &TabHandle,
     target: &Target,
-    pinned: Pinned,
+    pinned: Pinned<'_>,
     effect: &mut Effect,
 ) -> Result<Keyboard, Value> {
     let landing = resolve_typed(handle, target, pinned, effect).await?;
@@ -395,7 +395,7 @@ pub(super) async fn run_scroll(
 async fn replace_text(
     handle: &TabHandle,
     target: &Target,
-    pinned: Pinned,
+    pinned: Pinned<'_>,
     text: &str,
     translation: Option<(bool, bool)>,
     effect: &mut Effect,
