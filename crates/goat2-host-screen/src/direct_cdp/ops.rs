@@ -10,7 +10,9 @@ pub(crate) mod challenge;
 #[path = "ops_screenshot.rs"]
 mod ops_screenshot;
 
-pub(crate) use ops_screenshot::{Screening, WATCH_START_FN, WATCH_STOP_FN, freeze};
+pub(crate) use ops_screenshot::{
+    Screening, WATCH_START_FN, WATCH_STOP_FN, freeze, masked_running_viewport,
+};
 
 use super::dynamic_secrets::{DynamicSecrets, merge};
 use super::outcome::{fits_value_budget, ok_value, refused};
