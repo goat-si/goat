@@ -263,16 +263,7 @@ public struct PullRequestFilterSearchView: View {
         #endif
         .searchable(text: $query, prompt: searchPlaceholder)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button {
-                    closeScreen()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(palette.icon.color)
-                }
-                .accessibilityLabel(closeAccessibilityLabel)
-            }
+            GoatSheetCloseItem(label: closeAccessibilityLabel) { closeScreen() }
         }
         .task(id: trimmedQuery) {
             await performDebouncedSearch(for: trimmedQuery)

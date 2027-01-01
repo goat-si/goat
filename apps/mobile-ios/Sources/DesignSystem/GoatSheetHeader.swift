@@ -21,6 +21,8 @@ struct GoatSheetHeader: View {
         let label: String
         let systemImage: String
         let isEnabled: Bool
+        /// Filled, for the action that completes the sheet.
+        var isPrimary = false
         let run: () -> Void
     }
 
@@ -49,7 +51,7 @@ struct GoatSheetHeader: View {
                 }
                 Spacer()
                 if let action {
-                    button(action.systemImage, label: action.label, run: action.run)
+                    button(action.systemImage, label: action.label, isPrimary: action.isPrimary, run: action.run)
                         .disabled(!action.isEnabled)
                         .opacity(action.isEnabled ? 1 : 0.5)
                 }
@@ -60,14 +62,14 @@ struct GoatSheetHeader: View {
         .padding(.bottom, 10)
     }
 
-    private func button(_ systemImage: String, label: String, run: @escaping () -> Void) -> some View {
+    private func button(_ systemImage: String, label: String, isPrimary: Bool = false, run: @escaping () -> Void) -> some View {
         Button(action: run) {
             Image(systemName: systemImage)
                 .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(palette.foreground.color)
+                .foregroundStyle(isPrimary ? palette.primaryForeground.color : palette.foreground.color)
                 .frame(width: 40, height: 40)
-                .background(palette.card.color, in: Circle())
-                .overlay(Circle().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth))
+                .background(isPrimary ? palette.primary.color : palette.card.color, in: Circle())
+                .overlay(Circle().strokeBorder(isPrimary ? .clear : palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth))
                 .goatMinTouchTarget()
         }
         .buttonStyle(GoatPlainChromeButtonStyle())
