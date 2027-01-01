@@ -147,11 +147,13 @@ export const GOAT2_SCRATCH_PROJECT: EnvironmentProject = {
 };
 
 export type NewThreadIntent = { intent: "default" } | { intent: "explicit"; machine: MachineRef | null };
-const initialRouting = { intent: "default", generation: 0, blocked: { kind: "pending", source: null } } as const;
+const initialRouting = { intent: "default", generation: 0, selectionRevision: 0, blocked: { kind: "pending", source: null } } as const;
 
 interface NewThreadDraftState {
   readonly intent: NewThreadIntent["intent"];
   readonly generation: number;
+  /** Manual target changes invalidate an outstanding start. Resolving defaults does not. */
+  readonly selectionRevision: number;
   readonly blocked: ResolvedExecutionMachine | null;
   readonly machine: MachineRef | null;
   readonly machineRevision: number;
@@ -186,12 +188,8 @@ let newWorktreesStartFromOrigin = true;
 let workspaceExplicit = false;
 
 function sameWorkspace(left: NewThreadWorkspace, right: NewThreadWorkspace): boolean {
-  return (
-    left.envMode === right.envMode &&
-    left.branch === right.branch &&
-    left.worktreePath === right.worktreePath &&
-    left.startFromOrigin === right.startFromOrigin
-  );
+  return left.envMode === right.envMode && left.branch === right.branch &&
+    left.worktreePath === right.worktreePath && left.startFromOrigin === right.startFromOrigin;
 }
 
 function defaultWorkspaceForProject(project: EnvironmentProject): NewThreadWorkspace {
@@ -282,7 +280,7 @@ export function __resetNewThreadDraftForTests(): void {
   set({ ...initialRouting, machine: null, machineRevision: 0, namedWorkspace: null, additionalWorkspaceRoots: [], projectId: null, logicalProjectKey: null, hostProjects: [], remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null, projectsUnavailable: null, workspace: LOCAL_WORKSPACE });
 }
 
-type Routing = Pick<NewThreadDraftState, "intent" | "generation" | "blocked">;
+type Routing = Pick<NewThreadDraftState, "intent" | "generation" | "blocked"> & { selectionRevision?: number };
 
 /** Choose the intent before navigation. A late settings or fleet reply cannot change a new draft. */
 export function beginNewThreadDraft(choice: NewThreadIntent, project?: WireProject | null) {
@@ -306,7 +304,7 @@ export function applyNewThreadDefault(generation: number, resolved: ResolvedExec
 }
 
 export function targetNewThreadMachine(machine: MachineRef | null) {
-  switchMachine(machine, { intent: "explicit", generation: state.generation, blocked: null });
+  switchMachine(machine, { intent: "explicit", generation: state.generation, selectionRevision: state.selectionRevision + 1, blocked: null });
 }
 
 export interface RemoteGroupTargetOptions {
@@ -780,7 +778,7 @@ export function targetNewThread(projectRef: ScopedProjectRef, logicalProjectKey:
   carriedProject = null;
   const keep = keepMachine || (state.machine !== null && projectRef.environmentId === state.machine.nodeId);
   if (!state.machine || !keep) writePersistedLastUsedProjectId(projectRef.projectId);
-  const nextBase = { ...state, namedWorkspace: null, ...(!keep && state.machine ? { machine: null, machineRevision: state.machineRevision + 1, hostProjects: localProjects, remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null, projectsUnavailable: localUnavailable } : {}), projectId: projectRef.projectId, logicalProjectKey };
+  const nextBase = { ...state, selectionRevision: state.selectionRevision + 1, namedWorkspace: null, ...(!keep && state.machine ? { machine: null, machineRevision: state.machineRevision + 1, hostProjects: localProjects, remoteProviders: null, worktreeProjectIds: [], remoteAddProject: null, projectsUnavailable: localUnavailable } : {}), projectId: projectRef.projectId, logicalProjectKey };
   const after = newThreadProject(nextBase);
   const effectiveLogicalKey =
     logicalProjectKey ??
@@ -817,7 +815,6 @@ export function setNewWorktreesStartFromOrigin(value: boolean | undefined): void
  * newWorktreesStartFromOrigin setting and drops a worktree path. */
 export function chooseNewThreadEnvMode(envMode: "local" | "worktree") {
   if (envMode === "worktree" && state.machine && !state.worktreeProjectIds.includes(newThreadProject(state).id)) return;
-  workspaceExplicit = true;
   setNewThreadWorkspace({
     envMode,
     startFromOrigin: resolveNewDraftStartFromOrigin({ envMode, newWorktreesStartFromOrigin }),
@@ -847,7 +844,7 @@ export function resetNewThreadWorkspace() {
   saveWorkspace(null);
 }
 /** v1 setDraftThreadContext for the new thread's workspace (only the keys given change). */
-export function setNewThreadWorkspace(patch: Partial<NewThreadWorkspace>) {
+export function setNewThreadWorkspace(patch: Partial<NewThreadWorkspace>, selection: "manual" | "auto" = "manual") {
   if (state.namedWorkspace) return;
   workspaceExplicit = true;
   const workspace: { -readonly [K in keyof NewThreadWorkspace]: NewThreadWorkspace[K] } = { ...state.workspace };
@@ -855,7 +852,7 @@ export function setNewThreadWorkspace(patch: Partial<NewThreadWorkspace>) {
   if (patch.branch !== undefined) workspace.branch = patch.branch;
   if (patch.worktreePath !== undefined) workspace.worktreePath = patch.worktreePath;
   if (patch.startFromOrigin !== undefined) workspace.startFromOrigin = patch.startFromOrigin;
-  set({ ...state, workspace });
+  set({ ...state, workspace, selectionRevision: state.selectionRevision + (selection === "manual" ? 1 : 0) });
   persistLocalWorkspace();
 }
 
@@ -902,7 +899,7 @@ export function selectFolderWorkspace(namedWorkspace: FolderWorkspace | null) {
   if (state.machine || isHostedWeb()) return;
   carriedProject = null;
   workspaceExplicit = namedWorkspace !== null;
-  const next = { ...state, namedWorkspace, additionalWorkspaceRoots: [] };
+  const next = { ...state, selectionRevision: state.selectionRevision + 1, namedWorkspace, additionalWorkspaceRoots: [] };
   set({ ...next, workspace: namedWorkspace ? LOCAL_WORKSPACE : defaultWorkspaceForProject(newThreadProject(next)) });
   persistLocalWorkspace();
 }
@@ -928,12 +925,12 @@ export function addNewThreadFolders(paths: readonly string[]) {
     seen.add(key);
     roots.push(path);
   }
-  set({ ...state, additionalWorkspaceRoots: roots });
+  set({ ...state, selectionRevision: state.selectionRevision + 1, additionalWorkspaceRoots: roots });
   persistLocalWorkspace();
 }
 
 export function removeNewThreadFolder(path: string) {
-  set({ ...state, additionalWorkspaceRoots: state.additionalWorkspaceRoots.filter((root) => root !== path) });
+  set({ ...state, selectionRevision: state.selectionRevision + 1, additionalWorkspaceRoots: state.additionalWorkspaceRoots.filter((root) => root !== path) });
   persistLocalWorkspace();
 }
 

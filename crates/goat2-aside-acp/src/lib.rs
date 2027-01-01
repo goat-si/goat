@@ -12,6 +12,7 @@ mod commands;
 pub mod config;
 pub mod errors;
 pub mod ext;
+pub mod goat_tools;
 mod jsonc;
 mod local_media;
 pub mod local_models;

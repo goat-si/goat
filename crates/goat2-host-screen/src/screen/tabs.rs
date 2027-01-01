@@ -31,6 +31,7 @@ mod annotate;
 mod args;
 pub mod auth_diagnostics;
 mod auth_wall;
+pub(crate) use auth_wall::dialog_page_refusal;
 mod batch;
 pub(crate) use batch::preflight_batch_budget_info;
 mod binding;

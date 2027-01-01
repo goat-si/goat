@@ -2,7 +2,7 @@ import "../app.css";
 import "../index.css";
 import "../lift-entry.css";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { V1Boundary } from "../V1Boundary.tsx";
 import { PR_OPEN } from "./forgeUi.fixtures.ts";
@@ -15,6 +15,7 @@ import { V1PullRequestsRow } from "./V1PullRequestsRow.tsx";
 const cleanups: Array<() => void> = [];
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
@@ -113,5 +114,19 @@ describe("V1PullRequestsRow hover actions (Chromium)", () => {
     const actions = copy.closest<HTMLElement>("[data-pulls-row-actions]")!;
     await expect.poll(() => getComputedStyle(actions).opacity).toBe("1");
     expectNoLayerStyles(actions);
+
+    const pending = Promise.withResolvers<void>();
+    const write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    vi.spyOn(document, "execCommand").mockReturnValue(false);
+    copy.click();
+    await expect.poll(() => copy.getAttribute("aria-label")).toBe("PR link copied");
+    expect(write).toHaveBeenCalledWith("https://github.com/goat-si/goat/pull/7712");
+    write.mockReturnValueOnce(pending.promise).mockRejectedValueOnce(new Error("Denied"));
+    copy.click();
+    copy.click();
+    await expect.poll(() => copy.getAttribute("aria-label")).toBe("Copy link to PR #7712");
+    pending.resolve();
+    await new Promise(requestAnimationFrame);
+    expect(copy.getAttribute("aria-label")).toBe("Copy link to PR #7712");
   });
 });

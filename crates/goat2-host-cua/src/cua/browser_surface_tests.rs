@@ -23,7 +23,6 @@ async fn browser_fixture_config(
     );
     let extra = match variant {
         "focus_web" => extra.replace("\"element_token\":\"t2\"", "\"element_token\":\"t2\",\"focused\":True"),
-        "focus_native" => extra.replace("\"element_token\":\"t5\"", "\"element_token\":\"t5\",\"focused\":True"),
         "filtered" => extra.replace("        elif name == \"get_window_state\":", "        elif name == \"get_window_state\" and not args.get(\"query\"):\n            send({\"jsonrpc\":\"2.0\",\"id\":req_id,\"result\":ok_result({\"code\":\"primitive_reply_too_large\"})})\n            handled = True\n        elif name == \"get_window_state\":"),
         "degraded" => extra.replace("\"elements_complete\":True", "\"degraded\":True,\"elements_complete\":True"),
         "incomplete" => extra.replace("  - [6] AXTextField", "      - [6] AXTextField"),
@@ -64,135 +63,174 @@ async fn browser_fixture_config(
     (engine, dir, refs)
 }
 
+/// Sends one input to a fresh browser window and says which driver tools ran.
 #[cfg(unix)]
-async fn browser_refused(method: AppMethod, args: Value, expected: &str, tool: &str) {
-    let (engine, dir, refs) = browser_fixture("com.google.Chrome").await;
-    let args = match args.as_str().unwrap_or("") {
-        "web" if tool == "select_text" => json!({"elementRef": refs[2], "text":"Content"}),
-        "web" => json!({"elementRef": refs[2]}),
-        "address" => json!({"elementRef": refs[3]}),
-        "drag" => json!({"fromEnd":{"elementRef":refs[5]},"toEnd":{"elementRef":refs[2]}}),
-        "drag_from" => json!({"fromEnd":{"elementRef":refs[2]},"toEnd":{"elementRef":refs[5]}}),
-        _ => unreachable!(),
-    };
-    let error = engine
-        .call(bound_ctx(), method, args)
-        .await
-        .expect_err("browser input must be refused");
-    assert_eq!(error.code(), "browser_surface_required");
-    assert_eq!(error.effect(), Effect::NotSent);
-    assert_eq!(error.message(), expected);
-    assert_eq!(
-        error.next_step(),
-        Some(
-            "Use screen.tab() or screen.openTab({ url }) to navigate and interact with web pages over CDP."
-        )
-    );
+async fn browser_input(
+    bundle: &str,
+    variant: &str,
+    observe_args: Value,
+    method: AppMethod,
+    args: impl FnOnce(&[Value]) -> Value,
+) -> Result<Vec<String>, AppError> {
+    let (engine, dir, refs) = browser_fixture_config(bundle, variant, observe_args).await;
+    engine.call(bound_ctx(), method, args(&refs)).await?;
     let calls = std::fs::read_to_string(dir.path().join("browser-calls.jsonl")).unwrap();
-    assert!(
-        !calls
-            .lines()
-            .any(|line| serde_json::from_str::<Value>(line).unwrap()["tool"] == tool)
-    );
+    Ok(calls
+        .lines()
+        .filter_map(|line| {
+            let call: Value = serde_json::from_str(line).unwrap();
+            call["tool"].as_str().map(str::to_owned)
+        })
+        .collect())
+}
+
+/// Page content (2), the address bar (3), a sheet's field (5) and the find field (6).
+#[cfg(unix)]
+#[tokio::test]
+async fn browser_pages_and_address_bar_take_every_input() {
+    let cases: [(AppMethod, &str, Value); 9] = [
+        (AppMethod::Click, "click", json!({"at": 2})),
+        (AppMethod::Click, "click", json!({"at": 3})),
+        (AppMethod::Scroll, "scroll", json!({"at": 2, "direction": "down"})),
+        (AppMethod::SelectText, "select_text", json!({"at": 2, "text": "Content"})),
+        (AppMethod::TypeText, "type_text", json!({"at": 2, "text": "a"})),
+        (AppMethod::TypeText, "type_text", json!({"at": 3, "text": "example.com"})),
+        (AppMethod::SetValue, "set_value", json!({"at": 3, "value": "example.com"})),
+        (AppMethod::PressKey, "press_key", json!({"at": 3, "key": "Return"})),
+        (AppMethod::Click, "click", json!({"at": 5})),
+    ];
+    for (method, tool, mut args) in cases {
+        let label = format!("{tool} {args}");
+        let calls = browser_input("com.google.Chrome", "whole", json!({}), method, |refs| {
+            let at = args["at"].as_u64().unwrap() as usize;
+            args.as_object_mut().unwrap().remove("at");
+            args["elementRef"] = refs[at].clone();
+            args
+        })
+        .await
+        .unwrap_or_else(|error| panic!("{label}: {error:?}"));
+        assert!(calls.iter().any(|call| call == tool), "{label}: {calls:?}");
+    }
+}
+
+/// Only macOS drags between two elements. A browser answers as any other app does on this OS.
+#[cfg(unix)]
+#[tokio::test]
+async fn browser_page_drags_are_treated_as_any_apps() {
+    for (from, to) in [(5, 2), (2, 5)] {
+        let mut answers = Vec::new();
+        for bundle in ["com.google.Chrome", "com.apple.TextEdit"] {
+            let sent = browser_input(bundle, "whole", json!({}), AppMethod::Drag, |refs| {
+                json!({"fromEnd": {"elementRef": refs[from]}, "toEnd": {"elementRef": refs[to]}})
+            })
+            .await;
+            answers.push(
+                sent.map(|calls| calls.iter().any(|call| call == "drag"))
+                    .map_err(|error| (error.code(), error.message())),
+            );
+        }
+        assert_eq!(answers[0], answers[1], "{from} to {to}");
+    }
+}
+
+/// Every browser, and the apps browsers install for one site.
+#[cfg(unix)]
+#[tokio::test]
+async fn browsers_and_installed_web_apps_bind_and_take_page_clicks() {
+    for bundle in [
+        "com.microsoft.edgemac",
+        "com.apple.Safari",
+        "org.mozilla.firefox",
+        "com.apple.Safari.WebApp.ABC",
+        "com.kagi.kagimacOS.WebApp.1",
+        "com.google.Chrome.app.abcdefghijklmnop",
+        "com.microsoft.edgemac.app.abcdef",
+    ] {
+        let calls = browser_input(bundle, "whole", json!({}), AppMethod::Click, |refs| {
+            json!({"elementRef": refs[2]})
+        })
+        .await
+        .unwrap_or_else(|error| panic!("{bundle}: {error:?}"));
+        assert!(calls.iter().any(|call| call == "click"), "{bundle}: {calls:?}");
+    }
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn browser_web_selection_and_click_are_refused_before_driver() {
-    let web = "That element is web content in a browser; screen.app() does not drive pages.";
-    browser_refused(AppMethod::SelectText, json!("web"), web, "select_text").await;
-    browser_refused(AppMethod::Click, json!("web"), web, "click").await;
+async fn browser_keys_and_text_go_to_the_focused_page_field() {
+    for (method, tool, args) in [
+        (AppMethod::TypeText, "type_text", json!({"text": "a"})),
+        (AppMethod::PressKey, "press_key", json!({"key": "a"})),
+    ] {
+        let calls = browser_input("com.google.Chrome", "focus_web", json!({}), method, |_| args)
+            .await
+            .unwrap_or_else(|error| panic!("{tool}: {error:?}"));
+        assert!(calls.iter().any(|call| call == tool), "{calls:?}");
+    }
 }
+
+/// A read that is cut, filtered or out of order no longer keeps its elements from input.
 #[cfg(unix)]
 #[tokio::test]
-async fn browser_address_is_refused_before_driver() {
-    browser_refused(
-        AppMethod::Click,
-        json!("address"),
-        "That is the browser's address bar; screen.app() does not navigate pages.",
-        "click",
-    )
-    .await;
+async fn browser_partial_reads_allow_input() {
+    for (variant, observe) in [
+        ("degraded", json!({})),
+        ("incomplete", json!({})),
+        ("filtered", json!({"mode": "query", "query": {"name": "Find"}})),
+    ] {
+        let calls = browser_input("com.google.Chrome", variant, observe, AppMethod::Click, |refs| {
+            json!({"elementRef": refs[6]})
+        })
+        .await
+        .unwrap_or_else(|error| panic!("{variant}: {error:?}"));
+        assert!(calls.iter().any(|call| call == "click"), "{variant}: {calls:?}");
+    }
 }
+
 #[cfg(unix)]
 #[tokio::test]
-async fn browser_drag_web_endpoint_is_refused_before_driver() {
-    let web = "That element is web content in a browser; screen.app() does not drive pages.";
-    browser_refused(AppMethod::Drag, json!("drag"), web, "drag").await;
-    browser_refused(AppMethod::Drag, json!("drag_from"), web, "drag").await;
-}
-#[cfg(unix)]
-#[tokio::test]
-async fn browser_native_sheet_and_non_browser_are_allowed() {
-    for (bundle, index) in [("com.google.Chrome", 5), ("com.apple.TextEdit", 2)] {
-        let (engine, _dir, refs) = browser_fixture(bundle).await;
+async fn browser_groups_may_mix_page_and_native_elements() {
+    let (engine, dir, refs) = browser_fixture("com.google.Chrome").await;
+    let mut calls = Vec::new();
+    for (call_id, at) in [(11, 5), (12, 2)] {
+        let mut ctx = bound_ctx();
+        ctx.call_id = call_id;
+        calls.push((ctx, AppMethod::Click, json!({"elementRef": refs[at]})));
+    }
+    let refused = engine.preflight_batch(&calls).await;
+    assert!(refused.is_none(), "{refused:?}");
+    for (index, (ctx, method, mut args)) in calls.into_iter().enumerate() {
+        args["batch"] = json!({"index": index, "size": 2});
         engine
-            .call(
-                bound_ctx(),
-                AppMethod::Click,
-                json!({"elementRef":refs[index]}),
-            )
+            .call(ctx, method, args)
             .await
-            .expect("native input allowed");
+            .unwrap_or_else(|error| panic!("member {index}: {error:?}"));
     }
-}
-#[cfg(unix)]
-#[tokio::test]
-async fn browser_input_after_restart_requires_fresh_read() {
-    let (engine, dir, _) = browser_fixture("com.google.Chrome").await;
-    engine
-        .restart_driver
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let error = engine
-        .call(
-            startup_ctx_from(bound_ctx()),
-            AppMethod::PressKey,
-            json!({"key":"a"}),
-        )
-        .await
-        .expect_err("restart must retire browser read");
-    assert!(error.nothing_sent());
-    assert_eq!(error.code(), "browser_surface_required");
-    assert_eq!(
-        error.message(),
-        "GOAT could not tell whether this browser element is part of a web page. Observe a browser dialog again before acting on it."
-    );
-    assert_eq!(
-        error.next_step(),
-        Some(
-            "Use screen.tab() or screen.openTab({ url }) to navigate and interact with web pages over CDP."
-        )
-    );
-    let calls = std::fs::read_to_string(dir.path().join("browser-calls.jsonl")).unwrap();
-    assert!(
-        !calls
-            .lines()
-            .any(|line| serde_json::from_str::<Value>(line).unwrap()["tool"] == "press_key")
-    );
+    let log = std::fs::read_to_string(dir.path().join("browser-calls.jsonl")).unwrap();
+    let clicks = log
+        .lines()
+        .filter(|line| serde_json::from_str::<Value>(line).unwrap()["tool"] == "click")
+        .count();
+    assert_eq!(clicks, 2);
 }
 
+/// A page can move the focus after any key, so only an ordinary app's keys go out as one driver call.
 #[cfg(unix)]
 #[tokio::test]
-async fn browser_group_refuses_each_member_before_driver() {
-    let (engine, dir, refs) = browser_fixture("com.google.Chrome").await;
-    for (index, element) in [(0, &refs[5]), (1, &refs[2])] {
-        let error = engine
-            .call(
-                bound_ctx(),
-                AppMethod::Click,
-                json!({"elementRef":element,"batch":{"index":index,"size":2}}),
-            )
-            .await
-            .expect_err("group refused");
-        assert_eq!(error.code(), "browser_surface_required");
-        assert!(error.nothing_sent());
+async fn browser_keys_are_never_combined_into_one_call() {
+    for (bundle, combined) in [("com.google.Chrome", false), ("com.apple.TextEdit", true)] {
+        let (engine, _dir, _) = browser_fixture(bundle).await;
+        let calls: Vec<_> = [11, 12]
+            .into_iter()
+            .map(|call_id| {
+                let mut ctx = bound_ctx();
+                ctx.call_id = call_id;
+                (ctx, json!({"key": "a"}))
+            })
+            .collect();
+        let answer = engine.call_press_key_batch(&calls).await;
+        assert_eq!(answer.is_some(), combined, "{bundle}");
     }
-    let calls = std::fs::read_to_string(dir.path().join("browser-calls.jsonl")).unwrap();
-    assert!(
-        !calls
-            .lines()
-            .any(|line| serde_json::from_str::<Value>(line).unwrap()["tool"] == "click")
-    );
 }
 
 #[cfg(unix)]
@@ -203,7 +241,7 @@ async fn browser_hover_element_and_coordinates_are_refused() {
         .call(
             bound_ctx(),
             AppMethod::Hover,
-            json!({"elementRef":refs[5],"x":200,"y":200,"coordinate_space":"window_points"}),
+            json!({"elementRef":refs[5],"x":200,"y":200}),
         )
         .await
         .expect_err("mixed target refused");
@@ -214,126 +252,6 @@ async fn browser_hover_element_and_coordinates_are_refused() {
         !calls
             .lines()
             .any(|line| serde_json::from_str::<Value>(line).unwrap()["tool"] == "move_cursor")
-    );
-}
-
-#[cfg(unix)]
-async fn check_focused_surface(method: AppMethod, tool: &str, args: Value) {
-    let (engine, dir, _) =
-        browser_fixture_config("com.google.Chrome", "focus_web", json!({})).await;
-    let err = engine
-        .call(bound_ctx(), method, args.clone())
-        .await
-        .expect_err("web focus refused");
-    assert_eq!(
-        err.message(),
-        "That element is web content in a browser; screen.app() does not drive pages."
-    );
-    assert_eq!(err.code(), "browser_surface_required");
-    assert!(err.nothing_sent());
-    let calls = std::fs::read_to_string(dir.path().join("browser-calls.jsonl")).unwrap();
-    assert!(
-        !calls
-            .lines()
-            .any(|line| serde_json::from_str::<Value>(line).unwrap()["tool"] == tool)
-    );
-    let (engine, dir, _) =
-        browser_fixture_config("com.google.Chrome", "focus_native", json!({})).await;
-    engine
-        .call(bound_ctx(), method, args)
-        .await
-        .expect("native focus allowed");
-    let calls = std::fs::read_to_string(dir.path().join("browser-calls.jsonl")).unwrap();
-    assert!(
-        calls
-            .lines()
-            .any(|line| serde_json::from_str::<Value>(line).unwrap()["tool"] == tool)
-    );
-}
-#[cfg(unix)]
-#[tokio::test]
-async fn browser_focused_type_text_follows_surface() {
-    check_focused_surface(AppMethod::TypeText, "type_text", json!({"text":"a"})).await;
-}
-#[cfg(unix)]
-#[tokio::test]
-async fn browser_focused_press_key_follows_surface() {
-    check_focused_surface(AppMethod::PressKey, "press_key", json!({"key":"a"})).await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn browser_set_value_does_not_use_focus_fallback() {
-    let (engine, dir, _) =
-        browser_fixture_config("com.google.Chrome", "focus_native", json!({})).await;
-    let err = engine
-        .call(bound_ctx(), AppMethod::SetValue, json!({"value":"a"}))
-        .await
-        .expect_err("no target");
-    assert_eq!(err.code(), "browser_surface_required");
-    assert!(err.message().contains("could not tell"));
-    assert!(err.nothing_sent());
-    let calls = std::fs::read_to_string(dir.path().join("browser-calls.jsonl")).unwrap();
-    assert!(
-        !calls
-            .lines()
-            .any(|line| serde_json::from_str::<Value>(line).unwrap()["tool"] == "set_value")
-    );
-}
-
-#[cfg(unix)]
-async fn check_browser_unverified(variant: &str) {
-    let (engine, dir, refs) = browser_fixture_config("com.google.Chrome", variant, json!({})).await;
-    let err = engine
-        .call(bound_ctx(), AppMethod::Click, json!({"elementRef":refs[6]}))
-        .await
-        .expect_err("unverified");
-    assert_eq!(err.code(), "browser_surface_required", "{variant}");
-    assert!(err.message().contains("could not tell"), "{variant}");
-    assert!(err.nothing_sent());
-    let calls = std::fs::read_to_string(dir.path().join("browser-calls.jsonl")).unwrap();
-    assert!(
-        !calls
-            .lines()
-            .any(|line| serde_json::from_str::<Value>(line).unwrap()["tool"] == "click")
-    );
-}
-#[cfg(unix)]
-#[tokio::test]
-async fn browser_degraded_read_is_unverified() {
-    check_browser_unverified("degraded").await;
-}
-#[cfg(unix)]
-#[tokio::test]
-async fn browser_incomplete_ancestry_is_unverified() {
-    check_browser_unverified("incomplete").await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn browser_filtered_read_is_unverified() {
-    let (engine, dir, refs) = browser_fixture_config(
-        "com.google.Chrome",
-        "filtered",
-        json!({"mode":"query", "query":{"name":"Find"}}),
-    )
-    .await;
-    let err = engine
-        .call(bound_ctx(), AppMethod::Click, json!({"elementRef":refs[6]}))
-        .await
-        .expect_err("filtered ancestry unverified");
-    assert_eq!(err.code(), "browser_surface_required");
-    assert!(err.message().contains("could not tell"));
-    assert!(err.nothing_sent());
-    let calls = std::fs::read_to_string(dir.path().join("browser-calls.jsonl")).unwrap();
-    assert!(calls.lines().any(|line| {
-        let v = serde_json::from_str::<Value>(line).unwrap();
-        v["tool"] == "get_window_state" && v["args"]["query"].is_string()
-    }));
-    assert!(
-        !calls
-            .lines()
-            .any(|line| serde_json::from_str::<Value>(line).unwrap()["tool"] == "click")
     );
 }
 
@@ -371,114 +289,5 @@ async fn browser_diff_read_is_whole_and_allows_native_input() {
         !calls
             .lines()
             .any(|line| serde_json::from_str::<Value>(line).unwrap()["args"]["since"].is_string())
-    );
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn browser_native_sheet_in_degraded_read_is_allowed() {
-    let (engine, dir, refs) =
-        browser_fixture_config("com.google.Chrome", "degraded", json!({})).await;
-    engine
-        .call(bound_ctx(), AppMethod::Click, json!({"elementRef":refs[5]}))
-        .await
-        .expect("sheet remains a native boundary");
-    let calls = std::fs::read_to_string(dir.path().join("browser-calls.jsonl")).unwrap();
-    assert!(
-        calls
-            .lines()
-            .any(|line| serde_json::from_str::<Value>(line).unwrap()["tool"] == "click")
-    );
-}
-
-#[test]
-fn browser_key_is_excluded_from_desktop_browser_surface() {
-    use super::super::desktop::browser_surface;
-    assert!(browser_surface::is_excluded_browser_tool("browser_key"));
-    assert!(!browser_surface::guarded("browser_key"));
-    for tool in browser_surface::EXCLUDED_BROWSER_TOOLS {
-        assert!(
-            browser_surface::is_excluded_browser_tool(tool),
-            "{tool} must be classified as excluded"
-        );
-        assert!(
-            !browser_surface::guarded(tool),
-            "{tool} must not be treated as a desktop app input method"
-        );
-    }
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn browser_group_refusal_reports_exact_web_reason_and_allows_verified_native_batch() {
-    let (engine, dir, refs) = browser_fixture("com.google.Chrome").await;
-
-    // 1. Direct grouped call targeting web content reports exact Web reason (not generic Unverified).
-    let web_err = engine
-        .call(
-            bound_ctx(),
-            AppMethod::Click,
-            json!({"elementRef": refs[2], "batch": {"index": 0, "size": 2}}),
-        )
-        .await
-        .expect_err("web content in group refused");
-    assert_eq!(web_err.code(), "browser_surface_required");
-    assert_eq!(
-        web_err.message(),
-        "That element is web content in a browser; screen.app() does not drive pages."
-    );
-
-    // 2. preflight_batch inspecting ALL members rejects mixed [native, web] pinpointing index 1 with exact Web reason.
-    let mut c1 = bound_ctx();
-    c1.call_id = 11;
-    let mut c2 = bound_ctx();
-    c2.call_id = 12;
-    let mixed = engine
-        .preflight_batch(&[
-            (c1.clone(), AppMethod::Click, json!({"elementRef": refs[5]})),
-            (c2.clone(), AppMethod::Click, json!({"elementRef": refs[2]})),
-        ])
-        .await
-        .expect("mixed native+web batch must be refused");
-    assert_eq!(mixed[0].1.code(), "not_run");
-    assert_eq!(mixed[1].1.code(), "browser_surface_required");
-    assert_eq!(
-        mixed[1].1.message(),
-        "That element is web content in a browser; screen.app() does not drive pages."
-    );
-
-    // 3. preflight_batch allows a batch whose EVERY member is a verified native browser sheet element.
-    let mut n1 = bound_ctx();
-    n1.call_id = 21;
-    let mut n2 = bound_ctx();
-    n2.call_id = 22;
-    let native_ok = engine
-        .preflight_batch(&[
-            (n1.clone(), AppMethod::Click, json!({"elementRef": refs[5]})),
-            (
-                n2.clone(),
-                AppMethod::TypeText,
-                json!({"elementRef": refs[5], "text": "ok"}),
-            ),
-        ])
-        .await;
-    assert!(
-        native_ok.is_none(),
-        "verified native browser dialog batch must pass preflight_batch: {native_ok:?}"
-    );
-    // And executing the preflighted native member in the batch succeeds.
-    engine
-        .call(
-            n1,
-            AppMethod::Click,
-            json!({"elementRef": refs[5], "batch": {"index": 0, "size": 2}}),
-        )
-        .await
-        .expect("preflighted native sheet batch member executes cleanly");
-    let calls = std::fs::read_to_string(dir.path().join("browser-calls.jsonl")).unwrap();
-    assert!(
-        calls
-            .lines()
-            .any(|line| serde_json::from_str::<Value>(line).unwrap()["tool"] == "click")
     );
 }

@@ -406,6 +406,15 @@ impl McpSurface {
                     false,
                 ));
             }
+            // It is a caller only as the thread whose turn it names.
+            if client.is_aside_connection() {
+                return Err(SurfaceError::new(
+                    ErrorCode::Unauthenticated,
+                    "thread_credential_required",
+                    "Aside's connection to GOAT acts only for a running GOAT turn.",
+                    false,
+                ));
+            }
             return Ok(Caller {
                 thread_id: ThreadId::from(format!("client:{}", client.token_id)),
                 run_id: goat2_contracts::RunId::from("client:none"),

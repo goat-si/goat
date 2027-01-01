@@ -56,6 +56,10 @@
   var win = el.ownerDocument && el.ownerDocument.defaultView;
   var ctor = tag === "INPUT" ? ((win && win.HTMLInputElement) || HTMLInputElement) : ((win && win.HTMLTextAreaElement) || HTMLTextAreaElement);
   var prev = el.value;
+  // The "took" step of replace_field.js reads the field back and compares.
+  var last = globalThis.__goat2_replace_pin__;
+  if (last && last.letGo) last.letGo();
+  globalThis.__goat2_replace_pin__ = { key: args.key, field: el, before: prev };
   Object.getOwnPropertyDescriptor(ctor.prototype, "value").set.call(el, text);
   if (el._valueTracker && typeof el._valueTracker.setValue === "function") el._valueTracker.setValue(prev);
   el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));

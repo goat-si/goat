@@ -63,6 +63,12 @@ impl WsHost for Host {
             .mesh
             .with_pen_links(|links| links.map(|links| links.aggregate_relay_counters()))
     }
+    fn mcp_url(&self) -> Option<String> {
+        self.inner.mcp.mcp_url().get().cloned()
+    }
+    fn client_tokens(&self) -> Option<&crate::auth::ClientTokenStore> {
+        Some(self.inner.secrets.client_tokens())
+    }
     fn storage_measure_dir(&self) -> Option<PathBuf> {
         Some(self.inner.opts.data_dir.clone())
     }

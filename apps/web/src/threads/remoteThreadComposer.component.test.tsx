@@ -6,6 +6,9 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { resetNewThreadWorkspace, setRemoteNewThreadOptions, targetNewThreadMachine } from "../surfaces.ts";
+import { setComposerDraftText, composerDraftKeyForThread, getComposerDraft } from "../composer/composerDraftStore.ts";
+import { readNewThreadDraft, setNewThreadWorkspace } from "../newThreadDraft.ts";
+import { newChatStarter } from "../mux/newChatTerminal.ts";
 import { selectCodexModel } from "../test/testSelectModel.ts";
 
 vi.mock("@legendapp/list/react", () => ({
@@ -223,7 +226,7 @@ it("a remote thread's attach button uploads the file to this machine as a draft 
   }
 });
 
-it("starting a new thread on a remote machine uploads draft attachments and sends start_thread with machine and attachments (including attachments-only)", async () => {
+it.each([false, true])("starts with only remote attachments and retires sent files (branch changed before acceptance: %s)", async (changeBranch) => {
   vi.stubGlobal("XMLHttpRequest", AcceptingXhr);
   try {
     const transport = new ScriptedTransport();
@@ -233,10 +236,11 @@ it("starting a new thread on a remote machine uploads draft attachments and send
     const host = document.createElement("div");
     document.body.appendChild(host);
     const root = createRoot(host);
+    const opened = vi.fn();
     cleanup = () => { act(() => { targetNewThreadMachine(null); port.dispose(); root.unmount(); }); host.remove(); client.close(); };
     act(() => root.render(
       <HostProvider value={{ client, desktop: false, build: null, now: () => new Date("2026-12-04T00:01:00Z") }}>
-        <ProvidersProvider port={port}><ThreadColumn card={null} onStarted={vi.fn()} /></ProvidersProvider>
+        <ProvidersProvider port={port}><ThreadColumn card={null} onStarted={opened} /></ProvidersProvider>
       </HostProvider>,
     ));
     const providersSub = transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_providers" }> => f.type === "subscribe_providers");
@@ -252,6 +256,18 @@ it("starting a new thread on a remote machine uploads draft attachments and send
       });
     }
     selectCodexModel(host);
+    const key = composerDraftKeyForThread(null);
+    let terminal: Promise<string | null> | undefined;
+    await act(async () => {
+      terminal = newChatStarter()?.();
+      const frame = transport.sent.find(f => f.type === "start_thread")!;
+      setComposerDraftText(key, "changed before acceptance");
+      transport.emit({ type: "command_result", reqId: frame.reqId, ok: true, value: { threadId: "terminal" } });
+    });
+    await expect(terminal).resolves.toBeNull();
+    expect(opened).not.toHaveBeenCalled();
+    expect(getComposerDraft(key).text).toBe("changed before acceptance");
+    act(() => setComposerDraftText(key, ""));
     const fileInput = host.querySelector<HTMLInputElement>('[data-composer-attach="true"] input[type="file"]');
     expect(fileInput).not.toBeNull();
     const file = new File(["%PDF-1.7 first-turn"], "FirstTurn.pdf", { type: "application/pdf" });
@@ -271,15 +287,38 @@ it("starting a new thread on a remote machine uploads draft attachments and send
     const textbox = host.querySelector<HTMLElement>('[data-testid="composer-editor"]')!;
     const startFrame = await vi.waitFor(async () => {
       await act(async () => { textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
-      const frame = transport.sent.find((f): f is Extract<ClientFrame, { type: "start_thread" }> => f.type === "start_thread");
+      const frame = transport.sent.find((f): f is Extract<ClientFrame, { type: "start_thread" }> => f.type === "start_thread" && Boolean(f.attachments?.length));
       if (!frame) throw new Error("start_thread not sent yet");
       return frame;
     });
     expect(startFrame.machine).toEqual(MACHINE);
     expect(startFrame.text).toBe("");
     expect(startFrame.attachments).toEqual([{ type: "file", id: "att_start1", name: "FirstTurn.pdf", mimeType: "application/pdf", sizeBytes: file.size }]);
+    expect(host.textContent).toContain("FirstTurn.pdf");
+    if (changeBranch) act(() => setNewThreadWorkspace({ branch: "next" }));
+    vi.useFakeTimers();
+    await act(async () => transport.emit({ type: "command_result", reqId: startFrame.reqId, ok: true, value: { threadId: "accepted" } }));
+    const status = () => host.querySelector('[data-composer-lane][role="status"]')?.textContent;
+    expect(host.textContent).not.toContain("FirstTurn.pdf");
+    if (changeBranch) {
+      expect(readNewThreadDraft().workspace.branch).toBe("next");
+      expect(status()).toBeUndefined();
+    } else expect(status()).toContain(MACHINE.name);
+    expect(toastAdd).not.toHaveBeenCalledWith(expect.objectContaining({ type: "success" }));
+    act(() => setComposerDraftText(key, "next draft"));
+    expect(status()).toBeUndefined();
+    const sub = transport.sent.find(f => f.type === "subscribe_cards")!;
+    await act(async () => {
+      transport.emit({ type: "card_changed", subId: sub.subId, card: { ...remoteCard(), id: "accepted" } });
+      await vi.advanceTimersByTimeAsync(8000);
+    });
+    expect(status()).toBeUndefined();
+    expect(getComposerDraft(key).text).toBe("next draft");
+    expect(opened).not.toHaveBeenCalled();
+    act(() => setComposerDraftText(key, ""));
     expect(toastAdd).not.toHaveBeenCalledWith(expect.objectContaining({ type: "error" }));
   } finally {
+    vi.useRealTimers();
     targetNewThreadMachine(null);
     vi.unstubAllGlobals();
     AcceptingXhr.posted = [];

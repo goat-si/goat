@@ -8,9 +8,7 @@ use super::rig::{Rig, eventually, report};
 
 #[tokio::test]
 async fn a_steer_stays_in_its_turn_and_the_next_turn_has_an_id_of_its_own() {
-    let rig = Rig::new().await;
-    let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
-    rig.share(Some("true")).await;
+    let (rig, token) = Rig::shared().await;
     let thread = rig.start("aside", "steer").await;
     let id = rig.goat_turn(&thread);
     rig.say(&thread, "also this", InputMode::Steer).await;
@@ -19,8 +17,7 @@ async fn a_steer_stays_in_its_turn_and_the_next_turn_has_an_id_of_its_own() {
     })
     .await;
     assert_eq!(rig.goat_turn(&thread), id);
-    let ok = rig.call_in(&token, &id, "queue.list", json!({})).await;
-    assert_eq!(ok["status"], "ok", "{ok}");
+    rig.ok_in(&token, &id, "queue.list", json!({})).await;
 
     let thread = rig.start("aside", "again").await;
     let id = rig.goat_turn(&thread);
@@ -31,15 +28,12 @@ async fn a_steer_stays_in_its_turn_and_the_next_turn_has_an_id_of_its_own() {
     assert_ne!(next, id);
     rig.is_no_turn(&token, json!(id), "the id of the turn before")
         .await;
-    let ok = rig.call_in(&token, &next, "queue.list", json!({})).await;
-    assert_eq!(ok["status"], "ok", "{ok}");
+    rig.ok_in(&token, &next, "queue.list", json!({})).await;
 }
 
 #[tokio::test]
 async fn a_wrong_id_runs_nothing_even_when_one_turn_runs() {
-    let rig = Rig::new().await;
-    let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
-    rig.share(Some("true")).await;
+    let (rig, token) = Rig::shared().await;
     let worker = rig.worker("only").await;
     let id = rig.goat_turn(&worker);
     for wrong in [
@@ -75,9 +69,7 @@ async fn a_wrong_id_runs_nothing_even_when_one_turn_runs() {
 
 #[tokio::test]
 async fn after_a_restart_an_old_id_runs_nothing_and_the_connection_still_works() {
-    let rig = Rig::new().await;
-    let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
-    rig.share(Some("true")).await;
+    let (rig, token) = Rig::shared().await;
     let thread = rig.start("aside", "before").await;
     let id = rig.goat_turn(&thread);
     let session = rig.connect(&token, "aside-browser").await.expect("an id");
@@ -158,20 +150,49 @@ async fn a_write_that_names_no_turn_is_told_so_while_an_aside_turn_runs() {
 /// The id is gone before the call is checked, keyed, logged or shown to the person.
 #[tokio::test]
 async fn the_id_is_not_in_keys_or_approval_cards() {
-    let rig = Rig::new().await;
-    let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
-    rig.share(Some("true")).await;
+    let (rig, token) = Rig::shared().await;
     let thread = rig.start("aside", "keys").await;
     let id = rig.goat_turn(&thread);
-    let task = json!({ "task": "look", "clientRequestId": "same",
+    let task = json!({ "task": format!("look, {id}"), "clientRequestId": "same",
         "target": { "providerInstanceId": "codex", "model": "test-model" } });
-    let first = rig.call_in(&token, &id, "task.create", task.clone()).await;
-    assert_eq!(first["status"], "ok", "{first}");
+    let first = rig.ok_in(&token, &id, "task.create", task.clone()).await;
+    let page = json!({ "kind": "markdown", "title": "t", "text": id, "clientRequestId": "page" });
+    for (path, args) in [
+        (
+            "thread.launch",
+            json!({ "title": id, "message": id, "clientRequestId": "launch" }),
+        ),
+        ("artifact.create", page),
+        ("thread.read", json!({ "threadId": id })),
+        ("nothing.here", json!({ "a": [{ &id: id }] })),
+    ] {
+        let call = json!({ "path": path, "args": args, "goatTurn": id });
+        let answer = rig.tool(&token, "goat_call", call, &[]).await;
+        assert!(!answer.value.to_string().contains(&id), "{}", answer.value);
+        assert!(answer.notes[0].contains("replaced by a turnref-"), "{path}");
+    }
+    // A key made from the id is one key in this turn and another one in the next.
+    let to = rig.start("codex", "to").await;
+    let send = async |id: &str, key: &str| {
+        let send = json!({ "threadId": to, "text": "the same", "clientRequestId": key });
+        let sent = rig.ok_in(&token, id, "thread.send", send).await;
+        sent["value"]["inputId"].as_str().expect("sent").to_owned()
+    };
+    let digits = id.trim_start_matches("goat-turn-");
+    let (key, bare) = (format!("{id}-1"), format!("{digits}-2"));
+    let (sent, sent_bare) = (send(&id, &key).await, send(&id, &bare).await);
+    assert_eq!(send(&id, &key).await, sent);
     rig.finish(&thread).await;
     rig.say(&thread, "next", InputMode::Followup).await;
     rig.runs(&thread).await;
     // Another id, the same thread, key and arguments: the same call.
     let next = rig.goat_turn(&thread);
+    assert_ne!(send(&next, &format!("{next}-1")).await, sent);
+    // The same key again in the next turn, with the prefix and without it.
+    assert_eq!(
+        (send(&next, &key).await, send(&next, &bare).await),
+        (sent, sent_bare)
+    );
     let again = rig.call_in(&token, &next, "task.create", task).await;
     assert_eq!(
         again["value"]["childThreadId"], first["value"]["childThreadId"],
@@ -200,9 +221,7 @@ async fn the_id_is_not_in_keys_or_approval_cards() {
 #[tokio::test]
 async fn a_finished_child_wakes_its_aside_parent() {
     for parent_engine in ["aside", "codex"] {
-        let rig = Rig::new().await;
-        let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
-        rig.share(Some("true")).await;
+        let (rig, token) = Rig::shared().await;
         let parent = rig.start(parent_engine, "parent").await;
         let task = json!({ "task": "look", "clientRequestId": "child",
             "target": { "providerInstanceId": "codex", "model": "test-model" } });

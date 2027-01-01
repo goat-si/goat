@@ -123,6 +123,14 @@ pub(super) fn classify(url: &str) -> Option<HumanOnlyPage> {
     }
 }
 
+/// Modal status withholds the page URL. The browser can still apply the same rules locally.
+pub(crate) fn dialog_page_refusal(url: &str) -> Option<&'static str> {
+    if super::agent_url::is_tier_a(url) {
+        return Some("restricted_url");
+    }
+    classify(url).map(HumanOnlyPage::code)
+}
+
 /// A private, link-local or unique-local address: a server on the person's own network.
 fn is_own_network(url: &Url) -> bool {
     match url.host() {

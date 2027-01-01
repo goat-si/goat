@@ -9,7 +9,7 @@ import { cancelRelayRequest, deadlineClock, settleRelayRequest, type AgentTabRef
 import { titleWithoutAddress } from "./AutomationPersonTabs.ts";
 import { runtimeTabIdFor } from "./AutomationPortsContract.ts";
 import { installAgentBrowserPolicy, resetAgentBrowserPolicyFloor } from "./browserPolicy.ts";
-import { echoPage, flush, harness, id, OTHER, state, THREAD } from "./testing/automationPorts.test.harness.ts";
+import { echoPage, flush, harness, id, openTab, OTHER, state, THREAD } from "./testing/automationPorts.test.harness.ts";
 
 const PERSISTENT = "persist:goat2-browser";
 const PAGE = "https://shop.example/cart?token=abc";
@@ -103,6 +103,51 @@ test("S8: re-checks human control, close, cancel, and navigation that happen whi
     assert.equal(h.ports.isAgentTab(rt), false, name);
     settleRelayRequest(id(1));
   }
+});
+
+test("claiming an agent tab respects local and remote control and reclaims only after release", async (t) => {
+  const { h, port, open } = person();
+  t.after(() => h.ports.destroy());
+  const { ref, runtime } = await openTab(h, port);
+  const navigate = (seq: number) => ask(port, seq, { op: "navigate", tabRef: ref, url: "https://example.com/next" });
+  const page = h.tabs.get(runtime)!;
+  h.set(runtime, { ...page, controller: "human" });
+  assert.equal(reasonOf(await claim(port, 2, runtime)), "user_in_control");
+  h.set(runtime, { ...page, controller: "none" });
+  assert.equal(reasonOf(await ask(port, 3, { op: "status", tabRef: ref })), "not_in_control");
+  assert.equal(reasonOf(await claim(port, 4, runtime, { expectedOrigin: "https://other.example/" })), "stale_tab_mention");
+  assert.equal(reasonOf(await ask(port, 5, { op: "status", tabRef: ref })), "not_in_control");
+  assert.deepEqual(refOf(await claim(port, 6, runtime)), ref);
+  assert.equal((await ask(port, 7, { op: "status", tabRef: ref })).kind, "ok");
+  assert.equal(reasonOf(await navigate(8)), "stale_generation");
+  h.setSources(echoPage("example"));
+  assert.equal((await ask(port, 9, { op: "observe", tabRef: ref })).kind, "ok");
+  const taken = await port.humanTakeControl?.(ref);
+  assert.ok(taken && !("kind" in taken));
+  assert.equal(reasonOf(await claim(port, 10, runtime)), "user_in_control");
+
+  assert.equal((await ask(port, 11, { op: "human_release_control", tabRef: ref })).kind, "ok");
+  assert.deepEqual(refOf(await claim(port, 12, runtime)), ref);
+  assert.equal(reasonOf(await navigate(13)), "stale_generation");
+  await ask(port, 14, { op: "click", tabRef: ref, target: { kind: "selector", selector: "role=heading" } });
+  assert.equal(reasonOf(await navigate(15)), "stale_generation");
+  assert.equal((await ask(port, 16, { op: "observe", tabRef: ref, internal: true })).kind, "ok");
+  assert.equal(reasonOf(await navigate(17)), "stale_generation");
+  assert.equal((await ask(port, 18, { op: "observe", tabRef: ref })).kind, "ok");
+  assert.equal((await navigate(19)).kind, "ok");
+
+  const mentioned = open("mine", { controller: "human" });
+  assert.equal(reasonOf(await claim(port, 20, mentioned, { mentionId: "tab_1" })), "user_in_control");
+  assert.equal(h.ports.isAgentTab(mentioned), false);
+
+  const waking = open("waking");
+  port.subscribe((event) => {
+    if (event.kind === "state" && event.ref.tabId === waking && event.reset === "opened") {
+      h.set(waking, { ...h.tabs.get(waking)!, controller: "human" });
+    }
+  });
+  assert.equal(reasonOf(await claim(port, 21, waking)), "user_in_control");
+  assert.equal(h.ports.isAgentTab(waking), false);
 });
 
 test("S9-S12: agent never closes person tab, secret fence survives release, pre-claim popups stay private, held inputs release", async () => {

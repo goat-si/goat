@@ -19,8 +19,8 @@ export type FieldValueMatch = (expectedValue: string) => Promise<{ readonly matc
 
 export interface AutomationCollabGuards {
   markNeedsFreshObserve(runtimeTabId: string): void;
-  /** An `unseen` look was for GOAT itself. */
-  markObserved(runtimeTabId: string, elements?: ReadonlyArray<FieldBaselineElement>, look?: { readonly unseen?: boolean }): void;
+  /** An `unseen` or `internal` look was for GOAT itself. */
+  markObserved(runtimeTabId: string, elements?: ReadonlyArray<FieldBaselineElement>, look?: boolean | { readonly unseen?: boolean; readonly internal?: boolean }): void;
   noteHumanEpisode(runtimeTabId: string): void;
   /** The agent's write to a field landed: `value` is what it holds now, `null` when unknown (typed text appends). */
   noteAgentFieldWrite(runtimeTabId: string, backendNodeId: number, value: string | null): void;
@@ -71,7 +71,7 @@ export function createAutomationCollabGuards(): AutomationCollabGuards {
       freshObserveRequired.add(runtimeTabId);
     },
     markObserved(runtimeTabId, elements, look) {
-      if (look?.unseen === true) return;
+      if (look === true || (typeof look === "object" && (look?.unseen === true || look?.internal === true))) return;
       freshObserveRequired.delete(runtimeTabId);
       unknownEffects.delete(runtimeTabId);
       if (!elements) return;

@@ -15,7 +15,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -36,6 +36,7 @@ use super::live_control::LiveControlTable;
 use super::relay::{TabOwner, TabPort, TabSend};
 use crate::direct_cdp::ops_live::cast::CastFeed;
 
+mod attached;
 mod control_api;
 mod follow_cast;
 mod frame_cap;
@@ -328,6 +329,7 @@ impl Drop for OwnerWatcherGuard {
 /// Host-wide hub streaming live browser frames to the owner's subscribed UI / phone / peer viewers.
 pub struct BrowserLiveFramesHub {
     port: Arc<dyn BrowserLiveFramePort>,
+    attached: OnceLock<attached::AttachedTabs>,
     signal: Arc<LiveStateSignal>,
     next_viewer_id: AtomicU64,
     next_frame_seq: AtomicU64,
@@ -355,6 +357,7 @@ impl BrowserLiveFramesHub {
         port.register_state_signal(Arc::clone(&signal));
         Arc::new(Self {
             port,
+            attached: OnceLock::new(),
             signal,
             next_viewer_id: AtomicU64::new(1),
             next_frame_seq: AtomicU64::new(1),
@@ -662,6 +665,8 @@ impl Drop for BrowserLiveFramesRx {
     }
 }
 
+#[cfg(test)]
+mod attached_tests;
 #[cfg(test)]
 mod frame_cap_tests;
 #[cfg(test)]

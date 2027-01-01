@@ -18,6 +18,7 @@ import { AccountPolicyRows } from "./AccountPolicyRows.tsx";
 import { AccountLogoutConfirm } from "./AccountLogoutConfirm.tsx";
 import { AccountSection } from "./AccountSection.tsx";
 import { AddAccountModal } from "./AddAccountModal.tsx";
+import { AsideGoatToolsSection } from "./AsideGoatToolsSection.tsx";
 import type { ProviderOrderState } from "./providerOrder.ts";
 import { CodeModeSection } from "./CodeModeSection.tsx";
 import { CodexHooksSection } from "./CodexHooksSection.tsx";
@@ -273,8 +274,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
       </div>
       <ErrorLine error={act.error} />
       <Banner e={e} />
-      {readyNote(e) ? <div data-provider-note="" style={{ marginTop: 10, ...text(13, MUTED) }}>{readyNote(e)}</div> : null}
-      {warningNote(e) ? <div data-provider-warning-note="" role="status" style={{ marginTop: 10, ...text(13, MUTED) }}>{warningNote(e)}</div> : null}
+      <ProviderNotes e={e} />
       {state.need === "repair" && !state.busy ? <RepairCard e={e} onReinstall={e.setup?.canInstall ? install : null} busy={act.busy === "install"} /> : null}
       {state.need === "install" && !state.busy && e.enabled ? <InstallCard e={e} onInstall={e.setup?.canInstall ? install : null} busy={act.busy === "install"} /> : null}
       {e.install && (INSTALLING.has(e.install.phase) || e.install.phase === "failed") ? <InstallProgress e={e} onCancel={cancelInstall} onRetry={install} /> : null}
@@ -393,5 +393,16 @@ function CloudSection({ cloud }: { cloud: string }) {
         <Toggle on={false} disabled label={tr("providers.detail.toggleAria", { name: c.label })} title={tr("providers.cloud.later")} />
       </div>
     </Section>
+  );
+}
+
+/** What the host says about this provider, and what keeps GOAT's tools from Aside's agent. */
+function ProviderNotes({ e }: { e: ServerProviderEntry }) {
+  return (
+    <>
+      {readyNote(e) ? <div data-provider-note="" style={{ marginTop: 10, ...text(13, MUTED) }}>{readyNote(e)}</div> : null}
+      {warningNote(e) ? <div data-provider-warning-note="" role="status" style={{ marginTop: 10, ...text(13, MUTED) }}>{warningNote(e)}</div> : null}
+      {e.driver === "aside" && e.enabled && e.probe.installed ? <AsideGoatToolsSection instanceId={e.instanceId} config={e.config ?? []} /> : null}
+    </>
   );
 }

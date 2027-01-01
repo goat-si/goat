@@ -262,6 +262,42 @@ async fn app_fill_secret_and_fill_login_never_leak_canary_and_refund_on_pre_type
     assert!(refused.nothing_sent());
     assert!(!format!("{refused:?}").contains(CANARY_SECRET));
 
+    // 1b) A browser, a web app or an unknown program never gets a saved secret, whatever the target. Both refs
+    // below are filled later, so neither refusal spends one.
+    let fills = std::fs::read_to_string(&captured_file).unwrap();
+    for app in [
+        "com.google.Chrome",
+        "com.apple.Safari.WebApp.ABC",
+        "/opt/google/chrome/chrome",
+        "at.studio.AsideBrowser",
+        "pid 42",
+        "Some Name",
+    ] {
+        let real = {
+            let mut inner = engine.inner.lock().await;
+            let bound = inner.bound.values_mut().next().unwrap();
+            let real = (bound.app_id.clone(), bound.bundle_id.clone());
+            bound.app_id = app.into();
+            bound.bundle_id = app.contains(['.', '/']).then(|| app.into());
+            real
+        };
+        for (method, secret_ref) in [
+            (AppMethod::FillSecret, &plain_ref),
+            (AppMethod::FillLogin, &login_ok_ref),
+        ] {
+            let error = engine
+                .call(fill_ctx.clone(), method, json!({"secretRef": secret_ref.as_str()}))
+                .await
+                .expect_err("no saved secret here");
+            assert_eq!(error.code(), "unsupported", "{app}");
+            assert!(error.nothing_sent());
+        }
+        let mut inner = engine.inner.lock().await;
+        let bound = inner.bound.values_mut().next().unwrap();
+        (bound.app_id, bound.bundle_id) = real;
+    }
+    assert_eq!(std::fs::read_to_string(&captured_file).unwrap(), fills, "nothing was typed");
+
     // 2) Second call with the refunded SecretRef MUST succeed, verify host_authority, and spend the ref.
     let ok = engine
         .call(

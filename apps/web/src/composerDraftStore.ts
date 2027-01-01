@@ -160,7 +160,7 @@ const store = create<Goat2DraftStoreState>()((set, get) => ({
       ...(options.branch !== undefined ? { branch: options.branch } : {}),
       ...(options.worktreePath !== undefined ? { worktreePath: options.worktreePath } : {}),
       ...(options.startFromOrigin !== undefined ? { startFromOrigin: options.startFromOrigin } : {}),
-    });
+    }, options.environmentSelection === "auto" ? "auto" : "manual");
   },
   reviewCommentsByThreadKey: {},
   previewAnnotationsByThreadKey: {},

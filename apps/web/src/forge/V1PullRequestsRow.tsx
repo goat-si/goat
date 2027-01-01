@@ -1,12 +1,13 @@
 // PR row and loading skeleton for GOAT 2's full-screen Pull Requests route (`V1PullRequestsScreen`).
 import { useState } from "react";
 import type { PullRequestCheck, PullRequestChecksState } from "@goat2/contracts-rs";
-import { ArrowUpRightIcon, LinkIcon } from "../components/solar";
+import { ArrowUpRightIcon, CheckIcon, LinkIcon } from "../components/solar";
 import { MiddleTruncate } from "../components/ui/middle-truncate";
 import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover";
 import { toastManager } from "../components/ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
+import { announce } from "../lib/announce";
 import { cn } from "../lib/utils";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { safeHttpUrl } from "../safeHttpUrl.ts";
@@ -181,17 +182,6 @@ export function V1PullRequestsRow({
   const compactLabels = density === "compact" && labels.length > 0;
   const safeUrl = safeHttpUrl(summary.url);
   const authorDisplay = summary.author?.name?.trim() || (summary.author ? `@${summary.author.login}` : null);
-  const { copyToClipboard: copyLink } = useCopyToClipboard<string>({
-    target: "pull request link",
-    onCopy: (label) => toastManager.add({ type: "success", title: webT("pullRequest.referenceCopied", { label }) }),
-    onError: (error, label) =>
-      toastManager.add({
-        type: "error",
-        title: webT("pullRequest.referenceCopyFailed", { label }),
-        description: error.message,
-      }),
-  });
-
   return (
     <div
       data-pulls-row={entry.key}
@@ -327,25 +317,7 @@ export function V1PullRequestsRow({
           // toggle is instant. Not `invisible`, which would take the buttons out of keyboard focus.
           className="pointer-events-none absolute top-1.5 right-2 z-10 flex items-center gap-0.5 rounded-lg border border-border bg-popover p-0.5 opacity-0 shadow-xs group-hover/pr-row:pointer-events-auto group-hover/pr-row:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100"
         >
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  data-pulls-row-copy-link=""
-                  aria-label={webT("pulls.copyLinkAria", { number: summary.number })}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    copyLink(safeUrl, webT("pullRequest.referenceLink"));
-                  }}
-                  className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
-                />
-              }
-            >
-              <LinkIcon aria-hidden className="size-3.5" />
-            </TooltipTrigger>
-            <TooltipPopup>{webT("pullRequest.copyLink")}</TooltipPopup>
-          </Tooltip>
+          <CopyPullRequestLink key={safeUrl} url={safeUrl} number={summary.number} />
           <Tooltip>
             <TooltipTrigger
               render={
@@ -365,5 +337,47 @@ export function V1PullRequestsRow({
         </div>
       ) : null}
     </div>
+  );
+}
+
+function CopyPullRequestLink({ url, number }: { url: string; number: number }) {
+  const webT = useWebT();
+  const label = webT("pullRequest.referenceLink");
+  const copiedLabel = webT("pullRequest.referenceCopied", { label });
+  const { copyToClipboard: copyLink, isCopied } = useCopyToClipboard<HTMLButtonElement>({
+    target: "pull request link",
+    latestOnly: true,
+    onCopy: (button) => {
+      if (button.isConnected) announce(copiedLabel);
+      else toastManager.add({ type: "success", title: copiedLabel });
+    },
+    onError: (error) =>
+      toastManager.add({
+        type: "error",
+        title: webT("pullRequest.referenceCopyFailed", { label }),
+        description: error.message,
+      }),
+  });
+
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            data-pulls-row-copy-link=""
+            aria-label={isCopied ? copiedLabel : webT("pulls.copyLinkAria", { number })}
+            onClick={(event) => {
+              event.stopPropagation();
+              copyLink(url, event.currentTarget);
+            }}
+            className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
+          />
+        }
+      >
+        {isCopied ? <CheckIcon aria-hidden className="size-3.5" /> : <LinkIcon aria-hidden className="size-3.5" />}
+      </TooltipTrigger>
+      <TooltipPopup>{isCopied ? copiedLabel : webT("pullRequest.copyLink")}</TooltipPopup>
+    </Tooltip>
   );
 }

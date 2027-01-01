@@ -232,12 +232,14 @@ export async function readTextFromClipboard(target = "text"): Promise<string> {
 export function useCopyToClipboard<TContext = void>({
   timeout = 2000,
   target = "text",
+  latestOnly = false,
   onCopy,
   onError,
   extraFlavors,
 }: {
   timeout?: number;
   target?: string;
+  latestOnly?: boolean;
   onCopy?: (ctx: TContext) => void;
   onError?: (error: Error, ctx: TContext) => void;
   extraFlavors?: Readonly<Record<string, string>>;
@@ -253,10 +255,12 @@ export function useCopyToClipboard<TContext = void>({
 } {
   const [isCopied, setIsCopied] = React.useState(false);
   const timeoutIdRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latest = React.useRef(0);
   const settleCopy = (write: Promise<boolean>, ctx: TContext): void => {
+    const attempt = ++latest.current;
     void write.then(
       (didCopy) => {
-        if (!didCopy) return;
+        if (!didCopy || (latestOnly && latest.current !== attempt)) return;
         if (timeoutIdRef.current) {
           clearTimeout(timeoutIdRef.current);
         }
@@ -272,6 +276,7 @@ export function useCopyToClipboard<TContext = void>({
         }
       },
       (error) => {
+        if (latestOnly && latest.current === attempt) setIsCopied(false);
         console.error(error);
         onError?.(error, ctx);
       },

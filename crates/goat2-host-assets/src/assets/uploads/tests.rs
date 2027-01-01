@@ -50,12 +50,37 @@ fn fixture() -> (
     (dir, uploads, thread, ThreadId::from("caller"))
 }
 
-fn request() -> AttachmentUploadRequest {
+fn sized(size_bytes: u64) -> AttachmentUploadRequest {
     AttachmentUploadRequest::File {
         name: "x.txt".into(),
         mime_type: "text/plain".into(),
-        size_bytes: 3,
+        size_bytes,
     }
+}
+
+fn request() -> AttachmentUploadRequest {
+    sized(3)
+}
+
+async fn put(
+    service: &Arc<AttachmentUploads>,
+    url: &AttachmentUploadUrl,
+    body: &str,
+) -> Result<ChatAttachment, UploadError> {
+    let token = url.relative_url.rsplit('/').next().unwrap().to_owned();
+    let (service, body) = (service.clone(), body.to_owned());
+    service.put(token, None, body.into()).await
+}
+
+/// A person may send any file.
+#[tokio::test]
+async fn an_agents_file_with_a_turn_id_is_not_stored() {
+    let (_dir, service, thread, caller) = fixture();
+    let id = goat2_engine_api::goat_turn::new_goat_turn();
+    let agent = (service.create_for_caller(&thread, &caller, "a", sized(42))).unwrap();
+    assert_eq!(put(&service, &agent, &id).await, Err(UploadError::TurnId));
+    let person = service.create(Some(&thread), "p", sized(42)).unwrap();
+    assert!(put(&service, &person, &id).await.is_ok());
 }
 
 #[tokio::test]
@@ -77,12 +102,7 @@ async fn pending_discard_replay_and_send_claim() {
         service.discard(&thread, &caller, &ui.attachment_id),
         Err(DiscardError::NotOwner)
     );
-    let token = url.relative_url.rsplit('/').next().unwrap().to_owned();
-    let attachment = service
-        .clone()
-        .put(token, Some(3), axum::body::Body::from("abc"))
-        .await
-        .unwrap();
+    let attachment = put(&service, &url, "abc").await.unwrap();
     assert!(service.pending(&thread, &caller)[0].uploaded);
     let blob = attachment.blob.as_ref().unwrap();
     let path = service.thread_dir(&thread).unwrap().join(&blob.path);
@@ -145,14 +165,7 @@ async fn a_refused_send_undoes_only_its_own_sent_marks() {
         let url = service
             .create_for_caller(&thread, &caller, key, request())
             .unwrap();
-        let token = url.relative_url.rsplit('/').next().unwrap().to_owned();
-        sent.push(
-            service
-                .clone()
-                .put(token, Some(3), axum::body::Body::from("abc"))
-                .await
-                .unwrap(),
-        );
+        sent.push(put(&service, &url, "abc").await.unwrap());
         ids.push(url.attachment_id);
     }
     let pending = |s: &AttachmentUploads| {
@@ -511,17 +524,7 @@ async fn upload_dirs_records_parts_and_blobs_enforce_owner_only_unix_modes() {
 
     // 3. Copy-fallback publish also creates 0o600 blobs and 0o700 blobs/.
     service.publish_by_copy_for_tests();
-    let draft_token = draft_url
-        .relative_url
-        .rsplit('/')
-        .next()
-        .unwrap()
-        .to_owned();
-    let draft_att = service
-        .clone()
-        .put(draft_token, Some(3), axum::body::Body::from("xyz"))
-        .await
-        .unwrap();
+    let draft_att = put(&service, &draft_url, "xyz").await.unwrap();
     let draft_blobs_dir = drafts_dir.join(BLOB_DIR);
     let draft_blob_path = drafts_dir.join(&draft_att.blob.as_ref().unwrap().path);
     assert_eq!(
@@ -742,12 +745,7 @@ fn poisoned_copy_rendezvous_remains_usable() {
 async fn poisoned_in_flight_bind_returns_storage_error() {
     let (_dir, service, thread, _) = fixture();
     let url = service.create(None, "draft", request()).unwrap();
-    let token = url.relative_url.rsplit('/').next().unwrap().to_owned();
-    let attachment = service
-        .clone()
-        .put(token, Some(3), axum::body::Body::from("abc"))
-        .await
-        .unwrap();
+    let attachment = put(&service, &url, "abc").await.unwrap();
     std::thread::scope(|scope| {
         let in_flight = &service.in_flight;
         assert!(

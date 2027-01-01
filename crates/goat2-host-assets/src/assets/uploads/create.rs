@@ -440,6 +440,8 @@ impl AttachmentUploads {
         let part = PartFile(path, self.active_parts.clone());
         let mut file = tokio::fs::File::from_std(file);
         let mut hasher = sha2::Sha256::new();
+        // A person may send what they like.
+        let mut turn_ids = upload.made_by.is_some().then(GoatTurnScan::default);
         let mut received = 0u64;
         let mut stream = body.into_data_stream();
         while let Some(chunk) = stream.next().await {
@@ -449,12 +451,18 @@ impl AttachmentUploads {
                 return Err(UploadError::TooLarge);
             }
             hasher.update(&chunk);
+            if let Some(scan) = &mut turn_ids {
+                scan.read(&chunk);
+            }
             file.write_all(&chunk)
                 .await
                 .map_err(|_| UploadError::Storage)?;
         }
         if received != size {
             return Err(UploadError::WrongSize);
+        }
+        if turn_ids.is_some_and(|scan| scan.found()) {
+            return Err(UploadError::TurnId);
         }
         file.sync_all().await.map_err(|_| UploadError::Storage)?;
         drop(file);

@@ -35,15 +35,17 @@ describe("turn capabilities", () => {
     expect(projected).toContain("If those tools are not in your tool list");
   });
 
-  it("routes web pages to GOAT's browser under either chip, so a named browser never reaches screen.app()", () => {
-    const notes = (["computer-use", "browser"] as const).map((capability) =>
+  it("routes web pages to GOAT's browser first, and only the computer chip falls back to screen.app()", () => {
+    const [computer, browser] = (["computer-use", "browser"] as const).map((capability) =>
       projectComposerContextForProvider(asking(capability, "Search in Chrome")),
     );
-    for (const note of notes) {
+    for (const note of [computer, browser]) {
       expect(note).toContain("even in a browser the user names such as Chrome");
       expect(note).toContain("screen.tab() or screen.openTab() in goat_screen_run");
-      expect(note).toContain("screen.app() is for native apps and a browser's own dialogs");
     }
+    expect(computer).toContain("operate that window with screen.app()");
+    expect(browser).not.toContain("screen.app()");
+    expect(browser).toContain("instead of using another browser");
   });
 });
 

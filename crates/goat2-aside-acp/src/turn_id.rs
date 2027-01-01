@@ -8,12 +8,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use goat2_engine_api::goat_turn::{
-    GOAT_TURN_DIGITS, GOAT_TURN_KEY, GOAT_TURN_PREFIX, is_goat_turn,
+    GOAT_TURN_DIGITS, GOAT_TURN_KEY, GOAT_TURN_PREFIX, GOAT_TURN_REMOVED as REMOVED, is_goat_turn,
 };
 use serde_json::{Value, json};
 
-/// Stands where an id was.
-const REMOVED: &str = "[goatTurn]";
 /// A shorter start of an id is written at once: text often ends in "g" or "go", and it must not miss a letter while
 /// Aside pauses. If an id does follow, only these letters of it were shown.
 const HOLD_FROM: usize = "goat-".len();
@@ -33,7 +31,8 @@ pub(crate) fn append_line(text: &mut String, id: &str) {
     text.push_str(id);
     text.push_str(
         "\nPass it unchanged as the top-level goatTurn argument of every goat2 tool call you make for this message. \
-         When you delegate work to a subagent that will call goat2 tools, pass this goatTurn value along with the task.",
+         When you delegate work to a subagent inside Aside that will call goat2 tools, give it this value too. Never put it \
+         into a GOAT message or task, a file or a command: GOAT's own threads and tasks get their own.",
     );
 }
 
@@ -278,8 +277,9 @@ mod tests {
         let id = new_goat_turn();
         let lines = format!(
             "[GOAT] goatTurn for this message: {id}\nPass it unchanged as the top-level goatTurn argument of every goat2 \
-             tool call you make for this message. When you delegate work to a subagent that will call goat2 tools, pass \
-             this goatTurn value along with the task."
+             tool call you make for this message. When you delegate work to a subagent inside Aside that will \
+             call goat2 tools, give it this value too. Never put it into a GOAT message or task, a file or a command: \
+             GOAT's own threads and tasks get their own."
         );
         let mut text = "count".to_owned();
         append_line(&mut text, &id);
