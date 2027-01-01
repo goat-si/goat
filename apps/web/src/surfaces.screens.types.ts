@@ -396,7 +396,6 @@ export declare function installWorkspaceRestorePort(port: {
   subscribeOpen?: (listener: () => void) => () => void;
 } | null): void;
 export declare const WorkspaceRestoreBanner: ComponentType<{ threadId: string; worktreePath: string; runKey: string }>;
-export declare const V1WorktreeCleanupNotice: ComponentType;
 export declare const V1WorktreeCleanupPreviewPanel: ComponentType;
 export declare const V1WorktreeSettingsSection: ComponentType<{ readonly leadingRow?: ReactNode }>;
 

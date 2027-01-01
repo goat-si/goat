@@ -32,17 +32,52 @@ const NO_FEED: CleanupFeed = { ready: false, report: null };
 const confirming = new Map<string, symbol>();
 let port: CleanupPort | null = null;
 let feed: CleanupFeed = NO_FEED;
+let generation = 0;
+export interface PendingCleanupPreview {
+  readonly key: string;
+  readonly id: string;
+  readonly plannedCount: number;
+}
+function readPendingCleanup(): PendingCleanupPreview | null {
+  const preview = feed.report?.worktreePreview;
+  if (!feed.ready || !preview || preview.seenAt !== null) return null;
+  return { key: `cleanup:${generation}:${preview.id}`, id: preview.id, plannedCount: preview.plannedCount };
+}
+function samePendingCleanup(a: PendingCleanupPreview | null, b: PendingCleanupPreview | null): boolean {
+  return a === b || (a !== null && b !== null && a.key === b.key && a.id === b.id && a.plannedCount === b.plannedCount);
+}
+export function currentCleanupKey(previewId: string): string | null {
+  const pending = readPendingCleanup();
+  return pending?.id === previewId ? pending.key : null;
+}
 let stopFeed = () => {};
 const listeners = new Set<() => void>();
 const notify = () => { for (const listener of listeners) listener(); };
+export const pendingCleanupAtom = Atom.make((get): PendingCleanupPreview | null => {
+  let current = readPendingCleanup();
+  const refresh = () => {
+    const next = readPendingCleanup();
+    if (samePendingCleanup(current, next)) return;
+    current = next;
+    get.setSelf(next);
+  };
+  listeners.add(refresh);
+  get.addFinalizer(() => listeners.delete(refresh));
+  return current;
+});
 export function installCleanupPort(next: CleanupPort | null) {
   // A replaced or closed client may never answer a pending confirm; the new port starts with nothing running.
+  const owner = ++generation;
   confirming.clear();
   stopFeed();
   stopFeed = () => {};
   port = next;
   feed = NO_FEED;
-  if (next) stopFeed = next.watch((state) => { feed = state; notify(); });
+  if (next) stopFeed = next.watch((state) => {
+    if (generation !== owner) return;
+    feed = state;
+    notify();
+  });
   notify();
 }
 export function currentCleanupPort(): CleanupPort {
@@ -71,7 +106,10 @@ export const cleanupRunAtom = Atom.make((get): CleanupRunProgress | null => {
 });
 export async function respondToCleanupPreview(input: { previewId: string; response: "seen" | "confirm" }): Promise<void> {
   const current = currentCleanupPort();
-  if (input.response !== "confirm") return current.respond(input);
+  if (input.response === "seen") {
+    if (!currentCleanupKey(input.previewId)) return;
+    return current.respond(input);
+  }
   if (confirming.has(input.previewId)) return;
   const attempt = Symbol(input.previewId);
   confirming.set(input.previewId, attempt);
@@ -86,8 +124,13 @@ export async function respondToCleanupPreview(input: { previewId: string; respon
   }
 }
 export const cleanupReportAtom = Atom.make((get): AsyncResult.AsyncResult<StorageCleanupReport | null, Error> => {
-  const refresh = () => get.setSelf(AsyncResult.success(feed.report));
+  let report = feed.report;
+  const refresh = () => {
+    if (feed.report === report) return;
+    report = feed.report;
+    get.setSelf(AsyncResult.success(report));
+  };
   listeners.add(refresh);
   get.addFinalizer(() => listeners.delete(refresh));
-  return AsyncResult.success(feed.report);
+  return AsyncResult.success(report);
 });

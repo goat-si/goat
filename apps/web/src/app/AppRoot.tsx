@@ -5,7 +5,7 @@ import type { StorageCleanupFeed } from "@goat2/client";
 import { type UiStore } from "../ui-state/uiState.ts";
 import { FaceGallery, type RenderFace } from "@goat2/bot-face";
 import { ThreadNotifications } from "../notifications/ThreadNotifications.tsx";
-import { ComputerUseEmergencyStopCoordinator, DesktopRestartCoordinator, RemoteViewerIndicator, DeviceSystemCoordinator, connectAppearanceHost, mountAppearanceGuard, connectKeybindingsHost, connectSnoozeSettings, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, V1WorktreeCleanupNotice, V1DiskPressureNotificationCoordinator, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt } from "../surfaces.shell.ts";
+import { ComputerUseEmergencyStopCoordinator, DesktopRestartCoordinator, RemoteViewerIndicator, DeviceSystemCoordinator, connectAppearanceHost, mountAppearanceGuard, connectKeybindingsHost, connectSnoozeSettings, Goat2BrowserHost, installProviderPort, installDiskUsagePort, installCleanupPort, installStorageCleanupSettingsWrite, installWorkspaceRestorePort, V1DiskPressureNotificationCoordinator, V1AppRootOverlay, V1ProjectCloneToastCoordinator, setHostProjectClones, V1Boundary, V1BotFaceAt } from "../surfaces.shell.ts";
 import { InboxBridge } from "../inbox/InboxBridge.tsx";
 import { hostProviderPort, type HostProviderPort } from "../providers/hostProviderPort.ts";
 import { ProvidersProvider } from "../providers/context.tsx";
@@ -58,8 +58,7 @@ export function App({ ui: store, scene }: { ui: UiStore; scene: string | null })
   // Keep inbox counts, notifications and browser pages alive across modes. Mount overlays once inside [data-v1]
   // and signal their presence through context before child screens can mount duplicate toasts.
   return <WithProviders><V1AppRootOverlay><InboxBridge /><NotificationsMount ui={store} /><ProjectCloneMount /><ComputerUseEmergencyStopCoordinator /><RemoteViewerIndicator /><DeviceSystemCoordinator />
-    {/* v1 routes/__root.tsx:273-274: keep disk and cleanup notices mounted in every mode. */}
-    <V1Boundary style={{ display: "contents" }}><V1DiskPressureNotificationCoordinator /><V1WorktreeCleanupNotice /><DesktopRestartCoordinator /></V1Boundary>
+    <V1Boundary style={{ display: "contents" }}><V1DiskPressureNotificationCoordinator /><DesktopRestartCoordinator /></V1Boundary>
     <V1Boundary data-browser-host-root="" style={{ display: "contents" }}><LazyRouteBoundary route="browser-host"><Suspense fallback={null}><Goat2BrowserHost /><LazyRouteLoaded route="browser-host" /></Suspense></LazyRouteBoundary></V1Boundary>
     <V1Boundary data-app-pages-root="" style={{ display: "contents" }}><DeferredAppPages /></V1Boundary>
     <Workspace ui={store} scene={effectiveScene} /></V1AppRootOverlay></WithProviders>;

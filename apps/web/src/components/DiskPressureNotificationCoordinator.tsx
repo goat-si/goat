@@ -15,7 +15,6 @@ import {
   diskPressureStorageKey,
   parseAnnouncedLevel,
 } from "./diskPressureNotifications.logic";
-import { toastManager } from "./ui/toast";
 
 /** Skip hosts without a disk stream and notify only when pressure rises. */
 export function DiskPressureNotificationCoordinator() {
@@ -73,24 +72,10 @@ function DiskNotice(props: { readonly environmentId: EnvironmentId; readonly lab
       locale,
     );
     const open = () =>
-      void navigate({ to: "/settings/storage", search: { machine: props.environmentId } });
+      void navigate({ to: "/settings/storage", search: { scopeMachine: "" }, hash: "storage-disk-usage" });
     const present = () => {
-      if (inApp && document.visibilityState === "visible" && document.hasFocus()) {
-        const toastId = toastManager.add({
-          type: level === "critical" ? "error" : "warning",
-          title,
-          description: body,
-          data: { hideCopyButton: true },
-          actionProps: {
-            children: webT("diskWarning.freeUpSpace", undefined, locale),
-            onClick: () => {
-              toastManager.close(toastId);
-              open();
-            },
-          },
-        });
-        return true;
-      }
+      // A foreground rise already belongs to Storage and the critical banner. Do not announce it again on blur.
+      if (inApp && document.visibilityState === "visible" && document.hasFocus()) return true;
       if (
         !hasDesktopNotifications(mode) ||
         typeof Notification === "undefined" ||
