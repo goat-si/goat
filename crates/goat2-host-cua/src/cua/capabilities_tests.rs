@@ -762,48 +762,59 @@ async fn driver_v0792_capabilities_negotiate_and_enforce_boundaries() {
 
 #[tokio::test]
 async fn post_087_capabilities_and_dynamic_tool_set_negotiate_fail_closed() {
-    let props = |keys: &[&str]| keys.iter().map(|k| (*k).to_owned()).collect::<HashSet<_>>();
+    let add = |m: &mut HashMap<String, HashSet<String>>, t: &str, ks: &[&str]| {
+        m.insert(t.into(), ks.iter().map(|k| (*k).into()).collect());
+    };
     let flags = |c: DriverCapabilities| {
-        (
+        [
             c.locked_input,
             c.drag_path,
             c.display_monitors,
             c.smart_punctuation,
             c.text_styles,
-        )
-    };
-    let check = |ver, map: &HashMap<_, _>, want| {
-        assert_eq!(flags(DriverCapabilities::negotiate(ver, map)), want);
+        ]
     };
     let base = full_v0792_advertised_map();
-    check("0.88.0-goat.1", &base, (false, false, false, false, false));
+    assert_eq!(
+        flags(DriverCapabilities::negotiate("0.88.0-goat.1", &base)),
+        [false; 5]
+    );
 
     let mut all = base.clone();
-    for (tool, keys) in [
+    for (t, ks) in [
         ("click", &["x", "y", "locked_input"][..]),
         ("drag", &["from_x", "from_y", "to_x", "to_y", "waypoints"]),
         ("list_monitors", &["session"]),
         ("type_text", &["text", "smart_punctuation"]),
         ("get_window_state", &["pid", "include_text_styles"]),
     ] {
-        all.insert(tool.into(), props(keys));
+        add(&mut all, t, ks);
     }
-    check("0.79.1-goat.9", &all, (false, false, false, false, false));
-    check("0.88.0-goat.1", &all, (true, true, true, true, true));
+    assert_eq!(
+        flags(DriverCapabilities::negotiate("0.79.1-goat.9", &all)),
+        [false; 5]
+    );
+    assert_eq!(
+        flags(DriverCapabilities::negotiate("0.88.0-goat.1", &all)),
+        [true; 5]
+    );
 
     let mut partial = base.clone();
-    partial.insert("lock_input".into(), props(&["session"]));
+    add(&mut partial, "lock_input", &["session"]);
     assert!(!DriverCapabilities::negotiate("0.88.0-goat.1", &partial).locked_input);
-    partial.insert("unlock_input".into(), props(&["session"]));
+    add(&mut partial, "unlock_input", &["session"]);
     assert!(DriverCapabilities::negotiate("0.88.0-goat.1", &partial).locked_input);
 
     // Excluded get_desktop_state never flips display_monitors; list_windows.monitor_id does.
     let mut alt = base;
-    alt.insert("drag_path".into(), props(&["path"]));
-    alt.insert("get_desktop_state".into(), props(&["include_monitors"]));
-    alt.insert("get_text_styles".into(), props(&["pid"]));
-    check("0.88.0-goat.1", &alt, (false, true, false, false, true));
-    alt.insert("list_windows".into(), props(&["monitor_id"]));
+    add(&mut alt, "drag_path", &["path"]);
+    add(&mut alt, "get_desktop_state", &["include_monitors"]);
+    add(&mut alt, "get_text_styles", &["pid"]);
+    assert_eq!(
+        flags(DriverCapabilities::negotiate("0.88.0-goat.1", &alt)),
+        [false, true, false, false, true]
+    );
+    add(&mut alt, "list_windows", &["monitor_id"]);
     assert!(DriverCapabilities::negotiate("0.88.0-goat.1", &alt).display_monitors);
 
     let extra = [
@@ -832,7 +843,7 @@ async fn post_087_capabilities_and_dynamic_tool_set_negotiate_fail_closed() {
     assert_eq!(drv.tool_set(), super::manifest::ToolSet::Split);
     assert_eq!(
         flags(drv.probe_capabilities().await),
-        (false, true, true, true, false)
+        [false, true, true, true, false]
     );
     task.abort();
 }
