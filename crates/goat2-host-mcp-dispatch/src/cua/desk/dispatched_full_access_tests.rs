@@ -658,7 +658,7 @@ async fn dispatched_full_access_thread_launch_and_task_create_auto_admit_zero_pr
 }
 
 #[tokio::test]
-async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_remote_lineage() {
+async fn dispatched_full_access_from_outside_uses_apps_but_is_not_traced_to_a_person() {
     use goat2_contracts::{
         EngineConfig, ItemId, LaunchLineage, LaunchLineageKind, LaunchLineageVia, ModelSelection,
         ParentRef, ProjectText, RuntimeMode,
@@ -701,7 +701,8 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
     };
 
     // 1. Slack external channel thread (`thr_slack_*`, ThreadKind::Bot, parent = bot session)
-    //    AND a worker spawned from it MUST fail closed (prompt)!
+    //    AND a worker spawned from it use apps in full access (owner 2027-01-01), but no person is
+    //    behind them.
     let main_bot = host.bots_snapshot().into_iter().next().expect("main bot");
     let slack_tid = ThreadId::new("thr_slack_deadbeef");
     crate::core::commands::create_thread(
@@ -765,10 +766,10 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
         &engine,
         &slack_worker_caller,
         "com.apple.calculator",
-        "slack descendant must ask",
+        "no driver attached",
     )
     .await;
-    assert_eq!(slack_err.code(), "app_needs_approval");
+    assert_eq!(slack_err.code(), "computer_use_driver_missing");
     let slack_mcp = request_app(
         &host,
         &slack_worker_caller,
@@ -776,7 +777,7 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
         "com.apple.calculator",
     )
     .await;
-    assert!(matches!(slack_mcp, SurfaceResult::NeedsHuman { .. }));
+    assert!(matches!(slack_mcp, SurfaceResult::Ok { .. }));
 
     // 2. A scheduled-task descendant uses apps without a card (owner 2026-12-26), but no person is
     //    behind it: foreground control and the control gates still ask.
@@ -825,7 +826,8 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
     .await;
     assert!(matches!(sched_mcp, SurfaceResult::Ok { .. }));
 
-    // 3. Untrusted / non-ancestor sender sending to a dispatched FullAccess thread MUST fail closed!
+    // 3. Untrusted / non-ancestor sender sending to a dispatched FullAccess thread does not take
+    //    computer use away.
     let root_a =
         start_desk_thread(&host, "s-root-a", "start-root-a", "root-a", "full-access").await;
     let unrelated =
@@ -866,10 +868,10 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
         &engine,
         &unrel_caller,
         "com.apple.calculator",
-        "non-ancestor sender must ask",
+        "no driver attached",
     )
     .await;
-    assert_eq!(unrel_err.code(), "app_needs_approval");
+    assert_eq!(unrel_err.code(), "computer_use_driver_missing");
     let unrel_mcp = request_app(
         &host,
         &unrel_caller,
@@ -877,7 +879,7 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
         "com.apple.calculator",
     )
     .await;
-    assert!(matches!(unrel_mcp, SurfaceResult::NeedsHuman { .. }));
+    assert!(matches!(unrel_mcp, SurfaceResult::Ok { .. }));
 
     // 4. Remote launch (`environment_id: Some(...)`) MUST fail closed!
     let remote_launched = create_user(
@@ -931,8 +933,8 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
     assert!(!desk.full_access(&cycle_b).await);
 
     // 6. P1-1 regression: An UNTRUSTED run on a FullAccess top-level root thread (triggered by a
-    //    System nudge or non-ancestor agent) MUST NOT launder CUA auto-admission by calling
-    //    `thread.launch` or `task.create`!
+    //    System nudge or non-ancestor agent) MUST NOT count as a person's through
+    //    `thread.launch` or `task.create`. Its child still uses apps.
     let untrusted_root = create_user(None, "untrusted-root-run", None);
     crate::core::commands::ask(&host, &untrusted_root, |tx| {
         Msg::Input(
@@ -967,10 +969,10 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
         &engine,
         &laundered_caller,
         "com.apple.calculator",
-        "child launched by untrusted root run must fail closed",
+        "no driver attached",
     )
     .await;
-    assert_eq!(laundered_err.code(), "app_needs_approval");
+    assert_eq!(laundered_err.code(), "computer_use_driver_missing");
     let laundered_mcp = request_app(
         &host,
         &laundered_caller,
@@ -978,9 +980,12 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
         "com.apple.calculator",
     )
     .await;
-    assert!(matches!(laundered_mcp, SurfaceResult::NeedsHuman { .. }));
+    assert!(matches!(laundered_mcp, SurfaceResult::Ok { .. }));
+    for run in [&slack_worker_caller, &unrel_caller, &laundered_caller] {
+        assert!(!desk.full_access_run(&run.thread_id, &run.run_id).await);
+    }
 
-    // 7. P1-2 regression: Live preview/control (`active_run_full_access`) MUST revoke immediately
+    // 7. P1-2 regression: The trace to a person (`active_run_full_access`) MUST end immediately
     //    when an untrusted steer enters the active run of an authorized dispatched thread, even
     //    before any subsequent `CuaAppEngine::call` runs!
     desk_followup(
@@ -1039,7 +1044,13 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
     assert_eq!(
         desk.active_run_full_access(&live_tid).await,
         Some(false),
-        "live active_run_full_access must immediately revoke when an untrusted steer enters the run"
+        "the trace to a person must end when an untrusted steer enters the run"
+    );
+    assert_eq!(
+        desk.active_run_full_access_app(&live_tid, "com.apple.calculator")
+            .await,
+        Some(true),
+        "live view and control of the app must stay"
     );
 
     // 8. P1-3 regression: Historical `@App` mention admission (`#4443`) MUST NOT apply to
@@ -1078,21 +1089,9 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
             .await,
         "thread_mentioned_app must stay restricted to top-level person-facing threads"
     );
-    let mention_bypass_mcp = request_app(
-        &host,
-        &unrel_caller,
-        "Mention bypass on dispatched",
-        "com.apple.calculator",
-    )
-    .await;
-    assert!(
-        matches!(mention_bypass_mcp, SurfaceResult::NeedsHuman { .. }),
-        "dispatched thread must not bypass failed provenance via historical @App mention, got {mention_bypass_mcp:?}"
-    );
-
     // Child-completion wake laundering regression: if an untrusted sender triggers a run on a
-    // FullAccess worker (`bad_child_run`), waking the root with that run must fail closed when
-    // the root attempts to launch a new FullAccess child.
+    // FullAccess worker (`bad_child_run`), waking the root with that run must not count as
+    // a person's when the root launches a new FullAccess child. The child still uses apps.
     let wake_root = start_desk_thread(
         &host,
         "s-wake-root",
@@ -1239,10 +1238,10 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
         &engine,
         &laundered_wake_caller,
         "com.apple.calculator",
-        "child launched from untrusted child-wake run must fail closed",
+        "no driver attached",
     )
     .await;
-    assert_eq!(wake_err.code(), "app_needs_approval");
+    assert_eq!(wake_err.code(), "computer_use_driver_missing");
     let wake_mcp = request_app(
         &host,
         &laundered_wake_caller,
@@ -1250,7 +1249,9 @@ async fn dispatched_full_access_rejects_slack_scheduled_untrusted_sender_and_rem
         "com.apple.calculator",
     )
     .await;
-    assert!(matches!(wake_mcp, SurfaceResult::NeedsHuman { .. }));
+    assert!(matches!(wake_mcp, SurfaceResult::Ok { .. }));
+    let wake = &laundered_wake_caller;
+    assert!(!desk.full_access_run(&wake.thread_id, &wake.run_id).await);
 }
 
 #[tokio::test]

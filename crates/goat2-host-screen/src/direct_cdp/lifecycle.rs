@@ -30,7 +30,8 @@ pub struct ExternalTabSummary {
     pub pinned: bool,
     pub incognito: bool,
     pub discarded: bool,
-    pub window_minimized: bool,
+    /// None when the browser did not say.
+    pub window_minimized: Option<bool>,
     pub group_id: Option<i64>,
     pub agent_owned: bool,
 }
@@ -246,7 +247,7 @@ impl TabLifecycleAdapter for HeadlessChromiumLifecycle {
             pinned: false,
             incognito: false,
             discarded: false,
-            window_minimized: false,
+            window_minimized: Some(false),
             group_id: None,
             agent_owned: true,
         })
@@ -295,7 +296,7 @@ impl TabLifecycleAdapter for HeadlessChromiumLifecycle {
                     pinned: false,
                     incognito: false,
                     discarded: false,
-                    window_minimized: false,
+                    window_minimized: Some(false),
                     group_id: None,
                     agent_owned: true,
                 });

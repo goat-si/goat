@@ -1,5 +1,6 @@
 package si.goat.mobile.features.devtools.diff
 
+import si.goat.mobile.designsystem.l10n.diffCopy
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatFilesScope
 import si.goat.mobile.features.threads.detail.ThreadDraftStore
@@ -193,6 +194,7 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
             ReviewCommentSelectionStore.clear()
             navigator.goBack()
         }
+        val tr = diffCopy()
         val hasComment = draft.isNotBlank() || images.attachments.isNotEmpty()
         val discard = rememberDiscardGuard(isDirty = hasComment, onClose = { leave() })
         BackHandler(enabled = hasComment, onBack = discard::close)
@@ -223,7 +225,7 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
                 onSubmit = {
                     val trimmed = draft.trim()
                     if (draftStore == null) {
-                        Toast.makeText(context, "Open this review from a thread to add a comment.", Toast.LENGTH_LONG).show()
+                        Toast.makeText(context, tr("Open this review from a thread to add a comment."), Toast.LENGTH_LONG).show()
                         return@ReviewAddCommentSheetBody
                     }
                     if (trimmed.isNotEmpty() || images.attachments.isNotEmpty()) {
@@ -236,7 +238,7 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
                         )
                         val key = coreClient.threadKey(commentRoute.ref.environmentId, commentRoute.ref.threadId)
                         val appended = DiffReviewCommentDispatcher.appendToDraft(draftStore, key, formatted, images.attachments)
-                        if (appended.rejectedImages > 0) Toast.makeText(context, appended.notice, Toast.LENGTH_LONG).show()
+                        if (appended.rejectedImages > 0) Toast.makeText(context, tr(appended.notice), Toast.LENGTH_LONG).show()
                     }
                     leave()
                 },

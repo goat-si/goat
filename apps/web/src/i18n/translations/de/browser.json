@@ -1,4 +1,5 @@
 {
+  "browser.addressRefused": "Gib eine Webadresse oder eine Suche ein. Dateien, Skripte und Adressen mit Passwort werden weder geöffnet noch gesucht.",
   "browser.annotationAttached": "Anmerkung an Eingabe angehängt",
   "browser.annotationOne": "{count} Anmerkung",
   "browser.annotationOther": "{count} Anmerkungen",

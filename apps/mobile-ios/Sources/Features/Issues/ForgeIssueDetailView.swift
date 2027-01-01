@@ -325,6 +325,7 @@ public struct ForgeIssueDetailView: View {
     private var commentComposer: some View {
         VStack(alignment: .leading, spacing: 8) {
             TextEditor(text: $viewModel.draftComment)
+                .disabled(viewModel.comment.isSending)
                 .font(GoatTokens.Typography.body)
                 .foregroundStyle(palette.foreground.color)
                 .scrollContentBackground(.hidden)
@@ -336,7 +337,7 @@ public struct ForgeIssueDetailView: View {
             GoatPrimaryButton(
                 ForgeIssuesL10n.postComment(locale: effectiveLocale),
                 isFullWidth: true,
-                isDisabled: viewModel.isSubmitting || viewModel.draftComment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                isDisabled: viewModel.isSubmitting || viewModel.comment.isSending || viewModel.draftComment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ) {
                 Task {
                     if await viewModel.postComment() { onMutated?() }

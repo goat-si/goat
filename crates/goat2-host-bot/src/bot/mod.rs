@@ -209,11 +209,12 @@ pub(crate) fn active_wait_count(host: &Host, bot: &goat2_contracts::BotId) -> us
 }
 
 /// Hook (accept, after the input is on disk): a person's message to a bot starts its guard, whose
-/// wait lines follow the language of the message ([receipt_lang]).
+/// wait lines follow the language of the message ([receipt_lang]). seq is where the input stands in the log.
 pub(crate) fn input_accepted(
     host: &Host,
     card: &ThreadCard,
     input: &InputId,
+    seq: u64,
     from: &InputSource,
     text: &str,
 ) {
@@ -222,6 +223,7 @@ pub(crate) fn input_accepted(
             host,
             &card.id,
             input,
+            seq,
             receipt_lang::ReceiptLang::of_message(text),
         );
     }

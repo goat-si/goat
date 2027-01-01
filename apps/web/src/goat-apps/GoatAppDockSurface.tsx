@@ -3,7 +3,6 @@
 import { useState } from "react";
 import "../i18n/groups/goatApps.ts";
 import { useWebT } from "../i18n/index.ts";
-import { composerDraftKeyForThread } from "../composer/composerDraftStore.ts";
 import { AppPermissionsPanel } from "./AppPermissionsPanel.tsx";
 import { OFFICIAL_APPS_CATALOG } from "./catalog.ts";
 import { GoatAppFrame } from "./GoatAppFrame.tsx";
@@ -14,7 +13,9 @@ import "./goatApps.css";
 export function GoatAppDockSurface(props: {
   readonly appId: string;
   readonly title: string;
-  readonly threadId: string | null;
+  /** The key of the panel, and with it of its thread. */
+  readonly panelId: string;
+  readonly visible: boolean;
 }) {
   const t = useWebT();
   const snap = useGoatAppsState();
@@ -24,46 +25,46 @@ export function GoatAppDockSurface(props: {
 
   const installedApp = snap.installed.find((entry) => entry.manifest.id === props.appId) ?? null;
   const catalogFallback = !installedApp ? (OFFICIAL_APPS_CATALOG.find((entry) => entry.id === props.appId) ?? null) : null;
-  const targetDraftKey = composerDraftKeyForThread(props.threadId);
-
-  if (!installedApp?.manifest.ui) {
-    return (
-      <div className="goat-app-dock-empty" data-right-panel="goat-app" data-goat-app-missing={props.appId}>
-        <p className="goat-app-dock-empty-title">{props.title}</p>
-        <p className="goat-app-dock-empty-body">{installedApp ? t("goatApps.headless") : t("goatApps.dock.notInstalled")}</p>
-        <div className="goat-app-dock-empty-actions">
-          {catalogFallback ? (
-            <button
-              type="button"
-              className="goat-app-btn-primary"
-              onClick={() => {
-                void goatAppsStore.install({
-                  repoUrl: catalogFallback.repoUrl,
-                  commitSha: catalogFallback.pinnedSha,
-                });
-              }}
-            >
-              {t("goatApps.actions.install")}
-            </button>
-          ) : null}
+  const noPage = (
+    <div className="goat-app-dock-empty" data-right-panel="goat-app" data-goat-app-missing={props.appId}>
+      <p className="goat-app-dock-empty-title">{props.title}</p>
+      <p className="goat-app-dock-empty-body">{installedApp ? t("goatApps.headless") : t("goatApps.dock.notInstalled")}</p>
+      <div className="goat-app-dock-empty-actions">
+        {catalogFallback ? (
           <button
             type="button"
-            className="goat-app-btn-secondary"
-            onClick={() => openGoatAppsHub(props.appId)}
+            className="goat-app-btn-primary"
+            onClick={() => {
+              void goatAppsStore.install({
+                repoUrl: catalogFallback.repoUrl,
+                commitSha: catalogFallback.pinnedSha,
+              });
+            }}
           >
-            {t("goatApps.actions.openHub")}
+            {t("goatApps.actions.install")}
           </button>
-        </div>
+        ) : null}
+        <button
+          type="button"
+          className="goat-app-btn-secondary"
+          onClick={() => openGoatAppsHub(props.appId)}
+        >
+          {t("goatApps.actions.openHub")}
+        </button>
       </div>
-    );
-  }
+    </div>
+  );
+  if (!installedApp) return noPage;
 
   return (
     <div className="goat-app-dock-root" data-right-panel="goat-app" data-goat-app-dock={props.appId}>
       <GoatAppFrame
+        key={props.panelId + installedApp.manifest.id}
         app={installedApp}
+        place={props.panelId}
         slot="right_dock"
-        targetDraftKey={targetDraftKey}
+        visible={props.visible}
+        noPage={noPage}
         onOpenPermissions={() => setShowPermissions((prev) => !prev)}
         onOpenFullTab={() => {
           goatAppsStore.openTab(installedApp.manifest.id);

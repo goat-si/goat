@@ -20,6 +20,11 @@ internal class LiveGoatBotChatChoice {
         picked = threadId
     }
 
+    /** The chat picked before was with another bot. */
+    fun forgetPicked() {
+        picked = null
+    }
+
     /**
      * Ends the wait for [asked] with a list of chats that is newer than it. A chat the bot has open is picked, any other leaves the
      * one picked before (web `activeBotChat`).

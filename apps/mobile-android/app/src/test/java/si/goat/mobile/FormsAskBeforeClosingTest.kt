@@ -8,6 +8,7 @@ import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
@@ -158,19 +159,25 @@ class FormsAskBeforeClosingTest {
         assertEquals(1, closed)
     }
 
-    private fun newBot() = page {
-        BotsNewBotSheet(initialName = "Ada", machineName = "Mac", busy = false, error = null, onClose = { closed += 1 }, onCreate = { _, _, _ -> })
+    private fun newBot(busy: Boolean = false) = page {
+        BotsNewBotSheet(initialName = "Ada", machineName = "Mac", busy = busy, error = null, onClose = { closed += 1 }, onCreate = { _, _, _ -> })
     }
 
     @Test
     fun aNewBotWithANameOfItsOwn() {
         val ui = newBot()
         ui.type("Name", "Lantern keeper")
-        ui.assertAsks("Cancel")
+        ui.assertAsks("Close")
     }
 
     @Test
     fun aNewBotThatWasNotTouchedClosesAtOnce() = newBot().assertClosesOnBack()
+
+    @Test
+    fun aNewBotThatIsBeingMadeTurnsCloseOff() {
+        val close = newBot(busy = true).clickable("Close").single()
+        assertTrue(SemanticsProperties.Disabled in close.config)
+    }
 
     @Test
     fun theWordsOfAReport() {

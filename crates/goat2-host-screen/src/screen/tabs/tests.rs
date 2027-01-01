@@ -4390,7 +4390,7 @@ fn chrome_access_refusal_says_nothing_was_sent() {
     assert_eq!(body["error"]["code"], "chrome_access_refused");
     assert_eq!(body["error"]["effectStarted"], false);
     assert_eq!(body["error"]["nothingSent"], true);
-    assert!(body["error"]["nextStep"].as_str().is_some());
+    assert!(matches!(body["error"]["nextStep"].as_str(), Some(s) if s.contains("archived")));
 }
 
 fn monitor_tab_cancellation(
@@ -5684,17 +5684,16 @@ async fn a_mention_id_two_messages_share_is_refused_and_the_tab_id_still_works()
         .await
         .unwrap_err();
     assert_eq!(reply["error"]["code"], "unsupported", "{reply}");
-    let got = tab_request_for(&hints, SelectTab, json!({"tabId": "second"})).await;
-    assert!(
-        matches!(
-            got,
-            Ok(ScreenTabRequest::SelectTab {
-                mention_id: Some(_),
-                ..
-            })
-        ),
-        "{got:?}"
-    );
+    assert!(reply.to_string().contains("first, second"), "{reply}");
+    for args in [
+        json!({"tabId": "second"}),
+        json!({"tabId": "second", "mentionId": "tab_1"}),
+    ] {
+        let sent = tab_request_for(&hints, SelectTab, args).await;
+        let sent = serde_json::to_value(sent.unwrap()).unwrap();
+        assert_eq!(sent["tabId"], "second", "{sent}");
+        assert!(sent["mentionId"].is_string(), "{sent}");
+    }
 }
 
 /// Without an engine the id says where the tab is.
@@ -5820,10 +5819,10 @@ async fn captcha_done_requires_the_same_unheld_tab_and_one_clear_read() {
     let owner = |tab| relay.event_with_controller(desk.seq, &key, tab, &state, None, agent);
     assert!(owner(&tab));
     let reserve = async |tab: &goat2_contracts::screen_relay::ScreenTabRef| {
-        scope(&port, &thread, async {
+        scope(&port, &thread, ("run", "cell"), async {
             assert!(hold(tab, true));
             assert!(hold(tab, false));
-            let mut cards = port.handoffs.pending(&thread);
+            let mut cards = port.handoffs.pending(&thread, "cell");
             assert_eq!(cards.len(), 1);
             cards.pop().unwrap()
         })

@@ -1,11 +1,9 @@
 // Both local and remote Chrome bridges require explicit takeover confirmation and a two-step uninstall.
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
-import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import {
   CARD_STYLE,
-  INPUT_STYLE,
   MONO_TEXT,
   PRIMARY_BUTTON,
   SECONDARY_BUTTON,
@@ -15,6 +13,8 @@ import {
   type PillTone,
 } from "./projects/styles.tsx";
 import { BrowserCompanionRows, LocalFilesHelp } from "./browser/BrowserCompanionRows.tsx";
+import { ExtensionIdForm } from "./browser/ExtensionIdForm.tsx";
+import { ExtensionInstallRow } from "./browser/ExtensionInstallRow.tsx";
 import {
   chromeBridgeScopeKey,
   clearChromeBridgeConflict,
@@ -122,6 +122,16 @@ function localizedError(
   return errorMessage ?? t("settings.browser.bridge.statusUnavailable");
 }
 
+function bridgeActionKey(needsRepair: boolean, installedCount: number): WebTranslationKey {
+  if (needsRepair) return "settings.browser.bridge.actionRepair";
+  return installedCount > 0 ? "settings.browser.bridge.actionReinstall" : "settings.browser.bridge.actionInstall";
+}
+
+/** No browser has the extension yet, and no registration is broken: getting the extension is the next step. */
+function isExtensionNext(data: ChromeBridgeStatusPayload | null): boolean {
+  return data !== null && data.connectedProfiles.length === 0 && !data.browsers.some((browser) => browser.needsRepair);
+}
+
 export function ChromeExtensionBridgeCard({
   remoteMachineId,
   isAllEnvironments,
@@ -129,7 +139,6 @@ export function ChromeExtensionBridgeCard({
   scopeGeneration,
 }: ChromeExtensionBridgeCardProps) {
   const t = useWebT();
-  const imeForm = useImeSafeFormProps();
   const effectiveRemoteId = isAllEnvironments ? null : remoteMachineId;
   const scopeKey = chromeBridgeScopeKey(effectiveRemoteId, scopeGeneration);
   const state = useChromeBridgeStatus(effectiveRemoteId, scopeGeneration, hostAvailable);
@@ -150,7 +159,7 @@ export function ChromeExtensionBridgeCard({
   const confirmingUninstall = confirmUninstallScope === scopeKey && ownedInstalledCount > 0;
   // Nothing left to uninstall here, or another scope: drop the question so a later install does not bring it back.
   if (confirmUninstallScope !== null && !confirmingUninstall) setConfirmUninstallScope(null);
-  const hasNeedsRepair = data?.browsers.some((b) => b.needsRepair) ?? false;
+  const hasNeedsRepair = ownedInstalled.some((b) => b.needsRepair);
 
   const handleInstallOrRepair = async (takeOver = false) => {
     setLocalValidationError(null);
@@ -159,7 +168,7 @@ export function ChromeExtensionBridgeCard({
     if (trimmed.length > 0 && !isValidChromeExtensionId(trimmed)) {
       setLocalValidationError(t("settings.browser.bridge.errorInvalidExtensionId"));
       setExtEditorOpen(true);
-      return;
+      return { ok: false, code: "invalid_extension_id" };
     }
     const result = await installChromeBridge(scopeKey, effectiveRemoteId, {
       ...(trimmed ? { extensionId: trimmed } : {}),
@@ -171,12 +180,12 @@ export function ChromeExtensionBridgeCard({
       setExtensionIdDraft("");
       setExtEditorOpen(false);
     }
+    return result;
   };
 
-  const handleExtensionIdSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (busy || !hostAvailable) return;
-    void handleInstallOrRepair(false);
+  const changeExtensionId = (value: string) => {
+    setExtensionIdDraft(value);
+    setLocalValidationError(null);
   };
 
   const handleUninstall = () => {
@@ -189,14 +198,8 @@ export function ChromeExtensionBridgeCard({
   const displayError =
     localValidationError ?? localizedError(state.errorCode, state.errorMessage, t);
 
-  const primaryLabel =
-    state.busyAction === "install"
-      ? t("settings.browser.bridge.actionInstalling")
-      : hasNeedsRepair
-        ? t("settings.browser.bridge.actionRepair")
-        : ownedInstalledCount > 0
-          ? t("settings.browser.bridge.actionReinstall")
-          : t("settings.browser.bridge.actionInstall");
+  const bridgeAction = t(bridgeActionKey(hasNeedsRepair, ownedInstalledCount));
+  const extensionLeads = isExtensionNext(data);
 
   return (
     <section
@@ -232,11 +235,11 @@ export function ChromeExtensionBridgeCard({
             disabled={!hostAvailable || busy || state.status === "loading"}
             onClick={() => void handleInstallOrRepair(false)}
             style={{
-              ...PRIMARY_BUTTON,
+              ...(extensionLeads ? SECONDARY_BUTTON : PRIMARY_BUTTON),
               ...disabledStyle(!hostAvailable || busy || state.status === "loading"),
             }}
           >
-            {primaryLabel}
+            {state.busyAction === "install" ? t("settings.browser.bridge.actionInstalling") : bridgeAction}
           </button>
           {ownedInstalledCount > 0 ? (
             <button
@@ -374,66 +377,55 @@ export function ChromeExtensionBridgeCard({
       ) : null}
 
       {data ? (
-        <div style={SUBTLE_BOX_STYLE}>
-          <BrowserCompanionRows data={data} />
-          <button
-            type="button"
-            data-chrome-bridge-toggle-ext-id=""
-            aria-expanded={extEditorOpen}
-            onClick={() => setExtEditorOpen((open) => !open)}
-            style={{ alignSelf: "flex-start", marginTop: 4, background: "transparent", border: "none", padding: 0, cursor: "pointer", ...text(12, MUTED, 500) }}
-          >
-            {extEditorOpen
-              ? t("settings.browser.bridge.extensionIdHide")
-              : t("settings.browser.bridge.extensionIdConfigure")}
-          </button>
-
-          {extEditorOpen ? (
-            <form
-              {...imeForm}
-              onSubmit={handleExtensionIdSubmit}
-              data-chrome-bridge-ext-id-form=""
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                gap: 6,
-                borderTop: "1px solid var(--border-subtle)",
-                paddingTop: 10,
-                marginTop: 4,
-              }}
+        <>
+          <ExtensionInstallRow
+            data={data}
+            remoteMachineId={effectiveRemoteId}
+            leads={extensionLeads}
+            disabled={!hostAvailable || busy}
+            busy={busy}
+            error={displayError}
+            bridgeAction={bridgeAction}
+            extensionId={extensionIdDraft}
+            onExtensionIdChange={changeExtensionId}
+            onConnect={() => handleInstallOrRepair(false)}
+          />
+          <div style={SUBTLE_BOX_STYLE}>
+            <BrowserCompanionRows data={data} />
+            <button
+              type="button"
+              data-chrome-bridge-toggle-ext-id=""
+              aria-expanded={extEditorOpen}
+              onClick={() => setExtEditorOpen((open) => !open)}
+              style={{ alignSelf: "flex-start", marginTop: 4, background: "transparent", border: "none", padding: 0, cursor: "pointer", ...text(12, MUTED, 500) }}
             >
-              <label
-                htmlFor="chrome-bridge-extension-id"
-                style={{ ...text(12, MUTED, 500) }}
-              >
-                {t("settings.browser.bridge.extensionIdLabel")}
-              </label>
-              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                <input
-                  id="chrome-bridge-extension-id"
-                  type="text"
+              {extEditorOpen
+                ? t("settings.browser.bridge.extensionIdHide")
+                : t("settings.browser.bridge.extensionIdConfigure")}
+            </button>
+
+            {extEditorOpen ? (
+              <div style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: 10, marginTop: 4 }}>
+                <ExtensionIdForm
+                  inputId="chrome-bridge-extension-id"
                   value={extensionIdDraft}
-                  onChange={(e) => {
-                    setExtensionIdDraft(e.target.value);
-                    if (localValidationError) setLocalValidationError(null);
-                  }}
-                  placeholder={data.defaultExtensionId ?? t("settings.browser.bridge.extensionIdPlaceholder")}
-                  spellCheck={false}
-                  autoCapitalize="off"
-                  autoCorrect="off"
-                  style={{ ...INPUT_STYLE, ...MONO_TEXT, flex: "1 1 260px", fontSize: 12 }}
-                />
-                <button
-                  type="submit"
+                  placeholder={data.defaultExtensionId}
                   disabled={!hostAvailable || busy}
-                  style={{ ...SECONDARY_BUTTON, ...disabledStyle(!hostAvailable || busy) }}
+                  onChange={changeExtensionId}
+                  onSubmit={() => void handleInstallOrRepair(false)}
                 >
-                  {t("settings.browser.bridge.actionApplyExtensionId")}
-                </button>
+                  <button
+                    type="submit"
+                    disabled={!hostAvailable || busy}
+                    style={{ ...SECONDARY_BUTTON, ...disabledStyle(!hostAvailable || busy) }}
+                  >
+                    {t("settings.browser.bridge.actionApplyExtensionId")}
+                  </button>
+                </ExtensionIdForm>
               </div>
-            </form>
-          ) : null}
-        </div>
+            ) : null}
+          </div>
+        </>
       ) : null}
 
       {data ? <LocalFilesHelp profiles={data.connectedProfiles} /> : null}

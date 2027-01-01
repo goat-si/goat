@@ -49583,7 +49583,7 @@
           "description": "The Vault fence of this host, for its own windows. Absent from a host that cannot turn it on."
         },
         "vaultItems": {
-          "description": "This host answers create_vault_item, change_vault_password, save_vault_login and check_vault_login.",
+          "description": "This connection may send create_vault_item and change_vault_password: the window of this computer, or a\npaired phone of the owner with settings:write. Only the window may send save_vault_login and\ncheck_vault_login too.",
           "type": "boolean"
         },
         "vaultLock": {

@@ -8,6 +8,10 @@
 //!
 //! The module keeps its folder (`src/worktree/`) so every moved file is a git rename.
 
+// Linked so its isolation runs before the tests.
+#[cfg(test)]
+use goat2_host_testkit as _;
+
 pub mod git_text_history;
 pub mod text_generation_route;
 mod worktree;

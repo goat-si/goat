@@ -486,6 +486,16 @@ impl ScheduledTaskService {
 
     /// Persist a new scheduled task immediately and wake the ticker without blocking on any turn.
     pub fn create_task(&self, req: CreateTaskRequest) -> Result<TaskView, ScheduleError> {
+        self.create_task_of(req, false)
+    }
+
+    /// The same for a task that somebody other than the owner may have made. The threads it begins name nobody, so it is
+    /// noted before the task can run.
+    pub fn create_task_of(
+        &self,
+        req: CreateTaskRequest,
+        is_outside: bool,
+    ) -> Result<TaskView, ScheduleError> {
         let _writes = self.webhook_write_guard();
         let new_secret = req.webhook_secret.clone();
         let routing = req.webhook_routing.clone();
@@ -493,6 +503,9 @@ impl ScheduledTaskService {
         let routing = check_routing(&record, routing)?;
         let view = {
             let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
+            if is_outside {
+                store.set_outside_origin(&record.id, true)?;
+            }
             store.write_task_with_routing(&record, true, Some(routing.as_ref()))?;
             self.view_of(&store, &record)?
         };
@@ -579,6 +592,7 @@ impl ScheduledTaskService {
             // Read after the check: it may adjust the request.
             let routing_change = req.webhook_routing.clone();
             let routing_patch = req.webhook_routing_patch.clone();
+            let is_outside = req.is_outside;
             let existing_routing = store.webhook_routing(&existing.id)?;
             let updated = updated_task_record(existing, req, now_ms)?;
             let routing = match (routing_change, routing_patch) {
@@ -591,7 +605,14 @@ impl ScheduledTaskService {
             };
             // Re-validated on every write: unbinding a `post` task is refused.
             let routing = check_routing(&updated, routing)?;
+            if is_outside == Some(true) {
+                store.set_outside_origin(&updated.id, true)?;
+            }
             store.write_task_with_routing(&updated, false, Some(routing.as_ref()))?;
+            // A script that stays may still be somebody else's.
+            if is_outside == Some(false) && updated.gate_script.is_none() {
+                store.set_outside_origin(&updated.id, false)?;
+            }
             let syncs_webhook = was_webhook || updated.schedule.is_webhook();
             (self.view_of(&store, &updated)?, syncs_webhook)
         };

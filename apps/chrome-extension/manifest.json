@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "GOAT Browser Bridge",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Connects your local GOAT desktop or CLI assistant to selected browser tabs with explicit human control and privacy guards.",
   "minimum_chrome_version": "125",
   "incognito": "not_allowed",

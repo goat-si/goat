@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="l10n_files_text">
+        <item>工作区</item>
+        <item>正在搜索文件</item>
+        <item>正在搜索“{0}”</item>
+        <item>请尝试其他搜索词。</item>
+        <item>正在加载工作区文件列表</item>
+        <item>正在读取文件夹内容。</item>
+        <item>无法显示文件</item>
+        <item>正在加载文件预览</item>
+        <item>预览失败</item>
+        <item>{0} 行</item>
+        <item>无法预览二进制文件</item>
+        <item>为安全起见，此处不显示二进制文件（{0}）。</item>
+        <item>文件超出手机预览上限</item>
+        <item>此文件为 {0}，超出 {1} 的上限。请在终端或电脑上查看。</item>
+        <item>文件（{0}）超出手机预览上限 {1}。</item>
+        <item>创建文件夹需要连接 GOAT 电脑。</item>
+        <item>电脑未连接。</item>
+        <item>路径不能为空。</item>
+        <item>工作区路径“{0}”无效，不能离开工作区。</item>
+        <item>路径“{0}”无效，不能离开工作区。</item>
+        <item>电脑返回了无效的文件地址。</item>
+        <item>名称</item>
+        <item>内容</item>
+        <item>正在搜索文件内容</item>
+        <item>正在查找“{0}”</item>
+        <item>搜索失败</item>
+        <item>没有匹配结果</item>
+        <item>搜索在读完所有文件之前已停止。请输入更长的文字。</item>
+        <item>没有文件包含“{0}”。</item>
+        <item>保存</item>
+        <item>分享</item>
+        <item>无法分享此文件。</item>
+        <item>无法保存此文件。</item>
+        <item>正在加载预览...</item>
+        <item>预览不可用</item>
+        <item>重试</item>
+        <item>添加照片</item>
+        <item>照片图库</item>
+        <item>已达到附件上限（最多 {0} 个）</item>
+        <item>还可选择 1 张照片</item>
+        <item>最多选择 {0} 张照片</item>
+        <item>此设备上无法使用照片选择器。</item>
+        <item>拍照</item>
+        <item>用相机拍摄原始分辨率的照片</item>
+        <item>请先移除一个附件再拍照</item>
+        <item>此设备上无法使用拍照的保存位置。</item>
+        <item>此设备上没有相机应用。</item>
+        <item>无法打开所选图片。</item>
+        <item>无法读取拍摄的照片。</item>
+        <item>无法保存拍摄的照片。</item>
+        <item>语音提供商密钥</item>
+        <item>密钥已保存在 Keystore（{0}）和已配对电脑的保管库中。不使用个人账号 OAuth。</item>
+        <item>密钥已保存在 Keystore 和已配对电脑的保管库中。不使用个人账号 OAuth。</item>
+        <item>密钥已保存在 Keystore（{0}）中。不使用个人账号 OAuth。</item>
+        <item>密钥已保存在 Keystore 中。不使用个人账号 OAuth。</item>
+        <item>密钥已保存在已配对电脑的保管库中。不使用个人账号 OAuth。</item>
+        <item>请输入 {0} API 密钥（不能使用 OAuth 令牌）。</item>
+        <item>移除密钥</item>
+        <item>保存密钥</item>
+        <item>图片文件为空或无法读取。</item>
+        <item>图片超出单个文件的大小上限。</item>
+        <item>添加此图片会超出附件总大小上限。</item>
+        <item>已达到附件数量上限。</item>
+        <item>此图片已添加。</item>
+        <item>仅支持常见图片格式 (JPEG, PNG, WebP, HEIC, GIF)。</item>
+        <item>已跳过 {0} 张照片（{1}）</item>
+        <item>无法附加所选图片。</item>
+    </string-array>
+</resources>

@@ -705,12 +705,12 @@ fn signed_cli_update_end_to_end_verifies_ed25519_and_replaces_binary() {
     required.extend(["--mldsa65-policy".to_owned(), "require".to_owned()]);
     let required = parse_signed_update_args_with_policy(required, false).unwrap();
     assert!(matches!(
-        run_signed_cli_update_with_health_check(&required, |_| Ok(())),
+        run_signed_cli_update_with_health_check(&required, None, |_| Ok(())),
         Err(UpdaterError::MlDsaRequired)
     ));
     #[cfg(unix)]
     assert!(matches!(
-        run_signed_cli_update(&required),
+        run_signed_cli_update(&required, None),
         Err(UpdaterError::MlDsaRequired)
     ));
     assert_eq!(fs::read(&target).unwrap(), old_bytes);
@@ -721,9 +721,9 @@ fn signed_cli_update_end_to_end_verifies_ed25519_and_replaces_binary() {
     let opts = parse_signed_update_args_with_policy(args, false).unwrap();
 
     #[cfg(unix)]
-    let receipt = run_signed_cli_update(&opts).unwrap();
+    let receipt = run_signed_cli_update(&opts, None).unwrap();
     #[cfg(not(unix))]
-    let receipt = run_signed_cli_update_with_health_check(&opts, |_| Ok(())).unwrap();
+    let receipt = run_signed_cli_update_with_health_check(&opts, None, |_| Ok(())).unwrap();
 
     assert_eq!(receipt.version, "2.1.0");
     assert_eq!(receipt.key_id, "cli-key-2026");
@@ -851,7 +851,7 @@ fn signed_cli_pins_trusted_keyring_and_validates_permissions_and_target() {
         triple,
     ]);
     let dev_opts = parse_signed_update_args_with_policy(request, true).unwrap();
-    let receipt = run_signed_cli_update_with_health_check(&dev_opts, |_| Ok(())).unwrap();
+    let receipt = run_signed_cli_update_with_health_check(&dev_opts, None, |_| Ok(())).unwrap();
     assert_eq!(receipt.version, "2.1.0");
 }
 

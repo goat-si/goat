@@ -311,6 +311,18 @@ pub struct ScheduleUpdateTrigger {
     pub webhook_routing_patch: Option<crate::scheduled_tasks::WebhookRoutingPatch>,
 }
 
+/// What a scheduled task keeps of who makes it: the model, runtime mode and folder of its runs
+/// (no folder: the project's), and the project it is made from.
+#[derive(Default)]
+pub struct ScheduleCreator {
+    pub model_selection: Option<goat2_contracts::ModelSelection>,
+    pub runtime_mode: Option<goat2_contracts::RuntimeMode>,
+    pub cwd: Option<String>,
+    pub project_id: Option<String>,
+    /// Not the owner nor an agent of theirs, or nobody can say.
+    pub is_outside: bool,
+}
+
 /// Converts a `schedule.update` trigger (moved out of goat2-host-core `schedule_writes.rs`) against
 /// the task's `existing` schedule. A webhook trigger keeps omitted filters and dedupe and clears the
 /// signature when it is omitted or null; a routing-only trigger (B-06) leaves the stored trigger,

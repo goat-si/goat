@@ -95,7 +95,7 @@ internal fun ColumnScope.JobSheetContent(
     val list = rememberLazyListState()
     val hostCount = rows.state.fleetMachines.size
     Column(Modifier.fillMaxWidth().fillMaxHeight(LAUNCHED_SHEET_HEIGHT)) {
-        GoatSheetHeader(state.job.title, onClose = onClose, closeContentDescription = stringResource(R.string.action_close)) {
+        GoatSheetHeader(state.job.title, onClose = onClose) {
             if (state.hasUnread) MarkAllReadButton(onMarkAllRead)
         }
         Text(

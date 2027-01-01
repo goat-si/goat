@@ -38,16 +38,20 @@ extension ThreadDetailViewModel {
         // The request as it is now. An update may have arrived since the sheet opened.
         let details = ThreadPendingRequests.secretRequests(in: messages).first { $0.decisionID == card.decisionID }?.vault ?? card.vault
         let key = secretRouteKey(card.decisionID), store = SecretRouteStore.shared
-        var pin: SecretRoutePin?, ticket: SealedAnswerTicket?
+        var pin: SecretRoutePin?, ticket: SealedAnswerTicket?, cards = SavedCards(), generation = 0
         let state = await store.check(key, details: details) {
+            generation = store.generation(key)
             let check = try await vault?.openSecretIntake(threadID: threadID, requestID: card.decisionID, request: card.facts)
-            (pin, ticket) = (check?.pin, check?.ticket)
+            (pin, ticket, cards) = (check?.pin, check?.ticket, check?.cards ?? SavedCards())
             store.setMachineName(check?.machineName, for: key)
             store.setWay(check?.way, for: key)
             store.setSaved(choices: check?.choices, skip: check?.skip, for: key)
             return check?.reply
         }
-        return SecretRouteCheck(state: state, pin: pin, ticket: ticket)
+        if state.tier == nil || state.locksInput { cards = SavedCards() }
+        // A check that failed says nothing about the cards. The route is locked until one succeeds.
+        if state != .failed { store.setCards(cards, for: key, generation: generation) }
+        return SecretRouteCheck(state: state, pin: pin, ticket: ticket, cards: cards, isOutdated: store.generation(key) != generation)
     }
 
     func secretActions(for card: ThreadSecretRequestCard) -> SecretRequestActions {
@@ -94,6 +98,18 @@ extension ThreadDetailViewModel {
                 }
                 SecretRouteStore.shared.recordAnswer(requestID, choice: nil, fileTtlSeconds: self.fileTtl(card), isProtected: true,
                                                     machine: self.secretMachineName(requestID))
+            },
+            confirmCard: { saved in
+                await DeviceOwnerAuthorizer().authorizeApproval(
+                    reason: SecretVaultL10n.useCard(saved.name, site: card.siteOrigin ?? "", machine: self.secretMachineName(requestID))
+                )
+            },
+            answerCard: { saved, code, pin in
+                try await self.answeringSecret(requestID, label: "Saved") {
+                    guard let vault else { throw GoatCoreError.coreBindingNotAttached(operation: "secret vault") }
+                    try await vault.answerThreadSecretRequest(threadID: threadID, requestID: requestID, card: saved, code: code, pin: pin)
+                }
+                SecretRouteStore.shared.recordAnswer(requestID, choice: saved.name, fileTtlSeconds: self.fileTtl(card), machine: self.secretMachineName(requestID))
             }
         )
     }

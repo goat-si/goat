@@ -503,14 +503,6 @@ impl Shared {
                     if shared_resend::is_catch_all(&error.message, error.data.as_ref())
                         && shared.resend_prompt(task_turn_id.clone(), prompt_seq).await => {}
                 Err(error) => {
-                    // Before the error is read, which can take longer than the open prompt needs to end:
-                    // the refusal would fail the turn then.
-                    if let Some(turn) = shared.state().turn.as_mut()
-                        && turn.turn_id == task_turn_id
-                        && turn.prompt_settled.is_none()
-                    {
-                        turn.roll_back_refused(prompt_seq);
-                    }
                     let prompt_error = PromptError {
                         code: error.code.into(),
                         message: error.message.clone(),

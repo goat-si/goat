@@ -5,7 +5,7 @@ use std::sync::mpsc;
 use super::*;
 
 /// A host that answers the question with `status` and says which headers it got.
-fn host(data_dir: &Path, status: u16, instance: &str) -> mpsc::Receiver<bool> {
+pub(crate) fn host(data_dir: &Path, status: u16, instance: &str) -> mpsc::Receiver<bool> {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::fs::create_dir_all(data_dir).unwrap();

@@ -98,6 +98,17 @@ fn classify_tab_clipboard_chord(
     classify_tab_press_key_clipboard_chord(args)
 }
 
+/// Whether the call, or the step a batch stopped at, was refused because the person has the tab.
+fn person_took_over(body: &Value) -> bool {
+    let code = body
+        .pointer("/error/code")
+        .or_else(|| body.pointer("/result/v/haltReason"));
+    matches!(
+        code.and_then(Value::as_str),
+        Some("user_in_control" | "not_in_control")
+    )
+}
+
 impl CellState<'_> {
     /// A routed tab method: emergency stop, vault permit, relay call and reply bookkeeping.
     pub(super) async fn on_tab_call(
@@ -403,6 +414,12 @@ impl CellState<'_> {
         };
         drop(vault_permit);
         let mut body = reply_outcome.body;
+        if person_took_over(&body)
+            && let Some(lanes) = env.lanes
+            && let Some(tab) = screen::tabs::named_tab(&frame, bindings)
+        {
+            lanes.leave(&screen::lanes::Surface::Tab(tab));
+        }
         if let Some(value) = body.get_mut("result").and_then(|r| r.get_mut("v")) {
             let mut held = images.lock().unwrap_or_else(|e| e.into_inner());
             let mut table = bindings.lock().unwrap_or_else(|e| e.into_inner());

@@ -81,6 +81,8 @@ impl Source {
 struct Pending {
     thread: ThreadId,
     accepted: Instant,
+    /// Where the message stands in the thread's log.
+    seq: u64,
     run: Option<RunId>,
     /// The line that took this message's receipt slot ([may_send] grants one ack per slot).
     receipt: Option<Source>,
@@ -133,6 +135,9 @@ struct RunState {
 pub struct Guards {
     pending: HashMap<InputId, Pending>,
     runs: HashMap<RunId, RunState>,
+    /// Where the host's last line for a run stands in the log of its thread. Messages accepted before it that join the
+    /// run later have it as their receipt too ([bind]).
+    told: HashMap<ThreadId, (RunId, u64)>,
     promise_nudged_chains: HashMap<ThreadId, ChainState>,
     scheduled_runs: HashSet<RunId>,
     fast_tier_runs: HashSet<RunId>,
@@ -450,10 +455,14 @@ pub(crate) fn bind(host: &Host, run: &RunId, inputs: &[InputId]) {
     reply_sink::bind_marks(host, run, inputs);
     held_results::bind(host, run, inputs);
     let mut guards = guards(host);
+    let Guards { pending, told, .. } = &mut *guards;
     let mut bound = Vec::new();
     for id in inputs {
-        if let Some(p) = guards.pending.get_mut(id) {
+        if let Some(p) = pending.get_mut(id) {
             p.run = Some(run.clone());
+            // A steer is accepted and on disk before it is bound, and the host can write its line in between.
+            let told = told.get(&p.thread);
+            p.covered |= told.is_some_and(|(told, line)| told == run && p.seq < *line);
             bound.push(id.clone());
         }
     }
@@ -660,6 +669,7 @@ pub(crate) fn run_finished(
     outcome: &RunOutcome,
     last_answer: &str,
 ) {
+    guards(host).told.remove(thread);
     // An internal execution's answer is withheld; the person's messages it carried stay owed.
     if reply_sink::finish_internal(host, thread, run) {
         return;

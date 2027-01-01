@@ -46,18 +46,6 @@ impl CuaAppEngine {
             return Ok(());
         }
         let pending_key = (ctx.thread.clone(), app_key(app));
-        let run_key = (ctx.thread.clone(), ctx.run_id.clone());
-        let person = match inner.person_runs.get(&run_key) {
-            Some(person) => *person,
-            None => {
-                let person = self.desk.person_started(&ctx.thread, &ctx.run_id).await;
-                if inner.person_runs.len() >= 4096 {
-                    inner.person_runs.clear();
-                }
-                inner.person_runs.insert(run_key, person);
-                person
-            }
-        };
         // FullAccess admits non-Plan runs with FullAccess ancestry regardless of initiator.
         // Same-thread app or window mentions also cover scheduled and follow-up runs. Preserve
         // run denials, exclusions, revocations, password guards and emergency stops.
@@ -65,18 +53,16 @@ impl CuaAppEngine {
             .desk
             .full_access_app_run(&ctx.thread, &ctx.run_id, app)
             .await;
-        self.live_person_runs
+        self.live_full_access_runs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(ctx.thread.clone(), person || full_access_run);
+            .insert(ctx.thread.clone(), full_access_run);
         let full_access_admitted = full_access_run
             || (self.desk.full_access(&ctx.thread).await
                 && self.desk.thread_mentioned_app(&ctx.thread, app).await);
         if full_access_admitted {
             if matches!(
-                inner
-                    .approvals
-                    .verdict_in_run(&ctx.thread, &ctx.run_id, app, person),
+                inner.approvals.verdict(&ctx.thread, &ctx.run_id, app),
                 AppVerdict::Denied
             ) {
                 self.record_live_denied(&ctx.thread, app);
@@ -126,10 +112,7 @@ impl CuaAppEngine {
             }
             return Ok(());
         }
-        match inner
-            .approvals
-            .verdict_in_run(&ctx.thread, &ctx.run_id, app, person)
-        {
+        match inner.approvals.verdict(&ctx.thread, &ctx.run_id, app) {
             AppVerdict::Allowed => {
                 self.record_live_approved(&ctx.thread, app);
                 if inner.pending_approvals.remove(&pending_key) {
@@ -195,9 +178,8 @@ impl CuaAppEngine {
             return Ok(());
         }
         // An earlier run's Always allow (persisted in the thread's log, unless revoked since)
-        // holds for this run too when a person started it, unless this run denied it.
-        if person
-            && self.desk.always_allowed(&ctx.thread, app).await
+        // holds for this run too, whoever started it, unless this run denied it.
+        if self.desk.always_allowed(&ctx.thread, app).await
             && inner
                 .approvals
                 .answer(&ctx.thread, &ctx.run_id, app, AppAnswer::AlwaysAllow)

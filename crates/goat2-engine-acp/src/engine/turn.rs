@@ -20,6 +20,16 @@ pub(super) fn respond_terminal(
     };
 }
 
+/// How the agent answered a prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PromptAnswer {
+    Succeeded,
+    /// With a stop reason such as cancelled.
+    Unfinished,
+    /// With an error.
+    Refused,
+}
+
 impl ActiveTurn {
     pub(super) fn abort_prompts(&mut self) {
         for (_, abort) in self.prompt_aborts.drain(..) {
@@ -33,11 +43,21 @@ impl ActiveTurn {
         }
     }
 
-    pub(super) fn note_prompt_response_by_rpc_id(&mut self, rpc_id: &str, succeeded: bool) {
+    /// Notes the answers in the order the agent wrote them. The tasks that settle them run in any order, so a refused
+    /// newest prompt gives the turn back to the open one before it here.
+    pub(super) fn note_prompt_response_by_rpc_id(&mut self, rpc_id: &str, answer: PromptAnswer) {
         if let Some(prompt_seq) = self.prompt_rpc_ids.remove(rpc_id) {
             self.in_flight_prompts.remove(&prompt_seq);
-            if succeeded {
+            if answer == PromptAnswer::Succeeded {
                 self.succeeded_prompts.insert(prompt_seq);
+            }
+            if answer == PromptAnswer::Refused
+                && self.prompt_seq == prompt_seq
+                && self.prompt_settled.is_none()
+                && let Some(open) = (self.open_prompt_before(prompt_seq))
+                    .or_else(|| self.answered_prompt_before(prompt_seq))
+            {
+                self.prompt_seq = open;
             }
             self.steps
                 .answered_at_text_seq
@@ -120,6 +140,17 @@ impl ActiveTurn {
         self.in_flight_prompts
             .range(..prompt_seq)
             .next_back()
+            .copied()
+    }
+
+    /// Without an open prompt before a refused one: whose answer ends the turn. All that is not settled is answered then,
+    /// also other refused ones.
+    fn answered_prompt_before(&self, prompt_seq: u64) -> Option<u64> {
+        let mut unsettled = self.active_prompts.range(..prompt_seq);
+        let first = unsettled.clone().next();
+        unsettled
+            .rfind(|seq| self.succeeded_prompts.contains(seq))
+            .or(first)
             .copied()
     }
 

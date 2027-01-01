@@ -12,7 +12,8 @@ import { createAgentScopeKeeper, type AgentScopeFields } from "./AutomationAgent
 import { createInspectActions } from "./AutomationInspectActions.ts";
 import { agentProfileRefusal, createLeapfrogActions, rendererProfileId } from "./AutomationLeapfrogActions.ts";
 import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
-import { enableLeaseFocusEmulation, focusEmulationClaim, maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, releaseLeaseFocusEmulation, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
+import { enableLeaseFocusEmulation, endLeaseFocusEmulation, focusEmulationClaim, endKeptFocusEmulationOf, keepFocusEmulationOnlyFor } from "./AutomationFocusEmulation.ts";
+import { maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
 import { isRendererGone } from "../RendererCrashRecovery.ts";
 import { createHeldAgentInput, createHeldInputTracker, GuestInputRefusedError, mergeHeldInput, NOT_DISPATCHED, releaseHeldAgentInput, type HeldInputSnapshot, type InputFlight } from "./AutomationHeldInput.ts";
 import { createAutomationLiveControl } from "./AutomationLiveControl.ts";
@@ -23,6 +24,7 @@ import { MAX_AGENT_TABS, MAX_AGENT_TABS_PER_THREAD, runtimeTabIdFor, type AgentT
 import { createLogCollectors, LOG_TIMESTAMP_THRESHOLD_MS } from "./AutomationPortLogs.ts";
 import type { AgentTab } from "./AutomationAgentTab.ts";
 import { createAgentTabLookups, refOf, stateEvent } from "./AutomationAgentTabLookups.ts";
+import { createHandBack } from "./AutomationHandBack.ts";
 import { createAgentTabSleep } from "./AutomationAgentTabSleep.ts";
 import { createPersonTabs } from "./AutomationPersonTabs.ts";
 import { EffectRefusedError, fenceWithRoutes, maskAgentUrl } from "./AutomationRoutes.ts";
@@ -86,7 +88,7 @@ export function createAutomationPorts(deps: {
   const emit = (...args: Parameters<typeof stateEvent>) => {
     const [runtimeTabId, tab] = args, event = stateEvent(...args);
     for (const listener of [...listeners]) listener(event, tab.threadKey);
-    emulation.afterState(runtimeTabId, tab); deps.onAgentHoldChange?.(runtimeTabId);
+    emulation.afterState(runtimeTabId, tab); deps.onAgentHoldChange?.(runtimeTabId); keepFocusEmulationOnlyFor(runtimeTabId, tab);
   };
   const finalizeClosedTab = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null, stillOpen = false) => {
     if (tab.closed) return;
@@ -593,9 +595,7 @@ export function createAutomationPorts(deps: {
           const releasing = releaseHeld(mergeHeldInput([held.take(), ...heldInput.takeDeferred(ref.tabId)]));
           if (focusEmulated) {
             focusEmulated = false;
-            // Keys released through CDP need the page focused: keep emulation until the release went out.
-            if (releasing) void releasing.then(() => releaseLeaseFocusEmulation(session, focusClaim));
-            else releaseLeaseFocusEmulation(session, focusClaim);
+            endLeaseFocusEmulation(session, focusClaim, releasing, () => !("kind" in live(ref)));
           }
           leases.delete(leaseId);
           closeSharedLease();
@@ -737,7 +737,7 @@ export function createAutomationPorts(deps: {
           const readCookies = deps.tabs.readCookies;
           const alerts = deps.tabs.recentAlerts?.(ref.tabId);
           const fast = await observeOpenDialogFastPath({ ref, threadKey, surfaceGeneration: checked.tab.surfaceGeneration, isPopup: checked.tab.isPopup === true, fallbackUrl: checked.tab.url, state: checked.state, dialog: deps.tabs.observedDialog?.(ref.tabId) ?? null, ...(alerts && alerts.length > 0 ? { recentAlerts: alerts } : {}), ...(readCookies ? { readCookies: () => readCookies(ref.tabId) } : {}), ...(options?.limits ? { requestedLimits: options.limits } : {}), sessions });
-          if (!("kind" in fast)) collabGuards.markObserved(ref.tabId); return fast;
+          if (!("kind" in fast)) collabGuards.markObserved(ref.tabId, undefined, options); return fast;
         }
         let scopeNodeId: number | null | undefined;
         if (options?.scope !== undefined) {
@@ -787,7 +787,7 @@ export function createAutomationPorts(deps: {
         const delivery = sessions.admit(threadKey, observationSlots(finalized));
         if ("kind" in delivery) return delivery;
         const observation = filterObservationByQuery(finalized, options?.query);
-        collabGuards.markObserved(ref.tabId, observation.elements);
+        collabGuards.markObserved(ref.tabId, observation.elements, options);
         return { ...observation, delivery };
       },
       async logs(ref, since) {
@@ -905,7 +905,7 @@ export function createAutomationPorts(deps: {
         offState();
         liveControls.delete(liveControl);
         void liveControl.disposeAll();
-        emulation.disposeThread(threadKey);
+        emulation.disposeThread(threadKey); endKeptFocusEmulationOf(agentTabs, threadKey);
         personTabs.releaseThread(threadKey);
         for (const end of [...ends]) end();
       },
@@ -916,10 +916,9 @@ export function createAutomationPorts(deps: {
   return {
     epoch,
     portFor,
-    ...createAgentTabLookups(agentTabs), isPrivatePopup: personTabs.isPrivatePopup,
+    ...createAgentTabLookups(agentTabs), isPrivatePopup: personTabs.isPrivatePopup, ...createHandBack({ agentTabs, state: deps.tabs.state, collabGuards, emit }),
     openAgentTabs: () => [...agentTabs].filter(([, t]) => t.seen && !t.closed).map(([id, t]) => ({ threadKey: t.threadKey, event: stateEvent(id, t, deps.tabs.state(id) ?? t.asleep?.state ?? null) })),
-    keepAgentTabAwake: (runtimeTabId: string): boolean => sleep.keepAwake(runtimeTabId),
-    noteAgentTabSleeping: (runtimeTabId: string): void => sleep.noteSleeping(runtimeTabId),
+    keepAgentTabAwake: sleep.keepAwake, noteAgentTabSleeping: sleep.noteSleeping,
     tabClosed: (runtimeTabId: string): void => { const t = agentTabs.get(runtimeTabId); if (t?.asleep && !t.closed) finalizeClosedTab(runtimeTabId, t, t.asleep.state); },
     posterSecretGuard: (runtimeTabId: string): { readonly fenced: boolean; readonly filledSecrets: ReadonlyArray<string> } =>
       ({ fenced: fence.hasTabFence(runtimeTabId) || fence.captureTaint(runtimeTabId, undefined).forgot, filledSecrets: fence.allFilledSecrets() }),
@@ -928,7 +927,7 @@ export function createAutomationPorts(deps: {
     destroy(): void {
       destroyed = true;
       fence.clear(); sleep.dispose();
-      collabGuards.clearAll();
+      collabGuards.clearAll(); endKeptFocusEmulationOf(agentTabs);
       for (const endLease of [...allLeases]) endLease("disconnected");
       activity.clearAll();
       for (const lc of [...liveControls]) { liveControls.delete(lc); void lc.disposeAll(); }

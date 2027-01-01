@@ -273,6 +273,32 @@ impl DownloadedRelease {
         }
         fetch(&self.archive_url, &self.archive)
     }
+
+    /// Another file of this release, once the signed SHA256SUMS vouched for its exact bytes.
+    pub(super) fn obtain_asset(
+        &self,
+        name: &str,
+        max_bytes: u64,
+        keys: &[Vec<u8>],
+        trust: &pq::Trust,
+    ) -> Result<Vec<u8>, String> {
+        let file = self._stage.root.join(name);
+        let signatures = (self.sig_path.as_path(), self.mldsa_sig_path.as_deref());
+        let sums = &self.sums_path;
+        let signed = verify_signed_sums_once(sums, signatures, &file, None, keys, trust, None)?;
+        fetch_capped(
+            &release_file_beside(&self.sums_url, name)?,
+            &file,
+            max_bytes,
+        )?;
+        let bytes = read_regular_bounded(&file, max_bytes, name)?;
+        if format!("{:x}", Sha256::digest(&bytes)) != signed {
+            return Err(format!(
+                "{name} differs from the one the signed SHA256SUMS lists"
+            ));
+        }
+        Ok(bytes)
+    }
 }
 
 /// The ML-DSA-65 signature URL beside a SHA256SUMS URL.

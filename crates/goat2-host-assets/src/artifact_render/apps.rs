@@ -14,8 +14,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{
-    ArtifactRenderService, FrameBridges, Mint, OwnerSession, RelayError, RenderError, Source,
-    ToolAnswer, shell_ancestor,
+    AppPlace, ArtifactRenderService, FrameBridges, Mint, OwnerSession, RelayError, RenderError,
+    Source, ToolAnswer, shell_ancestor,
 };
 use crate::app_bundle::document::{AppPage, Bundle, app_page};
 
@@ -63,12 +63,13 @@ impl ArtifactRenderService {
     }
 
     /// A frame of the app as it is installed now (blocking: reads the store). The one in the sidebar shows another page
-    /// and gets no bridge.
+    /// and gets no bridge. `place`: whose frame it is, and so which agents reach it.
     pub fn open_app(
         &self,
         app_id: &str,
         shell: &ArtifactRenderShell,
         sidebar: bool,
+        place: AppPlace<'_>,
     ) -> Result<AppRender, RenderError> {
         let ancestor = shell_ancestor(shell, self.allow_dev_origins)?;
         let apps = self.apps.get().ok_or(RenderError::NotFound)?;
@@ -87,6 +88,7 @@ impl ArtifactRenderService {
                 ai: false,
                 composer: app.permissions.composer_chip,
                 tools: app.runner() == Runner::Page && !app.manifest.tools().is_empty(),
+                input: true,
             }
         };
         let frame = FRAMES.fetch_add(1, Ordering::Relaxed);
@@ -109,13 +111,14 @@ impl ArtifactRenderService {
             artifact_id: storage_id(app_id),
             source: Source::App {
                 app_id: app_id.to_owned(),
+                origins: app.origins(),
                 bundle_id: app.bundle_id,
                 page,
             },
         });
         self.forget_ended_apps();
         if let Some(handle) = &render.bridge_handle {
-            self.relay.opened(handle, app_id);
+            self.relay.opened(handle, app_id, place);
         }
         Ok(AppRender {
             composer_chip: granted.composer && render.bridge_handle.is_some(),
@@ -131,6 +134,7 @@ impl ArtifactRenderService {
         app_id: &str,
         bundle_id: &str,
         page: &str,
+        origins: &[String],
     ) -> Result<AppPage, RenderError> {
         let apps = self.apps.get().ok_or(RenderError::NotFound)?;
         let app = apps.get(app_id).map_err(|_| RenderError::NotFound)?;
@@ -141,7 +145,7 @@ impl ArtifactRenderService {
             .map(|(path, file)| Ok((path.clone(), apps.read_file(file)?)))
             .collect::<Result<Bundle, AppStoreError>>()
             .map_err(|_| RenderError::NotRenderable)?;
-        app_page(page, &bundle, &app.origins()).map_err(|_| RenderError::NotRenderable)
+        app_page(page, &bundle, origins).map_err(|_| RenderError::NotRenderable)
     }
 
     /// Whether `origin` is the shell that an app's frame was opened for. It reads the page as text when it writes it
@@ -158,7 +162,10 @@ impl ArtifactRenderService {
     /// its owner allowed. Where it may go itself does not change.
     pub(super) fn app_policy(&self, token: &str, headers: &mut Vec<(&'static str, String)>) {
         let source = self.state().claims.get(token).map(|c| c.source.clone());
-        let Some(Source::App { app_id, .. }) = source else {
+        let Some(Source::App {
+            app_id, origins, ..
+        }) = source
+        else {
             return;
         };
         let Some(app) = self.apps.get().and_then(|apps| apps.get(&app_id).ok()) else {
@@ -166,7 +173,7 @@ impl ArtifactRenderService {
         };
         let policy = (headers.iter_mut()).find(|(name, _)| *name == "content-security-policy");
         if let Some((_, policy)) = policy {
-            allow(&app, policy);
+            allow(&app, &origins, policy);
         }
         headers.push(("x-dns-prefetch-control", "off".into()));
     }
@@ -221,19 +228,36 @@ impl ArtifactRenderService {
             .retain(|handle| state.handles.contains_key(handle));
     }
 
-    pub fn app_is_open(&self, app_id: &str) -> bool {
-        self.relay.is_open(app_id)
+    pub fn app_is_open(&self, app_id: &str, place: AppPlace<'_>) -> bool {
+        self.relay.is_open(app_id, place)
     }
 
-    /// Asks an open frame of `app_id` to run `tool`.
-    pub async fn call_app_tool(
+    /// Ends the frames whose thread has not been `alive` for longer than `grace`, in which an archive can be undone.
+    pub fn end_orphaned_apps(&self, alive: impl Fn(&str) -> bool, grace: Duration) {
+        let orphans = self.relay.orphans(alive, grace);
+        if orphans.is_empty() {
+            return;
+        }
+        let mut state = self.state();
+        let mut sessions = std::collections::HashSet::new();
+        for handle in &orphans {
+            sessions.extend(state.handles.remove(handle).map(|h| h.owner.conn_id));
+        }
+        state.claims.retain(|_, c| !sessions.contains(&c.conn_id));
+        drop(state);
+        self.forget_ended_apps();
+    }
+
+    /// Asks the open frame of `app_id` in `place` to run `tool`. The frame is chosen now, the answer comes later.
+    pub fn call_app_tool(
         &self,
         app_id: &str,
+        place: AppPlace<'_>,
         tool: &str,
         args: Value,
         patience: Duration,
-    ) -> Result<Value, RelayError> {
-        self.relay.call(app_id, tool, args, patience).await
+    ) -> Result<impl Future<Output = Result<Value, RelayError>> + Send + '_, RelayError> {
+        self.relay.call(app_id, place, tool, args, patience)
     }
 
     pub fn answer_app_tool(&self, call_id: &str, answer: ToolAnswer) -> bool {
@@ -241,12 +265,12 @@ impl ArtifactRenderService {
     }
 }
 
-fn allow(app: &AppRecord, policy: &mut String) {
+fn allow(app: &AppRecord, origins: &[String], policy: &mut String) {
     if app.manifest.runtime.wasm {
         *policy = policy.replacen("script-src ", "script-src 'wasm-unsafe-eval' ", 1);
     }
     // Checked when they were set: `https://` and a plain host name each, so none can end the directive.
-    for origin in app.origins() {
+    for origin in origins {
         *policy = policy.replacen("connect-src ", &format!("connect-src {origin} "), 1);
     }
 }

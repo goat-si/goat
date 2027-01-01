@@ -139,7 +139,7 @@ export type Goat2PreviewBridge = Pick<
     /** Clear HTTP cache for the active browser partition/profile. */
     readonly clearCache?: (input?: Goat2PreviewClearDataInput) => Promise<void>;
     /** Latch or release explicit human takeover of an agent browser tab in desktop main. */
-    readonly setExplicitHumanTakeover?: (tabId: string, active: boolean) => Promise<void>;
+    readonly setExplicitHumanTakeover?: (tabId: string, active: boolean, handedBack?: boolean) => Promise<void>;
     readonly setColorScheme?: (
       tabId: string,
       colorScheme: DesktopPreviewColorScheme,

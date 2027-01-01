@@ -1,8 +1,8 @@
 //! Per-thread app approvals apply before input reaches the app
 //! (docs/parity/computer-use-approvals.md).
 //! Allow once and Deny last for the current run and override Always allow. Always allow survives
-//! restarts via [AppApprovals::snapshot] until revocation or thread deletion. Only person-started
-//! runs inherit it. Bot, scheduled and agent runs ask each time ([AppApprovals::verdict_in_run]).
+//! restarts via [AppApprovals::snapshot] until revocation or thread deletion, in every run of the
+//! thread, whoever started or steered it (owner 2027-01-01).
 //! Apps match by driver [app_key]. Manifest exclusions such as GOAT, credential stores and System
 //! Settings are [AppVerdict::Excluded] and cannot be approved.
 
@@ -82,19 +82,7 @@ pub struct AppApprovals {
 }
 
 impl AppApprovals {
-    #[cfg(test)]
     pub fn verdict(&self, thread: &ThreadId, run: &RunId, app: &str) -> AppVerdict {
-        self.verdict_in_run(thread, run, app, true)
-    }
-
-    /// Only person-started runs inherit the thread's Always allow.
-    pub fn verdict_in_run(
-        &self,
-        thread: &ThreadId,
-        run: &RunId,
-        app: &str,
-        person_started: bool,
-    ) -> AppVerdict {
         if excluded(app) {
             return AppVerdict::Excluded;
         }
@@ -105,8 +93,7 @@ impl AppApprovals {
         {
             Some(AppAnswer::Deny) => AppVerdict::Denied,
             Some(_) => AppVerdict::Allowed,
-            None if person_started
-                && !is_ephemeral_pid_key(&key)
+            None if !is_ephemeral_pid_key(&key)
                 && self
                     .always
                     .get(thread)
@@ -289,31 +276,6 @@ mod tests {
     }
 
     #[test]
-    fn only_a_person_started_run_inherits_always_allow() {
-        let mut a = AppApprovals::default();
-        let (t, r1) = ids("t", "r1");
-        a.answer(&t, &r1, "com.apple.Keynote", AppAnswer::AlwaysAllow)
-            .unwrap();
-        let r2 = RunId::new("r2");
-        assert_eq!(
-            a.verdict_in_run(&t, &r2, "com.apple.Keynote", true),
-            AppVerdict::Allowed
-        );
-        assert_eq!(
-            a.verdict_in_run(&t, &r2, "com.apple.Keynote", false),
-            AppVerdict::Ask,
-            "a bot-, schedule- or agent-started run asks the person"
-        );
-        // The person's own answer in that run still counts for that run.
-        a.answer(&t, &r2, "com.apple.Keynote", AppAnswer::AllowOnce)
-            .unwrap();
-        assert_eq!(
-            a.verdict_in_run(&t, &r2, "com.apple.Keynote", false),
-            AppVerdict::Allowed
-        );
-    }
-
-    #[test]
     fn revoke_drops_always_and_allow_once_but_keeps_this_runs_deny() {
         let mut a = AppApprovals::default();
         let (t, r1) = ids("t", "r1");
@@ -327,17 +289,17 @@ mod tests {
         a.revoke(&t, "com.apple.Keynote");
         a.revoke(&t, "com.apple.TextEdit");
         assert_eq!(
-            a.verdict_in_run(&t, &r2, "com.apple.Keynote", true),
+            a.verdict(&t, &r2, "com.apple.Keynote"),
             AppVerdict::Denied,
             "revoking an app never weakens this run's Deny into Ask"
         );
         assert_eq!(
-            a.verdict_in_run(&t, &RunId::new("r3"), "com.apple.Keynote", true),
+            a.verdict(&t, &RunId::new("r3"), "com.apple.Keynote"),
             AppVerdict::Ask,
             "Always allow itself was dropped"
         );
         assert_eq!(
-            a.verdict_in_run(&t, &r2, "com.apple.TextEdit", true),
+            a.verdict(&t, &r2, "com.apple.TextEdit"),
             AppVerdict::Ask,
             "Allow once was dropped"
         );
@@ -348,18 +310,12 @@ mod tests {
             .unwrap();
         a.drop_cached_allows();
         assert_eq!(
-            a.verdict_in_run(&t, &r2, "com.apple.Keynote", true),
+            a.verdict(&t, &r2, "com.apple.Keynote"),
             AppVerdict::Denied,
             "drop_cached_allows preserves active-run Deny"
         );
-        assert_eq!(
-            a.verdict_in_run(&t, &r2, "com.apple.Notes", true),
-            AppVerdict::Ask
-        );
-        assert_eq!(
-            a.verdict_in_run(&t, &r2, "com.apple.Pages", true),
-            AppVerdict::Ask
-        );
+        assert_eq!(a.verdict(&t, &r2, "com.apple.Notes"), AppVerdict::Ask);
+        assert_eq!(a.verdict(&t, &r2, "com.apple.Pages"), AppVerdict::Ask);
     }
 
     #[test]

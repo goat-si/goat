@@ -112,14 +112,6 @@ public struct SettingsSkillsSection: View {
                 await model.rescan()
             }
         }
-        .sheet(item: Binding(
-            get: { model.inspectedSkill },
-            set: { if $0 == nil { model.dismissInspection() } }
-        )) { skill in
-            SettingsSkillDetailSheet(skill: skill) {
-                model.dismissInspection()
-            }
-        }
     }
 
     private func localizedError(_ error: String) -> String {
@@ -252,9 +244,7 @@ private struct SettingsSkillDetailSheet: View {
             .background(palette.screen.color)
             .navigationTitle(skill.displayName ?? skill.name)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(GoatL10n.sourceText("Done", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), action: onDismiss)
-                }
+                GoatSheetCloseItem(action: onDismiss)
             }
         }
     }
@@ -271,5 +261,14 @@ private struct SettingsSkillDetailSheet: View {
                 .multilineTextAlignment(.trailing)
         }
         .listRowBackground(palette.card.color)
+    }
+}
+
+extension View {
+    /// Goes on the page. A sheet on a section belongs to its rows, and closes when the keyboard moves them.
+    func settingsSkillDetailSheet(_ model: SettingsSkillsModel?) -> some View {
+        sheet(item: Binding(get: { model?.inspectedSkill }, set: { if $0 == nil { model?.dismissInspection() } })) { skill in
+            SettingsSkillDetailSheet(skill: skill) { model?.dismissInspection() }
+        }
     }
 }

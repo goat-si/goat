@@ -683,15 +683,16 @@ async fn captcha_done_rechecks_attached_chrome_after_the_read() {
             port.send(&thread, req, fx.handle.deadline).await,
             TabSend::Answered(ScreenTabOutcome::Ok { .. })
         ));
-        let held = scope(&port, &thread, async { hold(&tab, true) }).await;
+        let held = scope(&port, &thread, ("run", "cell"), async { hold(&tab, true) }).await;
         assert_eq!(held, engine == Chrome);
         port
     };
+    let cards = |port: &Arc<RoutingTabPort>| port.handoffs.pending(&thread, "cell");
     for cli in [Aside, Ego] {
-        assert!(claim(cli).await.handoffs.pending(&thread).is_empty());
+        assert!(cards(&claim(cli).await).is_empty());
     }
     let port = claim(Chrome).await;
-    let request = port.handoffs.pending(&thread).pop().unwrap().request;
+    let request = cards(&port).pop().unwrap().request;
     let done = || port.verify_accept(&thread, &request, true, &relay, &frames);
     let check = |p: &str| port.checked(&thread, &request, Some(p), &relay, &frames);
     let handle = &fx.handle;

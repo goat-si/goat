@@ -24,6 +24,7 @@ enum ConnectionsSheetLayout {
 /// Reconnect and Remove (`ConnectionEnvironmentRow.tsx:241-364`). What the client cannot back yet is listed on
 /// `ConnectionsSheetModel`.
 public struct ConnectionsSheetView: View {
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
     @Environment(\.goatPalette) private var palette
     @Bindable var model: ConnectionsSheetModel
@@ -103,6 +104,7 @@ public struct ConnectionsSheetView: View {
         #endif
         .presentationDragIndicator(.visible)
         .toolbar {
+            GoatSheetCloseItem { dismiss() }
             ToolbarItem(placement: .primaryAction) {
                 Button(action: model.add) {
                     Image(systemName: "plus")

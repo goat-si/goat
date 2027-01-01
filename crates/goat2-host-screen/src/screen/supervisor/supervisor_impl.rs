@@ -189,7 +189,7 @@ impl Supervisor {
         }
     }
 
-    /// Whether a cell keeps a surface (desktop, browser, phone) to itself from its first input there.
+    /// Whether a cell keeps a surface (desktop, browser tab, phone) to itself from its first input there.
     pub fn with_single_screen_exclusion(mut self, enabled: bool) -> Self {
         self.lanes = enabled.then(Default::default);
         self

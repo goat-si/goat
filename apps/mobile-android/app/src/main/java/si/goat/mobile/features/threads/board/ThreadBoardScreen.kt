@@ -28,11 +28,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetValue
@@ -65,7 +62,9 @@ import si.goat.mobile.R
 import si.goat.mobile.features.liveview.overlay.resolve
 import si.goat.mobile.designsystem.components.GoatFeedbackBanner
 import si.goat.mobile.designsystem.components.GoatFilterPill
+import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
 import si.goat.mobile.designsystem.components.GoatSheetBack
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.designsystem.components.rememberSystemReduceMotionEnabled
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -168,35 +167,26 @@ internal fun resolveThreadBoardSheetHeight(
     return (availableHeight * fraction).coerceAtMost(availableHeight)
 }
 
-/** ThreadBoardScreenView.swift:57-118: title, "N needs you · N active", read-only marker, close. */
+/** Title, "N needs you · N active", read-only marker and close. */
 @Composable
 private fun BoardHeader(state: ThreadBoardUiState, onEditPlan: () -> Unit, onDismiss: () -> Unit) {
     val colors = GoatTheme.colors
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(start = GoatTokens.HeaderEdgePadding, end = 4.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            BoardText(stringResource(R.string.w11f_board_title), BoardType.HeaderTitle, maxLines = 1)
-            if (state.isReady) {
-                val subtitle = buildList {
-                    state.menuSubtitle.forEach { add(it.resolve()) }
-                    if (state.plan.isReadOnly) add(stringResource(R.string.w11f_board_read_only))
-                }.joinToString(" · ")
-                if (subtitle.isNotEmpty()) {
-                    BoardText(subtitle, BoardType.Caption, color = if (state.needsYou > 0) colors.attention else colors.foregroundMuted, maxLines = 1)
-                }
-            }
-        }
-        if (state.isReady && state.writable) {
-            IconButton(onClick = onEditPlan, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
-                Icon(Icons.Outlined.Edit, contentDescription = stringResource(R.string.b22_plan_edit), tint = colors.foreground, modifier = Modifier.size(20.dp))
-            }
-        }
-        IconButton(onClick = onDismiss, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
-            Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.w11f_board_close), tint = colors.foreground, modifier = Modifier.size(20.dp))
-        }
-    }
+    val subtitle = if (!state.isReady) null else buildList {
+        state.menuSubtitle.forEach { add(it.resolve()) }
+        if (state.plan.isReadOnly) add(stringResource(R.string.w11f_board_read_only))
+    }.joinToString(" · ")
+    GoatSheetHeader(
+        title = stringResource(R.string.w11f_board_title),
+        onClose = onDismiss,
+        closeContentDescription = stringResource(R.string.w11f_board_close),
+        subtitle = subtitle,
+        subtitleColor = if (state.needsYou > 0) colors.attention else colors.foregroundMuted,
+        trailing = if (state.isReady && state.writable) {
+            { GoatHeaderCircleButton(Icons.Outlined.Edit, stringResource(R.string.b22_plan_edit), onEditPlan) }
+        } else {
+            null
+        },
+    )
 }
 
 @Composable

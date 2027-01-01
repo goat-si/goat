@@ -239,6 +239,81 @@ describe("ChromeExtensionBridgeCard", () => {
     expect(question()).toBeNull();
   });
 
+  it("gets the extension from the store, or from a folder with a guide that ends connected", async () => {
+    const extensionId = "bcdefghijklmnopabcdefghijklmnopa";
+    const chromeWebStoreUrl = "https://chromewebstore.google.com/detail/goat-browser-bridge/fodmohimalfkpfejpkcfcjmibgjncleo";
+    const openExternal = vi.fn().mockResolvedValue(true);
+    const revealInFinder = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("goat2Desktop", { openExternal, revealInFinder });
+    const path = "/Users/me/Downloads/goat-browser-bridge-extension";
+    let saves = 0;
+    const installs: unknown[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/download-extension")) {
+        saves += 1;
+        if (saves === 1) return jsonResp({ error: { code: "extension_not_saved", message: "Downloads is locked." } }, 500);
+        return jsonResp({ displayPath: "~/Downloads/goat-browser-bridge-extension", path, version: "0.1.1" });
+      }
+      if (url.includes("/install")) {
+        installs.push((JSON.parse(String(init?.body)) as { extensionId?: string }).extensionId);
+        const [profile] = samplePayload().connectedProfiles;
+        if (!profile) throw new Error("the sample has a profile");
+        return jsonResp(samplePayload({ chromeWebStoreUrl, connectedProfiles: [{ ...profile, extensionId }] }));
+      }
+      return jsonResp(samplePayload({ chromeWebStoreUrl, connectedProfiles: [] }));
+    });
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    };
+    const settle = async () => { for (let i = 0; i < 8; i += 1) await Promise.resolve(); };
+    const find = <T extends HTMLElement>(selector: string) => container.querySelector<T>(selector);
+    const click = (selector: string) => act(async () => {
+      find(selector)?.click();
+      await settle();
+    });
+    await act(async () => {
+      root.render(createElement(ChromeExtensionBridgeCard, { remoteMachineId: null, isAllEnvironments: false, hostAvailable: true, scopeGeneration: 401 }));
+      await settle();
+    });
+
+    await click("[data-extension-store]");
+    expect(openExternal).toHaveBeenCalledWith(chromeWebStoreUrl);
+
+    await click("[data-extension-download]");
+    expect(find("[role=dialog] [role=alert]")?.textContent).toContain("Downloads is locked.");
+    await click("[data-extension-guide-failed] + div button");
+    expect(find("[data-extension-guide-folder]")?.textContent).toContain("~/Downloads/goat-browser-bridge-extension");
+    await click("[data-extension-guide-open-folder]");
+    expect(revealInFinder).toHaveBeenCalledWith(path);
+
+    const type = (value: string) => act(async () => {
+      const input = find<HTMLInputElement>("[role=dialog] input");
+      if (!input) throw new Error("the guide asks for the ID");
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+    });
+    await type("nope");
+    await click("[data-extension-guide-connect]");
+    expect(find("[role=dialog] [role=alert]")?.textContent).toContain("32");
+    expect(installs).toEqual([]);
+
+    // What was left in a closed guide is not sent by the card's own button.
+    await click("[data-extension-guide-close]");
+    await click("[data-chrome-bridge-install]");
+    expect(installs).toEqual([undefined]);
+
+    await click("[data-extension-download]");
+    await type(extensionId);
+    await click("[data-extension-guide-connect]");
+    expect(installs).toEqual([undefined, extensionId]);
+    expect(find("[data-extension-guide-connected=true]")).not.toBeNull();
+  });
+
   it("settles cleanly without re-subscribing in an infinite loop under React StrictMode", async () => {
     vi.useFakeTimers();
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => jsonResp(samplePayload()));

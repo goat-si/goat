@@ -140,11 +140,8 @@ fn parse_cli_args(args: &[String]) -> Result<ParsedBridgeCli, String> {
         i += 1;
     }
 
-    if extension_ids.is_empty()
-        && let Ok(env_id) = std::env::var(DEV_EXTENSION_ID_ENV)
-        && !env_id.trim().is_empty()
-    {
-        extension_ids.push(env_id.trim().to_owned());
+    if extension_ids.is_empty() {
+        extension_ids.push(configured_extension_id());
     }
 
     let resolved_data_dir = match data_dir {

@@ -32,7 +32,6 @@ public struct HistorySearchSheetView: View {
             resultsList
         }
         .padding(.horizontal, 16)
-        .padding(.top, 16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(palette.sheet.color.ignoresSafeArea())
         .presentationDragIndicator(.hidden)
@@ -53,22 +52,8 @@ public struct HistorySearchSheetView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
-            Text(FindL10n.searchHistory(locale: effectiveLocale))
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(palette.foreground.color)
-                .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 0)
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 17, weight: .regular))
-                    .foregroundStyle(palette.icon.color)
-                    .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(FindL10n.close(locale: effectiveLocale))
-        }
+        GoatSheetHeader(title: FindL10n.searchHistory(locale: effectiveLocale), closeLabel: FindL10n.close(locale: effectiveLocale), onClose: onClose)
+            .padding(.horizontal, -16)
     }
 
     @ViewBuilder

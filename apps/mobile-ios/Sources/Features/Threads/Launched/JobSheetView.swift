@@ -20,9 +20,9 @@ struct JobSheetView<Row: View, Request: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ThreadOrganizeSheetHeader(
+            GoatSheetHeader(
                 title: model.job.title, subtitle: subtitle, subtitleLineLimit: 2,
-                closeLabel: GoatL10n.string(.actionClose, locale: language), onClose: onClose, action: markAllRead
+                onClose: onClose, action: markAllRead
             )
             List {
                 ForEach(model.sections, id: \.self) { section($0) }
@@ -62,7 +62,7 @@ struct JobSheetView<Row: View, Request: View>: View {
         }
     }
 
-    private var markAllRead: ThreadOrganizeSheetHeader.Action? {
+    private var markAllRead: GoatSheetHeader.Action? {
         guard model.counts.unread > 0 else { return nil }
         return .init(label: LaunchedText.markAllRead(language), systemImage: "envelope.open", isEnabled: model.canMarkAllRead, run: onMarkAllRead)
     }

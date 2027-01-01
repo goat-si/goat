@@ -10,6 +10,10 @@
 //! The moved files keep goat2-host-core's layout and their `crate::...` paths: the crate root names
 //! goat2-host-core's modules, and `core` and `mcp` add the moved modules to goat2-host-core's own.
 
+// Linked so its isolation runs before the tests.
+#[cfg(test)]
+use goat2_host_testkit as _;
+
 pub(crate) use goat2_host_core::{
     api, assets, auth, channels, checkpoint, device, diagnostics, engine, files, forge, grants,
     html_render, mcp_servers, memory, opencodex_child_sync, pen_links, projects, providers,

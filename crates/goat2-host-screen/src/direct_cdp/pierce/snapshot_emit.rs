@@ -86,7 +86,8 @@ pub(super) fn infer_element_role(
     let explicit_role = attrs
         .get("role")
         .and_then(|r| r.split_whitespace().next())
-        .map(str::to_ascii_lowercase);
+        .map(str::to_ascii_lowercase)
+        .filter(|role| role != "generic" || !editable);
     explicit_role.unwrap_or_else(|| match tag {
         "BUTTON" => "button".to_owned(),
         "A" if attrs.contains_key("href") => "link".to_owned(),

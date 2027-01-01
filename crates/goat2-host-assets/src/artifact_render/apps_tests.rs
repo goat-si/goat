@@ -51,16 +51,27 @@ pub(super) fn fixture() -> Fixture {
 }
 
 impl Fixture {
-    fn open_in(&self, sidebar: bool) -> AppRender {
+    fn open_at(&self, sidebar: bool, thread: Option<&str>) -> AppRender {
         let shell = ArtifactRenderShell {
             kind: ArtifactShellKind::Desktop,
             origin: Some("goat2://app".into()),
         };
-        self.svc.open_app("canvas", &shell, sidebar).unwrap()
+        self.svc
+            .open_app(
+                "canvas",
+                &shell,
+                sidebar,
+                thread.map_or(AppPlace::AppsPage, AppPlace::Thread),
+            )
+            .unwrap()
+    }
+
+    pub(super) fn open_for(&self, thread: Option<&str>) -> AppRender {
+        self.open_at(false, thread)
     }
 
     pub(super) fn open(&self) -> AppRender {
-        self.open_in(false)
+        self.open_for(None)
     }
 
     fn policy(&self, frame: &AppRender) -> String {
@@ -113,7 +124,7 @@ fn an_app_frame_keeps_its_own_storage_until_the_app_changes() {
     );
     let page = page.replace("&quot;", "\"").replace("&amp;", "&");
     assert!(page.starts_with("<!doctype html>"));
-    assert!(page.contains("bridges:[\"storage\",\"composer\",\"tools\"]"));
+    assert!(page.contains("bridges:[\"storage\",\"composer\",\"tools\",\"input\"]"));
     assert!(page.contains("__goatSandboxEgressLocked"));
     assert!(page.ends_with("<p>canvas</p>"));
 
@@ -152,7 +163,7 @@ fn an_app_frame_keeps_its_own_storage_until_the_app_changes() {
 #[test]
 fn a_sidebar_panel_has_no_bridge_and_closes_by_its_number() {
     let f = fixture();
-    let (page, panel) = (f.open(), f.open_in(true));
+    let (page, panel) = (f.open(), f.open_at(true, None));
     assert_eq!(handle(&panel), None);
     assert!(!panel.tools && !panel.composer_chip && !panel.render.capabilities.storage);
     let numbers = [&page, &panel].map(|frame| frame.render.frame_generation);
@@ -184,19 +195,24 @@ fn a_sidebar_panel_has_no_bridge_and_closes_by_its_number() {
 #[test]
 fn an_allowed_origin_widens_connect_src_and_nothing_else() {
     let f = fixture();
-    let closed = f.policy(&f.open());
+    let before = f.open();
+    let closed = f.policy(&before);
     assert!(closed.contains("; connect-src blob: data:; "), "{closed}");
     let allow = |app: &mut goat2_host_store::apps::AppRecord| {
         app.permissions.network = true;
         Ok(())
     };
     f.apps.configure("canvas", allow).unwrap();
+    let page = |frame| f.svc.serve(token(frame), RENDER_SLUG, true).unwrap().0;
+    // Its window was told that it reaches nothing.
+    assert_eq!(f.policy(&before), closed);
+    assert!(!page(&before).contains("https://api.example.com"));
     let frame = f.open();
     let open = f.policy(&frame);
     let widened = "connect-src https://api.example.com blob: data:";
     assert_eq!(open, closed.replace("connect-src blob: data:", widened));
     assert!(open.contains("; frame-src 'none'; ") && open.contains("; form-action 'none'; "));
-    let (html, _) = f.svc.serve(token(&frame), RENDER_SLUG, true).unwrap();
+    let html = page(&frame);
     let own_fetch = html.find("origins=[\"https://api.example.com\"]").unwrap();
     assert!(own_fetch < html.find("__goatSandboxEgressLocked").unwrap());
 }

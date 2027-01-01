@@ -497,7 +497,8 @@ impl Runner {
         // A task deleted after its claim never fires (checked under the guard purge_wakes awaits).
         // A webhook firing also stops when the task no longer matches what the delivery was
         // decided with (switched trigger or delivery mode, rebound, gate or prompt changed).
-        {
+        // Somebody can give the task another prompt while this run prepares with the one it has read.
+        let was_outside = {
             let store = self.store().lock().unwrap_or_else(|p| p.into_inner());
             if let Some(firing) = &webhook {
                 if let Some(reason) =
@@ -508,7 +509,8 @@ impl Runner {
             } else {
                 self.check_still_runs(&store, &task, automatic)?;
             }
-        }
+            store.has_outside_origin(&task.id)?
+        };
 
         let firing_id = webhook_id
             .map(str::to_owned)
@@ -771,6 +773,14 @@ impl Runner {
                 })?;
 
                 let tid = card.id;
+                // Before its first message, so that no call of its agent comes earlier.
+                let noted = (self.store().lock().unwrap_or_else(|p| p.into_inner()))
+                    .pass_on_origin(&task.id, was_outside, tid.as_str());
+                if let Err(err) = noted {
+                    let failed_run = mk_failed(Some(tid.as_str().to_owned()), &err.to_string());
+                    self.record_failed_firing(host, &task, now_ms, failed_run, automatic, true);
+                    return Err(err);
+                }
                 let persist_bound = if task.fresh_session {
                     Some(tid.as_str().to_owned())
                 } else {

@@ -51,6 +51,7 @@ struct AddProjectLocalPage: View {
                 Section { AddProjectUnavailableEnvironment(onConnectHub: onConnectHub) }
             }
         }
+        .projectNewFolderSheet(environment.map(folderBrowser), path: path)
         .addProjectScreen(locale.sourceText("Local folder"), palette: palette)
         .projectFailureAlert(viewModel)
         .task {
@@ -244,6 +245,7 @@ struct AddProjectDestinationPage: View {
                 Section { AddProjectUnavailableEnvironment(onConnectHub: onConnectHub) }
             }
         }
+        .projectNewFolderSheet(environment.map(folderBrowser), path: path)
         .addProjectScreen(locale.sourceText("Clone destination"), palette: palette)
         .projectFailureAlert(viewModel)
         .task {

@@ -28,9 +28,9 @@ struct ThreadGroupBoardSheet: View {
             )
         }
         VStack(spacing: 0) {
-            ThreadOrganizeSheetHeader(
+            GoatSheetHeader(
                 title: (current ?? group).displayTitle(locale: language), subtitle: board?.summary(language), subtitleLineLimit: 3,
-                closeLabel: GoatL10n.string(.actionClose, locale: language), onClose: onClose
+                onClose: onClose
             )
             List {
                 if let board, !board.machines.isEmpty {
@@ -41,7 +41,7 @@ struct ThreadGroupBoardSheet: View {
                             Text(machine.name)
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(palette.foregroundMuted.color)
-                                .listRowInsets(ThreadOrganizeSheetHeader.rowInsets)
+                                .listRowInsets(GoatSheetHeader.rowInsets)
                         }
                     }
                 } else {
@@ -49,7 +49,7 @@ struct ThreadGroupBoardSheet: View {
                         : text("No threads in this group yet.", "이 그룹에는 아직 스레드가 없습니다."))
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
-                        .listRowInsets(ThreadOrganizeSheetHeader.rowInsets)
+                        .listRowInsets(GoatSheetHeader.rowInsets)
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
                 }
@@ -143,7 +143,7 @@ struct ThreadGroupBoardSheet: View {
             }
         }
         .padding(.trailing, 10)
-        .listRowInsets(ThreadOrganizeSheetHeader.rowInsets)
+        .listRowInsets(GoatSheetHeader.rowInsets)
         .listRowBackground(Color.clear)
     }
 }

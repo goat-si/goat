@@ -34,6 +34,8 @@
   "goatApps.dock.notInstalled": "Instale este app para montá-lo no dock direito.",
   "goatApps.frame.changed": "{name} foi alterado em outro lugar e esta página não pode mais salvar. Copie o que ainda precisa e recarregue.",
   "goatApps.frame.chipAttached": "Chip: {label}",
+  "goatApps.frame.ended": "O GOAT fechou {name} aqui porque ficou um tempo sem uso ou a memória estava acabando. Tudo o que foi salvo continua lá.",
+  "goatApps.frame.endedUnsaved": "O GOAT fechou {name} aqui. Parte do que você digitou por último ainda não tinha sido salva.",
   "goatApps.headless": "Sem interface",
   "goatApps.hub.subtitle": "Importe apps do GitHub ou de uma pasta local e gerencie permissões e ferramentas.",
   "goatApps.hub.title": "GOAT Apps",

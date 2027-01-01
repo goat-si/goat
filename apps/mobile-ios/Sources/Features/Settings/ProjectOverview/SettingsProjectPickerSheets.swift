@@ -117,6 +117,7 @@ struct SettingsProjectFolderSheet: View {
                 ProjectFolderBrowserSection(viewModel: browser, path: $path)
             }
             .disabled(model.isSaving(member))
+            .projectNewFolderSheet(browser, path: $path)
             .settingsProjectSheet(
                 purpose == .addMember ? SettingsProjectEditL10n.addFolder : SettingsProjectEditL10n.changeFolder, palette: palette,
                 saving: model.isSaving(member), canSave: path.trimmedNonEmpty != nil, saveTitle: SettingsProjectEditL10n.useFolder

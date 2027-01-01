@@ -57,14 +57,19 @@ export function resolveAppsHttpTransport(override?: AppsHttpTransport | null): A
   };
 }
 
-type RequestOptions = { transport?: AppsHttpTransport | null | undefined; signal?: AbortSignal | undefined };
+type RequestOptions = {
+  transport?: AppsHttpTransport | null | undefined;
+  signal?: AbortSignal | undefined;
+  /** The request goes on when its window ends. */
+  keepalive?: boolean | undefined;
+};
 type AppsRpcMethod =
   | "list" | "get" | "update_sha" | "uninstall"
   | "preview_github" | "install_github"
   | "preview_local" | "install_local"
   | "pin_rail" | "set_permissions" | "set_bridge"
   | "remix_local" | "publish_prepare"
-  | "open" | "close" | "call_tool" | "tool_result";
+  | "open" | "close" | "call_tool" | "tool_result" | "answer_page";
 
 export async function callAppsRpc<T>(
   method: AppsRpcMethod,
@@ -82,6 +87,7 @@ export async function callAppsRpc<T>(
       credentials: "omit",
       cache: "no-store",
       ...(options?.signal ? { signal: options.signal } : {}),
+      ...(options?.keepalive ? { keepalive: true } : {}),
     });
     const json = (await response.json().catch(() => null)) as Record<string, unknown> | null;
     if (!response.ok) {
@@ -214,14 +220,18 @@ function readApp(json: Record<string, unknown>, appId?: string) {
   return app?.manifest?.id && (!appId || appId === app.manifest.id) && app.permissions && app.source ? app : undefined;
 }
 
-export function listGoatApps(transport?: AppsHttpTransport | null) {
-  return callAppsRpc("list", {}, json =>
-    Array.isArray(json.apps) && json.apps.every(app => readApp({ app })) ? json.apps as InstalledGoatApp[] : undefined,
-    { transport });
-}
+const readRevision = ({ revision }: Record<string, unknown>) => typeof revision === "number" ? revision : undefined;
 
 export function getGoatApp(appId: string, transport?: AppsHttpTransport | null) {
   return callAppsRpc("get", { appId }, json => readApp(json, appId), { transport });
+}
+
+/** The apps, the revision of the last change of any app, and whether the host knows the threads of pages. */
+export function listGoatApps(transport?: AppsHttpTransport | null) {
+  return callAppsRpc("list", {}, json =>
+    Array.isArray(json.apps) && json.apps.every(app => readApp({ app }))
+      ? { apps: json.apps as InstalledGoatApp[], revision: readRevision(json), threads: json.threads === true } : undefined,
+    { transport });
 }
 
 export async function installGitHubApp(
@@ -262,7 +272,7 @@ export async function updateAppSha(
 }
 
 export function uninstallGoatApp(appId: string, transport?: AppsHttpTransport | null) {
-  return callAppsRpc("uninstall", { appId }, () => ({ appId }), { transport });
+  return callAppsRpc("uninstall", { appId }, json => ({ appId, revision: readRevision(json) }), { transport });
 }
 
 export interface SetAppPermissionsOptions {
@@ -336,11 +346,12 @@ export async function publishPrepareApp(
 export async function openGoatAppRender(
   appId: string,
   shell: ArtifactRenderShell,
-  options?: RequestOptions,
+  options?: RequestOptions & { readonly place?: { readonly slot: "right_dock" | "tab"; readonly threadId: string | null } | undefined },
 ): Promise<AppsApiResult<AppOpenRender>> {
+  const { slot, threadId } = options?.place ?? {};
   return callAppsRpc(
     "open",
-    { appId, shell },
+    { appId, shell, ...(slot && { slot }), ...(threadId && { threadId }) },
     (json) => {
       const candidate = (json.render ?? json.artifactRender ?? json) as Record<string, unknown>;
       if (typeof candidate.renderUrl !== "string" || typeof candidate.frameGeneration !== "number") {
@@ -360,6 +371,7 @@ export async function openGoatAppRender(
         versionId: typeof candidate.versionId === "string" ? candidate.versionId : "live",
         contentSha256: typeof candidate.contentSha256 === "string" ? candidate.contentSha256 : "",
         frameGeneration: candidate.frameGeneration,
+        app: readApp(candidate, appId),
         ...(typeof candidate.bridgeHandle === "string" ? { bridgeHandle: candidate.bridgeHandle } : {}),
         capabilities: {
           storage: rawCaps.storage === true,
@@ -381,7 +393,16 @@ export async function closeGoatAppRender(
   frameGeneration: number,
   transport?: AppsHttpTransport | null,
 ): Promise<AppsApiResult<{ readonly appId: string }>> {
-  return callAppsRpc("close", { appId, frameGeneration }, () => ({ appId }), { transport });
+  return callAppsRpc("close", { appId, frameGeneration }, () => ({ appId }), { transport, keepalive: true });
+}
+
+/**
+ * Takes a request of an agent for this window, or says why its page stays open. The host counts only the first answer to
+ * each request, and `false` says that another window was faster.
+ */
+export async function answerPageRequest(request: string, refused?: "unsaved_input" | "outdated_page"): Promise<boolean> {
+  const answer = await callAppsRpc("answer_page", { request, ...(refused && { refused }) }, (json) => json.taken === true);
+  return answer.ok && answer.value;
 }
 
 /** POST /api/apps/rpc/tool_result — submits a Level 1 iframe `goat.tool.result` back to the host. */

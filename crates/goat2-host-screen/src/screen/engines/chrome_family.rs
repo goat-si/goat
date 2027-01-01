@@ -8,7 +8,7 @@ const ASIDE_FAMILY: &str = "aside";
 
 const NEXT_START_HOST: &str =
     "Start GOAT host with Chrome bridge enabled and run `goat2-host chrome-bridge install`.";
-const NEXT_INSTALL: &str = "Run `goat2-host chrome-bridge install --extension-id <id>` with the id of the installed GOAT Browser Bridge extension, then restart that browser.";
+const NEXT_INSTALL: &str = "Run `goat2-host chrome-bridge install` (add `--extension-id <id>` for an extension loaded from a folder), then restart that browser.";
 const NEXT_CONNECT: &str =
     "Open Chrome or Aside with the GOAT Browser Bridge extension enabled so it connects to GOAT.";
 

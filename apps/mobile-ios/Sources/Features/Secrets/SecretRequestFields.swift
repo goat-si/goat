@@ -6,7 +6,7 @@ extension SecretRequestForm {
         return switch kind {
         case .value, .code: filled(value)
         case .login: filled(username) && filled(value)
-        case .card: InboxViewModel.cardIsValid(card)
+        case .card: savedCard == nil ? InboxViewModel.cardIsValid(card) : card["cvc"]?.range(of: "^[0-9]{3,4}$", options: .regularExpression) != nil
         }
     }
 
@@ -49,6 +49,9 @@ struct SecretRequestFields: View {
                 SecretEntryField(label: SecretVaultL10n.pick("사용자 이름", "Username"), text: $form.username, kind: .username, isMasked: false)
                 SecretEntryField(label: SecretVaultL10n.pick("비밀번호", "Password"), text: $form.value, kind: .password)
                 SecretEntryField(label: SecretVaultL10n.pick("인증 앱 설정 키 (선택)", "Authenticator setup key (optional)"), text: $form.setupKey)
+            case .card where form.savedCard != nil:
+                // The code of the next card starts hidden.
+                SecretEntryField(label: "CVC", text: card("cvc"), kind: .number, offersPaste: false).id(form.savedCard)
             case .card:
                 SecretEntryField(label: SecretVaultL10n.pick("카드 번호", "Card number"), text: card("number"), kind: .number, isMasked: false, offersPaste: false)
                 HStack(spacing: 10) {

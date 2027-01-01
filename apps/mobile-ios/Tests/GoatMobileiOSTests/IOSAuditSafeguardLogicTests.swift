@@ -156,10 +156,10 @@ final class IOSAuditSafeguardLogicTests: XCTestCase {
 
     // MARK: Thread header
 
-    func testANarrowHeaderFoldsGitThenFilesIntoTheMoreMenu() {
+    func testTheHeaderShowsTwoControlsAndTheMoreMenuHasTheRest() {
         let visual: [ThreadHeaderItem] = [.threadActions, .terminalButton(liveCount: 0, disabled: false), .files(disabled: false), .git]
-        XCTAssertEqual(ThreadHeaderCompactBudget.fold(visualItems: visual, usableWidth: 390).visible, visual)
         let narrow = ThreadHeaderCompactBudget.fold(visualItems: visual, usableWidth: 300)
+        XCTAssertEqual(ThreadHeaderCompactBudget.fold(visualItems: visual, usableWidth: 1024), narrow)
         XCTAssertEqual(narrow.visible, [.threadActions, .terminalButton(liveCount: 0, disabled: false)])
         XCTAssertEqual(narrow.overflow, [.files(disabled: false), .git])
         XCTAssertGreaterThanOrEqual(ThreadHeaderLayout.titleWidth(usableWidth: 300, actions: 4), ThreadHeaderCompactBudget.minTitleWidth)

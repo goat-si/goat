@@ -84,7 +84,8 @@ class CopyTranslator(source: List<String>, target: List<String>) : (String) -> S
             if (!key.startsWith(pattern.opening)) continue
             val match = pattern.regex.matchEntire(key) ?: continue
             val values = pattern.order.withIndex().associate { (group, index) ->
-                val value = match.groupValues[group + 1]
+                // The key has the same length as the text, which keeps the apostrophes a person typed.
+                val value = match.groups[group + 1]!!.range.let(text::substring)
                 index to if (index in pattern.translated) translate(value, sentencesOnly) else value
             }
             return SLOT.replace(pattern.template) { values.getValue(it.groupValues[1].toInt()) }
@@ -168,6 +169,14 @@ internal fun capsuleStatusCopy(): CopyTranslator = copyTable(R.array.l10n_capsul
 /** What the capsule says when Stop fails. The reason the computer gave stays whole. */
 @Composable
 internal fun capsuleStopCopy(): CopyTranslator = copyTable(R.array.l10n_capsule_stop_source, R.array.l10n_capsule_stop_text)
+
+/** The review of changed files and its comment sheet. */
+@Composable
+internal fun diffCopy(): CopyTranslator = copyTable(R.array.l10n_diff_source, R.array.l10n_diff_text)
+
+/** The file browser, the photo picker and the voice keys. */
+@Composable
+internal fun filesCopy(): CopyTranslator = copyTable(R.array.l10n_files_source, R.array.l10n_files_text)
 
 /** The approval and proposal cards of a bot. */
 @Composable

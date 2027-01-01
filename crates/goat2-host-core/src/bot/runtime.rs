@@ -57,6 +57,7 @@ pub trait BotRuntime: Send + Sync + 'static {
         host: &Host,
         card: &ThreadCard,
         input: &InputId,
+        seq: u64,
         from: &InputSource,
         text: &str,
     );
