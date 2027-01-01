@@ -169,8 +169,9 @@ Collecting rows (tenth pull request):
 - Many lists draw rows before their data comes. Two versions scrolled past them and called it the end: one waited for nothing, one only for
   rows without any content, and a checkbox or a row number was content enough. Loading is now told by the fields that were asked for, and
   by other elements in the place of rows. `incomplete` says when the data did not come in time.
-  One version looked only beside the last row and lost rows that each have a wrapper. It now looks at every level up to the element that
-  holds all rows, and leaves out what follows each row, such as a line below a title.
+  Two versions looked for placeholders by their order in the document, and lost rows with a wrapper each and lists that reuse their
+  elements. What counts now is all that shows below the last row in view and is no row. Only words that belong to a row are left out,
+  such as a line below a title. One row with a line below is `incomplete` without need: too much is said there and not too little.
 - An element in `in` that is taller than the view and has no room to scroll, or that does not hold the rows, is not used. The distance was
   measured on it and rows were lost. A smaller one is used: its rows can all fit. A wrong one is refused only before the first scroll.
 - The first read did not wait when no row was there yet, and the scroll then left the first rows behind. It waits now.

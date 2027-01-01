@@ -1,5 +1,6 @@
 // Structured reads of repeated page parts: tab.extract() and tab.collect().
-const __EXTRACT_PAGE_FN = __EXTRACT_PAGE.slice(__EXTRACT_PAGE.indexOf('(function'));
+// Without indents and comment lines, which would take room from the selectors.
+const __EXTRACT_PAGE_FN = __EXTRACT_PAGE.slice(__EXTRACT_PAGE.indexOf('(function')).replace(/^ +(\/\/.*\n)?/gm, '');
 const __EXTRACT_GETS = ['text', 'href', 'label'];
 const __extractFields = (given) => {
   const entries = Object.entries(given ?? { text: {}, href: { get: 'href' } });

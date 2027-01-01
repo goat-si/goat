@@ -95,53 +95,75 @@
     return (row.getClientRects().length > 0 ? row : inside).getBoundingClientRect();
   };
   const isPage = (el) => el === document.body || el === document.documentElement;
-  const scrollerOf = (row) => {
+  const scrollerOf = (rows) => {
+    // The same selector can match things outside the named element, such as a footer.
+    const named = boxSelector ? document.querySelector(boxSelector) : null;
+    const row = rows.findLast((el) => named?.contains(el)) ?? rows.at(-1);
     let list = row?.parentElement;
     while (list && list !== document.body && !scrolls(list)) list = list.parentElement;
     const other = list && !isPage(list);
     // A named element that is taller than the view and has no room in it does not scroll, such as the frame of a wide table.
     // A smaller one can have all its rows in view.
-    const named = boxSelector ? document.querySelector(boxSelector) : null;
     if (named && !isPage(named) && (!row || named.contains(row)) && !/visible|clip/.test(getComputedStyle(named).overflowY) &&
       (named.scrollHeight > named.clientHeight + 1 || named.clientHeight <= (other ? list.clientHeight : innerHeight))) return [named, 'named'];
     return other ? [list, 'other'] : [document.body.scrollTop > 0 ? document.body : root, 'page'];
   };
-  // The elements between a row and the next one, also when each row has others around it.
-  const after = (row, next, list) => {
-    const found = [];
-    if (row.contains(next)) return found;
-    for (let el = row; el && el !== list; el = el.parentElement)
-      for (let beside = el.nextElementSibling; beside; beside = beside.nextElementSibling) {
-        if (beside.contains(next)) return found;
-        found.push(beside);
-      }
-    return found;
-  };
-  // What can stand in the place of rows. As much as follows every row belongs to the row, such as a line below a title.
-  const othersIn = (shown) => {
-    if (shown.length === 0) return [];
-    const last = shown.at(-1);
-    let list = last.parentElement;
-    if (shown.length === 1) {
-      let item = last;
-      while (list && !isPage(list) && !scrolls(list) && list.children.length === 1) [item, list] = [list, list.parentElement];
-      return Array.from(list?.children ?? []).filter((el) => el !== item && el.tagName === item.tagName);
+  // Whether something stands in the place of rows below the last one in view. Placeholders have no common form: each can have a
+  // wrapper, one can stand for many rows, and they can come before the rows in the document. So all that is no row counts, by where it
+  // shows, except words that belong to a row.
+  const standsIn = (rows, inView, { start, edge, low, usual, scroller, inner }) => {
+    if (rows.length === 0 || low >= edge - 1) return false;
+    const around = (first, last) => {
+      let list = first.parentElement;
+      while (list && !list.contains(last)) list = list.parentElement;
+      return list;
+    };
+    const lowest = inView.reduce((found, item) => (found && found.box.bottom >= item.box.bottom ? found : item), null)?.row ?? rows.at(-1);
+    let list = around(rows[0], rows.at(-1));
+    if (isPage(list) && inView.length > 1) list = around(inView[0].row, inView.at(-1).row);
+    if (rows.length === 1) {
+      while (!isPage(list) && list !== scroller && list.children.length === 1) list = list.parentElement;
+      if (inner) list = scroller;
     }
-    while (list && !list.contains(shown[0])) list = list.parentElement;
-    const gaps = shown.map((row, at) => after(row, shown[at + 1] ?? null, list));
-    const own = gaps.slice(0, -1).reduce((least, gap) => Math.min(least, gap.length), Infinity);
-    return gaps.flatMap((gap) => gap.slice(own));
+    // What follows rows right in the page can be its footer.
+    const loose = isPage(list) || (rows.length === 1 && !inner);
+    if (isPage(list)) list = lowest.parentElement;
+    const own = new Set(rows);
+    const holders = new Set([list]);
+    for (const row of rows) for (let el = row.parentElement; el && !holders.has(el); el = el.parentElement) holders.add(el);
+    const others = [];
+    const visit = (el) => {
+      if (own.has(el)) return;
+      const box = el.getBoundingClientRect();
+      if (holders.has(el) || (el.children.length > 0 && (box.height < 2 || (box.top < low && box.bottom > low + 2)))) Array.from(el.children).forEach(visit);
+      else others.push({ el, box, kind: el.tagName + ' ' + el.getAttribute('class'), words: el.textContent.trim() !== '' });
+    };
+    visit(list);
+    // A line below each title, the last one included.
+    const lines = new Map();
+    for (const { box, kind, words } of others) if (words && box.bottom > start && box.top < low) lines.set(kind, (lines.get(kind) ?? 0) + 1);
+    return others.some(({ el, box, kind, words }) => {
+      const tall = box.top < low ? Math.min(box.bottom, edge) - low : box.height;
+      if (box.top >= edge - 1 || tall <= usual / 2 || (loose && tall >= usual * 2) || getComputedStyle(el).visibility === 'hidden') return false;
+      if (!words) return true;
+      if (lines.has(kind) && lines.get(kind) * 2 >= inView.length - 1) {
+        lines.delete(kind);
+        return false;
+      }
+      // A heading has its rows right below.
+      return !rows.some((row) => Math.abs(boxOf(row).top - box.bottom) < usual / 2);
+    });
   };
   const repeated = new Set();
   const placeOf = (shown) => {
-    const filled = shown.filter(isFilled);
-    const [scroller, kind] = scrollerOf(filled.at(-1) ?? shown.at(-1));
+    const [scroller, kind] = scrollerOf(shown.some(isFilled) ? shown.filter(isFilled) : shown);
     const inner = kind !== 'page';
+    const rows = inner ? shown.filter((row) => scroller.contains(row)) : shown;
     const start = inner ? scroller.getBoundingClientRect().top + scroller.clientTop : 0;
     const height = inner ? scroller.clientHeight : innerHeight;
     const edge = start + height;
-    const inView = shown.map((row) => ({ row, box: boxOf(row) })).filter(({ box }) => box.bottom > start + 1 && box.top < edge - 1);
-    const boxes = filled.map(boxOf).sort((a, b) => a.bottom - b.bottom);
+    const inView = rows.map((row) => ({ row, box: boxOf(row) })).filter(({ box }) => box.bottom > start + 1 && box.top < edge - 1);
+    const boxes = rows.filter(isFilled).map(boxOf).sort((a, b) => a.bottom - b.bottom);
     // How far the rows go on below the edge. After a gap the rows between can be missing, as above the last row of a table that
     // shows a part of its rows. A list that starts below the edge has none there.
     let reach = inView.length === 0 && boxes.length > 0 ? Math.max(edge, boxes[0].top) : edge;
@@ -172,12 +194,8 @@
       if (expected.some((index) => !has(values[index]))) loading = true;
     }
     if (Array.from(seen).some((sign) => repeated.has(sign))) loading = true;
-    // Below the last row in view. One element can stand for several rows, but what follows rows right in the page can be its footer.
     const low = Math.max(start, ...inView.map(({ box }) => box.bottom)) - 1;
-    if (!loading) loading = othersIn(shown).some((el) => {
-      const { top: from, height: tall } = el.getBoundingClientRect();
-      return from >= low && from < edge - 1 && tall > usual / 2 && (!isPage(el.parentElement) || tall < usual * 2);
-    });
+    if (!loading) loading = standsIn(rows, inView, { start, edge, low, usual, scroller, inner });
     // A field that is empty in every row can be one that loads later. Waited for once, because it can be really empty.
     const blank = before === null && all.length > 1 && spec.fields.some((_, index) => all.every((values) => values[index] === ''));
     // Not named top: the host takes that for the window and refuses the script.

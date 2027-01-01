@@ -72,7 +72,7 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
   - A row counts once. Two rows with the same fields are one row, so add a field that tells them apart. With `key: "link"` the named field
     decides, and a row that was still loading is replaced when it is read again. Without a key its placeholder stays as a row of its own.
   - When the list scrolls inside a box, pass the box as `in: "#results"`. When another element scrolls the rows, `collect` scrolls the page or
-    says that `in` is wrong.
+    says that `in` is wrong. Rows that `rows` matches outside the box are returned too, so name the box in `rows` as well.
   - It stops at `maxRows` (default 200, at most 1000) or `maxScrolls` (default 10, at most 30), or when nothing new shows within `waitMs`
     (default 2000, at most 4000) after a scroll. `stopped` names the reason. After `max_rows`, `max_scrolls`, `time` or `max_calls` there can be more.
     `no_new_rows` means that the list was at its end and nothing came within `waitMs`. `not_scrolled` means that the page did not move although it could, because something else took the scroll.
