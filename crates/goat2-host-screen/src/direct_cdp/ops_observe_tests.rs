@@ -516,12 +516,10 @@ async fn names_never_give_away_what_rows_hide() {
         assert_absent(&seen, "zebra|fish|\"bra|\"sh\"|zq7|zq 7|Goz|Gok");
     }
     // Digits far apart are no code. Hiding just those of the code would tell it.
-    let ordinary = "<input type=password value=1590><input type=password value=0715><form>Find <input name=matches></form><select id=d></select><script>\
+    let body = "<input type=password value=1590><input type=password value=0715><form>Find <input name=matches></form><select id=d></select><script>\
         for (let i = 1; i < 32; i++) { d.add(new Option(('0' + i).slice(-2))); document.body.insertAdjacentHTML('beforeend', '<button>' + i + '</button><p role=option>' + i + '</p><a href=/x>' + i + '</a><input type=button value=' + i + '>') }\
         document.cookie = 'long=eyJ' + 'e1'.repeat(1900); document.body.append(...Array.from({length: 1500}, () => Object.assign(document.createElement('p'), {textContent: 'The tree'})))</script>";
-    let Some(seen) = seen(ordinary).await else {
-        return;
-    };
+    let Some(seen) = seen(body).await else { return };
     assert_absent(&seen, "moreOptions");
     // Of the numbers that only a name says, all are hidden or none.
     assert_eq!(seen.to_string().matches("REDACTED").count(), 31);
