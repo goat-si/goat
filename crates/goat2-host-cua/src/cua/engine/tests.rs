@@ -181,7 +181,6 @@ fn read_jsonl(path: &std::path::Path) -> Vec<Value> {
         .collect()
 }
 
-#[cfg(unix)]
 fn elem_ref(obs: &AppReply, index: u64) -> Value {
     obs.value["elements"]
         .as_array()
