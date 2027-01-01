@@ -20,9 +20,13 @@ The missing local member route is a separate defect. GOAT 1 `bd37d35b333b` keeps
 - `LiveGoatBotFullService.observeLink` used to see a new socket before its status and report no route. If the screen never observed an offline frame, nothing asked for the missing messages. Re-evaluate the link when the host status changes, keeping the existing deduplication and retry logic. GOAT 1 `bd37d35b333b` likewise follows session changes in `packages/client-runtime/src/rpc/client.ts:529–543`.
 - For direct local members, accept a remote main pointer only from the current socket and only with no owner field. An unreadable owner cannot mean manual mode. The host omits absent values in `crates/goat2-contracts/src/subscribe/host_frame_status_parts/host_status.rs:690–708`. A different automatic owner still blocks a local send outside its roster. No wire or iOS changes.
 
+## Independent review
+
+At `30761d751aa` a link could name the pairing's node ID without a bot ID. That route skipped the main check and selected the first local member. The extra assertion in `BotThreadRoutingLiveTest` reproduced this on the reviewed code (one failure among 27). Require an explicit member in the current socket's roster for a manual pool, and re-evaluate the link as profiles arrive. This follows the exact profile selection in `apps/mobile-ios/Sources/Features/Bots/LiveGoatCoreClient+BotSession.swift:300–313`.
+
 ## Links that name no bot
 
-Review of `30761d751aa` found that a link naming only a computer could write to that computer's first bot. Three lookups ended in "the first bot": `directProfile` and `selectProfile` in `LiveGoatBotFullService.kt`, and `matchWorkspaceBot` in `LiveGoatBotRouting.kt`.
+The routing rule above covers a computer whose main is elsewhere. The first-bot choice itself was still in three places, also for computers without a pool. Three lookups ended in "the first bot": `directProfile` and `selectProfile` in `LiveGoatBotFullService.kt`, and `matchWorkspaceBot` in `LiveGoatBotRouting.kt`.
 
 - `LiveGoatBotRecipient.kt` now decides which bot a chat is with. A link without a bot means the main bot. The phone no longer takes the id `goat` for the main by assumption, because a former main keeps that id as a member.
 - When the main is on another computer, a direct send needs a bot that this computer lists as a member on the open connection. Unknown bots, a former main and a list that has not arrived are refused. `observeLink` also follows the bot list, so an open member chat loads when its bot arrives.
