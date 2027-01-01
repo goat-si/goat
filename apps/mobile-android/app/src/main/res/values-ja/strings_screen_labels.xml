@@ -30,8 +30,6 @@
     <string name="label_dismiss_suggestions">候補を閉じる</string>
     <string name="label_opens_agent">このエージェントのスレッドを開きます</string>
     <string name="label_use_suggestion">候補を使う: %1$s</string>
-    <string name="label_photos_of">写真 %1$d / %2$d</string>
-    <string name="label_preview_file">%1$s、%2$s をプレビュー</string>
     <string name="label_copy_prompt">プロンプトをコピー</string>
     <string name="label_subagents">サブエージェント %1$d 件</string>
     <string name="label_voice_provider">自分のキーを使う音声プロバイダー</string>

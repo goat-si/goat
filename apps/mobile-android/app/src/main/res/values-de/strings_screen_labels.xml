@@ -30,8 +30,6 @@
     <string name="label_dismiss_suggestions">Vorschläge schließen</string>
     <string name="label_opens_agent">Öffnet den Thread dieses Agenten</string>
     <string name="label_use_suggestion">Vorschlag verwenden: %1$s</string>
-    <string name="label_photos_of">%1$d / %2$d Fotos</string>
-    <string name="label_preview_file">Vorschau von %1$s, %2$s</string>
     <string name="label_copy_prompt">Prompt kopieren</string>
     <string name="label_subagents">%1$d Subagenten</string>
     <string name="label_voice_provider">Sprachanbieter mit eigenem Schlüssel</string>

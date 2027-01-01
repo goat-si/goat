@@ -30,8 +30,6 @@
     <string name="label_dismiss_suggestions">Скрыть подсказки</string>
     <string name="label_opens_agent">Открывает ветку этого агента</string>
     <string name="label_use_suggestion">Использовать подсказку: %1$s</string>
-    <string name="label_photos_of">Фото: %1$d / %2$d</string>
-    <string name="label_preview_file">Предпросмотр: %1$s, %2$s</string>
     <string name="label_copy_prompt">Копировать промпт</string>
     <string name="label_subagents">Субагенты: %1$d</string>
     <string name="label_voice_provider">Голосовой провайдер со своим ключом</string>
