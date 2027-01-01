@@ -53,7 +53,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import si.goat.mobile.features.prs.ui.PullRequestSheetHeader
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.l10n.appCopy
@@ -99,10 +99,11 @@ internal fun PullRequestSheetContent(
     }
 
     Column(containerModifier) {
-        PullRequestSheetHeader(
-            title = title,
+        GoatSheetHeader(
+            title = appCopy().phrase(title),
             subtitle = subtitle,
-            onClose = { if (!busy) discard.close() },
+            onClose = discard::close,
+            closeEnabled = !busy,
         )
         Column(
             modifier = Modifier

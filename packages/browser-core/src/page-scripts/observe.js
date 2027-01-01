@@ -20,6 +20,7 @@
     reg.idToEl.set(id, typeof WeakRef === "function" ? new WeakRef(el) : el);
     return id;
   }
+  idOf = getOrAssignId;
   function lookupId(id) {
     var ref = reg.idToEl.get(id);
     if (!ref) return null;
@@ -55,7 +56,6 @@
     ["article", "button", "checkbox", "combobox", "gridcell", "link", "listitem", "menuitem", "menuitemcheckbox",
       "menuitemradio", "option", "radio", "row", "switch", "tab", "treeitem"]
       .map(function (role) { return '[role="' + role + '"]'; }).join();
-  var matches = method(Element.prototype, "matches");
   function isInItem(el) {
     if (getComputedStyle(el).cursor === "pointer") return true;
     for (; el; el = assignedSlotOf(el) || parentElementOf(el) || rootNodeOf(el).host) if (matches(el, ITEMS)) return true;
@@ -270,6 +270,7 @@
   var skipInlineIframes = Boolean(opts && opts.skipInlineIframes);
   var elements = [];
   var omittedCap = 0;
+  var addedLeft = 1000;
   var parentIds = new WeakMap();
   // The name each delivered element has, by its id.
   var namesById = new Map();
@@ -357,6 +358,58 @@
       push(textEntry);
     }
 
+    // Lists the frame of an <iframe>. inner is its document where this walk can go on.
+    function openFrame(el, style) {
+      var inner = null;
+      var fid = framePrefix + "frame-" + frameIndex;
+      frameIndex += 1;
+      var innerDoc = null;
+      var innerWin = null;
+      var innerUrl = "";
+      try {
+        innerDoc = el.contentDocument;
+        innerWin = innerDoc && innerDoc.defaultView;
+        innerUrl = innerWin ? innerWin.location.href : "";
+      } catch (e) {
+        innerDoc = null;
+      }
+      var frameEntry = { frameId: fid, parentFrameId: frame.id };
+      if (!innerDoc) {
+        frameEntry.omitted = "cross_origin";
+        // Lets the host find this entry again when it may read the frame through its own session.
+        frameEntry.ownerBackendNodeId = getOrAssignId(el);
+      } else if (frame.depth >= MAX_FRAME_DEPTH || charsLeft < 0) {
+        frameEntry.omitted = "unresolved";
+      } else {
+        frameEntry.url = (innerUrl || attributeOf(el, "src") || "about:blank").slice(0, MAX_ADDRESS);
+        charsLeft -= sentSize(frameEntry);
+        if (innerWin) inner = innerFrame(el, style, fid, innerDoc, innerWin);
+      }
+      frames.push(frameEntry);
+      return { entry: frameEntry, inner: inner };
+    }
+
+    // What the row of an element says.
+    function describe(entry, current, fInfo, ownText) {
+      var tag = tagOf(current);
+      if (!fInfo) {
+        var name = nameOf(current, tag, entry.role);
+        if (name) entry.name = name;
+        if (ownText && ownText !== unmarked(name)) entry.text = ownText;
+        if (tag === "A" && current.href) entry.href = String(current.href).slice(0, MAX_ADDRESS);
+        return;
+      }
+      entry.field = fInfo.field;
+      if (fInfo.sensitive) {
+        entry.sensitive = true;
+        return;
+      }
+      var fieldLabel = labelForInput(current);
+      if (!fieldLabel && fInfo.field.kind === "file") fieldLabel = "Choose File";
+      if (fieldLabel) entry.name = fieldLabel;
+      listOptions(current, entry.field);
+    }
+
     // inField: false, "editable" inside an editable element, or "closed" inside any other field. Nothing in a field is
     // an element of its own.
     function walkComposed(node, parentId, inField, depth, fromSlot) {
@@ -392,34 +445,8 @@
         return;
       }
       if (tag === "IFRAME" && hiddenSelf) return;
-      var inner = null;
-      if (tag === "IFRAME" && !skipInlineIframes) {
-        var fid = framePrefix + "frame-" + frameIndex;
-        frameIndex += 1;
-        var innerDoc = null;
-        var innerWin = null;
-        var innerUrl = "";
-        try {
-          innerDoc = current.contentDocument;
-          innerWin = innerDoc && innerDoc.defaultView;
-          innerUrl = innerWin ? innerWin.location.href : "";
-        } catch (e) {
-          innerDoc = null;
-        }
-        var frameEntry = { frameId: fid, parentFrameId: frame.id };
-        if (!innerDoc) {
-          frameEntry.omitted = "cross_origin";
-          // Lets the host find this entry again when it may read the frame through its own session.
-          frameEntry.ownerBackendNodeId = getOrAssignId(current);
-        } else if (frame.depth >= MAX_FRAME_DEPTH || charsLeft < 0) {
-          frameEntry.omitted = "unresolved";
-        } else {
-          frameEntry.url = (innerUrl || attributeOf(current, "src") || "about:blank").slice(0, MAX_ADDRESS);
-          charsLeft -= sentSize(frameEntry);
-          if (innerWin) inner = innerFrame(current, style, fid, innerDoc, innerWin);
-        }
-        frames.push(frameEntry);
-      }
+      var opened = tag === "IFRAME" && !skipInlineIframes ? openFrame(current, style) : null;
+      var inner = opened && opened.inner;
 
       var role = computeRole(current);
       var fInfo = inField ? null : fieldInfo(current, style);
@@ -436,7 +463,13 @@
       var repeatsParent =
         !isInteractive && role === "generic" && ownText !== "" && namesById.get(composedParentId(current, parentId)) === ownText;
 
-      if (!reading && !inField && !hiddenSelf && !repeatsParent && (isInteractive || ownText) || reading && fInfo && !hiddenSelf) {
+      var isListed = !hiddenSelf && (reading ? fInfo !== null : !inField && !repeatsParent && (isInteractive || ownText !== ""));
+      var hand = !reading && !inField && showsHand(current, style, role);
+      var better = reading || inField || hiddenSelf ? null : betterRow(current, tag, role, fInfo !== null, isListed ? nameOf(current, tag, role) : "");
+
+      // So that rows that are new do not push out what a page says.
+      if (!isListed && better) addedLeft -= 1;
+      if (isListed || (better && addedLeft >= 0)) {
         if (elements.length >= maxElements) {
           omittedCap += 1;
         } else {
@@ -446,7 +479,8 @@
           var rect = boxOf(current);
           var bounds = tabBounds(rect);
           var states = computeStates(current, rect, style);
-          if (isInteractive && states.indexOf("offscreen") === -1 && isOccluded(current, rect, style)) states.push("occluded");
+          if (hand) states.push("pointer");
+          if ((isInteractive || better) && states.indexOf("offscreen") === -1 && isOccluded(current, rect, style)) states.push("occluded");
 
           var entry = {
             frameId: frame.id,
@@ -458,27 +492,17 @@
           if (states.length > 0) entry.states = states;
           if (/^H[1-6]$/.test(tag)) entry.level = Number(tag.slice(1));
 
-          if (fInfo) {
-            entry.field = fInfo.field;
-            if (fInfo.sensitive) {
-              entry.sensitive = true;
-            } else {
-              var fieldLabel = labelForInput(current);
-              if (!fieldLabel && fInfo.field.kind === "file") fieldLabel = "Choose File";
-              if (fieldLabel) entry.name = fieldLabel;
-              listOptions(current, entry.field);
-            }
-          } else {
-            var name = nameOf(current, tag, role);
-            if (name) entry.name = name;
-            if (ownText && ownText !== unmarked(name)) entry.text = ownText;
-            if (tag === "A" && current.href) entry.href = String(current.href).slice(0, MAX_ADDRESS);
+          if (isListed) describe(entry, current, fInfo, ownText);
+          else entry.added = true;
+          if (better) {
+            better.id = backendNodeId;
+            entry.better = better;
           }
-
           if (reading) readField(entry);
           if (push(entry)) {
             nextParentId = backendNodeId;
-            if (entry.name) namesById.set(backendNodeId, unmarked(entry.name));
+            // A row of its own changes nothing for the rows in it.
+            namesById.set(backendNodeId, isListed ? unmarked(entry.name || "") : namesById.get(parentBackendNodeId));
           }
         }
       }
@@ -491,7 +515,7 @@
           walk(inner.doc.body || inner.doc.documentElement, nextParentId, false, 0, false);
         } catch (e) {
           // The frame's document went away under the walk: report it as unread, never half read.
-          frameEntry.omitted = "unresolved";
+          opened.entry.omitted = "unresolved";
         } finally {
           frame = outer;
         }
@@ -511,6 +535,7 @@
   countUnseenChanges();
   return {
     domGeneration: reg.generation,
+    scrolled: rootFrameId === "main" ? scrolledTo(document.scrollingElement) : undefined,
     unseenChanges: reg.unseen,
     hasTicked: Boolean(reg.hasTicked),
     url: location.href.slice(0, MAX_ADDRESS),

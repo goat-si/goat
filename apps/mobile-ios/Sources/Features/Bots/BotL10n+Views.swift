@@ -201,13 +201,6 @@ extension BotL10n {
         )
     }
 
-    static func closeFind(_ l: Locale) -> String {
-        text(
-            l, en: "Close find", de: "Suche schließen", es: "Cerrar la búsqueda", fr: "Fermer la recherche", ja: "検索を閉じる",
-            ko: "찾기 닫기", ptBR: "Fechar a busca", ru: "Закрыть поиск", zh: "关闭查找"
-        )
-    }
-
     static func opensHome(_ name: String, _ l: Locale) -> String {
         text(
             l, en: "Opens \(name)'s home and routines", de: "Öffnet Startseite und Routinen von \(name)",

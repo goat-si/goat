@@ -469,8 +469,7 @@ impl CuaAppEngine {
         {
             let run_key = (ctx.thread.clone(), ctx.run_id.clone());
             let ended = inner.foreground_ended.contains(&run_key);
-            self.secret_foreground_approved(ctx, &app_key_str, ended)
-                .await?;
+            self.secret_foreground_approved(ctx, ended).await?;
         }
         inner
             .foreign
@@ -488,11 +487,11 @@ impl CuaAppEngine {
     }
 
     /// A saved secret typed in the foreground, or into a window raised without a person, needs a
-    /// person's full-access run or the person's approval in this run.
+    /// full-access run, whoever started or steered it (owner 2027-01-01), or the person's approval in
+    /// this run. A Decline refuses it, and after endForeground only a person's own run gets it back.
     async fn secret_foreground_approved(
         &self,
         ctx: &AppCallCtx,
-        app: &str,
         ended: bool,
     ) -> Result<(), AppError> {
         let (thread, run) = (&ctx.thread, &ctx.run_id);
@@ -501,7 +500,10 @@ impl CuaAppEngine {
             return Ok(());
         }
         let denied = self.desk.foreground_denied(thread, run).await;
-        if !denied && self.desk.full_access_run(thread, run).await {
+        if !denied
+            && (self.desk.full_access_run(thread, run).await
+                || !ended && self.desk.full_access_foreground_run(thread, run).await)
+        {
             return Ok(());
         }
         if approved || (ended && !denied) {
@@ -509,21 +511,6 @@ impl CuaAppEngine {
                 "foreground_not_approved",
                 "This run gave up foreground control with endForeground.",
                 "It does not come back in this run. Ask the person to enter the secret.",
-            ));
-        }
-        // `computer_use.request` grants a full-access run the foreground without a card, so the card
-        // for the secret is opened here.
-        if !denied && self.desk.full_access_foreground_run(thread, run).await {
-            let why = format!("Type a saved secret into {app} in the foreground");
-            let asked = self.desk.ask_foreground(thread, run, &why).await;
-            return Err(not_sent(
-                "foreground_not_approved",
-                "Typing a saved secret in the foreground needs the person's approval in this run.",
-                if asked.is_ok() {
-                    "GOAT opened the approval card. Retry once the person approved it."
-                } else {
-                    "No approval card could be opened. Ask the person to enter the secret."
-                },
             ));
         }
         Err(not_sent(

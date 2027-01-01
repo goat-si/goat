@@ -53,6 +53,7 @@
   "previewSessions.stopAllSessionsHint": "Para as sessões ativas de desktop e navegador",
   "previewSessions.stopEsc": "Parar · Esc",
   "previewSessions.stopped": "Parado",
+  "previewSessions.tabNumber": "Aba {number}",
   "previewSessions.title": "Agentes na tela",
   "previewSessions.unpin": "Desafixar",
   "previewSessions.unresolvedTarget": "Atividade na tela",

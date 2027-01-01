@@ -14,19 +14,26 @@
 //! tool names) and `orchestration-v2/DispatchModeLimit.ts` (runtime mode ranks). The route table is
 //! `<dataDir>/decision-routes.json` (v1 `decision_routes` in SQLite).
 
+pub use goat2_host_ports::core::cross_thread::{
+    runtime_mode_exceeds as exceeds, runtime_mode_rank_known as rank,
+};
 use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use goat2_contracts::{
-    DecisionEscalation, DecisionRoute, InputId, RequestKind, RequestOpened, RuntimeMode, ThreadId,
+    DecisionEscalation, DecisionRoute, InputId, RequestKind, RequestOpened, RunId, ThreadId,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::core::Host;
-use crate::core::actor::{Msg, NewInput};
+use crate::core::actor::{InputAck, Msg, NewInput};
 
 const FILE: &str = "decision-routes.json";
+/// For this long the question counts as the parent's while its thread has not said whether it takes the wake. It can wait
+/// for a Hub, and a thread that never answers must not keep the question from the person.
+const ASKING: Duration = Duration::from_secs(60);
 
 /// One routed item (v1 `RouteRow`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,7 +42,13 @@ pub struct Route {
     pub parent: ThreadId,
     /// The wake input on the parent; None until it was accepted.
     pub wake: Option<InputId>,
+    /// The run at work that took the wake in. The thread does not list it among the inputs of that run.
+    #[serde(skip)]
+    pub joined: Option<RunId>,
     pub escalation: Option<DecisionEscalation>,
+    /// Since when the parent is asked, until its thread says whether it takes the wake.
+    #[serde(skip)]
+    pub asking: Option<Instant>,
 }
 
 /// Route table, keyed by inbox item id.
@@ -85,24 +98,24 @@ fn save(host: &Host) -> std::io::Result<()> {
     with(host, |routes| write(&target, routes))
 }
 
-/// v1 runtimeModeRank. A mode this host does not know has no rank (None).
-pub fn rank(mode: &RuntimeMode) -> Option<u8> {
-    match mode {
-        RuntimeMode::ApprovalRequired => Some(0),
-        RuntimeMode::AutoAcceptEdits => Some(1),
-        RuntimeMode::Auto => Some(2),
-        RuntimeMode::FullAccess => Some(3),
-        RuntimeMode::Unknown(_) => None,
+fn save_and_tell(host: &Host) {
+    if let Err(err) = save(host) {
+        tracing::warn!(%err, "decision routes not written");
     }
+    changed(host);
 }
 
-/// v1 exceededDispatchModeLimit (runtime mode; GOAT 2 threads have no interaction mode yet). An
-/// unknown mode on either side counts as exceeding: it never lets an agent answer for the person.
-pub fn exceeds(limit: &RuntimeMode, mode: &RuntimeMode) -> bool {
-    match (rank(limit), rank(mode)) {
-        (Some(limit), Some(mode)) => mode > limit,
-        _ => true,
-    }
+/// The parent's thread has the wake, or does not take it. Its turn with the wake can be over by now.
+fn asked(host: &Host, id: &str, taken: Option<&InputAck>) {
+    with(host, |routes| {
+        if let Some(r) = routes.get_mut(id) {
+            r.asking = None;
+            r.wake = taken.map(|ack| ack.input_id.clone());
+            r.joined = taken.and_then(|ack| ack.run_id.clone());
+        }
+    });
+    save_and_tell(host);
+    ring_if_person(host, id);
 }
 
 /// Parent thread that started `card`: direct `parent`, or `launched_by` when the launcher
@@ -184,7 +197,9 @@ async fn opened_inner(host: Host, child: ThreadId, request: RequestOpened) {
             Route {
                 parent: parent.clone(),
                 wake: None,
+                joined: None,
                 escalation: None,
+                asking: Some(Instant::now()),
             },
         );
         true
@@ -206,25 +221,16 @@ async fn opened_inner(host: Host, child: ThreadId, request: RequestOpened) {
         "An unanswered decision never counts as approval. When this turn ends without an answer, it goes to the person. If you already answered or escalated it, end the turn.".to_owned(),
     ]
     .join("\n");
-    let wake = crate::core::commands::ask(&host, &parent, |tx| {
-        Msg::Input(NewInput::system(text, format!("decision-route:{id}")), tx)
-    })
-    .await;
-    match wake {
-        Ok(ack) => {
-            with(&host, |routes| {
-                if let Some(r) = routes.get_mut(&id) {
-                    r.wake = Some(ack.input_id);
-                }
-            });
-        }
-        // A refused wake routes the item to the person (v1 failed_at).
-        Err(err) => tracing::warn!(item = %id, err = %err.message, "decision wake not delivered"),
+    let input = NewInput::system(text, format!("decision-route:{id}"));
+    let make = |tx| Msg::Input(input, tx);
+    // On a Hub, asking a bot's thread ends only with the turn.
+    let taken = |ack: &InputAck| asked(&host, &id, Some(ack));
+    let wake = crate::core::commands::ask_answered(&host, &parent, make, taken).await;
+    // A wake that was refused, or that the Hub did not let run, routes the item to the person (v1 failed_at).
+    if let Err(err) = wake {
+        tracing::warn!(item = %id, err = %err.message, "decision wake not delivered");
+        asked(&host, &id, None);
     }
-    if let Err(err) = save(&host) {
-        tracing::warn!(%err, "decision routes not written");
-    }
-    changed(&host);
 }
 
 // Notify once when a still-open parent-answerable worker request reaches the person.
@@ -289,10 +295,12 @@ pub fn routed_to(
     if r.escalation.is_some() || approval {
         return (DecisionRoute::Person, r.escalation);
     }
-    let live = r.wake.as_ref().is_some_and(|wake| {
+    let is_asked = r.asking.is_some_and(|since| since.elapsed() < ASKING);
+    let has_wake = r.wake.as_ref().is_some_and(|wake| {
         host.store().fold(&r.parent).is_some_and(|f| {
             f.queued_inputs.iter().any(|q| &q.input_id == wake)
-                || (f.active_run_id.is_some() && f.active_run_input_ids.contains(wake))
+                || (f.active_run_id.is_some()
+                    && (f.active_run_id == r.joined || f.active_run_input_ids.contains(wake)))
         })
     });
     // Checked on every read, not only at open: a parent whose mode a person lowered (or a worker
@@ -309,7 +317,7 @@ pub fn routed_to(
         _ => false,
     };
     (
-        if live && parent_ok {
+        if (is_asked || has_wake) && parent_ok {
             DecisionRoute::Parent
         } else {
             DecisionRoute::Person
@@ -391,7 +399,9 @@ pub fn reconcile(host: &Host) {
                                 Route {
                                     parent,
                                     wake,
+                                    joined: None,
                                     escalation,
+                                    asking: None,
                                 },
                             );
                             true
@@ -401,10 +411,7 @@ pub fn reconcile(host: &Host) {
                 }
             }
             if adopted {
-                if let Err(err) = save(&host) {
-                    tracing::warn!(%err, "decision routes not written");
-                }
-                changed(&host);
+                save_and_tell(&host);
             }
         })
     });

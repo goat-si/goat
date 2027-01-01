@@ -487,7 +487,7 @@ async fn observe_value_filtered(
     {
         secrets.sensitive_values.extend(seen);
     }
-    redact::ObserveLimits::keep_short_texts_apart(&mut raw, &secrets);
+    redact::ObserveLimits::keep_texts_apart(&mut raw, &mut secrets, filters.read);
     let (mut observation, _) = redact::finalize_observation(&raw, &whole, &secrets);
     // Before anything can pick one of them.
     if !edge.is_empty() {
@@ -498,6 +498,10 @@ async fn observe_value_filtered(
         });
         let after = observation["elements"].as_array().map_or(0, Vec::len);
         redact::ObserveLimits::count_cut(&mut observation, (before - after).max(1));
+    }
+    if !filters.read {
+        let held = seen_secrets(handle).is_none_or(|seen| !seen.is_empty());
+        whole.add_names(&mut observation, &raw, &secrets, held);
     }
     if let Some(kept) = &kept {
         redact::ObserveLimits::retain(&mut observation, |el| {
@@ -627,7 +631,7 @@ struct ObserveFilters<'a> {
 /// isolated-world `backendNodeId`s contained inside the matched scope root.
 pub(crate) const FILTER_IDS_IN_SCOPE_FN: &str = "(function(selector, ids) { var scopeEl = null; try { scopeEl = document.querySelector(selector); } catch (e) { return null; } if (!scopeEl || !scopeEl.isConnected) return null; var reg = globalThis.__goat2_isolated_reg__; if (!reg || !(reg.idToEl instanceof Map)) return []; var parentOf = Object.getOwnPropertyDescriptor(Node.prototype, 'parentNode').get; var kept = []; for (var i = 0; i < ids.length; i += 1) { var id = ids[i]; var ref = reg.idToEl.get(id); var cur = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; for (var d = 0; cur && d < 128; d += 1) { if (cur === scopeEl) { kept.push(id); break; } cur = parentOf.call(cur) || cur.host || (cur.nodeType === 9 && cur.defaultView ? cur.defaultView.frameElement : null); } } return kept; })";
 
-fn is_interactive_element(el: &Value) -> bool {
+pub(crate) fn is_interactive_element(el: &Value) -> bool {
     if el.get("field").is_some_and(|f| !f.is_null())
         || el.get("sensitive").and_then(Value::as_bool) == Some(true)
         || el.get("omitted").and_then(Value::as_str) == Some("sensitive")

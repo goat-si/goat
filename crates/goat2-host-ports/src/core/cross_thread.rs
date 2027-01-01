@@ -29,7 +29,8 @@ pub enum EscalationVerdict {
     NeedsHumanApproval(EscalationRequest),
 }
 
-fn runtime_mode_rank_known(mode: &RuntimeMode) -> Option<u8> {
+/// v1 runtimeModeRank (`orchestration-v2/DispatchModeLimit.ts`). A mode this host does not know has no rank.
+pub fn runtime_mode_rank_known(mode: &RuntimeMode) -> Option<u8> {
     match mode {
         RuntimeMode::ApprovalRequired => Some(0),
         RuntimeMode::AutoAcceptEdits => Some(1),
@@ -39,8 +40,8 @@ fn runtime_mode_rank_known(mode: &RuntimeMode) -> Option<u8> {
     }
 }
 
-/// Fail-closed runtime-mode ceiling comparison (mirrors `bot::routing::exceeds`): an unknown mode
-/// on either side counts as exceeding.
+/// v1 exceededDispatchModeLimit, for the runtime mode only. Fails closed: an unknown mode on either side counts as
+/// exceeding, so it never lets an agent answer for the person.
 pub fn runtime_mode_exceeds(limit: &RuntimeMode, mode: &RuntimeMode) -> bool {
     match (
         runtime_mode_rank_known(limit),

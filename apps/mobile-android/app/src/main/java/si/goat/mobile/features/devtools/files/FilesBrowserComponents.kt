@@ -2,7 +2,6 @@ package si.goat.mobile.features.devtools.files
 
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
-
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -57,11 +56,12 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.designsystem.l10n.describedAs
+import si.goat.mobile.designsystem.l10n.filesCopy
 import si.goat.mobile.features.devtools.FileEntryKind
 import si.goat.mobile.features.devtools.FilePreviewResult
 import si.goat.mobile.features.devtools.FileTreeEntryItem
@@ -126,7 +126,7 @@ fun FilesBrowserHeader(
         if (onNewFolder != null) {
             GoatHeaderCircleButton(
                 icon = Icons.Outlined.CreateNewFolder,
-                contentDescription = "New folder",
+                contentDescription = stringResource(R.string.b33_l7_folder_new),
                 onClick = onNewFolder,
             )
         }
@@ -157,7 +157,7 @@ fun FilesFloatingBottomSearchBar(
                 .heightIn(min = 50.dp)
                 .goatFloatingSurface(colors = colors, shape = CircleShape)
                 .padding(start = 18.dp, end = 8.dp, top = 6.dp, bottom = 6.dp)
-                .semantics { contentDescription = "Search workspace files" },
+                .describedAs(stringResource(R.string.label_search_files)),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -194,7 +194,7 @@ fun FilesFloatingBottomSearchBar(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = "Clear file search",
+                        contentDescription = stringResource(R.string.threads_clear_search),
                         tint = colors.foregroundMuted,
                         modifier = Modifier.size(18.dp),
                     )
@@ -237,7 +237,7 @@ fun FileBreadcrumbBar(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = crumb.title,
+                    text = if (crumb.path.isEmpty()) filesCopy()(crumb.title) else crumb.title,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (isLast) colors.foreground else colors.foregroundMuted,
@@ -275,12 +275,8 @@ fun FileTreeRowCard(
             .clip(RoundedCornerShape(12.dp))
             .background(rowBg)
             .heightIn(min = GoatTokens.MinTouchTarget)
-            .semantics {
-                this.selected = selected
-                if (isDir) {
-                    stateDescription = if (entry.expanded) "Expanded folder" else "Collapsed folder"
-                }
-            }
+            .describedAs(state = if (isDir) stringResource(if (entry.expanded) R.string.rich_details_expanded else R.string.rich_details_collapsed) else null)
+            .semantics { this.selected = selected }
             .clickable(onClick = onTap)
             .padding(start = 8.dp + indentDp, end = 8.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -327,7 +323,7 @@ fun FileTreeRowCard(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = "Open ${entry.name} folder",
+                    contentDescription = stringResource(R.string.label_open_folder, entry.name),
                     tint = colors.foregroundTertiary,
                     modifier = Modifier.size(18.dp),
                 )
@@ -428,7 +424,7 @@ internal fun FilePreviewPanelCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val metaSuffix = if (preview.meta.totalLines > 0) " · ${preview.meta.totalLines} lines" else ""
+                    val metaSuffix = if (preview.meta.totalLines > 0) " · " + filesCopy()("${preview.meta.totalLines} lines") else ""
                     Text(
                         text = "${preview.syntaxHint.uppercase()} · ${formatByteSize(preview.meta.totalBytes)}$metaSuffix",
                         style = GoatTokens.TabularNumericStyle,
@@ -444,7 +440,7 @@ internal fun FilePreviewPanelCard(
                     tools = tools,
                 )
                 IconButton(onClick = onClose, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close preview", tint = colors.foregroundMuted)
+                    Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.label_close_preview), tint = colors.foregroundMuted)
                 }
             }
             HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
@@ -464,8 +460,8 @@ internal fun FilePreviewPanelCard(
                     OversizedNotice(preview)
                 }
                 preview.isBinaryBlocked -> FailClosedPreviewNotice(
-                    title = "Binary file preview blocked",
-                    detail = "Binary content (${formatByteSize(preview.meta.totalBytes)}) is withheld fail-closed to keep the viewer safe and responsive.",
+                    title = filesCopy()("Binary file preview blocked"),
+                    detail = filesCopy()("Binary content (${formatByteSize(preview.meta.totalBytes)}) is withheld fail-closed to keep the viewer safe and responsive."),
                 )
                 preview.isOversizedBlocked -> OversizedNotice(preview)
                 preview.slice != null -> {
@@ -482,7 +478,7 @@ internal fun FilePreviewPanelCard(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
-                                    text = "Lines ${slice.startLine}–${slice.endLine} of ${slice.totalLines}",
+                                    text = stringResource(R.string.label_lines_of, slice.startLine, slice.endLine, slice.totalLines),
                                     style = GoatTokens.TabularNumericStyle,
                                     color = colors.foregroundMuted,
                                 )
@@ -510,7 +506,7 @@ internal fun FilePreviewPanelCard(
                                         .heightIn(min = GoatTokens.MinTouchTarget),
                                 ) {
                                     Text(
-                                        text = "Previous ${FilesBrowserViewModel.MAX_PREVIEW_WINDOW_LINES} lines",
+                                        text = stringResource(R.string.label_previous_lines, FilesBrowserViewModel.MAX_PREVIEW_WINDOW_LINES),
                                         color = if (canPrev) colors.foreground else colors.foregroundTertiary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -526,7 +522,7 @@ internal fun FilePreviewPanelCard(
                                         .heightIn(min = GoatTokens.MinTouchTarget),
                                 ) {
                                     Text(
-                                        text = "Next ${FilesBrowserViewModel.MAX_PREVIEW_WINDOW_LINES} lines",
+                                        text = stringResource(R.string.label_next_lines, FilesBrowserViewModel.MAX_PREVIEW_WINDOW_LINES),
                                         color = if (canNext) colors.foreground else colors.foregroundTertiary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -566,8 +562,8 @@ private fun RenderedFileText(
 
 @Composable
 private fun OversizedNotice(preview: FilePreviewResult) = FailClosedPreviewNotice(
-    title = "File exceeds mobile preview limit",
-    detail = "This file is ${formatByteSize(preview.meta.totalBytes)}, exceeding the ${formatByteSize(preview.meta.maxPreviewBytes)} safety cap. Inspect it in Terminal or on the host.",
+    title = filesCopy()("File exceeds mobile preview limit"),
+    detail = filesCopy()("This file is ${formatByteSize(preview.meta.totalBytes)}, exceeding the ${formatByteSize(preview.meta.maxPreviewBytes)} safety cap. Inspect it in Terminal or on the host."),
 )
 
 @Composable

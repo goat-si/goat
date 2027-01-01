@@ -139,7 +139,8 @@ export function planGuestKeyboardEvents(params: Record<string, unknown>): GuestK
   }
 
   if (keyCode === null) {
-    const isCharKey = typeof key === "string" && Array.from(key).length === 1;
+    // One character as a person sees it: many emoji are several code points.
+    const isCharKey = typeof key === "string" && [...new Intl.Segmenter().segment(key)].length === 1;
     return type === "keyUp" && isCharKey ? { events: [], commands } : null;
   }
 

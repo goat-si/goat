@@ -357,10 +357,17 @@ impl Actor {
                 )
                 .await;
         let mode_changed = !next_input_is_continuation && self.modes_outdated();
+        // Skills that were taken away go at once. Any other change waits for work that only this session can finish. A thread
+        // whose bot is gone keeps the limits it has.
+        let before = self.session.as_ref().and_then(|s| s.bot_tools.as_ref());
+        let skills_changed = (owning_bot.as_ref())
+            .and_then(|bot| crate::engine::SkillScope::changed(before, bot.tools.as_ref()))
+            .is_some_and(|narrowed| narrowed || !self.session_holds_work());
         if (rotate.is_some()
             || pending_handoff_fresh
             || fence_changed
             || mode_changed
+            || skills_changed
             || session_cwd_changed
             || memory_withdrawn
             || memory_forced_withdrawn
@@ -379,6 +386,7 @@ impl Actor {
                 None if mcp_servers_changed => "MCP server settings changed".to_owned(),
                 None if fence_changed => "the Vault fence changed".to_owned(),
                 None if mode_changed => "the access mode changed".to_owned(),
+                None if skills_changed => "the bot's skills changed".to_owned(),
                 None if stale_interrupt => STALE_INTERRUPT_RESTART.to_owned(),
                 None => "workspace changed".to_owned(),
             };

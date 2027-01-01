@@ -70,32 +70,35 @@ final class BotsHeaderCompactTests: XCTestCase {
         return screen.labels
     }
 
-    func testTheHeaderHoldsSearchConnectAppsAndNewBotInThatOrder() async throws {
+    func testTheHeaderEndsWithTheMenuAndNewBot() async throws {
         let shown = await labels(PreviewGoatCoreClient())
-        let search = try XCTUnwrap(shown.firstIndex(of: "Search bots"), "\(shown)")
-        let plug = try XCTUnwrap(shown.firstIndex(of: "Connect apps"), "\(shown)")
-        let plus = try XCTUnwrap(shown.firstIndex(of: "New bot"), "\(shown)")
-        XCTAssertLessThan(search, plug)
-        XCTAssertLessThan(plug, plus)
-        XCTAssertEqual(shown.filter { $0 == "Search bots" }.count, 1, "the field stays away until the button is tapped")
+        let more = try XCTUnwrap(shown.firstIndex(of: "More actions"), "\(shown)")
+        XCTAssertEqual(shown[more + 1], "New bot")
+        XCTAssertFalse(shown.contains("Search bots") || shown.contains("Connect apps"), "\(shown)")
     }
 
     private static let entrySubtitle = "Choose the apps your bots can use"
     private static let needsSignIn = ConnectAppsText.needsSignInHint.string(Locale(identifier: "en"))
 
-    private func tab(_ connectors: [SettingsBotConnector]) async -> Build25Screen {
+    /// With one bot there is no search, so Connect apps does not share a menu.
+    private func tab(_ connectors: [SettingsBotConnector], bots: Int = .max) async -> Build25Screen {
         let client = PreviewGoatCoreClient()
         client.previewConnectors = connectors
+        let all = client.snapshot
+        client.snapshot = WorkspaceSnapshot(
+            accountInitials: all.accountInitials, activeMachine: all.activeMachine, machines: all.machines, bots: Array(all.bots.prefix(bots)),
+            threads: all.threads, inboxItems: all.inboxItems, librarySections: all.librarySections
+        )
         let workspace = WorkspaceViewModel(client: client, identity: .preview)
         await workspace.refresh()
         return Build25Screen(BotsTabView(workspace: workspace), size: CGSize(width: 393, height: 1600))
     }
 
     func testConnectAppsOpensFromTheHeaderAndHasNoCardUnderTheBots() async throws {
-        let screen = await tab([ConnectAppsFixtures.connector("linear")])
+        let screen = await tab([ConnectAppsFixtures.connector("linear")], bots: 1)
         defer { screen.close() }
         let shown = screen.settled().labels
-        XCTAssertTrue(shown.contains("Open GOAT"), "the bots are on screen: \(shown)")
+        XCTAssertTrue(shown.contains { $0.hasPrefix("Open GOAT") }, "the bots are on screen: \(shown)")
         XCTAssertFalse(shown.contains { $0.contains(Self.entrySubtitle) }, "a card under the bots: \(shown)")
         let plug = screen.frames("Connect apps")
         XCTAssertEqual(plug.count, 1, "\(shown)")
@@ -114,8 +117,7 @@ final class BotsHeaderCompactTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(50)) // discipline-allow: test-fixed-sleep one tick of a bounded 5 s poll
             shown = screen.settled().labels
         }
-        XCTAssertEqual(shown.filter { $0.contains(Self.needsSignIn) }.count, 1, "the plug alone says so: \(shown)")
-        XCTAssertEqual(screen.frames("Connect apps").count, 1, "\(shown)")
+        XCTAssertEqual(shown.filter { $0.contains(Self.needsSignIn) }.count, 1, "the menu alone says so: \(shown)")
     }
 
     func testSettingsKeepsItsConnectAppsRow() async {

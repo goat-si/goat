@@ -21,13 +21,13 @@ pub(super) async fn from_connection(
     frame: Command,
 ) -> CommandReply {
     require_request_key(&frame)?;
-    // A temporary web session is read-only, and this machine cannot place other browsers.
+    // A temporary web session is read-only, and no other browser is a paired device.
     let by_person = match &sender {
         SealedSender::LocalWindow => true,
         SealedSender::Phone { id, noise_pub } => (host.inner.mesh.phones().get())
             .and_then(|phones| phones.session_grant(id, noise_pub))
             .is_some_and(|(trust, scopes)| may_operate(&trust, &scopes)),
-        SealedSender::WebSession | SealedSender::Browser => false,
+        SealedSender::WebSession | SealedSender::Browser | SealedSender::AccountBrowser => false,
     };
     let own_device = sender.may_pick_saved_item();
     Box::pin(host::from_connection(host, own_device, by_person, frame)).await

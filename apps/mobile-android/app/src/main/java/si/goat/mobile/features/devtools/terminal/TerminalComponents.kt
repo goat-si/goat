@@ -32,7 +32,6 @@ import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.WifiOff
@@ -189,12 +188,8 @@ fun TerminalScreenHeader(
     onBack: () -> Unit,
     onToggleBrowseMode: () -> Unit,
     modifier: Modifier = Modifier,
-    /** Dim when this phone may only look. A tap still explains that. */
-    canClose: Boolean = true,
-    onClose: (() -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
-    val closeLabel = stringResource(R.string.b25_a4_close)
     val optionsLabel = stringResource(R.string.b25_a4_options)
     val menuLabel = stringResource(R.string.b25_a4_menu)
     val browseLabel = stringResource(if (browseMode) R.string.b25_a4_resume_typing else R.string.b25_a4_browse)
@@ -293,25 +288,6 @@ fun TerminalScreenHeader(
                         tint = if (browseMode) colors.onPrimary else colors.icon,
                         modifier = Modifier.size(GoatLayout.HeaderIconSize),
                     )
-                }
-
-                if (onClose != null && hasActiveSession) {
-                    Box(
-                        modifier = Modifier
-                            .sizeIn(minWidth = GoatLayout.MinTouchTarget, minHeight = GoatLayout.MinTouchTarget)
-                            .clip(CircleShape)
-                            .alpha(if (canClose) 1f else 0.45f)
-                            .clickable(role = Role.Button, onClick = onClose)
-                            .semantics { contentDescription = closeLabel },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PowerSettingsNew,
-                            contentDescription = null,
-                            tint = colors.icon,
-                            modifier = Modifier.size(GoatLayout.HeaderIconSize),
-                        )
-                    }
                 }
             }
         }

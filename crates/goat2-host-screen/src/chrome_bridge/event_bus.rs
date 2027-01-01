@@ -95,8 +95,21 @@ impl Ledger {
             | ChromeBridgeEvent::ProfileDisconnected { .. }
             | ChromeBridgeEvent::DownloadEvent { .. } => return,
         };
-        self.tabs
-            .insert((profile.clone(), tab, kind), (self.sent, event.clone()));
+        let key = (profile.clone(), tab, kind);
+        let mut latest = event.clone();
+        // An update that leaves the window state out must not hide the one before it from a replay.
+        if let ChromeBridgeEvent::TabUpdated { minimized, .. } = &mut latest
+            && minimized.is_none()
+            && let Some((
+                _,
+                ChromeBridgeEvent::TabUpdated {
+                    minimized: known, ..
+                },
+            )) = self.tabs.get(&key)
+        {
+            *minimized = *known;
+        }
+        self.tabs.insert(key, (self.sent, latest));
         evict_oldest(&mut self.tabs, MAX_TAB_STATES);
     }
 

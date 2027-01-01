@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio it covers AutomationFocusEmulation.ts, which was split from that module
 // Concurrency & sanitization guards for AutomationLeaseHelpers: focus-emulation races and pending dialog URL redaction.
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
@@ -5,11 +6,12 @@ import { REDACTION_REPLACEMENT, redactText } from "@goat2/secret-redaction";
 import { createDeliverySessions } from "./DeliverySession.ts";
 import {
   enableLeaseFocusEmulation,
+  endKeptFocusEmulation,
   focusEmulationClaim,
   focusEmulationClaimCount,
-  maskPendingDialogForThread,
   releaseLeaseFocusEmulation,
-} from "./AutomationLeaseHelpers.ts";
+} from "./AutomationFocusEmulation.ts";
+import { maskPendingDialogForThread } from "./AutomationLeaseHelpers.ts";
 
 function settlesWithin<T>(promise: Promise<T>, ms = 5_000): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -72,10 +74,19 @@ test("replaced/concurrent lease focus emulation never leaks claims or disables l
   await flush();
   assert.equal(d.emulated(), true);
   assert.equal(focusEmulationClaimCount("tab_1"), 1);
-  releaseLeaseFocusEmulation(d.session, replacement);
+  releaseLeaseFocusEmulation(d.session, replacement, true);
+  d.answerPending();
+  assert.equal(d.emulated(), true, "an editor the agent opened stays open for its next call");
+  assert.equal(focusEmulationClaimCount("tab_1"), 0);
+  endKeptFocusEmulation("tab_1");
+  d.answerPending();
+  assert.equal(d.emulated(), false, "the person takes the tab");
+
+  const next = focusEmulationClaim("tab_1");
+  next.acquire();
+  releaseLeaseFocusEmulation(d.session, next);
   d.answerPending();
   assert.equal(d.emulated(), false);
-  assert.equal(focusEmulationClaimCount("tab_1"), 0);
 });
 
 test("G2-BRW-3: maskPendingDialogForThread strips credentials/query/fragment and redacts learned secrets", () => {

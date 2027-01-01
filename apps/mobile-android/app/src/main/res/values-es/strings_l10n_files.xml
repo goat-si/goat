@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="l10n_files_text">
+        <item>Espacio de trabajo</item>
+        <item>Buscando archivos</item>
+        <item>Buscando «{0}»</item>
+        <item>Prueba otra búsqueda.</item>
+        <item>Cargando los archivos del espacio de trabajo</item>
+        <item>Leyendo el contenido de la carpeta.</item>
+        <item>Archivos no disponibles</item>
+        <item>Cargando la vista previa del archivo</item>
+        <item>Error en la vista previa</item>
+        <item>{0} líneas</item>
+        <item>Sin vista previa para archivos binarios</item>
+        <item>El archivo binario ({0}) no se muestra aquí por seguridad.</item>
+        <item>El archivo supera el límite de vista previa</item>
+        <item>Este archivo ocupa {0} y supera el límite de {1}. Ábrelo en el terminal o en el ordenador.</item>
+        <item>El archivo ({0}) supera el límite de vista previa de {1}.</item>
+        <item>Para crear carpetas debe haber un ordenador GOAT conectado.</item>
+        <item>El ordenador no está conectado.</item>
+        <item>La ruta no puede estar vacía.</item>
+        <item>La ruta «{0}» del espacio de trabajo no es válida. No puede salir del espacio de trabajo.</item>
+        <item>La ruta «{0}» no es válida. No puede salir del espacio de trabajo.</item>
+        <item>El ordenador devolvió una dirección de archivo no válida.</item>
+        <item>Nombres</item>
+        <item>Contenido</item>
+        <item>Buscando en el contenido de los archivos</item>
+        <item>Buscando «{0}»</item>
+        <item>Error en la búsqueda</item>
+        <item>Sin resultados</item>
+        <item>La búsqueda se detuvo antes de leer todos los archivos. Escribe un texto más largo.</item>
+        <item>Ningún archivo contiene «{0}».</item>
+        <item>Guardar</item>
+        <item>Compartir</item>
+        <item>No se pudo compartir este archivo.</item>
+        <item>No se pudo guardar este archivo.</item>
+        <item>Cargando la vista previa...</item>
+        <item>Vista previa no disponible</item>
+        <item>Reintentar</item>
+        <item>Añadir foto</item>
+        <item>Fototeca</item>
+        <item>Límite de adjuntos alcanzado (máximo {0})</item>
+        <item>Puedes elegir 1 foto más</item>
+        <item>Elige hasta {0} fotos</item>
+        <item>El selector de fotos no está disponible en este dispositivo.</item>
+        <item>Hacer una foto</item>
+        <item>Haz una foto a resolución completa con la cámara</item>
+        <item>Quita un adjunto para hacer otra foto</item>
+        <item>La ubicación para guardar fotos no está disponible en este dispositivo.</item>
+        <item>No hay ninguna aplicación de cámara en este dispositivo.</item>
+        <item>No se pudo abrir la imagen elegida.</item>
+        <item>No se pudo leer la foto hecha.</item>
+        <item>No se pudo guardar la foto hecha.</item>
+        <item>Claves de proveedores de voz</item>
+        <item>La clave está guardada en Keystore ({0}) y en el almacén del ordenador vinculado. No se usa el OAuth de cuentas personales.</item>
+        <item>La clave está guardada en Keystore y en el almacén del ordenador vinculado. No se usa el OAuth de cuentas personales.</item>
+        <item>La clave está guardada en Keystore ({0}). No se usa el OAuth de cuentas personales.</item>
+        <item>La clave está guardada en Keystore. No se usa el OAuth de cuentas personales.</item>
+        <item>La clave está guardada en el almacén del ordenador vinculado. No se usa el OAuth de cuentas personales.</item>
+        <item>Introduce una clave de API de {0} (no uses tokens de OAuth).</item>
+        <item>Quitar clave</item>
+        <item>Guardar clave</item>
+        <item>El archivo de imagen está vacío o no se puede leer.</item>
+        <item>La imagen supera el límite de tamaño por archivo.</item>
+        <item>Con esta imagen se superaría el límite de tamaño total de los adjuntos.</item>
+        <item>Se alcanzó el número máximo de adjuntos.</item>
+        <item>Esta imagen ya está adjunta.</item>
+        <item>Solo se admiten formatos de imagen habituales (JPEG, PNG, WebP, HEIC, GIF).</item>
+        <item>{0} fotos omitidas ({1})</item>
+        <item>No se pudo adjuntar la imagen elegida.</item>
+    </string-array>
+</resources>

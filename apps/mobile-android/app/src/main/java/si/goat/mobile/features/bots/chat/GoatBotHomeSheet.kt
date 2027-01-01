@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -34,8 +33,6 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -67,6 +64,8 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
+import si.goat.mobile.designsystem.components.GoatSheetHeaderRow
 import si.goat.mobile.features.bots.BotAvatarChoice
 import si.goat.mobile.features.bots.BotFaceContractBridge
 import si.goat.mobile.features.bots.BotRosterEntry
@@ -413,45 +412,12 @@ private fun GoatBotHomeSheetHeader(
     onClose: () -> Unit,
     onEditBot: (() -> Unit)?,
 ) {
-    val colors = GoatTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = GoatTokens.MinTouchTarget),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        TextButton(
-            onClick = onClose,
-            modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-        ) {
-            Text(
-                text = stringResource(R.string.fleet_close),
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.foreground,
-            )
-        }
-        Spacer(modifier = Modifier.weight(1f))
-        GoatBotHomeSegmentedControl(
-            selected = selectedTab,
-            onSelect = onSelectTab,
-        )
-        Spacer(modifier = Modifier.weight(1f))
-        if (onEditBot != null) {
-            IconButton(
-                onClick = onEditBot,
-                modifier = Modifier.size(GoatTokens.MinTouchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Edit,
-                    contentDescription = stringResource(R.string.bot_home_edit_bot),
-                    tint = colors.foregroundMuted,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-        } else {
-            Spacer(modifier = Modifier.width(GoatTokens.MinTouchTarget))
-        }
-    }
+    GoatSheetHeaderRow(
+        onClose = onClose,
+        trailing = onEditBot?.let { edit ->
+            { GoatHeaderCircleButton(Icons.Outlined.Edit, stringResource(R.string.bot_home_edit_bot), edit) }
+        },
+    ) { GoatBotHomeSegmentedControl(selected = selectedTab, onSelect = onSelectTab) }
 }
 
 /** RN `MobileBotSegmented` (`mobileBotHomeControls.tsx:35-98`): neutral capsule track + raised pill. */

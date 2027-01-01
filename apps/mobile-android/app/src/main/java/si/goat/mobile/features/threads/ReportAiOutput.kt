@@ -138,6 +138,7 @@ internal fun ReportAiOutputSheet(provider: String?, onDismiss: () -> Unit, sende
         sheetState = form.state,
         properties = form.properties,
         title = stringResource(if (phase == ReportPhase.COPYING) R.string.b33_report_ready_title else R.string.b28_report_action),
+        onClose = form.close,
     ) {
         GoatFormSheetBack(form)
         Column(

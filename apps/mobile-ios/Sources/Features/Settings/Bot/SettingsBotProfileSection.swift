@@ -138,16 +138,6 @@ struct SettingsBotProfileSection: View {
                                     Button { choosingPhoto = true } label: {
                                         Label(avatarPath == nil ? GoatL10n.sourceText("Choose photo", locale: copyLocale) : GoatL10n.sourceText("Photo selected", locale: copyLocale), systemImage: "photo")
                                     }.disabled(model.busy)
-                                    .sheet(isPresented: $choosingPhoto) {
-                                        SettingsBotPhotoPicker { data in
-                                            guard let data, !data.isEmpty else { model.photoReadFailed(); return }
-                                            Task {
-                                                if let path = await model.uploadAvatar(data: data, mimeType: "image/jpeg") {
-                                                    avatarPath = path; clearAvatarImage = false
-                                                }
-                                            }
-                                        }
-                                    }
                                 }
                                 #endif
                                 SettingsBotAvatarGeneration(model: model, name: name, avatarPath: Binding(
@@ -168,6 +158,18 @@ struct SettingsBotProfileSection: View {
                                 }
                                 if let error = model.error { Text(SettingsBotSentence.text(error, locale: copyLocale)) }
                             }
+                                #if os(iOS)
+                                .sheet(isPresented: $choosingPhoto) {
+                                    SettingsBotPhotoPicker { data in
+                                        guard let data, !data.isEmpty else { model.photoReadFailed(); return }
+                                        Task {
+                                            if let path = await model.uploadAvatar(data: data, mimeType: "image/jpeg") {
+                                                avatarPath = path; clearAvatarImage = false
+                                            }
+                                        }
+                                    }
+                                }
+                                #endif
                                 .navigationTitle(GoatL10n.sourceText("Edit profile", locale: copyLocale))
                                 .modifier(AIDataConsentPrompt(scope: model.aiDataScope))
                                 .toolbar {

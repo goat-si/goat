@@ -382,6 +382,11 @@ class MobileSecondarySurfaceParityTest {
                 assertTrue("width=$width scale=$scale has zero unexpected overflow", split.overflowActions.isEmpty())
             }
         }
+        val thread = listOf(ThreadHeaderIcon.TERMINAL, ThreadHeaderIcon.FILES, ThreadHeaderIcon.GIT).map { ThreadHeaderAction(it.name, it.name, it, onClick = {}) }
+        for (hasMenu in listOf(true, false)) {
+            val split = splitThreadHeaderPillActions(thread, widthDp = 1024f, hasLeading = true, hasMenu = hasMenu)
+            assertEquals("The menu is the second control", listOf("TERMINAL") to listOf("FILES", "GIT"), split.visibleActions.map { it.id } to split.overflowActions.map { it.id })
+        }
     }
 
 }

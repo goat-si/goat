@@ -340,7 +340,6 @@
     <string name="b26_terminal_close_exited_body">Leur historique est effacé.</string>
     <string name="b26_terminal_close_exited_body_machines">Leur historique sur %1$s est effacé.</string>
     <string name="b26_terminal_close_not_allowed">Ce téléphone peut seulement voir les terminaux de %1$s. Autorisez-y le contrôle des terminaux pour les fermer.</string>
-    <string name="b26_terminal_close_not_allowed_here">Ce téléphone peut seulement voir les terminaux de cet ordinateur. Autorisez-y le contrôle des terminaux pour les fermer.</string>
     <string name="b26_terminal_close_failed">Impossible de fermer %1$s. %2$s</string>
     <string name="b26_terminal_close_some_failed">Terminaux qui n’ont pas pu être fermés : %1$d</string>
     <string name="b26_terminal_link_refused">GOAT n’ouvre pas les liens de jumelage ou d’approbation depuis un terminal.</string>

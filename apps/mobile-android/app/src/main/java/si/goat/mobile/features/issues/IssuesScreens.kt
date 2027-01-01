@@ -1,6 +1,7 @@
 package si.goat.mobile.features.issues
 
 import androidx.compose.ui.platform.LocalContext
+import si.goat.mobile.designsystem.components.UnsentText
 import si.goat.mobile.features.richcontent.RichContentWebLinks
 import androidx.activity.compose.BackHandler
 import si.goat.mobile.designsystem.l10n.appCopy
@@ -364,6 +365,7 @@ private fun IssueRowCard(
 @Composable
 internal fun IssueDetailScreen(
     viewModel: IssuesViewModel,
+    commentKey: String,
     onRetry: () -> Unit,
     onNavigateBack: () -> Unit,
     modifier: Modifier = Modifier,
@@ -371,7 +373,7 @@ internal fun IssueDetailScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val locale = currentIssuesLocale()
     val colors = GoatTheme.colors
-    var commentDraft by rememberSaveable { mutableStateOf("") }
+    val comment = rememberSaveable(saver = UnsentText.saver(commentKey)) { UnsentText.box(commentKey) }
     val detail = state.selectedDetail
 
     state.editor?.let { IssueEditSheet(it, state.isSubmittingWrite, locale, viewModel) }
@@ -538,15 +540,16 @@ internal fun IssueDetailScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     OutlinedTextField(
-                        value = commentDraft,
-                        onValueChange = { commentDraft = it },
+                        value = comment.text,
+                        onValueChange = { comment.text = it },
+                        enabled = !comment.isSending,
                         placeholder = { Text(IssuesStrings.commentPlaceholder(locale)) },
                         modifier = Modifier.weight(1f),
                         maxLines = 4,
                     )
                     Button(
-                        onClick = { viewModel.postComment(commentDraft) { commentDraft = "" } },
-                        enabled = commentDraft.isNotBlank() && !state.isSubmittingWrite && state.capabilities?.comment != false,
+                        onClick = { viewModel.postComment(comment) },
+                        enabled = comment.text.isNotBlank() && !comment.isSending && !state.isSubmittingWrite && state.capabilities?.comment != false,
                     ) {
                         Text(IssuesStrings.postComment(locale))
                     }

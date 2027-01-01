@@ -8,6 +8,10 @@
 //!
 //! Files keep their goat2-host file names so every moved file is a git rename.
 
+// Linked so its isolation runs before the tests.
+#[cfg(test)]
+use goat2_host_testkit as _;
+
 pub(crate) use goat2_host_api as api;
 pub(crate) use goat2_host_diagnostics as diagnostics;
 pub(crate) use goat2_host_kit::util;

@@ -1,6 +1,8 @@
-//! FullAccess permits per-app use regardless of who started the run, matching shell access (owner
-//! 2026-12-26). Foreground control, foreground secret fill and control gates still require
-//! [super::is_full_access_cua_run_with_views] provenance.
+//! FullAccess permits apps and foreground control, matching shell access (owner 2026-12-26). Neither a
+//! person's steer nor anything that comes in from outside takes that away (owner 2027-01-01): the
+//! thread's mode, its bot and the person's revokes decide, and who sent an input does not. The control
+//! gates still require [super::is_full_access_cua_run_with_views] provenance, and what this machine vouches
+//! for to another one still requires [is_inside_full_access_run_with_views].
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -123,8 +125,8 @@ fn names_sender(input: &goat2_contracts::InputAccepted) -> bool {
 /// What the walk is for.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Asks {
-    /// The per-app card of computer use. A wake is the host's own, and a run without an input is refused.
-    Card,
+    /// What this machine vouches for to another one. A wake is the host's own, and a run without an input is refused.
+    Vouch,
     /// What only the owner's threads may do, in any mode. The thread of an outside client stays outside. An input that
     /// does not say who it is from is refused, and so are a report from another machine and words that nobody remembers as
     /// the owner's. A run with a wake in it, or one that began with no input like a goal that goes on, passes only when
@@ -201,23 +203,34 @@ fn local_links<H: CuaProvenanceHost>(host: &H, card: &ThreadCard) -> Vec<ThreadI
     links
 }
 
-/// Accept known thread, worker and launch shapes. Only the launching machine can vouch for a
-/// remote launch's origin. Both machines enforce the launcher's mode at launch.
-fn has_known_origin<H: CuaProvenanceHost>(host: &H, id: &ThreadId, card: &ThreadCard) -> bool {
+/// The known shapes: a person's or bot's own thread, a worker, a bot's channel conversation and a
+/// launch. Both machines enforce the launcher's mode at a launch from another one.
+fn has_known_shape(card: &ThreadCard) -> bool {
     match (&card.parent, &card.launched_by) {
         (None, None) => person_facing_thread(card),
-        (Some(_), None) => card.kind == ThreadKind::Worker,
+        (Some(_), None) => matches!(card.kind, ThreadKind::Worker | ThreadKind::Bot),
         (_, Some(launch)) => {
             matches!(card.kind, ThreadKind::User | ThreadKind::Worker)
                 && launch.kind == LaunchLineageKind::Launch
                 && !launch.thread_id.as_str().is_empty()
-                && !is_channel_thread(launch.thread_id.as_str())
-                && (launch.environment_id.is_none()
-                    || host
-                        .vouched_remote_launcher(id)
-                        .is_some_and(|by| by.as_str() == launch.thread_id.as_str()))
         }
     }
+}
+
+/// A known shape that no channel conversation is behind. Only the launching machine can vouch for a
+/// remote launch's origin.
+fn has_known_origin<H: CuaProvenanceHost>(host: &H, id: &ThreadId, card: &ThreadCard) -> bool {
+    has_known_shape(card)
+        && match &card.launched_by {
+            None => card.parent.is_none() || card.kind == ThreadKind::Worker,
+            Some(launch) => {
+                !is_channel_thread(launch.thread_id.as_str())
+                    && (launch.environment_id.is_none()
+                        || host
+                            .vouched_remote_launcher(id)
+                            .is_some_and(|by| by.as_str() == launch.thread_id.as_str()))
+            }
+        }
 }
 
 /// Walks `thread` and everything above it on this machine. False as soon as one thread fails
@@ -255,22 +268,29 @@ fn whole_lineage<H: CuaProvenanceHost>(
     above
 }
 
-/// `thread` and every ancestor on this machine are full-access now, not in Plan mode and not of
-/// outside origin, so a child never gets more than its parents have.
+/// `thread` and every ancestor on this machine are full-access now, not in Plan mode and not of a bot
+/// that is somebody else's, so a child never gets more than its parents have. Where the
+/// thread came from does not matter: a channel conversation or a launch from another machine is
+/// full-access only when the owner's settings there allow it.
 pub fn is_full_access_app_thread<H: CuaProvenanceHost>(host: &H, thread: &ThreadId) -> bool {
     whole_lineage(
         host,
         thread,
         &mut Vec::new(),
         &mut HashSet::new(),
-        Asks::Card,
+        Asks::Vouch,
         &|id, card| {
             card.engine.runtime_mode == RuntimeMode::FullAccess
                 && !host.card_in_plan_mode(card)
-                && !is_outside_card(host, id, card)
-                && has_known_origin(host, id, card)
+                && host.bot_lineage_is_local_owner(id, card)
+                && has_known_shape(card)
         },
     )
+}
+
+/// [is_full_access_app_thread], and no outsider's thread is in the lineage.
+pub fn is_inside_full_access_thread<H: CuaProvenanceHost>(host: &H, thread: &ThreadId) -> bool {
+    is_full_access_app_thread(host, thread) && is_inside_thread(host, thread, Asks::Vouch)
 }
 
 /// Neither a client from outside GOAT nor another machine started the thread. What that machine vouches for is the use of
@@ -292,7 +312,7 @@ fn is_inside_thread<H: CuaProvenanceHost>(host: &H, thread: &ThreadId, asks: Ask
         &|id, card| {
             !is_outside_card(host, id, card)
                 && has_known_origin(host, id, card)
-                && (asks == Asks::Card || is_started_here(card))
+                && (asks == Asks::Vouch || is_started_here(card))
         },
     )
 }
@@ -418,7 +438,7 @@ fn run_senders<'a>(
         }
     }
     let began_empty = !started.ok_or(false)?;
-    if began_empty && asks == Asks::Card {
+    if began_empty && asks == Asks::Vouch {
         return Err(false);
     }
     let by_id: HashMap<&str, &goat2_contracts::InputAccepted> = accepted
@@ -496,7 +516,7 @@ fn run_senders<'a>(
             _ => senders.from_channel = true,
         }
     }
-    // The card of computer use asks who started a run and not what it heard.
+    // A vouch asks who started a run and not what it heard.
     if asks == Asks::Owner {
         senders.words = words;
     }
@@ -507,7 +527,7 @@ type ThreadRun = (ThreadId, RunId);
 
 /// The runs on this machine behind `senders` of `thread`, and the inputs whose sending run is not recorded.
 /// `None` when an outsider is among them. A report from a thread this machine does not hold comes from a
-/// launch on another machine and is data for computer use, unless it names a channel conversation. For
+/// launch on another machine and is data for a vouch, unless it names a channel conversation. For
 /// what only the owner may do it counts as an outsider's: nobody here knows who stands behind it.
 fn sending_runs<H: CuaProvenanceHost>(
     host: &H,
@@ -666,8 +686,8 @@ pub fn app_is_revoked<'a>(
 }
 
 /// Whether `run` of `thread` may use `app` without the per-app card. `None` asks for no app in
-/// particular: foreground control, and the vouch of a launch on another machine. It decides nothing
-/// else: a Decline, excluded apps, Plan mode, pause and every other guard are checked by the callers.
+/// particular: foreground control. It decides nothing else: a Decline, excluded apps, Plan mode, pause
+/// and every other guard are checked by the callers.
 pub async fn is_full_access_app_run_with_views<H: CuaProvenanceHost>(
     host: &H,
     views: Option<&Arc<LogViews<DeskEvents>>>,
@@ -675,24 +695,83 @@ pub async fn is_full_access_app_run_with_views<H: CuaProvenanceHost>(
     run: &RunId,
     app: Option<&str>,
 ) -> bool {
-    // The stricter check knows a person's own run. That one may also use an app the person revoked
-    // here, carry a channel conversation's report, or belong to a launch nobody vouched for.
-    admits_unattended_run(host, views, thread, run, app).await
-        || is_full_access_cua_run_with_views(host, views, thread, run).await
+    // A person's own run may also use an app the person revoked here.
+    !is_under_archived_bot(host, thread)
+        && (admits_any_run(host, views, thread, run, app).await
+            || is_full_access_cua_run_with_views(host, views, thread, run).await)
 }
 
-/// The same without a person behind the run: no outsider may be behind it.
-async fn admits_unattended_run<H: CuaProvenanceHost>(
+/// Whether `thread` or a thread above it is one of an archived bot. Only the thread that asks counts: what a
+/// bot sent before it was archived does not change the run it sent it to.
+fn is_under_archived_bot<H: CuaProvenanceHost>(host: &H, thread: &ThreadId) -> bool {
+    let (mut next, mut seen) = (vec![thread.clone()], HashSet::new());
+    while let Some(id) = next.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let Some(card) = host.store().card(&id) else {
+            continue;
+        };
+        if host.is_archived_bot(&id, &card) {
+            return true;
+        }
+        next.extend(local_links(host, &card));
+    }
+    false
+}
+
+/// The same whoever started `run` and whatever was steered into it. The log has to show the run, and
+/// an app the person revoked asks again.
+async fn admits_any_run<H: CuaProvenanceHost>(
     host: &H,
     views: Option<&Arc<LogViews<DeskEvents>>>,
     thread: &ThreadId,
     run: &RunId,
     app: Option<&str>,
 ) -> bool {
-    is_full_access_app_thread(host, thread)
-        && no_outsider_behind(host, views, thread, run, app, Asks::Card).await
-        // The mode again, after the logs were read: a downgrade meanwhile brings the card back.
+    if !is_full_access_app_thread(host, thread) {
+        return false;
+    }
+    let (store, cached) = (host.store(), views.cloned());
+    let (id, run, app) = (thread.clone(), run.clone(), app.map(str::to_owned));
+    let read = tokio::task::spawn_blocking(move || {
+        // None when these events do not show the run.
+        let judge = |events: &[&LogEvent]| {
+            let is_shown = (events.iter())
+                .any(|event| matches!(event, LogEvent::RunStarted(s) if s.run_id == run));
+            let is_revoked = (app.as_deref())
+                .is_some_and(|app| app_is_revoked(events.iter().copied(), &id, app));
+            is_shown.then_some(!is_revoked)
+        };
+        if let Some(views) = cached {
+            let seen = views.with_events(store.as_ref(), &id, |events| judge(events));
+            if let Some(admits) = seen.ok()? {
+                return Some(admits);
+            }
+        }
+        // The view may have dropped the run.
+        let lines = store.read_after(&id, 0).ok()?;
+        judge(&lines.iter().map(|l| &l.event).collect::<Vec<_>>())
+    });
+    matches!(read.await, Ok(Some(true)))
+        // The mode again, after the log was read: a downgrade meanwhile brings the card back.
         && is_full_access_app_thread(host, thread)
+}
+
+/// Whether this machine vouches to another one for what `run` of `thread` launches or sends there: a
+/// full-access run that no outsider is behind, or a person's own. The other machine relies on it for more
+/// than computer use, so what comes in from outside still counts here.
+pub async fn is_inside_full_access_run_with_views<H: CuaProvenanceHost>(
+    host: &H,
+    views: Option<&Arc<LogViews<DeskEvents>>>,
+    thread: &ThreadId,
+    run: &RunId,
+) -> bool {
+    is_inside_full_access_thread(host, thread)
+        && no_outsider_behind(host, views, thread, run, Asks::Vouch).await
+        // The mode again, after the logs were read.
+        && is_inside_full_access_thread(host, thread)
+        || is_full_access_cua_run_with_views(host, views, thread, run).await
 }
 
 /// Whether `run` of `thread` is the owner's: nobody from outside stands behind it, whatever the modes
@@ -705,7 +784,7 @@ pub async fn is_inside_run_with_views<H: CuaProvenanceHost>(
 ) -> bool {
     is_inside_thread(host, thread, Asks::Owner)
         && !host.agent_answered(thread, run)
-        && no_outsider_behind(host, views, thread, run, None, Asks::Owner).await
+        && no_outsider_behind(host, views, thread, run, Asks::Owner).await
 }
 
 /// Follows `run` back through any number of sends, launches and reports on this machine. The caller has
@@ -716,24 +795,15 @@ async fn no_outsider_behind<H: CuaProvenanceHost>(
     views: Option<&Arc<LogViews<DeskEvents>>>,
     thread: &ThreadId,
     run: &RunId,
-    app: Option<&str>,
     asks: Asks,
 ) -> bool {
     let (store, root) = (host.store(), (thread.clone(), run.clone()));
     let (cached, wanted) = (views.cloned(), root.clone());
-    let app = app.map(str::to_owned);
-    // The thread that asks: through the desk's view, with the person's revoke of the app.
+    // The thread that asks: through the desk's view.
     let read = tokio::task::spawn_blocking(move || {
         let (thread, run) = &wanted;
-        let judge = |events: &[&LogEvent], whole| {
-            if app
-                .as_deref()
-                .is_some_and(|app| app_is_revoked(events.iter().copied(), thread, app))
-            {
-                return Err(false);
-            }
-            run_senders(events.iter().copied(), run, asks, whole)
-        };
+        let judge =
+            |events: &[&LogEvent], whole| run_senders(events.iter().copied(), run, asks, whole);
         if let Some(views) = cached {
             let seen = views.with_events(store.as_ref(), thread, |events| judge(events, false));
             match seen.ok()? {

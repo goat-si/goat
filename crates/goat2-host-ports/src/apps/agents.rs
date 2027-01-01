@@ -2,14 +2,14 @@
 //! that only a window can carry out: for those an agent asks the windows. The caller of this module has checked who asks.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use goat2_contracts::goat_app::{
-    GoatAppBridge, GoatAppManifest, GoatAppSecretTarget, GoatAppWebhookTarget, GoatAppWindowEvent,
+    GoatAppBridge, GoatAppManifest, GoatAppSecretTarget, GoatAppWebhookTarget,
 };
 use goat2_host_store::apps::{AppRecord, AppStoreError, PinSlot};
 use serde_json::{Value, json};
 
+use super::page::{Want, place};
 use super::requests::*;
 use super::{AppsHub, invalid, read, refusal, store_refusal};
 use crate::api::{ErrorCode, SurfaceError};
@@ -17,8 +17,6 @@ use crate::mcp::goat_apps::{ACTIONS, ListArgs, ManageArgs};
 
 /// Most changed files that a question names one by one.
 const NAMED: usize = 8;
-/// How long an agent waits for the windows it asked to show or close an app.
-const WINDOW_ANSWER: Duration = Duration::from_secs(5);
 const KEEPS: &str = "It keeps what it stored. New or changed tools close it to agents, bots and outside clients, another address turns its network off, and its program has to be allowed again.";
 
 /// A call of an agent, and what it changes in the words that somebody agreed to. None: nobody was asked, because it
@@ -123,11 +121,13 @@ impl AppsHub {
         Ok(json!({ "apps": apps }))
     }
 
-    /// Carries `call` out. `change` is what [Self::describe] said about it when it was allowed.
+    /// Carries `call` out. `change` is what [Self::describe] said about it when it was allowed. `thread`: the one the
+    /// call comes from, in which an app opens and closes.
     pub async fn manage(
         self: &Arc<Self>,
         call: ManageArgs,
         change: Option<String>,
+        thread: Option<&str>,
     ) -> Result<Value, Box<SurfaceError>> {
         let ManageArgs { action, args, .. } = call;
         let call = ManageArgs {
@@ -137,8 +137,8 @@ impl AppsHub {
         };
         let agreed = Agreed { call, change };
         let mut done = match action.as_str() {
-            "open" => self.ask_windows(read(args)?, true).await?,
-            "close" => self.ask_windows(read(args)?, false).await?,
+            "open" => self.show(read(args)?, thread, Want::Shown).await?,
+            "close" => self.show(read(args)?, thread, Want::Closed).await?,
             action if ACTIONS.contains(&action) => self.run(action, args, Some(&agreed)).await?,
             _ => return Err(unknown_action()),
         };
@@ -148,13 +148,13 @@ impl AppsHub {
         Ok(done)
     }
 
-    /// Asks the windows of this machine to show an app or to close it. The agent gets no address of a page and no handle.
-    async fn ask_windows(
+    /// Shows an app in the thread of the agent, or closes it there. The agent gets no address of a page and no handle.
+    async fn show(
         self: &Arc<Self>,
-        request: AskWindow,
-        open: bool,
+        AskWindow { app_id, .. }: AskWindow,
+        thread: Option<&str>,
+        want: Want,
     ) -> Result<Value, Box<SurfaceError>> {
-        let AskWindow { app_id, slot } = request;
         let app = self.record(&app_id).await?;
         if app.manifest.ui.is_none() {
             let message = "This app has no page. Its tools work without one.";
@@ -164,22 +164,12 @@ impl AppsHub {
                 message,
             ));
         }
-        let id = app_id.clone();
-        let asked = (self.windows).send(GoatAppWindowEvent::Window {
-            app_id: id,
-            open,
-            slot,
-        });
-        // An error only says that no window is open.
-        let asked = asked.unwrap_or(0);
+        let asked = self.ask_for_page(&app_id, thread, want).await?;
         let render = self.parts.render.as_ref();
-        let is_open = || render.is_some_and(|render| render.app_is_open(&app_id));
-        // The next call of an agent is often one of the app's tools, which need its page.
-        let deadline = tokio::time::Instant::now() + WINDOW_ANSWER;
-        while asked > 0 && is_open() != open && tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        Ok(json!({ "appId": app_id, "askedWindows": asked, "isOpenNow": is_open() }))
+        let is_open = render.is_some_and(|render| render.app_is_open(&app_id, place(thread)));
+        Ok(
+            json!({ "appId": app_id, "threadId": thread, "askedWindows": asked, "isOpenNow": is_open }),
+        )
     }
 
     pub(super) async fn record(

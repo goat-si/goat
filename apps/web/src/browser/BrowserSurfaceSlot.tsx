@@ -5,9 +5,17 @@ import { useStableCallback } from "../hooks/useStableCallback";
 import {
   acquireBrowserSurface,
   type BrowserSurfaceLease,
+  type BrowserSurfaceRect,
   useBrowserSurfaceStore,
 } from "./browserSurfaceStore";
 import { observeResize } from "../lib/observeResize";
+
+/** The webview is a fixed layer outside the slot, so the container's own overflow cannot hide any of it. */
+function clipToContainer(rect: BrowserSurfaceRect, container: DOMRect): string | undefined {
+  const edges = [container.top - rect.y, rect.x + rect.width - container.right, rect.y + rect.height - container.bottom, container.left - rect.x]
+    .map((hidden) => Math.max(0, Math.ceil(hidden)));
+  return edges.some((hidden) => hidden > 0) ? `inset(${edges.map((hidden) => `${hidden}px`).join(" ")})` : undefined;
+}
 
 export function BrowserSurfaceSlot(props: {
   readonly tabId: string;
@@ -19,6 +27,8 @@ export function BrowserSurfaceSlot(props: {
   readonly fitSourceContent?: boolean;
   /** Passive cards yield to the right panel or floating player whenever either claims the tab. */
   readonly passive?: boolean;
+  /** Passive slots: the scrolling container, as a selector, whose edges cut the webview off. */
+  readonly clipTo?: string;
   readonly onPresentedChange?: (presented: boolean) => void;
   /** Page overlays (find bar, agent cursor) that must paint above the webview. */
   readonly children?: ReactNode;
@@ -32,6 +42,7 @@ export function BrowserSurfaceSlot(props: {
     className,
     fitSourceContent = false,
     passive = false,
+    clipTo,
     children,
   } = props;
   const presentationRef = useRef({ visible, cornerRadius, zIndex });
@@ -84,7 +95,9 @@ export function BrowserSurfaceSlot(props: {
           lease = acquireBrowserSurface(tabId, fitSourceContent);
         }
         const { cornerRadius: radius, zIndex: layer } = presentationRef.current;
-        if (!shown || !lease.present(rect, true, radius, Math.max(layer, minZIndex))) {
+        const container = clipTo ? element.closest(clipTo) : null;
+        const clipPath = container ? clipToContainer(rect, container.getBoundingClientRect()) : undefined;
+        if (!shown || !lease.present({ ...rect, clipPath }, true, radius, Math.max(layer, minZIndex))) {
           lease.release();
           lease = null;
           setPresented(false);

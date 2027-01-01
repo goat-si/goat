@@ -156,67 +156,6 @@ private struct ThreadGroupPrompts: ViewModifier {
     }
 }
 
-/// Title and close button shared by the organize sheets.
-struct ThreadOrganizeSheetHeader: View {
-    /// List rows of these sheets line up with the title.
-    static let rowInsets = EdgeInsets(top: 0, leading: GoatTokens.Layout.screenHorizontalPadding, bottom: 0, trailing: 6)
-
-    @Environment(\.goatPalette) private var palette
-    let title: String
-    var subtitle: String?
-    var subtitleLineLimit = 1
-    let closeLabel: String
-    let onClose: () -> Void
-    /// A second button beside Close.
-    var action: Action?
-
-    struct Action {
-        let label: String
-        let systemImage: String
-        let isEnabled: Bool
-        let run: () -> Void
-    }
-
-    var body: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.headline)
-                    .foregroundStyle(palette.foreground.color)
-                    .accessibilityAddTraits(.isHeader)
-                if let subtitle {
-                    Text(subtitle)
-                        .font(.footnote)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .lineLimit(subtitleLineLimit)
-                }
-            }
-            Spacer(minLength: 12)
-            if let action {
-                button(action.systemImage, label: action.label, run: action.run)
-                    .disabled(!action.isEnabled)
-                    .opacity(action.isEnabled ? 1 : 0.5)
-            }
-            button("xmark", label: closeLabel, run: onClose)
-        }
-        .padding(.leading, GoatTokens.Layout.screenHorizontalPadding)
-        .padding(.trailing, 6)
-        .padding(.vertical, 8)
-    }
-
-    private func button(_ systemImage: String, label: String, run: @escaping () -> Void) -> some View {
-        Button(action: run) {
-            Image(systemName: systemImage)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(palette.foreground.color)
-                .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-                .contentShape(Circle())
-        }
-        .buttonStyle(GoatPlainChromeButtonStyle())
-        .accessibilityLabel(label)
-    }
-}
-
 /// Web `ThreadParentPicker`: search the threads this one may move under.
 struct ThreadParentPickerSheet: View {
     static let pageSize = 50
@@ -234,9 +173,9 @@ struct ThreadParentPickerSheet: View {
         let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let matches = ThreadParentRules.candidates(for: source, in: threads, query: query)
         VStack(spacing: 0) {
-            ThreadOrganizeSheetHeader(
+            GoatSheetHeader(
                 title: ThreadOrganizeCopy.moveUnder(language).replacingOccurrences(of: "…", with: ""), subtitle: source.title,
-                closeLabel: GoatL10n.string(.actionClose, locale: language), onClose: onClose
+                onClose: onClose
             )
             ThreadsSearchField(text: $query)
             List {
@@ -246,7 +185,7 @@ struct ThreadParentPickerSheet: View {
                         : ThreadOrganizeCopy.text("No threads match.", "일치하는 스레드가 없습니다.", language))
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
-                        .listRowInsets(ThreadOrganizeSheetHeader.rowInsets)
+                        .listRowInsets(GoatSheetHeader.rowInsets)
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
                 }
@@ -262,7 +201,7 @@ struct ThreadParentPickerSheet: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .listRowInsets(ThreadOrganizeSheetHeader.rowInsets)
+                    .listRowInsets(GoatSheetHeader.rowInsets)
                     .listRowBackground(Color.clear)
                 }
                 if matches.count > limit {
@@ -270,7 +209,7 @@ struct ThreadParentPickerSheet: View {
                         .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                        .listRowInsets(ThreadOrganizeSheetHeader.rowInsets)
+                        .listRowInsets(GoatSheetHeader.rowInsets)
                         .listRowBackground(Color.clear)
                 }
             }

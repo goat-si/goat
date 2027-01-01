@@ -3,27 +3,18 @@ import SwiftUI
 // Submit-review sheet. Copy is PRReviewRules (PullRequestReviewSheet.tsx).
 
 struct PRInlineSubmitSheet: View {
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: PRInlineReviewViewModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(PRReviewRules.submitSheetTitle)
-                    .font(GoatTokens.Typography.headerTitle)
-                    .foregroundStyle(palette.foreground.color)
-                if let context = viewModel.context {
-                    Text(PRReviewRules.reviewSubtitle(number: context.number, headSHA: context.headSHA, repository: context.repository))
-                        .font(GoatTokens.Typography.caption)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .goatTabularDigits()
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-            .padding(.top, GoatTokens.Layout.cardPadding)
-            .padding(.bottom, GoatTokens.Layout.sectionSpacing)
-
+            GoatSheetHeader(
+                title: PRReviewRules.submitSheetTitle,
+                subtitle: viewModel.context.map { PRReviewRules.reviewSubtitle(number: $0.number, headSHA: $0.headSHA, repository: $0.repository) },
+                onClose: { dismiss() }
+            )
+            .disabled(viewModel.isSubmitting)
             ScrollView {
                 VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
                     if viewModel.offeredVerdicts.count > 1 {

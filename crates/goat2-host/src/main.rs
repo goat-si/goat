@@ -5,7 +5,7 @@ use goat2_host_kit::shell_environment;
 
 use std::io::Read;
 
-use goat2_host::config::{Command, UpdateCommand};
+use goat2_host::config::{Command, UpdateCommand, home_dir};
 use goat2_host::diagnostics::otlp;
 use goat2_host::server::{ALREADY_RUNNING_EXIT, StartError};
 
@@ -196,7 +196,7 @@ fn main() {
             }
         }
         Ok(Command::Update(UpdateCommand::Signed(options))) => {
-            match goat2_host::service::updater::run_signed_cli_update(&options) {
+            match goat2_host::service::updater::run_signed_cli_update(&options, home_dir()) {
                 Ok(receipt) => {
                     println!(
                         "{}",

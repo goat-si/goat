@@ -35,6 +35,7 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.R
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
@@ -457,7 +458,7 @@ fun GitBranchesDestination(
             .fillMaxWidth()
             .background(colors.card),
     ) {
-        GitModalSheetHeader(
+        GoatSheetHeader(
             title = stringResource(R.string.a8_git_branches_and_worktrees),
             onClose = { navigator.goBack() },
         )

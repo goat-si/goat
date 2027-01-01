@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="l10n_files_text">
+        <item>Arbeitsbereich</item>
+        <item>Dateien werden durchsucht</item>
+        <item>Suche nach „{0}“</item>
+        <item>Versuche eine andere Suche.</item>
+        <item>Dateiliste des Arbeitsbereichs wird geladen</item>
+        <item>Ordnerinhalt wird gelesen.</item>
+        <item>Dateien nicht verfügbar</item>
+        <item>Dateivorschau wird geladen</item>
+        <item>Vorschau fehlgeschlagen</item>
+        <item>{0} Zeilen</item>
+        <item>Keine Vorschau für Binärdateien</item>
+        <item>Die Binärdatei ({0}) wird hier aus Sicherheitsgründen nicht angezeigt.</item>
+        <item>Datei überschreitet die Vorschaugrenze</item>
+        <item>Diese Datei hat {0} und überschreitet die Grenze von {1}. Öffne sie im Terminal oder auf dem Computer.</item>
+        <item>Die Datei ({0}) überschreitet die Vorschaugrenze von {1}.</item>
+        <item>Zum Erstellen von Ordnern muss ein GOAT-Computer verbunden sein.</item>
+        <item>Der Computer ist nicht verbunden.</item>
+        <item>Der Pfad darf nicht leer sein.</item>
+        <item>Der Pfad „{0}“ im Arbeitsbereich ist ungültig. Er darf den Arbeitsbereich nicht verlassen.</item>
+        <item>Der Pfad „{0}“ ist ungültig. Er darf den Arbeitsbereich nicht verlassen.</item>
+        <item>Der Computer hat eine ungültige Dateiadresse gesendet.</item>
+        <item>Namen</item>
+        <item>Inhalte</item>
+        <item>Dateiinhalte werden durchsucht</item>
+        <item>Suche nach „{0}“</item>
+        <item>Suche fehlgeschlagen</item>
+        <item>Keine Treffer</item>
+        <item>Die Suche wurde beendet, bevor alle Dateien gelesen waren. Gib einen längeren Text ein.</item>
+        <item>Keine Datei enthält „{0}“.</item>
+        <item>Speichern</item>
+        <item>Teilen</item>
+        <item>Diese Datei konnte nicht geteilt werden.</item>
+        <item>Diese Datei konnte nicht gespeichert werden.</item>
+        <item>Vorschau wird geladen...</item>
+        <item>Vorschau nicht verfügbar</item>
+        <item>Erneut versuchen</item>
+        <item>Foto hinzufügen</item>
+        <item>Fotomediathek</item>
+        <item>Grenze für Anhänge erreicht (höchstens {0})</item>
+        <item>Noch 1 Foto auswählbar</item>
+        <item>Bis zu {0} Fotos auswählen</item>
+        <item>Die Fotoauswahl ist auf diesem Gerät nicht verfügbar.</item>
+        <item>Foto aufnehmen</item>
+        <item>Ein Foto in voller Auflösung aufnehmen</item>
+        <item>Entferne einen Anhang, um ein weiteres Foto aufzunehmen</item>
+        <item>Der Speicherort für Aufnahmen ist auf diesem Gerät nicht verfügbar.</item>
+        <item>Auf diesem Gerät gibt es keine Kamera-App.</item>
+        <item>Das ausgewählte Bild konnte nicht geöffnet werden.</item>
+        <item>Das aufgenommene Foto konnte nicht gelesen werden.</item>
+        <item>Das aufgenommene Foto konnte nicht gespeichert werden.</item>
+        <item>Schlüssel der Sprachanbieter</item>
+        <item>Der Schlüssel ist im Keystore ({0}) und im Tresor des gekoppelten Computers gespeichert. OAuth privater Konten wird nicht verwendet.</item>
+        <item>Der Schlüssel ist im Keystore und im Tresor des gekoppelten Computers gespeichert. OAuth privater Konten wird nicht verwendet.</item>
+        <item>Der Schlüssel ist im Keystore ({0}) gespeichert. OAuth privater Konten wird nicht verwendet.</item>
+        <item>Der Schlüssel ist im Keystore gespeichert. OAuth privater Konten wird nicht verwendet.</item>
+        <item>Der Schlüssel ist im Tresor des gekoppelten Computers gespeichert. OAuth privater Konten wird nicht verwendet.</item>
+        <item>Gib einen API-Schlüssel für {0} ein (keine OAuth-Tokens).</item>
+        <item>Schlüssel entfernen</item>
+        <item>Schlüssel speichern</item>
+        <item>Die Bilddatei ist leer oder nicht lesbar.</item>
+        <item>Das Bild überschreitet die Größengrenze pro Datei.</item>
+        <item>Mit diesem Bild würde die Gesamtgröße der Anhänge überschritten.</item>
+        <item>Die Höchstzahl an Anhängen ist erreicht.</item>
+        <item>Dieses Bild ist bereits angehängt.</item>
+        <item>Nur gängige Bildformate (JPEG, PNG, WebP, HEIC, GIF) werden unterstützt.</item>
+        <item>{0} Fotos übersprungen ({1})</item>
+        <item>Das ausgewählte Bild konnte nicht angehängt werden.</item>
+    </string-array>
+</resources>

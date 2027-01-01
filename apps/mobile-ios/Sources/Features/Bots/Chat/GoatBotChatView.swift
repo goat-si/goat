@@ -167,13 +167,7 @@ public struct GoatBotChatView: View {
                 GoatBotToolbarTitleCluster(viewModel: viewModel)
             }
             ToolbarItem(placement: Self.trailingToolbarPlacement) {
-                Button(action: toggleFind) {
-                    Image(systemName: isFindOpen ? "xmark" : "magnifyingglass")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(palette.icon.color)
-                }
-                .tint(palette.icon.color)
-                .accessibilityLabel(isFindOpen ? BotL10n.closeFind(GoatL10n.activeLocale) : BotL10n.findInConversation(GoatL10n.activeLocale))
+                GoatBotChatMenu(viewModel: viewModel, onFind: isFindOpen ? nil : { toggleFind() })
             }
         }
     }
@@ -278,7 +272,7 @@ public struct GoatBotChatView: View {
     @ViewBuilder
     private var chromeTop: some View {
         if staticLayout, viewModel.showsChatChrome {
-            GoatBotChatHeader(viewModel: viewModel, isFindOpen: isFindOpen, onToggleFind: toggleFind)
+            GoatBotChatHeader(viewModel: viewModel, onFind: isFindOpen ? nil : { toggleFind() })
         }
         if viewModel.showsChatChrome, viewModel.showsChatSwitcher {
             GoatBotChatTabs(viewModel: viewModel, staticLayout: staticLayout)

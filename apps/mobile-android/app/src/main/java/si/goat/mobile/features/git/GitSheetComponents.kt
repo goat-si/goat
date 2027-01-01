@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,7 +26,6 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ArrowCircleDown
 import androidx.compose.material.icons.rounded.ArrowCircleUp
 import androidx.compose.material.icons.rounded.CheckCircleOutline
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -55,7 +53,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -66,8 +63,6 @@ import si.goat.mobile.designsystem.components.DomainKit
 import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRouteName
-import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
-import si.goat.mobile.designsystem.components.GoatSheetGrabber
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -149,79 +144,6 @@ internal fun GitActionFailureCard(
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.foreground,
                 )
-            }
-        }
-    }
-}
-
-/**
- * RN Git modal sheet header (`GitOverview--sheet-default.png` & `GitBranches--default-main-only.png`):
- * centered top grabber pill, left circular close `X` button, centered bold title + optional centered
- * muted subtitle, and a symmetrical trailing slot so the title stays optically centered.
- */
-@Composable
-internal fun GitModalSheetHeader(
-    title: String,
-    onClose: () -> Unit,
-    modifier: Modifier = Modifier,
-    subtitle: String? = null,
-    closeLabel: String = stringResource(R.string.action_close),
-    showGrabber: Boolean = false,
-    trailing: (@Composable RowScope.() -> Unit)? = null,
-) {
-    val colors = GoatTheme.colors
-    Column(modifier = modifier.fillMaxWidth()) {
-        if (showGrabber) {
-            GoatSheetGrabber()
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 56.dp)
-                .padding(horizontal = 11.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            GoatHeaderCircleButton(
-                icon = Icons.Rounded.Close,
-                contentDescription = closeLabel,
-                onClick = onClose,
-            )
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(1.dp),
-            ) {
-                Text(
-                    text = title,
-                    style = GoatType.HeaderTitle,
-                    color = colors.foreground,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.semantics { heading() },
-                )
-                if (!subtitle.isNullOrBlank()) {
-                    Text(
-                        text = subtitle,
-                        style = GoatType.Caption,
-                        color = colors.foregroundMuted,
-                        textAlign = TextAlign.Center,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            Box(
-                modifier = Modifier.defaultMinSize(minWidth = GoatLayout.MinTouchTarget),
-                contentAlignment = Alignment.CenterEnd,
-            ) {
-                if (trailing != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically, content = trailing)
-                } else {
-                    Spacer(modifier = Modifier.size(GoatLayout.MinTouchTarget))
-                }
             }
         }
     }

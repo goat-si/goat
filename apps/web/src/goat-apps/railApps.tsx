@@ -5,11 +5,8 @@ import { RailDestinationTooltip } from "../shell/RailDestinationTooltip.tsx";
 import type { RailMoreAppEntry, RailMoreAppsProps } from "../sidebar/RailMoreApps.tsx";
 import { addAppToRail, removeAppFromRail, type UiState, type UiStore } from "../ui-state/uiState.ts";
 import { appRailIcon } from "../ui-state/workspaceRailOrder.ts";
-import { goatAppsStore, type AppWindowRequest, type GoatAppsStoreSnapshot } from "./GoatAppsStore.ts";
+import { goatAppsStore, type GoatAppsStoreSnapshot } from "./GoatAppsStore.ts";
 import { AppKindIcon } from "./GoatAppsIcons.tsx";
-import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
-import { goatAppSurfaceId } from "../rightPanelContentTabs.ts";
-import { useRightPanelStore } from "../rightPanelStore.ts";
 import { SidebarPin } from "./appPins.tsx";
 import { openGoatAppInRightPanel } from "./navigation.ts";
 import type { InstalledGoatApp } from "./types.ts";
@@ -94,15 +91,6 @@ function PinnedRailAppIcon({
 
 /** Where the person is, and how to take them elsewhere. */
 export type AppsUi = Pick<UiStore, "get" | "set">;
-
-/** Answers an agent that asked for an app, where the person is now: in the open thread's panel, or on the Apps page. */
-export function answerWindowRequest(ui: AppsUi, { app, open, slot }: AppWindowRequest): void {
-  const { id } = app.manifest;
-  const { threadId } = ui.get();
-  if (open) return openPinnedRailApp([app], threadId, (patch) => ui.set(patch), id, slot);
-  goatAppsStore.closeTab(id);
-  useRightPanelStore.getState().closeSurface(rightPanelThreadRef(threadId), goatAppSurfaceId(id));
-}
 
 export type SetUi = (patch: Partial<UiState> | ((state: UiState) => Partial<UiState>)) => void;
 

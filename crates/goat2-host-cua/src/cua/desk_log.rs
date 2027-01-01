@@ -16,7 +16,8 @@ mod provenance;
 
 pub use app_admission::{
     CleanRuns, answer_words, app_is_revoked, edit_words, is_full_access_app_run_with_views,
-    is_full_access_app_thread, is_inside_run_with_views,
+    is_full_access_app_thread, is_inside_full_access_run_with_views, is_inside_full_access_thread,
+    is_inside_run_with_views,
 };
 use app_admission::{
     is_app_webhook, is_late_input, is_own_wake, is_side_chat_prompt, is_unsent_agent_input,
@@ -37,8 +38,7 @@ pub use log_reads::{
     active_run_allowed_app, always_allowed_apps_in, always_allowed_in, answer_of,
     inspect_run_inputs_in, is_desk_request, is_dispatched_agent_input, is_host_wake_input,
     is_person_authored_input, is_remote_launch_input_candidate, is_remote_launch_input_for,
-    mentioned_app_admitted_in, person_facing_thread, person_started_in, request_state_in,
-    run_inputs_authorized_in,
+    mentioned_app_admitted_in, person_facing_thread, request_state_in, run_inputs_authorized_in,
 };
 pub use log_reads::{inspect_run_inputs_before, inspect_run_inputs_with_origin};
 pub use provenance::{

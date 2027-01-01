@@ -110,15 +110,8 @@ impl CuaAppEngine {
         ) {
             return false;
         }
-        let person = inner
-            .person_runs
-            .get(&(ctx.thread.clone(), ctx.run_id.clone()))
-            .copied()
-            .unwrap_or(false);
         let denied = matches!(
-            inner
-                .approvals
-                .verdict_in_run(&ctx.thread, &ctx.run_id, app, person),
+            inner.approvals.verdict(&ctx.thread, &ctx.run_id, app),
             AppVerdict::Denied | AppVerdict::Excluded
         );
         let healthy = inner

@@ -131,7 +131,7 @@ pub async fn thread_send_remote(
     };
     // As in `launch_on_remote_peer`: the log before the fence, the lineage again under it.
     let may_vouch_inside = client.supports_inside_origin
-        && crate::cua::desk::is_full_access_app_run(host, &caller.thread_id, &caller.run_id, None)
+        && crate::cua::desk::is_inside_full_access_run(host, &caller.thread_id, &caller.run_id)
             .await;
     // Re-verify caller liveness, mode, Plan, and cross-thread eligibility right before writing the
     // RPC frame (after handshake and attachment streaming), holding `send_fence_read()` only until
@@ -164,7 +164,7 @@ pub async fn thread_send_remote(
         client_request_id: args.client_request_id,
         reply_to: verified_reply_to.as_ref().map(|m| m.peer_id.clone()),
         inside_origin: may_vouch_inside
-            && crate::cua::desk::is_full_access_app_thread(host, &caller.thread_id),
+            && crate::cua::desk::is_inside_full_access_thread(host, &caller.thread_id),
         grant: files.grant,
         attachments: files.attachments,
     };
