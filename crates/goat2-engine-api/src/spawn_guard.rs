@@ -152,17 +152,25 @@ pub fn tokio_output(
 }
 
 /// [tokio_output] for a command that must leave nothing behind when it is stopped: dropping the
-/// future (a timeout does) ends everything the command started, on Windows too, where
-/// `kill_on_drop` alone ends one process. What it leaves running after its own exit goes on.
+/// future (a timeout does) ends everything the command started, where `kill_on_drop` alone ends one
+/// process. On Unix that is the process group it gets here, on Windows its job. What it leaves
+/// running after its own exit goes on.
 pub fn tokio_output_in_tree(
     cmd: &mut tokio::process::Command,
 ) -> impl Future<Output = std::io::Result<std::process::Output>> + use<> {
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
+    #[cfg(unix)]
+    cmd.process_group(0);
     let spawned = ProcessTree::spawn(cmd, |cmd| spawn_locked(|| cmd.spawn()));
+    let spawned = spawned.map(|(child, tree)| (crate::GroupGuard::new(child.id()), child, tree));
     async move {
-        let (child, tree) = spawned?;
-        output_until_exit(child, move || tree.release()).await
+        let (mut group, child, tree) = spawned?;
+        let on_exit = move || {
+            group.disarm();
+            tree.release();
+        };
+        output_until_exit(child, on_exit).await
     }
 }
 
@@ -630,6 +638,40 @@ mod tests {
         let error = tokio_output(&mut missing).await.unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
         assert!(tokio_status(&mut missing).await.is_err());
+    }
+
+    /// Stopping a command ends what it started, also what does not listen to SIGTERM. What a finished one left goes on.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stopped_command_takes_what_it_started_along() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let limit = std::time::Duration::from_secs(10);
+        for (then, is_stopped) in [("wait", true), ("exit", false)] {
+            let (near, far) = super::unix_stream_pair().unwrap();
+            near.set_nonblocking(true).unwrap();
+            let mut near = tokio::net::UnixStream::from_std(near).unwrap();
+            // cat sends back what it gets, and ends when this side closes.
+            let script =
+                format!("exec 3<&0; (trap '' TERM; echo >&3; exec cat <&3 >&3 2>&3) & {then}");
+            let mut cmd = tokio::process::Command::new("/bin/sh");
+            cmd.args(["-c", &script])
+                .stdin(std::os::fd::OwnedFd::from(far));
+            let output = super::tokio_output_in_tree(&mut cmd);
+            drop(cmd);
+            let started = tokio::time::timeout(limit, near.read_u8()).await;
+            started.expect("it did not start").unwrap();
+            if is_stopped {
+                drop(output);
+            } else {
+                let output = tokio::time::timeout(limit, output).await;
+                assert!(output.expect("it did not end").unwrap().status.success());
+                near.write_u8(7).await.unwrap();
+            }
+            // The end of the connection comes when no process holds its other side.
+            let next = tokio::time::timeout(limit, near.read_u8()).await;
+            let next = next.expect("it outlived the command that started it");
+            assert_eq!(next.ok(), (!is_stopped).then_some(7));
+        }
     }
 
     /// The closures replace both the spawn and the pause, so no real fork races here.

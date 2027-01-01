@@ -18,7 +18,7 @@ use goat2_contracts::{
 };
 use goat2_host::api::WsHost;
 use goat2_host::service::fleet_updater::{
-    ApplyStepOutcome, FleetBackend, FleetTarget, FleetUpdater, RuntimeProbeSnapshot,
+    ApplyStepOutcome, FleetBackend, FleetTarget, FleetUpdater, RoleRead, RuntimeProbeSnapshot,
     ServerProbeSnapshot,
 };
 use goat2_host::ssh::host_prepare::{SshExecOutput, SshTransport, SshTransportError};
@@ -142,7 +142,7 @@ impl FleetBackend for MockFleetBackend {
             RuntimeProbeSnapshot {
                 runtime: "opencodex".into(),
                 kind: FleetRuntimeKind::Opencodex,
-                open_codex_role: role,
+                open_codex_role: role.map(RoleRead::Role),
                 current_version: Some("2.97.0".into()),
                 available_version: Some("2.98.0".into()),
                 selectable: true,

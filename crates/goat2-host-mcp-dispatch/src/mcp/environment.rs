@@ -128,7 +128,7 @@ async fn toolchain_version(name: &'static str) -> std::io::Result<Option<std::pr
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let output = goat2_engine_api::spawn_guard::tokio_output(&mut cmd);
+    let output = goat2_engine_api::spawn_guard::tokio_output_in_tree(&mut cmd);
     let output = tokio::time::timeout(TOOLCHAIN_PROBE_TIMEOUT, output).await;
     output.ok().transpose()
 }

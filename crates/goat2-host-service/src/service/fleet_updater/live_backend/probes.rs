@@ -293,23 +293,18 @@ impl LiveFleetBackend {
         }
     }
 
-    /// Resolves one probed runtime install's latest version and optional broken-shim diagnostic,
-    /// then turns it into a [`RuntimeProbeSnapshot`].
-    // discipline-allow: suppression-reason internal helper bundles per-runtime probe inputs from probe_runtimes
-    #[allow(clippy::too_many_arguments)]
-    pub(in crate::service::fleet_updater) async fn build_probed_runtime_snapshot(
+    /// What the row of a probed install needs besides the probe: its latest version, and why a broken shim has no version.
+    pub(in crate::service::fleet_updater) async fn probed_details(
         &self,
         target: &FleetTarget,
         install: &RuntimeInstall,
-        current: Option<String>,
+        current: Option<&str>,
         platform: Option<RuntimePlatform>,
         login_path: Option<&str>,
-        desktop_latest: &HashMap<String, String>,
-        role: &RoleRead,
-        diagnostic_deadline: tokio::time::Instant,
-    ) -> RuntimeProbeSnapshot {
-        let latest: Result<String, String> = match desktop_latest.get(&install.row) {
-            Some(latest) => Ok(latest.clone()),
+        desktop_latest: Option<String>,
+    ) -> (Result<String, String>, Option<String>) {
+        let latest: Result<String, String> = match desktop_latest {
+            Some(latest) => Ok(latest),
             // Its version is a link protocol, which no release feed publishes.
             None if matches!(
                 install.kind,
@@ -321,7 +316,7 @@ impl LiveFleetBackend {
                     .to_owned())
             }
             None if install.runtime == "grok" && current.is_some() => {
-                self.probe_grok_latest_version(target, install, current.as_deref(), login_path)
+                self.probe_grok_latest_version(target, install, current, login_path)
                     .await
             }
             None => self
@@ -330,7 +325,7 @@ impl LiveFleetBackend {
                 .map_err(|miss| miss.reason().to_owned()),
         };
         let version_diagnostic = if current.is_none()
-            && !install.empty_version_exit_zero
+            && install.no_version == runtime_install::NoVersion::Unsaid
             && install.version_text.is_empty()
             && install.refusal().is_none()
             && !matches!(
@@ -340,30 +335,13 @@ impl LiveFleetBackend {
             )
             && login_path.is_some()
         {
-            let remaining =
-                diagnostic_deadline.saturating_duration_since(tokio::time::Instant::now());
-            if remaining >= Duration::from_millis(200) {
-                self.probe_version_diagnostic(
-                    target,
-                    install,
-                    login_path,
-                    Duration::from_secs(4).min(remaining),
-                )
+            let timeout = Duration::from_secs(4).min(self.command_timeout);
+            self.probe_version_diagnostic(target, install, login_path, timeout)
                 .await
-            } else {
-                None
-            }
         } else {
             None
         };
-        install_snapshot_with_details(
-            install,
-            current,
-            latest,
-            login_path.is_some(),
-            role,
-            version_diagnostic.as_deref(),
-        )
+        (latest, version_diagnostic)
     }
 }
 
@@ -400,13 +378,22 @@ pub(in crate::service::fleet_updater) fn install_snapshot_with_details(
     let available = latest.as_ref().ok().cloned();
     let update_avail = runtime_update_available(current.as_deref(), available.as_deref());
     // A machine whose OpenCodex role is unknown may be a Child: no update outside Home-first order.
-    let unknown_role = match role {
-        RoleRead::Unknown(why) if install.row == OPENCODEX_RUNTIME => {
-            Some(unknown_role_reason(why))
-        }
-        _ => None,
+    let role = (install.row == OPENCODEX_RUNTIME).then_some(role);
+    let unknown_role = role.and_then(RoleRead::unknown).map(unknown_role_reason);
+    // What else speaks against an update can be wrong for a program that said nothing.
+    let silent = match install.no_version {
+        _ if current.is_some() => None,
+        runtime_install::NoVersion::Late => Some(format!(
+            "The version of {} is unknown, so GOAT will not update it. It did not answer in time, and GOAT ended the check.",
+            install.command
+        )),
+        runtime_install::NoVersion::Busy => Some(format!(
+            "The version of {} is unknown, so GOAT will not update it. Another version check of it still runs on that machine. Check again in a minute. If it still runs then, end it or restart the machine.",
+            install.command
+        )),
+        runtime_install::NoVersion::Empty | runtime_install::NoVersion::Unsaid => None,
     };
-    let refusal = install.refusal().or(unknown_role);
+    let refusal = silent.or_else(|| install.refusal()).or(unknown_role);
     let (selectable, reason) = if current.is_some() && available.is_some() && !update_avail {
         (false, Some("up_to_date".to_owned()))
     } else if let Some(why) = refusal {
@@ -416,7 +403,7 @@ pub(in crate::service::fleet_updater) fn install_snapshot_with_details(
     } else if current.is_none() {
         (
             false,
-            Some(if install.empty_version_exit_zero {
+            Some(if install.no_version == runtime_install::NoVersion::Empty {
                 format!(
                     "{} returned empty version output (exit 0; the binary may be damaged or unsigned), so GOAT will not update it.",
                     install.command
@@ -450,11 +437,7 @@ pub(in crate::service::fleet_updater) fn install_snapshot_with_details(
         } else {
             FleetRuntimeKind::ProviderCli
         },
-        open_codex_role: if install.row == OPENCODEX_RUNTIME {
-            role.role()
-        } else {
-            None
-        },
+        open_codex_role: role.cloned(),
         current_version: current,
         available_version: available,
         selectable,

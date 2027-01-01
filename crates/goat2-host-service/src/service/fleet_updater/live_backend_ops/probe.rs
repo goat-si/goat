@@ -1,4 +1,17 @@
+use futures_util::future::join_all;
+use tokio::time::{Instant, timeout_at};
+
 use super::super::*;
+use crate::service::fleet_updater::live_backend::install_snapshot_with_details;
+
+/// When the runtime rows are there, also those of programs that say nothing. A machine whose check takes longer loses all its rows,
+/// its server too: after 24 s over SSH to a Pen member, else after 30 s ([FleetUpdaterConfig]).
+/// Tests that give programs more time ([runtime_install]'s goat_secs) get more here as well.
+fn runtimes_within() -> Duration {
+    let secs = std::env::var("GOAT2_PROVIDER_PROBE_SECS").ok();
+    let secs = secs.and_then(|secs| secs.parse::<u64>().ok());
+    Duration::from_secs(secs.map_or(22, |secs| secs + 12))
+}
 
 fn server_update_selectability(
     current_version: Option<&str>,
@@ -163,24 +176,15 @@ impl LiveFleetBackend {
         &self,
         target: &FleetTarget,
     ) -> Result<Vec<RuntimeProbeSnapshot>, String> {
+        let deadline = Instant::now() + runtimes_within();
         let (facts, login_path) = self.runtime_facts(target).await?;
+        let login_path = login_path.as_deref();
         let platform = if target.is_local {
             local_platform()
         } else {
             facts.platform
         };
-        let mut installs = runtime_install::installs(&facts);
-        // An OpenCodex Desktop install whose own ocx updates headlessly here is offered with the
-        // release that updater reports; any other stays the app's.
-        let mut desktop_latest: HashMap<String, String> = HashMap::new();
-        for install in &mut installs {
-            let check = self
-                .desktop_headless_check(target, install, login_path.as_deref())
-                .await;
-            if let Some(latest) = promote_desktop(install, check.as_ref()) {
-                desktop_latest.insert(install.row.clone(), latest);
-            }
-        }
+        let installs = runtime_install::installs(&facts);
         let link_child = installs.iter().find_map(|i| match &i.kind {
             runtime_install::InstallKind::OpenCodexLinkChild(status)
                 if i.row == OPENCODEX_RUNTIME =>
@@ -189,28 +193,43 @@ impl LiveFleetBackend {
             }
             _ => None,
         });
-        let role = match (
-            link_child,
-            installs
-                .iter()
-                .find(|i| i.row == OPENCODEX_RUNTIME && runs_ocx(i)),
-        ) {
-            // OpenCodex Remote Link's agent is a Child while attached to a Home's link.
-            (Some(status), _) => match status.attached {
-                Some(true) => RoleRead::Role(OpenCodexRole::Child),
-                Some(false) => RoleRead::Standalone,
-                None => RoleRead::Unknown("ocx-child did not say whether it is attached".into()),
-            },
-            (None, Some(ocx)) => {
-                self.opencodex_role(target, ocx, login_path.as_deref())
-                    .await
+        let is_silent =
+            (installs.iter()).any(|i| i.row == OPENCODEX_RUNTIME && i.no_version.is_silent());
+        let role = async {
+            match (
+                link_child,
+                installs
+                    .iter()
+                    .find(|i| i.row == OPENCODEX_RUNTIME && runs_ocx(i)),
+            ) {
+                // OpenCodex Remote Link's agent is a Child while attached to a Home's link.
+                (Some(status), _) => match status.attached {
+                    Some(true) => RoleRead::Role(OpenCodexRole::Child),
+                    Some(false) => RoleRead::Standalone,
+                    None if is_silent => RoleRead::Silent,
+                    None => {
+                        RoleRead::Unknown("ocx-child did not say whether it is attached".into())
+                    }
+                },
+                (None, Some(_)) if is_silent => RoleRead::Silent,
+                (None, Some(ocx)) => {
+                    let role = self.opencodex_role(target, ocx, login_path);
+                    (timeout_at(deadline, role).await).unwrap_or(RoleRead::Silent)
+                }
+                (None, None) => RoleRead::Unknown("no OpenCodex command to ask".into()),
             }
-            (None, None) => RoleRead::Unknown("no OpenCodex command to ask".into()),
         };
-        let mut snapshots = Vec::new();
-        let diagnostic_deadline =
-            tokio::time::Instant::now() + Duration::from_secs(8).min(self.command_timeout);
-        for install in &installs {
+        // All rows at the same time, so that what hangs here costs no other row its latest version.
+        let rows = installs.iter().map(|probed| async move {
+            let mut install = probed.clone();
+            // An OpenCodex Desktop install whose own ocx updates headlessly here is offered with the
+            // release that updater reports; any other stays the app's.
+            let mut desktop_latest = None;
+            if !install.no_version.is_silent() {
+                let check = self.desktop_headless_check(target, &install, login_path);
+                let check = timeout_at(deadline, check).await.ok().flatten();
+                desktop_latest = promote_desktop(&mut install, check.as_ref());
+            }
             let current = (!install.version_text.is_empty())
                 .then(|| extract_version_token(&install.version_text))
                 .flatten();
@@ -221,21 +240,30 @@ impl LiveFleetBackend {
                     (target.id.clone(), install.row.clone()),
                     (current.clone(), install.identity()),
                 );
-            snapshots.push(
-                self.build_probed_runtime_snapshot(
-                    target,
-                    install,
-                    current,
-                    platform,
-                    login_path.as_deref(),
-                    &desktop_latest,
-                    &role,
-                    diagnostic_deadline,
-                )
-                .await,
+            let details = self.probed_details(
+                target,
+                &install,
+                current.as_deref(),
+                platform,
+                login_path,
+                desktop_latest,
             );
-        }
-        Ok(snapshots)
+            let details = timeout_at(deadline, details).await.unwrap_or_else(|_| {
+                let late = "Could not check the latest version in time; check again.";
+                (Err(late.to_owned()), None)
+            });
+            (install, current, details)
+        });
+        let (role, rows) = tokio::join!(role, join_all(rows));
+        let path_known = login_path.is_some();
+        Ok((rows.into_iter())
+            .map(|(install, current, (latest, diagnostic))| {
+                let diagnostic = diagnostic.as_deref();
+                install_snapshot_with_details(
+                    &install, current, latest, path_known, &role, diagnostic,
+                )
+            })
+            .collect())
     }
 }
 
