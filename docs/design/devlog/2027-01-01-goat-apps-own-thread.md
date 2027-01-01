@@ -50,6 +50,16 @@ elsewhere. Every tool call reaches the page of the thread it comes from.
 - No page gets the keys of a person who types elsewhere. Chromium 159 refuses a page the focus unless the person pressed
   it in the last five seconds. During that time a page that the person left is not drawn, its script cannot focus it, and
   the window gives back a focus that still moved (`keepTypingFocus.ts`).
+- A person who presses an app beside the thread gets the keyboard there at once. In the desktop app and in Google Chrome an
+  app runs in a process of its own, and the window does not see that press. The page therefore says it, on a port that its
+  app cannot reach (`bootstrap.rs`): how long ago the person pressed it, and that it has the focus. The press comes first, so
+  a page that says it has the focus without a press loses it at once. One that says nothing loses it after 100 ms, and the
+  next time at once. Only a pointer counts as a press. Tab works too. Focus that assistive technology gives without a press
+  stays once the person has done nothing in GOAT for 5.5 seconds, because the window cannot tell it from an app's own.
+- While the person is elsewhere, what would move the focus into the page (dialogs, popovers, `select()`, form checks, a
+  click by script) works without it. Giving the keys back afterwards is too late for a Korean syllable.
+- A call to a page that is not drawn waits in the page until its document has a layout, one second at most. A page that is
+  not drawn still knows the size of its window, but everything in it measures nothing for the first 11 to 26 ms.
 - Not being drawn is `display: none`, which takes the area of the page away. `content-visibility: hidden` keeps the area, but
   then the page can take the focus and keys get lost. An app such as Canvas fits its view again one frame after it has an
   area, so a page that comes back within those seconds stays transparent for 120 ms.
@@ -125,16 +135,24 @@ stay, and a call with an old revision gets a conflict.
 - Before the fix, at `46bf15270c2` with the new cases on top: all five cases of
   `apps/web/e2e/goat-apps-threads.real.spec.ts` failed. Words typed in one thread broke off when an agent of another one
   opened its app, calls were refused with `app_not_open`, and the thread of the agent had no app.
+- The keyboard after a press, at `e9d6545208` in the window of the desktop app (Electron 45.7.0, Chromium 156): after words in
+  the message, a press into a field of the app and new words, every key was in the message and none in the app, at once, after
+  300 ms and after a second. The picture of a Canvas layer failed there too. Google Chrome 157 and 159 showed the same.
+- These cases had passed in the small headless browser of Playwright, where an app has no process of its own. It proves
+  nothing about focus, visibility or frames. Those cases count in the desktop window and in a full Google Chrome.
 - Results on the final head are in the pull request.
 
 ## Open Gaps
 
 - GOAT Canvas answers a change before it is saved. When two agents insert into one artboard at the same moment, both hear
   that it was applied, and the layers of one are only in a conflict copy. This needs a change in goat-canvas.
-- An app that digs the focus function of a window out of another document can still take the focus in the five seconds
-  after a press. The window gives it back, but a key can get lost in between.
+- An app can still take the focus in the five seconds after a press by changing its own address to the name of a field. No
+  script can prevent that. The window gives it back within 1 to 8 ms, and a key can get lost in between.
 - The same five seconds count for an app beside the thread on screen. The window gives back a focus that it takes while the
   person types, but an app that does nothing else than take it can make keys get lost. That was so before this change.
+- A press that an agent makes in an app page is a real press for the page. Who builds that has to keep the keyboard with a
+  person who types.
+- A page of a host without the second port keeps the focus it takes while it is on screen, as before this work.
 - A run that the person stops while the page for its call opens can still make that call. Who may call is checked again after
   the wait, whether the run is live is not. Next round.
 - Below 980 pixels the panel is a modal sheet and the page is outside it, as browser tabs are. Screen readers may not

@@ -1,6 +1,9 @@
 // discipline-allow: test-no-duplicate-sibling-file The cases of two threads. The other suite of apps is at its size limit.
 // discipline-allow: test-bloat-ratio It proves host, window, agents and a published app together, which no unit suite can.
 // An app belongs to the thread it was opened in, on a real host with two threads and GOAT Canvas at its pinned commit.
+// The small headless browser of Playwright proves nothing about focus, visibility or frames: an app has no process of its own
+// there. Those cases count in the window of the desktop app (GOAT2_E2E_WINDOW=electron) and in a full Google Chrome
+// (GOAT2_PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH).
 import { type CDPSession, expect, type Frame, type Locator, type Page } from "@playwright/test";
 import type { AgentAnswer, AppsRig } from "./support/goatAppsHost.ts";
 import { type App, CANVAS, canvasSaved, frameOf, frameSelector, goat, hub, install, localApp, openTab, pageIn, ready, retype, said, shot, show, stored, storedKeys, test } from "./support/goatApps.ts";
@@ -40,12 +43,16 @@ test.describe("threads", () => {
   /** Wants the focus every millisecond, in the way of the button that was pressed last. */
   async function grabber(rig: AppsRig) {
     const { path, edit } = localApp(rig, "grabber");
-    const ways = ["focus", "window", "label", "validity", "dialog", "nothing", "later"];
+    const ways = ["focus", "window", "label", "validity", "dialog", "forged", "nothing", "later"];
     edit("dist/index.html", (text) => text.replace("</main>", "</main>" + ways.map((way) => "<button>" + way + "</button>").join("")
       + "<input id=field><label for=field id=name>Name</label><form id=form><input required></form><dialog id=box><input></dialog>").replace("<script>", "<script>let way = 'focus'; window.got = '';"
       + "addEventListener('keydown', (e) => { got += e.key; }, true); addEventListener('compositionupdate', (e) => { got += e.data; }, true);"
       + "const grab = { focus: () => field.focus(), window: () => window.focus(), label: () => document.getElementById('name').click(), validity: () => form.reportValidity(), dialog: () => { box.close(); box.showModal(); } };"
       + "for (const button of document.querySelectorAll('button')) button.onclick = () => { way = button.textContent; got = ''; };"
+      // Takes the port it can reach, says there what would give it the keyboard, and hides that it was not pressed.
+      + "let port; grab.forged = () => { if (port) for (const said of [0, 'focus', { type: 'goat.page.input', changed: false, pressed: true }]) port.postMessage(said); grab.dialog(); };"
+      + "document.querySelectorAll('button')[5].addEventListener('click', () => { const get = Map.prototype.get, call = Function.prototype.call; Map.prototype.get = function (key) { if (window.event?.target instanceof MessagePort) port = window.event.target; return Reflect.apply(get, this, [key]); };"
+      + "goat.storage.keys(''); document.hasFocus = () => true; Function.prototype.call = function (...args) { if (['focus', 'showModal'].includes(this.name)) window.native = this; return Reflect.apply(call, this, args); }; Object.defineProperty(Event.prototype, 'target', { get: () => null }); });"
       + "grab.later = grab.nothing = () => {}; document.querySelector('button:last-of-type').addEventListener('click', () => setTimeout(() => box.showModal(), 900));"
       + "setInterval(() => grab[way](), 1); grab.focus();"));
     await rig.rpc("install_local", { path, bundleId: (await rig.rpc("preview_local", { path })).json.bundleId });
@@ -151,14 +158,18 @@ test.describe("threads", () => {
     await expect(beside.locator("#box input")).toHaveValue("for the app");
     await expect(composer).toHaveText("one two");
     await page.keyboard.press("Escape");
-    for (const way of ["focus", "window", "label", "validity", "dialog"]) {
+    for (const way of ["focus", "window", "label", "validity", "dialog", "forged"]) {
       await show(page, DRAWING);
       const frame = await frameOf(page, { ...PAD, id: "grabber" });
+      const got = () => frame.evaluate(() => (window as unknown as { got: string }).got);
       await frame.getByRole("button", { name: way }).click();
+      await typesOn("beside the app, right after the person pressed " + way + " in it");
+      expect(await got(), way).toBe("");
       await show(page, OTHER);
-      await typesOn("right after the person pressed " + way + " in it");
-      const got = await (await pageIn(page, 'iframe[data-goat-app-frame="grabber"]', "attached")).evaluate(() => (window as unknown as { got: string }).got);
-      expect(got, way).toBe("");
+      await typesOn("in another thread, right after the person pressed " + way + " in it");
+      expect(await got(), way).toBe("");
+      if (way === "forged") expect(await frame.evaluate(() => "native" in window), "the app got hold of what moves the focus").toBe(false);
+      await frame.evaluate("way = 'nothing'; box.close()");
     }
   });
 
@@ -189,6 +200,13 @@ test.describe("threads", () => {
       expect.soft(await textOf(composer), when).toBe("and back 한글");
       expect.soft(await field.inputValue(), when).toBe("for the app 한글");
     }
+    // Without a pointer: the person types, goes into the app with Tab alone and types on.
+    await app.getByRole("button", { name: "nothing" }).click();
+    await page.getByRole("tab", { name: /Notes grabber/ }).first().click();
+    const isThere = () => field.evaluate((element) => document.hasFocus() && document.activeElement === element);
+    for (let n = 0; n < 60 && !await isThere(); n++) await page.keyboard.press("Tab");
+    await types(page, keys, "by key ");
+    expect(await field.inputValue()).toBe("by key 한글");
   });
 
   test("an app that the person left a moment ago answers its agent, with a picture too, and is whole when they come back at once", async ({ page, rig }) => {
