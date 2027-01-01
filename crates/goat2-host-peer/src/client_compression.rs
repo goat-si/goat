@@ -131,6 +131,10 @@ impl std::error::Error for DecodeError {}
 /// `phone_pairing`, `phone_pairing_ended`, `screen_tab_request`, `preview_frame`, `sign_in_changed`,
 /// `temporary_web_session_alert`, `error`, `ping`, and any future/unknown frame type — fails closed
 /// and always transmits uncompressed.
+///
+/// The cursors in `card_page` are base64url JSON, which [SECRET_MARKERS] cannot look into. They hold
+/// ids, times, a sort, a filter and, for a filtered thread list, the title text the person typed.
+/// Never put a credential in one.
 const COMPRESSIBLE_FRAME_TYPES: &[&str] = &[
     "agent_cursor",
     "artifact_updated",
@@ -139,6 +143,7 @@ const COMPRESSIBLE_FRAME_TYPES: &[&str] = &[
     "bot_work_changed",
     "browser_tab_owner",
     "card_changed",
+    "card_page",
     "cards_caught_up",
     "cards_changed",
     "fleet",
@@ -147,6 +152,7 @@ const COMPRESSIBLE_FRAME_TYPES: &[&str] = &[
     "fleet_usage",
     "fleet_usage_delta",
     "git_action_progress",
+    "group_rollups",
     "history_backfill",
     "host_status",
     "inbox",
@@ -559,7 +565,60 @@ pub async fn decode_binary_envelope_off_runtime(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+    use goat2_contracts::{GROUP_ROLLUP_ROWS_MAX, HostFrame};
     use serde_json::json;
+    use sha2::{Digest as _, Sha256};
+
+    fn hex_id(k: &str, n: usize) -> String {
+        Sha256::digest(format!("{k}{n}"))[..16]
+            .iter()
+            .fold(String::with_capacity(32), |s, b| format!("{s}{b:02x}"))
+    }
+
+    fn group_rollups_frame(n_rows: usize) -> String {
+        let rows: Vec<_> = (0..n_rows).map(|n| {
+            let id = hex_id("row", n);
+            let (key, kind, id_key, id_val) = match n % 10 {
+                8 => (format!("bot:bot_{id}"), "bot", "botId", format!("bot_{id}")),
+                9 => (format!("project:project_{id}"), "project", "projectId", format!("project_{id}")),
+                _ => (format!("thread:thr_{id}"), "thread", "ownerThreadId", format!("thr_{id}")),
+            };
+            let (total, d, h, m, s, ms) = ((n * 7 % 90 + 1) as u32, n * 5 % 27 + 1, n * 7 % 24, n * 11 % 60, n * 13 % 60, n * 379 % 1000);
+            json!({
+                "groupKey": key, "kind": kind, id_key: id_val,
+                "total": total, "running": u32::from(n % 40 == 0), "needsYou": u32::from(n % 55 == 0),
+                "failedUnread": u32::from(n % 25 == 0), "unread": total / 6,
+                "latestActivityAt": format!("2026-12-{d:02}T{h:02}:{m:02}:{s:02}.{ms:03}Z"),
+                "latestSeq": 90_000 + n * 37,
+            })
+        }).collect();
+        let frame: HostFrame = serde_json::from_value(json!({
+            "type": "group_rollups", "subId": "cards-1", "nodeId": format!("node-{}", hex_id("node", 0)),
+            "epoch": hex_id("epoch", 0), "seq": 123_456, "reset": true, "groupCount": rows.len(), "rows": rows,
+            "totals": {"total": 22_000, "running": 13, "needsYou": 10, "failedUnread": 20, "unread": 3_600},
+        })).unwrap();
+        serde_json::to_string(&frame).unwrap()
+    }
+
+    /// Launch cursors (`goat2-host-ws` `project_pages_cross::window_cross_launch`) plus one
+    /// filtered thread-list cursor carrying typed title text (`project_pages_list::list`).
+    fn card_page_frame(n_pages: usize) -> String {
+        let key = |n: usize| {
+            let (t, id) = (1_798_000_000_000_u64 + n as u64, hex_id("last", n));
+            format!(r#"[[{t},0,"thr_{id}"],null]"#)
+        };
+        let mut pages: Vec<_> = (0..n_pages).map(|n| {
+            let parent = format!("thr_{}", hex_id("parent", n));
+            let before = B64.encode(format!(r#"["launch_x","Updated",null,"{parent}",{}]"#, key(n)));
+            json!({"projectId": null, "before": before, "totalCount": n % 80 + 11, "remaining": n % 80 + 11, "parentThreadId": parent})
+        }).collect();
+        let k0 = key(0);
+        let raw = format!(r#"["list","Updated",null,true,"All","release notes",{k0}]"#);
+        pages.push(json!({"projectId": null, "before": B64.encode(raw), "totalCount": 11, "remaining": 11}));
+        let v = json!({"type": "card_page", "subId": "cards-1", "pages": pages});
+        serde_json::to_string(&serde_json::from_value::<HostFrame>(v).unwrap()).unwrap()
+    }
 
     #[test]
     fn allowlist_is_sorted_for_binary_search() {
@@ -570,6 +629,52 @@ mod tests {
                 pair[0],
                 pair[1]
             );
+        }
+    }
+
+    #[test]
+    fn group_rollups_and_card_page_compress_with_fail_closed_guards() {
+        use ClientWsZstdMode as M;
+        let modes = [(M::Raw, TAG_ZSTD_RAW), (M::Dict, TAG_ZSTD_DICT)];
+        let big = [
+            ("group_rollups", group_rollups_frame(GROUP_ROLLUP_ROWS_MAX)),
+            ("card_page", card_page_frame(200)),
+        ];
+        for (kind, frame) in &big {
+            assert_eq!(extract_frame_type(frame), Some(*kind));
+            for (mode, tag) in modes {
+                let packed = encode_outbound(frame, mode).expect("allowlisted frame compresses");
+                eprintln!("{kind} {mode:?}: {} B -> {} B", frame.len(), packed.len());
+                assert_eq!(packed[2], tag);
+                assert!(packed.len() * 2 < frame.len(), "{kind} at least halves");
+                let back = decode_binary_envelope(&packed, mode, limits::HOST_FRAME_MAX_BYTES);
+                assert_eq!(back.as_deref(), Ok(frame.as_str()));
+            }
+        }
+        for frame in [group_rollups_frame(20), card_page_frame(20)] {
+            assert!(is_compressible_outbound_frame(&frame));
+            for m in SECRET_MARKERS {
+                let field = match (m.starts_with('"'), m.ends_with(':')) {
+                    (true, true) => format!("{m}\"v\""),
+                    (true, false) => format!("\"k\":{m}"),
+                    _ => format!("\"k\":\"{m}abc\""),
+                };
+                let marked = format!("{},{field}}}", &frame[..frame.len() - 1]);
+                serde_json::from_str::<serde_json::Value>(&marked).expect("valid JSON");
+                for (mode, _) in modes {
+                    assert!(encode_outbound(&marked, mode).is_none(), "{m}");
+                    let env = encode_binary_envelope(&marked, mode).unwrap();
+                    assert_eq!(env[2], TAG_IDENTITY, "{m}");
+                }
+            }
+        }
+        let sample = group_rollups_frame(20);
+        for kind in "group_rollup group_rollups_2 card_pages Card_page ".split(' ') {
+            let unknown = sample.replacen("group_rollups", kind, 1);
+            assert_eq!(extract_frame_type(&unknown), Some(kind));
+            for (mode, _) in modes {
+                assert!(encode_outbound(&unknown, mode).is_none(), "{kind}");
+            }
         }
     }
 
