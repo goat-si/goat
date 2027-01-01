@@ -36,7 +36,7 @@
   }
 
   // Names in getKeyframes() that are no property, and properties that only repaint.
-  var STAYS = /^(?:offset|computedOffset|easing|composite|opacity|visibility|filter|backdropFilter|fill|cursor|clipPath|zIndex|pointerEvents|color|.*Color|.*Shadow|(?:background|mask|stroke|outline|textDecoration).*)$/;
+  var STAYS = /^(?:offset|computedOffset|easing|composite|opacity|visibility|filter|backdropFilter|fill|cursor|clipPath|zIndex|pointerEvents|color|.*Color|.*Shadow|(?:background|mask|stroke|outline|textDecoration).*|border.*Radius)$/;
   function carriers() {
     return around.flatMap(function (one) {
       return Element.prototype.getAnimations.call(one).filter(function (animation) {
@@ -47,52 +47,69 @@
     });
   }
 
+  function holds(outer, inner) {
+    return Node.prototype.contains.call(outer, inner);
+  }
   var TIME = /\b(?:(\d{1,2}):)?(\d{1,2}):(\d\d)\b/g;
   var LABELS = ["alt", "aria-label", "href", "placeholder", "title"];
   var UNSEEN = /^(?:SCRIPT|STYLE|LINK|META|TITLE|NOSCRIPT|TEMPLATE)$/;
   function secondsIn(text) {
     return Array.from(text.matchAll(TIME), function (time) { return (time[1] || 0) * 3600 + time[2] * 60 + Number(time[3]); });
   }
+  // Whether only times went on, and by no more than what passed.
   function isTick(was, is) {
     var times = secondsIn(is);
+    var passed = (performance.now() - began) / 1000 + 1.5;
     return was.replace(TIME, "") === is.replace(TIME, "") &&
-      secondsIn(was).every(function (time, i) { return Math.abs(time - times[i]) <= 5; });
+      secondsIn(was).every(function (time, i) { return Math.abs(time - times[i]) <= passed; });
   }
   function wordsIn(node) {
-    if (node.nodeType === 3) return node.data;
-    if (node.nodeType !== 1 || UNSEEN.test(node.tagName)) return "";
+    if (node && node.nodeType === 3) return node.data;
+    if (!node || node.nodeType !== 1 || UNSEEN.test(node.tagName)) return "";
     var inside = node.shadowRoot && node.shadowRoot.nodeType === 11 ? Array.from(node.shadowRoot.childNodes, wordsIn) : [];
     var labels = LABELS.map(function (name) { return node.getAttribute(name) || ""; });
     var value = /^(?:INPUT|SELECT)$/.test(node.tagName) ? String(node.value) : "";
     return inside.concat(Array.from(node.childNodes, wordsIn), labels, value).join(" ");
   }
   // Whether words went and others came, from what nodes said and where they were at first.
-  function gaveWay(said, parents) {
+  function gaveWay(said, parents, frames) {
     var gone = false;
     var come = false;
-    function compare(was, is) {
+    function isNew(node) {
+      for (; node; node = node.parentNode) if (parents.has(node) && !parents.get(node).at) return true;
+      return false;
+    }
+    function compare(was, is, at) {
       was = (was || "").replace(/\s+/g, " ").trim();
       is = (is || "").replace(/\s+/g, " ").trim();
       // A longer text that goes on is one that is still being written.
-      if (isTick(was, is) || (was.length >= 20 && is.startsWith(was))) return;
+      if (was === is || (!holds(el, at) && isTick(was, is)) || (was.length >= 20 && is.startsWith(was))) return;
       gone = gone || Boolean(was);
       come = come || Boolean(is);
     }
     said.forEach(function (names, node) {
-      if (!node.isConnected || (parents.has(node) && !parents.get(node).at)) return;
+      if (!node.isConnected || isNew(node)) return;
       Object.keys(names).forEach(function (name) {
-        compare(names[name], name === "data" ? node.data : name === "now" ? node.value : node.getAttribute(name));
+        compare(names[name], name === "data" ? node.data : name === "now" ? node.value : node.getAttribute(name), node);
       });
     });
     var lost = new Map();
     var got = new Map();
     parents.forEach(function (from, node) {
       var to = node.isConnected ? node.parentNode : null;
-      if (from.at === to) return to && compare(from.words, wordsIn(node));
+      if (isNew(from.at)) return;
+      if (from.at === to) return to && compare(from.words, wordsIn(node), to);
       if (from.at) lost.set(from.at, (lost.get(from.at) || "") + " " + from.words);
-      if (to) got.set(to, (got.get(to) || "") + " " + wordsIn(node));
+      if (to && !isNew(to)) got.set(to, (got.get(to) || []).concat(node));
     });
-    new Set(Array.from(lost.keys()).concat(Array.from(got.keys()))).forEach(function (at) { compare(lost.get(at), got.get(at)); });
+    new Set(Array.from(lost.keys()).concat(Array.from(got.keys()))).forEach(function (at) {
+      var nodes = (got.get(at) || []).sort(function (one, other) { return one.compareDocumentPosition(other) & 4 ? -1 : 1; });
+      compare(lost.get(at), nodes.map(wordsIn).join(" "), at);
+    });
+    frames.forEach(function (was, frame) {
+      var is = frame.isConnected && frame.contentDocument;
+      if (is && is !== was.at) compare(was.words, wordsIn(is.documentElement), frame);
+    });
     return gone && come;
   }
   // Tells later whether words, labels or values of the page went and others came, from what was there at first to what
@@ -101,6 +118,7 @@
     // What nodes said at first, and the parents and words that those had which came, went or moved. One that came had none.
     var said = new Map();
     var parents = new Map();
+    var frames = new Map();
     function keep(node, name, was) {
       if (!said.has(node)) said.set(node, {});
       if (!(name in said.get(node))) said.get(node)[name] = was;
@@ -125,14 +143,17 @@
       });
       root.querySelectorAll("*").forEach(function (one) {
         if (one.shadowRoot && one.shadowRoot.nodeType === 11) roots.add(one.shadowRoot);
-        if (one.tagName === "IFRAME" && one.contentDocument) roots.add(one.contentDocument);
+        if (one.tagName === "IFRAME" && one.contentDocument) {
+          roots.add(one.contentDocument);
+          frames.set(one, { at: one.contentDocument, words: wordsIn(one.contentDocument.documentElement) });
+        }
         if (/^(?:INPUT|TEXTAREA|SELECT)$/.test(one.tagName)) keep(one, "now", one.value);
       });
     });
     return {
       haveChanged: function () {
         read(observer.takeRecords());
-        return gaveWay(said, parents);
+        return gaveWay(said, parents, frames);
       },
       end: function () { observer.disconnect(); },
     };
@@ -191,6 +212,9 @@
   // When the animations that are there at first end, and since when others have been waiting to begin.
   var endOf = null;
   var pendingSince = new WeakMap();
+  // A page may start the next move some frames after the last one, so after a wait the target has to stay for a while.
+  var waited = false;
+  var calmSince = null;
   try {
     // A hidden page draws no frames, so nothing on it moves.
     while (!document.hidden) {
@@ -209,11 +233,19 @@
       var ahead = helps ? 100 : 20;
       // Where an animation ends, its target may be somewhere else at once.
       var endsNow = ending.some(function (animation) { return timeLeft(animation) <= ahead; });
-      // No scroll brings a target in from the side.
+      // A target beside the window comes in by itself, unless it is in something that scrolls sideways.
       var middle = boxNow().x;
-      var isAside = helps && (middle < 0 || middle > window.innerWidth);
-      if (!moving.length || (!endsNow && !isAside && stays(moving, ahead))) break;
-      if (isOver && !(endsNow && performance.now() < until + 200)) return "moving";
+      var isAside = helps && (middle < 0 || middle > window.innerWidth) && !around.some(function (one) {
+        return one !== one.ownerDocument.documentElement && one.scrollWidth > one.clientWidth && /auto|scroll/.test(getComputedStyle(one).overflowX);
+      });
+      if (!moving.length || (!endsNow && !isAside && stays(moving, ahead))) {
+        if (calmSince === null) calmSince = now;
+        if (!waited || now - calmSince >= 100) break;
+      } else {
+        calmSince = null;
+        waited = true;
+        if (isOver && !(endsNow && now < until + 200)) return "moving";
+      }
       if (args.pinned && !words) words = watchWords();
       await nextFrame();
       if (isGone()) return null;

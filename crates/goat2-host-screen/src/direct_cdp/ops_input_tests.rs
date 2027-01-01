@@ -1380,7 +1380,7 @@ for (let i = 0; i < 9; i++) pushed.innerHTML += '<button id="p' + i + '" style="
 onclick = (e) => { out.textContent += ' ' + (e.target.closest('[id]')?.id || 'page'); };
 let height = 60; const stream = () => { streams.style.height = (height += 0.2) + 'px'; requestAnimationFrame(stream); }; stream();
 const meter = () => { meters.animate({ scale: [1, 1.01] }, { duration: 100, fill: 'forwards' }); requestAnimationFrame(meter); }; meter();
-pushed.onanimationend = () => pushed.animate([{ translate: '0 240px' }, {}], { duration: 250, easing: 'ease-out' });
+pushed.onanimationend = () => requestAnimationFrame(() => pushed.animate([{ translate: '0 240px' }, {}], { duration: 250, easing: 'ease-out' }));
 </script></body>"#;
 
 #[tokio::test]

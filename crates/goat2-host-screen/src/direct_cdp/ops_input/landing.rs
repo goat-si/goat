@@ -458,7 +458,7 @@ pub(super) async fn resolve_point(
 
 /// How long a click without a timeout of its own waits for a moving target.
 const SETTLE_LIMIT: Duration = Duration::from_secs(3);
-/// What the page may take on top of that to answer.
+/// What stays of the time of a request for the click itself.
 const SETTLE_GRACE: Duration = Duration::from_secs(1);
 
 /// The documents of the page and of the child frame a handle is scoped to, as far as they are known.
@@ -489,11 +489,12 @@ async fn settle(
         "pinned": hit.pinned, "waitMs": wait.as_millis() as u64,
     });
     let asked = race_with_dialog(on, element.call(on, scripts::SETTLE_TARGET_FN, args));
-    match tokio::time::timeout(wait + SETTLE_GRACE, asked).await {
+    // A page that is busy for longer answers late, as it would to the calls that follow. What it says then still counts.
+    match asked.await {
         // A dialog holds the page back, and with it every call that would follow.
-        Ok(Ok(None)) => Err(effect.fail("dialog_open")),
-        Ok(Ok(Some(state))) if state == "changed" => Err(effect.fail("stale_reference")),
-        Ok(Ok(Some(state))) if state == "moving" => Err(effect.fail("field_mismatch")),
+        Ok(None) => Err(effect.fail("dialog_open")),
+        Ok(Some(state)) if state == "changed" => Err(effect.fail("stale_reference")),
+        Ok(Some(state)) if state == "moving" => Err(effect.fail("field_mismatch")),
         _ => Ok(()),
     }
 }

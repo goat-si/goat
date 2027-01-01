@@ -16,7 +16,10 @@ something else by the time the mouse was pressed. Base: `24641117d7`.
   Otherwise waiting does not help much, and it looks 20 ms ahead, so that a pulsing button, a slow zoom and most tickers
   are clicked. One that was there at first and ends within that look is waited for, because its target may jump back then.
   Animations that a page starts later, or starts again, are looked at 20 ms ahead.
-- While waiting helps, a target whose middle is beside the window is waited for too. No scroll brings that into view.
+- While waiting helps, a target whose middle is beside the window is waited for too, unless it is in something that
+  scrolls sideways.
+- After a wait the target has to stay for 100 ms before the click goes out. A page often starts the next move a frame or
+  two after the last one.
 - When the target would leave its place, the script looks again on every frame until it stays. A click with `timeoutMs`
   waits until that is used up, others about three seconds at most and at most half of the time that is left. Then the
   input is refused as `field_mismatch`, and nothing is pressed.
@@ -25,18 +28,20 @@ something else by the time the mouse was pressed. Base: `24641117d7`.
   react to a scroll. A drag scrolls to its two ends one after the other, so neither end is waited for. A hover is not
   either.
 - An input by ref or by role selector that waited is refused as `stale_reference` when words, labels or field values went
-  and others came meanwhile, anywhere on the page, its open shadow roots and its frames of the same origin. This goes for
+  and others came meanwhile, anywhere on the page, its open shadow roots and its frames of the same origin, also when such
+  a frame loads another document. This goes for
   uploads and for typed text too. The script compares what was there at first with what is there at the end, so a node
-  that came and went, or that moved within its parent, does not count. Neither do scripts, styles and the title. What
-  only came or only went is a page that loads, and a text of 20 characters or more may go on. A time like "12:04:31" or "4:31" may go on by up to five seconds. The
+  that came and went, that moved within its parent, or that is inside one that came does not count. Neither do scripts, styles and the title. What
+  only came or only went is a page that loads, and a text of 20 characters or more may go on. A time like "12:04:31" or "4:31" outside the control may go on by what passed and 1.5 seconds. The
   check of refs before every input (`ref_guard.rs`) already refuses one when the page changed since the agent read it, so
   this keeps up what held when the wait began. A CSS selector names no words and compares nothing.
 - A click that waits for a layer to leave compares nothing, as before. It stays bound to its element and document.
 - The documents of the page and of the frame are compared when the target has its point. When one is another, the input
-  is refused as `stale_reference`, or its outcome is unknown when something was sent before.
+  is refused as `stale_reference`, or its outcome is unknown when something was sent before. When a page leaves during the
+  wait, its element is gone, and the input is refused as `field_mismatch` or its outcome is unknown.
 - A dialog that opens during the wait ends the input as `dialog_open`, and nothing is pressed.
-- The second click of a checked click can wait too. When the page goes on meanwhile, the answer says nothing about the
-  state any more.
+- The second click of a checked click can wait too. When it is refused, the state is read once more, and
+  when that fails the answer says nothing about it.
 
 ## What earlier versions got wrong
 
@@ -54,6 +59,8 @@ something else by the time the mouse was pressed. Base: `24641117d7`.
   script or a pixel that came and went for changed words, and compared nothing for uploads.
 - `d9e777b3fd` refused a target that starts a new animation on every frame, because one of them always ended. It left out
   an animation that began later than 250 ms into the wait, such as a second phase, and pressed the next row.
+- `cfcd946c85` sent the click in the frame in which the first move of a target ended, right before the page started the
+  next one. It dropped the word check when the page froze for longer than the wait, and took "10:05" for a tick of "10:00".
 
 Each of these came from a review that ran pages on the base and on the change.
 
@@ -62,7 +69,8 @@ Each of these came from a review that ran pages on the base and on the change.
 - In real Chrome, a click on one of 60 narrow buttons in a sliding drawer reaches that button, and so does one on a 24 px
   button in a row that is pushed aside for 600 ms with a slow start. A button in a toast, one that pulses, a link without
   a height in a slow drift, one in a box that a script moves on every frame and one that starts an animation on every
-  frame are clicked, all five within 2.5 seconds. The row that is pushed aside moves once more when it arrived. A button
+  frame are clicked, all five within 2.5 seconds. The row that is pushed aside moves once more a frame
+  after it arrived. A button
   that keeps jumping is not clicked. A dialog ends the wait
   (`a_moving_target_is_clicked_where_it_stops_or_not_at_all`).
 - A button in a frame of another site, out of view and with an animation, is clicked within 2.5 seconds
@@ -76,8 +84,8 @@ Each of these came from a review that ran pages on the base and on the change.
   (`uploads_without_file_access_go_in_parts`).
 - On a page whose strip of 32 px buttons slides 400 px a second and starts again every 1.2 seconds, 40 of 40 clicks at
   different moments reached their button. That was a run by hand and is no test.
-- Fourteen parts were switched off one at a time, and each time a test of this list failed: the wait, the 250 ms and their
-  start, leaving out animations that start later, the 8 px,
+- Fourteen parts were switched off one at a time, and each time a test of this list failed: the wait, the 250 ms, the
+  100 ms of calm, leaving out animations that start later, the 8 px,
   the comparison after the wait, leaving out CSS selectors, text that only came and nodes that only moved, shadow roots
   beside the target, role selectors, uploads, the end at a dialog and the comparison of the documents. No test tells the
   100 ms from the 20 ms, because that depends on when the mouse is pressed.
@@ -100,6 +108,8 @@ Each of these came from a review that ran pages on the base and on the change.
 - A toast that is already on its way out is waited for, and its button is gone then.
 - Setting an animation ahead and back sends no event for it. When it changes a layout size or a font size, transitions of
   elements inside may start and report `transitionrun`.
+- A CSS selector names the element it found first. When the page draws that again during the wait, the input is refused
+  as `field_mismatch`, with `timeoutMs` after that time.
 - Text shorter than 20 characters that grows is taken for other text.
 - A target carried by an animation that runs longer than three seconds, such as a toast that slides in, stays and slides
   out in one, is only looked at 20 ms ahead. That is about as before.
