@@ -43,6 +43,8 @@ fn a_manifest_names_only_tools_of_the_drivers_generation() {
         "0.86.0",
         "0.87.0-goat.1",
         " 0.87.0-goat.1 ",
+        "0.87.0-goat.2",
+        " 0.87.0-goat.2 ",
         "",
         "new",
     ] {
@@ -323,15 +325,12 @@ fn windows_and_linux_sensitive_apps_are_excluded() {
         "Microsoft.SecHealthUI",
         "Credential Manager",
         r"C:\Windows\System32\CredentialUIBroker.exe",
-        r"C:\Windows\System32\credwiz.exe",
         r"C:\Windows\System32\vaultcmd.exe",
-        r"C:\Windows\System32\consent.exe",
         r"C:\Windows\regedit.exe",
         r"C:\Windows\System32\mmc.exe",
         r"C:\Windows\System32\taskmgr.exe",
         r"C:\Windows\System32\LogonUI.exe",
         r"C:\Windows\System32\winlogon.exe",
-        r"C:\Windows\System32\runas.exe",
         "Registry Editor",
         "Task Manager",
         // Linux polkit, keyring, kwallet & prompters
@@ -358,6 +357,26 @@ fn windows_and_linux_sensitive_apps_are_excluded() {
     ] {
         assert!(!is_excluded_application(s), "expected allowed: {s}");
     }
+    // consent.exe, credwiz.exe and runas.exe are unblocked on Windows (matching cua-driver
+    // 0.87.0-goat.2 session-only grants) while staying excluded off Windows.
+    for s in [
+        r"C:\Windows\System32\consent.exe",
+        r"C:\Windows\System32\credwiz.exe",
+        r"C:\Windows\System32\runas.exe",
+    ] {
+        assert!(
+            !is_excluded_application_on(s, true),
+            "expected allowed on Windows: {s}"
+        );
+        assert!(
+            is_excluded_application_on(s, false),
+            "expected excluded off Windows: {s}"
+        );
+    }
+    assert!(
+        is_excluded_application_on(r"C:\Windows\System32\LogonUI.exe", true),
+        "LogonUI.exe stays excluded on Windows"
+    );
 }
 
 #[test]

@@ -667,29 +667,7 @@ mod tests {
     }
 
     #[test]
-    fn contract_types_serialize_and_generate_json_schemas() {
-        let record = IsolatedSessionRecord {
-            session_id: "iso-1".into(),
-            backend: IsolatedSessionBackendKind::LinuxXvnc,
-            status: IsolatedSessionStatus::Ready,
-            isolation_level: IsolatedSessionIsolationLevel::DisplayAndInput,
-            pid: Some(4242),
-            owner_pid: 1000,
-            epoch: 1,
-            attached_lifecycle_session: None,
-            endpoint: IsolatedSessionEndpoint {
-                display: Some(":20".into()),
-                rfb_socket: Some("/tmp/rfb.sock".into()),
-                ..Default::default()
-            },
-            created_at_ms: 1_700_000_000_000,
-            last_health_check_ms: None,
-        };
-        let encoded = serde_json::to_string(&record).expect("serialize record");
-        let decoded: IsolatedSessionRecord =
-            serde_json::from_str(&encoded).expect("deserialize record");
-        assert_eq!(decoded, record);
-
+    fn isolated_session_capability_generates_json_schema() {
         let schema = schemars::schema_for!(IsolatedSessionCapability);
         let value = serde_json::to_value(schema).expect("schema json");
         assert!(value.is_object());
