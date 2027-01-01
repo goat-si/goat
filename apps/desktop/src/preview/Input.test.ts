@@ -17,6 +17,7 @@ import {
 import type { AgentKeyboardShield } from "./AgentKeyboardShield.ts";
 import { appPageContents } from "../appPages/appPageContents.ts";
 import { debuggerThatMarksInput } from "./cdpInput.ts";
+import type { PreviewForwardedShortcut } from "./previewContracts.ts";
 import { createTabStore } from "./TabLife.ts";
 import {
   makeListenedWebContents,
@@ -215,13 +216,13 @@ describe("keys sent over CDP to a page that is no webview", () => {
 for (const platform of ["linux", "darwin"] as const) describe("the keys of a person in the page of an app on " + platform, () => {
   const MOD = { metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, modKey: true };
   const mod = platform === "darwin" ? { meta: true } : { control: true };
-  const setup = () => {
+  const setup = (...own: PreviewForwardedShortcut[]) => {
     const kit = makeTestPort(platform), page = makeListenedWebContents(44), sent = mock.fn(), ignore = mock.fn();
     const owner = { isDestroyed: () => false, focus: mock.fn(), send: sent } as unknown as Electron.WebContents;
     const real = Object.assign(page.webContents, { isFocused: () => true, focusedFrame: {}, setIgnoreMenuShortcuts: ignore, debugger: { sendCommand: async () => ({}) }, getType: () => "window" }) as unknown as Electron.WebContents;
     const contents = appPageContents(real, { owner, url: "goat-app://notes/", title: "Notes", mask: (text) => text });
     const input = createGuestInput({ port: kit.port, store: createTabStore(kit.port) });
-    input.setForwardedShortcuts([{ command: "preview.focusUrl", shortcut: { ...MOD, key: "l" } }, { command: "preview.zoomIn", shortcut: { ...MOD, key: "=" } }, { command: "sidebar.toggle", shortcut: { ...MOD, key: "b" } }]);
+    input.setForwardedShortcuts([{ command: "preview.focusUrl", shortcut: { ...MOD, key: "l" } }, { command: "preview.zoomIn", shortcut: { ...MOD, key: "=" } }, { command: "sidebar.toggle", shortcut: { ...MOD, key: "b" } }, ...own]);
     const isMenuOpen = () => ignore.mock.calls.at(-1)?.arguments[0] === false;
     /** Whether the page gets the key, and the menu after it, and what GOAT's window hears. */
     const press = (over: Partial<Electron.Input>, hears = input.passShortcut) => {
@@ -232,7 +233,7 @@ for (const platform of ["linux", "darwin"] as const) describe("the keys of a per
     };
     /** The same once the code for agents listens to the page. */
     const pressAttached = (over: Partial<Electron.Input>) => press(over, (event, pressed) => page.listeners.get("before-input-event")!(event as never, pressed as never));
-    return { input, contents, real, press, pressAttached, isMenuOpen };
+    return { input, contents, press, pressAttached, isMenuOpen };
   };
   const RELOADS: Array<Partial<Electron.Input>> = [{ key: "r", code: "KeyR" }, { key: "R", code: "KeyR", shift: true }, { key: "ㄱ", code: "KeyR" }];
 
@@ -254,8 +255,15 @@ for (const platform of ["linux", "darwin"] as const) describe("the keys of a per
     return input.withAgentInputInjection("tab_app", async () => assert.equal(pressAttached(RELOADS[0]!).goesOn, false, "while an agent is at work")).then(detach);
   });
 
+  it("do what the person set for them, also on the key of a reload", () => {
+    const { input, contents, press, pressAttached } = setup({ command: "rightPanel.toggle", shortcut: { ...MOD, key: "r", shiftKey: true } });
+    assert.deepEqual(press(RELOADS[1]!), { goesOn: false, heard: ["rightPanel.toggle"] });
+    input.attach("tab_app", contents);
+    assert.deepEqual(pressAttached(RELOADS[1]!), { goesOn: false, heard: ["rightPanel.toggle"] });
+  });
+
   it("pass once, and those of an agent find the menu closed", async () => {
-    const { input, contents, real, press, pressAttached, isMenuOpen } = setup();
+    const { input, contents, press, pressAttached, isMenuOpen } = setup();
     const detach = input.attach("tab_app", contents);
     assert.deepEqual(press({ key: "b" }).heard, [], "the listener of that code passes it");
     assert.deepEqual(pressAttached({ key: "b" }).heard, ["sidebar.toggle"]);
@@ -264,7 +272,6 @@ for (const platform of ["linux", "darwin"] as const) describe("the keys of a per
     const agent = debuggerThatMarksInput({ id: 44, getType: () => "window", debugger: { sendCommand: () => Promise.resolve(pressAttached({ key: "q" })) } as unknown as Electron.Debugger });
     await agent.sendCommand("Input.dispatchKeyEvent", { type: "keyDown" });
     assert.equal(isMenuOpen(), false);
-    void real;
     detach();
     assert.deepEqual(press({ key: "b" }).heard, ["sidebar.toggle"]);
   });

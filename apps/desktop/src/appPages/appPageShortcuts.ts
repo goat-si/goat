@@ -20,9 +20,7 @@ export function forwardCommand(host: Electron.WebContents, contents: Electron.We
 }
 
 /** A reload would cost the person what is open, and the menu of macOS has one. The page does not get the key at all: it could
-    answer late, and the menu looks at the key after that. */
-export function stopsReload(event: Electron.Event, input: Electron.Input, contents: Electron.WebContents, platform: NodeJS.Platform): boolean {
-  if (!isAppContents(contents) || !isPreviewHardReloadShortcut({ ...input, shift: true }, platform)) return false;
-  event.preventDefault();
-  return true;
+    answer late, and the menu looks at the key after that. What the person set for the key themselves still happens. */
+export function stopReload(event: Electron.Event, input: Electron.Input, contents: Electron.WebContents, platform: NodeJS.Platform): void {
+  if (isAppContents(contents) && isPreviewHardReloadShortcut({ ...input, shift: true }, platform)) event.preventDefault();
 }

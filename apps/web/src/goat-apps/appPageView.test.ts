@@ -125,6 +125,14 @@ it("gives the keyboard to what a command moved the focus to before anybody else 
   answer.focus();
   desktop.heard.forEach((listener) => listener());
   expect(views.place.mock.calls.at(-1)?.[0].keyboard).toBe(true);
+  // The person goes back into the app, which the window learns from main alone, and asks for the same place again.
+  hears({ page: PAGE.page, type: "focus" } as Event);
+  expect(document.activeElement, "as after a press into an iframe").toBe(slot);
+  vi.advanceTimersByTime(3_000);
+  expect(views.place.mock.calls.at(-1)?.[0].keyboard).toBe(false);
+  answer.focus();
+  desktop.heard.forEach((listener) => listener());
+  expect(views.place.mock.calls.at(-1)?.[0].keyboard).toBe(true);
   answer.remove();
 });
 
@@ -149,8 +157,14 @@ it("takes the person into the page by Tab, and by nothing else", () => {
   slot.blur();
   sees({ isVisible: true, intersectionRatio: 1 });
   vi.advanceTimersByTime(1);
-  // A dialog that closes gives the focus back.
+  // A dialog that closes gives the focus back, and the person goes on where they were in the app.
+  const goesBack = () => views.place.mock.calls.filter(([said]) => said.back).length;
+  sees({ isVisible: false, intersectionRatio: 1 });
   slot.focus();
+  expect(goesBack(), "still covered").toBe(0);
+  sees({ isVisible: true, intersectionRatio: 1 });
+  vi.advanceTimersByTime(900);
+  expect(goesBack()).toBe(1);
   expect(views.tabIn).not.toHaveBeenCalled();
   slot.blur();
   tab(true);

@@ -188,6 +188,13 @@ describe("the pages of apps", () => {
     assert.equal(now.owner.focus.mock.callCount(), 1, "the person goes on in the page that is free");
     now.place(true, now.owner, true);
     assert.equal(now.owner.focus.mock.callCount(), 2, "until a command of GOAT wants the keyboard");
+    const goBack = () => now.ipcMain.emit(APP_PAGE_PLACE, { sender: now.owner }, { page: REQUEST.page, rect: RECT, free: true, keyboard: false, back: true });
+    now.page.focused = now.owner.focused = false;
+    goBack();
+    assert.equal(now.page.focused, false, "not out of another place");
+    now.owner.focused = true;
+    goBack();
+    assert.equal(now.page.focused, true, "a dialog gives it back");
   });
 
   it("let the person out by Tab also while a notice covers them", async () => {

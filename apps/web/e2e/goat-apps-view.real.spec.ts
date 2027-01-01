@@ -190,6 +190,7 @@ test("agents work in the page of an app while the person types, and the person g
     await expect.poll(() => keyboardAt(app)).toBe(page.url());
     await page.keyboard.press("Escape");
     await expect.poll(async () => (await drawn(app)).length).toBe(1);
+    await expect.poll(() => keyboardAt(app), "the person goes on in the app").toContain("/app-page?");
 
     // An agent's reload does nothing to GOAT, also right after the person typed there. Only macOS shows the menu such a key.
     await page.evaluate(() => { Object.assign(window, { isSameWindow: true }); });
@@ -276,6 +277,7 @@ test("the full tab of an app passes GOAT's shortcuts, and says when the app stop
     await expect.poll(() => keyboardAt(app)).toBe(page.url());
     await page.keyboard.press("Escape");
     await expect.poll(async () => (await drawn(app)).length).toBe(1);
+    await expect.poll(() => keyboardAt(app), "the person goes on in the app").toContain("/app-page?");
 
     await app.evaluate(({ webContents }) => {
       const { frames } = webContents.getAllWebContents().find((contents) => contents.getURL().includes("/app-page?"))!.mainFrame;

@@ -108,12 +108,20 @@ still reload GOAT after Cmd+R in an app, by the source of Electron. The page no 
 Closing the session of a page that stopped is out again: it could come before the last write of the app. Until #8321 is in, an agent may
 be refused for about ten seconds after a crash.
 
+The look at that, at `82b78f8992d`, found no P0 or P1, one P2 and five P3. GOAT's window did not know that the person went into the page,
+so a second jump to the same question moved nothing and left the keyboard in the app. An iframe takes the focus of the window's
+document. So does the place of the page now, and the person goes back into the page when a dialog gives the focus back to that place.
+Also fixed: a shortcut that the person set on the key of a reload, and a move of the focus while the window was hidden. Accepted: GOAT's
+focus is looked at every 300 ms, so a move right before a shortcut counts as its work, and a dialog that opens while the person is in
+another program can find the keyboard in the app when they come back.
+
 ## For people who write apps
 
-On a desktop that gives apps views of their own, GOAT takes the same keys in an app as in a tab of its browser, and the app does not
-hear them. With the default shortcuts these are among others Ctrl/Cmd+K for the command palette, Ctrl/Cmd+P for the file picker and
-Ctrl/Cmd+Shift+F for the search in the project, as well as the zoom and the reload. In an iframe the same app hears the first three. So
-an app needs another way to whatever it has on them, such as a button. Ctrl/Cmd+F and Ctrl/Cmd+L belong to the app.
+On a desktop that gives apps views of their own, GOAT's shortcuts work in an app, and the app does not hear their keys. With the
+default shortcuts these are among others Ctrl/Cmd+K for the command palette, Ctrl/Cmd+P for the file picker, Ctrl/Cmd+Shift+F for the
+search in the project and Ctrl/Cmd+B for the sidebar. In an iframe the same app hears them. The keys of the zoom and of a reload never
+reach an app in a view either. So an app needs another way to whatever it has on such a key, a button for example. Ctrl/Cmd+F and
+Ctrl/Cmd+L belong to the app.
 
 ## Open before the switch is turned on
 

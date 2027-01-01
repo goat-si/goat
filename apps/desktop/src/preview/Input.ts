@@ -1,5 +1,5 @@
 import { isAppContents } from "../appPages/appPageContents.ts";
-import { forwardCommand, shortcutsOf, stopsReload } from "../appPages/appPageShortcuts.ts";
+import { forwardCommand, shortcutsOf, stopReload } from "../appPages/appPageShortcuts.ts";
 import type { AgentKeyboardShield } from "./AgentKeyboardShield.ts";
 import { createBackgroundPointerGuard } from "./backgroundPointerGuard.ts";
 import { isInputOverCdp, PERSON_ACTS } from "./cdpInput.ts";
@@ -623,7 +623,7 @@ export const createGuestInput = (deps: {
         if (isAppContents(wc)) applyIgnoreMenuShortcuts(wc, true);
         return;
       }
-      if (stopsReload(event, input, wc, hostPlatform)) return;
+      stopReload(event, input, wc, hostPlatform);
       if (keyboardShield?.shields(tabId)) {
         event.preventDefault();
         const host = wc.hostWebContents;
@@ -722,7 +722,9 @@ export const createGuestInput = (deps: {
     attach,
     /** For a page that no agent has. In the others `attach` does it. */
     passShortcut: (event: Electron.Event, input: Electron.Input, wc: Electron.WebContents): void => {
-      if (!attached.has(wc) && !stopsReload(event, input, wc, hostPlatform)) passShortcut(event, input, wc);
+      if (attached.has(wc)) return;
+      stopReload(event, input, wc, hostPlatform);
+      passShortcut(event, input, wc);
     },
     noteRemoteInput,
     withRemotePointerInput,

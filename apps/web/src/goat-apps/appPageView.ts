@@ -44,6 +44,10 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     active = document.activeElement;
     movedAt = performance.now();
   };
+  const forgetMoves = () => {
+    noteFocus();
+    movedAt = -Infinity;
+  };
   const wantsKeyboard = (since: number) => {
     noteFocus();
     return slot.closest("[inert]") !== null || (movedAt >= since && active !== document.body && active !== slot);
@@ -51,10 +55,14 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   const isOpening = () => wantsKeyboard(performance.now() - OPENS_MS);
   /** Asked once, until the page is free again. */
   let asked = false;
+  /** Something of GOAT gave the focus back to the slot, so the person goes on in the page once it is free. */
+  let goesBack = false;
   const place = (keyboard = !free && isOpening()) => {
     const { x, y, width, height } = slot.getBoundingClientRect();
     asked = keyboard;
-    views.place({ page, rect: { x, y, width, height }, free, keyboard });
+    const back = goesBack && free && document.activeElement === slot;
+    if (free) goesBack = false;
+    views.place({ page, rect: { x, y, width, height }, free, keyboard, back });
   };
   // A command of GOAT leaves the page for the window, and what is typed next belongs to what it opened. Waiting until the page
   // counts as covered would give the first letters to the app.
@@ -79,8 +87,14 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     event.ports[0]?.addEventListener("close", () => { if (!ended) failed(); });
     window.dispatchEvent(new MessageEvent("message", { source, origin: "null", data: { type: "goat.bridge.hello", bridges: data.bridges }, ports: [...event.ports] }));
   };
-  // Tab goes through the slot into the page. Any other way to the slot, such as a dialog that gives the focus back, does not.
-  let leaving = false;
+  // Tab goes through the slot into the page, to its edge. After any other way to the slot, such as a dialog that gives the
+  // focus back, the person goes on where they were in the page.
+  let isOwnMove = false;
+  const focusSlot = () => {
+    isOwnMove = true;
+    slot.focus({ preventScroll: true });
+    isOwnMove = false;
+  };
   let tab: { readonly backward: boolean } | null = null;
   const onKey = (event: KeyboardEvent) => {
     if (event.key !== "Tab") return;
@@ -88,20 +102,23 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     setTimeout(() => { tab = null; }, 0);
   };
   const onFocus = () => {
-    if (tab && free && !leaving) views.tabIn(page, tab.backward);
+    if (isOwnMove) return;
+    if (!tab) goesBack = true;
+    else if (free) views.tabIn(page, tab.backward);
+    if (goesBack && free) place();
   };
   const stopEvents = views.onEvent((event) => {
     if (event.page !== page) return;
     if (event.type === "gone") failed();
+    // Main alone knows that the person went into the page. An iframe would have the focus of this document now.
     if (event.type === "focus") {
-      noteFocus();
-      movedAt = -Infinity;
+      focusSlot();
+      goesBack = false;
+      forgetMoves();
     }
     if (event.type === "load") frame.dispatchEvent(new Event("load"));
     if (event.type === "tabOut") {
-      leaving = true;
-      slot.focus({ preventScroll: true });
-      leaving = false;
+      focusSlot();
       views.tabOn(page, event.backward);
     }
     if (event.type === "picture" && !free) slot.style.backgroundImage = event.picture ? "url(" + event.picture + ")" : "";
@@ -123,7 +140,11 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   const stopSaying = visibleInterval(() => {
     noteFocus();
     if (free || (!asked && isOpening())) place();
-  }, SAY_AGAIN_MS);
+  }, SAY_AGAIN_MS, { onShow: () => {
+    // Nobody knows when it moved while the window was hidden.
+    forgetMoves();
+    if (free) place();
+  } });
   window.addEventListener("message", onPort);
   window.addEventListener("keydown", onKey, true);
   slot.addEventListener("focus", onFocus);

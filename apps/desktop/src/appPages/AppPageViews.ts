@@ -254,7 +254,7 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
       if (isApp) tell(page, { page: request.page, type: "load" });
     });
     // The one that a page gets back while it is hidden is not news.
-    contents.on("focus", () => { if (page.shown) tell(page, { page: request.page, type: "focus" }); });
+    contents.on("focus", () => { if (page.shown && contents.isFocused()) tell(page, { page: request.page, type: "focus" }); });
     contents.on("render-process-gone", () => tell(page, { page: request.page, type: "gone" }));
     view.setVisible(false);
     view.setBounds({ x: 0, y: 0, ...UNSEEN });
@@ -266,7 +266,7 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     return isOpen();
   };
 
-  const place = (owner: WebContents, { page: id, rect, free, keyboard }: AppPagePlace) => {
+  const place = (owner: WebContents, { page: id, rect, free, keyboard, back }: AppPagePlace) => {
     const page = pages.get(keyOf(owner, id));
     const win = deps.windowOf(owner);
     if (!page || !win) return;
@@ -284,9 +284,9 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     zoomAs(page, owner.getZoomFactor(), (tabId, zoom) => agents.setZoomFactor(tabId, zoom).catch(failed("zooming")));
     clearTimeout(page.lease);
     page.lease = setTimeout(() => hide(page), FREE_FOR_MS);
-    if (page.shown) return;
+    if (!page.shown) page.view.setVisible(true);
     page.shown = true;
-    page.view.setVisible(true);
+    if (back && owner.isFocused() && win.isFocused()) page.view.webContents.focus();
   };
 
   listen(deps, {

@@ -18,6 +18,8 @@ export interface AppPagePlace {
   readonly free: boolean;
   /** Something of GOAT waits for the keyboard, or the page is no longer on screen: whoever types there types in GOAT now. */
   readonly keyboard: boolean;
+  /** The person was in the page before something of GOAT took the keyboard, which is done now. */
+  readonly back?: boolean;
 }
 export type AppPageEvent = { readonly page: string } & ({ readonly type: "load" } | { readonly type: "focus" } | { readonly type: "tabOut"; readonly backward: boolean } | { readonly type: "gone" } | { readonly type: "picture"; readonly picture: string | null });
 export interface AppPagesBridge {
