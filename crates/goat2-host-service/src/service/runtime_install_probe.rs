@@ -24,6 +24,11 @@ pub fn sh_quote(value: &str) -> String {
 /// FOLDER. `goat_round SECONDS` says when all questions that follow it have to be answered, in seconds since the first round began.
 /// No question gets more than these seconds, also when the clock is set back meanwhile.
 ///
+/// `goat_held COMMAND` says whether macOS asks a person before it starts a downloaded program. It only reads the mark that macOS puts on
+/// such a file. 0x40 in its first field means that a person has allowed it (Homebrew's USER_APPROVED_FLAG). In an app the mark of the
+/// app counts. A script runs without a question and keeps its mark as it is. `goat_ask` leaves such a program alone and answers `held`,
+/// because every start of it brings the question up and waits.
+///
 /// `goat_secs DEFAULT` is the limit. GOAT2_PROVIDER_PROBE_SECS (digits only) overrides it for tests, whose freshly written fake
 /// CLIs can wait on macOS's first-run scan under CI load (exit 124 in ci:full 49013330795).
 pub(crate) const WITHIN_SH: &str = r#"goat_secs() {
@@ -51,11 +56,20 @@ goat_within() {
   wait "$gw_d" 2>/dev/null && { gw_c=late; return 124; }
   return "$gw_c"
 }
+goat_held() {
+  gh_p=$(realpath "$1" 2>/dev/null) || gh_p=$1
+  case "$gh_p" in *.app/*) gh_f=${gh_p%%.app/*}.app ;; *) gh_f=$gh_p ;; esac
+  gh_q=$(xattr -p com.apple.quarantine "$gh_f" 2>/dev/null) || return 1
+  gh_q=${gh_q%%;*}
+  case "$gh_q" in ''|*[!0-9a-fA-F]*) return 1 ;; esac
+  [ $((0x$gh_q & 64)) -eq 0 ] && [ "$(head -c 2 "$gh_p" 2>/dev/null)" != '#!' ]
+}
 goat_round() { ga_most=$1; [ -n "$ga_0" ] || ga_0=$(date +%s); ga_end=$((ga_0 + $1)); }
 goat_ask() {
   ga_f=$1/$(shift; printf '%s ' "$@" | cksum | tr ' ' _)
   [ -n "$1" ] && [ ! -e "$ga_f.asked" ] || return 0
   echo >"$ga_f.asked"; shift
+  if goat_held "$1"; then echo held >"$ga_f.code"; return 0; fi
   (
     unset IFS; ga_c=late
     ga_e=$(printf %s "$*" | sed 's/[][\.*^$+?(){}|]/\\&/g')
@@ -217,7 +231,7 @@ version_of() {{\n\
       vo=$(cat \"$ga_f.out\")\n\
       [ -n \"$vo\" ] || vo=$(head -c 4096 \"$ga_f.err\" | grep -E '[0-9]+[.][0-9]+[.][0-9]+' | head -n 1)\n\
       if [ -z \"$vo\" ]; then miss=empty; else miss=; v=$(printf '%s\\n' \"$vo\" | head -n 5 | tr '\\t\\r\\n' '   '); fi ;;\n\
-    late|busy) ;;\n\
+    late|busy|held) ;;\n\
     *) miss= ;;\n\
   esac\n\
 }}\n\

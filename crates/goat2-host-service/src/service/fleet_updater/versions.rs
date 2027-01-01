@@ -315,12 +315,12 @@ pub enum RoleRead {
     Standalone,
     /// It could not be asked or its answer could not be read: it may be a Child.
     Unknown(String),
-    /// It gave no answer in time, to its version or its role. It may be the Home, or a Child at work.
+    /// It gave no answer, to its version or its role. It may be the Home, or a Child at work.
     Silent,
 }
 
 /// What the check and the sync say about a machine with [RoleRead::Silent].
-pub(crate) const SILENT_OPENCODEX: &str = "OpenCodex gave no answer in time, so GOAT cannot tell whether this machine is the Home or a Child; check again";
+pub(crate) const SILENT_OPENCODEX: &str = "OpenCodex gave no answer, so GOAT cannot tell whether this machine is the Home or a Child; check again";
 
 impl RoleRead {
     #[must_use]

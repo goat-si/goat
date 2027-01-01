@@ -106,6 +106,55 @@ fn a_version_check_waits_for_an_earlier_one_and_ends_without_its_connection() {
     assert!(!first.wait().unwrap().success());
     assert_eq!(m.log().lines().count(), 3, "a second check was started");
 }
+/// macOS asks a person before it opens a downloaded program for the first time, and every start waits for the answer. GOAT leaves it
+/// alone and looks at its mark again each time. Here the mark of a file is in the file beside it, and xattr logs all it does but read.
+#[test]
+fn a_program_that_macos_asks_about_is_not_started_until_a_person_allowed_it() {
+    let m = Machine::new();
+    let (bin, log) = (m.home.join(".local/bin"), m.log.display());
+    let read = "[ \"$1 $2\" = '-p com.apple.quarantine' ] && exec cat \"$3.mark\"";
+    let xattr = format!("{read}\necho \"xattr $*\" >>'{log}'");
+    sh(&tools(&m).join("xattr"), &xattr);
+    let says = |name: &str| format!("echo {name} >>'{log}'\necho {name} 1.2.3\n");
+    let mark = |file: &Path, text: &str| {
+        std::fs::write(format!("{}.mark", file.display()), text).unwrap();
+    };
+    let [grok, codex, claude, agy] = ["grok", "codex", "claude", "agy"].map(|name| bin.join(name));
+    exe(&grok, &says("grok"));
+    mark(&grok, "0181;6768a1b2;Homebrew\\x20Cask;");
+    // A person has allowed the app. The program in it keeps its own mark.
+    let app = m.root.join("Codex.app");
+    let inside = app.join("Contents/Resources/codex");
+    exe(&inside, &says("codex"));
+    link(&inside, &codex);
+    mark(&inside, "0081;6768a1b2;Chrome;");
+    mark(&app, "03c1;6768a1b2;Chrome;");
+    // macOS asks about no script, and an empty mark says nothing.
+    sh(&claude, &says("claude"));
+    mark(&claude, "0181;6768a1b2;Chrome;");
+    exe(&agy, &says("agy"));
+    mark(&agy, "");
+    m.record(&[&bin], &[]);
+    // As on another machine, where nobody sees the question.
+    let check = || {
+        let script = ends_itself(&m.probe_text(60), Duration::from_secs(60));
+        installs(&parse_probe(&m.run(&script).1))
+    };
+    let rows = check();
+    assert_eq!(row(&rows, "grok").no_version, NoVersion::Held);
+    for name in ["codex", "claude", "agy"] {
+        assert_eq!(row(&rows, name).version_text, format!("{name} 1.2.3 "));
+    }
+    let again = version_command(row(&rows, "grok"), &m.login_path());
+    let (code, _, why) = m.run(&again);
+    assert!(code == 1 && why.contains("press Open"), "{code} {why}");
+    let started = |name| m.log().lines().filter(|line| line.contains(name)).count();
+    assert_eq!((started("grok"), started("xattr")), (0, 0), "{}", m.log());
+    mark(&grok, "01c1;6768a1b2;Homebrew\\x20Cask;");
+    assert_eq!(row(&check(), "grok").version_text, "grok 1.2.3 ");
+    assert_eq!(m.run(&again).1, "grok 1.2.3\n");
+}
+
 /// What GOAT asks after the probe, it asks for all rows at the same time, so what hangs there takes no time from the others. An ocx that
 /// says only its version may be a Child at work. It counts as silent.
 #[tokio::test]

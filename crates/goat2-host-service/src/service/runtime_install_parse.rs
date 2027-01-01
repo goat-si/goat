@@ -113,6 +113,7 @@ pub fn parse_probe(stdout: &str) -> ProbeFacts {
                     "empty" => NoVersion::Empty,
                     "late" => NoVersion::Late,
                     "busy" => NoVersion::Busy,
+                    "held" => NoVersion::Held,
                     _ => continue,
                 };
                 for cand in facts

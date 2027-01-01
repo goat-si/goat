@@ -206,13 +206,18 @@ pub fn update_command(
     }
 }
 
-/// Reads `install`'s version again, under the same PATH its update used.
+/// What a person has to do before GOAT can read the version of a program with [NoVersion::Held].
+pub const HOW_TO_ALLOW: &str =
+    "Start it once on that Mac. When macOS asks on the screen there, press Open.";
+
+/// Reads `install`'s version again, under the same PATH its update used. An update can bring a file that macOS asks about first.
 #[must_use]
 pub fn version_command(install: &RuntimeInstall, login_path: &str) -> String {
+    let command = sh_quote(&install.command);
     format!(
-        "{}exec {} --version </dev/null\n",
+        "{}{WITHIN_SH}goat_held {command} && {{ echo 'macOS asks before it opens it. {HOW_TO_ALLOW}' >&2; exit 1; }}\n\
+exec {command} --version </dev/null\n",
         path_line(bin_dir(&install.kind).as_deref(), login_path),
-        sh_quote(&install.command)
     )
 }
 

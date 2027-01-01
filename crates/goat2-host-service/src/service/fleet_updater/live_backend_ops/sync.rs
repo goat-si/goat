@@ -125,7 +125,7 @@ impl LiveFleetBackend {
         )
         .map_err(failed)?;
         if ocx.no_version.is_silent() {
-            return Err(failed("OpenCodex gave no answer in time".to_owned()));
+            return Err(failed("OpenCodex gave no answer".to_owned()));
         }
         // An older ocx would not bind the sync to the link: never run it unbound.
         if !crate::service::opencodex_child_sync::supports_expect_link(&ocx.version_text) {

@@ -1075,9 +1075,16 @@ fn provider_diagnosis_finds_clis_outside_the_non_interactive_path() {
         fake(&format!(".local/bin/{name}"), "echo fake 1.0.0");
     }
     fake(".bun/bin/ocx", "echo ocx 9.9.9");
-    // One never answers. A second is over when all six and sleep itself have run, so its time is over soon after that.
+    // macOS asks a person about one before it opens it.
+    let exe = |at: &str, text: &str| {
+        crate::service::runtime_install::tests::exe(&home.path().join(at), text);
+    };
+    exe(".local/bin/codex", "echo $0 >>\"$HOME/log\"\n");
+    let mark = "#!/bin/sh\ncase $3 in */codex) echo '0181;0;;' ;; *) exit 1 ;; esac\n";
+    exe(".local/bin/xattr", mark);
+    // One never answers. A second is over when the other five and sleep itself have run, so its time is over soon after that.
     fake(".local/bin/claude", "exec /bin/sleep 99");
-    let all = "until [ $(sort -u \"$HOME/log\" | wc -l) = 7 ]; do /bin/sleep 0.1; done";
+    let all = "until [ $(sort -u \"$HOME/log\" | wc -l) = 6 ]; do /bin/sleep 0.1; done";
     let sleep = format!("[ $1 = 1 ] || exec /bin/sleep $1\n{all}");
     fake(".local/bin/sleep", &sleep);
     let diagnosed = diagnose_providers(home.path(), &cmd);
@@ -1086,6 +1093,10 @@ fn provider_diagnosis_finds_clis_outside_the_non_interactive_path() {
     assert_eq!(of("ocx").version.as_deref(), Some("ocx 9.9.9"));
     let silent = of("claude").detail.as_deref();
     assert_eq!(silent, Some("no answer in time"));
+    let held = of("codex").detail.as_deref().unwrap();
+    assert!(held.contains("macOS asks") && held.contains("press Open"));
+    let log = std::fs::read_to_string(home.path().join("log")).unwrap();
+    assert!(!log.contains("codex"), "{log}");
 }
 
 #[cfg(unix)]
