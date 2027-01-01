@@ -22,13 +22,24 @@ const EXACT: Readonly<Record<string, WebTranslationKey>> = {
   "The host answered list_refs without refs.": "hostError.missingRefs",
   "The host answered search_threads without results.": "hostError.missingSearch",
   "The host answered locate_thread without a location.": "hostError.missingLocation",
+  "Aside is not set up on this machine yet. Open Aside, sign in and connect a provider, then check again.": "hostError.asideNotSetUp",
+  "The Aside browser is closed. Open Aside, then check again.": "hostError.asideClosed",
+  "Aside is signed out. Sign in inside Aside, or run `aside login` for a remote host, then check again.": "hostError.asideSignedOut",
+  "The Aside app is installed, but its CLI is not. Install the CLI in Aside under Settings > Developers, then check again.": "hostError.asideCliMissing",
+  // The status of a provider connected in Aside.
+  "Sign in again": "hostError.asideSignInAgain",
 };
 
-const PATTERNS: ReadonlyArray<{ readonly pattern: RegExp; readonly key: WebTranslationKey; readonly variable: "request" | "machine" }> = [
+const PATTERNS: ReadonlyArray<{ readonly pattern: RegExp; readonly key: WebTranslationKey; readonly variable: "request" | "machine" | "account" | "version" | "provider" }> = [
   { pattern: /^This thread may have started\. Check the sidebar for it\. This draft cannot be started again, but you can start a different draft\. Request key: ([\s\S]+)$/, key: "hostError.startUnknown", variable: "request" },
   { pattern: /^The previous action may have completed\. Check its state before trying again\. Request key: ([\s\S]+)$/, key: "hostError.actionUnknown", variable: "request" },
   { pattern: /^This host runs an older GOAT 2; update it to use remote Files, terminal and Git on ([\s\S]+)\.$/, key: "hostError.updateRemote", variable: "machine" },
   { pattern: /^Update the GOAT 2 host this app is connected to before deleting or archiving threads on ([\s\S]+)\.$/, key: "hostError.updateDelete", variable: "machine" },
+  // The account is " (u0)", or empty from a host that does not name it.
+  { pattern: /^This Aside account is signed out((?: \(u\d+\))?)\. Models of connected providers still work\./, key: "hostError.asideAccountSignedOut", variable: "account" },
+  { pattern: /^This Aside account is signed out((?: \(u\d+\))?), but another account on this machine is signed in\./, key: "hostError.asideOtherAccount", variable: "account" },
+  { pattern: /^Aside CLI (\S+) is too old for GOAT\./, key: "hostError.asideCliOutdated", variable: "version" },
+  { pattern: /^The (.{1,48}) sign-in in Aside has expired\./, key: "hostError.asideProviderExpired", variable: "provider" },
 ];
 
 const ELECTRON_IPC_PREFIX = /^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/u;

@@ -1,6 +1,7 @@
 import type { AcpRegistrySearchAgent, ServerProviderEntry } from "./wire.ts";
 import { CLOUD, DRIVERS, PRESETS, driverLabel } from "./catalogMeta.ts";
 import { webT, type WebLocale } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 import { deriveAvailableInstanceId, deriveInstanceId } from "@goat2/client/provider-instance-ids";
 import { isCloudProviderEntry } from "@goat2/client";
 
@@ -100,9 +101,11 @@ export function readyNote(e: ServerProviderEntry): string | null {
 export function warningNote(e: ServerProviderEntry): string | null {
   if (!e.enabled || e.setup?.canAuthenticate !== false) return null;
   if (e.probe.status !== "warning" || isProbeChecking(e.probe) || providerState(e).need !== "unknown") return null;
-  return e.probe.message ?? null;
+  return e.probe.message ? localizeHostError(e.probe.message) : null;
 }
 
+/** An Aside that could not be checked still lists models, so the picker has to say why some are missing. */
+export const pickerNote = (e: ServerProviderEntry): string | null => (e.driver === "aside" ? warningNote(e) : null);
 
 export function ago(iso: string, now: number): string {
   const s = Math.max(0, Math.round((now - Date.parse(iso)) / 1000));

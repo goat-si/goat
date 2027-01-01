@@ -13,7 +13,8 @@ use crate::cli;
 use crate::commands::{self, AsideSkill};
 use crate::config::{AsideAcpConfig, load_user_models_file};
 use crate::errors::{AsideDiagnostic, AsideError};
-use crate::local_models::load_local_models;
+use crate::expired_sign_ins;
+use crate::local_models::{app_account, load_local_models, never_opened};
 use crate::remote::RemoteControlClient;
 use crate::session_delete::admit_and_spawn_delete;
 use crate::session_options::{handle_set_config_option, handle_set_mode};
@@ -171,14 +172,23 @@ impl ServerContext {
         force_refresh: bool,
     ) -> (Option<String>, AsideCatalog) {
         let cached = self.catalog.lock().await.clone();
-        if !force_refresh && let Some((host_id, mut catalog)) = cached {
+        let same_account = |catalog: &AsideCatalog| {
+            catalog.transport_mode != TransportMode::CliFallback
+                || catalog.app_account == app_account(&self.config)
+        };
+        if !force_refresh
+            && let Some((host_id, mut catalog)) =
+                cached.filter(|(_, catalog)| same_account(catalog))
+        {
             // The model files are cheap to read again, unlike the usage call that verified the account.
             if catalog.transport_mode == TransportMode::CliFallback {
                 let remote_error = catalog.remote_error.take();
                 let cli_version = catalog.cli_version.take();
-                catalog = self.local_catalog(catalog.usage, catalog.diagnostic);
+                let app_account = catalog.app_account.take();
+                catalog = self.local_catalog(catalog.usage, catalog.diagnostic, catalog.account);
                 catalog.remote_error = remote_error;
                 catalog.cli_version = cli_version;
+                catalog.app_account = app_account;
                 *self.catalog.lock().await = Some((host_id.clone(), catalog.clone()));
             }
             return (host_id, catalog);
@@ -201,12 +211,16 @@ impl ServerContext {
 
     /// The catalog of the CLI transport, with the reason when the CLI gave no usage.
     async fn cli_catalog(&self) -> AsideCatalog {
-        let (usage, diagnostic) = match status::check_account(&self.config).await {
+        // Read first: after a switch during the check, the next session asks again.
+        let app_account = app_account(&self.config);
+        let (account, usage) = status::check_account(&self.config).await;
+        let (usage, diagnostic) = match usage {
             Ok(usage) => (Some(usage), None),
             Err(error) => (None, Some(error.diagnostic())),
         };
-        let mut catalog = self.local_catalog(usage, diagnostic);
+        let mut catalog = self.local_catalog(usage, diagnostic, account);
         catalog.cli_version = status::cli(&self.config).await.ok().map(|cli| cli.version);
+        catalog.app_account = app_account;
         catalog
     }
 
@@ -214,12 +228,36 @@ impl ServerContext {
         &self,
         usage: Option<AsideUsageSummary>,
         diagnostic: Option<AsideDiagnostic>,
+        account: Option<String>,
     ) -> AsideCatalog {
         let user_file = load_user_models_file(&self.config.models_config_path);
-        let local = load_local_models(&self.config);
+        let config = self.config_of(account.clone());
+        let local = load_local_models(&config);
         let mut catalog = AsideCatalog::fallback(usage, user_file.as_ref(), local);
-        catalog.diagnostic = diagnostic;
+        expired_sign_ins::mark(&self.state, &config, &mut catalog);
+        catalog.diagnostic = diagnostic.map(|found| match found.kind {
+            "browser_closed" if never_opened(&self.config) => AsideDiagnostic {
+                kind: "not_set_up",
+                ..found
+            },
+            _ => found,
+        });
+        catalog.account = account;
         catalog
+    }
+
+    /// The settings with the account Aside named: `aside account use` can choose another one than the
+    /// app shows.
+    fn config_of(&self, account: Option<String>) -> AsideAcpConfig {
+        let mut config = self.config.clone();
+        config.account = account.or(config.account);
+        config
+    }
+
+    /// The settings that the local turns of this bridge run with.
+    pub(crate) async fn config_in_use(&self) -> AsideAcpConfig {
+        let catalog = self.catalog.lock().await;
+        self.config_of(catalog.as_ref().and_then(|(_, c)| c.account.clone()))
     }
 
     pub(crate) async fn fallback_catalog_to_cli(&self) -> AsideCatalog {

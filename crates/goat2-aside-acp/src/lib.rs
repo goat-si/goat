@@ -10,6 +10,7 @@ mod cli_stderr;
 mod commands;
 pub mod config;
 pub mod errors;
+mod expired_sign_ins;
 pub mod ext;
 pub mod goat_tools;
 mod jsonc;
