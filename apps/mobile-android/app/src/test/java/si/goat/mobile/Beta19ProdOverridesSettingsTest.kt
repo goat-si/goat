@@ -421,7 +421,7 @@ class Beta19ProdOverridesSettingsTest {
             override suspend fun writeMemoryFile(environmentId: String, path: String, content: String, baseRevision: String?) = saveGate.await()
             override suspend fun loadMemoryHistoryRuns(environmentId: String, filter: SettingsMemoryV2HistoryFilter): M4CResult<List<SettingsMemoryV2HistoryRun>> {
                 historyLoads += 1
-                return M4CResult.Success(emptyList())
+                return if (historyLoads == 2) M4CResult.Failure(M4CServiceError.Offline("offline")) else M4CResult.Success(emptyList())
             }
             override suspend fun revertMemoryHistoryRun(environmentId: String, runId: String) = revertGate.await()
             override suspend fun updateMemoryConfig(environmentId: String, patch: SettingsMemoryV2ConfigPatch): M4CResult<SettingsSuiteSnapshot> {
@@ -445,6 +445,10 @@ class Beta19ProdOverridesSettingsTest {
         revertGate.complete(M4CResult.Success(baseSnapshot))
         advanceUntilIdle()
         assertEquals("History must reload exactly once AFTER revert succeeds", 1, historyLoads)
+        assertTrue("An empty answer means that there is no history", vm.uiState.value.memoryV2HistoryLoaded)
+        vm.loadMemoryHistory("env-mac", SettingsMemoryV2HistoryFilter.ALL)
+        advanceUntilIdle()
+        assertFalse("A failed load does not", vm.uiState.value.memoryV2HistoryLoaded)
 
         // 15B: saveMemoryV2Draft must preserve concurrent typing entered while save is in flight!
         vm.openMemoryV2Editor("env-mac", "USER.md")

@@ -449,3 +449,21 @@ Stacked on `7c5fc1987cb` (#8320), which has not landed yet.
   opens its editor. With the host frozen, New bot keeps the typed name, says that the computer is offline and turns Create off.
 - NOT RUN: the iOS tests that need the Rust library, an Android emulator or device, a test of the mask gesture, and renaming an artifact in the app.
   Create coming back with the computer is only in a unit test: the phone did not reconnect to the thawed host while it was watched.
+
+## Sheet heights and empty history (part of S14 to S25 and F8 to F15)
+Stacked on `2bbaabc570` (#8323). Read file by file: the iOS sheets with one height, the texts that say "none yet" on both platforms, and the Android
+dialogs with a text field.
+
+- **One height, iOS:** the sheets for a link in a note and for a deployment review had a fixed height and did not scroll, so large text or an error could
+  be cut off. They scroll and can be pulled up. Session status, forgetting a memory file, renaming a chat and the two review comment sheets can be pulled
+  up too. The snooze sheet keeps its height, because it is measured and scrolls.
+- **Renaming a bot chat, both:** missed in the section above. It starts with the cursor and Done saves. iOS could try to save an empty name.
+- **Link in a note, iOS:** the cursor is in the first empty field. Next goes to the address, and Done inserts the link.
+- **Memory history, both:** a filter that hides everything says "No results". On Android nothing is claimed before the first answer or after a failed load.
+  On iOS a spinner shows until the first answer.
+- **Account ID, Android:** its two buttons are 48dp. They were 36dp.
+- Left alone: raising the budget of a cloud agent, where Done on the keyboard should not agree to spend money.
+- Checked and fine: the other "none yet" texts that were read, and Android has no text set under 12sp.
+- Tests, Android: 4,589 unit (22 skipped) and 557 Compose, no failures. Tests, iOS: of 3,863 XCTest tests (13 skipped) three failed. Two are the known ones
+  of #8317. `testThePageTalksWebRTCWithTheSystemWebView` timed out while the Mac was under heavy load, and passed five times of five alone.
+- NOT RUN: the iOS tests that need the Rust library, and an Android emulator or device.

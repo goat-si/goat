@@ -85,7 +85,7 @@ struct ThreadSessionStatusSheetView: View {
         }
         // The usage may have arrived while no screen listened.
         .task { await viewModel.refreshContextUsage() }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
 

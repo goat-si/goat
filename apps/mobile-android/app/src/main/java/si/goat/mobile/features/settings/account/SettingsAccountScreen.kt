@@ -487,7 +487,7 @@ private fun AccountSignedInIdentityCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    IconButton(onClick = onToggleReveal, modifier = Modifier.size(36.dp)) {
+                    IconButton(onClick = onToggleReveal, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
                         Icon(
                             imageVector = if (revealed) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
                             contentDescription = localizedSettingsText(if (revealed) "Hide account ID" else "Show account ID"),
@@ -499,7 +499,7 @@ private fun AccountSignedInIdentityCard(
                         onClick = {
                             copied = context.copyText("Account ID", account.accountId)
                         },
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(GoatTokens.MinTouchTarget),
                     ) {
                         Icon(
                             imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,

@@ -599,6 +599,7 @@ class SettingsSuiteViewModel(
                 memoryV2SearchedQuery = null,
                 memoryV2HistoryRuns = emptyList(),
                 memoryV2HistoryLoading = false,
+                memoryV2HistoryLoaded = false,
             )
         }
     }
@@ -723,11 +724,11 @@ class SettingsSuiteViewModel(
             when (val res = service.loadMemoryHistoryRuns(environmentId, filter)) {
                 is M4CResult.Success -> {
                     if (gen != memoryHistoryGeneration) return@launch
-                    state.update { it.copy(memoryV2HistoryRuns = res.value, memoryV2HistoryLoading = false) }
+                    state.update { it.copy(memoryV2HistoryRuns = res.value, memoryV2HistoryLoading = false, memoryV2HistoryLoaded = true) }
                 }
                 is M4CResult.Failure -> {
                     if (gen != memoryHistoryGeneration) return@launch
-                    state.update { it.copy(memoryV2HistoryLoading = false, actionErrorMessage = res.error.message) }
+                    state.update { it.copy(memoryV2HistoryLoading = false, memoryV2HistoryLoaded = false, actionErrorMessage = res.error.message) }
                 }
             }
         }
