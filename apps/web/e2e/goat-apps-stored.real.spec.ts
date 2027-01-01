@@ -2,7 +2,7 @@
 // discipline-allow: test-bloat-ratio It proves host, window, agent and the page of an app together, also while the window of the desktop app closes. No unit suite can.
 // An edit that an agent was told is done has to be there again, whatever ends the page right after the answer. GOAT Canvas at
 // its pinned commit, in the window of the desktop app (GOAT2_E2E_WINDOW=electron). On Linux it needs an X server (DISPLAY).
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, type Frame, type Page } from "@playwright/test";
@@ -218,18 +218,18 @@ const GOES = {
   "GOAT quits and somebody clicks it in the Dock meanwhile": async (rig: AppsRig) => {
     const isAway = join(rig.dir, "is-away");
     await rig.desktop!.evaluate(({ app, BrowserWindow }, path) => {
-      let isClicked = false;
+      let cameBack: boolean | undefined;
       const watch = setInterval(() => {
         const [win] = BrowserWindow.getAllWindows();
         if (!win || win.isVisible()) return;
-        if (!isClicked) { isClicked = true; app.emit("activate"); return; }
+        if (cameBack === undefined) { app.emit("activate"); cameBack = win.isVisible(); return; }
         clearInterval(watch);
-        process.getBuiltinModule("fs").writeFileSync(path, "");
+        process.getBuiltinModule("fs").writeFileSync(path, String(cameBack));
       }, 20);
     }, isAway);
     await rig.quitDesktop();
     // What the person writes in a window that stays is lost.
-    expect(existsSync(isAway)).toBe(true);
+    expect(existsSync(isAway) && readFileSync(isAway, "utf8")).toBe("true");
   },
 };
 /** Fields of an app that the person is in, and what they write goes in. */

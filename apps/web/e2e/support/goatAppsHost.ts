@@ -105,10 +105,11 @@ export class AppsRig {
 
   /** An empty data folder with the agent of this suite. */
   async prepare() {
-    const other = this.ownerPid();
+    // A worker that was killed while it wrote can leave an empty one.
+    const isLeft = existsSync(this.owner), other = this.ownerPid();
     if (other > 0 && other !== process.pid && basename(programOf(other)) === "node") throw new Error("Another run uses " + this.dir + ". Its worker is process " + other + ".");
     mkdirSync(dirname(this.owner), { recursive: true });
-    if (other > 0) rmSync(this.owner, { force: true });
+    if (isLeft) rmSync(this.owner, { force: true });
     writeFileSync(this.owner, String(process.pid), { flag: "wx" });
     // A run that was killed with its worker could end nothing.
     this.endStarted();
