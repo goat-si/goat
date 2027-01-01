@@ -4,8 +4,9 @@ use super::browser::{Browser, State};
 use super::guard::LoopbackGrants;
 use super::socks::EgressProxy;
 use super::stability::{CallFence, ReattachError};
-use super::transport::{CdpError, CdpTarget};
+use super::transport::{ADMITTED_LOADER, CdpError, CdpTarget, QUEUED};
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::Arc;
@@ -244,6 +245,10 @@ impl TabEntry {
         self.lifecycle_state = TabLifecycleState::DetachedIdle;
         self.changed.notify_waiters();
     }
+}
+
+fn is_page_input(method: &str) -> bool {
+    method.starts_with("Input.") && method != "Input.setInterceptDrags"
 }
 
 /// Runs a browser call only while `allowed` holds, and answers None once it does not. Every poll runs under the state
@@ -496,6 +501,29 @@ impl From<CdpError> for OpError {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Admission {
+    /// Admitted for this `(doc_generation, surface_generation)` before its first page input.
+    Page((u64, u64)),
+    /// The first page input already went out; later calls may proceed, but inputs still never retry on a new session.
+    Sent,
+}
+
+impl Admission {
+    fn page(self) -> Option<(u64, u64)> {
+        match self {
+            Self::Page(page) => Some(page),
+            Self::Sent => None,
+        }
+    }
+}
+
+tokio::task_local! {
+    /// The page an op that acts on it was admitted for, until its first input. That input may itself bring up another
+    /// one. Until then no call of the op reaches another page, whether it reads or acts.
+    pub(crate) static ADMITTED: Cell<Admission>;
+}
+
 /// The main frame id of an external tab until the browser reported the real one.
 pub(crate) const UNRESOLVED_MAIN_FRAME: &str = "main";
 
@@ -592,6 +620,81 @@ impl TabHandle {
         }
     }
 
+    pub(crate) fn still_admitted(&self) -> bool {
+        let admitted = ADMITTED.try_with(Cell::get).ok().and_then(Admission::page);
+        admitted.is_none() || self.with_tab(|t| t.page()) == admitted
+    }
+
+    /// One call to the browser. For an op admitted for a page, or a handle scoped to a child frame, the page and frame
+    /// scope are compared and the call is queued under the state lock, including across queue waits and NO_SCRIPT retries.
+    async fn send(
+        &self,
+        target: &CdpTarget,
+        method: &str,
+        params: Value,
+        until: Instant,
+    ) -> Result<Value, CdpError> {
+        let transport = &self.browser.transport;
+        let mut call = transport.call(target, method, params, until);
+        let admitted = ADMITTED.try_with(Cell::get).ok().and_then(Admission::page);
+        if admitted.is_none() && self.frame.is_none() {
+            return call.await;
+        }
+        let blocked_hosts = self
+            .frame
+            .is_some()
+            .then(|| (self.browser.policy)().blocked_hosts);
+        let loader = admitted.and_then(|page| {
+            self.with_tab(|t| (t.page() == page).then(|| t.loader_id.clone()))
+                .flatten()
+                .flatten()
+        });
+        let guarded = std::future::poll_fn(|cx| {
+            if QUEUED.with(Cell::get) {
+                return call.as_mut().poll(cx);
+            }
+            let state = self.browser.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(admitted) = admitted
+                && state.tabs.get(&self.tab_id).map(TabEntry::page) != Some(admitted)
+            {
+                return Poll::Ready(Err(CdpError::Protocol {
+                    code: -32000,
+                    message: "the tab shows another page".to_owned(),
+                }));
+            }
+            if let Some(scope) = &self.frame
+                && super::oopif::scope_is_open_in(
+                    &state,
+                    blocked_hosts.as_deref().unwrap_or(&[]),
+                    scope,
+                )
+                .is_err()
+            {
+                return Poll::Ready(Err(CdpError::Protocol {
+                    code: -32001,
+                    message: "child frame is gone or closed to agents".to_owned(),
+                }));
+            }
+            let polled = call.as_mut().poll(cx);
+            let sent = (!transport.says_when_queued() && !matches!(polled, Poll::Ready(Err(_))))
+                || QUEUED.with(Cell::get);
+            if sent {
+                QUEUED.with(|q| q.set(true));
+                if admitted.is_some() && is_page_input(method) {
+                    let _ = ADMITTED.try_with(|a| a.set(Admission::Sent));
+                }
+            }
+            drop(state);
+            polled
+        });
+        let run = QUEUED.scope(Cell::new(false), guarded);
+        if admitted.is_some() {
+            ADMITTED_LOADER.scope(loader, run).await
+        } else {
+            run.await
+        }
+    }
+
     /// Raw CDP call returning [`CdpError`] so callers can inspect protocol error codes.
     ///
     /// Enforces the per-tool-call cancellation fence across both the primary call and any
@@ -607,32 +710,27 @@ impl TabHandle {
         if Instant::now() >= until {
             return Err(CdpError::Timeout);
         }
-        if let Some(scope) = &self.frame {
+        if self.frame.is_some() {
             // No re-attach here: that recovers the tab's own session, never a child frame's.
-            super::oopif::scope_is_open(self, scope).map_err(|_| CdpError::Protocol {
-                code: -32001,
-                message: "child frame is gone or closed to agents".to_owned(),
-            })?;
             return Self::run_under_fence(
                 fence.as_ref(),
-                self.browser
-                    .transport
-                    .call(&self.target(), method, params, until),
+                self.send(&self.target(), method, params, until),
             )
             .await;
         }
         let target = self.target();
         let first_attempt = Self::run_under_fence(
             fence.as_ref(),
-            self.browser
-                .transport
-                .call(&target, method, params.clone(), until),
+            self.send(&target, method, params.clone(), until),
         )
         .await;
+        // Nobody looked at the page a new session shows, so an input is never sent again there.
+        let once = is_page_input(method) && ADMITTED.try_with(|_| ()).is_ok();
         match first_attempt {
             Ok(val) => Ok(val),
             Err(err)
-                if self.external_tab_id.is_none()
+                if !once
+                    && self.external_tab_id.is_none()
                     && super::stability::is_session_not_found_error(&err) =>
             {
                 let stale_sid = target.session_id.as_deref().unwrap_or("");
@@ -652,12 +750,7 @@ impl TabHandle {
                 .await?;
                 Self::run_under_fence(
                     fence.as_ref(),
-                    self.browser.transport.call(
-                        &CdpTarget::session(reattached),
-                        method,
-                        params,
-                        until,
-                    ),
+                    self.send(&CdpTarget::session(reattached), method, params, until),
                 )
                 .await
             }
@@ -694,9 +787,7 @@ impl TabHandle {
         let target = self.frame_target(frame_id).ok_or(OpError::Failed)?;
         Ok(Self::run_under_fence(
             fence.as_ref(),
-            self.browser
-                .transport
-                .call(&target, method, params, self.deadline),
+            self.send(&target, method, params, self.deadline),
         )
         .await?)
     }

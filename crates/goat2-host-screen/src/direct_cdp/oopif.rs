@@ -891,6 +891,14 @@ pub(crate) fn scope_is_open(handle: &TabHandle, scope: &FrameScope) -> Result<()
         .state
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    scope_is_open_in(&state, &blocked_hosts, scope)
+}
+
+pub(crate) fn scope_is_open_in(
+    state: &super::browser::State,
+    blocked_hosts: &[String],
+    scope: &FrameScope,
+) -> Result<(), OpError> {
     if !state.sessions.contains_key(&scope.session_id) {
         return Err(OpError::Failed);
     }
@@ -905,10 +913,10 @@ pub(crate) fn scope_is_open(handle: &TabHandle, scope: &FrameScope) -> Result<()
         return Err(OpError::Failed);
     }
     match state.frames.url.get(&scope.frame_id) {
-        Some(url) if scope.card_gateway => gateways::is_card_gateway(url, &blocked_hosts)
+        Some(url) if scope.card_gateway => gateways::is_card_gateway(url, blocked_hosts)
             .then_some(())
             .ok_or(OpError::Failed),
-        Some(url) if is_fenced_frame_url(url, &blocked_hosts) => Err(OpError::Failed),
+        Some(url) if is_fenced_frame_url(url, blocked_hosts) => Err(OpError::Failed),
         _ => Ok(()),
     }
 }

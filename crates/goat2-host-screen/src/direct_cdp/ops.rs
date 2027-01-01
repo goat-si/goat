@@ -18,9 +18,10 @@ use super::dynamic_secrets::{DynamicSecrets, merge};
 use super::outcome::{fits_value_budget, ok_value, refused};
 use super::redact;
 use super::scripts;
-use super::tab::{OpError, TabHandle, attach_dialog_location};
+use super::tab::{ADMITTED, Admission, OpError, TabHandle, attach_dialog_location};
 use crate::screen::handoff_lease::READING;
 use serde_json::{Map, Value, json};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -109,7 +110,7 @@ pub(crate) async fn dispatch(
             | "paste"
     );
     // Before the address is checked, which may be another one after the wait.
-    let document = if is_input {
+    let waited = if is_input {
         match super::paint_guard::wait_first_paint(handle).await {
             Ok(document) => Some(document),
             Err(refusal) => return refusal,
@@ -117,6 +118,14 @@ pub(crate) async fn dispatch(
     } else {
         None
     };
+    let page = if is_input || op == "upload" {
+        handle.with_tab(|t| t.page())
+    } else {
+        None
+    };
+    if waited.is_some() && page.map(|page| page.0) != waited {
+        return refused(super::paint_guard::UNPAINTED_TAB_CODE);
+    }
     let grant_context = if !matches!(
         op,
         "close" | "claim" | "keep" | "human_take_control" | "human_release_control" | "navigate"
@@ -153,27 +162,41 @@ pub(crate) async fn dispatch(
             "field_mismatch"
         });
     }
-    if document.is_some()
-        && let Err(refusal) = super::paint_guard::verify_tab_painted(handle).await
-    {
+    if is_input && let Err(refusal) = super::paint_guard::verify_tab_painted(handle).await {
         return refusal;
     }
     if let Some(refusal) = challenge::refusal(handle, op, request).await {
         return refusal;
     }
-    // Last, as another document may take over during each wait above.
-    if document.is_some() && handle.with_tab(|t| t.doc_generation) != document {
+    // Last, as another page may take over during each wait above.
+    if page.is_some() && handle.with_tab(|t| t.page()) != page {
         return refused(super::paint_guard::UNPAINTED_TAB_CODE);
     }
     let script = match super::ops_fill::admit(handle, op, request).await {
         Ok(script) => script,
         Err(refusal) => return refusal,
     };
-    let core_fut = super::witness::with_action_witness(
-        handle,
-        op,
-        on_heap(|| dispatch_core(handle, op, request, upload_roots)),
-    );
+    let core_fut = async {
+        let run = async {
+            let outcome = super::witness::with_action_witness(
+                handle,
+                op,
+                on_heap(|| dispatch_core(handle, op, request, upload_roots)),
+            )
+            .await;
+            // Without an element these only read before their input. Any other op may have scrolled or changed the page.
+            let only_read = matches!(op, "click" | "hover" | "press_key" | "type_text" | "scroll")
+                && request.get("target").is_none_or(|t| t["kind"] == "point");
+            if only_read && outcome["kind"] == "unknown" && !handle.still_admitted() {
+                return refused(super::paint_guard::UNPAINTED_TAB_CODE);
+            }
+            outcome
+        };
+        match page {
+            Some(page) => ADMITTED.scope(Cell::new(Admission::Page(page)), run).await,
+            None => run.await,
+        }
+    };
     let outcome = if let Some((session, mut watcher)) = grant_context {
         let revoked_outcome = || {
             if super::outcome::is_effecting(op) {

@@ -95,4 +95,8 @@ impl CdpTransport for NativeMessagingCdpTransport {
     async fn close(&self) {
         self.closed.store(true, Ordering::Release);
     }
+
+    fn says_when_queued(&self) -> bool {
+        true
+    }
 }

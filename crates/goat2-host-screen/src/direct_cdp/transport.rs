@@ -9,6 +9,7 @@
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,6 +22,13 @@ use tokio_tungstenite::tungstenite::Message;
 #[path = "transport_native.rs"]
 mod native;
 pub use native::NativeMessagingCdpTransport;
+
+tokio::task_local! {
+    /// Set by a transport whose [CdpTransport::says_when_queued] holds, in the poll that hands the command over.
+    pub(crate) static QUEUED: Cell<bool>;
+    /// The main-frame `loaderId` of the admitted page, when an admitted op calls the browser (`None` if not yet seen).
+    pub(crate) static ADMITTED_LOADER: Option<String>;
+}
 
 /// Target address for a CDP command.
 /// - Headless Chromium addresses tabs by `session_id` on one browser WS.
@@ -127,6 +135,12 @@ pub trait CdpTransport: Send + Sync {
     fn is_closed(&self) -> bool;
 
     async fn close(&self);
+
+    /// Whether a call may wait for room before it hands its command over, and then says so through [QUEUED]. Any other
+    /// transport hands it over in the first poll.
+    fn says_when_queued(&self) -> bool {
+        false
+    }
 
     /// Resolves once every event received before now was handled. None when the transport cannot tell.
     fn mark_events(&self) -> Option<oneshot::Receiver<()>> {
