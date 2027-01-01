@@ -199,6 +199,7 @@ test("agents work in the page of an app while the person types, and the person g
     await field.fill("");
     await intoField();
     await expect.poll(() => keyboardAt(app)).toContain("/app-page?");
+    expect(await page.evaluate(() => document.hasFocus()), "GOAT's window knows that the person is not there").toBe(false);
     await pressKey("ControlOrMeta+k");
     await expect(page.locator('[data-command-palette="true"] input:focus')).toHaveCount(1);
     await typeText("Find in thread", 28);

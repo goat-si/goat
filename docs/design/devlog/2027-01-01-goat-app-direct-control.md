@@ -124,6 +124,13 @@ app in another thread does not get the focus that GOAT lost. While that was test
 shortcut kept the keyboard in GOAT. A timer had waited for a busy window. In 30 tries from 90 to 300 ms the keyboard was back in the app
 each time the dialog was closed.
 
+The look at that, at `9490bd5fbfd`, found no P0, P1 or P2 and eight P3. Fixed, and not reviewed again: an old wish to go back did not
+end when something else got the focus, a press beside the palette did not count as closing it, a page that an agent opened out of sight
+could move GOAT's focus, a press on the picture of a covered page led nowhere, a late word of main could take the focus from something
+newer, and closing the panel left the person without a place to type. The question before a change of an app's rights, which warns that
+unsaved work is lost, did not find a page in a view, and does now. To be tried by hand: a screen reader that goes straight from the
+message into the app may be sent back.
+
 Playwright makes every page say that it has the focus. The cases about the keyboard turn that off.
 
 ## For people who write apps

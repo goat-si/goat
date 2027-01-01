@@ -171,12 +171,41 @@ it("leaves the keyboard where a command put it when the palette gives the focus 
   find.focus();
   vi.advanceTimersByTime(3_000);
   expect(goesBack()).toBe(1);
+  // One that opened a dialog, which the person leaves by its button a while later, is no reason to hurry after that.
+  search.focus();
+  press("Enter");
+  slot.focus();
+  sees({ isVisible: false, intersectionRatio: 1 });
+  vi.advanceTimersByTime(300);
+  search.focus();
+  vi.advanceTimersByTime(3_000);
+  press("Enter");
+  slot.focus();
+  sees({ isVisible: true, intersectionRatio: 1 });
+  vi.advanceTimersByTime(600);
+  expect(goesBack()).toBe(1);
+  find.focus();
+  vi.advanceTimersByTime(3_000);
   // One that opened nothing lets them go on in the app.
   search.focus();
   press("Enter");
   slot.focus();
   vi.advanceTimersByTime(1_500);
   expect(goesBack()).toBe(2);
+  // A press beside the palette, in the layer that all of these share, closes it as Escape does.
+  const layer = document.createElement("div");
+  layer.setAttribute("data-v1-portal", "");
+  document.body.append(layer);
+  search.focus();
+  layer.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+  slot.focus();
+  expect(goesBack()).toBe(3);
+  // So does a press on the picture of the page, which has the focus already.
+  sees({ isVisible: false, intersectionRatio: 1 });
+  slot.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+  sees({ isVisible: true, intersectionRatio: 1 });
+  expect(goesBack()).toBe(4);
+  layer.remove();
   palette.remove();
   find.remove();
 });
@@ -193,6 +222,17 @@ it("does not take the focus from the message when main's word comes late", () =>
   vi.mocked(document.hasFocus).mockReturnValue(false);
   vi.advanceTimersByTime(100);
   expect(document.activeElement, "the document only hears a little later that it lost the focus").toBe(slot);
+  // Something of GOAT took the focus between two looks.
+  const newer = document.createElement("input");
+  document.body.append(newer);
+  message.focus();
+  vi.mocked(document.hasFocus).mockReturnValue(true);
+  hears({ page: PAGE.page, type: "focus" } as Event);
+  newer.focus();
+  vi.mocked(document.hasFocus).mockReturnValue(false);
+  vi.advanceTimersByTime(1_000);
+  expect(document.activeElement).toBe(newer);
+  newer.remove();
   message.remove();
 });
 
@@ -200,12 +240,21 @@ it("asks GOAT for a place to type when the page goes away under the person", () 
   const leftNowhere = vi.fn();
   detach();
   detach = attachAppPageView(views as unknown as AppPageViews, slot, PAGE, { attachFrame: () => undefined, failed: () => undefined, leftNowhere });
+  // A page that an agent opens in another thread is out of sight, and nobody was there.
+  slot.setAttribute("inert", "");
+  sees({ isVisible: false, intersectionRatio: 0 });
+  expect(leftNowhere).not.toHaveBeenCalled();
+  slot.removeAttribute("inert");
   hears({ page: PAGE.page, type: "focus" } as Event);
   slot.blur();
   slot.setAttribute("inert", "");
   desktop.heard.forEach((listener) => listener());
   expect(views.place.mock.calls.at(-1)?.[0].keyboard).toBe(true);
   expect(leftNowhere).toHaveBeenCalledTimes(1);
+  slot.removeAttribute("inert");
+  hears({ page: PAGE.page, type: "focus" } as Event);
+  detach();
+  expect(leftNowhere, "the panel closes").toHaveBeenCalledTimes(2);
   slot.removeAttribute("inert");
 });
 

@@ -42,7 +42,7 @@ export function AppPermissionsPanel(props: {
     setBusy(true);
     setFailed(false);
     try {
-      const asks = reloads && document.querySelector(`iframe[data-goat-app-frame="${CSS.escape(app.manifest.id)}"]`) !== null;
+      const asks = reloads && document.querySelector(`[data-goat-app-frame="${CSS.escape(app.manifest.id)}"]`) !== null;
       if (asks && !await confirmWithDialogFallback(t("goatApps.permissions.confirmReload", { name: app.manifest.name }), { initialFocus: "cancel" })) {
         return setBusy(false);
       }

@@ -39,16 +39,23 @@ function frameOf(slot: HTMLElement) {
 }
 
 /** What opens over GOAT for a moment and gives the focus back when it closes. */
-const OPENED = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-v1-portal]';
+const POPUP = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot$="-popup"]';
+/** With the layer that they share, which also has what dims GOAT behind them. */
+const OPENED = POPUP + ", [data-v1-portal]";
 
 /**
  * How the focus of GOAT's document comes to the slot. Tab goes through it into the page, to its edge. When something that was open
  * gives the focus back, or after a press, the person goes on where they were in the page.
  */
-function watchFocus(slot: HTMLElement, onTab: (backward: boolean) => void, onReturn: (isDismissed: boolean) => void) {
+function watchFocus(slot: HTMLElement, { onTab, onReturn, onLeave }: {
+  readonly onTab: (backward: boolean) => void;
+  readonly onReturn: (isDismissed: boolean) => void;
+  /** Something else of GOAT got the focus. */
+  readonly onLeave: () => void;
+}) {
   let tab: { readonly backward: boolean } | null = null, isOwnMove = false, isComingBack = false, isPress = false, isDismissed = false;
   const controller = new AbortController(), early = { capture: true, signal: controller.signal };
-  window.addEventListener("pointerdown", ({ target }) => { isDismissed = !(target instanceof Element && target.closest(OPENED)); }, early);
+  window.addEventListener("pointerdown", ({ target }) => { isDismissed = !(target instanceof Element && target.closest(POPUP)); }, early);
   window.addEventListener("keydown", (event) => {
     isDismissed = event.key === "Escape";
     if (event.key !== "Tab") return;
@@ -56,6 +63,8 @@ function watchFocus(slot: HTMLElement, onTab: (backward: boolean) => void, onRet
     setTimeout(() => { tab = null; }, 0);
   }, early);
   slot.addEventListener("pointerdown", () => {
+    // The slot can have the focus already, as when a notice lies over the page, and hears of no other one.
+    if (document.activeElement === slot) return onReturn(true);
     isPress = true;
     setTimeout(() => { isPress = false; }, 0);
   }, early);
@@ -68,7 +77,8 @@ function watchFocus(slot: HTMLElement, onTab: (backward: boolean) => void, onRet
     }
     const isNews = !isComingBack && !isOwnMove;
     isComingBack = false;
-    if (target !== slot || !isNews) return;
+    if (target !== slot) return onLeave();
+    if (!isNews) return;
     if (tab) return onTab(tab.backward);
     // A command of the palette moved the focus, and the palette gives it back here only after that. What the person types next
     // is meant for what the command opened, and would go into the app.
@@ -111,6 +121,8 @@ function focusMoves(slot: HTMLElement) {
   };
 }
 
+const show = (slot: HTMLElement, picture: string | null) => { slot.style.backgroundImage = picture ? "url(" + picture + ")" : ""; };
+
 export function attachAppPageView(views: AppPageViews, slot: HTMLElement, request: Request, { attachFrame, failed, leftNowhere }: Goat): () => void {
   const { page } = request;
   const { frame, source } = frameOf(slot);
@@ -123,6 +135,12 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   let asked = false;
   /** Something of GOAT gave the focus back to the slot, so the person goes on in the page once it is free. */
   let goesBack = false;
+  /** The person went into the page, and nothing else of GOAT had the focus since then. */
+  let isInside = false;
+  const askForPlaceToType = () => {
+    if (isInside && [document.body, slot].includes(document.activeElement as HTMLElement)) leftNowhere();
+    isInside = false;
+  };
   const place = (keyboard = !free && isOpening()) => {
     const { x, y, width, height } = slot.getBoundingClientRect();
     asked = keyboard;
@@ -130,7 +148,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     if (free) goesBack = false;
     views.place({ page, rect: { x, y, width, height }, free, keyboard, back });
     // The page that went away under the person leaves them nowhere. An iframe would lose the focus, which GOAT notices by itself.
-    if (keyboard && slot.closest("[inert]") && document.activeElement === document.body) leftNowhere();
+    if (keyboard && slot.closest("[inert]")) askForPlaceToType();
     if (back) watchMoves();
   };
   // A command of GOAT leaves the page for the window, and what is typed next belongs to what it opened. Waiting until the page
@@ -158,27 +176,40 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   };
   /** Main alone knows that the person went into the page. An iframe would have the focus of this document now. */
   let entering: ReturnType<typeof setTimeout> | undefined;
-  const enter = (tries: number) => {
+  const enter = (tries: number, active = document.activeElement) => {
     clearTimeout(entering);
+    if (document.activeElement !== active) return;
     // Either the document has not heard yet that it lost the focus, or the person is back in GOAT already.
     if (document.hasFocus()) {
-      if (tries > 0) entering = setTimeout(enter, 50, tries - 1);
+      if (tries > 0) entering = setTimeout(enter, 50, tries - 1, active);
       return;
     }
     focus.move();
     goesBack = false;
+    isInside = true;
     moves.forget();
   };
   let returning: ReturnType<typeof setTimeout> | undefined;
-  const focus = watchFocus(slot, (backward) => { if (free) views.tabIn(page, backward); }, (isDismissed) => {
-    const goBack = () => {
-      goesBack = true;
-      if (free) place();
-    };
+  const stayOut = () => {
     clearTimeout(returning);
-    // A command that the person chose can still open something, and what they type until then is not for the app.
-    if (isDismissed) goBack();
-    else returning = setTimeout(goBack, OPENS_MS);
+    goesBack = false;
+  };
+  const focus = watchFocus(slot, {
+    onTab: (backward) => { if (free) views.tabIn(page, backward); },
+    onReturn: (isDismissed) => {
+      const goBack = () => {
+        goesBack = true;
+        if (free) place();
+      };
+      stayOut();
+      // A command that the person chose can still open something, and what they type until then is not for the app.
+      if (isDismissed) goBack();
+      else returning = setTimeout(goBack, OPENS_MS);
+    },
+    onLeave: () => {
+      stayOut();
+      isInside = false;
+    },
   });
   const stopEvents = views.onEvent((event) => {
     if (event.page !== page) return;
@@ -189,7 +220,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
       focus.move();
       views.tabOn(page, event.backward);
     }
-    if (event.type === "picture" && !free) slot.style.backgroundImage = event.picture ? "url(" + event.picture + ")" : "";
+    if (event.type === "picture" && !free) show(slot, event.picture);
   });
   // Chromium says "visible" only when it can guarantee that nothing lies over the slot, whatever drew it. Anything it
   // does not know counts as covered, and so does no answer.
@@ -224,6 +255,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     cancelAnimationFrame(looking);
     clearTimeout(entering);
     clearTimeout(returning);
+    askForPlaceToType();
     stopCommands?.();
     stopSaying();
     seen.disconnect();
