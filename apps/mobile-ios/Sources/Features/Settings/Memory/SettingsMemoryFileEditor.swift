@@ -191,7 +191,7 @@ struct SettingsMemoryFileEditorSheet: View {
                     .disabled(!model.canSave)
             }
         }
-        .interactiveDismissDisabled(model.hasEdits || model.isSaving)
+        .goatKeepsUnsavedText(model.hasEdits, isBusy: model.isSaving, asksToDiscard: $model.confirmsDiscard) { model.discard() }
         .task { await model.load() }
         .onChange(of: model.isFinished) { _, finished in if finished { onFinish() } }
         .alert(pair("Save a much shorter file?", "훨씬 짧은 파일로 저장할까요?"), isPresented: $model.confirmsShrink) {
@@ -199,12 +199,6 @@ struct SettingsMemoryFileEditorSheet: View {
             Button(pair("Save anyway", "그대로 저장"), role: .destructive) { Task { await model.save(allowShrink: true) } }
         } message: {
             Text(pair("This save removes more than half of the file.", "이 저장은 파일의 절반 이상을 지웁니다."))
-        }
-        .alert(pair("Discard changes?", "변경 사항을 버릴까요?"), isPresented: $model.confirmsDiscard) {
-            Button(pair("Keep editing", "계속 편집"), role: .cancel) {}
-            Button(pair("Discard changes", "변경 사항 버리기"), role: .destructive) { model.discard() }
-        } message: {
-            Text(pair("Your unsaved changes will be lost.", "저장하지 않은 변경 사항이 사라집니다."))
         }
     }
 

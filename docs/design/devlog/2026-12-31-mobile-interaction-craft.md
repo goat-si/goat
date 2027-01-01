@@ -363,8 +363,7 @@ On `goat2` at `bccea66027f`. This was the last P0 of the expanded audit.
 - A difference that stays: when a form finishes its save while the question is open, iOS then opens the link. Android drops it. Shared content opens on both.
 - Review of `4ac64ba16d` blocked it: the report sheet on Android and the commit and terminal forms on iOS still did not say that they were sending.
   After this every caller of both helpers was read. The ones without `isBusy` save at once.
-- Open, P0, next pull request: these forms ask before they close with a question of their own, so a link does not wait for it. iOS: both memory editors,
-  the artifact text, the board plan and the scheduled task. Android: the board plan and the scheduled task.
+- Forms with a question of their own were left for the next change, below.
 - Audit notes on `793a1d1e9ce`: the saved issue comment on Android has its issue as a key, `UnsentText.send` on iOS refuses a second send by itself, and
   the reply button on iOS shows that a reply is being sent from another page.
 - Observed on the iOS simulator, paired to a seeded Dev host, with a thread link over the New bot form: the question appears and the name stays, Keep
@@ -373,3 +372,32 @@ On `goat2` at `bccea66027f`. This was the last P0 of the expanded audit.
 - Tests: Android 4,573 unit (22 skipped) and 557 Compose, iOS 3,851 XCTest (13 skipped) and 440 Swift Testing, no failures. The four Compose tests that
   failed before pass since Batch #23.
 - NOT RUN: an Android emulator or device (this Mac has no NDK for the Rust library), a real share from another app and a live call on iOS.
+
+## Forms with a question of their own
+
+Stacked on `8a389ed91c`. These forms asked before they closed with a dialog of their own, so a link did not wait for it and their text was lost.
+
+- **iOS:** the memory file editor, the older memory editor, the artifact text, the board plan and the scheduled task use `goatKeepsUnsavedText` now.
+- **Android:** the board plan and the scheduled task use `rememberDiscardGuard`. The artifact text keeps its draft between visits, so it did not need it.
+- The old dialogs are deleted with their texts. The board plan and the artifact text now show the same words as every other form.
+- **Android notes** use `rememberDiscardGuard` too. Words are saved 1.5 s after the last key, and a link that came sooner lost them. Found in review.
+- Not changed, because they keep the words by themselves: notes on iOS, which save them before the page goes, and the file editor on iOS.
+- **iOS, scheduled task:** the list of conversations opens as a menu, like the two pickers beside it. It was a page of its own, so the task was off
+  screen and not registered while it was open, and a link did not ask. Found in review.
+- Known limit (Android): turning the phone while the question of a note is open closes the question and drops the link. The words stay.
+- Design audit of `8bfded8a92`, two P1 and one P2, all fixed:
+  - Android notes stay while they are saving, whatever the answer is. A link cancelled the write. When it had already reached the computer, it would
+    be sent again and conflict with the same words.
+  - iOS scheduled task: the notice about saving and the question share one value. Each one clears only its own now.
+  - Android scheduled task: one dialog at a time.
+- **iOS, every form:** when another alert takes the place of the question, the link is dropped. Found on the simulator. A save failed while the question
+  was open, and leaving the form later with Back and Discard opened the thread of the old link.
+- Observed on the iOS simulator, paired to a seeded Dev host that was paused to keep a save running: a link over the notice about saving asks, and after
+  the save fails, Back and Discard go back to Settings. A link over the open list of conversations asks. Discard opens the thread.
+- Known limit (Android): a note that is saving asks even when its words are already stored on the phone, and drops the link.
+- Tests, Android: 4,575 unit (22 skipped) and 557 Compose, no failures. `A8NotesRestoreTest` runs in `contactSheetPreviewDebug`, not in those two, and
+  passes. The tests of the saving note and of the one dialog fail without
+  their changes.
+- Tests, iOS: 3,851 XCTest (13 skipped) and 440 Swift Testing, no failures, without the tests in `rust-list-tests.txt` and
+  `Build26NewTaskListInboxTests`, which hangs on this Mac.
+- NOT RUN: the tests that need the Rust library, and an Android emulator or device (this Mac has no NDK for that library).

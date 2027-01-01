@@ -115,7 +115,13 @@ final class Build26InAppLinksTests: XCTestCase {
         XCTAssertTrue(form.hasUnsavedText)
         form.isBusy = false
         XCTAssertTrue(navigator.openFromOutside(.detail(route)))
+        form.questionChanged(isOpen: true)
+        form.questionChanged(isOpen: false)
+        XCTAssertNil(form.link, "another alert took the place of the question, so the link does not open later")
+        XCTAssertTrue(navigator.openFromOutside(.detail(route)))
+        form.questionChanged(isOpen: true)
         form.discard { XCTAssertTrue(navigator.path.isEmpty) }
+        form.questionChanged(isOpen: false)
         XCTAssertFalse(form.hasUnsavedText, "not asked again while it closes")
         navigator.release(form)
         form.link?()

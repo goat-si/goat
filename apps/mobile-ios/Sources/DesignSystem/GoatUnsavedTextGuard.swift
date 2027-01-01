@@ -57,9 +57,16 @@ final class GoatUnsavedForm {
     var ask: () -> Void = {}
     /// Opens the link that waits. It runs when the form is gone, discarded or saved.
     var link: (() -> Void)?
+    private var isDiscarding = false
+
+    /// Another alert can take the place of the question. A link nobody answered for does not open later.
+    func questionChanged(isOpen: Bool) {
+        if isOpen { isDiscarding = false } else if !isDiscarding { link = nil }
+    }
 
     func discard(_ close: () -> Void) {
         guard !isBusy else { return link = nil }
+        isDiscarding = true
         // The form is still on screen while it closes.
         hasUnsavedText = false
         close()
@@ -85,6 +92,7 @@ private struct GoatUnsavedTextKeeper: ViewModifier {
                 Text(GoatL10n.sourceText("Your unsaved changes will be lost."))
             }
             .onChange(of: hasUnsavedText, initial: true) { _, unsaved in form.hasUnsavedText = unsaved }
+            .onChange(of: asksToDiscard) { _, asks in form.questionChanged(isOpen: asks) }
             .onChange(of: isBusy, initial: true) { _, busy in form.isBusy = busy }
             .onAppear {
                 form.ask = { asksToDiscard = true }

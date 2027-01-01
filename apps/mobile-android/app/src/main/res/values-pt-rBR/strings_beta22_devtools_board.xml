@@ -24,10 +24,6 @@
     <string name="b22_plan_changed_elsewhere">Alterado em outro lugar para “%1$s”.</string>
     <string name="b22_plan_removed_elsewhere">Removido em outro lugar.</string>
     <string name="b22_plan_removed_here_changed_elsewhere">Você removeu este item, mas ele mudou em outro lugar.</string>
-    <string name="b22_plan_discard_title">Descartar as alterações?</string>
-    <string name="b22_plan_discard_body">O plano fica como estava.</string>
-    <string name="b22_plan_discard">Descartar</string>
-    <string name="b22_plan_keep_editing">Continuar editando</string>
     <string name="b22_diff_more_below">Mostrar %1$d linhas após a alteração acima</string>
     <string name="b22_diff_more_above">Mostrar %1$d linhas antes da alteração abaixo</string>
     <string name="b22_files_actions">Ações do arquivo</string>

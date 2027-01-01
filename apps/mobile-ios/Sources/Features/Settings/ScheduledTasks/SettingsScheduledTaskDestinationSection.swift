@@ -34,9 +34,6 @@ struct SettingsScheduledTaskDestinationSection: View {
                         Text(conversation.title).lineLimit(1).tag(String?.some(conversation.id))
                     }
                 }
-                #if os(iOS)
-                .pickerStyle(.navigationLink)
-                #endif
             }
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
