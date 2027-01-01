@@ -184,3 +184,6 @@ data class SettingsSuiteUiState(
         mutating = isMutating,
     )
 }
+
+internal fun SettingsSuiteUiState.withoutMemoryHistory() =
+    copy(memoryV2HistoryRuns = emptyList(), memoryV2HistoryLoading = false, memoryV2HistoryLoaded = false)

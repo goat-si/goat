@@ -597,10 +597,7 @@ class SettingsSuiteViewModel(
                 memoryV2SearchHits = emptyList(),
                 memoryV2Searching = false,
                 memoryV2SearchedQuery = null,
-                memoryV2HistoryRuns = emptyList(),
-                memoryV2HistoryLoading = false,
-                memoryV2HistoryLoaded = false,
-            )
+            ).withoutMemoryHistory()
         }
     }
 
@@ -612,11 +609,7 @@ class SettingsSuiteViewModel(
         if (filter == state.value.memoryV2HistoryFilter) return
         // An answer that is still on its way belongs to the filter before.
         ++memoryHistoryGeneration
-        state.update {
-            it.copy(
-                memoryV2HistoryFilter = filter, memoryV2HistoryRuns = emptyList(), memoryV2HistoryLoading = false, memoryV2HistoryLoaded = false,
-            )
-        }
+        state.update { it.copy(memoryV2HistoryFilter = filter).withoutMemoryHistory() }
     }
 
     fun loadMemoryFiles(environmentId: String) {
