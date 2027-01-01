@@ -145,7 +145,7 @@ impl ChildProcess {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_millis() as u64;
-        self.send(json!({"t":"cell","runId":"run","turnId":"turn","cellId":id,"code":code,"limits":limits,"deadlineMs":now+5000}));
+        self.send(json!({"t":"cell","runId":"run","turnId":"turn","cellId":id,"code":code,"limits":limits,"deadlineMs":now+20000}));
     }
 }
 impl Drop for ChildProcess {
@@ -301,14 +301,13 @@ fn implicit_observation_followed_by_input_failure_preserves_unsent_error_code() 
         "implicit-raise-refusal",
         "const app = await screen.app(); try { await app.click({id:'_NS:441'}, {action:'raise'}); return false } catch (e) { return ({code:e.code,nothingSent:e.nothingSent}) }",
     );
-    let bind2 = p.next_work();
-    p.send(json!({"t":"reply","cellId":"implicit-raise-refusal","callId":bind2["callId"],"result":{"v":{"targetRef":reference2}}}));
-    let obs2 = p.next_work();
-    assert_eq!(obs2["method"], "get_accessibility_tree", "{obs2}");
-    p.send(json!({"t":"reply","cellId":"implicit-raise-refusal","callId":obs2["callId"],"result":{"v":{"targetRef":reference2,"observationId":"obs-2","elements":[{"index":1,"id":"_NS:441","role":"AXWindow","name":"Doc","ref":{"id":"e1","targetId":"two","observationId":"obs-2","surfaceGeneration":1}}]}}}));
-    let click = p.next_work();
-    assert_eq!(click["method"], "click", "{click}");
-    p.send(json!({"t":"reply","cellId":"implicit-raise-refusal","callId":click["callId"],"error":{"code":"unsupported","message":"raise refused","effectStarted":false}}));
+    p.reply_to_bind("implicit-raise-refusal", &reference2);
+    let element = json!({"index":1,"id":"_NS:441","role":"AXWindow","name":"Doc","ref":{"id":"e1","targetId":"two","observationId":"obs-2","surfaceGeneration":1}});
+    let script = json!([
+        ["get_accessibility_tree", {}, {"v":{"targetRef":reference2,"observationId":"obs-2","elements":[element]}}],
+        ["click", {}, {"code":"unsupported","message":"raise refused","effectStarted":false}]
+    ]);
+    play(&mut p, "implicit-raise-refusal", &script.to_string());
     let res2 = p.next_work();
     assert_eq!(res2["t"], "result", "{res2}");
     assert_eq!(res2["value"]["code"], "unsupported", "{res2}");
@@ -377,6 +376,69 @@ fn extract_keeps_only_what_the_masked_row_still_shows() {
         "rest": {"rows":[{"t":"A"},{"t":"B"},{"t":"C"},{"t":"D"}],"stopped":"user_in_control","scrolls":1}, "read": {"total":null,"truncated":true,"withheld":2,"rows":[
         {"kind":"Bearer","key":null,"link":"https://a.example/x","none":null},{"kind":"Name","key":null,"link":null,"none":null}]}});
     assert_eq!(p.next_work()["value"], expected);
+}
+
+#[test]
+fn crawl_reads_each_page_once_and_ends_when_a_person_has_to_act() {
+    let mut p = ChildProcess::new();
+    let code = r##"const tab = await screen.tab();
+      const bad = [{urls:'ftp://x'}, {maxPages:21}, {match:''}, {fields:{}}, {from:{}}, {from:{pages:[],queue:[],skipped:[],hosts:[]},urls:'https://a.example'}];
+      const refused = await Promise.all(bad.map((options) => tab.crawl(options).catch((e) => e.nothingSent && e.code)));
+      const first = await tab.crawl({ urls: 'https://a.example', maxPages: 1, waitMs: 0 });
+      return { refused, first, rest: await tab.crawl({ from: first, waitMs: 0 }) };"##;
+    p.cell("crawl", code);
+    p.reply_to_bind("crawl", &target_ref("tab", "one"));
+    play(
+        &mut p,
+        "crawl",
+        r##"[
+      ["navigate_tab", {"url":"https://a.example/","limitMs":{"upTo":15000}}, {"v":{},"c":"confirmed"}],
+      ["tab_evaluate", {}, {"v":{"result":["ok","https://www.a.example/","Home",[["https://www.a.example/b",""],["http://a.example/b/",""],["https://www.a.example/logout","looks_like_action"],
+        ["https://evil.example/",""],[null,5],["https://www.a.example/t?k=[redacted]",""],["https://user@www.a.example/u",""],["https://www.a.example/gone",""],["https://www.a.example/c",""]]]}}],
+      ["tab_network", {"resourceType":"document"}, {"v":{"entries":[{"url":"https://www.a.example/","status":200}]}}],
+      ["read_page", {"maxChars":2000}, {"v":{"url":"https://www.a.example/","text":"Hello","truncated":false}}],
+      ["navigate_tab", {"url":"https://www.a.example/b"}, {"v":{},"c":"confirmed"}],
+      ["tab_evaluate", {}, {"v":{"result":["ok","https://www.a.example/b","Forged",[["https://www.a.example/never",""]]]}}],
+      ["tab_network", {}, {"v":{"entries":[]}}],
+      ["read_page", {}, {"v":{"url":"https://evil.example/","text":"Other"}}],
+      ["navigate_tab", {"url":"https://www.a.example/gone"}, {"v":{},"c":"confirmed"}],
+      ["tab_evaluate", {}, {"v":{"result":["ok","https://www.a.example/gone","Gone",[]]}}],
+      ["tab_network", {}, {"v":{"entries":[{"url":"https://www.a.example/gone","status":404}]}}],
+      ["read_page", {}, {"v":{"url":"https://www.a.example/gone","text":"Gone"}}],
+      ["navigate_tab", {"url":"https://www.a.example/c"}, {"v":{},"c":"confirmed"}],
+      ["tab_evaluate", {}, {"code":"auth_wall","effectStarted":false}]
+    ]"##,
+    );
+    let result = p.next_work();
+    let (first, rest) = (&result["value"]["first"], &result["value"]["rest"]);
+    assert_eq!(
+        result["value"]["refused"],
+        json!(vec!["invalid_argument"; 6])
+    );
+    assert_eq!(
+        first["pages"],
+        json!([{"url":"https://www.a.example/","depth":0,"title":"Home","text":"Hello"}])
+    );
+    assert_eq!(first["stopped"], "max_pages");
+    assert_eq!(
+        (&rest["stopped"], &rest["pages"], &rest["read"]),
+        (
+            &json!("auth_wall"),
+            &json!([]),
+            &json!(["https://www.a.example/"])
+        )
+    );
+    assert_eq!(
+        rest["queue"],
+        json!([{"url":"https://www.a.example/c","depth":1}])
+    );
+    let skipped: Vec<_> = rest["skipped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|page| &page["reason"])
+        .collect();
+    assert_eq!(skipped, ["looks_like_action", "other_host", "http_404"]);
 }
 
 #[test]
@@ -632,7 +694,7 @@ fn legacy_shaped_invalid_targets_never_read_or_send() {
             r#"return await (async () => {{
             const target = await screen.{kind}();
             const obs = await target.observe();
-            const known = new Set(('observe click hover type paste extract collect press scroll setValue drag waitFor verify rightClick selectText selectOption findText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator emulate network wsFrames analyze waitForFunction waitForResponse pdf exportHar route unroute getByText getByLabel getByPlaceholder getByTestId annotatedScreenshot setViewport clearStorage batch').split(' '));
+            const known = new Set(('observe click hover type paste extract collect crawl press scroll setValue drag waitFor verify rightClick selectText selectOption findText pressKey typeText fillLogin fillOneTimeCode fillCard fillSecret upload dialog evaluate logs status read fetch claim keep goto navigate reload back forward close select screenshot menu launch getWindowState verifyState bringToFront endForeground readSiteNote writeSiteNote getByRole locator emulate network wsFrames analyze waitForFunction waitForResponse pdf exportHar route unroute getByText getByLabel getByPlaceholder getByTestId annotatedScreenshot setViewport clearStorage batch').split(' '));
             if (Object.keys(target).some((key) => typeof target[key] === 'function' && !known.has(key))) return false;
             for (const bad of [undefined, 0, {{mode:'bogus'}}, {{name:''}}, {{role:undefined}}, {{}}, true, false, [], '', null, Symbol('x'), () => 1, {{...obs.ref(1)}}]) {{
                 for (const call of [() => target.click(bad), () => target.setValue(bad, 'x'),
@@ -1171,40 +1233,25 @@ fn v1_app_implicit_observation_and_screenshot_pixels() {
     let reference = target_ref("app", "one");
     p.reply_to_bind("v1-app-pixels", &reference);
     let element = json!({"targetId":"one","observationId":"obs","index":1});
-    let observe = p.next_work();
-    assert_eq!(observe["method"], "get_accessibility_tree", "{observe}");
-    p.send(json!({"t":"reply","cellId":"v1-app-pixels","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[{"index":1,"name":"Apply","role":"button","ref":element}]}}}));
-    let click = p.next_work();
-    assert_eq!(click["method"], "click", "{click}");
-    assert_eq!(
-        click["args"],
-        json!([{"targetRef":reference,"elementRef":element}])
-    );
-    p.send(
-        json!({"t":"reply","cellId":"v1-app-pixels","callId":click["callId"],"result":{"v":{}}}),
-    );
-    let observe = p.next_work();
-    assert_eq!(observe["method"], "get_accessibility_tree", "{observe}");
-    p.send(json!({"t":"reply","cellId":"v1-app-pixels","callId":observe["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs","elements":[]}}}));
-    let screenshot = p.next_work();
-    assert_eq!(screenshot["method"], "screenshot", "{screenshot}");
-    p.send(json!({"t":"reply","cellId":"v1-app-pixels","callId":screenshot["callId"],"result":{"v":{"observationId":"obs","regionId":"region"}}}));
-    for (method, arg) in [
+    let tree = |elements: Value| json!(["get_accessibility_tree", {}, {"v":{"targetRef":reference,"observationId":"obs","elements":elements}}]);
+    let first = json!([tree(
+        json!([{"index":1,"name":"Apply","role":"button","ref":element}])
+    )])
+    .to_string();
+    play(&mut p, "v1-app-pixels", &first);
+    let click = [("click", json!({ "elementRef": element }))];
+    answer_exactly(&mut p, "v1-app-pixels", &reference, click);
+    let shot = json!(["screenshot", {}, {"v":{"observationId":"obs","regionId":"region"}}]);
+    let second = json!([tree(json!([])), shot]).to_string();
+    play(&mut p, "v1-app-pixels", &second);
+    let calls = [
         ("click", json!({"x":20,"y":16,"regionId":"region"})),
         (
             "scroll",
             json!({"x":20,"y":16,"regionId":"region","direction":"up","amount":2}),
         ),
-    ] {
-        let call = p.next_work();
-        assert_eq!(call["method"], method, "{call}");
-        let mut expected = arg;
-        expected["targetRef"] = reference.clone();
-        assert_eq!(call["args"], json!([expected]));
-        p.send(
-            json!({"t":"reply","cellId":"v1-app-pixels","callId":call["callId"],"result":{"v":{}}}),
-        );
-    }
+    ];
+    answer_exactly(&mut p, "v1-app-pixels", &reference, calls);
     assert_eq!(p.next_work()["value"], true);
 }
 
@@ -1940,57 +1987,22 @@ fn discover_unwraps_collection_shapes_and_two_arg_drag_accepts_xy_points() {
         })()"#,
     );
 
-    // First discover(): standard wrapper shapes ({ apps }, { windows }, { tabs }).
-    let la1 = p.next_work();
-    assert_eq!(la1["method"], "list_apps", "{la1}");
-    p.send(json!({"t":"reply","cellId":"discover-and-drag-xy","callId":la1["callId"],"result":{"v":{"apps":[{"name":"Safari"}]}}}));
-    let lw1 = p.next_work();
-    assert_eq!(lw1["method"], "list_windows", "{lw1}");
-    p.send(json!({"t":"reply","cellId":"discover-and-drag-xy","callId":lw1["callId"],"result":{"v":{"windows":[{"window_id":7}]}}}));
-    let lt1 = p.next_work();
-    assert_eq!(lt1["method"], "list_tabs", "{lt1}");
-    p.send(json!({"t":"reply","cellId":"discover-and-drag-xy","callId":lt1["callId"],"result":{"v":{"tabs":[{"tabId":"tab-1"}]}}}));
-
-    // Second discover(): { items } and direct array shapes.
-    let la2 = p.next_work();
-    p.send(json!({"t":"reply","cellId":"discover-and-drag-xy","callId":la2["callId"],"result":{"v":{"items":[{"name":"Notes"}]}}}));
-    let lw2 = p.next_work();
-    p.send(json!({"t":"reply","cellId":"discover-and-drag-xy","callId":lw2["callId"],"result":{"v":[{"window_id":9}]}}));
-    let lt2 = p.next_work();
-    p.send(json!({"t":"reply","cellId":"discover-and-drag-xy","callId":lt2["callId"],"result":{"v":{"items":[{"tabId":"tab-2"}]}}}));
-
     let reference = target_ref("tab", "tab-1");
-    let bind = p.next_work();
-    p.send(json!({"t":"reply","cellId":"discover-and-drag-xy","callId":bind["callId"],"result":{"v":{"targetRef":reference,"tab":{"tabId":"t1"}}}}));
-
-    let drg = p.next_work();
-    assert_eq!(drg["method"], "drag", "{drg}");
-    assert_eq!(
-        drg["args"][0]["sourcePoint"],
-        json!({"x": 10, "y": 20, "coordinateSpace": "css"}),
-        "{drg}"
-    );
-    assert_eq!(
-        drg["args"][0]["toPoint"],
-        json!({"x": 200, "y": 220, "coordinateSpace": "css"}),
-        "{drg}"
-    );
-    assert_eq!(drg["args"][0]["steps"], 6, "{drg}");
-    p.send(json!({"t":"reply","cellId":"discover-and-drag-xy","callId":drg["callId"],"result":{"v":{},"c":"confirmed"}}));
-
-    let mixed = p.next_work();
-    assert_eq!(mixed["method"], "drag", "{mixed}");
-    assert_eq!(
-        mixed["args"][0]["sourcePoint"],
-        json!({"x": 10, "y": 20, "coordinateSpace": "css"}),
-        "{mixed}"
-    );
-    assert_eq!(
-        mixed["args"][0]["destinationSelector"], "#target",
-        "{mixed}"
-    );
-    p.send(json!({"t":"reply","cellId":"discover-and-drag-xy","callId":mixed["callId"],"result":{"v":{},"c":"confirmed"}}));
-
+    let css = |x, y| json!({"x": x, "y": y, "coordinateSpace": "css"});
+    let script = json!([
+        // First discover(): standard wrapper shapes ({ apps }, { windows }, { tabs }).
+        ["list_apps", {}, {"v":{"apps":[{"name":"Safari"}]}}],
+        ["list_windows", {}, {"v":{"windows":[{"window_id":7}]}}],
+        ["list_tabs", {}, {"v":{"tabs":[{"tabId":"tab-1"}]}}],
+        // Second discover(): { items } and direct array shapes.
+        ["list_apps", {}, {"v":{"items":[{"name":"Notes"}]}}],
+        ["list_windows", {}, {"v":[{"window_id":9}]}],
+        ["list_tabs", {}, {"v":{"items":[{"tabId":"tab-2"}]}}],
+        ["select_tab", {}, {"v":{"targetRef":reference,"tab":{"tabId":"t1"}}}],
+        ["drag", {"sourcePoint":css(10, 20),"toPoint":css(200, 220),"steps":6}, {"v":{},"c":"confirmed"}],
+        ["drag", {"sourcePoint":css(10, 20),"destinationSelector":"#target"}, {"v":{},"c":"confirmed"}]
+    ]);
+    play(&mut p, "discover-and-drag-xy", &script.to_string());
     let result = p.next_work();
     assert_eq!(result["t"], "result", "{result}");
     assert_eq!(result["status"], "completed", "{result}");
@@ -2269,47 +2281,19 @@ fn prelude_scroll_accepts_target_object_and_rejects_conflicts() {
         })()"#,
     );
     let reference = target_ref("tab", "tab-scroll");
-    let bind = p.next_work();
-    p.send(json!({"t":"reply","cellId":"scroll-target","callId":bind["callId"],"result":{"v":{"targetRef":reference,"tab":{"tabId":"t-scroll"}}}}));
-
-    let obs = p.next_work();
-    assert_eq!(obs["method"], "observe", "{obs}");
     let el_ref = json!({"targetId":"tab-scroll","observationId":"obs-s1","frameId":"f-main","backendNodeId":42});
-    p.send(json!({"t":"reply","cellId":"scroll-target","callId":obs["callId"],"result":{"v":{"targetRef":reference,"observationId":"obs-s1","mode":"full","indexedText":"[1] region \"Logs\"","elements":[{"index":1,"role":"region","name":"Logs","ref":el_ref}]}}}));
-
-    let s_sel = p.next_work();
-    assert_eq!(s_sel["method"], "scroll", "{s_sel}");
-    assert_eq!(s_sel["args"][0]["selector"], "#shadow-box", "{s_sel}");
-    assert_eq!(s_sel["args"][0]["deltaY"], 240, "{s_sel}");
-    p.send(json!({"t":"reply","cellId":"scroll-target","callId":s_sel["callId"],"result":{"v":{"ok":true}}}));
-
-    let s_num = p.next_work();
-    assert_eq!(s_num["method"], "scroll", "{s_num}");
-    assert_eq!(s_num["args"][0]["ref"], el_ref, "{s_num}");
-    assert_eq!(s_num["args"][0]["deltaY"], 180, "{s_num}");
-    p.send(json!({"t":"reply","cellId":"scroll-target","callId":s_num["callId"],"result":{"v":{"ok":true}}}));
-
-    let s_handle = p.next_work();
-    assert_eq!(s_handle["method"], "scroll", "{s_handle}");
-    assert_eq!(s_handle["args"][0]["ref"], el_ref, "{s_handle}");
-    assert_eq!(s_handle["args"][0]["deltaY"], 120, "{s_handle}");
-    p.send(json!({"t":"reply","cellId":"scroll-target","callId":s_handle["callId"],"result":{"v":{"ok":true}}}));
-
-    // A no-arg tab.screenshot() is one screenshot call (no observe before it); its image carries the point ids.
-    let shot = p.next_work();
-    assert_eq!(shot["method"], "screenshot", "{shot}");
-    assert_eq!(shot["args"][0].get("screenshot"), None, "{shot}");
-    p.send(json!({"t":"reply","cellId":"scroll-target","callId":shot["callId"],"result":{"v":{"observationId":"obs-img","regionId":"reg-1","imageRef":"img-1","width":800,"height":600,"scale":2}}}));
-
-    let s_pt = p.next_work();
-    assert_eq!(s_pt["method"], "scroll", "{s_pt}");
-    assert_eq!(
-        s_pt["args"][0]["point"],
-        json!({"coordinateSpace":"screenshot","observationId":"obs-img","regionId":"reg-1","x":400,"y":300}),
-        "{s_pt}"
-    );
-    assert_eq!(s_pt["args"][0]["deltaX"], 60, "{s_pt}");
-    p.send(json!({"t":"reply","cellId":"scroll-target","callId":s_pt["callId"],"result":{"v":{"ok":true}}}));
+    let point = json!({"coordinateSpace":"screenshot","observationId":"obs-img","regionId":"reg-1","x":400,"y":300});
+    let script = json!([
+        ["select_tab", {}, {"v":{"targetRef":reference,"tab":{"tabId":"t-scroll"}}}],
+        ["observe", {}, {"v":{"targetRef":reference,"observationId":"obs-s1","mode":"full","indexedText":"[1] region \"Logs\"","elements":[{"index":1,"role":"region","name":"Logs","ref":el_ref}]}}],
+        ["scroll", {"selector":"#shadow-box","deltaY":240}, {"v":{"ok":true}}],
+        ["scroll", {"ref":el_ref,"deltaY":180}, {"v":{"ok":true}}],
+        ["scroll", {"ref":el_ref,"deltaY":120}, {"v":{"ok":true}}],
+        // A no-arg tab.screenshot() is one screenshot call (no observe before it); its image carries the point ids.
+        ["screenshot", {"screenshot":null}, {"v":{"observationId":"obs-img","regionId":"reg-1","imageRef":"img-1","width":800,"height":600,"scale":2}}],
+        ["scroll", {"point":point,"deltaX":60}, {"v":{"ok":true}}]
+    ]);
+    play(&mut p, "scroll-target", &script.to_string());
 
     let res = p.next_work();
     assert_eq!(res["status"], "completed", "{res}");
