@@ -464,20 +464,47 @@ async fn an_uncertain_failure_replays_as_unknown_in_memory_too() {
 }
 
 #[tokio::test]
-async fn unknown_control_run_keeps_only_the_argument_digest() {
+async fn unknown_sensitive_keyed_call_keeps_only_the_argument_digest() {
+    let breaker = circuit_breaker::McpCircuitBreaker::default();
+    let fail = || Some(SurfaceResult::err(ErrorCode::Internal, "append_failed", "Interrupted", false));
+    let settings = |id, secret, flag| {
+        json!({"clientRequestId": id, "patch": {"sourceControlCustomInstructions": secret, "promptSuggestions": flag}})
+    };
+    let fetch = |id, body| {
+        json!({"clientRequestId": id, "secret": "SHOP_KEY", "url": "https://api.example.com/pay",
+            "method": "POST", "headers": {"Authorization": "Bearer {{secret}}"}, "body": body})
+    };
+
     let host = Arc::new(Fake::default());
     let service = Service::for_test(host.clone());
-    *host.create_result.lock().unwrap() = Some(SurfaceResult::err(ErrorCode::Internal, "append_failed", "Interrupted", false));
-    let breaker = circuit_breaker::McpCircuitBreaker::default();
-    for (value, reason) in [(true, "append_failed"), (true, "outcome_unknown"), (false, "idempotency_mismatch")] {
-        let args = json!({"clientRequestId":"k","plan":{"schema":1,"maxParallel":1,"steps":[
-            {"id":"opaque-ink","action":{"type":"update_setting","key":"finalConfirm","value":value}}
-        ]}});
-        let result = service.call(&breaker, host.grant("good").unwrap(), "control.run", args).await;
-        assert!(matches!(&result, SurfaceResult::Error { error } if error.reason == reason), "{result:?}");
+    for (path, key, secret, a, b) in [
+        ("environment.settings_update", "k-s", "opaque-ink-settings", settings("k-s", "opaque-ink-settings", true), settings("k-s", "opaque-ink-settings", false)),
+        ("secret.fetch", "k-f", "opaque-ink-fetch", fetch("k-f", "opaque-ink-fetch"), fetch("k-f", "opaque-ink-fetch-other")),
+    ] {
+        *host.create_result.lock().unwrap() = fail();
+        for (args, reason) in [(a.clone(), "append_failed"), (a, "outcome_unknown"), (b, "idempotency_mismatch")] {
+            let r = service.call(&breaker, host.grant("good").unwrap(), path, args).await;
+            assert!(matches!(&r, SurfaceResult::Error { error } if error.reason == reason), "{path}: {r:?}");
+        }
+        let map = service.reservations.lock().await;
+        let stored = &map.get(&keys::key_for("good", path, key)).expect("kept").0;
+        assert!(stored.is_string() && !stored.to_string().contains(secret), "{path}: {stored}");
     }
-    let reservations = service.reservations.lock().await;
-    assert!(!reservations.values().next().unwrap().0.to_string().contains("opaque-ink"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let durable = Arc::new(Fake { dir: Some(dir.path().to_path_buf()), ..Fake::default() });
+    let service = Service::for_test(durable.clone());
+    let secret = "opaque-ink-durable-secret";
+    let (a, b) = (settings("k-d", secret, true), settings("k-d", secret, false));
+    *durable.create_result.lock().unwrap() = fail();
+    for (args, reason) in [(a.clone(), "append_failed"), (a, "outcome_unknown"), (b, "idempotency_mismatch")] {
+        let r = service.call(&breaker, durable.grant("good").unwrap(), "environment.settings_update", args).await;
+        assert!(matches!(&r, SurfaceResult::Error { error } if error.reason == reason), "{r:?}");
+    }
+    assert!(service.reservations.lock().await.is_empty());
+    drop((service, durable));
+    let db = std::fs::read(dir.path().join("mcp-keys").join("mcp-keys.sqlite")).unwrap();
+    assert!(!db.windows(secret.len()).any(|w| w == secret.as_bytes()), "raw secret in mcp-keys.sqlite");
 }
 
 fn fetch_call(id: &str) -> Value {

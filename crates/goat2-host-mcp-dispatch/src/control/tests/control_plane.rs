@@ -912,5 +912,66 @@ async fn mcp_secret_references_never_leak_in_plans_receipts_or_readback() {
             "expected clean persisted McpSecretSlot metadata and masked corrupt slot in {label}: {text}"
         );
     }
+
+    // In-flight Unknown (held on command_lock) and Failed control.run receipts must never persist raw secrets.
+    let held = host.command_lock().lock("test").await;
+    let unknown_step = set(
+        "mcp-unknown",
+        "mcpServers",
+        json!({"inflight": {
+            "transport": "http",
+            "url": "https://inflight.example/token/INFLIGHT_SECRET_42",
+            "headers": {"Authorization": {"kind": "value", "value": "Bearer INFLIGHT_BEARER_99"}}
+        }}),
+    );
+    let pending = tokio::spawn({
+        let (host, caller) = (host.clone(), caller.clone());
+        async move { run(&host, &caller, run_args(&[unknown_step], "unknown-mcp")).await }
+    });
+    let receipts_file = dir.path().join("control-runs.json");
+    let wait_unknown = async {
+        while !std::fs::read_to_string(&receipts_file)
+            .is_ok_and(|text| text.contains("\"state\":\"unknown\""))
+        {
+            // discipline-allow: test-fixed-sleep bounded poll (20 s below) until the in-flight unknown receipt is persisted
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), wait_unknown)
+        .await
+        .unwrap();
+    let saved_unknown = std::fs::read_to_string(&receipts_file).unwrap();
+    assert!(
+        saved_unknown.contains("\"state\":\"unknown\"")
+            && !saved_unknown.contains("INFLIGHT_SECRET_42")
+            && !saved_unknown.contains("INFLIGHT_BEARER_99"),
+        "{saved_unknown}"
+    );
+    drop(held);
+    ok_val(
+        tokio::time::timeout(Duration::from_secs(20), pending)
+            .await
+            .unwrap()
+            .unwrap(),
+    );
+
+    let seed = frame(
+        "seed",
+        json!({"type": "create_secret", "name": "dup-check", "scope": "global", "value": "seed-secret-1"}),
+    );
+    ok_val(run(&host, &caller, run_args(&[seed], "seed-secret")).await);
+    let dup = frame(
+        "dup",
+        json!({"type": "create_secret", "name": "dup-check", "scope": "global", "value": "FAILED_SECRET_42"}),
+    );
+    assert_eq!(
+        err_parts(run(&host, &caller, run_args(&[dup], "dup-fail")).await).1,
+        "already_exists"
+    );
+    let saved_failed = std::fs::read_to_string(&receipts_file).unwrap();
+    assert!(
+        saved_failed.contains("\"state\":\"failed\"") && !saved_failed.contains("FAILED_SECRET_42"),
+        "{saved_failed}"
+    );
     host.shutdown().await;
 }
