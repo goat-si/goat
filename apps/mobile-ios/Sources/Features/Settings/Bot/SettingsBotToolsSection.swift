@@ -172,6 +172,7 @@ struct SettingsBotToolsEditor: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(BotL10n.chatApprovalCancel(locale)) { if next == original { dismiss() } else { asksToDiscard = true } }
+                        .disabled(model.isBusy)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(BotL10n.toolsSave(locale)) {
@@ -184,7 +185,7 @@ struct SettingsBotToolsEditor: View {
                 Button(BotL10n.toolsSave(locale), role: .destructive) { save() }
             }
         }
-        .goatKeepsUnsavedText(next != original, asksToDiscard: $asksToDiscard) { dismiss() }
+        .goatKeepsUnsavedText(next != original, isBusy: model.isBusy, asksToDiscard: $asksToDiscard) { dismiss() }
     }
 
     private func save() {

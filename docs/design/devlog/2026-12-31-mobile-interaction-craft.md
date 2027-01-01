@@ -335,5 +335,41 @@ Stacked on `b65223be92f`. The expanded audit listed this P0 and no pull request 
 - Tests on both platforms cover two open pages, a failed send and the lock. Android also covers a cancelled send, a second
   send at the same time and what is saved, on the box and without a real page. NOT RUN: a
   simulator, an emulator or a device, rotation, and a Korean syllable in progress when the box locks.
-- Open, P0: an app link that opens over a form still closes it without a question (N2). It changes the navigator of both apps and gets its own
-  pull request.
+- Left for the next change: an app link that opens over a form closed it without a question (N2).
+
+## A link over a form with unsaved words (N2), and audit follow-ups
+
+On `goat2` at `bccea66027f`. This was the last P0 of the expanded audit.
+
+- A link that opens a page while a form holds unsaved words now waits, and the form asks its usual question. "Keep editing" drops the link. "Discard
+  changes" closes the form and opens the link once. A form without changes does not ask.
+- **iOS:** every form with `goatKeepsUnsavedText` tells the navigator that it is on screen. `aboveLocalSheets` asks the top one with unsaved words. The
+  link opens when the form is gone, so a form that is saved while the question is open lets it through too.
+- **Android:** `rememberDiscardGuard` does the same through `KeepUnsavedForm`, and `GoatNavigator.open` asks. With two forms open, the one below is asked
+  after the one on top.
+- Content shared into the app asks as well. After "Keep editing" it stays in its inbox and opens when the form is gone. So do the thread button of a live
+  call and, on iOS, the one in the alert about a refused approval.
+- Review of `9e140fee21` by another model blocked it: a share on iOS still replaced a form without a question. Android did the same. Two P2 from it
+  are fixed: on iOS a comment that is being sent ignores "Discard changes", and the link waited on and could open much later. On Android the memory page
+  could open a file the person had decided against.
+- Review of `7d82725384` blocked it again: three iOS forms that stay open while they send or save did not say so, and "Discard changes" left their text
+  without protection. All five forms that can be busy pass `isBusy` now. The other callers always close.
+- Review of `f3aac416bc` approved. One P2 was worse than that and is fixed: on iOS a share that waited for a form was marked as dismissed when the form
+  closed, and never opened. The inbox remembers it now, and asks once. Open, as before: with two iPad windows a share can open in both.
+- The design audit of `550b1136e7` found that only iOS kept a busy form. On Android a link closed a form in the middle of a save, or left it while it was
+  sending without changes. `GoatDiscardGuard` knows `isBusy` now: the form stays, and "Discard" drops the link. All Android forms that save or send pass
+  it, and so do seven more iOS forms. Their Cancel waits for the save as well, except in the commit form, which closes while the commit goes on. A test covers it and fails without the change.
+- On Android the memory page counted as a form even with no file open, so shared content waited until the person left the page. Fixed.
+- A difference that stays: when a form finishes its save while the question is open, iOS then opens the link. Android drops it. Shared content opens on both.
+- Review of `4ac64ba16d` blocked it: the report sheet on Android and the commit and terminal forms on iOS still did not say that they were sending.
+  After this every caller of both helpers was read. The ones without `isBusy` save at once.
+- Open, P0, next pull request: these forms ask before they close with a question of their own, so a link does not wait for it. iOS: both memory editors,
+  the artifact text, the board plan and the scheduled task. Android: the board plan and the scheduled task.
+- Audit notes on `793a1d1e9ce`: the saved issue comment on Android has its issue as a key, `UnsentText.send` on iOS refuses a second send by itself, and
+  the reply button on iOS shows that a reply is being sent from another page.
+- Observed on the iOS simulator, paired to a seeded Dev host, with a thread link over the New bot form: the question appears and the name stays, Keep
+  editing drops the link, a link over the photo picker of the form closes the picker and asks, Discard opens the thread once, and an untouched form does
+  not ask.
+- Tests: Android 4,573 unit (22 skipped) and 557 Compose, iOS 3,851 XCTest (13 skipped) and 440 Swift Testing, no failures. The four Compose tests that
+  failed before pass since Batch #23.
+- NOT RUN: an Android emulator or device (this Mac has no NDK for the Rust library), a real share from another app and a live call on iOS.

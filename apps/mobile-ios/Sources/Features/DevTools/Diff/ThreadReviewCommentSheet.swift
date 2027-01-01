@@ -123,7 +123,7 @@ public struct ThreadReviewCommentSheet: View {
             selection: $selectedDetent
         )
         .presentationDragIndicator(.visible)
-        .goatKeepsUnsavedText(hasUnsavedText || viewModel.isSubmitting, asksToDiscard: $asksToDiscard, onDiscard: { if !viewModel.isSubmitting { dismissSheet() } })
+        .goatKeepsUnsavedText(hasUnsavedText, isBusy: viewModel.isSubmitting, asksToDiscard: $asksToDiscard, onDiscard: dismissSheet)
         .onAppear {
             if target != nil {
                 selectedDetent = .large

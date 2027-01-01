@@ -116,6 +116,7 @@ struct ForgeIssueEditSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(GoatL10n.string(.actionCancel, locale: locale)) { if hasChanges { asksToDiscard = true } else { dismiss() } }
+                        .disabled(viewModel.isSubmitting)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(GoatL10n.string(.actionSave, locale: locale)) { Task { await save() } }
@@ -123,7 +124,7 @@ struct ForgeIssueEditSheet: View {
                 }
             }
         }
-        .goatKeepsUnsavedText(hasChanges, asksToDiscard: $asksToDiscard) { dismiss() }
+        .goatKeepsUnsavedText(hasChanges, isBusy: viewModel.isSubmitting, asksToDiscard: $asksToDiscard) { dismiss() }
         .task { await viewModel.loadEditCandidates() }
     }
 

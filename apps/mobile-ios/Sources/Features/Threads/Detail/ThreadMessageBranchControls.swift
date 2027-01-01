@@ -298,7 +298,7 @@ struct ThreadBranchEditSheetView: View {
             }
         }
         .tint(palette.foreground.color)
-        .goatKeepsUnsavedText(hasChanges || state.isBranchMutating, asksToDiscard: $asksToDiscard) { viewModel.cancelRewindEdit() }
+        .goatKeepsUnsavedText(hasChanges, isBusy: state.isBranchMutating, asksToDiscard: $asksToDiscard) { viewModel.cancelRewindEdit() }
         .modifier(SecretTextWarning(
             scope: viewModel.rewindSecretScope, text: { state.rewindEditedText },
             onHide: { state.rewindEditedText = ComposerSecretScanner.replacingSecrets(in: state.rewindEditedText) { $0.suggestedName } },

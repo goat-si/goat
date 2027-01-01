@@ -132,13 +132,15 @@ internal fun ReportAiOutputSheet(provider: String?, onDismiss: () -> Unit, sende
         phase = if (isReceived) ReportPhase.SENT else ReportPhase.FAILED
     }
     val isWriting = phase != ReportPhase.SENT && phase != ReportPhase.COPYING
-    val form = rememberGoatFormSheet(isDirty = isWriting && details.isNotBlank(), onClose = onDismiss)
+    val isSending = phase == ReportPhase.SENDING
+    val form = rememberGoatFormSheet(isDirty = isWriting && details.isNotBlank(), isBusy = isSending, onClose = onDismiss)
     GoatModalSheet(
         onDismissRequest = onDismiss,
         sheetState = form.state,
         properties = form.properties,
         title = stringResource(if (phase == ReportPhase.COPYING) R.string.b33_report_ready_title else R.string.b28_report_action),
         onClose = form.close,
+        closeEnabled = !isSending,
     ) {
         GoatFormSheetBack(form)
         Column(
@@ -230,7 +232,7 @@ private fun ReportForm(
             onClick = onSend, enabled = canEdit && reason != null && agrees, fullWidth = true,
         )
         if (phase == ReportPhase.FAILED) GoatSecondaryButton(stringResource(R.string.b33_report_by_mail), onClick = onMail, enabled = agrees, fullWidth = true)
-        GoatSecondaryButton(stringResource(R.string.action_cancel), onClick = onCancel, fullWidth = true)
+        GoatSecondaryButton(stringResource(R.string.action_cancel), onClick = onCancel, enabled = canEdit, fullWidth = true)
     }
 }
 
