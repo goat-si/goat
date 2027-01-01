@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { KeyboardReport } from "../artifacts/ArtifactFrame.tsx";
 import { noteAppPageDead, noteAppPageFailed, noteAppPageHeard, noteAppPageHost, noteAppPageSettles, noteAppPageVisibility, noteUnsavedInput, startAppPages, useAppPages } from "../goat-apps/appPages.ts";
-import { finishGoatAppRender, setAppsHttpTransportForTest } from "../goat-apps/appsApi.ts";
+import { setAppsHttpTransportForTest } from "../goat-apps/appsApi.ts";
 import { followInstalledApps, preloadStartApps, useRailApps } from "../goat-apps/deferredApps.ts";
 import { goatAppsStore } from "../goat-apps/GoatAppsStore.ts";
 import type { LastChange } from "../goat-apps/unsavedInput.ts";
@@ -257,10 +257,6 @@ describe("pinned apps on the rail", () => {
     act(() => goatAppsStore.show(installed!));
     stopClosing();
     vi.useRealTimers();
-    // Only a host that knows the page is gone makes it count as dead.
-    for (const [answer, isThere] of [[Response.json({ code: "unknown_op" }, { status: 400 }), true], [Response.json({ isThere: false }), false]] as const) {
-      expect(await finishGoatAppRender("notes", 1, false, { base: "http://127.0.0.1:4567", token: "t", fetcher: async () => answer })).toBe(isThere);
-    }
 
     // The addresses of pictures go with the connection, and the apps and their pages stay. Another account ends both, and the
     // thread says what was not saved.

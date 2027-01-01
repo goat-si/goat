@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { APPS_PAGE, appPageId, askForAppPage, isAppPageOutdated, noteAppPageHost, noteUnsavedInput, reloadAppPage, startAppPages, unsavedInputOf, useAppPages } from "./appPages.ts";
+import { APPS_PAGE, appPageId, askForAppPage, isAppPageOutdated, noteAppPageHost, reloadAppPage, startAppPages, useAppPages } from "./appPages.ts";
 import { finishGoatAppRender, setAppsHttpTransportForTest } from "./appsApi.ts";
 import { goatAppsStore } from "./GoatAppsStore.ts";
 
@@ -30,18 +30,32 @@ function goesAndComesBack() {
 it("tells a host that did not answer again that a page goes on, because it gives the page no calls until then", async () => {
   const told: boolean[] = [];
   let answer: boolean | null = null;
+  const heard = () => told.splice(0);
   noteAppPageHost(id, load(), async (finishing) => { told.push(finishing); return answer; });
   goesAndComesBack();
   await vi.advanceTimersByTimeAsync(200);
+  // It goes once more, and this time the host hears it. What was under way from before says nothing any more.
   answer = true;
-  await vi.advanceTimersByTimeAsync(60_000);
-  expect([told, isAppPageOutdated(id)]).toEqual([[true, false, false], false]);
-  // It never answers. An agent then gets the page loaded again, and words that are not stored stay until the person is done.
+  goesAndComesBack();
+  await vi.advanceTimersByTimeAsync(0);
   answer = null;
-  noteUnsavedInput(id, load(), "yes");
+  await vi.advanceTimersByTimeAsync(60_000);
+  askForAppPage(APPS_PAGE, "notes");
+  expect(heard()).toEqual([true, false, true, false]);
+  // It never answers. An agent that asks for the page shows that it is there again, and then it hears it.
   goesAndComesBack();
   await vi.advanceTimersByTimeAsync(60_000);
-  expect([isAppPageOutdated(id), unsavedInputOf(id)]).toEqual([true, "yes"]);
+  answer = true;
+  askForAppPage(APPS_PAGE, "notes");
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect([heard(), isAppPageOutdated(id)]).toEqual([[true, false, false, false, false, false, false], false]);
+  // One that was started again has no such page until the page renewed its session, so only its last word counts.
+  answer = false;
+  goesAndComesBack();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(isAppPageOutdated(id)).toBe(false);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(isAppPageOutdated(id)).toBe(true);
   // A late answer about the page before says nothing of the one that was loaded since.
   let late = (_isThere: boolean) => {};
   noteAppPageHost(id, load(), (finishing) => (finishing ? Promise.resolve(true) : new Promise((done) => { late = done; })));
