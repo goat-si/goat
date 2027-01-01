@@ -764,19 +764,19 @@ async fn driver_v0792_capabilities_negotiate_and_enforce_boundaries() {
 fn post_087_additive_capabilities_negotiate_fail_closed_and_independently() {
     let props = |keys: &[&str]| keys.iter().map(|k| (*k).to_owned()).collect::<HashSet<_>>();
     let flags = |c: DriverCapabilities| {
-        (
+        [
             c.locked_input,
             c.drag_path,
             c.display_monitors,
             c.smart_punctuation,
             c.text_styles,
-        )
+        ]
+    };
+    let check = |ver, map: &HashMap<_, _>, want| {
+        assert_eq!(flags(DriverCapabilities::negotiate(ver, map)), want);
     };
     let base = full_v0792_advertised_map();
-    assert_eq!(
-        flags(DriverCapabilities::negotiate("0.88.0-goat.1", &base)),
-        (false, false, false, false, false)
-    );
+    check("0.88.0-goat.1", &base, [false; 5]);
 
     let mut all = base.clone();
     for (tool, keys) in [
@@ -791,43 +791,52 @@ fn post_087_additive_capabilities_negotiate_fail_closed_and_independently() {
     ] {
         all.insert(tool.into(), props(keys));
     }
-    assert_eq!(
-        DriverCapabilities::negotiate("0.79.1-goat.9", &all),
-        DriverCapabilities::default()
-    );
-    assert_eq!(
-        flags(DriverCapabilities::negotiate("0.88.0-goat.1", &all)),
-        (true, true, true, true, true)
-    );
+    check("0.79.1-goat.9", &all, [false; 5]);
+    check("0.88.0-goat.1", &all, [true; 5]);
 
     let mut partial = base.clone();
     partial.insert("lock_input".into(), props(&["session"]));
-    assert!(!DriverCapabilities::negotiate("0.88.0-goat.1", &partial).locked_input);
+    check("0.88.0-goat.1", &partial, [false; 5]);
     partial.insert("unlock_input".into(), props(&["session"]));
-    assert!(DriverCapabilities::negotiate("0.88.0-goat.1", &partial).locked_input);
+    check(
+        "0.88.0-goat.1",
+        &partial,
+        [true, false, false, false, false],
+    );
 
     // Excluded get_desktop_state never flips display_monitors; list_windows.monitor_id does.
     let mut alt = base;
-    alt.insert("drag_path".into(), props(&["path"]));
-    alt.insert("get_desktop_state".into(), props(&["include_monitors"]));
-    alt.insert("get_text_styles".into(), props(&["pid", "window_id"]));
-    assert_eq!(
-        flags(DriverCapabilities::negotiate("0.88.0-goat.1", &alt)),
-        (false, true, false, false, true)
-    );
+    for (tool, keys) in [
+        ("drag_path", &["path"][..]),
+        ("get_desktop_state", &["include_monitors"]),
+        ("get_text_styles", &["pid", "window_id"]),
+    ] {
+        alt.insert(tool.into(), props(keys));
+    }
+    check("0.88.0-goat.1", &alt, [false, true, false, false, true]);
     alt.insert("list_windows".into(), props(&["monitor_id"]));
-    assert!(DriverCapabilities::negotiate("0.88.0-goat.1", &alt).display_monitors);
+    check("0.88.0-goat.1", &alt, [false, true, true, false, true]);
 }
 
 #[tokio::test]
 async fn live_probe_negotiates_dynamic_tool_set_and_post_087_capabilities() {
+    let schema = |name, props: Value| json!({"name": name, "inputSchema": {"type": "object", "properties": props}});
     let extra = vec![
-        json!({"name": "move_cursor", "inputSchema": {"type": "object", "properties": {"x": {"type": "number"}}}}),
-        json!({"name": "set_agent_cursor_enabled", "inputSchema": {"type": "object", "properties": {"enabled": {"type": "boolean"}}}}),
-        json!({"name": "set_agent_cursor_badge", "inputSchema": {"type": "object", "properties": {"show_session_label": {"type": "boolean"}}}}),
-        json!({"name": "drag", "inputSchema": {"type": "object", "properties": {"waypoints": {"type": "array"}}}}),
-        json!({"name": "type_text", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}, "smart_punctuation": {"type": "boolean"}}}}),
-        json!({"name": "list_monitors", "inputSchema": {"type": "object", "properties": {}}}),
+        schema("move_cursor", json!({"x": {"type": "number"}})),
+        schema(
+            "set_agent_cursor_enabled",
+            json!({"enabled": {"type": "boolean"}}),
+        ),
+        schema(
+            "set_agent_cursor_badge",
+            json!({"show_session_label": {"type": "boolean"}}),
+        ),
+        schema("drag", json!({"waypoints": {"type": "array"}})),
+        schema(
+            "type_text",
+            json!({"text": {"type": "string"}, "smart_punctuation": {"type": "boolean"}}),
+        ),
+        schema("list_monitors", json!({})),
     ];
     let (driver, _, task) = make_v0792_test_driver(
         "0.88.0-goat.1",
@@ -844,14 +853,14 @@ async fn live_probe_negotiates_dynamic_tool_set_and_post_087_capabilities() {
     assert_eq!(driver.tool_set(), super::manifest::ToolSet::Split);
     let c = driver.probe_capabilities().await;
     assert_eq!(
-        (
+        [
             c.locked_input,
             c.drag_path,
             c.display_monitors,
             c.smart_punctuation,
             c.text_styles
-        ),
-        (false, true, true, true, false)
+        ],
+        [false, true, true, true, false]
     );
     task.abort();
 }
