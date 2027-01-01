@@ -61,6 +61,7 @@ export interface DesktopSubsystemInstallDeps {
   readonly channel: { readonly bundleId: string; readonly updateFeedBaseUrl: string | null };
   readonly trustedInvoke: (event: { readonly sender: Electron.WebContents; readonly senderFrame: Electron.WebFrameMain | null }) => boolean;
   readonly liveAppWindows: () => BrowserWindow[];
+  readonly allAppWindows: () => BrowserWindow[];
   readonly isAppUrl: (url: string | undefined) => boolean;
   readonly createHiddenWindow: () => BrowserWindow | null;
   readonly isSubsystemsInstalled: () => boolean;
@@ -302,9 +303,8 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     log,
   });
   const runningWorkAdapterRef = createHostRunningWorkAdapter({ source: supervisor });
-  const appUpdateTargets = () => liveAppWindows()
-    .filter((win) => isAppUrl(win.webContents.getURL()))
-    .map((win) => win.webContents);
+  const appUpdateTargets = (windows = deps.allAppWindows()) =>
+    windows.filter((win) => isAppUrl(win.webContents.getURL())).map((win) => win.webContents);
   const updater = {
     rendererRestart: {
       prepare: async () => (await import("./updates/updateRendererDrafts.ts")).prepareRendererRestart(appUpdateTargets()),
@@ -409,7 +409,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     isTrustedInvoke: trustedInvoke,
     globalShortcut,
     settingsFilePath: join(app.getPath("userData"), "snapshot-settings.json"),
-    getBroadcastTargets: appUpdateTargets,
+    getBroadcastTargets: () => appUpdateTargets(liveAppWindows()),
     revealMainWindow: () => activateTrayWindow(),
     checkAccessibilityAccess: checkMacAccessibilityAccess,
     readActiveWindowContext: ({ includeAccessibility }: { readonly includeAccessibility: boolean }) =>
@@ -432,7 +432,7 @@ export function buildEarlyDesktopSubsystems(m: Subsystems, deps: DesktopSubsyste
     ipcMain,
     bridge: passkeyBridgeServer,
     isTrustedInvoke: trustedInvoke,
-    getBroadcastTargets: appUpdateTargets,
+    getBroadcastTargets: () => appUpdateTargets(liveAppWindows()),
     log,
   };
   return {

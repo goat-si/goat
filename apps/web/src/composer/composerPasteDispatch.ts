@@ -135,13 +135,14 @@ export function handleComposerEditorPaste(
     const mediaFiles = files.filter(isPastedMediaFile);
     const hasSpecialAttachFile = files.some(isDngOrSvgFile);
     const htmlImageContent = html ? clipboardHtmlImageContent(html) : "none";
+    const onlyFileNames = isOnlyFileNames(plainText, files);
     const attachOnly =
       hasSpecialAttachFile ||
       plainText.length === 0 ||
       isOnlyMacOsEphemeralTempPaths(plainText, files.map((file) => file.name)) ||
-      (imageFiles.length > 0 &&
-        (htmlImageContent === "only-image" || isOnlyFileNames(plainText, files))) ||
-      (mediaFiles.length > 0 && isOnlyFileNames(plainText, files));
+      (imageFiles.length > 0 && (htmlImageContent === "only-image" || onlyFileNames)) ||
+      (mediaFiles.length > 0 && onlyFileNames) ||
+      (htmlImageContent === "none" && onlyFileNames);
     if (attachOnly) {
       event.preventDefault();
       cb.onPasteFiles(files);

@@ -34,15 +34,20 @@ if (typeof window.matchMedia !== "function") {
 }
 
 const contextMenuShow = vi.fn<(...args: unknown[]) => Promise<string | null>>();
+const dialogsConfirm = vi.fn<(...args: unknown[]) => Promise<boolean>>();
 
 vi.mock("../localApi", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../localApi")>();
   return {
     ...actual,
-    readLocalApi: () => ({
-      ...actual.readLocalApi(),
-      contextMenu: { show: contextMenuShow },
-    }),
+    readLocalApi: () => {
+      const api = actual.readLocalApi();
+      return {
+        ...api,
+        contextMenu: { show: contextMenuShow },
+        dialogs: { ...api?.dialogs, confirm: dialogsConfirm },
+      };
+    },
   };
 });
 
@@ -50,6 +55,12 @@ vi.mock("../files/V1FilesSurface", () => ({
   V1FilesSurface: () => <div data-mock-files="" />,
 }));
 
+import { HostClient } from "../host/client.ts";
+import { HostProvider } from "../host/HostProvider.tsx";
+import { memoryStorage } from "../host/outbox.ts";
+import type { Transport } from "../host/transport.ts";
+import type { ClientFrame, HostFrame } from "../host/wire.ts";
+import { installTerminalHost } from "../state/terminal";
 import { shortcutLabelForCommand } from "../keybindings";
 import { registerTerminalFocusTarget } from "../lib/terminalFocus";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
@@ -81,11 +92,12 @@ afterEach(() => {
   const tabIds = Object.keys(readGoat2ThreadBrowser(ref).tabs);
   removeGoat2BrowserTabs(`${ref.environmentId}:${ref.threadId}`, tabIds);
   contextMenuShow.mockReset();
+  dialogsConfirm.mockReset();
   setWebLocaleForTest(null);
   vi.restoreAllMocks();
 });
 
-function mountRightPanel(extraProps: Partial<V1ThreadRightPanelProps> = {}) {
+function mountRightPanel(extraProps: Partial<V1ThreadRightPanelProps> = {}, client?: HostClient) {
   const row = document.createElement("div");
   document.body.append(row);
   const root = createRoot(row);
@@ -93,13 +105,14 @@ function mountRightPanel(extraProps: Partial<V1ThreadRightPanelProps> = {}) {
     act(() => root.unmount());
     row.remove();
   });
+  const body = (
+    <V1Boundary>
+      <AppToastProvider />
+      <V1ThreadRightPanel threadId={THREAD} cwd="/tmp/stream4" container={row} {...extraProps} />
+    </V1Boundary>
+  );
   act(() => {
-    root.render(
-      <V1Boundary>
-        <AppToastProvider />
-        <V1ThreadRightPanel threadId={THREAD} cwd="/tmp/stream4" container={row} {...extraProps} />
-      </V1Boundary>,
-    );
+    root.render(client ? <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>{body}</HostProvider> : body);
   });
   return row;
 }
@@ -305,5 +318,61 @@ describe("V1ThreadRightPanel polish", () => {
       item.click();
     });
     expect(restored).toEqual([{ threadId: "side-arch-2", label: "Side 2" }]);
+  });
+
+  it("defers side-chat batch close until live-PTY confirmation resolves true on Close Others, Close to Right, and Close All", async () => {
+    const sent: ClientFrame[] = [];
+    const receivers = new Set<(frame: HostFrame) => void>();
+    const transport: Transport = {
+      state: "open",
+      send: (frame) => { sent.push(frame); },
+      onFrame: (receive) => { receivers.add(receive); return () => { receivers.delete(receive); }; },
+      onState: () => () => {},
+      close: () => {},
+    };
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    cleanups.push(installTerminalHost(client));
+
+    const store = useRightPanelStore.getState();
+    store.open(ref, "files");
+    store.openTerminal(ref, "t-live");
+    store.openSideChat(ref, { threadId: "side-1", title: "Side 1" });
+
+    const onCloseSideChats = vi.fn();
+    const row = mountRightPanel({ sideChat: (id) => <div data-side={id} />, onCloseSideChats }, client);
+    const listReq = sent.find((frame) => frame.type === "terminal_list") as { reqId: string };
+    await act(async () => {
+      for (const receive of receivers) {
+        receive({ type: "command_result", reqId: listReq.reqId, ok: true, value: {
+          terminals: [{ terminalId: "t-live", threadId: THREAD, cwd: "/tmp/stream4", argv: ["sh"], title: "Shell live", cols: 80, rows: 24, live: true }],
+        } } as HostFrame);
+      }
+      await Promise.resolve();
+    });
+
+    const triggerMenu = async (menuId: "close-others" | "close-to-right" | "close-all") => {
+      contextMenuShow.mockResolvedValueOnce(menuId);
+      const filesTab = row.querySelectorAll<HTMLElement>('[role="tab"]')[0]!;
+      await act(async () => {
+        filesTab.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+      });
+    };
+
+    dialogsConfirm.mockResolvedValue(false);
+    for (const action of ["close-others", "close-to-right", "close-all"] as const) {
+      await triggerMenu(action);
+      expect(onCloseSideChats).not.toHaveBeenCalled();
+      expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).surfaces).toHaveLength(3);
+      expect(sent.filter((frame) => frame.type === "terminal_close")).toEqual([]);
+    }
+    expect(dialogsConfirm).toHaveBeenCalledTimes(3);
+
+    dialogsConfirm.mockResolvedValueOnce(true);
+    await triggerMenu("close-to-right");
+    expect(onCloseSideChats).toHaveBeenCalledTimes(1);
+    expect(onCloseSideChats).toHaveBeenCalledWith(["side-1"]);
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).surfaces.map((s) => s.id)).toEqual(["files", "side-chat:side-1"]);
+    expect(sent.filter((frame) => frame.type === "terminal_close")).toMatchObject([{ terminalId: "t-live" }]);
   });
 });

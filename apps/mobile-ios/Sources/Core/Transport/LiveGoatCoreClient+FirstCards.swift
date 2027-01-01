@@ -98,7 +98,8 @@ extension LiveGoatCoreClient {
         if isZeroIdle { frames.groupsAndJobs.beginAnswer(environmentID: environmentID) }
         let homeID = socketGovernor.currentHomeEnvironmentID ?? lock.withLock { activeMachineID ?? machineOrder.first }
         let params = Self.cardsParamsJSON(includeRemote: homeID == nil || homeID == environmentID, firstPageJSON: page)
-        dispatchWithRetries([("subscribe_cards", params, isZeroIdle ? nil : held.cursor)], environmentID: environmentID, socketID: socketID)
+        let effectiveCursor = isZeroIdle ? nil : resolvedReconnectCardsCursor(for: environmentID, replayedCursor: held.cursor)
+        dispatchWithRetries([("subscribe_cards", params, effectiveCursor)], environmentID: environmentID, socketID: socketID)
         heldFirstCards.noteSent(environmentID: environmentID, socketID: socketID)
         // A hello during the send was left to this look. For the page that was just asked for nothing goes out.
         if pages.hasHello(from: socketID, environmentID: environmentID) {

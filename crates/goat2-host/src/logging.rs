@@ -8,6 +8,33 @@ use tracing_subscriber::filter::{EnvFilter, FilterExt, LevelFilter, filter_fn};
 use tracing_subscriber::layer::{Context, Filter, SubscriberExt};
 use tracing_subscriber::{Layer, fmt::MakeWriter};
 
+struct Redacted<W>(W);
+
+impl<'a, W: MakeWriter<'a>> MakeWriter<'a> for Redacted<W> {
+    type Writer = Redacted<W::Writer>;
+    fn make_writer(&'a self) -> Self::Writer {
+        Redacted(self.0.make_writer())
+    }
+    fn make_writer_for(&'a self, meta: &tracing::Metadata<'_>) -> Self::Writer {
+        Redacted(self.0.make_writer_for(meta))
+    }
+}
+
+// The fmt layer calls write_all with one complete, formatted event.
+impl<W: std::io::Write> std::io::Write for Redacted<W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let mut line = goat2_secret_redaction::redact_text(&String::from_utf8_lossy(bytes));
+        if goat2_contracts::redact_vault_call_text(&mut line) {
+            line.push('\n');
+        }
+        self.0.write_all(line.as_bytes())?;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
 const TRANSPORT_TARGETS: [&str; 3] = ["tungstenite", "tokio_tungstenite", "axum::extract::ws"];
 
 /// Whether a line may be written: everything except the transport's debug and trace lines.
@@ -126,7 +153,7 @@ where
 {
     let raft_calls = RaftCallWarnings::new(&filter);
     let fmt_layer = tracing_subscriber::fmt::layer()
-        .with_writer(writer)
+        .with_writer(Redacted(writer))
         .with_ansi(ansi)
         .with_filter(filter_fn(allowed));
     let host_layer = host_log.map(|log| log.tracing_layer().with_filter(filter_fn(allowed)));
@@ -154,7 +181,7 @@ where
     let allowed = filter_fn(allowed).with_max_level_hint(LevelFilter::TRACE);
     let shown = filter.and(allowed).and(raft_calls);
     let fmt_layer = tracing_subscriber::fmt::layer()
-        .with_writer(writer)
+        .with_writer(Redacted(writer))
         .with_ansi(ansi);
     let logs = fmt_layer.and_then(host_log.map(|log| log.tracing_layer()));
     tracing_subscriber::registry()
@@ -222,20 +249,27 @@ mod tests {
             false,
             Some(host_log.clone()),
         );
+        let _guard =
+            goat2_secret_redaction::register_live_secret_variants("fog/01234\nwind+56789").unwrap();
         let fake_sk = "sk-proj-ABCDEFGHIJKLMNOP1234567890";
         tracing::subscriber::with_default(subscriber, || {
             tracing::trace!(target: "tungstenite::protocol", "Received message SECRET-WS");
             tracing::warn!(
                 target: "goat2_host::test",
                 token = fake_sk,
+                note = "fog%2F01234",
                 code = 503u64,
-                "upstream warning with key={fake_sk}"
+                "upstream warning with key={fake_sk} wind+56789"
             );
             tracing::error!(target: "goat2_host::test", "fatal diagnostic line");
+            tracing::warn!(
+                details = "bridge acp-mcp-call secret.set dry-ink",
+                "tool failed"
+            );
         });
 
         let entries = host_log.recent(10, None, None);
-        assert_eq!(entries.len(), 2, "{entries:?}");
+        assert_eq!(entries.len(), 3, "{entries:?}");
         assert_eq!(entries[0].level, crate::diagnostics::HostLogLevel::Warn);
         assert_eq!(entries[0].category, "goat2_host::test");
         assert!(!entries[0].message.contains(fake_sk), "{:?}", entries[0]);
@@ -246,6 +280,12 @@ mod tests {
         assert_eq!(entries[1].message, "fatal diagnostic line");
 
         let on_disk = std::fs::read_to_string(host_log.path()).unwrap();
+        let stderr = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+        for log in [&on_disk, &stderr] {
+            assert!(!log.contains("dry-ink"));
+            assert!(log.contains(goat2_contracts::VAULT_STORE_REDACTED));
+            assert!(!log.contains("wind+56789") && !log.contains("fog%2F01234"));
+        }
         assert!(!on_disk.contains("SECRET-WS"), "{on_disk}");
         assert!(!on_disk.contains(fake_sk), "{on_disk}");
     }

@@ -1,3 +1,4 @@
+import { deferredSurface } from "../deferredSurface.ts";
 // Small workspace pieces that subscribe to the host on their own so the workspace does not re-render with the cards.
 import { useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { bootRetry, shallowEqual, useCardsSelector, useClient } from "../host/HostProvider.tsx";
@@ -16,7 +17,7 @@ import { deriveStatusBanners, StatusBanners, useHostDiskCritical } from "../thre
 import { useWebLocale } from "../i18n/index.ts";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { BootScreen } from "../shell/BootScreen.tsx";
-import { SidebarResizeHandle, type useThreadSidebarWidth } from "../surfaces.shell.ts";
+import { DesktopRestartCoordinator, V1Boundary, SidebarResizeHandle, type useThreadSidebarWidth } from "../surfaces.shell.ts";
 
 export function WorkspaceCardSync({ ui, setUi, rows }: { ui: ReturnType<typeof useUi>[0]; setUi: ReturnType<typeof useUi>[1]; rows: BotRowData[] }) {
   const client = useClient();
@@ -89,7 +90,11 @@ const DOWN_REASON_STYLE: CSSProperties = { maxWidth: 480, padding: "8px 12px", b
 const DOWN_HINT_STYLE: CSSProperties = { maxWidth: 440, fontSize: 12, lineHeight: "17px", color: "var(--goat2-faint, #8F8F8F)" };
 
 /** Screens without a chat reserve a row below the top bar. Keep its tallest height during reconnect to avoid jumps. */
-export function WorkspaceStatusBannerFallback() {
+export function WorkspaceStatusBannerFallback({ mode, hasBot }: { mode: string; hasBot: boolean }) {
+  return mode === "threads" || (mode === "bots" && hasBot) ? null : <WorkspaceStatusBanners />;
+}
+
+function WorkspaceStatusBanners() {
   const client = useClient();
   const locale = useWebLocale();
   const navigate = useNavigate();
@@ -150,8 +155,22 @@ export function Disconnected() {
   );
 }
 
+const DeferredOfflineUpdateButton = deferredSurface(
+  () => import("../updates/UpdateButton.tsx").then((m) => m.UpdateButton),
+  { failed: () => null },
+);
+
+export function OfflineUpdates() {
+  if (typeof window === "undefined" || !window.goat2Desktop?.getUpdateState) return null;
+  return <V1Boundary style={{ position: "fixed", bottom: 8, left: 8, zIndex: 1 }}><DeferredOfflineUpdateButton /><DesktopRestartCoordinator /></V1Boundary>;
+}
+
 /** Until the first account response, keep the boot screen through retries and explain terminal failures there. */
 export function BootDisconnected() {
+  return <><BootConnection /><OfflineUpdates /></>;
+}
+
+function BootConnection() {
   const webT = useWebT();
   const client = useClient();
   const refused = useCardsSelector((s) => Boolean(s.accessRefused), Object.is);

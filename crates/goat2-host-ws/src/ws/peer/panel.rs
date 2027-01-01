@@ -1,5 +1,6 @@
 //! `/mesh/panel_stream` building blocks: the upgrade, the terminal input gate and worker, the
 //! gated frame writer and the settings/provider frame handler.
+// discipline-allow: test-bloat-ratio regression test exercises panel_stream.rs keepalive and silent-peer timeout over a live WebSocket
 
 use super::*;
 
@@ -263,6 +264,169 @@ async fn a_preview_opened_late_gets_one_ping_not_one_per_missed_second() {
         pings += 1;
         assert!(pings <= 10, "missed ticks fire back to back");
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn panel_stream_closes_silent_peer_even_while_streaming_outbound_frames() {
+    use std::collections::HashSet;
+    use std::time::Duration;
+
+    use goat2_contracts::{HostSettings, MachineRef, ThreadId, TurnItem};
+    use goat2_host_store::LaneAStore;
+    use tokio::sync::{broadcast, watch};
+    use tokio_tungstenite::tungstenite::Message as ClientMessage;
+
+    use crate::api::{
+        BotProfile, CardUpdate, Command, CommandReply, Reason, StreamingItem, ThreadLive, WsHost,
+        command_error,
+    };
+
+    struct SettingsFloodHost {
+        store: Arc<dyn crate::store::ThreadStore>,
+        settings_tx: watch::Sender<HostSettings>,
+        cards_tx: broadcast::Sender<CardUpdate>,
+        thread_tx: broadcast::Sender<ThreadLive>,
+    }
+
+    #[async_trait::async_trait]
+    impl WsHost for SettingsFloodHost {
+        fn watch_attention(&self) -> watch::Receiver<u64> {
+            watch::channel(0).1
+        }
+        fn watch_host_status(&self) -> watch::Receiver<u64> {
+            watch::channel(0).1
+        }
+        fn watch_settings(&self) -> watch::Receiver<HostSettings> {
+            self.settings_tx.subscribe()
+        }
+        fn watch_project_clones(
+            &self,
+        ) -> watch::Receiver<Vec<goat2_contracts::ProjectCloneSnapshot>> {
+            watch::channel(Vec::new()).1
+        }
+        fn watch_projects(&self) -> Result<watch::Receiver<Vec<goat2_contracts::Project>>, String> {
+            Ok(watch::channel(Vec::new()).1)
+        }
+        fn ui_token(&self) -> String {
+            "t".into()
+        }
+        fn store(&self) -> Arc<dyn crate::store::ThreadStore> {
+            self.store.clone()
+        }
+        fn bots(&self) -> Vec<BotProfile> {
+            Vec::new()
+        }
+        fn watch_cards(&self) -> broadcast::Receiver<CardUpdate> {
+            self.cards_tx.subscribe()
+        }
+        fn watch_thread(
+            &self,
+            _id: &ThreadId,
+        ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>) {
+            (self.thread_tx.subscribe(), Vec::new())
+        }
+        fn live_streams(&self, _id: &ThreadId, _streams: &[u64]) -> HashSet<u64> {
+            HashSet::new()
+        }
+        fn running_items(&self, _id: &ThreadId) -> Vec<Arc<TurnItem>> {
+            Vec::new()
+        }
+        fn item_is_running(&self, _id: &ThreadId, _item: &Arc<TurnItem>) -> bool {
+            false
+        }
+        async fn command(&self, _command: Command) -> CommandReply {
+            Err(command_error(Reason::NotAvailable, "unused"))
+        }
+        fn this_machine(&self) -> Option<MachineRef> {
+            Some(MachineRef {
+                node_id: "self-host".into(),
+                name: "Self Host".into(),
+            })
+        }
+        fn peer_device_id(&self, node_id: &str) -> Option<String> {
+            Some(node_id.to_owned())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open_unsynced(dir.path()).unwrap();
+    let (settings_tx, _) = watch::channel(HostSettings::default());
+    let host: Arc<dyn WsHost> = Arc::new(SettingsFloodHost {
+        store: Arc::new(store),
+        settings_tx: settings_tx.clone(),
+        cards_tx: broadcast::channel(8).0,
+        thread_tx: broadcast::channel(8).0,
+    });
+    let access = PeerAccess::new("self-host");
+    access.set_members(BTreeSet::from(["self-host".into(), "peer-a".into()]));
+    access.set_member_role("peer-a", PeerRole::Peer);
+
+    let opts = crate::ws::WsOptions {
+        ping_interval: Duration::from_millis(40),
+        ..crate::ws::WsOptions::default()
+    };
+    let (tx, rx) = mpsc::channel(4);
+    let server_task = tokio::spawn(serve_peers(rx, peer_router(host, access, opts)));
+
+    let (client, server) = tokio::io::duplex(1 << 16);
+    tx.send((
+        peer_io(Vec::new(), server),
+        Peer {
+            node_id: "peer-a".into(),
+            name: "Silent Peer".into(),
+        },
+    ))
+    .await
+    .unwrap();
+    let (mut ws, _) =
+        tokio_tungstenite::client_async(format!("ws://peer{PEER_PANEL_STREAM_PATH}"), client)
+            .await
+            .expect("panel_stream upgrade");
+    // Read hello, subscribe to settings so outbound frames keep streaming, then NEVER send Pong!
+    let _ = ws.next().await.expect("hello");
+    ws.send(ClientMessage::Text(
+        serde_json::json!({"type": "subscribe_settings", "subId": "sub-s"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+
+    // Continuously emit outbound settings updates faster than ping_interval while peer stays silent.
+    let mut toggle = false;
+    let emitter = tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_millis(10));
+        loop {
+            tick.tick().await;
+            toggle = !toggle;
+            let s = HostSettings {
+                new_worktrees_start_from_origin: toggle,
+                ..HostSettings::default()
+            };
+            if settings_tx.send(s).is_err() {
+                break;
+            }
+        }
+    });
+
+    // Peer keeps draining inbound socket (simulating buffered/blackholed Pong path) but sends ZERO inbound frames.
+    let closed = tokio::time::timeout(Duration::from_millis(800), async {
+        while let Some(Ok(msg)) = ws.next().await {
+            if matches!(msg, ClientMessage::Close(_)) {
+                break;
+            }
+        }
+    })
+    .await;
+    emitter.abort();
+    drop(ws);
+    drop(tx);
+    let _ = tokio::time::timeout(Duration::from_secs(2), server_task).await;
+    assert!(
+        closed.is_ok(),
+        "panel_stream must close a silent peer after 3*ping_interval instead of refreshing last_seen on outbound writes"
+    );
 }
 
 pub(super) async fn write_panel_frame(

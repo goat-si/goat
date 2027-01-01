@@ -6,7 +6,7 @@ import type { ServerProviderEntry } from "./wire.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { useAction, useProviderCall, useProviderEntries, useProviderPort } from "./context.tsx";
 import { CLOUD, DRIVERS } from "./catalogMeta.ts";
-import { headerLine, providerState, readyNote, title, titleParts, iconOf, warningNote } from "./view.ts";
+import { headerLine, providerState, readyNote, title, titleParts, iconOf } from "./view.ts";
 import { Button, DotMark, ErrorLine, FAINT, INK, Logo, MUTED, Row, Section, Toggle, text } from "./ui.tsx";
 import type { ProviderAccountEdit } from "@goat2/contracts-rs";
 import { accountsOf, isPaused } from "./accounts.ts";
@@ -24,10 +24,12 @@ import { CodeModeSection } from "./CodeModeSection.tsx";
 import { CodexHooksSection } from "./CodexHooksSection.tsx";
 import { useSignInAfterInstall } from "./signInAfterInstall.ts";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 import { useSettingsMachineScope } from "../settings/settingsScope.tsx";
 import { INSTALLING, wireInstance } from "./providerInstance.ts";
 import { UsageSection } from "./UsageSection.tsx";
 import { ProviderDetailsSection } from "./ProviderDetailsSection.tsx";
+import { ProviderWarning } from "./AsideAccountSwitch.tsx";
 import { InstallCard, InstallProgress, RepairCard } from "./ProviderSetupCards.tsx";
 
 export { UsageSection } from "./UsageSection.tsx";
@@ -329,7 +331,7 @@ function Banner({ e }: { e: ServerProviderEntry }) {
   const s = providerState(e);
   if (s.need !== "sign-in" || !e.enabled) return null;
   // Omit instructions to visit provider settings because the sign-in button is already here.
-  const hostWhy = e.probe.message && e.probe.message !== "Not signed in" && !/provider settings/i.test(e.probe.message) ? e.probe.message : null;
+  const hostWhy = e.probe.message && e.probe.message !== "Not signed in" && !/provider settings/i.test(e.probe.message) ? localizeHostError(e.probe.message) : null;
   const why = e.probe.auth.action?.message ?? hostWhy
     ?? tr("providers.banner.signInWhy", { name: titleParts(e).name });
   return (
@@ -401,7 +403,7 @@ function ProviderNotes({ e }: { e: ServerProviderEntry }) {
   return (
     <>
       {readyNote(e) ? <div data-provider-note="" style={{ marginTop: 10, ...text(13, MUTED) }}>{readyNote(e)}</div> : null}
-      {warningNote(e) ? <div data-provider-warning-note="" role="status" style={{ marginTop: 10, ...text(13, MUTED) }}>{warningNote(e)}</div> : null}
+      <ProviderWarning e={e} />
       {e.driver === "aside" && e.enabled && e.probe.installed ? <AsideGoatToolsSection instanceId={e.instanceId} config={e.config ?? []} /> : null}
     </>
   );

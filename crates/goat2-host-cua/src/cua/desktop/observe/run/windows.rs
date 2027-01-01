@@ -9,7 +9,7 @@ use super::super::*;
 pub(super) async fn other_windows(
     driver: &dyn ObserveDriver,
     known_windows: Option<&[WindowEntry]>,
-    bound: &BoundWindow,
+    bound: &mut BoundWindow,
     call: &ObserveCall,
     expected_window_id: u64,
 ) -> Result<Vec<Value>, ObserveError> {
@@ -25,6 +25,9 @@ pub(super) async fn other_windows(
         list.iter()
             .any(|w| w.window_id == expected_window_id || w.window_id == bound.window_id)
     });
+    if let Some(list) = fresh.as_ref() {
+        bound.bound_windows = Some(list.clone());
+    }
     Ok(other_windows_of(
         fresh.as_deref().or(known_windows),
         &[bound.window_id, expected_window_id],

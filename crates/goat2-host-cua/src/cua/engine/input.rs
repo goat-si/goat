@@ -412,6 +412,27 @@ impl CuaAppEngine {
             false,
             written_value.as_deref(),
         );
+        let before_window_ids: Option<Vec<u64>> = before_windows
+            .as_deref()
+            .or_else(|| {
+                inner
+                    .cell_trackers
+                    .get(&tracker_key)
+                    .and_then(|t| t.latest(bound_pid).or_else(|| t.hints(bound_pid)))
+            })
+            .or_else(|| {
+                inner
+                    .bound
+                    .get(&key)
+                    .and_then(|b| b.bound_windows.as_deref())
+            })
+            .or_else(|| {
+                inner
+                    .bound_windows_cache
+                    .get(&(ctx.thread.clone(), bound_pid))
+                    .map(|(_, w)| w.as_slice())
+            })
+            .map(|wins| wins.iter().map(|w| w.window_id).collect());
         let (mut pre_write_ax, stale_fingerprint) =
             inner.bound.get(&key).map_or((None, None), |b| {
                 let tok = prepared.element_token.as_deref();
@@ -837,12 +858,28 @@ impl CuaAppEngine {
         // The driver's own word that no key went out rules any expected change out.
         let keys_not_sent =
             driver_value(&reply).and_then(|v| v.get("keys_sent")) == Some(&Value::Bool(false));
-        if (ambiguous_error.is_some() || result.category == DispatchCategory::Partial)
+        let driver_unverifiable_dismissal = !grouped
+            && expected == Some(crate::cua::desktop::expected_change::ExpectedChange::Dismissal)
+            && result.category == DispatchCategory::Unverifiable
+            && driver_value(&reply)
+                .and_then(|v| v.get("effect"))
+                .and_then(Value::as_str)
+                == Some("unverifiable");
+        if (ambiguous_error.is_some()
+            || result.category == DispatchCategory::Partial
+            || driver_unverifiable_dismissal)
             && !keys_not_sent
             && let Some(change) = expected
         {
             let proof = self
-                .prove_expected_change(inner, ctx, change, &reply, bound_pid, bound_window_id)
+                .prove_expected_change(
+                    inner,
+                    ctx,
+                    change,
+                    &reply,
+                    (bound_pid, bound_window_id),
+                    before_window_ids.as_deref(),
+                )
                 .await?;
             if let Some(proof) = proof {
                 result = crate::cua::desktop::expected_change::confirmed_by_expected_change(

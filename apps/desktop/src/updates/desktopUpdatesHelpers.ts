@@ -2,7 +2,7 @@ import type { UpdateStoragePort } from "./UpdateStoragePort.ts";
 import type { DesktopUpdateChannel } from "./updateChannels.ts";
 import type { PresencePort } from "./updatePresence.ts";
 import type { UpdateHostIdentity, UpdateInfo, UpdaterPort } from "./UpdaterPort.ts";
-import type { DesktopHostCoreState, DesktopUpdateState } from "./updateMachine.ts";
+import { isReadyUpdateStatus, type DesktopHostCoreState, type DesktopUpdateState, type ReadyUpdateTarget } from "./updateMachine.ts";
 import { desktopText, DESKTOP_TEXT_EN, relocalizeDesktopText } from "../i18n/desktopText.ts";
 
 export interface RunningWorkPort {
@@ -320,4 +320,30 @@ export function buildDownloadStartPatch(): Partial<DesktopUpdateState> {
     errorDetail: null,
     canRetry: false,
   };
+}
+
+export function readyTarget(state: DesktopUpdateState, snooze?: import("./readySnooze.ts").ReadySnooze | null): ReadyUpdateTarget | null {
+  const version = state.stagedVersion ?? state.downloadedVersion;
+  if (!state.enabled || !isReadyUpdateStatus(state.status) || !version || state.pendingRestartReason ||
+    state.hostCore || state.errorContext || state.lastInstallFailure || state.notAppliedVersion ||
+    state.installPolicy === "paused" || isDownloadBlockedNoticeId(resolveInstallationNoticeId(state.installationNotice)) ||
+    (snooze?.version === version && snooze.untilMs > Date.now())) return null;
+  return { epoch: state.epoch, seq: state.seq, version };
+}
+
+export function matchesReadyTarget(expected: ReadyUpdateTarget, target: ReadyUpdateTarget | null) {
+  return !!target && expected.epoch === target.epoch && expected.seq === target.seq && expected.version === target.version;
+}
+
+export function watchRestartStall(stallMs: number, attemptId: string, read: () => DesktopUpdateState | null,
+  swapEscapeHatch: boolean, publish: (state: DesktopUpdateState) => void) {
+  const timer = setTimeout(() => {
+    const state = read();
+    if (!state?.restart || state.restart.attemptId !== attemptId) return;
+    if (state.status === "restarting_stopping_work" || (state.status === "restarting_swapping" && swapEscapeHatch)) {
+      publish({ ...state, restart: { ...state.restart, stalled: true } });
+    }
+  }, stallMs);
+  timer.unref?.();
+  return timer;
 }

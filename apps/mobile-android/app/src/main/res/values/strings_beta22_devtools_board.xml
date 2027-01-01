@@ -24,10 +24,6 @@
     <string name="b22_plan_changed_elsewhere">Changed elsewhere to “%1$s”.</string>
     <string name="b22_plan_removed_elsewhere">Removed elsewhere.</string>
     <string name="b22_plan_removed_here_changed_elsewhere">You removed this. It was changed elsewhere.</string>
-    <string name="b22_plan_discard_title">Discard your changes?</string>
-    <string name="b22_plan_discard_body">The plan stays as it was.</string>
-    <string name="b22_plan_discard">Discard</string>
-    <string name="b22_plan_keep_editing">Keep editing</string>
     <string name="b22_diff_more_below">Show %1$d lines after the change above</string>
     <string name="b22_diff_more_above">Show %1$d lines before the change below</string>
     <string name="b22_files_actions">File actions</string>

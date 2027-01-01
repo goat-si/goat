@@ -39,6 +39,82 @@ pub fn sqlite_sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
+/// A missing main file can mean the process stopped partway through quarantine.
+/// Check before even pre-creating a private database file, and refuse unsafe sidecars.
+pub fn quarantine_orphan_sidecars(db: &Path) -> io::Result<()> {
+    match std::fs::symlink_metadata(db) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            quarantine_sqlite(db, false)?;
+            Ok(())
+        }
+        Err(err) => Err(err),
+        Ok(meta) if !is_plain_regular_file(&meta) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("refusing non-regular file {}", db.display()),
+        )),
+        Ok(_) => {
+            for suffix in SQLITE_SIDECAR_SUFFIXES {
+                let sidecar = sqlite_sidecar_path(db, suffix);
+                match std::fs::symlink_metadata(&sidecar) {
+                    Ok(meta) if !is_plain_regular_file(&meta) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!("refusing non-regular file {}", sidecar.display()),
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err),
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+pub fn quarantine_corrupt_sqlite(db: &Path) -> io::Result<PathBuf> {
+    quarantine_sqlite(db, true)
+}
+
+fn quarantine_sqlite(db: &Path, corrupt: bool) -> io::Result<PathBuf> {
+    let kind = if corrupt { "corrupt" } else { "orphan" };
+    let dest = sqlite_sidecar_path(db, &format!(".{kind}-{}", uuid::Uuid::new_v4().simple()));
+    let mut moves = Vec::new();
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let from = sqlite_sidecar_path(db, suffix);
+        let to = sqlite_sidecar_path(&dest, suffix);
+        match std::fs::symlink_metadata(&to) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+            Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+        }
+        match std::fs::symlink_metadata(&from) {
+            Ok(meta) if !is_plain_regular_file(&meta) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("refusing non-regular file {}", from.display()),
+                ));
+            }
+            Ok(_) if suffix.is_empty() && !corrupt => {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            Ok(_) => moves.push((from, to)),
+            Err(err)
+                if err.kind() == io::ErrorKind::NotFound && (!suffix.is_empty() || !corrupt) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    if !moves.is_empty() {
+        for (from, to) in moves {
+            crate::durable_fs::rename_durable(&from, &to)?;
+        }
+        if let Some(parent) = db.parent().filter(|p| !p.as_os_str().is_empty()) {
+            crate::durable_fs::sync_parent_dir(parent)?;
+        }
+    }
+    Ok(dest)
+}
+
 /// Opens or creates a private SQLite database at `path` with strict symlink/device refusal and
 /// owner-only permissions on the database file and its `-wal`/`-shm`/`-journal` sidecars.
 ///

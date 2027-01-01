@@ -1,3 +1,4 @@
+import { DesktopRestartCoordinator } from "../desktop/RestartCoordinators.tsx";
 // P15 + standalone surface popouts: route entry for /popout/thread/<id>[?surface=file|diff|terminal&...].
 // main.tsx loads this module only for /popout/thread/* in its own lazy chunk. Plain thread popouts draw one
 // thread with compact chrome; surface popouts lazy-load SurfacePopoutViews for dedicated File, Diff, and
@@ -56,6 +57,7 @@ export function ThreadPopoutRoute({ locationOverride }: ThreadPopoutRouteProps =
           <div data-host-app="" ref={attachPanelHost}>
             <WithProviders>
               <V1AppRootOverlay>
+                <DesktopRestartCoordinator />
                 {target === null ? (
                   <PopoutMessage kind="unavailable" onClose={() => window.close()} />
                 ) : target.kind === "surface" ? (

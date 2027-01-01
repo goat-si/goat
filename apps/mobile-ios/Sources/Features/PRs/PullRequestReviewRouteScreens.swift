@@ -599,7 +599,7 @@ public struct PullRequestDiscussionRouteScreenView: View {
                     .padding(.horizontal, 12).padding(.vertical, 10).frame(minHeight: GoatTokens.Layout.minTouchTarget)
                     .background(palette.groupedCard.color).clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
                     .onChange(of: reply.text) { _, next in completions.update(text: next, target: params.target, capabilities: detail?.capabilities, client: coordinator.client) }
-                GoatPrimaryButton(ReviewDiscussionRules.replyTitle(isBusy: isBusy), isDisabled: isBusy || reply.isSending || reply.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                GoatPrimaryButton(ReviewDiscussionRules.replyTitle(isBusy: isBusy || reply.isSending), isDisabled: isBusy || reply.isSending || reply.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
                     Task { await postReply() }
                 }
             }
@@ -636,7 +636,7 @@ public struct PullRequestDiscussionRouteScreenView: View {
         guard !reply.isSending, !reply.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         isBusy = true; errorMessage = nil; noticeMessage = nil; defer { isBusy = false }
         do {
-            let posted = try await reply.send { try await coordinator.client.replyToPullRequestThread(target: params.target, threadID: thread.id, body: $0) }
+            guard let posted = try await reply.send({ try await coordinator.client.replyToPullRequestThread(target: params.target, threadID: thread.id, body: $0) }) else { return }
             extraComments.append(posted); completions.clear()
             noticeMessage = ReviewDiscussionRules.replyPosted; coordinator.bumpRefresh(for: params.target)
         } catch {

@@ -442,7 +442,7 @@ fn windows_socket_follows_herdr_core_v0122_rules() {
     std::fs::create_dir_all(&up_cfg_dir).unwrap();
     std::fs::write(
         up_cfg_dir.join("config.toml"),
-        "socket = '\\\\.\\pipe\\from-userprofile.sock'\n",
+        "socket = '\\\\.\\pipe\\herdr-core-from-userprofile.sock'\n",
     )
     .unwrap();
     assert_eq!(
@@ -455,7 +455,7 @@ fn windows_socket_follows_herdr_core_v0122_rules() {
             u32::MAX,
             true,
         ),
-        PathBuf::from(r"\\.\pipe\from-userprofile.sock")
+        PathBuf::from(r"\\.\pipe\herdr-core-from-userprofile.sock")
     );
 
     let appdata = dir.path().join("appdata");
@@ -463,7 +463,7 @@ fn windows_socket_follows_herdr_core_v0122_rules() {
     std::fs::create_dir_all(&ad_cfg_dir).unwrap();
     std::fs::write(
         ad_cfg_dir.join("config.toml"),
-        "socket = '\\\\.\\pipe\\from-appdata.sock'\n",
+        "socket = '\\\\.\\pipe\\herdr-core-from-appdata.sock'\n",
     )
     .unwrap();
     assert_eq!(
@@ -477,7 +477,7 @@ fn windows_socket_follows_herdr_core_v0122_rules() {
             u32::MAX,
             true,
         ),
-        PathBuf::from(r"\\.\pipe\from-appdata.sock")
+        PathBuf::from(r"\\.\pipe\herdr-core-from-appdata.sock")
     );
 
     let xdg = dir.path().join("xdg");
@@ -485,7 +485,7 @@ fn windows_socket_follows_herdr_core_v0122_rules() {
     std::fs::create_dir_all(&xdg_cfg_dir).unwrap();
     std::fs::write(
         xdg_cfg_dir.join("config.toml"),
-        "socket = '\\\\.\\pipe\\from-xdg.sock'\n",
+        "socket = '\\\\.\\pipe\\herdr-core-from-xdg.sock'\n",
     )
     .unwrap();
     assert_eq!(
@@ -500,8 +500,66 @@ fn windows_socket_follows_herdr_core_v0122_rules() {
             u32::MAX,
             true,
         ),
-        PathBuf::from(r"\\.\pipe\from-xdg.sock")
+        PathBuf::from(r"\\.\pipe\herdr-core-from-xdg.sock")
     );
+}
+
+#[test]
+fn windows_config_file_rejects_remote_unc_and_non_herdr_pipes() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let cfg = home.join("herdr-core/config.toml");
+    std::fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+    let mut env = MapEnv(HashMap::from([("USERNAME", "alice".into())]));
+    env.0.insert("APPDATA", home.to_string_lossy().into_owned());
+    let socket = |env: &MapEnv| core_socket_for(env, home, u32::MAX, true);
+    let default_pipe = PathBuf::from(r"\\.\pipe\herdr-core-alice-default.sock");
+
+    for allowed in [
+        r"\\.\pipe\herdr-core-alice-work.sock",
+        r"\\.\PIPE\herdr-core-custom_1.sock",
+    ] {
+        std::fs::write(&cfg, format!("socket = '{allowed}'\n")).unwrap();
+        assert_eq!(
+            socket(&env),
+            PathBuf::from(allowed),
+            "expected safe local herdr-core pipe to be allowed: {allowed}"
+        );
+    }
+
+    for refused in [
+        r"\\attacker.evil\pipe\herdr-core-alice-default.sock",
+        r"\\10.0.0.5\pipe\herdr",
+        r"\\?\UNC\attacker\pipe\herdr-core-alice.sock",
+        "//attacker/pipe/herdr-core-alice.sock",
+        r"\\.\pipe\docker_engine",
+        r"\\.\pipe\openssh-ssh-agent",
+        r"\\.\pipe\herdr-core-..\..\evil",
+        r"\\.\pipe\herdr-core-foo\bar",
+        r"\\.\pipe\herdr-core-..",
+        r"\\.\pipe\herdr-core-",
+        r"\\.\pipe\herdr-core-.leading",
+        r"\\.\pipe\herdr-core-trailing.",
+        r"C:\Users\alice\herdr.sock",
+    ] {
+        std::fs::write(&cfg, format!("socket = '{refused}'\n")).unwrap();
+        assert_eq!(
+            socket(&env),
+            default_pipe,
+            "expected unsafe Windows config.toml socket to be rejected: {refused}"
+        );
+    }
+
+    // Remote UNC in HC_SOCKET must also never escape to SMB on Windows.
+    for bad_env_sock in [
+        r"\\attacker.evil\pipe\herdr",
+        r"\\?\UNC\attacker\pipe\herdr",
+        "//attacker/pipe/herdr",
+        r"\\.\pipe\..\evil",
+    ] {
+        env.0.insert("HC_SOCKET", bad_env_sock.to_owned());
+        assert_eq!(socket(&env), default_pipe, "{bad_env_sock}");
+    }
 }
 
 /// hc starts every terminal without the fence.

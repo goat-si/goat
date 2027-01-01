@@ -9,7 +9,6 @@ import { watchUpdateWindow } from "./updateWindow.ts";
 import { desktopText, type DesktopTextId } from "../i18n/desktopText.ts";
 import { createPublicKey } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
   DesktopUpdates,
@@ -29,7 +28,8 @@ import {
 } from "./ElectronUpdaterAdapter.ts";
 import { deltasDisabled } from "./deltaOta.ts";
 import type { InPlaceUpdateDeps, PreparedUpdateHandle } from "./applyVerifiedUpdate.ts";
-import { capturePathDevInoSync, isPathUnlinkedOrReplacedSync, releaseSwapLock } from "./swapBootGuard.ts";
+import { capturePathDevInoSync, isPathUnlinkedOrReplacedSync } from "./swapBootGuard.ts";
+import { createUpdateHandoff, confirmUpdateBoot, shouldDeferBlockedUpdate } from "./updaterRollbackAndCancel.ts";
 import type { RestartHostResult, StagingSubPhase } from "./updateMachine.ts";
 import { liveHandoffArtifacts, writeHandoffRecord } from "./updateCache.ts";
 import {
@@ -350,6 +350,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
   const macAppBundlePath =
     platform === "darwin" ? resolveMacAppBundlePath(bundlePath ?? options.execPath) : null;
 
+  const swapTarget = platform === "darwin" ? macAppBundlePath : platform === "linux" ? (env["APPIMAGE"] ?? (basename(options.execPath).startsWith("goat2-desktop") ? dirname(options.execPath) : null)) : null;
   const channelBundleId = options.isDevChannel ? "si.goat.goat2.dev" : options.bundleId;
   const environment = detectUpdateEnvironment({
     appVersion: options.appVersion,
@@ -398,9 +399,17 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
   let preservedHost: UpdateHostIdentity | null = null;
   let installingOnQuit = false;
   let installRun: Promise<unknown> | null = null;
-  let handedOff = false;
-  let handOffCancelPath: string | null = null;
-  let handOffSwapGeneration: string | null = null;
+  const handoff = createUpdateHandoff(updatesDir, options, async () => {
+    options.quitLimit?.disarm();
+    quittingForUpdate = false;
+    preservedHost = null;
+    await options.rendererRestart?.cancel().catch(() => undefined);
+    await options.hostHandoff?.resume().catch(() => undefined);
+  }, async () => {
+    await storage.removeInstallRecord().catch(() => undefined);
+    updates.noteCancelledHandoff();
+  });
+  const cancelHandOff = handoff.cancel;
   let leftoverSweep: Promise<UpdateLeftoverSweep> | null = null;
 
   // Serialized, generation-bound owner for background pre-staged update handles (A-Gate P1 #3 & C-Gate P1 #7).
@@ -521,7 +530,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
         quittingForUpdate = false;
         throw releasePublicKeyError(releaseKeyResolution);
       }
-      if (handedOff) {
+      if (handoff.active) {
         options.log?.(`updates: an update is already handed to its install helper; ${info.version} is not staged again`);
         quittingForUpdate = true;
         if (!installingOnQuit) options.quitApp();
@@ -581,6 +590,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       options.log?.(`updates: the automatic install of ${info.version} waits: this computer is in use`);
       return "deferred";
     };
+    if (await shouldDeferBlockedUpdate(updatesDir, info.version, automatic, options.log)) return deferred();
     if (!personAway()) return deferred();
     try {
       const {
@@ -653,9 +663,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
         }
         return deferred();
       } else if (applied.kind === "helper-spawned") {
-        handedOff = true;
-        handOffCancelPath = applied.cancelPath ?? null;
-        handOffSwapGeneration = applied.swapGeneration ?? null;
+        handoff.record(applied);
         // Wait until the helper is armed. A failed stage must never stop or release a healthy host.
         await prepareWindows(); // Includes any new app window opened while the helper started.
         if (retain) {
@@ -689,12 +697,12 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
         if (typeof openError === "string" && openError.trim().length > 0) {
           throw new UpdateDiagnostic("updateDiagnostic77", { v1: String(openError.trim()) });
         }
-        handedOff = true;
+        handoff.record(applied);
         await recordHandoff(downloadedFile, null);
         options.log?.(`updates: launched verified desktop update installer for ${info.version}`);
       }
     } catch (error) {
-      if (handedOff) await cancelHandOff();
+      if (handoff.active) await cancelHandOff();
       await options.hostHandoff?.resume().catch((resumeError: unknown) => options.log?.(`updates: the host did not come back: ${String(resumeError)}`));
       await options.rendererRestart?.cancel().catch(() => undefined);
       preservedHost = null;
@@ -720,7 +728,6 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
 
   async function runLeftoverSweep(): Promise<UpdateLeftoverSweep> {
     const { createNodeLeftoverDeps, sweepUpdateLeftovers, sweepSwapSiblings } = await import("./updateLeftovers.ts");
-    const swapTarget = platform === "darwin" ? macAppBundlePath : platform === "linux" ? (env["APPIMAGE"] ?? (basename(options.execPath).startsWith("goat2-desktop") ? dirname(options.execPath) : null)) : null;
     if (swapTarget) await sweepSwapSiblings(swapTarget, updatesDir);
     const swept = await sweepUpdateLeftovers({
       platform,
@@ -758,32 +765,6 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
     const outcome = await Promise.race([run.then(() => "settled" as const, () => "settled" as const), timedOut]);
     clearTimeout(timer);
     if (outcome === "timeout") options.log?.("updates: the update still stages after the quit waited for it; quitting anyway");
-  }
-
-  async function cancelHandOff(): Promise<void> {
-    options.quitLimit?.disarm();
-    quittingForUpdate = false;
-    preservedHost = null;
-    await options.rendererRestart?.cancel().catch(() => undefined);
-    await options.hostHandoff?.resume().catch(() => undefined);
-    const cancelPath = handOffCancelPath;
-    const swapGen = handOffSwapGeneration;
-    if (!handedOff || cancelPath === null) return;
-    try {
-      await writeFile(cancelPath, "", { flag: "w" });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
-        options.log?.(`updates: could not cancel the waiting update helper: ${String(error)}`);
-        return;
-      }
-    }
-    if (swapGen !== null) await releaseSwapLock(updatesDir, swapGen).catch(() => undefined);
-    handOffSwapGeneration = null;
-    handedOff = false;
-    handOffCancelPath = null;
-    await storage.removeInstallRecord().catch(() => undefined);
-    updates.noteCancelledHandoff();
-    options.log?.("updates: the app keeps running; the waiting update helper was told to leave the installed app unchanged");
   }
 
   // Forward all UpdaterPort calls to `adapter` directly so `this` stays bound to `adapter`
@@ -884,7 +865,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       : {}),
     onChannelChanged: (channel) => storage.writeSavedChannel(channel),
     onInstallPolicyChanged: (policy) => storage.writeSavedInstallPolicy(policy),
-    confirmWorkspaceMounted: () => storage.confirmWorkspaceMounted(),
+    confirmWorkspaceMounted: () => confirmUpdateBoot(storage, platform === "win32" ? dirname(options.execPath) : swapTarget),
     openUpdateLog: async () => {
       if (options.openUpdateLog !== undefined) return options.openUpdateLog(updateLogPath);
       const err = await options.openVerifiedArtifact(updateLogPath).catch(() => "failed");
@@ -910,8 +891,8 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       void sweepLeftovers().catch((error: unknown) => {
         options.log?.(`updates: cleaning update leftovers failed: ${String(error)}`);
       });
-      // GOAT 2 (Nightly) has no update feed yet: it never checks or downloads in the background, where
-      // each check would only fail with "Update feed URL is not configured".
+      // A missing feed disables checks, but a pending install still needs its first boot recorded.
+      if (environment.channel === "dev" || (channelLocked && feedBaseUrl === null)) void storage.readNotAppliedInstallVersion().catch((error) => options.log?.(`updates: boot check failed: ${String(error)}`));
       if (channelLocked && feedBaseUrl === null) {
         options.log?.(`updates: no update feed for the ${environment.channel} channel; automatic checks are off`);
         return;
@@ -937,7 +918,7 @@ export function createDesktopUpdaterBackend<TEvent extends UpdaterIpcEvent = Upd
       installingOnQuit = true;
       try {
         if (installRun !== null) await waitForStaging(installRun);
-        if (handedOff) return true;
+        if (handoff.active) return true;
         return await updates.installOnQuit();
       } finally {
         installingOnQuit = false;

@@ -121,7 +121,7 @@ impl LazyStdioConfig {
     }
 }
 
-/// Runs the proxy until the client closes its input or `shutdown` completes, then stops the server.
+/// Runs the proxy until client EOF, an unidentifiable oversized client frame or shutdown, then stops the server.
 pub async fn run_lazy_stdio<R, W, S>(
     cfg: LazyStdioConfig,
     input: R,
@@ -138,7 +138,7 @@ where
     let client_budget = Arc::new(Semaphore::new(MAX_PENDING_BYTES));
     let (client_tx, mut client_rx) =
         mpsc::channel::<(Line, Option<OwnedSemaphorePermit>)>(READ_AHEAD_LINES);
-    tokio::spawn(async move {
+    let client_reader = tokio::spawn(async move {
         let mut reader = BufReader::new(input);
         loop {
             let line = read_line(&mut reader, MAX_LINE_BYTES)
@@ -204,9 +204,9 @@ where
         proxy.cache.tools = Some(tools);
     }
     tokio::pin!(shutdown);
-    loop {
+    let result = loop {
         if client_gone.load(Ordering::Acquire) {
-            break;
+            break Ok(());
         }
         let wake = proxy.next_wake();
         let read_client = proxy.accepts_client_input();
@@ -217,17 +217,22 @@ where
                     proxy.on_client_line(&bytes).await;
                     drop(permit);
                 }
-                Some((Line::TooLong, _)) => {}
-                Some((Line::Eof, _)) | None => break,
+                Some((Line::TooLong(meta), _)) => {
+                    if let Err(error) = proxy.on_client_too_long(meta) {
+                        break Err(error);
+                    }
+                }
+                Some((Line::Eof, _)) | None => break Ok(()),
             },
             Some((generation, event)) = child_rx.recv(), if read_child => {
                 proxy.on_child_event(generation, event).await;
             }
             () = drained.notified() => {}
             () = sleep_until_opt(wake) => proxy.on_timer().await,
-            () = &mut shutdown => break,
+            () = &mut shutdown => break Ok(()),
         }
-    }
+    };
+    client_reader.abort();
     if let Some(running) = proxy.running.take() {
         stop_process(running, proxy.cfg.stop_grace).await;
     }
@@ -239,7 +244,7 @@ where
     {
         let _ = tokio::time::timeout_at(deadline, drained.notified()).await;
     }
-    Ok(())
+    result
 }
 
 impl Proxy {
@@ -305,7 +310,15 @@ impl Proxy {
                                 return;
                             }
                         }
-                        Ok(Line::TooLong) => {}
+                        Ok(Line::TooLong(meta)) => {
+                            if tx
+                                .send((generation, ChildEvent::TooLong(meta)))
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
                         Ok(Line::Eof) | Err(_) => {
                             let _ = tx.send((generation, ChildEvent::Eof)).await;
                             return;

@@ -183,18 +183,18 @@ private fun WorkspaceContent(
     val newTaskFlow = rememberNewTaskFlow(coreClient)
     val context = LocalContext.current
     val pendingShares by IncomingShareIntentInbox.pendingFlow.collectAsStateWithLifecycle()
-    val isDraftRouteOpen = navigator.stack.any { (it.route as? GoatRoute.Thread)?.target is GoatThreadTarget.Draft }
-    LaunchedEffect(navigator, newTaskFlow, pendingShares.firstOrNull()?.id, isDraftRouteOpen) {
+    fun isDraftRouteOpen() = navigator.stack.any { (it.route as? GoatRoute.Thread)?.target is GoatThreadTarget.Draft }
+    fun openShare() {
         // Asked again: another window may have taken it meanwhile. Nothing below suspends, so a share is taken once.
-        val share = IncomingShareIntentInbox.pending().firstOrNull() ?: return@LaunchedEffect
+        val share = IncomingShareIntentInbox.pending().firstOrNull() ?: return
         // The open draft shows what waits (ParkedShareNotice).
-        if (isDraftRouteOpen) return@LaunchedEffect
+        if (isDraftRouteOpen()) return
         val targetEnv = fleet.selection.selectedMachineId
             ?: coreClient.workspace.value.hosts.firstOrNull { it.isActive }?.id
             ?: coreClient.workspace.value.hosts.firstOrNull()?.id
         val draft = GoatThreadDraft(environmentId = targetEnv)
         val draftRoute = GoatRoute.Thread(GoatThreadTarget.Draft(draft))
-        if (navigator.canDraw(draftRoute)) {
+        if (navigator.canDraw(draftRoute) && !navigator.asksUnsavedForm(::openShare)) {
             if (share.warnings.isNotEmpty()) Toast.makeText(context, share.warnings.joinToString(" "), Toast.LENGTH_LONG).show()
             val hasContent = !share.isEmpty && newTaskFlow.addShare(draft.requestId, share)
             // The draft is on disk before the share is dropped, so a kill in between loses neither.
@@ -203,6 +203,8 @@ private fun WorkspaceContent(
             if (hasContent) navigator.navigate(draftRoute)
         }
     }
+    // A share that had to wait for a form opens when the form is gone.
+    LaunchedEffect(navigator, newTaskFlow, pendingShares.firstOrNull()?.id, isDraftRouteOpen(), navigator.unsavedForms.isEmpty()) { openShare() }
     // A push can name its machine by an id this phone learns only when that machine connects.
     if (navigator.awaitsMachine) LaunchedEffect(navigator, coreClient) {
         merge(coreClient.workspace.map { it.hosts }.distinctUntilChanged(), coreClient.newTaskCatalog).collect { navigator.followMachineIds() }

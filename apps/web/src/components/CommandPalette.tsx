@@ -1,14 +1,16 @@
 import { ThreadContextDragGhost } from "./chat/ThreadContextDragGhost";
-import { type EnvironmentId } from "@goat2/contracts";
-import { useLocation, useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
+import { type EnvironmentId, type KeybindingCommand } from "@goat2/contracts";
+import { useLocation } from "~/npm-shims/tanstack-react-router.tsx";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { GoatBotTemplatePicker } from "./goatBot/GoatBotTemplatePicker";
 import { useAtomValue } from "@effect/atom-react";
 import { useTheme } from "../hooks/useTheme";
+import { useLatestRef } from "../lib/useLatest";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
+import { openEscapeOwner } from "../ui-state/escapeStack";
 import {
   type CommandPaletteReturnContext,
   overlayModeForCommand,
@@ -41,9 +43,9 @@ export const OpenCommandPaletteDialog = deferredSurface<OpenCommandPaletteDialog
 
 export function CommandPalette({ children }: { children: ReactNode }) {
   const [templateHost, setTemplateHost] = useState<EnvironmentId | null>(null);
-  const navigate = useNavigate();
   const usagePageOpen = useLocation({ select: (location) => location.pathname === "/usage" });
   const [state, dispatch] = usePaletteReducer();
+  const openRef = useLatestRef(state.open);
   const setOpen = (open: boolean) => dispatch({ _tag: "SetOpen", open });
   const toggleMode = (mode: SearchOverlayMode) => dispatch({ _tag: "ToggleMode", mode });
   const openAddProject = () => dispatch({ _tag: "OpenAddProject" });
@@ -87,7 +89,6 @@ export function CommandPalette({ children }: { children: ReactNode }) {
         command !== "appearance.cycle" &&
         command !== "theme.select" &&
         command !== "themeEditor.toggle" &&
-        command !== "usage.open" &&
         mode === null
       ) {
         return;
@@ -119,24 +120,24 @@ export function CommandPalette({ children }: { children: ReactNode }) {
         toggleThemeEditorForTheme({ theme, themeHalves, initialAppearance: resolvedTheme });
         return;
       }
-      if (command === "usage.open") {
-        setOpen(false);
-        void navigate({ to: "/usage" });
-        return;
-      }
       if (mode !== null) toggleMode(mode);
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    const offForwarded = window.goat2Desktop?.onMenuAction?.((action) => {
+      const m = overlayModeForCommand(action as KeybindingCommand);
+      if (m && (openRef.current || !openEscapeOwner())) toggleMode(m);
+    });
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      offForwarded?.();
+    };
   }, [
     appearanceMode,
     dispatch,
     keybindings,
-    navigate,
     previewOpen,
     resolvedTheme,
     setAppearanceMode,
-    setOpen,
     terminalOpen,
     theme,
     themeHalves,

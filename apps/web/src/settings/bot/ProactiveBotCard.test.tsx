@@ -9,6 +9,7 @@ import { demoWorld } from "../../host/demoWorld.ts";
 import { memoryStorage } from "../../host/outbox.ts";
 import { setWebLocaleForTest } from "../../i18n/index.ts";
 import { DEFAULT_PROACTIVE_BOT_SETTINGS } from "@goat2/client";
+import { hasUnsavedSettingsDraft } from "../settingsUnsavedDraft.ts";
 import { ProactiveBotCard } from "./ProactiveBotCard.tsx";
 import { addChannels, ProactiveChannelList } from "./ProactiveChannelList.tsx";
 
@@ -166,9 +167,11 @@ describe("ProactiveBotCard", () => {
     const add = async (source: "slack" | "discord", value: string) => {
       const input = host.querySelector<HTMLInputElement>(`[data-proactive-channel-input="${source}"]`)!;
       act(() => setInputValue(input, value));
+      expect(hasUnsavedSettingsDraft()).toBe(true);
       act(() => input.closest("form")?.requestSubmit());
       await flush();
       expect(input.value).toBe("");
+      expect(hasUnsavedSettingsDraft()).toBe(false);
     };
     expect(host.querySelectorAll("[data-proactive-channels-empty]")).toHaveLength(2);
 
@@ -244,6 +247,7 @@ describe("ProactiveBotCard", () => {
     act(() => buttonByText(host, "Remove C1")?.click());
     await flush();
     expect(input.value).toBe("C2");
+    expect(hasUnsavedSettingsDraft()).toBe(true);
     expect(host.querySelector("[data-proactive-channel-undo]")).toBeNull();
   });
 
@@ -263,9 +267,11 @@ describe("ProactiveBotCard", () => {
 
     const tokenInput = host.querySelector<HTMLInputElement>("[data-proactive-discord-token-input]");
     expect(tokenInput?.type).toBe("password");
+    expect(hasUnsavedSettingsDraft()).toBe(false);
     act(() => {
       if (tokenInput) setInputValue(tokenInput, "secret-discord-token-xyz");
     });
+    expect(hasUnsavedSettingsDraft()).toBe(true);
     act(() => {
       buttonByText(host, "Save token")?.click();
     });
@@ -275,6 +281,7 @@ describe("ProactiveBotCard", () => {
       "Configured",
     );
     expect(tokenInput?.value).toBe("");
+    expect(hasUnsavedSettingsDraft()).toBe(false);
     expect(host.textContent).not.toContain("secret-discord-token-xyz");
     // Verify FakeHost redacted token in received frames
     const tokenFrames = fake.received.filter(

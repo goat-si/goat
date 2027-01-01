@@ -55,12 +55,16 @@ import si.goat.mobile.features.notes.NoteStartWorkDestination
 import si.goat.mobile.features.notes.NotesCreateSession
 import si.goat.mobile.features.notes.NotesDestination
 import si.goat.mobile.features.notes.noteRouteParams
+import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.navigation.LocalUnsavedForms
+import si.goat.mobile.navigation.WorkspaceTab
+import si.goat.mobile.navigation.open
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
 
 /**
@@ -138,7 +142,7 @@ class A8NotesRestoreTest {
         // Back guard must still be active after recreation.
         activity.onBackPressedDispatcher.onBackPressed()
         ui.settle()
-        ui.assertShows("Unsaved note")
+        ui.assertShows("Discard changes?")
         ui.click("Keep editing")
 
         // Saving after recreation must succeed using the preserved baseRevision (no conflict).
@@ -211,6 +215,20 @@ class A8NotesRestoreTest {
 
         ui.assertShows("Unsaved edits")
         assertEquals(unsavedOverride, readTextField("Note markdown"))
+
+        // A link waits for the words that are not saved yet.
+        for (answer in listOf("Keep editing", "Discard")) {
+            setTextField("Note markdown", "$unsavedOverride, then $answer")
+            assertTrue(navigator.open(GoatDeepLink.Tab(WorkspaceTab.INBOX)))
+            ui.settle(300)
+            ui.assertShows("Discard changes?")
+            assertEquals("$unsavedOverride, then $answer", readTextField("Note markdown"))
+            assertFalse(navigator.state.selectedTab == WorkspaceTab.INBOX)
+            ui.click(answer)
+            ui.settle()
+            assertFalse(hasVisibleText("Discard changes?"))
+            assertEquals(answer == "Discard", navigator.state.selectedTab == WorkspaceTab.INBOX)
+        }
     }
 
     private fun notesIndexPreservesChosenHubAndNewNotePath(activity: MainActivity) {
@@ -307,6 +325,7 @@ class A8NotesRestoreTest {
             GoatNativeTheme(darkTheme = false, dynamicColor = false) {
                 CompositionLocalProvider(
                     LocalGoatNavigator provides navigator,
+                    LocalUnsavedForms provides navigator,
                     LocalSaveableStateRegistry provides registry,
                 ) {
                     if (mounted) {

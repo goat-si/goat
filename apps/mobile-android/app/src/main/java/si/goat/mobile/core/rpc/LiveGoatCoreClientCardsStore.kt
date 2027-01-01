@@ -232,7 +232,7 @@ internal class LiveGoatCoreClientCardsStore(
         val cursorObj = runCatching { JSONObject(cursor) }.getOrNull() ?: return null
         val snapshot = synchronized(cardsLock) {
             if (environmentId in partialCardEnvs || environmentId in baselineOverflowEnvs ||
-                cardPagesByEnv[environmentId]?.any { it.remaining > 0 } == true
+                cardPagesByEnv[environmentId]?.any { !it.isListPage && it.remaining > 0 } == true
             ) {
                 persistedBaselineBytesByEnv.remove(environmentId); return@synchronized null
             }
@@ -330,7 +330,7 @@ internal class LiveGoatCoreClientCardsStore(
         val remoteNode = root.optJSONObject("machine")?.optNonNullString("nodeId").orEmpty().trim()
         val isDelta = root.optBoolean("delta", false)
         val isPartial = synchronized(cardsLock) {
-            environmentId in partialCardEnvs || cardPagesByEnv[environmentId]?.any { it.remaining > 0 } == true
+            environmentId in partialCardEnvs || cardPagesByEnv[environmentId]?.any { !it.isListPage && it.remaining > 0 } == true
         }
         var cursorChanged = false
         var effectiveCursor: String? = if (remoteNode.isEmpty()) cardsCursorByEnv[environmentId] else root.optJSONObject("cursor")?.toString()
@@ -391,7 +391,7 @@ internal class LiveGoatCoreClientCardsStore(
                 }
                 if (idx >= 0) existing[idx] = page else existing.add(page)
             }
-            if (existing.any { it.remaining > 0 }) {
+            if (existing.any { !it.isListPage && it.remaining > 0 }) {
                 partialCardEnvs.add(environmentId); clearRawBaselineLocked(environmentId); becamePartial = true
             }
             paginationDirty = true; catchupGuard.recordMutation(environmentId)

@@ -1,7 +1,6 @@
 //! Disable, shutdown, emergency stop, driver drop, the stop fence and the typed refusals they answer.
 
 use super::*;
-use std::sync::PoisonError;
 
 impl CuaAppEngine {
     /// Bound each shutdown stage. Stop frame capture, driver and input monitor without
@@ -250,7 +249,7 @@ impl CuaAppEngine {
     pub fn resume_from_emergency_stop(&self) -> bool {
         let resumed = self.pause().resume_from_emergency_stop(now_ms());
         if resumed {
-            *self.ready.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            self.invalidate_readiness();
             self.stop_handle()
                 .publish_state(goat2_contracts::ComputerUseControlState::default());
             self.live_frames_signal.bump();
@@ -275,7 +274,7 @@ impl CuaAppEngine {
     pub(super) async fn handle_driver_drop_locked(&self, inner: &mut Inner) {
         self.live_control_state.revoke_all();
         self.self_ui_leases.revoke_all();
-        *self.ready.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.invalidate_readiness();
         self.record_zero_rt_crash(inner);
         inner.timeout_suspect = false;
         inner.consecutive_desktop_busy = 0;
@@ -354,11 +353,53 @@ impl CuaAppEngine {
         }
     }
 
+    /// Clears the stop fence only if no newer readiness commit or invalidation occurred and
+    /// `sampled_at` is still within `READY_FOR` when checked atomically under
+    /// `inner -> ready -> ready_invalidation`. Returns `true` only when the fence was cleared.
+    pub(super) async fn confirm_driver_recovery_if_commit(
+        &self,
+        expected_commit_seq: u64,
+        sampled_at: std::time::Instant,
+    ) -> bool {
+        let mut inner = self.inner.lock().await;
+        if inner.retain_alive_unconfirmed_stops() {
+            for handle in &mut inner.unconfirmed_stops {
+                handle.kill_now();
+            }
+            *self.ready.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            return false;
+        }
+        {
+            let mut cached = self.ready.lock().unwrap_or_else(|e| e.into_inner());
+            let mut inv = self
+                .ready_invalidation
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if inv.commit_seq != expected_commit_seq || sampled_at.elapsed() >= READY_FOR {
+                return false;
+            }
+            inner.unconfirmed_stop_fence = false;
+            self.unconfirmed_stop_fenced
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            *cached = None;
+            inv.epoch = inv.epoch.saturating_add(1);
+            inv.commit_seq = inv.commit_seq.saturating_add(1);
+            inv.at = Some(std::time::Instant::now());
+        }
+        self.sync_overlay_settings();
+        self.live_frames_signal.bump();
+        if inner.driver.is_none() {
+            self.capture_cancel_dirty
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+        true
+    }
+
     pub(super) fn clear_stop_fence_locked(&self, inner: &mut Inner) {
         inner.unconfirmed_stop_fence = false;
         self.unconfirmed_stop_fenced
             .store(false, std::sync::atomic::Ordering::SeqCst);
-        *self.ready.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.invalidate_readiness();
         self.sync_overlay_settings();
         self.live_frames_signal.bump();
     }
@@ -504,4 +545,316 @@ impl CuaAppEngine {
             }
         }
     }
+}
+
+/// Synchronous readiness side effects applied atomically inside the `ready` ->
+/// `ready_invalidation` critical section before releasing the lock.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct ProbeSideEffects {
+    pub(super) has_helper: bool,
+    pub(super) probed_a_launch: bool,
+    pub(super) preflight_blocked: bool,
+    pub(super) input_monitoring: Option<bool>,
+    pub(super) grants_missing: Option<bool>,
+}
+
+/// Maps a completed probe state to its `grants_missing` update (`None` preserves existing state).
+pub(super) fn grants_missing_for_readiness(
+    state: &goat2_contracts::ComputerUseReadiness,
+    has_helper: bool,
+) -> Option<bool> {
+    use goat2_contracts::ComputerUseReadiness as R;
+    match state {
+        R::Ready => Some(false),
+        R::PermissionMissing if has_helper => Some(true),
+        _ => None,
+    }
+}
+
+/// Returns `Some(true)` when a fenced `Ready` result can confirm stop-fence recovery
+/// (`ComputerUseReadiness::Ready`), `Some(false)` when a fenced helper `PermissionMissing`
+/// mapped to `Ready` must fail closed without returning `Ready`, and `None` otherwise.
+pub(super) fn should_confirm_recovery_for_ready(
+    committed: &AppReadiness,
+    state: &goat2_contracts::ComputerUseReadiness,
+    fenced: bool,
+) -> Option<bool> {
+    if *committed != AppReadiness::Ready || !fenced {
+        return None;
+    }
+    Some(*state == goat2_contracts::ComputerUseReadiness::Ready)
+}
+
+/// Orders the independent driver probe (`sampled_at`) and platform preflight (`preflight_seq`)
+/// observations against the stored watermarks:
+/// - `Ready` requires BOTH observations to be at least as fresh (`sampled_at >= latest_driver_at`
+///   and `preflight_seq > latest_preflight_seq`).
+/// - A blocking platform preflight (`preflight_blocked`) wins whenever its `preflight_seq` is
+///   strictly newer, even if its driver probe started earlier than `latest_driver_at`.
+/// - A driver-side `NotReady` wins when its `sampled_at` is newer (or equal with newer preflight).
+pub(super) fn is_sample_superseded(
+    inv: &ReadinessInvalidation,
+    sampled_at: std::time::Instant,
+    preflight_seq: u64,
+    ready: &AppReadiness,
+    preflight_blocked: bool,
+) -> bool {
+    let driver_older = inv.latest_driver_at.is_some_and(|d| sampled_at < d);
+    let driver_newer = inv.latest_driver_at.is_none_or(|d| sampled_at > d);
+    let preflight_older_or_eq = inv.latest_preflight_seq.is_some_and(|p| preflight_seq <= p);
+    let preflight_newer = inv.latest_preflight_seq.is_none_or(|p| preflight_seq > p);
+    match ready {
+        AppReadiness::Ready => driver_older || preflight_older_or_eq,
+        AppReadiness::NotReady { .. } if preflight_blocked => !preflight_newer,
+        AppReadiness::NotReady { .. } => !driver_newer && (driver_older || !preflight_newer),
+    }
+}
+
+pub(super) fn record_sample_watermarks(
+    inv: &mut ReadinessInvalidation,
+    sampled_at: std::time::Instant,
+    preflight_seq: u64,
+) {
+    inv.latest_driver_at = Some(
+        inv.latest_driver_at
+            .map_or(sampled_at, |d| d.max(sampled_at)),
+    );
+    inv.latest_preflight_seq = Some(
+        inv.latest_preflight_seq
+            .map_or(preflight_seq, |p| p.max(preflight_seq)),
+    );
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ProbeSampleCommit {
+    /// Sample won ordering and invalidation checks; synchronous side effects were already applied
+    /// atomically under the readiness lock.
+    Accepted {
+        ready: AppReadiness,
+        commit_seq: u64,
+        publish_activity: bool,
+        fenced: bool,
+    },
+    /// Sample started before an explicit invalidation or an invalidation happened while it ran.
+    PreInvalidation,
+    /// `Ready` sample already exceeded `READY_FOR` before commit; must not authorize or mutate state.
+    Expired,
+    /// A newer completed probe already updated readiness; carries the newer cached state if any.
+    Superseded(Option<AppReadiness>),
+}
+
+impl CuaAppEngine {
+    pub(super) fn cached_readiness(&self) -> Option<AppReadiness> {
+        let cached = self.ready.lock().unwrap_or_else(|e| e.into_inner());
+        let ready = cached
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < READY_FOR)
+            .map(|(_, r)| r.clone())?;
+        if ready == AppReadiness::Ready && self.is_stop_fenced() {
+            return None;
+        }
+        Some(ready)
+    }
+
+    pub(super) fn readiness_epoch(&self) -> u64 {
+        self.ready_invalidation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .epoch
+    }
+
+    /// Records a newer blocking platform preflight observed while the driver check was still
+    /// pending so older healthy preflights cannot commit `Ready` or clear a stop fence, and
+    /// subsequent pending `Peek`s cannot return previously verified `Ready`.
+    pub(super) fn record_blocking_pending_preflight(
+        &self,
+        preflight_seq: u64,
+        blocking_code: Option<&'static str>,
+    ) {
+        #[cfg(target_os = "linux")]
+        let mut session = self.linux_session.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cached = self.ready.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inv = self
+            .ready_invalidation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if inv
+            .latest_preflight_seq
+            .is_some_and(|prev| preflight_seq <= prev)
+        {
+            return;
+        }
+        inv.latest_preflight_seq = Some(preflight_seq);
+        inv.commit_seq = inv.commit_seq.saturating_add(1);
+        *cached = None;
+        #[cfg(target_os = "linux")]
+        if let Some(code) = blocking_code
+            && crate::cua::permissions::is_linux_blocking_code(code)
+        {
+            *session = super::linux_session::LinuxSession::Blocked(code);
+            inv.epoch = inv.epoch.saturating_add(1);
+            inv.at = Some(std::time::Instant::now());
+            self.restart_driver
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = blocking_code;
+    }
+
+    /// Applies synchronous grant and escape-tap updates while holding `ready` ->
+    /// `ready_invalidation` so concurrent readers never observe cached `Ready` before
+    /// `grants_missing` is updated and older samples cannot overwrite newer grant state.
+    /// Returns true if the caller should call `publish_activity()` after dropping the locks.
+    pub(super) fn apply_probe_side_effects_locked(
+        &self,
+        fx: ProbeSideEffects,
+        cached: &mut Option<(std::time::Instant, AppReadiness)>,
+        inv: &mut ReadinessInvalidation,
+    ) -> bool {
+        use std::sync::atomic::Ordering;
+        if let Some(missing) = fx.grants_missing {
+            self.grants_missing.store(missing, Ordering::SeqCst);
+        }
+        let mut publish = false;
+        let arm_restart = |cached: &mut Option<(std::time::Instant, AppReadiness)>,
+                           inv: &mut ReadinessInvalidation| {
+            self.restart_driver.store(true, Ordering::SeqCst);
+            *cached = None;
+            inv.epoch = inv.epoch.saturating_add(1);
+            inv.commit_seq = inv.commit_seq.saturating_add(1);
+            inv.at = Some(std::time::Instant::now());
+        };
+        if fx.has_helper {
+            if let Some(granted) = fx.input_monitoring {
+                self.helper_escape_tap.set_helper_mode(true);
+                let prev = self
+                    .helper_escape_tap
+                    .permission
+                    .swap(granted, Ordering::SeqCst);
+                if !granted {
+                    let _epoch = self.helper_escape_tap.epoch();
+                    self.escape_tap_available.store(false, Ordering::SeqCst);
+                    publish = true;
+                } else if !prev && !self.escape_tap_available.load(Ordering::SeqCst) {
+                    arm_restart(cached, inv);
+                }
+            }
+        } else if fx.probed_a_launch || !self.helper_escape_tap.helper_mode() {
+            self.helper_escape_tap.set_helper_mode(false);
+            let available = Self::host_escape_tap_available();
+            let prev = self.escape_tap_available.swap(available, Ordering::SeqCst);
+            if !prev && available {
+                arm_restart(cached, inv);
+            }
+            publish = true;
+        }
+        publish
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn confirm_driver_recovery_rejects_expired_or_interleaved_inner_commits() {
+    use super::app_engine::availability_snapshot_tests::NoopDesk;
+    use ProbeSampleCommit as C;
+    use ProbeSideEffects as Fx;
+    use std::time::Instant;
+    let nr = AppReadiness::NotReady {
+        code: "computer_use_permission_missing",
+        next_step: "x",
+    };
+    let ok = AppReadiness::Ready;
+    let e = Arc::new(CuaAppEngine::new(None, None, Arc::new(NoopDesk)));
+    e.record_unconfirmed_stop().await;
+    let (ep, t1) = (e.readiness_epoch(), Instant::now());
+    let put = |t, seq, r| e.commit_probe_sample(t, seq, ep, r, true, Fx::default());
+    let C::Accepted { commit_seq: s1, .. } = put(t1, 1, ok.clone()) else {
+        panic!()
+    };
+    assert!(e.ready.lock().unwrap().is_none() && e.cached_readiness().is_none());
+    assert_eq!(put(t1, 0, ok.clone()), C::Superseded(None));
+    let exp = Instant::now()
+        .checked_sub(READY_FOR + Duration::from_secs(1))
+        .unwrap();
+    assert!(!e.confirm_driver_recovery_if_commit(s1, exp).await && e.is_stop_fenced());
+    let hold = e.inner.lock().await;
+    let rec = e.confirm_driver_recovery_if_commit(s1, t1);
+    tokio::pin!(rec);
+    tokio::select! { biased; _ = &mut rec => panic!(), _ = std::future::ready(()) => {} }
+    let _ = put(Instant::now(), 2, nr.clone());
+    drop(hold);
+    assert!(!rec.await && e.is_stop_fenced());
+    assert_eq!(e.cached_readiness(), Some(nr.clone()));
+    let t2 = Instant::now();
+    let C::Accepted { commit_seq: s2, .. } = put(t2, 3, ok.clone()) else {
+        panic!()
+    };
+    assert!(e.confirm_driver_recovery_if_commit(s2, t2).await && !e.is_stop_fenced());
+    // Fenced helper PermissionMissing maps to Ready but must fail closed without recovery or Ready.
+    use goat2_contracts::ComputerUseReadiness as R;
+    assert_eq!(
+        should_confirm_recovery_for_ready(&ok, &R::PermissionMissing, true),
+        Some(false)
+    );
+    assert_eq!(
+        should_confirm_recovery_for_ready(&ok, &R::Ready, true),
+        Some(true)
+    );
+    assert_eq!(
+        should_confirm_recovery_for_ready(&ok, &R::PermissionMissing, false),
+        None
+    );
+    // Concurrent fence installation while a reader/committer is blocked on `ready` never returns or caches Ready.
+    let reader = {
+        let mut g = e.ready.lock().unwrap();
+        *g = Some((Instant::now(), ok.clone()));
+        let hit = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (e_r, h_r) = (Arc::clone(&e), Arc::clone(&hit));
+        let reader = std::thread::spawn(move || {
+            h_r.store(true, std::sync::atomic::Ordering::SeqCst);
+            e_r.cached_readiness()
+        });
+        while !hit.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        e.unconfirmed_stop_fenced
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        reader
+    };
+    assert!(reader.join().unwrap().is_none());
+    // Pending blocking preflight (seq=20) clears verified Ready, blocks older healthy Full (seq=10),
+    // and invalidates pending stop-fence recovery, while stale pending blocker (seq=15) never clobbers newer Ready (seq=30).
+    let ep_p = CuaAppEngine::new(None, None, Arc::new(NoopDesk));
+    ep_p.record_unconfirmed_stop().await;
+    let (e_p, p_t1) = (ep_p.readiness_epoch(), Instant::now());
+    let C::Accepted {
+        commit_seq: ps1, ..
+    } = ep_p.commit_probe_sample(p_t1, 5, e_p, ok.clone(), true, Fx::default())
+    else {
+        panic!()
+    };
+    *ep_p.ready.lock().unwrap() = Some((p_t1, ok.clone()));
+    ep_p.record_blocking_pending_preflight(20, Some("windows_secure_desktop"));
+    assert!(ep_p.cached_readiness().is_none() && !ep_p.has_verified_ready(e_p));
+    assert_eq!(
+        ep_p.commit_probe_sample(Instant::now(), 10, e_p, ok.clone(), true, Fx::default()),
+        C::Superseded(None)
+    );
+    assert!(!ep_p.confirm_driver_recovery_if_commit(ps1, p_t1).await && ep_p.is_stop_fenced());
+    let p_t2 = Instant::now();
+    let C::Accepted {
+        commit_seq: ps2, ..
+    } = ep_p.commit_probe_sample(p_t2, 30, e_p, ok.clone(), true, Fx::default())
+    else {
+        panic!()
+    };
+    assert!(ep_p.confirm_driver_recovery_if_commit(ps2, p_t2).await && !ep_p.is_stop_fenced());
+    let p_t3 = Instant::now();
+    let e_p2 = ep_p.readiness_epoch();
+    assert!(matches!(
+        ep_p.commit_probe_sample(p_t3, 35, e_p2, ok.clone(), true, Fx::default()),
+        C::Accepted { .. }
+    ));
+    ep_p.record_blocking_pending_preflight(15, Some("windows_secure_desktop"));
+    assert_eq!(ep_p.cached_readiness(), Some(ok));
 }

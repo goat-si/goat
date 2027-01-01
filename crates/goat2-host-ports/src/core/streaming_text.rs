@@ -29,6 +29,7 @@ pub struct StreamingText {
     pub written: u64,
     pub after_seq: u64,
     pub at: String,
+    pub secret_tail: (zeroize::Zeroizing<String>, bool),
     pub genui_gate: Option<goat2_host_kit::genui_sanitize::GenUiStreamGate>,
     /// Kept for a cut answer but never sent: nobody knows yet whether it is for the person
     /// (`Runtime::run_has_person`).
@@ -59,8 +60,40 @@ impl StreamingText {
     }
 
     pub fn gate_emit(&mut self, text: Option<&str>) -> Option<(u64, String)> {
-        let out =
-            goat2_host_kit::genui_sanitize::GenUiStreamGate::step_opt(&mut self.genui_gate, text)?;
+        use goat2_host_kit::genui_sanitize::GenUiStreamGate;
+        use goat2_secret_redaction::{live, replacement};
+        use zeroize::{Zeroize, Zeroizing};
+        let (tail, matched) = &mut self.secret_tail;
+        let gate = &mut self.genui_gate;
+        let out = if tail.is_empty() && live::live_secret_count() == 0 {
+            GenUiStreamGate::step_opt(gate, text)?
+        } else {
+            // GenUI can hold an entire block until after the registration expires.
+            let part = text.unwrap_or_default();
+            let mut joined = Zeroizing::new(String::with_capacity(tail.len() + part.len()));
+            if *matched && live::find_first_live_secret_offset(tail.as_bytes()).is_none() {
+                joined.push_str(replacement());
+            } else {
+                joined.push_str(tail);
+            }
+            tail.zeroize();
+            joined.push_str(part);
+            let (clean, end) =
+                live::redact_prefix(&joined, replacement().as_bytes(), text.is_none());
+            tail.push_str(&joined[end..]);
+            *matched = live::find_first_live_secret_offset(tail.as_bytes()).is_some();
+            let safe = clean.as_deref().unwrap_or(&joined[..end]);
+            let mut out = GenUiStreamGate::push_opt(gate, safe).unwrap_or_default();
+            if text.is_none()
+                && let Some(rest) = GenUiStreamGate::finish_opt(gate)
+            {
+                out.push_str(&rest);
+            }
+            if out.is_empty() {
+                return None;
+            }
+            out
+        };
         Some((self.push(&out), out))
     }
 

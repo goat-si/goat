@@ -1,3 +1,5 @@
+import { UpdateButton } from "../updates/UpdateButton.tsx";
+import { V1Boundary } from "../V1Boundary.tsx";
 // Minimal $dev-design window chrome and UX-STATE-01 state panels shared by standalone File, Diff, Terminal,
 // and Thread popout windows. Uses semantic CSS variables and goat2-btn / goat2-skeleton-bar classes so no
 // unlisted Tailwind classes are introduced outside v1-lift-manifest.json (check-web-flat.mjs).
@@ -67,6 +69,7 @@ export function PopoutWindowFrame({
         }}
       >
         {header}
+        <V1Boundary style={{ display: "contents" }}><UpdateButton side="bottom" /></V1Boundary>
       </div>
       <div
         data-main-well=""

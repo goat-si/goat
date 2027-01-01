@@ -139,6 +139,7 @@ impl CuaAppEngine {
                 shot_sweep: false,
             })),
             ready: Arc::new(std::sync::Mutex::new(None)),
+            ready_invalidation: Arc::new(std::sync::Mutex::new(ReadinessInvalidation::default())),
             #[cfg(target_os = "linux")]
             linux_session: Default::default(),
             active_kill: Arc::new(std::sync::Mutex::new(None)),

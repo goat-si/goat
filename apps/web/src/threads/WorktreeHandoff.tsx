@@ -1,6 +1,6 @@
 import { useId, useState, type FormEvent, type KeyboardEvent } from "react";
-import { create } from "zustand";
 import { isKnownWorktreeMcpSetupScriptStatus, type ThreadCard, type WorktreeMcpHandoffResult } from "@goat2/contracts-rs";
+export { useWorktreeHandoffFeedback } from "./worktreeHandoffFeedback.ts";
 import { cn } from "~/lib/utils";
 import { useWebT } from "../i18n/index.ts";
 import { HostErrorText } from "../i18n/HostErrorText";
@@ -21,17 +21,6 @@ export function threadOffersWorktreeHandoff(card: ThreadCard | null | undefined)
   if ((card.fenced !== undefined && card.fenced !== null) || preparationFailed(card)) return true;
   return cardActiveRun(card, []) === null;
 }
-
-/** The form unmounts when the worktree appears, but setup failures must stay visible until dismissed. */
-export const useWorktreeHandoffFeedback = create<{
-  readonly feedback: { readonly threadId: string; readonly result: WorktreeMcpHandoffResult } | null;
-  readonly show: (threadId: string, result: WorktreeMcpHandoffResult) => void;
-  readonly dismiss: () => void;
-}>((set) => ({
-  feedback: null,
-  show: (threadId, result) => set({ feedback: { threadId, result } }),
-  dismiss: () => set({ feedback: null }),
-}));
 
 export function WorktreeHandoff({ threadId, command, onComplete }: { threadId: string; command: HandoffCommand; onComplete: (result: WorktreeMcpHandoffResult) => void }) {
   const t = useWebT();

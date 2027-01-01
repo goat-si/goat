@@ -1,7 +1,7 @@
 // P3-T: closing a right-panel terminal tab closes its host terminals, as v1 @916b5ccc1b2
-// hooks/useRightPanelSurfaceClose.ts:44-63,105-142 does. Closing one terminal tab asks first (confirmTerminalClose with
-// the tab's active terminal first, :118-132); close others / to the right / all close their terminal tabs without that
-// question (:107-110, v1 asks there only for agent-driven browsers). Each closed tab's terminals leave the drawer layout
+// hooks/useRightPanelSurfaceClose.ts:44-63,105-142 does. Closing one or more terminal tabs with live PTYs asks first
+// (confirmTerminalClose with each tab's active terminal first); already-exited terminals (live: false) close without
+// prompting. Each closed tab's terminals leave the drawer layout
 // (terminalUiStateStore.closeTerminal) and get terminal_close through the thread's registry, so none keeps running
 // unseen. The tab leaves the store first and the active tab last (v1 finishClose :83-104). A terminal_close the host
 // refuses gets v1's fallback, exit typed into the terminal (useThreadTerminalActions.ts:136-160), and, new in GOAT 2
@@ -22,6 +22,10 @@ import { terminalDisplayLabel } from "./terminalLabels";
 import { getTerminalLabel, resolveTerminalSessionLabel } from "@goat2/client/terminal-labels";
 
 type TerminalSurface = Extract<RightPanelSurface, { kind: "terminal" }>;
+type SideChatSurface = Extract<RightPanelSurface, { kind: "side-chat"; threadId: string }>;
+
+const isSideChatTab = (surface: RightPanelSurface): surface is SideChatSurface =>
+  surface.kind === "side-chat" && "threadId" in surface;
 
 function labelOf(registry: ThreadTerminals, terminalId: string): string {
   const summary = registry.getState().summaries?.find((entry) => entry.terminalId === terminalId);
@@ -39,11 +43,41 @@ function releaseTerminals(ref: ScopedThreadRef, registry: ThreadTerminals, surfa
   }
 }
 
+function liveTerminalLabels(
+  registry: ThreadTerminals,
+  surfaces: readonly RightPanelSurface[],
+): string[] {
+  const summaries = registry.getState().summaries;
+  const seen = new Set<string>();
+  const labels: string[] = [];
+  for (const surface of surfaces) {
+    if (surface.kind !== "terminal") continue;
+    const orderedIds = [
+      surface.activeTerminalId,
+      ...surface.terminalIds.filter((terminalId) => terminalId !== surface.activeTerminalId),
+    ];
+    for (const terminalId of orderedIds) {
+      if (seen.has(terminalId)) continue;
+      seen.add(terminalId);
+      const summary = summaries?.find((entry) => entry.terminalId === terminalId);
+      // Skip confirmation only when the host explicitly reports the PTY already exited.
+      if (summary && !summary.live) continue;
+      labels.push(labelOf(registry, terminalId));
+    }
+  }
+  return labels;
+}
+
 /** Closes surfaces with closeInStore (P3-W's store close for them), then the terminals of the terminal tabs among them. */
-function finishClose(ref: ScopedThreadRef, registry: ThreadTerminals, toClose: readonly RightPanelSurface[], closeInStore: () => void) {
+function finishClose(
+  ref: ScopedThreadRef,
+  registry: ThreadTerminals,
+  closeInStore: () => readonly RightPanelSurface[],
+) {
   const activeId = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).activeSurfaceId;
-  closeInStore();
-  const ordered = toClose.toSorted((left, right) => Number(left.id === activeId) - Number(right.id === activeId));
+  const removed = closeInStore();
+  if (removed.length === 0) return;
+  const ordered = removed.toSorted((left, right) => Number(left.id === activeId) - Number(right.id === activeId));
   for (const surface of ordered) if (surface.kind === "terminal") releaseTerminals(ref, registry, surface);
   focusPanelTerminalAfterClose(ref, activeId);
 }
@@ -59,33 +93,65 @@ export function terminalSurfaceCloses(
 ) {
   const store = useRightPanelStore.getState;
   const surfaces = () => selectThreadRightPanelState(store().byThreadKey, ref).surfaces;
-  // The store close, reporting those of toClose it really removed.
-  const reporting = (toClose: readonly RightPanelSurface[], closeInStore: () => void) => () => {
-    const before = new Set(surfaces().map((surface) => surface.id));
+  // The store close, reporting the live surfaces it actually removed (so mid-dialog splits release too).
+  const reporting = (closeInStore: () => void) => (): readonly RightPanelSurface[] => {
+    const before = surfaces();
     closeInStore();
     const after = new Set(surfaces().map((surface) => surface.id));
-    const removed = toClose.filter((surface) => before.has(surface.id) && !after.has(surface.id));
+    const removed = before.filter((surface) => !after.has(surface.id));
     if (removed.length > 0) onClosed(removed);
+    return removed;
   };
-  const closeMany = (toClose: readonly RightPanelSurface[], closeInStore: () => void) => {
-    const close = reporting(toClose, closeInStore);
-    if (registry === null || !toClose.some((surface) => surface.kind === "terminal")) close();
-    else finishClose(ref, registry, toClose, close);
+  const closeMany = (
+    toClose: readonly RightPanelSurface[],
+    closeInStore: () => void,
+    onConfirmed?: () => void,
+  ) => {
+    const close = reporting(closeInStore);
+    if (registry === null || !toClose.some((surface) => surface.kind === "terminal")) {
+      close();
+      onConfirmed?.();
+      return;
+    }
+    const labels = liveTerminalLabels(registry, toClose);
+    const [first, ...rest] = labels;
+    if (first === undefined) {
+      finishClose(ref, registry, close);
+      onConfirmed?.();
+      return;
+    }
+    const confirmedIds = new Set(toClose.map((surface) => surface.id));
+    void confirmTerminalClose([first, ...rest]).then((confirmed) => {
+      if (!confirmed) return;
+      // Close only confirmed snapshot IDs still open, reading live surfaces so splits added mid-dialog
+      // release and neither newly opened nor reordered unconfirmed tabs are closed.
+      const closeConfirmed = reporting(() => {
+        for (const surface of surfaces()) {
+          if (confirmedIds.has(surface.id)) store().closeSurface(ref, surface.id);
+        }
+      });
+      finishClose(ref, registry, closeConfirmed);
+      onConfirmed?.();
+    });
   };
   return {
     /** One tab. A terminal tab asks first; cancel keeps the tab and its terminals. */
     closeSurface(surface: RightPanelSurface): void {
-      const closeInStore = reporting([surface], () => store().closeSurface(ref, surface.id));
+      const closeInStore = reporting(() => store().closeSurface(ref, surface.id));
       if (registry === null || surface.kind !== "terminal") {
         closeInStore();
         return;
       }
       const others = surface.terminalIds.filter((terminalId) => terminalId !== surface.activeTerminalId);
       void confirmTerminalClose([labelOf(registry, surface.activeTerminalId), ...others.map((id) => labelOf(registry, id))])
-        .then((confirmed) => { if (confirmed) finishClose(ref, registry, [surface], closeInStore); });
+        .then((confirmed) => { if (confirmed) finishClose(ref, registry, closeInStore); });
     },
     closeOtherSurfaces(surface: RightPanelSurface): void {
-      closeMany(surfaces().filter((entry) => entry.id !== surface.id), () => store().closeOtherSurfaces(ref, surface.id));
+      const all = surfaces();
+      const targets = all.some((entry) => entry.id === surface.id)
+        ? all.filter((entry) => entry.id !== surface.id)
+        : [];
+      closeMany(targets, () => store().closeOtherSurfaces(ref, surface.id));
     },
     closeSurfacesToRight(surface: RightPanelSurface): void {
       const all = surfaces();
@@ -96,11 +162,31 @@ export function terminalSurfaceCloses(
       closeMany(surfaces(), () => store().closeAllSurfaces(ref));
     },
     /**
-     * These tabs, one store close each, without the question (as close others): the panel's multi-tab closes when side
-     * chat tabs are among them, which leave through their own archive path (P3-T side chat tabs, V1ThreadRightPanel.tsx).
+     * Multi-tab close for non-side-chat tabs when side chat tabs are archived separately
+     * (P3-T side chat tabs, V1ThreadRightPanel.tsx); still confirms before killing live PTYs,
+     * and invokes onConfirmed only once confirmation succeeds (synchronously when no prompt is needed).
      */
-    closeListed(toClose: readonly RightPanelSurface[]): void {
-      closeMany(toClose, () => { for (const surface of toClose) store().closeSurface(ref, surface.id); });
+    closeListed(toClose: readonly RightPanelSurface[], onConfirmed?: () => void): void {
+      closeMany(
+        toClose,
+        () => { for (const surface of toClose) store().closeSurface(ref, surface.id); },
+        onConfirmed,
+      );
+    },
+    /** Closes non-side-chat tabs (confirming live PTYs first), then archives side-chat tabs still open. */
+    closeSideChatsAfter(
+      closed: readonly RightPanelSurface[],
+      onCloseSideChats: (threadIds: readonly string[]) => void,
+    ): void {
+      const sideChats = closed.filter(isSideChatTab);
+      this.closeListed(
+        closed.filter((surface) => !isSideChatTab(surface)),
+        () => {
+          const openIds = new Set(surfaces().map((surface) => surface.id));
+          const stillOpen = sideChats.filter((surface) => openIds.has(surface.id)).map((surface) => surface.threadId);
+          if (stillOpen.length > 0) onCloseSideChats(stillOpen);
+        },
+      );
     },
   };
 }

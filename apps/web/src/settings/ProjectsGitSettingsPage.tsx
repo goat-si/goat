@@ -56,7 +56,7 @@ export function ProjectsGitSettingsMain({ projectId, onSelectProject }: Projects
         : scope.kind === "loading"
           ? null
           : scope.kind === "all"
-            ? webT("settings.computerUse.liveAccess.allEnvironments")
+            ? webT("settings.projectsGit.allEnvironments")
             : !scope.isLocal && !scope.online
               ? webT(scope.machine?.state === "switched_off" ? "settings.scope.switchedOff" : "settings.scope.offline")
               : null;

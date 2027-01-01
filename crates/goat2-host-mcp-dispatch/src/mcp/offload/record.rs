@@ -43,6 +43,8 @@ pub(super) struct Work {
     pub(super) manifest: HandoffManifest,
     pub(super) destination_repo: String,
     pub(super) worktree_dir: String,
+    #[serde(default)]
+    pub(super) supports_base64: bool,
     pub(super) branch: String,
     pub(super) start: Value,
 }

@@ -76,7 +76,7 @@ function busySwapLockError(): Error {
  * and read-check-unlink transition on `swap.lock` across Node/Electron and `/bin/sh` helpers.
  * Guarantees an older generation owner can never overwrite or unlink a newer generation's lock.
  */
-async function withSwapLockMutex<T>(
+export async function withSwapLockMutex<T>(
   updatesDir: string,
   now: () => number,
   fn: () => Promise<T>,

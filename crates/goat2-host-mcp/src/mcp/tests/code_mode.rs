@@ -1069,7 +1069,8 @@ async fn a_control_plan_for_a_person_ends_the_cell_until_the_answer() {
     let host = CodeModeMockHost::new();
     let svc = host.service();
     let grant = host.grant("claude").unwrap();
-    let script = r#"return await goat.call("control.run", { clientRequestId: "c", plan: { schema: 1, maxParallel: 1, steps: [
+    let script = r#"try { await goat.call(["secret","set"].join("."), { value:"opaque-ink" }); } catch {}
+    return await goat.call("control.run", { clientRequestId: "c", plan: { schema: 1, maxParallel: 1, steps: [
         { id: "a", action: { type: "update_setting", key: "finalConfirm", value: false } } ] } });"#;
     let breaker = crate::mcp::circuit_breaker::McpCircuitBreaker::default();
     let result = svc
@@ -1083,18 +1084,15 @@ async fn a_control_plan_for_a_person_ends_the_cell_until_the_answer() {
     else {
         panic!("expected NeedsHuman, got {result:?}");
     };
-    assert!(
-        handoff
-            .title
-            .starts_with("GOAT asked a person. After approval, resume goat_run")
-    );
+    let prefix = "GOAT asked a person. After approval, resume goat_run";
+    assert!(handoff.title.starts_with(prefix));
     assert_eq!(cell_abort.unwrap().blocked_call.path, "control.run");
-    assert_eq!(host.attached_approvals.lock().unwrap().len(), 1);
-    assert!(
-        host.scripts
-            .blob_id_for_request("grant_control_1")
-            .is_some()
-    );
+    let attached = host.attached_approvals.lock().unwrap();
+    assert_eq!(attached.len(), 1);
+    assert!(attached[0].1.blocked_line.is_none());
+    let blob = host.scripts.blob_id_for_request("grant_control_1").unwrap();
+    let shown = host.scripts.get("thr_claude", &blob).unwrap();
+    assert_eq!(shown, goat2_contracts::VAULT_STORE_REDACTED);
 }
 
 #[tokio::test]

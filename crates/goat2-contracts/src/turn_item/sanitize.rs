@@ -1,6 +1,7 @@
 //! Cell input sanitization and turn item redaction.
 
 use super::*;
+use zeroize::Zeroize;
 
 /// Validate a single-line safe cell title (same rules as `ScreenRunRequest.title`: trimmed
 /// non-empty, `<= 80` chars, no line breaks or ASCII control characters).
@@ -493,6 +494,44 @@ pub fn is_cell_tool_call(name: Option<&str>, input: &serde_json::Value) -> bool 
     is_code_run_tool_call(name, input) || is_screen_tool_call(name, input)
 }
 
+pub const VAULT_STORE_REDACTED: &str = "[redacted:vault.store]";
+
+/// An approval or bridge command can echo even a refused call in free text.
+pub fn redact_vault_call_text(text: &mut String) -> bool {
+    if text == VAULT_STORE_REDACTED {
+        return true;
+    }
+    let mut vault = routing::vault_text(text);
+    if text.trim_start().starts_with('{')
+        && let Some(mut call) = parse_string_arguments(text)
+    {
+        if goat_call_target(&call).is_object() {
+            vault = is_vault_call(None, &call);
+        }
+        wipe(&mut call);
+    }
+    if vault {
+        text.zeroize();
+        text.push_str(VAULT_STORE_REDACTED);
+    }
+    vault
+}
+
+pub(super) fn wipe(value: &mut serde_json::Value) {
+    use serde_json::Value;
+    match value {
+        Value::String(text) => text.zeroize(),
+        Value::Array(items) => items.iter_mut().for_each(wipe),
+        Value::Object(map) => {
+            for (mut key, mut v) in std::mem::take(map) {
+                key.zeroize();
+                wipe(&mut v);
+            }
+        }
+        _ => {}
+    }
+}
+
 impl TurnItem {
     /// Keep screen source, input, output and untrusted provider labels out of GOAT frames and logs
     /// while preserving safe GOAT 1-grade metadata (`title`, bound targets, step receipts) on
@@ -500,6 +539,23 @@ impl TurnItem {
     /// `goat_screen_run`: raw JS `code` is stripped from `input`, while `tool_name`, `title`,
     /// `tool_summary`, `output`, and `output_meta` (`innerCalls`) are preserved.
     pub fn redact_screen_tool(&mut self) {
+        if let TurnItemBody::CommandExecution {
+            input,
+            command_actions,
+            output,
+            output_omitted,
+            ..
+        } = &mut self.body
+            && (input == VAULT_STORE_REDACTED
+                || input.contains("acp-mcp-call") && redact_vault_call_text(input))
+        {
+            self.title.zeroize();
+            self.title = Some("Vault".into());
+            *command_actions = None;
+            output.zeroize();
+            *output_omitted = None;
+            return;
+        }
         let TurnItemBody::DynamicTool {
             tool_name,
             input,
@@ -511,6 +567,21 @@ impl TurnItem {
         else {
             return;
         };
+        if input.as_str() == Some(VAULT_STORE_REDACTED)
+            || is_vault_call(tool_name.as_deref(), input)
+        {
+            wipe(input);
+            output.iter_mut().for_each(wipe);
+            self.title.zeroize();
+            tool_summary.zeroize();
+            self.title = Some("Vault".into());
+            *tool_name = None;
+            *input = serde_json::Value::from(VAULT_STORE_REDACTED);
+            *output = None;
+            *output_omitted = None;
+            *output_meta = None;
+            return;
+        }
         if is_code_run_tool_call(tool_name.as_deref(), input) {
             let safe_title = extract_safe_cell_title(input);
             *input = sanitize_code_run_input(input);

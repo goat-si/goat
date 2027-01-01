@@ -187,7 +187,6 @@ impl Actor {
                     .mcp
                     .cell_recovery()
                     .recover_screen_run(&self.id, &run_id, &mut item);
-                item.redact_screen_tool();
                 redact_approval_item(&self.host, &mut item);
                 self.host.clean_item_workflow(&mut item);
                 if crate::core::tool_images::output_has_inline_images(&item)
@@ -309,16 +308,13 @@ impl Actor {
                 summary,
                 item,
             } => {
-                let summary = if kind == RequestKind::Approval {
-                    self.host.inner.secrets.approval_values().redact(&summary)
-                } else {
-                    summary
-                };
-                let mut item = item;
-                if kind == RequestKind::Approval
-                    && let Some(item) = &mut item
-                {
-                    redact_approval_item(&self.host, item);
+                let (mut summary, mut item) = (summary, item);
+                if kind == RequestKind::Approval {
+                    goat2_host_ports::core::redaction::redact_approval(
+                        self.host.inner.secrets.approval_values(),
+                        item.as_deref_mut(),
+                        [&mut summary],
+                    );
                 }
                 // An in-turn request belongs to the turn it names. One for a turn that is not
                 // running (late, or none runs) is declined so the engine does not wait on a
