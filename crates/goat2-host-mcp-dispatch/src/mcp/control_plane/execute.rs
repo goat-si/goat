@@ -67,14 +67,18 @@ pub(super) struct Finished {
 
 /// Sends the steps batch by batch and stops at the first one that fails. The caller holds no lock of the thread: a step
 /// takes the command lock, and Stop takes the two the other way round. stop is asked before each batch.
-pub(super) async fn run_steps(
+pub(super) async fn run_steps<F, Fut>(
     host: &Host,
     running: &Running,
     resolved: &Resolved,
     order: &[Vec<usize>],
     mut receipt: Receipt,
-    stop: impl Fn() -> Option<SurfaceError>,
-) -> Finished {
+    mut stop: F,
+) -> Finished
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Option<SurfaceError>>,
+{
     let store = receipts::store(host);
     let approvals = &running.approvals;
     // Every attempt is its own set of commands, so the host never answers one with the failure of another.
@@ -82,7 +86,7 @@ pub(super) async fn run_steps(
     let mut error: Option<SurfaceError> = None;
     let mut saved = true;
     for batch in order {
-        if let Some(stopped) = stop() {
+        if let Some(stopped) = stop().await {
             error = Some(stopped);
             break;
         }

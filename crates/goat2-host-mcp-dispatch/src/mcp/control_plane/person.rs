@@ -257,7 +257,7 @@ async fn take_back(host: &Host, run_id: &str) -> Result<(), Refused> {
             Some(settings.ok_or("not_checked")?),
         )
     })?;
-    let resolved = Resolved::new(host, None, &plan)?;
+    let resolved = Resolved::new(host, None, &plan).await?;
     let look = Look::take(host, &resolved).await;
     look.refuse_blocked()?;
     let shown = review(host, &resolved, &look);
@@ -284,7 +284,10 @@ async fn take_back(host: &Host, run_id: &str) -> Result<(), Refused> {
     undo.approval_id = Some(offer_id);
     undo.undo_of = Some(run_id.to_owned());
     let running = approvals.claim(&undo.run_id).ok_or_else(still_running)?;
-    let finished = run_steps(host, &running, &resolved, &look.order, undo, || None).await;
+    let finished = run_steps(host, &running, &resolved, &look.order, undo, || async {
+        None
+    })
+    .await;
     let ok = finished.error.is_none();
     approvals.finish(vec![started], ok).await;
     match finished.error {

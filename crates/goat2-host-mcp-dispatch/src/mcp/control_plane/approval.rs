@@ -753,11 +753,13 @@ impl Ask {
         receipt.asked_hash = Some(self.asked_hash.clone());
         receipt.lease_id = lease_id;
         let stop = || {
-            if started.iter().any(StartedExecution::is_revoked) {
+            let stopped = if started.iter().any(StartedExecution::is_revoked) {
                 let revoked = human_approval_error_to_surface(HumanApprovalError::LeaseRevoked);
-                return revoked.error().cloned();
-            }
-            run_ended(&self.host, &self.caller)
+                revoked.error().cloned()
+            } else {
+                run_ended(&self.host, &self.caller)
+            };
+            async move { stopped }
         };
         let Finished {
             receipt,

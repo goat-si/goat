@@ -166,7 +166,7 @@ fn entry(control: &ControlDescriptor, settings: Option<&HostSettings>) -> Value 
 
 async fn plan(host: &Host, caller: &Caller, args: Value) -> Result<SurfaceResult, Refused> {
     let args: ControlPlanArgs = decode(args)?;
-    let resolved = Resolved::new(host, Some(caller), &args.plan)?;
+    let resolved = Resolved::new(host, Some(caller), &args.plan).await?;
     let look = Look::take(host, &resolved).await;
     let mut out = json!(review(host, &resolved, &look));
     if let Some(fleet) = &look.fleet {
@@ -219,7 +219,7 @@ pub(crate) async fn precheck_run(
         if finished_run(host, &run_id, &args).await?.is_some() {
             return Ok(());
         }
-        let resolved = Resolved::new(host, Some(caller), &args.plan)?;
+        let resolved = Resolved::new(host, Some(caller), &args.plan).await?;
         resolved.check_hash(args.plan_hash.as_deref())?;
         resolved.check_caller(host, caller)?;
         if resolved.needs_human() {
@@ -248,14 +248,14 @@ async fn authorize(host: &Host, caller: &Caller, resolved: &Resolved) -> Result<
             .map_err(Box::new);
     }
     for machine in resolved.targets() {
-        resolved.check_mode(host, caller)?;
+        resolved.check_mode(host, caller).await?;
         let target = machine.map(remote_settings::gate_target);
         crate::control::gate::fence_and_authorize_write(host, caller, RUN, target.as_deref())
             .await
             .map(drop)
             .map_err(Box::new)?;
     }
-    resolved.check_mode(host, caller)
+    resolved.check_mode(host, caller).await
 }
 
 fn still_running() -> Refused {
@@ -282,7 +282,7 @@ async fn run(host: &Host, caller: &Caller, args: Value) -> Result<SurfaceResult,
     if let Some(receipt) = finished_run(host, &run_id, &args).await? {
         return Ok(answer(host, &receipt, None, true));
     }
-    let resolved = Resolved::new(host, Some(caller), &args.plan)?;
+    let resolved = Resolved::new(host, Some(caller), &args.plan).await?;
     resolved.check_hash(args.plan_hash.as_deref())?;
     resolved.check_caller(host, caller)?;
     let running = (approval::service(host).claim(&run_id)).ok_or_else(still_running)?;
@@ -308,11 +308,21 @@ async fn run(host: &Host, caller: &Caller, args: Value) -> Result<SurfaceResult,
     let (task_host, caller) = (host.clone(), caller.clone());
     // In a task of its own, so a call that is cut off leaves no plan half sent.
     let sent = tokio::spawn(async move {
-        let left_full_access = || {
-            let is_changed = resolved.check_mode(&task_host, &caller).is_err();
-            is_changed.then(approval::left_full_access)
+        let stop = || {
+            let task_host = task_host.clone();
+            let caller = caller.clone();
+            let resolved = resolved.clone();
+            async move {
+                if let Some(ended) = approval::run_ended(&task_host, &caller) {
+                    return Some(ended);
+                }
+                resolved
+                    .check_mode(&task_host, &caller)
+                    .await
+                    .is_err()
+                    .then(approval::left_full_access)
+            }
         };
-        let stop = || approval::run_ended(&task_host, &caller).or_else(left_full_access);
         Box::pin(run_steps(
             &task_host, &running, &resolved, &order, receipt, stop,
         ))
@@ -474,7 +484,7 @@ async fn undo(host: &Host, caller: &Caller, args: Value) -> Result<SurfaceResult
     let receipt = receipts.first().ok_or_else(run_not_found)?;
     let now = snapshots(host, machines_of(&receipts)).await;
     let (plan, skipped) = undo::plan(receipt, |step| undo::for_agent(host, step, &now))?;
-    let resolved = Resolved::new(host, Some(caller), &plan)?;
+    let resolved = Resolved::new(host, Some(caller), &plan).await?;
     let look = Look::take(host, &resolved).await;
     let mut review = review(host, &resolved, &look);
     review.skipped = skipped;

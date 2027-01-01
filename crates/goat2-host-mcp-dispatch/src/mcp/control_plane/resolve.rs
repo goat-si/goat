@@ -38,7 +38,11 @@ impl From<PlanError> for PlanRefused {
 
 impl Resolved {
     /// caller is None for a person's own Undo.
-    pub fn new(host: &Host, caller: Option<&Caller>, plan: &ActionPlan) -> Result<Self, Refused> {
+    pub async fn new(
+        host: &Host,
+        caller: Option<&Caller>,
+        plan: &ActionPlan,
+    ) -> Result<Self, Refused> {
         let mut machines = BTreeMap::new();
         let plan = plan
             .with_hosts(|name| {
@@ -73,12 +77,16 @@ impl Resolved {
             }
             names.push(name_of(host, step)?);
         }
+        let full_access = match caller {
+            Some(caller) => rules::full_access_now(host, caller).await,
+            None => false,
+        };
         Ok(Self {
             plan,
             machines,
             risks,
             names,
-            full_access: caller.is_some_and(|caller| rules::full_access_now(host, caller)),
+            full_access,
         })
     }
 
@@ -116,9 +124,9 @@ impl Resolved {
     }
 
     /// Refuses a plan that no longer runs without a person because the thread left full access.
-    pub fn check_mode(&self, host: &Host, caller: &Caller) -> Result<(), Refused> {
+    pub async fn check_mode(&self, host: &Host, caller: &Caller) -> Result<(), Refused> {
         let is_above = self.plan.highest_risk() > ControlRiskClass::R0Routine;
-        if is_above && !rules::full_access_now(host, caller) {
+        if is_above && !rules::full_access_now(host, caller).await {
             return Err(Box::new(crate::grants::mode_changed()));
         }
         Ok(())

@@ -98,7 +98,7 @@ impl McpSurface {
             return crate::mcp::control_plane::precheck_run(self, c, a).await;
         }
         if p == "environment.settings_update" {
-            return crate::control::settings::precheck_update(self, c, a);
+            return crate::control::settings::precheck_update(self, c, a).await;
         }
         crate::mcp::control_extended::precheck_write(self, c, p, a)
     }

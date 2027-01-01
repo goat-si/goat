@@ -24,7 +24,7 @@ pub use goat2_host_ports::control::settings::*;
 /// A setting without the secrets it holds, still different for another secret.
 pub fn masked_setting(key: &str, value: Value) -> Value {
     match key {
-        "mcpServers" => goat2_contracts::mask_secrets(value),
+        "mcpServers" => goat2_contracts::mask_mcp_servers(value),
         _ => value,
     }
 }
@@ -80,11 +80,12 @@ pub async fn send(
     answer.map_err(|error| crate::control::command_error_to_surface(host, error))
 }
 
-/// The thread is in full access and this turn was not narrowed.
-pub fn full_access_now(host: &Host, caller: &Caller) -> bool {
+/// The thread is in full access, this run has verified person provenance, and this turn was not narrowed.
+pub async fn full_access_now(host: &Host, caller: &Caller) -> bool {
     let turn = format!("{}:{}", caller.thread_id, caller.run_id);
     let gate = super::exec_approval::global_control_exec_policy_gate();
-    crate::grants::full_access_mode_now(host, &caller.thread_id)
+    gate.effective_turn_mode(&turn, &RuntimeMode::FullAccess) == RuntimeMode::FullAccess
+        && crate::grants::full_access_person_run(host, caller).await
         && gate.effective_turn_mode(&turn, &RuntimeMode::FullAccess) == RuntimeMode::FullAccess
 }
 
@@ -200,7 +201,7 @@ fn star_changes(now: &Value, wanted: &Value) -> Vec<Value> {
 }
 
 /// Outside full access a person approves everything above routine, on the card of control.run.
-fn check_mode(
+async fn check_mode(
     host: &Host,
     caller: &Caller,
     patch: &Map<String, Value>,
@@ -210,7 +211,7 @@ fn check_mode(
             .is_some_and(|control| control.risk_for(value).0 > ControlRiskClass::R0Routine)
     });
     let above: Vec<&str> = above.map(|(key, _)| key.as_str()).collect();
-    if above.is_empty() || full_access_now(host, caller) {
+    if above.is_empty() || full_access_now(host, caller).await {
         return Ok(());
     }
     Err(Box::new(SurfaceResult::err(
@@ -226,9 +227,15 @@ fn check_mode(
 
 /// Refuses an update a person has to approve before the router opens a card for it.
 #[allow(clippy::result_large_err)] // reason: the error is the SurfaceResult handed back to the MCP caller unchanged
-pub fn precheck_update(host: &Host, caller: &Caller, args: &Value) -> Result<(), SurfaceResult> {
+pub async fn precheck_update(
+    host: &Host,
+    caller: &Caller,
+    args: &Value,
+) -> Result<(), SurfaceResult> {
     match args["patch"].as_object() {
-        Some(patch) => check_mode(host, caller, patch).map_err(|refused| *refused),
+        Some(patch) => check_mode(host, caller, patch)
+            .await
+            .map_err(|refused| *refused),
         None => Ok(()),
     }
 }
@@ -297,7 +304,7 @@ pub async fn update(
     if let Err(error) = validate_patch(&args.patch) {
         return (*error).into();
     }
-    if let Err(refused) = check_mode(host, caller, &args.patch) {
+    if let Err(refused) = check_mode(host, caller, &args.patch).await {
         return *refused;
     }
 
@@ -314,7 +321,7 @@ pub async fn update(
         Err(res) => return res,
     };
 
-    if let Err(refused) = check_mode(host, caller, &args.patch) {
+    if let Err(refused) = check_mode(host, caller, &args.patch).await {
         return *refused;
     }
     if let Err(refused) = apply(host, target.as_ref(), &client_request_id, &args.patch).await {

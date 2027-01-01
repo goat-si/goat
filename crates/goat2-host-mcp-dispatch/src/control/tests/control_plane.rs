@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio end-to-end host security regressions for goat2-host-control-runtime settings provenance and fail-closed mcpServers readback
 //! control.find, control.plan, control.run, control.status and control.undo on a whole host.
 
 use goat2_contracts::{ControlPlanReview, ControlRiskClass};
@@ -443,5 +444,199 @@ async fn a_damaged_record_stops_a_run_before_it_changes_anything() {
     assert_eq!(reason, "receipt_store_unavailable");
     assert!(host.settings_store().get().prompt_suggestions);
     assert_eq!(std::fs::read(&path).unwrap(), b"{ broken");
+    host.shutdown().await;
+}
+
+/// An unattended full-access run (scheduled/system trigger without verified person provenance) must
+/// still ask a person for R1/R2/R3 settings and actions, while a person-backed full-access run runs
+/// them directly (except `ALWAYS_ASK`).
+#[tokio::test]
+async fn unattended_full_access_requires_approval_for_sensitive_settings_and_actions() {
+    use super::control_approval::{answered, asks, click, frame, idle_thread};
+
+    let (host, _codex, _dir, person) = person_run(RuntimeMode::FullAccess).await;
+    let unattended = unattended_run(&host, &person.thread_id).await;
+    assert_eq!(
+        host.store()
+            .card(&unattended.thread_id)
+            .unwrap()
+            .engine
+            .runtime_mode,
+        RuntimeMode::FullAccess
+    );
+    let before = host.settings_store().get();
+
+    for (idx, patch) in [
+        json!({"goatBotAlerts": "off"}),
+        json!({"finalConfirm": false}),
+        json!({"memoryEpisodicRetention": "30d"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let args = json!({"patch": patch, "clientRequestId": format!("unatt-{idx}")});
+        let prechecked = super::super::settings::precheck_update(&host, &unattended, &args).await;
+        assert_eq!(
+            err_parts(prechecked.unwrap_err()).1,
+            "setting_not_allowed",
+            "precheck must refuse unattended full-access update: {args}"
+        );
+        let parsed = serde_json::from_value(args.clone()).unwrap();
+        let updated = super::super::settings::update(&host, &unattended, parsed).await;
+        assert_eq!(
+            err_parts(updated).1,
+            "setting_not_allowed",
+            "update must refuse unattended full-access update: {args}"
+        );
+    }
+    assert_eq!(host.settings_store().get(), before);
+
+    let other = idle_thread(&host, &person.thread_id);
+    let steps = [
+        set("r1", "goatBotAlerts", json!("off")),
+        set("r2", "finalConfirm", json!(false)),
+        set("r3", "memoryEpisodicRetention", json!("30d")),
+        frame("del", json!({"type": "delete_thread", "threadId": other})),
+    ];
+    let preview = ok_val(
+        call(
+            &host,
+            &unattended,
+            "control.plan",
+            json!({"plan": plan(&steps)}),
+        )
+        .await,
+    );
+    assert_eq!(preview["needsHuman"], json!(true), "{preview}");
+
+    let (task, id) = asks(&host, &unattended, run_args(&steps, "unatt-run"), 1).await;
+    assert_eq!(host.settings_store().get(), before);
+    assert!(host.store().card(&other).is_some());
+    click(&host, &unattended, &id, RequestOutcome::Decline).await;
+    assert!(answered(task).await.is_error());
+    assert_eq!(host.settings_store().get(), before);
+    assert!(host.store().card(&other).is_some());
+
+    let person_patch = json!({
+        "patch": {
+            "goatBotAlerts": "off",
+            "finalConfirm": false,
+            "memoryEpisodicRetention": "30d"
+        },
+        "clientRequestId": "person-direct"
+    });
+    assert!(
+        super::super::settings::precheck_update(&host, &person, &person_patch)
+            .await
+            .is_ok(),
+        "person-backed full-access must pass precheck"
+    );
+    let parsed = serde_json::from_value(person_patch).unwrap();
+    ok_val(super::super::settings::update(&host, &person, parsed).await);
+    let out = ok_val(run(&host, &person, run_args(&steps, "person-run")).await);
+    assert_eq!(out["state"], "applied", "{out}");
+    assert!(host.store().card(&other).is_none());
+    assert!(opened_grant_requests(&host, &person.thread_id).is_empty());
+
+    let always_ask = [set("fence", "vaultFenceEnabled", json!(true))];
+    let (task, id) = asks(&host, &person, run_args(&always_ask, "person-fence"), 1).await;
+    click(&host, &person, &id, RequestOutcome::Decline).await;
+    assert!(answered(task).await.is_error());
+    host.shutdown().await;
+}
+
+/// Fail-closed MCP server readback: unrecognized Stdio flags, inline values, positional args, and
+/// arbitrary Http URL query parameters / fragments must never leak raw credentials via
+/// `environment.settings_read`, `control.find`, or `control.plan`.
+#[tokio::test]
+async fn mcp_servers_readback_never_leaks_unrecognized_flags_or_query_params() {
+    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    host.settings_store()
+        .update(|s| {
+            s.mcp_servers.insert(
+                "custom-stdio".into(),
+                goat2_contracts::McpServerConfig::Stdio {
+                    enabled: true,
+                    command: "custom-mcp".into(),
+                    args: vec![
+                        "--custom-flag".into(),
+                        "super-secret-value".into(),
+                        "-H".into(),
+                        "X-Custom: raw-secret".into(),
+                        "-u".into(),
+                        "alice:hunter2".into(),
+                        "-pMyInlinePass".into(),
+                        "--custom=inline-secret".into(),
+                        "bare-secret".into(),
+                    ],
+                    env: std::collections::BTreeMap::new(),
+                },
+            );
+            s.mcp_servers.insert(
+                "custom-http".into(),
+                goat2_contracts::McpServerConfig::Http {
+                    enabled: true,
+                    url: "https://mcp.example/v1?x=raw-query-secret&pat=raw-pat-secret#frag-secret"
+                        .into(),
+                    headers: std::collections::BTreeMap::new(),
+                },
+            );
+        })
+        .unwrap();
+
+    let read_args = serde_json::from_value(json!({"keys": ["mcpServers"]})).unwrap();
+    let read_out = ok_val(super::super::settings::read(&host, &caller, read_args).await);
+    let find_out = ok_val(
+        call(
+            &host,
+            &caller,
+            "control.find",
+            json!({"ids": ["mcpServers"]}),
+        )
+        .await,
+    );
+    let plan_out = ok_val(
+        call(
+            &host,
+            &caller,
+            "control.plan",
+            json!({"plan": plan(&[set("clear", "mcpServers", json!({}))])}),
+        )
+        .await,
+    );
+
+    let secrets = [
+        "super-secret-value",
+        "raw-secret",
+        "alice",
+        "hunter2",
+        "MyInlinePass",
+        "inline-secret",
+        "bare-secret",
+        "raw-query-secret",
+        "raw-pat-secret",
+        "frag-secret",
+    ];
+    for (label, payload) in [
+        ("environment.settings_read", &read_out),
+        ("control.find", &find_out),
+        ("control.plan", &plan_out),
+    ] {
+        let text = payload.to_string();
+        for secret in secrets {
+            assert!(
+                !text.contains(secret),
+                "raw secret '{secret}' leaked via {label}: {text}"
+            );
+        }
+        assert!(
+            text.contains("--custom-flag")
+                && text.contains("-H")
+                && text.contains("-u")
+                && text.contains("https://mcp.example/v1")
+                && text.contains("[hidden:"),
+            "expected structural fields and [hidden:] markers in {label}: {text}"
+        );
+    }
     host.shutdown().await;
 }

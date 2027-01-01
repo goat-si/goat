@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio integration regressions for src/control_registry/plan/listed.rs secret masking and strict ClientFrame unknown-field checks live in tests/
 //! The control registry covers every host setting and only real client frames, agrees with the TypeScript access list,
 //! and plans are bounded, typed and hashed the same way every time.
 
@@ -229,6 +230,48 @@ fn unknown_fields_are_refused_at_every_level() {
 }
 
 #[test]
+fn unknown_empty_frame_fields_are_refused_while_optional_fields_remain_accepted() {
+    let act = |frame: Value| json!([{"id": "a", "action": {"type": "invoke_control_frame", "frame": frame}}]);
+    let valid_with_optionals = act(json!({
+        "type": "set_provider_instance",
+        "instanceId": "codex",
+        "driver": "codex",
+        "enabled": true,
+        "displayName": null,
+        "acpAgentId": null,
+        "createOnly": false,
+        "environment": [],
+        "config": {}
+    }));
+    assert!(plan(valid_with_optionals).is_ok());
+
+    for unknown in [Value::Null, json!(false), json!([]), json!({})] {
+        let top_level = act(json!({
+            "type": "set_provider_instance",
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "unknownField": unknown.clone(),
+        }));
+        assert!(
+            plan(top_level).is_err(),
+            "top-level unknown empty field must be refused: {unknown}"
+        );
+        let nested = act(json!({
+            "type": "set_provider_instance",
+            "instanceId": "codex",
+            "driver": "codex",
+            "enabled": true,
+            "environment": [{"name": "K", "value": "v", "unknownNested": unknown.clone()}],
+        }));
+        assert!(
+            plan(nested).is_err(),
+            "nested unknown empty field must be refused: {unknown}"
+        );
+    }
+}
+
+#[test]
 fn a_setting_takes_only_its_own_kind_of_value() {
     let ok = [
         ("finalConfirm", json!(true)),
@@ -374,8 +417,42 @@ fn a_plan_never_shows_the_secrets_it_carries() {
         assert!(read_back.steps()[0].action.is_masked(), "{shown}");
         assert_eq!(read_back.plan_hash(), plan.plan_hash());
     }
-    let plain = json!(["https://h/?a=1", "a:b --f=value:json --s=key:asc"]);
+    let plain = json!([
+        "https://h/?a=1",
+        "a:b --f=value:json --s=key:asc",
+        "-h",
+        "help-topic"
+    ]);
     assert!(!goat2_contracts::carries_secret(&plain));
+    for secret_args in [
+        json!(["-H", "X-Custom: hunter2"]),
+        json!(["--header", "X-Custom: hunter2"]),
+        json!(["-u", "alice:hunter2"]),
+        json!(["--user", "alice:hunter2"]),
+        json!(["-p", "hunter2"]),
+        json!(["--pass", "hunter2"]),
+        json!(["--pwd", "hunter2"]),
+        json!(["--bearer", "hunter2"]),
+        json!(["--pat", "hunter2"]),
+        json!(["--cred", "hunter2"]),
+        json!(["--credential", "hunter2"]),
+        json!(["--jwt", "hunter2"]),
+        json!(["--access-key", "hunter2"]),
+        json!(["--private-key", "hunter2"]),
+        json!(["--client-secret", "hunter2"]),
+        json!(["https://h/?pat=hunter2"]),
+        json!(["https://h/?cred=hunter2"]),
+    ] {
+        assert!(
+            goat2_contracts::carries_secret(&secret_args),
+            "must detect secret in {secret_args}"
+        );
+        let masked = goat2_contracts::mask_secrets(secret_args.clone());
+        assert!(
+            !masked.to_string().contains("hunter2"),
+            "must mask secret in {secret_args} -> {masked}"
+        );
+    }
     let named = json!({"secretRef": "secret:a"});
     assert!(goat2_contracts::carries_secret(&named));
     assert_eq!(goat2_contracts::mask_secrets(named.clone()), named);

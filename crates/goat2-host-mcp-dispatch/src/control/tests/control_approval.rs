@@ -9,7 +9,7 @@ use super::control_plane::{call, person_run, person_sets, plan, run, run_args, s
 use super::*;
 
 /// A thread nobody works in.
-fn idle_thread(host: &Host, like: &ThreadId) -> ThreadId {
+pub(super) fn idle_thread(host: &Host, like: &ThreadId) -> ThreadId {
     let thread = crate::core::commands::NewThread {
         kind: ThreadKind::User,
         title: "old notes".into(),
@@ -26,7 +26,7 @@ fn idle_thread(host: &Host, like: &ThreadId) -> ThreadId {
 }
 
 /// Calls control.run in a task of its own and waits until the thread has count cards.
-async fn asks(
+pub(super) async fn asks(
     host: &Host,
     caller: &Caller,
     args: Value,
@@ -51,7 +51,7 @@ async fn asks(
     (task, id.expect("a card opens"))
 }
 
-async fn answered(task: JoinHandle<SurfaceResult>) -> SurfaceResult {
+pub(super) async fn answered(task: JoinHandle<SurfaceResult>) -> SurfaceResult {
     let limit = Duration::from_secs(20);
     tokio::time::timeout(limit, task)
         .await
@@ -83,11 +83,11 @@ fn card(host: &Host, caller: &Caller, id: &str) -> (String, Vec<ApprovalDecision
     }
 }
 
-async fn click(host: &Host, caller: &Caller, id: &str, outcome: RequestOutcome) {
+pub(super) async fn click(host: &Host, caller: &Caller, id: &str, outcome: RequestOutcome) {
     resolve_request(host, &caller.thread_id, id, outcome).await;
 }
 
-fn frame(id: &str, frame: Value) -> Value {
+pub(super) fn frame(id: &str, frame: Value) -> Value {
     json!({"id": id, "action": {"type": "invoke_control_frame", "frame": frame}})
 }
 
