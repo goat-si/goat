@@ -562,29 +562,37 @@ fn thousand_machines_2000_hot_card_cap_and_o1_gone_churn() {
 /// feed's write can never publish its newer seq before the old one (a subscriber would skip the older change).
 #[test]
 fn events_go_out_in_change_order_across_a_detach_and_reattach() {
+    // One round does not always notice a publish that comes after the lock.
+    (0..200).for_each(|_| race_a_write_with_a_detach_and_reattach());
+}
+
+fn race_a_write_with_a_detach_and_reattach() {
     let hub = hub();
     let mut old = hub.attach(machine("a")).unwrap();
     sync(&mut old, &[("x", 1)]);
     let mut rx = hub.subscribe();
-    let (started_tx, started) = std::sync::mpsc::channel();
-    let racer = {
+    let mut racer = None;
+    old.apply(|p| {
+        // The old feed holds the hub lock here. It goes on when the racer is trying to get it.
+        let (trying_tx, trying) = std::sync::mpsc::channel();
         let hub = hub.clone();
-        std::thread::spawn(move || {
-            started_tx.send(()).unwrap();
-            // blocks on the hub lock until the old feed's write is applied and published
+        racer = Some(std::thread::spawn(move || {
+            assert!(hub.machines.try_lock().is_err());
+            trying_tx.send(()).unwrap();
+            // Looking at the queue all the time holds a late publish up, so that it is noticed here.
+            while hub.machines.try_lock().is_err() {
+                let _ = hub.events.is_empty();
+            }
+            assert!(!hub.events.is_empty(), "published before the lock is free");
             hub.detach("a");
             let mut new = hub.attach(machine("a")).unwrap();
             new.apply(|p| (p.changed(card("z", 3)), ()));
             new
-        })
-    };
-    old.apply(|p| {
-        started
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("the racer started");
+        }));
+        trying.recv().unwrap();
         (p.changed(card("y", 2)), ())
     });
-    let _new = racer.join().unwrap();
+    let _new = racer.unwrap().join().unwrap();
     let mut seqs = Vec::new();
     while let Ok(event) = rx.try_recv() {
         if let RemoteEvent::Changes { seq, .. } = event {
