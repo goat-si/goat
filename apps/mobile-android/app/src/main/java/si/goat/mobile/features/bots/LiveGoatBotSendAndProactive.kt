@@ -150,7 +150,7 @@ internal object LiveGoatBotSendAndProactive {
         attachments: List<GoatBotDraftAttachment>,
         route: BotTargetRoute,
         profile: LiveBotProfile?,
-        botKey: String?,
+        botKey: String,
         rawTid: String?,
         runtime: LiveGoatCoreClientRuntime,
         uploadedAttachments: ConcurrentHashMap<String, UploadedAttachment>,
@@ -162,8 +162,6 @@ internal object LiveGoatBotSendAndProactive {
         chatMoved(route, rawTid, context)?.let { return it }
         val transport = route.deliveryHost(runtime)
             ?: return M4CResult.Failure(M4CServiceError.Offline("No host connected."))
-        // A former main keeps its id as a member, so without a name there is nobody to start a chat with.
-        if (rawTid == null && botKey == null) return M4CResult.Failure(M4CServiceError.ValidationFailed("Bot session thread is not ready yet."))
         val mode = GoatBotFollowUpBridge.take(route.effectiveEnvId, rawTid)
         val trimmed = (context?.text ?: text).trim()
         val cid = freshCid()

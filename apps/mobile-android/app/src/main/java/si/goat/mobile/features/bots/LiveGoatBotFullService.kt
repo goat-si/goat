@@ -110,6 +110,8 @@ internal class LiveGoatBotFullService(
     private val recipient = LiveGoatBotRecipient(botId, runtime)
     @Volatile private var lastPoolRoute: BotTargetRoute? = null
     @Volatile private var lastThread: Pair<String?, String>? = null
+    /** The bot of [lastThread] and of the picked chat. A chat opened without a bot moves on when its computer names another main. */
+    @Volatile private var chatBot: String? = null
     @Volatile private var pendingModelOverride: PendingBotModelOverride? = null
     @Volatile private var pendingDeferredSwitch: PendingBotDeferredSwitch? = null
     @Volatile private var lastSnapshot: GoatBotFullSnapshot? = null
@@ -178,14 +180,18 @@ internal class LiveGoatBotFullService(
         currentRawThreadId(route, profile)?.also { lastThread = route.effectiveEnvId to it }
 
     private fun currentRawThreadId(route: BotTargetRoute, profile: LiveBotProfile?): String? {
-        if (recipient.hasNoMain(route, profile)) return null
+        val bot = recipient.named(route, profile) ?: return null
+        if (chatBot != null && chatBot != bot) {
+            lastThread = null
+            chatChoice.forgetPicked()
+        }
+        chatBot = bot
         namedRawThreadId(route, profile)?.let { return it }
         val ws = runtime.workspaceFlow.value
         // The thread list may name another chat of the bot first, so the one that was open wins.
         lastThread?.takeIf { profile == null && it.first == route.effectiveEnvId }?.let { return it.second }
-        val botKey = resolvedBotId(route, profile)
         return ws.threads.firstOrNull {
-            (route.effectiveEnvId == null || it.environmentId == route.effectiveEnvId) && it.botId == botKey
+            (route.effectiveEnvId == null || it.environmentId == route.effectiveEnvId) && it.botId == bot
         }?.let { LiveGoatBotFullSupport.stripRawThreadId(it.id) }
     }
 
@@ -296,7 +302,7 @@ internal class LiveGoatBotFullService(
         val expectedThread = expectedTid?.let { async { openThread(route, it, forceReadPage) } }
         val profile = resolveProfile(route, refreshRemote = route.isRemoteHub && connected, settlesChat = true)
         if (!route.isRemoteHub) chatChoice.settle(chatChoice.asked, profile)
-        val directHubEnv = LiveGoatBotRouting.resolveDirectHubEnvironmentId(route, runtime).takeUnless { recipient.hasNoMain(route, profile) }
+        val directHubEnv = LiveGoatBotRouting.resolveDirectHubEnvironmentId(route, runtime).takeIf { recipient.named(route, profile) != null }
         val botKey = resolvedBotId(route, profile)
         val rawTid = activeRawThreadId(route, profile)
         if (rawTid != expectedTid) expectedThread?.cancel()
@@ -378,7 +384,7 @@ internal class LiveGoatBotFullService(
             fallbackEnvId = transport,
         )
         val entries = LiveGoatBotFullSupport.projectEntries(scopedKey, rawTid, runtime, optimisticMessages, cachedProposals)
-        val directHubEnv = LiveGoatBotRouting.resolveDirectHubEnvironmentId(route, runtime).takeUnless { recipient.hasNoMain(route, profile) }
+        val directHubEnv = LiveGoatBotRouting.resolveDirectHubEnvironmentId(route, runtime).takeIf { recipient.named(route, profile) != null }
         val canRelay = LiveGoatBotRelay.carrier(route, runtime) != null && recipient.refusal(route, profile) == null
         val attachmentRelayUnavailable = route.isRemoteHub &&
             (!connected || uploader == null || rawTid.isNullOrBlank() || route.attachmentOwner == null)
@@ -487,7 +493,7 @@ internal class LiveGoatBotFullService(
         recipient.refusal(route, profile)?.let { return it }
         return LiveGoatBotSendAndProactive.sendMessage(
             text = text, attachments = attachments, route = route, profile = profile,
-            botKey = recipient.named(route, profile), rawTid = activeRawThreadId(route, profile),
+            botKey = resolvedBotId(route, profile), rawTid = activeRawThreadId(route, profile),
             runtime = runtime, uploadedAttachments = uploadedAttachments,
             optimisticMessages = optimisticMessages, freshCid = ::freshCid,
             buildResult = { buildSnapshot(route, profile) },
