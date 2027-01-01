@@ -1,6 +1,6 @@
 # Browser guide and site notes (BrowserGuide)
 
-Runtime patterns for driving web pages and web apps through GOAT's browser in `goat_screen_run` (`screen.tab()`, `screen.openTab({ url })`, `screen.listTabs()`). Never use `screen.app()` to drive web pages or type URLs into a browser address bar.
+Runtime patterns for driving web pages and web apps through GOAT's browser in `goat_screen_run` (`screen.tab()`, `screen.openTab({ url })`, `screen.listTabs()`). A browser window that no tab can reach is operated with `screen.app()` (references/apps.md).
 
 ## Site notes and untrusted page content
 

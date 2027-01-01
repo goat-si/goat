@@ -118,8 +118,6 @@ fn closed_refusal_code(code: &str) -> String {
         | "permission_denied"
         | "secure_input"
         | "private_window"
-        | "browser_surface_required"
-        | "webapp_shim_unsupported"
         | "destructive_shortcut_requires_flag"
         | "foreground_not_approved"
         | "user_in_control"
@@ -237,12 +235,7 @@ impl Record {
                 let reason = error
                     .detail()
                     .map(|detail| detail.as_str())
-                    .filter(|detail| {
-                        matches!(
-                            *detail,
-                            "destructive_shortcut_requires_flag" | "webapp_shim_unsupported"
-                        )
-                    })
+                    .filter(|detail| *detail == "destructive_shortcut_requires_flag")
                     .unwrap_or_else(|| error.code());
                 self.refusal = Some(closed_refusal_code(reason));
                 if let Some(raw) = error.raw_code() {

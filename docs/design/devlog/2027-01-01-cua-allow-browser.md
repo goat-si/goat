@@ -1,0 +1,41 @@
+# screen.app() operates browser windows and installed web apps
+
+## Goal
+
+Agents can use the person's own browser through `screen.app()` on macOS, Windows and Linux with no browser extension.
+The owner approved this on 2027-01-01. Done when page, address bar and web app input reaches the driver, no dead refusal
+code is left, and the other safety boundaries are unchanged.
+
+## Baseline
+
+Baseline `aee688e6c9e`. `cargo test -p goat2-host-cua --lib`: 841 passed, 8 ignored.
+
+- `desktop/browser_surface.rs` refused input in browser pages, address bars and unproven elements with
+  `browser_surface_required`. `desktop/webapp_shim.rs` refused installed web apps with `webapp_shim_unsupported`, and
+  `manifest.rs` listed them as excluded apps.
+- GOAT 1 `905c3e48af9` has the same browser refusal (`apps/server/src/screenCode/BrowserAppSurfaceGuard.ts`). This is an
+  intended difference.
+
+## Decisions
+
+1. The guard, its stored reads, the group refusals and the web app refusal are deleted. `manifest.rs` loses only its web app
+   check. The origin thread approved that edit because another lane owns the file.
+2. Saved secrets still never reach a browser window. A desktop window has no verified site, so a fill there could hand a
+   password to any page. The refusal now covers the whole window, a browser's own dialogs included, which the guard allowed.
+   It also covers windows whose program is unknown. It runs before the vault is read.
+3. `desktop/browser_identity.rs` names the browsers, by bundle, program path, app id or name. A browser missing from its
+   lists is treated as an ordinary app, secrets included.
+4. Browser windows are still read whole, because a quiet answer has no fresh title for the private window check. Their
+   batches still go one step at a time, because focus can move into a password field between keys.
+5. Guidance prefers `screen.tab()` for web pages. The Browser chip still asks for GOAT's built-in browser only.
+
+## Known limits
+
+- The person's blocked sites apply to tabs. The host does not know the address in a desktop browser window, so only the
+  guidance tells agents to stay away from them there.
+- Background input can drop Korean composition and the Return that loads an address. The guidance asks for a read-back.
+
+## Verification
+
+- Red first: 7 of the changed tests failed on the baseline code.
+- NOT RUN: Chrome, Edge or Safari on a real macOS or Windows desktop.

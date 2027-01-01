@@ -125,7 +125,6 @@ impl CuaAppEngine {
                 cell_trackers: HashMap::new(),
                 bound_windows_cache: HashMap::new(),
                 last_apps_list: None,
-                preflighted_browser_groups: HashSet::new(),
                 clipboard_intent: None,
                 clipboard_copy_before: None,
                 observations: HashMap::new(),

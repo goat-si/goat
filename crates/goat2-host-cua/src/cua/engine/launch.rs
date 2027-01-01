@@ -26,9 +26,6 @@ impl CuaAppEngine {
                 "Pass bundle_id (from screen.discover() or the app's bundle), then call again.",
             ));
         };
-        if let Some(error) = crate::cua::desktop::webapp_shim::refusal(Some(&bundle_id)) {
-            return Err(app_error(&error));
-        }
         self.approved(inner, ctx, &bundle_id).await?;
         self.driver_for_thread(inner, Some(&bundle_id), Some(&ctx.thread), ctx.deadline)
             .await?;
@@ -45,9 +42,6 @@ impl CuaAppEngine {
             return Err(Self::screen_paused_error());
         }
         self.refuse_launch_during_yield()?;
-        for bound in inner.bound.values_mut() {
-            bound.browser_surface.clear();
-        }
         let session = host_cursor_session_for_generation(inner.generation);
         let Some(driver) = inner.driver.as_ref() else {
             return Err(Self::driver_unavailable_error());
