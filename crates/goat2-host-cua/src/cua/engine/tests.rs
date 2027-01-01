@@ -28,6 +28,10 @@ fn desk_with(answer: Option<AppAnswer>) -> Arc<Desk> {
     desk
 }
 
+pub(super) fn allow_desk() -> Arc<dyn ApprovalDesk> {
+    desk_with(Some(AppAnswer::AlwaysAllow))
+}
+
 #[cfg(unix)]
 fn desk_full_access() -> Arc<Desk> {
     let desk = Arc::new(Desk::default());

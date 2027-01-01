@@ -84,7 +84,7 @@ import { isSameOriginRendererNavigation } from "./window/rendererNavigation.ts";
 import { createBackgroundThrottlingController } from "./window/backgroundThrottling.ts";
 import { mainWindowWebPreferences } from "./window/mainWindowWebPreferences.ts";
 import type { IdleMemoryReclaim } from "./window/idleMemoryReclaimWindow.ts";
-import { startMainCompileCache } from "./runtime/compileCache.ts";
+import { startMainCompileCache } from "./runtime/compileCacheBoot.ts";
 import { PREVIEW_CREATE_LOCAL_FILE_URL_CHANNEL, PREVIEW_PERMISSION_DOCK_READY_CHANNEL, PREVIEW_PERMISSION_LIST_CHANNEL, PREVIEW_PERMISSION_RESPOND_CHANNEL, PREVIEW_PROMPT_READY_CHANNEL } from "./preview/mainChannels.ts";
 import { LOCAL_PREVIEW_CUSTOM_SCHEME } from "./preview/localPreviewScheme.ts";
 import { DOC_VIEWER_CUSTOM_SCHEME } from "./security/docViewerScheme.ts";
@@ -685,7 +685,7 @@ function subsystemInstallDeps(): DesktopSubsystemInstallDeps {
     log, backgroundThrottling, hostEnv, powerGuard, supervisor, mainWindow,
     getPromptBridge: () => promptBridge, getBrowserSessions: () => browserSessions, getBrowserDownloads: () => browserDownloads,
     syncTrayComputerUseFromSafety, isDevChannel: IS_DEV_CHANNEL, channel: CHANNEL,
-    trustedInvoke, liveAppWindows, isAppUrl, createHiddenWindow,
+    trustedInvoke, liveAppWindows, allAppWindows, isAppUrl, createHiddenWindow,
     isSubsystemsInstalled: () => subsystemsInstalled, applicationUrl, isDevelopment: !app.isPackaged,
     activateTrayWindow, checkMacAccessibilityAccess,
     livePermissionDockContents: () => mainIpc.livePermissionDockContents(), livePromptContents: () => mainIpc.livePromptContents(),
@@ -743,9 +743,12 @@ app.on("open-url", (e, u) => { if (handleOpenUrl(u)) e.preventDefault(); });
 app.on("open-file", (e, p) => { if (handleOpenFile(p)) e.preventDefault(); });
 const boot = () => {
   if (!app.requestSingleInstanceLock()) { app.quit(); return; }
-  // Start local Crashpad only after winning single-instance lock so second instances never spawn duplicate handlers.
-  crashDumps = startCrashReports({ app, crashReporter }, DATA_DIR, dataDirProblem === null);
-  log(crashDumps.summary);
+  if (!app.isPackaged || !hasEntry(join(userDataDir, "updates/desktop-update-install.json"))) return startWorkspace();
+  void import("./updates/updateInstallRecord.ts").then((m) => m.verifyInstallOnQuit(userDataDir, app.getVersion(), process.execPath, process.env, process.pid))
+    .then((action) => action === "exit" ? app.exit(0) : startWorkspace(), (e) => { log("update boot check failed: " + String(e)); app.exit(1); });
+};
+const startWorkspace = () => {
+  crashDumps = startCrashReports({ app, crashReporter }, DATA_DIR, dataDirProblem === null); log(crashDumps.summary);
   if (crashDumps.dir !== null) {
     const dir = crashDumps.dir;
     afterFirstPaint.run("crash-dumps prune", () => void import("./app/localCrashDumpsPrune.ts").then((m) => m.pruneLocalCrashDumps(dir, { log })).catch((e: unknown) => log("crash reports: prune failed: " + String(e))));
@@ -844,18 +847,13 @@ else if (hasEntry(sl) || hasEntry(join(ud, "SingletonLock"))) {
     .then((m) => go(m.guardBootDuringActiveSwapSync(ud, process.execPath, app.getVersion(), { log }).action === "exit"))
     .catch(() => go(hasEntry(sl)));
 } else boot();
-
-app.on("window-all-closed", () => {
-  if (PLATFORM !== "darwin") app.quit();
-});
+app.on("window-all-closed", () => { if (PLATFORM !== "darwin") app.quit(); });
 // will-quit closes browser tabs (2s cap) then exits directly; a second app.quit() would be ignored.
 const mainQuit = createMainQuit({
   app, dialog, log,
   isInstalled: () => subsystemsInstalled,
   classifyMacTccQuit: (e) => subsystemsInstalled ? lazy.classifyMacTccQuitEvent(e, { platform: PLATFORM, permissionGuideOpen: lazy.isPermissionGuideOpen(), appFocused: BrowserWindow.getFocusedWindow() !== null }) : { isTccQuit: false, source: "none" },
-  abandonSubsystems: () => {
-    subsystemsAbandoned = true;
-  },
+  abandonSubsystems: () => { subsystemsAbandoned = true; },
   supervisor,
   dataDir: DATA_DIR,
   mainWindow,

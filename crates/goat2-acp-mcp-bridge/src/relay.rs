@@ -314,9 +314,17 @@ impl HttpRelay {
             // Everything was answered before the stream broke.
             Err(End::Source(_)) if expects_answers && open.is_empty() => return Ok(()),
             Err(End::Source(e)) => e,
-            // The bridge does not take up an ended stream, so a call it leaves open stays without an answer.
-            Ok(()) if changes && !open.is_empty() => {
-                unknown_outcome("The answer ended before the result")
+            // The bridge does not take up an ended stream, so any request left open gets an error
+            // instead of hanging the caller (unknown_outcome when the call may have changed state).
+            Ok(()) if !open.is_empty() => {
+                if changes {
+                    unknown_outcome("The answer ended before the result")
+                } else {
+                    BridgeError::new(
+                        ErrorKind::Transport,
+                        "GOAT MCP endpoint ended the response before answering the request.",
+                    )
+                }
             }
             Ok(()) => return Ok(()),
         };
@@ -495,7 +503,23 @@ impl HttpRelay {
                 }
             }
         }
-        if !sse && !String::from_utf8_lossy(&bytes).trim().is_empty() {
+        if sse {
+            if !bytes.is_empty() {
+                let line = String::from_utf8_lossy(&bytes);
+                if let Some(value) = line.strip_prefix("data:") {
+                    data.push(value.trim_start().to_owned());
+                }
+            }
+            if !data.is_empty() {
+                let joined = data.join("\n");
+                if !joined.is_empty() {
+                    let value = serde_json::from_str(&joined).map_err(|e| {
+                        End::Source(BridgeError::new(ErrorKind::Transport, e.to_string()))
+                    })?;
+                    emit(value).await.map_err(End::Consumer)?;
+                }
+            }
+        } else if !String::from_utf8_lossy(&bytes).trim().is_empty() {
             let value = serde_json::from_slice(&bytes)
                 .map_err(|e| End::Source(BridgeError::new(ErrorKind::Transport, e.to_string())))?;
             emit(value).await.map_err(End::Consumer)?;

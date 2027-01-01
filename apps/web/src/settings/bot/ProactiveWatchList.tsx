@@ -7,6 +7,7 @@ import { useWebLocale, useWebT } from "../../i18n/index.ts";
 import { Button } from "../../providers/ui.tsx";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 import { uiDateTimeFormat } from "../../uiDateTime.ts";
+import { unsavedDraftAttr } from "../slackSettingsStyles.ts";
 
 type AddWatch = Extract<ProactiveAction, { action: "add_watch" }>;
 
@@ -79,7 +80,11 @@ export function ProactiveWatchList({ settings, disabled, now, inputStyle, onActi
   };
 
   return (
-    <div data-proactive-watches="" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+    <div
+      data-proactive-watches=""
+      data-settings-unsaved-draft={unsavedDraftAttr(draft !== "", end !== "")}
+      style={{ display: "flex", flexDirection: "column", gap: 8 }}
+    >
       <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
         <span style={{ color: "var(--fg-primary)", fontSize: 13 }}>{tr("settings.bot.proactive.watches.title")}</span>
         <span style={{ color: "var(--fg-muted)", fontSize: 12, lineHeight: "17px" }}>

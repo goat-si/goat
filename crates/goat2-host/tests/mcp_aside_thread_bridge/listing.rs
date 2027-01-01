@@ -6,7 +6,7 @@ use goat2_host::auth::ClientTokenMode;
 use goat2_host::device::DeviceConfigureInput;
 use serde_json::{Value, json};
 
-use super::rig::Rig;
+use super::rig::{Rig, report};
 
 const ALL: [&str; 4] = ["goat_describe", "goat_call", "goat_screen_run", "goat_run"];
 const OUTSIDE: [&str; 2] = ["goat_describe", "goat_call"];
@@ -124,40 +124,32 @@ async fn a_list_without_the_argument_leaves_aside_an_outside_client() {
     assert_eq!(rig.reported(worker).as_deref(), Some("new"));
 }
 
-/// The MCP client of the installed Aside against this host: it reads the list on a connection of its own, and then each
-/// conversation calls over another. Runs no Aside turn and changes nothing in Aside.
-/// Run it with `cargo test -p goat2-host --test mcp_aside_thread_bridge -- --ignored installed_aside`.
+/// One connection reads the list. Then each conversation calls over its own, all at the same time.
 #[tokio::test]
-#[ignore = "needs an installed Aside on macOS and node"]
-async fn the_client_of_the_installed_aside_sends_the_id_back() {
+async fn conversations_with_connections_of_their_own_act_as_their_own_turn() {
     let (rig, token) = Rig::shared().await;
     let workers = [rig.worker("one").await, rig.worker("two").await];
+    let saved = rig.connect(&token, "aside-browser").await.expect("an id");
+    assert_eq!(names(&rig.tools(&token, Some(&saved)).await), ALL);
     // The third conversation is one the person has outside GOAT.
-    let turns = json!([rig.goat_turn(&workers[0]), rig.goat_turn(&workers[1]), null]);
-    let input = json!({ "url": rig.url, "token": token, "turns": turns });
-    let script = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/mcp_aside_thread_bridge/aside_client.cjs"
-    );
-    let ran = tokio::process::Command::new("node")
-        .arg(script)
-        .env("GOAT_TEST_ASIDE_CLIENT", input.to_string())
-        .output()
-        .await
-        .unwrap();
-    let errors = String::from_utf8_lossy(&ran.stderr);
-    assert!(ran.status.success(), "{errors}");
-    let told: Value = serde_json::from_slice(&ran.stdout).unwrap();
-    assert_eq!(told["failures"], json!({}));
-    let tools = told["tools"].as_array().unwrap();
-    assert_eq!(names(tools), ALL);
-    assert_eq!(with_argument(tools), 4);
+    let turns = [Some(&workers[0]), Some(&workers[1]), None].map(|w| w.map(|w| rig.goat_turn(w)));
+    let calls = turns.into_iter().enumerate().map(async |(n, turn)| {
+        let session = rig.connect(&token, "aside-browser").await.expect("an id");
+        assert_ne!(session, saved);
+        let mut call =
+            json!({ "path": "thread.report_result", "args": report(&format!("conversation {n}")) });
+        if let Some(turn) = turn {
+            call["goatTurn"] = json!(turn);
+        }
+        let headers = [("mcp-session-id", session.as_str())];
+        rig.tool(&token, "goat_call", call, &headers).await
+    });
+    let answers = futures_util::future::join_all(calls).await;
     for (n, worker) in workers.iter().enumerate() {
         assert_eq!(rig.reported(worker), Some(format!("conversation {n}")));
-        assert_eq!(told["answers"][n].as_array().unwrap().len(), 1, "no note");
+        assert!(answers[n].notes.is_empty(), "{:?}", answers[n].notes);
     }
-    let outside = told["answers"][2].as_array().unwrap();
-    let refused = outside[0].as_str().unwrap();
-    assert!(refused.contains("thread_credential_required"), "{refused}");
-    assert!(outside[1].as_str().unwrap().contains("named no goatTurn"));
+    let reason = &answers[2].value["error"]["reason"];
+    assert_eq!(reason, "thread_credential_required");
+    assert!(answers[2].notes[0].contains("named no goatTurn"));
 }

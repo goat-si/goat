@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -54,6 +55,13 @@ import si.goat.mobile.features.settings.memory.*
 import si.goat.mobile.features.settings.pages.*
 import si.goat.mobile.features.settings.projectoverview.*
 import si.goat.mobile.features.settings.scheduledtasks.*
+import si.goat.mobile.navigation.GoatDeepLink
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.LocalUnsavedForms
+import si.goat.mobile.navigation.WorkspaceTab
+import si.goat.mobile.navigation.open
 import si.goat.mobile.preview.SettingsSuiteFixtures
 
 /** Beta .25 lane A5: the new settings controls on their real screens, in a window tall enough to show each page whole. AND_B25_RENDER_DIR=<folder> writes each one as a PNG. */
@@ -362,6 +370,35 @@ class Beta25SettingsScreensTest {
         assertEquals(ScheduledTaskThreadMode.FRESH_SESSION, viewModel.uiState.value.draft?.threadMode)
         assertShown("9:00 AM")
         for (rejected in listOf("Run in", "Base branch", "Checkout path")) assertHidden(rejected)
+    }
+
+    @Test
+    fun aLinkWaitsForTheWordsInATask() {
+        val viewModel = editor(routine(ScheduledTaskSchedule.FixedTime("09:00")))
+        val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry(), onUnregisteredRoute = {})
+        var left = 0
+        show("routine-link") {
+            CompositionLocalProvider(LocalUnsavedForms provides navigator) {
+                SettingsScheduledTaskEditorContent("Edit task", true, viewModel, SettingsActions({ true }, {}, { left += 1 }))
+            }
+        }
+        viewModel.updateDraft { it.copy(prompt = "my words") }
+        viewModel.warnWhileSaving()
+        idle()
+        assertShown("Saving task")
+        for (answer in listOf("Keep editing", "Discard")) {
+            assertTrue(navigator.open(GoatDeepLink.Tab(WorkspaceTab.INBOX)))
+            idle()
+            assertShown("Discard changes?")
+            assertHidden("Saving task")
+            click(answer)
+            idle()
+            assertHidden("Discard changes?")
+            val isGone = answer == "Discard"
+            assertEquals(if (isGone) null else "my words", viewModel.uiState.value.draft?.prompt)
+            assertEquals(isGone, navigator.state.selectedTab == WorkspaceTab.INBOX)
+        }
+        assertEquals(1, left)
     }
 
     @Test

@@ -47,6 +47,28 @@ fn completed(thread: &ThreadId, id: &str, body: TurnItemBody) -> LogEvent {
     LogEvent::ItemCompleted(Box::new(ItemCompleted::new("r".into(), item, None)))
 }
 
+#[test]
+fn live_and_stored_rows_hide_vault_arguments_before_registration() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path());
+    let thread = ThreadId::new("t");
+    let mut event = completed(&thread, "vault", serde_json::from_value(serde_json::json!({
+        "type":"command_execution","input":"bridge acp-mcp-call secret.rotate ink","output":"ink"
+    })).unwrap());
+    let LogEvent::ItemCompleted(done) = &mut event else {
+        unreachable!()
+    };
+    done.item.title = Some("ink".into());
+    let (mut feed, _) = host.watch(&thread);
+    host.item_started(&thread, Box::new(done.item.clone()));
+    let ThreadLive::ItemStarted(live) = feed.try_recv().unwrap() else {
+        unreachable!()
+    };
+    assert!(!serde_json::to_string(&*live).unwrap().contains("ink"));
+    host.redact_approval_events(std::slice::from_mut(&mut event));
+    assert!(!serde_json::to_string(&event).unwrap().contains("ink"));
+}
+
 /// Lane E fix-forward (P2-B cc-02 review P2): the host moves a tool's output out of the item
 /// and never clones it. The original of an output the seal changed (here: cut) is kept for the
 /// reseal as the very allocation the engine handed over; an unchanged output keeps none.

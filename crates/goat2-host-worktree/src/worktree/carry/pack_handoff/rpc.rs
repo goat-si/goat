@@ -19,6 +19,98 @@ const RECEIPTS: &str = "receipts";
 /// How long a restore answer is kept.
 const RECEIPT_TTL: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
 
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    let mut chunks = bytes.chunks_exact(3);
+    for triple in &mut chunks {
+        let n = (u32::from(triple[0]) << 16) | (u32::from(triple[1]) << 8) | u32::from(triple[2]);
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        out.push(TABLE[(n & 0x3f) as usize] as char);
+    }
+    match chunks.remainder() {
+        [] => {}
+        [a] => {
+            let n = u32::from(*a) << 16;
+            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+            out.push('=');
+            out.push('=');
+        }
+        [a, b] => {
+            let n = (u32::from(*a) << 16) | (u32::from(*b) << 8);
+            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+            out.push('=');
+        }
+        _ => unreachable!(),
+    }
+    out
+}
+
+fn decode_base64(s: &str) -> Result<Vec<u8>, (String, String)> {
+    let bytes = s.as_bytes();
+    if !bytes.len().is_multiple_of(4) {
+        return Err((
+            "invalid_handoff".into(),
+            "invalid base64 length in chunk".into(),
+        ));
+    }
+    let val = |c: u8| match c {
+        b'A'..=b'Z' => Ok(c - b'A'),
+        b'a'..=b'z' => Ok(c - b'a' + 26),
+        b'0'..=b'9' => Ok(c - b'0' + 52),
+        b'+' => Ok(62),
+        b'/' => Ok(63),
+        _ => Err((
+            "invalid_handoff".into(),
+            "invalid base64 char in chunk".into(),
+        )),
+    };
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+    let total_groups = bytes.len() / 4;
+    for (idx, quad) in bytes.chunks_exact(4).enumerate() {
+        let is_last = idx + 1 == total_groups;
+        let a = val(quad[0])?;
+        let b = val(quad[1])?;
+        if quad[2] == b'=' {
+            if !is_last || quad[3] != b'=' || (b & 0x0f) != 0 {
+                return Err((
+                    "invalid_handoff".into(),
+                    "invalid base64 padding in chunk".into(),
+                ));
+            }
+            out.push((a << 2) | (b >> 4));
+        } else if quad[3] == b'=' {
+            if !is_last {
+                return Err((
+                    "invalid_handoff".into(),
+                    "invalid base64 padding in chunk".into(),
+                ));
+            }
+            let c = val(quad[2])?;
+            if (c & 0x03) != 0 {
+                return Err((
+                    "invalid_handoff".into(),
+                    "invalid base64 padding in chunk".into(),
+                ));
+            }
+            out.push((a << 2) | (b >> 4));
+            out.push((b << 4) | (c >> 2));
+        } else {
+            let c = val(quad[2])?;
+            let d = val(quad[3])?;
+            out.push((a << 2) | (b >> 4));
+            out.push((b << 4) | (c >> 2));
+            out.push((c << 6) | d);
+        }
+    }
+    Ok(out)
+}
+
 fn encode_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -53,21 +145,40 @@ pub struct WireHandoffChunk {
     pub handoff_id: String,
     pub index: u32,
     pub sha256: String,
-    pub bytes_hex: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_base64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_hex: Option<String>,
 }
 
 impl WireHandoffChunk {
-    pub fn from_chunk(chunk: &HandoffChunk) -> Self {
+    pub fn from_chunk(chunk: &HandoffChunk, supports_base64: bool) -> Self {
         Self {
             handoff_id: chunk.handoff_id.clone(),
             index: chunk.index,
             sha256: chunk.sha256.clone(),
-            bytes_hex: encode_hex(&chunk.bytes),
+            bytes_base64: supports_base64.then(|| encode_base64(&chunk.bytes)),
+            bytes_hex: (!supports_base64).then(|| encode_hex(&chunk.bytes)),
         }
     }
 
     pub fn into_chunk(self) -> Result<HandoffChunk, (String, String)> {
-        let bytes = decode_hex(&self.bytes_hex)?;
+        let bytes = match (self.bytes_base64, self.bytes_hex) {
+            (Some(b64), None) => decode_base64(&b64)?,
+            (None, Some(hex)) => decode_hex(&hex)?,
+            (Some(_), Some(_)) => {
+                return Err((
+                    "invalid_handoff".into(),
+                    "chunk must specify only one of bytesBase64 or bytesHex".into(),
+                ));
+            }
+            (None, None) => {
+                return Err((
+                    "invalid_handoff".into(),
+                    "chunk missing bytesBase64 or bytesHex payload".into(),
+                ));
+            }
+        };
         Ok(HandoffChunk {
             handoff_id: self.handoff_id,
             index: self.index,
@@ -86,6 +197,8 @@ struct OfferPayload {
     transcript: Vec<String>,
     #[serde(default)]
     chunk_index: Option<u32>,
+    #[serde(default)]
+    supports_base64: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -109,6 +222,9 @@ pub struct ProbeAnswer {
     pub haves: Vec<String>,
     /// A free folder for the restored worktree, under this host's own worktrees.
     pub worktree_dir: String,
+    /// Older destinations only accept bytesHex in stage_chunk.
+    #[serde(default)]
+    pub supports_base64: bool,
 }
 
 /// A restore that finished, as answered.
@@ -127,11 +243,21 @@ fn receipt_path(data_dir: &Path, handoff_id: &str) -> PathBuf {
         .join(format!("{handoff_id}.json"))
 }
 
+fn staged_receipt_path(data_dir: &Path, handoff_id: &str) -> PathBuf {
+    staging_root(data_dir).join(handoff_id).join("receipt.json")
+}
+
 /// The first answer to this very restore, or None when there was none. The same handoff id with
 /// other arguments is refused: it would name work this host already placed somewhere else.
 fn saved_receipt(data_dir: &Path, req: &RestorePayload) -> Result<Option<Value>, (String, String)> {
     let path = receipt_path(data_dir, &req.manifest.handoff_id);
-    let bytes = match std::fs::read(&path) {
+    let bytes = match std::fs::read(&path).or_else(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            std::fs::read(staged_receipt_path(data_dir, &req.manifest.handoff_id))
+        } else {
+            Err(error)
+        }
+    }) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
@@ -160,8 +286,8 @@ fn saved_receipt(data_dir: &Path, req: &RestorePayload) -> Result<Option<Value>,
     Ok(Some(saved.answer))
 }
 
-fn save_receipt(data_dir: &Path, req: RestorePayload, answer: &Value) -> std::io::Result<()> {
-    let path = receipt_path(data_dir, &req.manifest.handoff_id);
+fn save_receipt(data_dir: &Path, handoff_id: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let path = receipt_path(data_dir, handoff_id);
     let dir = staging_root(data_dir).join(RECEIPTS);
     std::fs::create_dir_all(&dir)?;
     for entry in std::fs::read_dir(&dir)?.flatten() {
@@ -173,14 +299,7 @@ fn save_receipt(data_dir: &Path, req: RestorePayload, answer: &Value) -> std::io
             let _ = std::fs::remove_file(entry.path());
         }
     }
-    let bytes = serde_json::to_vec(&SavedReceipt {
-        manifest: req.manifest,
-        destination_repo: req.destination_repo,
-        branch: req.branch,
-        worktree_dir: req.worktree_dir,
-        answer: answer.clone(),
-    })?;
-    goat2_host_kit::durable_fs::write_file_atomic_with_mode(&path, &bytes, 0o600)
+    goat2_host_kit::durable_fs::write_file_atomic_private(&path, bytes)
 }
 
 /// The commits of `repo` a pack may build on, newest branches first after HEAD.
@@ -350,14 +469,7 @@ async fn restore(
     if let Some(answer) = saved_receipt(data_dir, &req)? {
         return Ok(answer);
     }
-    let root = staging_root(data_dir);
-    let manifest = req.manifest.clone();
-    let verified = crate::worktree::blocking::off_worker(move || {
-        HandoffStaging::open(&root, manifest, now)?.finish(now)
-    })
-    .await
-    .map_err(|e| (HandoffRefusal::Failed.code().to_owned(), e.to_string()))?
-    .map_err(|e| (e.refusal.code().to_owned(), e.to_string()))?;
+    // Validate destination roots BEFORE touching staging.
     let dest_repo = confine_path_to_roots(Path::new(&req.destination_repo), allowed_roots, true)?;
     let target = match &req.worktree_dir {
         Some(wt) => {
@@ -373,6 +485,18 @@ async fn restore(
             branch: req.branch.clone(),
         },
     };
+    let root = staging_root(data_dir);
+    let manifest = req.manifest.clone();
+    // Assemble & verify while KEEPING staging on disk so any transient `restore_pack` failure or
+    // crash remains retryable without re-uploading chunks.
+    let (staging, verified) = crate::worktree::blocking::off_worker(move || {
+        let staging = HandoffStaging::open(&root, manifest, now)?;
+        let verified = staging.assemble(now)?;
+        Ok::<_, super::HandoffError>((staging, verified))
+    })
+    .await
+    .map_err(|e| (HandoffRefusal::Failed.code().to_owned(), e.to_string()))?
+    .map_err(|e| (e.refusal.code().to_owned(), e.to_string()))?;
     let receipt = restore_pack(&git, &verified, target, &policy)
         .await
         .map_err(|e| (e.refusal.code().to_owned(), e.to_string()))?;
@@ -382,9 +506,34 @@ async fn restore(
         "tip": receipt.tip,
         "snapshot": receipt.snapshot,
     });
-    // The work is placed: a receipt that cannot be written only costs a later repeat.
-    if let Err(error) = save_receipt(data_dir, req, &answer) {
-        tracing::warn!(%error, "pack handoff: restore receipt not written");
+    let id = &staging.manifest().handoff_id;
+    let bytes = serde_json::to_vec(&SavedReceipt {
+        manifest: req.manifest,
+        destination_repo: req.destination_repo,
+        branch: req.branch,
+        worktree_dir: req.worktree_dir,
+        answer: answer.clone(),
+    })
+    .map_err(|e| ("failed".to_owned(), e.to_string()))?;
+    if let Err(error) = save_receipt(data_dir, id, &bytes) {
+        // Git has already created the branch. A retry must replay the answer, not place it again.
+        tracing::warn!(%error, "pack handoff: keeping receipt with staged chunks");
+        goat2_host_kit::durable_fs::write_file_atomic_private(
+            &staged_receipt_path(data_dir, id),
+            &bytes,
+        )
+        .map_err(|e| {
+            (
+                "failed".to_owned(),
+                format!("worktree placed but could not record the restore receipt: {e}"),
+            )
+        })?;
+        return Ok(answer);
+    }
+    match crate::worktree::blocking::off_worker(move || staging.complete()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(%error, "pack handoff: staging cleanup failed"),
+        Err(error) => tracing::warn!(%error, "pack handoff: staging cleanup task failed"),
     }
     Ok(answer)
 }
@@ -432,6 +581,7 @@ pub async fn handle_pack_handoff_rpc(
             serde_json::to_value(ProbeAnswer {
                 haves,
                 worktree_dir: dir.display().to_string(),
+                supports_base64: true,
             })
             .map_err(|e| ("failed".into(), e.to_string()))
         }
@@ -453,11 +603,12 @@ pub async fn handle_pack_handoff_rpc(
             let chunk = req
                 .chunk_index
                 .and_then(|idx| offer.chunk(idx))
-                .map(|c| WireHandoffChunk::from_chunk(&c));
+                .map(|c| WireHandoffChunk::from_chunk(&c, req.supports_base64));
             Ok(json!({
                 "handoffId": trimmed_id,
                 "manifest": offer.manifest(),
                 "chunkCount": offer.manifest().chunk_count(),
+                "supportsBase64": true,
                 "chunk": chunk,
             }))
         }

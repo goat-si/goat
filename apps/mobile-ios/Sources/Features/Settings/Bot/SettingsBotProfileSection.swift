@@ -25,6 +25,7 @@ struct SettingsBotProfileSection: View {
     @Environment(\.locale) private var locale
     private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
     @State private var editing = false
+    @State private var isSaving = false
     @State private var asksToDiscard = false
     @State private var name = ""
     @State private var editBaseline: SettingsBotProfile?
@@ -173,17 +174,19 @@ struct SettingsBotProfileSection: View {
                                 .navigationTitle(GoatL10n.sourceText("Edit profile", locale: copyLocale))
                                 .modifier(AIDataConsentPrompt(scope: model.aiDataScope))
                                 .toolbar {
-                                    ToolbarItem(placement: .cancellationAction) { Button(GoatL10n.sourceText("Cancel", locale: copyLocale)) { if hasChanges { asksToDiscard = true } else { editing = false } } }
+                                    ToolbarItem(placement: .cancellationAction) { Button(GoatL10n.sourceText("Cancel", locale: copyLocale)) { if hasChanges { asksToDiscard = true } else { editing = false } }.disabled(isSaving) }
                                     ToolbarItem(placement: .confirmationAction) {
                                         Button(GoatL10n.sourceText("Save", locale: copyLocale)) {
                                             Task {
+                                                isSaving = true
+                                                defer { isSaving = false }
                                                 if await model.submitProfile(botID: original.id, update: update(from: original, supportsInstructions: snapshot.supportsInstructions)) { editing = false }
                                             }
                                         }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.busy)
                                     }
                                 }
                         }
-                        .goatKeepsUnsavedText(hasChanges, asksToDiscard: $asksToDiscard) { editing = false }
+                        .goatKeepsUnsavedText(hasChanges, isBusy: isSaving, asksToDiscard: $asksToDiscard) { editing = false }
                     }
                 } else { unstartedRow(snapshot: snapshot, loadFailed: false) }
                 if let purpose = snapshot.bots.first(where: { $0.isMain })?.purpose, !purpose.isEmpty { Text(purpose).font(.footnote) }

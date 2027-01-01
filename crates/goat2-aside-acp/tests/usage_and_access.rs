@@ -124,6 +124,62 @@ echo '{{"plan":{{"slug":"pro","name":"Pro"}},"weekly":{{"remainingPercent":64}}}
     assert_eq!(meta["usage"]["remainingPercent"], 64);
 }
 
+/// A switch in the app during a check is seen by the next session. The account Aside then names stays, with
+/// its models, when its plan comes too late and `accounts.json` says something else by then.
+#[cfg(unix)]
+#[tokio::test]
+async fn each_session_uses_the_account_aside_names_for_it() {
+    let health = Json(json!({"service": "aside-daemon", "ready": true}));
+    let (app, server) = serve(Router::new().route("/health", get(|| async { health }))).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (home, started) = (dir.path().join("aside-home"), dir.path().join("started"));
+    for id in ["0", "1"] {
+        let folder = home.join("u").join(id);
+        std::fs::create_dir_all(&folder).expect("account");
+        let models = json!({"providers": {format!("of-u{id}"): {"models": [{"id": "m"}]}}});
+        std::fs::write(folder.join("models.json"), models.to_string()).expect("models");
+    }
+    let file = home.join("accounts.json");
+    let current = |id: u8| json!({"currentAccountId": id, "accounts": [{"id": 0}, {"id": 1}]});
+    std::fs::write(&file, current(0).to_string()).expect("accounts");
+    let (path, first, second) = (file.display(), current(0), current(1));
+    let body = format!(
+        r#"case "$*" in
+  account*) cat "{path}" ;;
+  usage*u0) echo '{second}' > "{path}"; echo '{{"plan":{{"name":"Pro"}}}}' ;;
+  usage*u1) echo '{first}' > "{path}"; : > "{}"; exec sleep 30 ;;
+esac"#,
+        started.display()
+    );
+    let mut client = TestClient::start(AsideAcpConfig {
+        aside_home: Some(home),
+        local_app: Some(app),
+        ..cli_config(dir.path(), fake_cli(dir.path(), &body))
+    });
+    let (answer, _) = client.call("session/new", json!({"cwd": ""})).await;
+    assert_eq!(model_meta(&answer)["account"], "u0", "{answer}");
+
+    client.send_request("session/new", json!({"cwd": ""})).await;
+    wait_for_file(started).await;
+    let (hold, holder) = move_clock(19_100).await;
+    let answer = loop {
+        // Without a time limit, as the test moved the clock.
+        let line = client.reader.next_line().await.expect("read");
+        let message: Value = serde_json::from_str(&line.expect("a line")).expect("json");
+        if message.get("method").is_none() {
+            break message;
+        }
+    };
+    drop(hold);
+    holder.await.expect("holder");
+    let meta = model_meta(&answer);
+    assert_eq!(meta["diagnostic"]["kind"], "internal", "{meta}");
+    assert_eq!(meta["account"], "u1", "{meta}");
+    let sources = meta["providerSources"].to_string();
+    assert!(sources.contains("of-u1") && !sources.contains("of-u0"));
+    server.abort();
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn cli_usage_carries_used_percent_add_on_credits_and_the_trial() {
@@ -202,12 +258,12 @@ async fn a_check_opens_nothing_and_reads_the_account_that_turns_use() {
     let (current, old) = ("2.26.1229.110", "1.26.906.1630");
     let (first, chosen) = (json!("other_account_signed_in"), Value::Null);
     let ask_first = "account list --json|usage --json --account u0";
-    let ask_chosen = "usage --json --account u1";
+    let ask_chosen = "usage --json --account u1:Work";
     for (app, version, account, kind, asked) in [
         (closed, current, None, json!("browser_closed"), ""),
         (&open, old, None, json!("cli_outdated"), ""),
         (&open, current, None, first, ask_first),
-        (&open, current, Some("u1"), chosen, ask_chosen),
+        (&open, current, Some("u1:Work"), chosen, ask_chosen),
     ] {
         let dir = tempfile::tempdir().expect("tempdir");
         let log = dir.path().join("argv.log");
@@ -217,6 +273,7 @@ async fn a_check_opens_nothing_and_reads_the_account_that_turns_use() {
                 r#"echo "$*" >> "{}"
 case "$*" in
   exec*odd) printf 'Signed in with quota left: 40%% on port 54290 é%.0s' $(seq 900) >&2; exit 1 ;;
+  exec*expired) echo "Error: The openai-codex sign-in has expired. Sign in again." >&2; exit 1 ;;
   exec*) [ {version} != {old} ] || {{ echo "Warning: aside login" >&2; echo "error: unknown option '--agent'" >&2; exit 1; }}
     echo "created new session: ses_1" >&2 ;;
   "session inspect"*) echo '{{"session":{{"contextWindow":{{"usedTokens":7}}}}}}' ;;
@@ -239,6 +296,25 @@ esac"#,
         let meta = new_session_model_meta(cfg.clone()).await;
         assert_eq!(meta["diagnostic"]["kind"], kind, "{meta}");
         assert_eq!(meta["cliVersion"], version, "{meta}");
+        // Only a question about the account names it, and nothing the browser profile.
+        let named = asked
+            .rsplit_once("--account ")
+            .map(|(_, account)| &account[..2]);
+        assert_eq!(meta["account"].as_str(), named, "{meta}");
+        assert!(!meta.to_string().contains("Work"), "{meta}");
+        if app == closed {
+            // Nobody has opened Aside here, so "closed" alone would not say what to do.
+            let home = dir.path().join("aside-home");
+            let cfg = AsideAcpConfig {
+                aside_home: Some(home.clone()),
+                ..cfg.clone()
+            };
+            let meta = new_session_model_meta(cfg.clone()).await;
+            assert_eq!(meta["diagnostic"]["kind"], "not_set_up", "{meta}");
+            std::fs::create_dir_all(home.join("u/0")).expect("account");
+            let meta = new_session_model_meta(cfg).await;
+            assert_eq!(meta["diagnostic"]["kind"], "browser_closed", "{meta}");
+        }
         let calls = std::fs::read_to_string(&log).unwrap_or_default();
         // The skills are asked for beside the account.
         let counts = |call: &&str| !call.starts_with("skills");
@@ -257,6 +333,22 @@ esac"#,
             assert_eq!(error["data"]["kind"], "internal", "{answer}");
             let said = error["message"].as_str().expect("message");
             assert!(said.starts_with("Signed in with quota") && said.len() <= 4096);
+
+            let home = dir.path().join("connected");
+            std::fs::create_dir_all(home.join("u/1")).expect("account");
+            let models = r#"{"providers":{"openai-codex":{"models":[{"id":"m"}]}}}"#;
+            std::fs::write(home.join("u/1/models.json"), models).expect("models");
+            let cfg = AsideAcpConfig {
+                aside_home: Some(home),
+                account: Some("u1".to_owned()),
+                ..cfg.clone()
+            };
+            let (answer, _) = one_turn(cfg.clone(), "expired").await;
+            let said = &answer["error"]["message"];
+            assert_eq!(said, "The ChatGPT sign-in has expired.", "{answer}");
+            let source = new_session_model_meta(cfg).await["providerSources"][0].take();
+            assert_eq!(source["status"], "Sign in again", "{source}");
+            assert_eq!(source["available"], false, "{source}");
         }
         std::fs::remove_file(&log).expect("log");
         if app == closed {

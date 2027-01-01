@@ -17,6 +17,16 @@ impl TabPort for RoutingTabPort {
             || (self.selection.uses_external_engines() && !self.externals.is_empty())
     }
 
+    fn desktop_attached(&self) -> bool {
+        self.builtin.desktop_attached()
+    }
+
+    fn tab_engine(&self, thread: &ThreadId, tab_id: &str) -> Option<BrowserEngine> {
+        let thread_key = self.thread_key(thread)?;
+        let key = (thread_key.as_str().to_owned(), tab_id.to_owned());
+        self.lock().tabs.get(&key).map(|r| r.engine.clone())
+    }
+
     fn unavailable_reason(&self) -> Option<TabUnavailableReason> {
         self.builtin.unavailable_reason()
     }

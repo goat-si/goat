@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio A note sent twice that conflicts with its own words, whose production file is in features/notes/.
 package si.goat.mobile
 
 import android.app.Application
@@ -58,6 +59,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.core.auth.ConnectionRouteKind
 import si.goat.mobile.core.auth.HostConnectionSummary
@@ -70,11 +72,15 @@ import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.media.studio.UnifiedMediaCache
 import si.goat.mobile.features.notes.*
 import si.goat.mobile.features.richcontent.media.LocalMediaDecodeDispatcher
+import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.navigation.LocalUnsavedForms
+import si.goat.mobile.navigation.WorkspaceTab
+import si.goat.mobile.navigation.open
 import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.testsupport.findComposeRoots
 
@@ -153,6 +159,32 @@ class Beta21NotesParityTest {
             screen.click("Save on phone")
             assertEquals("# Written offline, then more", host.writes.last().body)
             assertEquals(document("plan.md", "# Written offline").revision, host.writes.last().baseRevision)
+        }
+    }
+
+    @Test
+    fun aLinkDoesNotCancelTheWriteOfANote() {
+        val host = ScriptedNotesHost(online = true)
+        host.notes["plan.md"] = "Before"
+        withNoteScreen(host, "plan.md") { screen ->
+            screen.click("Edit markdown")
+            screen.editor()!!.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("After"))
+            screen.pump()
+            val gate = host.holdWrites()
+            screen.click("Save on phone")
+            assertEquals(listOf("After"), host.writes.map { it.body })
+
+            assertTrue(screen.navigator.open(GoatDeepLink.Tab(WorkspaceTab.INBOX)))
+            screen.pump()
+            screen.click("Discard")
+            assertFalse("The note stays while it is saving", screen.navigator.state.selectedTab == WorkspaceTab.INBOX)
+
+            gate.complete(Unit)
+            screen.pump()
+            assertEquals("Sent once", 1, host.writes.size)
+            assertEquals("The delivered draft leaves the outbox", 0, host.draftCount())
+            assertTrue(screen.navigator.open(GoatDeepLink.Tab(WorkspaceTab.INBOX)))
+            assertEquals("A saved note does not ask", WorkspaceTab.INBOX, screen.navigator.state.selectedTab)
         }
     }
 
@@ -662,7 +694,7 @@ class Beta21NotesParityTest {
     }
 
     /** Runs Compose on its own recomposer and frame clock, so state other test classes leave behind cannot stall it. */
-    private class NoteScreenHarness(val controller: ActivityController<ComponentActivity>) {
+    private class NoteScreenHarness(val controller: ActivityController<ComponentActivity>, val navigator: GoatNavigator) {
         private val frameClock = BroadcastFrameClock()
         private val scope = CoroutineScope(Job() + Dispatchers.Unconfined + frameClock)
         private val recomposer = Recomposer(scope.coroutineContext)
@@ -692,9 +724,13 @@ class Beta21NotesParityTest {
                 frameTimeNanos += 16_000_000L
                 frameClock.sendFrame(frameTimeNanos)
                 shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
-                findComposeRoots(controller.get().window.decorView).forEach { it.measureAndLayoutForTest() }
+                roots().forEach { it.measureAndLayoutForTest() }
             }
         }
+
+        /** A dialog is a window of its own, over the page. */
+        private fun roots() = listOfNotNull(ShadowDialog.getLatestDialog()?.takeIf { it.isShowing }?.window, controller.get().window)
+            .flatMap { findComposeRoots(it.decorView) }
 
         fun nodes(): List<SemanticsNode> = findComposeRoots(controller.get().window.decorView)
             .flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false) }
@@ -725,7 +761,7 @@ class Beta21NotesParityTest {
         }
 
         fun click(label: String) {
-            val merged = findComposeRoots(controller.get().window.decorView)
+            val merged = roots()
                 .flatMap { it.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true) }
             val node = merged.firstOrNull { node ->
                 node.config.getOrNull(SemanticsActions.OnClick) != null && (
@@ -741,12 +777,13 @@ class Beta21NotesParityTest {
     private fun withNoteScreen(host: GoatCoreClient, path: String, block: (NoteScreenHarness) -> Unit) {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())
-        val screen = NoteScreenHarness(controller)
+        val screen = NoteScreenHarness(controller, navigator)
         try {
             screen.setContent {
                 GoatNativeTheme(darkTheme = false) {
                     CompositionLocalProvider(
                         LocalGoatNavigator provides navigator,
+                        LocalUnsavedForms provides navigator,
                         LocalMediaDecodeDispatcher provides Dispatchers.Unconfined,
                     ) {
                         NoteDestination(GoatRoute.Note(ENV, path), host)

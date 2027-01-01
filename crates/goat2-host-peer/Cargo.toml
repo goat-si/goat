@@ -35,4 +35,5 @@ tokio-tungstenite.workspace = true
 zstd = "0.13"
 
 [dev-dependencies]
+base64.workspace = true
 tempfile.workspace = true

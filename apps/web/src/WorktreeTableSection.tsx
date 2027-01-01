@@ -15,6 +15,7 @@ import { Button } from "./components/ui/button";
 import { AlertDialog, AlertDialogPopup, AlertDialogHeader, AlertDialogTitle, AlertDialogDescription, AlertDialogFooter } from "./components/ui/alert-dialog";
 import { useWorktreeInventory, type WorktreeRefusal } from "./worktreeInventory";
 import { restoreWorkspace } from "./workspaceRestore";
+import { useSettingsMachineScope } from "./settings/settingsScopeContext.ts";
 import type { HostClient } from "./host/client";
 import { useNowMinute } from "./hooks/useNowMinute.ts";
 
@@ -237,5 +238,11 @@ function ConnectedInventory({ client }: { client: HostClient }) {
 
 export function V1WorktreeTableSection() {
   const client = useOptionalHostClient();
-  return client ? <ConnectedInventory client={client} /> : null;
+  const scopeCtx = useSettingsMachineScope();
+  const activeScope = scopeCtx?.scope ?? null;
+  const localAllowed =
+    activeScope === null ||
+    (activeScope.kind === "environment" && activeScope.isLocal) ||
+    (activeScope.kind === "all" && activeScope.localMachine !== null && activeScope.localMachine.online);
+  return client && localAllowed ? <ConnectedInventory client={client} /> : null;
 }

@@ -219,6 +219,9 @@ impl SyncDb {
         vector: &MemoryVersionVector,
         now_ms: u64,
     ) -> Result<GcOutcome, MemoryError> {
+        if vector.get(&self.device_id) > i64::MAX as u64 {
+            return Err(MemoryError::InvalidRequest("invalid peer sequence".into()));
+        }
         let floor = self.floor_vector()?;
         let peer_behind_floor = vector.is_behind(&floor);
         let local_vec = self.version_vector()?;

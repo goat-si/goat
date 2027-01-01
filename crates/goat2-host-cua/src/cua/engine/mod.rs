@@ -653,6 +653,31 @@ fn filter_listed_windows_by_pid(value: Option<&Value>, pid: u64) -> Option<Value
 
 type LiveTargetBoundsMap = HashMap<(ThreadId, u32, u64), super::desktop::frames::Rect>;
 
+/// Tracks explicit readiness invalidations and independent monotonic watermarks for the driver
+/// probe (`latest_driver_at`) and platform preflight (`latest_preflight_seq`) so a late
+/// pre-invalidation or out-of-order probe cannot resurrect cleared readiness or overwrite a newer
+/// observation while a newer blocking platform preflight still supersedes an older healthy one.
+#[derive(Debug, Default)]
+pub(super) struct ReadinessInvalidation {
+    pub(super) epoch: u64,
+    pub(super) at: Option<std::time::Instant>,
+    pub(super) latest_driver_at: Option<std::time::Instant>,
+    pub(super) latest_preflight_seq: Option<u64>,
+    pub(super) commit_seq: u64,
+}
+
+pub(super) fn invalidate_readiness_state(
+    ready: &std::sync::Mutex<Option<(std::time::Instant, AppReadiness)>>,
+    invalidation: &std::sync::Mutex<ReadinessInvalidation>,
+) {
+    let mut cached = ready.lock().unwrap_or_else(|e| e.into_inner());
+    let mut inv = invalidation.lock().unwrap_or_else(|e| e.into_inner());
+    *cached = None;
+    inv.epoch = inv.epoch.saturating_add(1);
+    inv.commit_seq = inv.commit_seq.saturating_add(1);
+    inv.at = Some(std::time::Instant::now());
+}
+
 pub struct CuaAppEngine {
     /// Host data dir for dynamic helper resolution & re-verification on every use;
     /// None in static unit tests constructed via [CuaAppEngine::new].
@@ -662,6 +687,7 @@ pub struct CuaAppEngine {
     desk: Arc<dyn ApprovalDesk>,
     inner: Arc<tokio::sync::Mutex<Inner>>,
     ready: Arc<std::sync::Mutex<Option<(std::time::Instant, AppReadiness)>>>,
+    ready_invalidation: Arc<std::sync::Mutex<ReadinessInvalidation>>,
     #[cfg(target_os = "linux")]
     linux_session: std::sync::Mutex<linux_session::LinuxSession>,
     /// Lock-free / non-blocking kill handle for the currently running driver so emergency stop

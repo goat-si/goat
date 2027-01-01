@@ -66,8 +66,8 @@ export const SETTINGS_SINGLE_ENVIRONMENT_PATHS: ReadonlySet<string> = new Set([
   "/settings/providers",
   // Device settings live in the connected host's <dataDir>/device/config.json, one machine at a time.
   "/settings/devices",
-  // Bots and their channels live on one machine (its bot store and Slack bridge), one machine at a time.
-  "/settings/bots-channels",
+  // Bots/channels, skills/MCP, and projects/git live on one machine at a time.
+  "/settings/bots-channels", "/settings/skills-mcp", "/settings/projects-git",
   // Vault & Secrets live on one machine, one machine at a time.
   "/settings/secrets",
   // Security & System's secrets vault lives on one machine, one machine at a time.

@@ -277,9 +277,9 @@ pub(super) async fn execute_code_run(
     let started = Instant::now();
     let started_at = crate::util::now_rfc3339();
     let args_bytes = request.code.len();
-    let redacted_script = Arc::new(redact_preserving_lines(&request.code, |line| {
-        service.host.redact_text(line)
-    }));
+    let mut script = redact_preserving_lines(&request.code, |line| service.host.redact_text(line));
+    goat2_contracts::redact_vault_call_text(&mut script);
+
     let provider_version = service.host.provider_version(&grant);
 
     let progress_queue = current_mcp_progress().map(OrderedProgressQueue::start_mcp);
@@ -293,7 +293,7 @@ pub(super) async fn execute_code_run(
         cell_id: cell_id.clone(),
         cell_title: cell_title.clone(),
         lineage_id: lineage_id.clone(),
-        redacted_script: redacted_script.clone(),
+        redacted_script: std::sync::Mutex::new(Arc::new(script)),
         journal: journal.clone(),
         recorded_calls: std::sync::Mutex::new(Vec::new()),
         inner_calls: AtomicU32::new(0),
@@ -550,6 +550,7 @@ pub(super) async fn execute_code_run(
             .as_ref()
             .and_then(|store| store.blob_id_for_request(&handoff_id));
         if already_bound.is_none() {
+            let redacted_script = port.redacted_script.lock().unwrap().clone();
             let script_blob_id = ephemeral_scripts.as_ref().map(|store| {
                 store.insert(
                     caller.thread_id.as_str(),
@@ -562,7 +563,9 @@ pub(super) async fn execute_code_run(
                 lineage_id: lineage_id.clone(),
                 blocked_step: abort.blocked_step,
                 blocked_path: abort.blocked_path.clone(),
-                blocked_line: abort.blocked_line,
+                blocked_line: abort
+                    .blocked_line
+                    .filter(|_| redacted_script.as_str() != goat2_contracts::VAULT_STORE_REDACTED),
                 blocked_args_summary: abort.cell_abort.blocked_call.args_summary.clone(),
                 completed_steps: abort.completed_steps.clone(),
                 script_blob_id,

@@ -223,7 +223,7 @@ fn launch_thread_inside_origin_is_optional_false_by_default_and_advertised() {
         let written = serde_json::to_value(&request).unwrap()["body"]
             .get("insideOrigin")
             .cloned();
-        assert_eq!(written, read.then(|| json!(true)));
+        assert_eq!(written, read.then_some(json!(true)));
     }
     assert!(frame(Some(json!("yes"))).is_err());
     assert!(

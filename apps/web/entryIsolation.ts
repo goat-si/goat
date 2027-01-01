@@ -141,5 +141,5 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]src[\\/]secrets[\\/]MachineCheckCard\.tsx$/,
   /[\\/]src[\\/]onboarding[\\/]onboardingStyles\.ts$/,
   /[\\/]src[\\/]desktop[\\/](desktopUpdates\.ts|OlderHostBannerImpl\.tsx)$/,
-  /[\\/]src[\\/]updates[\\/](ProviderUpdatesTriggerImpl\.tsx|RestartCoordinatorsImpl\.tsx|UpdateReadyBanner\.tsx|updateEverything\.logic\.ts)$/,
+  /[\\/]src[\\/]updates[\\/](ProviderUpdatesTriggerImpl\.tsx|RestartCoordinatorsImpl\.tsx|UpdateButton\.tsx|updateEverything\.logic\.ts)$/,
 ];

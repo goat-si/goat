@@ -127,9 +127,9 @@ export class FileUpdateStorage implements UpdateStoragePort {
     return readWindowsInstallResult(this.directory);
   }
 
-  async writeInstallRecord(targetVersion: string, releaseNotes?: readonly DesktopUpdateReleaseNote[]): Promise<void> {
+  async writeInstallRecord(targetVersion: string, releaseNotes?: readonly DesktopUpdateReleaseNote[], stayClosed = false): Promise<void> {
     await mkdir(this.directory, { recursive: true });
-    await this.installRecord.writeInstallRecord(targetVersion, releaseNotes);
+    await this.installRecord.writeInstallRecord(targetVersion, releaseNotes, stayClosed);
   }
 
   async removeInstallRecord(): Promise<void> {

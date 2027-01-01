@@ -9,6 +9,7 @@ use crate::catalog::{SessionSelection, TransportMode};
 use crate::cli::{self, CliStreamEvent, CliTurnRequest, ResultImages, cli_event_to_acp_update};
 use crate::cli_batch::{DISPLAYED, is_image_note};
 use crate::errors::AsideError;
+use crate::expired_sign_ins;
 use crate::local_media::{ArtifactWatch, is_unchanged};
 use crate::media::tool_images;
 use crate::prompt::ExtractedPrompt;
@@ -166,6 +167,8 @@ async fn run_prompt(
         .await
         .ok_or_else(|| AsideError::invalid_selection("Session was deleted"))?;
 
+    // Read first: the account can change while the turn runs.
+    let config = ctx.config_in_use().await;
     let turn_result = if snap.transport == TransportMode::RemoteControl
         && let (Some(remote), Some(host_id)) = (&ctx.remote, snap.remote_host_id.clone())
     {
@@ -205,6 +208,13 @@ async fn run_prompt(
         run_cli_turn(ctx, &mut snap, &prompt, prompts, cancel_rx).await
     };
     let steers = prompts.take_said();
+    // Remote Control lists the providers that work by itself.
+    let turn_result = match snap.transport {
+        TransportMode::CliFallback => {
+            expired_sign_ins::after_turn(&ctx.state, &config, &snap.selection.model, turn_result)
+        }
+        TransportMode::RemoteControl => turn_result,
+    };
     let (assistant_text, stop_reason) = turn_result?;
 
     if let Some(live) = ctx.sessions.lock().await.get_mut(session_id) {

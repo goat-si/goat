@@ -24,6 +24,55 @@ import "../../i18n/groups/threadView.ts";
 import { subagentCountsText } from "../../timeline/threadStateText.ts";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
 
+export function usePersistedWorkExpanded(
+  groupView: { readonly state: { readonly expandedEntries: Set<string> }; readonly onToggleEntry: (wasExpanded: boolean, id: string) => void } | null,
+  fallbackState: { readonly expandedEntries: Set<string> },
+  entryId: string,
+  onToggleEntry: ((wasExpanded: boolean) => void) | undefined,
+) {
+  const viewState = groupView?.state ?? fallbackState;
+  const [expanded, setExpanded] = useState(() => viewState.expandedEntries.has(entryId));
+  const toggleExpanded = () => {
+    const next = !expanded;
+    if (groupView) groupView.onToggleEntry(!next, entryId);
+    else onToggleEntry?.(!next);
+    if (next) viewState.expandedEntries.add(entryId);
+    else viewState.expandedEntries.delete(entryId);
+    setExpanded(next);
+  };
+  return { viewState, expanded, toggleExpanded };
+}
+
+export function PersistedErrorLogDetails({
+  log,
+  entryKey,
+  viewState,
+  summaryLabel,
+}: {
+  readonly log: string;
+  readonly entryKey: string;
+  readonly viewState: { readonly expandedEntries: Set<string> };
+  readonly summaryLabel: string;
+}) {
+  const [open, setOpen] = useState(() => viewState.expandedEntries.has(entryKey));
+  return (
+    <details
+      open={open}
+      onToggle={(e) => {
+        const next = e.currentTarget.open;
+        if (next === open) return;
+        if (next) viewState.expandedEntries.add(entryKey);
+        else viewState.expandedEntries.delete(entryKey);
+        setOpen(next);
+      }}
+      className="ms-7 pb-1 text-xs text-muted-foreground"
+    >
+      <summary className="w-fit cursor-pointer rounded-sm -outline-offset-2 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">{summaryLabel}</summary>
+      <pre className="mt-1 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-muted/40 p-2 font-mono text-xs">{log}</pre>
+    </details>
+  );
+}
+
 export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "event" }> }) {
   const t = useWebT();
   const locale = useWebLocale();
@@ -62,89 +111,10 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
     );
   }
   const presentation = v2EventPresentation(item, locale);
-  const Icon = presentation.icon;
   if (item.type === "error") {
-    return (
-      <details
-        className={cn(
-          "group rounded-md border",
-          presentation.tone === "warning" && "border-warning/25 bg-warning/5",
-          presentation.tone === "danger" && "border-destructive/25 bg-destructive/5",
-          presentation.tone === "success" && "border-success/20 bg-success/5",
-        )}
-        data-v2-item-type={item.type}
-        data-v2-item-visibility={visibility}
-        data-v2-event-disclosure="true"
-      >
-        <summary className="flex min-w-0 cursor-pointer list-none items-center gap-2 px-2.5 py-1.5 text-xs [&::-webkit-details-marker]:hidden">
-          <Icon
-            className={cn(
-              "size-3.5 shrink-0",
-              presentation.tone === "warning" && "text-warning",
-              presentation.tone === "danger" && "text-destructive",
-              presentation.tone === "success" && "text-success",
-            )}
-          />
-          <span className="shrink-0 font-medium text-foreground/90">{presentation.label}</span>
-          {item.status !== "completed" ? (
-            <span
-              className={cn(
-                "shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-3xs",
-                item.status === "failed"
-                  ? "border-destructive/40 text-destructive"
-                  : "border-border/70 text-muted-foreground",
-              )}
-            >
-              {item.status}
-            </span>
-          ) : null}
-          {presentation.detail ? (
-            <span className="min-w-0 flex-1 truncate text-secondary-label">
-              {presentation.detail}
-            </span>
-          ) : null}
-          {visibility !== "local" ? (
-            <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-3xs text-muted-foreground">
-              {t(visibility === "inherited" ? "threadView.inherited" : "threadView.synthetic")}
-            </span>
-          ) : null}
-          <ChevronDownIcon className="size-3 shrink-0 text-muted-foreground/60 transition-transform group-open:rotate-180" />
-        </summary>
-        <div className="border-t border-border/45 px-3 py-2 ps-8">
-          {presentation.detail ? (
-            <div className="text-xs leading-relaxed text-muted-foreground">
-              <ChatMarkdown
-                text={presentation.detail}
-                cwd={ctx.markdownCwd}
-                threadRef={ctx.threadRef ?? undefined}
-                panelThreadRef={ctx.panelThreadRef ?? undefined}
-                skills={ctx.skills}
-                lineBreaks
-              />
-            </div>
-          ) : null}
-          {visibility === "inherited" ? (
-            <p className="mt-1 font-mono text-3xs text-secondary-label">
-              {t("threadView.fromThread", { thread: sourceThreadId })}
-            </p>
-          ) : null}
-          <div className={presentation.detail ? "mt-2" : undefined}>
-            <V2ItemInspector
-              projectedItem={row.projectedItem}
-              environmentId={ctx.activeThreadEnvironmentId}
-              cwd={ctx.markdownCwd}
-              workspaceRoot={ctx.workspaceRoot}
-              onOpenThread={ctx.onOpenThread}
-              onOpenTurnDiff={ctx.onOpenTurnDiff}
-              onRollbackCheckpoint={ctx.onRollbackCheckpoint}
-              onImageExpand={ctx.onImageExpand}
-              source={ctx.turnItemSource}
-            />
-          </div>
-        </div>
-      </details>
-    );
+    return <V2ErrorEventDisclosure row={row} presentation={presentation} />;
   }
+  const Icon = presentation.icon;
   return (
     <section
       className={cn(
@@ -223,6 +193,112 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
     </section>
   );
 }
+
+const V2ErrorEventDisclosure = memo(function V2ErrorEventDisclosure({
+  row,
+  presentation,
+}: {
+  readonly row: Extract<TimelineRow, { kind: "event" }>;
+  readonly presentation: ReturnType<typeof v2EventPresentation>;
+}) {
+  const t = useWebT();
+  const ctx = use(TimelineRowCtx);
+  const { item, visibility, sourceThreadId } = row.projectedItem;
+  const entryKey = `v2-event:${row.id}`;
+  const [expanded, setExpanded] = useState(() =>
+    ctx.workGroupViewState.expandedEntries.has(entryKey),
+  );
+  const Icon = presentation.icon;
+  return (
+    <details
+      open={expanded}
+      onToggle={(event) => {
+        const next = event.currentTarget.open;
+        if (next === expanded) return;
+        ctx.onToggleWorkEntry(row.id, !next);
+        if (next) ctx.workGroupViewState.expandedEntries.add(entryKey);
+        else ctx.workGroupViewState.expandedEntries.delete(entryKey);
+        setExpanded(next);
+      }}
+      className={cn(
+        "group rounded-md border",
+        presentation.tone === "warning" && "border-warning/25 bg-warning/5",
+        presentation.tone === "danger" && "border-destructive/25 bg-destructive/5",
+        presentation.tone === "success" && "border-success/20 bg-success/5",
+      )}
+      data-v2-item-type={item.type}
+      data-v2-item-visibility={visibility}
+      data-v2-event-disclosure="true"
+    >
+      <summary className="flex min-w-0 cursor-pointer list-none items-center gap-2 px-2.5 py-1.5 text-xs [&::-webkit-details-marker]:hidden">
+        <Icon
+          className={cn(
+            "size-3.5 shrink-0",
+            presentation.tone === "warning" && "text-warning",
+            presentation.tone === "danger" && "text-destructive",
+            presentation.tone === "success" && "text-success",
+          )}
+        />
+        <span className="shrink-0 font-medium text-foreground/90">{presentation.label}</span>
+        {item.status !== "completed" ? (
+          <span
+            className={cn(
+              "shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-3xs",
+              item.status === "failed"
+                ? "border-destructive/40 text-destructive"
+                : "border-border/70 text-muted-foreground",
+            )}
+          >
+            {item.status}
+          </span>
+        ) : null}
+        {presentation.detail ? (
+          <span className="min-w-0 flex-1 truncate text-secondary-label">
+            {presentation.detail}
+          </span>
+        ) : null}
+        {visibility !== "local" ? (
+          <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-3xs text-muted-foreground">
+            {t(visibility === "inherited" ? "threadView.inherited" : "threadView.synthetic")}
+          </span>
+        ) : null}
+        <ChevronDownIcon className="size-3 shrink-0 text-muted-foreground/60 transition-transform group-open:rotate-180" />
+      </summary>
+      <div className="border-t border-border/45 px-3 py-2 ps-8">
+        {presentation.detail ? (
+          <div className="text-xs leading-relaxed text-muted-foreground">
+            <ChatMarkdown
+              text={presentation.detail}
+              cwd={ctx.markdownCwd}
+              threadRef={ctx.threadRef ?? undefined}
+              panelThreadRef={ctx.panelThreadRef ?? undefined}
+              skills={ctx.skills}
+              lineBreaks
+            />
+          </div>
+        ) : null}
+        {visibility === "inherited" ? (
+          <p className="mt-1 font-mono text-3xs text-secondary-label">
+            {t("threadView.fromThread", { thread: sourceThreadId })}
+          </p>
+        ) : null}
+        <div className={presentation.detail ? "mt-2" : undefined}>
+          <V2ItemInspector
+            projectedItem={row.projectedItem}
+            environmentId={ctx.activeThreadEnvironmentId}
+            cwd={ctx.markdownCwd}
+            workspaceRoot={ctx.workspaceRoot}
+            onOpenThread={ctx.onOpenThread}
+            onOpenTurnDiff={ctx.onOpenTurnDiff}
+            onRollbackCheckpoint={ctx.onRollbackCheckpoint}
+            onImageExpand={ctx.onImageExpand}
+            source={ctx.turnItemSource}
+          />
+        </div>
+      </div>
+    </details>
+  );
+});
 
 const V2SubagentGroup = memo(function V2SubagentGroup({
   row,

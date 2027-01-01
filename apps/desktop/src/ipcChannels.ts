@@ -73,6 +73,8 @@ export const IPC_CHANNELS = Object.freeze({
   UPDATE_READY_SNOOZE: "goat2:update-ready-snooze",
   UPDATE_READY_SNOOZE_STATE: "goat2:update-ready-snooze-state",
   UPDATE_INSTALL: "goat2:update-install",
+  UPDATE_MENU: "goat2:update-menu",
+  UPDATE_MENU_SHOWN: "goat2:update-menu-shown",
   UPDATE_OPEN_LOG: "goat2:update-open-log",
   UPDATE_RESTART_HOST: "goat2:update-restart-host",
   UPDATE_SET_CHANNEL: "goat2:update-set-channel",

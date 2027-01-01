@@ -406,6 +406,11 @@ fn is_generic_child_tool_label(label: &str) -> bool {
 }
 
 fn child_tool_label(tool: &ToolState) -> String {
+    if crate::mcp_tool::mcp_call(tool)
+        .is_some_and(|call| goat2_contracts::is_vault_call(Some(&call.tool), &call.arguments))
+    {
+        return goat2_contracts::VAULT_STORE_REDACTED.into();
+    }
     if tool.is_screen {
         return "Screen tool".into();
     }
@@ -427,6 +432,16 @@ fn child_tool_label(tool: &ToolState) -> String {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|c| !c.is_empty());
+    if command
+        .into_iter()
+        .chain(tool.title.as_deref())
+        .any(|label| {
+            label.contains("acp-mcp-call")
+                && goat2_contracts::redact_vault_call_text(&mut label.to_owned())
+        })
+    {
+        return goat2_contracts::VAULT_STORE_REDACTED.into();
+    }
     if let Some(command) = command
         && tool.title.as_deref().is_none_or(|t| {
             t.eq_ignore_ascii_case("run_command")
@@ -442,6 +457,16 @@ fn child_tool_label(tool: &ToolState) -> String {
         .or_else(|| command.map(str::to_owned))
         .or_else(|| tool.kind.clone())
         .unwrap_or_else(|| "Tool".into())
+}
+
+#[test]
+fn child_bridge_never_names_a_vault_argument() {
+    let mut state = ToolState::default();
+    state.merge(&json!({"title":"Run command", "rawInput":{"command":"bridge acp-mcp-call secret.set ink"}}));
+    assert_eq!(
+        child_tool_label(&state),
+        goat2_contracts::VAULT_STORE_REDACTED
+    );
 }
 
 impl SubagentTracker {

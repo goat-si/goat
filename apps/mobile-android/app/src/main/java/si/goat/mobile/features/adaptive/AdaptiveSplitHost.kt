@@ -73,6 +73,7 @@ import si.goat.mobile.features.pairing.flow.openAddEnvironment
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.navigation.LocalThreadBesideList
+import si.goat.mobile.navigation.LocalUnsavedForms
 import si.goat.mobile.navigation.PagesOnScreen
 import si.goat.mobile.navigation.WorkspaceTab
 
@@ -129,7 +130,7 @@ internal fun AdaptiveSplitHost(
     val hasOpaqueOverlay = opaqueOverlayIndex >= 0 && !(overlayBackGesture && belowOpaqueOverlay == null)
     val sidebarLifecycleOwner = rememberClampedSplitLifecycleOwner(lifecycleOwner, occluded = hasOpaqueOverlay)
 
-    CompositionLocalProvider(LocalGoatNavigator provides navigator) {
+    CompositionLocalProvider(LocalGoatNavigator provides navigator, LocalUnsavedForms provides navigator) {
         Box(Modifier.fillMaxSize().background(colors.navSurface)) {
             Box(
                 Modifier

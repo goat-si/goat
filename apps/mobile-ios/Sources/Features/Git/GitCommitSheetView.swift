@@ -65,10 +65,10 @@ public struct GitCommitSheetView: View {
                 title: GitL10n.commitChanges(locale: effectiveLocale),
                 subtitle: viewModel.localizedBranchSubtitle(locale: effectiveLocale),
                 closeAccessibilityLabel: GitL10n.cancelCommit(locale: effectiveLocale),
-                onClose: { if viewModel.trimmedMessage.isEmpty { closeSheet() } else { asksToDiscard = true } }
+                onClose: { if viewModel.isBusy || viewModel.trimmedMessage.isEmpty { closeSheet() } else { asksToDiscard = true } }
             )
         )
-        .goatKeepsUnsavedText(!viewModel.trimmedMessage.isEmpty, asksToDiscard: $asksToDiscard, onDiscard: closeSheet)
+        .goatKeepsUnsavedText(!viewModel.trimmedMessage.isEmpty, isBusy: viewModel.isBusy, asksToDiscard: $asksToDiscard, onDiscard: closeSheet)
         .task {
             if loadOnAppear {
                 await viewModel.load()

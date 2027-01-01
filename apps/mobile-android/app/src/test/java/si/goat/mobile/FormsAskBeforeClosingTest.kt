@@ -1,5 +1,7 @@
+// discipline-allow: test-bloat-ratio Lost words and lost shares in forms, whose production files are in navigation/ and App/.
 package si.goat.mobile
 
+import android.content.Intent
 import android.os.Looper
 import androidx.activity.ComponentDialog
 import androidx.activity.OnBackPressedDispatcher
@@ -7,9 +9,12 @@ import androidx.activity.OnBackPressedDispatcherOwner
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,14 +26,18 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
+import si.goat.mobile.designsystem.components.GoatDiscardGuard
+import si.goat.mobile.designsystem.components.rememberGoatFormSheet
 import si.goat.mobile.features.bots.tab.BotsNewBotSheet
 import si.goat.mobile.features.devtools.diff.ReviewAddCommentModalSheet
 import si.goat.mobile.features.devtools.terminal.TerminalComposeSheet
@@ -39,10 +48,22 @@ import si.goat.mobile.features.issues.IssueEditorState
 import si.goat.mobile.features.issues.IssueState
 import si.goat.mobile.features.issues.IssuesHostCalls
 import si.goat.mobile.features.issues.IssuesViewModel
+import si.goat.mobile.features.library.projects.IncomingShareIntentInbox
 import si.goat.mobile.features.prs.review.PRInlineReviewContent
 import si.goat.mobile.features.prs.review.ReviewDecisionsUiState
 import si.goat.mobile.features.settings.scheduledtasks.WebhookSecretOnceSheet
 import si.goat.mobile.features.threads.ReportAiOutputSheet
+import si.goat.mobile.navigation.GoatDeepLink
+import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatNavigationState
+import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatWorkspaceApp
+import si.goat.mobile.navigation.LocalUnsavedForms
+import si.goat.mobile.navigation.WorkspaceTab
+import si.goat.mobile.navigation.WorkspaceTabViewModelsHolder
+import si.goat.mobile.navigation.open
+import si.goat.mobile.preview.PreviewGoatCoreClient
 
 /** Text a person typed goes only when they say so: every way out of a form asks first. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -63,8 +84,10 @@ class FormsAskBeforeClosingTest {
         Dispatchers.resetMain()
     }
 
+    private val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry(), onUnregisteredRoute = {})
+
     /** As in the app: over a page that hands its own Back down. */
-    private fun page(content: @Composable () -> Unit) = Beta26Ui {
+    private fun page(content: @Composable () -> Unit) = Beta26Ui(navigator) {
         val page = LocalLifecycleOwner.current
         val owner = remember {
             object : OnBackPressedDispatcherOwner {
@@ -72,7 +95,7 @@ class FormsAskBeforeClosingTest {
                 override val onBackPressedDispatcher = OnBackPressedDispatcher { closed += 1 }.also { pageBack = it }
             }
         }
-        CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides owner) { content() }
+        CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides owner, LocalUnsavedForms provides navigator) { content() }
     }.also { openUi = it }
 
     private fun Beta26Ui.back() {
@@ -127,6 +150,84 @@ class FormsAskBeforeClosingTest {
 
     @Test
     fun aCommentOnADiff() = diffComment("Use a lock here").assertAsks("Close")
+
+    @Test
+    fun aLinkWaitsForTheWordsInAForm() {
+        val inbox = GoatDeepLink.Tab(WorkspaceTab.INBOX)
+        val ui = diffComment("Use a lock here")
+        fun open() {
+            assertTrue(navigator.open(inbox))
+            repeat(4) { ui.settle() }
+        }
+        open()
+        assertTrue("the link asks: ${ui.texts()}", ui.has(question))
+        ui.click("Keep editing")
+        assertEquals(0, closed)
+        assertNotEquals("the link is dropped", WorkspaceTab.INBOX, navigator.state.selectedTab)
+        ui.back()
+        ui.click("Discard")
+        assertNotEquals("Back does not bring it back", WorkspaceTab.INBOX, navigator.state.selectedTab)
+        open()
+        ui.click("Discard")
+        assertEquals(2, closed)
+        assertEquals(WorkspaceTab.INBOX, navigator.state.selectedTab)
+        assertFalse("asked once", ui.has(question))
+    }
+
+    @Test
+    fun aLinkOpensAtOnceOverAnEmptyForm() {
+        val ui = diffComment("")
+        assertTrue(navigator.open(GoatDeepLink.Tab(WorkspaceTab.INBOX)))
+        repeat(4) { ui.settle() }
+        assertFalse(ui.has(question))
+        assertEquals(WorkspaceTab.INBOX, navigator.state.selectedTab)
+    }
+
+    @Test
+    fun aFormThatIsSavingStaysWhenALinkOpens() {
+        val (isDirty, isBusy) = mutableStateOf(true) to mutableStateOf(true)
+        val ui = page { rememberGoatFormSheet(isDirty.value, isBusy.value) { closed += 1 } }
+        fun openAndDiscard() {
+            assertTrue(navigator.open(GoatDeepLink.Tab(WorkspaceTab.INBOX)))
+            repeat(4) { ui.settle() }
+            assertTrue("the link waits: ${ui.texts()}", ui.has(question))
+            ui.click("Discard")
+        }
+        for (dirty in listOf(true, false)) {
+            isDirty.value = dirty
+            repeat(4) { ui.settle() }
+            openAndDiscard()
+            assertEquals("the form stays, dirty $dirty", 0, closed)
+            assertNotEquals("the link is dropped", WorkspaceTab.INBOX, navigator.state.selectedTab)
+        }
+        isDirty.value = true
+        isBusy.value = false
+        repeat(4) { ui.settle() }
+        openAndDiscard()
+        assertEquals(1, closed)
+        assertEquals(WorkspaceTab.INBOX, navigator.state.selectedTab)
+    }
+
+    @Test
+    fun aShareWaitsForTheWordsInAForm() {
+        val (client, state) = PreviewGoatCoreClient() to GoatNavigationState()
+        lateinit var shell: GoatNavigator
+        val ui = Beta26Ui {
+            shell = ViewModelProvider(LocalViewModelStoreOwner.current!!)[WorkspaceTabViewModelsHolder::class.java].navigator(state, client, true)
+            GoatWorkspaceApp(coreClient = client, isPreviewDemoActive = true, navigation = state)
+        }.also { openUi = it }
+        val form = GoatDiscardGuard({ true }) {}
+        shell.unsavedForms += form
+        val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "From the browser")
+        IncomingShareIntentInbox.ingestIntent(RuntimeEnvironment.getApplication(), share)
+        repeat(4) { ui.settle() }
+        assertTrue("the form asks and the page stays", form.isAsking && shell.stack.isEmpty())
+        assertEquals("the share is kept", 1, IncomingShareIntentInbox.pending().size)
+        shell.unsavedForms -= form
+        repeat(4) { ui.settle() }
+        assertEquals("its draft asks for a project when the form is gone", GoatRouteName.NewTaskProject, shell.topRoute?.name)
+        assertTrue(IncomingShareIntentInbox.pending().isEmpty())
+    }
 
     @Test
     fun anEmptyCommentOnADiffClosesAtOnce() = diffComment("").assertClosesOnBack()

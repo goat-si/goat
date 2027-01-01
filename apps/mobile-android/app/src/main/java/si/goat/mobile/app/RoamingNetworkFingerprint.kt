@@ -2,11 +2,12 @@ package si.goat.mobile.app
 
 import android.net.LinkProperties
 import android.net.NetworkCapabilities
+import si.goat.mobile.core.transport.NetworkConnectivityPolicy
 
 /** Names a network by what makes it another one. Signal strength and bandwidth estimates do not. */
 internal object RoamingNetworkFingerprint {
     fun fromCapabilities(capabilities: NetworkCapabilities): String {
-        val parts = ArrayList<String>(9)
+        val parts = ArrayList<String>(10)
         if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) parts += "wifi"
         if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) parts += "cell"
         if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) parts += "eth"
@@ -16,6 +17,9 @@ internal object RoamingNetworkFingerprint {
         if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) parts += "validated"
         if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) parts += "not_vpn"
         if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) parts += "unmetered"
+        if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)) {
+            parts += NetworkConnectivityPolicy.CAPTIVE_PORTAL_TOKEN
+        }
         return parts.joinToString("|")
     }
 

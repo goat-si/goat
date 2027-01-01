@@ -116,16 +116,27 @@ fn configured_aside_api_token(
         })
 }
 
-/// "Aside Pro · 12.5 add-on credits": the account's label with the credits the bridge read.
+/// "Aside Pro · u1 · 12.5 add-on credits": the plan, the Aside account in use, and the credits the bridge read.
 fn account_label(source: &str, model_meta: Option<&Value>) -> String {
+    let source = match used_account(model_meta) {
+        Some(account) => format!("{source} · {account}"),
+        None => source.to_owned(),
+    };
     let credits = model_meta
         .and_then(|meta| meta.pointer("/usage/addOnCredits"))
         .and_then(Value::as_number)
         .filter(|credits| credits.as_f64().is_some_and(|amount| amount > 0.0));
     match credits {
         Some(credits) => format!("{source} · {credits} add-on credits"),
-        None => source.to_owned(),
+        None => source,
     }
+}
+
+/// The account of local turns, such as `u0`.
+fn used_account(model_meta: Option<&Value>) -> Option<&str> {
+    let account = model_meta?.get("account")?.as_str()?;
+    let digits = account.strip_prefix('u')?;
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(account)
 }
 
 fn usage_field<'a>(usage: &'a Value, names: &[&str]) -> Option<&'a Value> {
@@ -430,7 +441,13 @@ pub async fn check_aside_provider_status_with_usage(
     } else if ready {
         None
     } else {
+        let used = used_account(model_meta).map(|account| format!(" ({account})"));
+        let used = used.unwrap_or_default();
         Some(match (diagnostic, reason) {
+            (Some("not_set_up"), _) => {
+                "Aside is not set up on this machine yet. Open Aside, sign in and connect a provider, then check again."
+                    .to_owned()
+            }
             (Some("browser_closed"), _) => {
                 "The Aside browser is closed. Open Aside, then check again.".to_owned()
             }
@@ -439,10 +456,10 @@ pub async fn check_aside_provider_status_with_usage(
                     .to_owned()
             }
             (Some("account_signed_out"), _) => {
-                format!("{ACCOUNT_SIGNED_OUT}. Models of connected providers still work. Sign in inside Aside to use Aside's own models.")
+                format!("{ACCOUNT_SIGNED_OUT}{used}. Models of connected providers still work. Sign in inside Aside to use Aside's own models.")
             }
             (Some("other_account_signed_in"), _) => {
-                format!("{ACCOUNT_SIGNED_OUT}, but another account on this machine is signed in. Choose that one in Settings > Providers > Aside, or sign in to this one again. Models of connected providers still work.")
+                format!("{ACCOUNT_SIGNED_OUT}{used}, but another account on this machine is signed in. Choose that one in Settings > Providers > Aside, or sign in to this one again. Models of connected providers still work.")
             }
             (Some("cli_outdated"), Some(reason)) => reason,
             (Some(_), Some(reason)) => format!("GOAT could not check the Aside account: {reason}"),

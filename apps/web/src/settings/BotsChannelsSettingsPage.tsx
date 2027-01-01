@@ -208,7 +208,7 @@ function BotsChannelsInner({
             dataAttr={{ "data-bot-settings-loading": "" }}
           />
         ) : bot ? (
-          <div key={bot.botId} data-bot-detail={bot.botId} style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <div key={bot.botId} data-bot-detail={bot.botId} data-settings-unsaved-draft={unsavedIds.has(bot.botId) ? "true" : undefined} style={{ display: "flex", flexDirection: "column", gap: 16 }}>
             {archived ? <ArchivedBanner bot={bot} online={online} /> : null}
             <IdentityCard
               bot={bot}
@@ -304,7 +304,7 @@ function BotsChannelsInner({
         />
       </section>
 
-      <section aria-label={tr("settings.section.bots")} data-bots-section="" style={CARD_STYLE}>
+      <section aria-label={tr("settings.section.bots")} data-bots-section="" data-settings-unsaved-draft={unsavedIds.size > 0 ? "true" : undefined} style={CARD_STYLE}>
         <CardHeader title={tr("settings.bot.title")} description={tr("settings.bot.subtitle")} />
         {loading ? (
           <SettingsSkeleton

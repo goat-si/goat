@@ -27,7 +27,6 @@ data class SettingsScheduledTaskEditorUiState(
     val alertDialog: ScheduledTaskAlertDialog? = null,
     val pendingDeleteTitle: String? = null,
     val pendingRotateConfirm: Boolean = false,
-    val pendingDiscardConfirm: Boolean = false,
     val branches: List<ScheduledTaskBranchOption> = emptyList(),
     val branchesLoading: Boolean = false,
     val branchesError: String? = null,

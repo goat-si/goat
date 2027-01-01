@@ -99,6 +99,13 @@ changed that window. Observe before acting again, especially after
 
 - Use `ctrl+s`, `ctrl+a`, `ctrl+w` (never `cmd`).
 - Windows background typing can ignore the caret or selection: always call `await app.observe()` after `type` or `setValue` to verify the field value actually changed.
+
+### KakaoTalk (`KakaoTalk.exe`, Windows)
+
+- Open a chat by double-clicking its row in the chat list (`await app.click(row, { count: 2 })`), then observe and bind the newly opened chat window. Opening a chat marks messages read for the sender; for read-only checks, inspect chat-list previews instead.
+- The chat composer (`Document "RichEdit Control" [id=1006]`) keeps its `"메시지 입력"` placeholder inside the `RichEdit` buffer; background `type()` / `setValue()` (and plain calls inside `bringToFront()`) leave placeholder mode stuck and the Send (`전송`) button disabled.
+- To draft reliably: call `await app.bringToFront()`, send one real foreground key (`await app.press("a", undefined, { delivery_mode: "foreground" })`) to clear `"메시지 입력"`, write the exact draft with `await app.setValue({ id: "1006" }, text)`, fire foreground `End` -> `Space` -> `BackSpace` (`{ delivery_mode: "foreground" }`) so Send activates, then call `await app.endForeground()` and verify the draft via `observe()`.
+- Confirm recipient and exact text with the person first, send only with `await app.press("Enter", { id: "1006" }, { send: true })`, and observe afterward to confirm the composer cleared back to `"메시지 입력"` and the new bubble landed.
 <!-- os:windows:end -->
 <!-- os:linux:start -->
 

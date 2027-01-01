@@ -203,7 +203,7 @@ internal class LiveGoatCoreClientRuntime(
     /** Restarts the card lists once "Clear caches" removed the saved ones. */
     internal val cardRestart = LiveGoatCoreClientCardRestart(
         knownEnvironments = { workspaceFlow.value.hosts.map { it.id } + allHostsProvider().map { it.environmentId } + attachedSockets.keys },
-        forgetCursor = { frames.cardsStore.forgetCursor(it) },
+        forgetCursor = { frames.cardsStore.forgetCursor(it); firstCards.forgetFallbackCursor(it) },
         resubscribe = { refreshCardsAndBotsInPlace(it, wholeList = true) },
         currentSubscription = { rpcCoordinator.subscriptionIdForScope(it, "ws:cards:$it") },
         restarted = { DirectThreadBaselineCacheUniFfi.cardSyncRestarted(bridge, it) },
@@ -214,6 +214,7 @@ internal class LiveGoatCoreClientRuntime(
         frames.firstCards = firstCards; frames.sendFrame = ::sendFireAndForgetFrame
         frames.groupsAndJobs.onGroupsChanged = threadFill::refresh; threadFill.followSettings()
         frames.onCardsCursorUpdated = { envId, cursorJson ->
+            if (cursorJson.isNullOrBlank()) firstCards.forgetFallbackCursor(envId)
             rpcCoordinator.updateSubscriptionCursor(envId, "ws:cards:$envId", cursorJson)
             persistCardsCursor(envId, cursorJson)
         }
@@ -595,14 +596,14 @@ internal class LiveGoatCoreClientRuntime(
         frames.botRoster.prepareInPlaceRefresh(environmentId, attached.socketId)
         if (!isHeld) firstCards.endOpenRequest(environmentId)
         // Again after the old subscription ended: a frame of it that was already on its way may have saved one.
-        if (wholeList) frames.cardsStore.forgetCursor(environmentId)
+        if (wholeList) { frames.cardsStore.forgetCursor(environmentId); firstCards.forgetFallbackCursor(environmentId) }
         if (isHeld) return true // The request that waits for the hello brings the list.
         return firstCards.send(environmentId, LiveGoatCoreClientRuntimeSocketLifecycle.shouldIncludeRemoteForSocket(this, environmentId))
     }
 
     private fun persistCardsCursor(environmentId: String, cursorJson: String?) {
         if (environmentId.isBlank()) return
-        val effectiveCursor = cursorJson?.takeIf { it.isNotBlank() && frames.cardPagesFor(environmentId).none { page -> page.remaining > 0 } }
+        val effectiveCursor = cursorJson?.takeIf { it.isNotBlank() && frames.cardPagesFor(environmentId).none { page -> !page.isListPage && page.remaining > 0 } }
         runCatching {
             if (effectiveCursor == null) uniBridge?.clearCardSyncCursor(environmentId)
             else uniBridge?.setCardSyncCursor(environmentId, effectiveCursor)

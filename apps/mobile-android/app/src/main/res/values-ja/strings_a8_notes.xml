@@ -48,10 +48,6 @@
     <string name="a8_notes_this_hub">このコンピューター</string>
     <string name="a8_notes_no_result_reported">報告された結果なし</string>
     <string name="a8_notes_no_result_yet">まだ結果がありません</string>
-    <string name="a8_notes_unsaved_title">未保存のメモ</string>
-    <string name="a8_notes_unsaved_message">移動する前にこの端末での編集を保存するか、破棄してください。</string>
-    <string name="a8_notes_keep_editing">編集を続ける</string>
-    <string name="a8_notes_discard_edits">編集を破棄</string>
     <string name="a8_notes_delete_has_local_edits">このメモにはこの端末上の編集があります。削除する前に保存または破棄してください。</string>
     <string name="a8_notes_delete_has_outbox_edits">この端末にはこのメモへの編集があります。削除する前に同期または破棄してください。</string>
     <string name="a8_notes_delete_conflict">このメモはコンピューター上で変更されました。内容を確認してから、まだ削除したい場合はもう一度削除してください。</string>

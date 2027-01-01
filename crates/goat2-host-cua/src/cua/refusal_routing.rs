@@ -148,32 +148,54 @@ pub struct PassThroughGuidance {
     pub recovery_action: RecoveryAction,
 }
 
-const WINDOW_NOT_KEY: &str = "Menus and keys also need the key window, so do not retry app.menu or keys on this window from the background. Call await app.bringToFront(), retry the step, then await app.endForeground(). Without foreground approval, bind a window from candidateWindows or screen.discover() with screen.app({ bundleId, windowId }), or act by element number or setValue.";
+const WINDOW_NOT_KEY: &str = "Menus and keys also need the active window, so do not retry app.menu or keys on this window from the background. Call await app.bringToFront(), retry the step, then await app.endForeground(). Without foreground approval, bind a window from candidateWindows or screen.discover() with screen.app({ bundleId, windowId }), or act by element number or setValue.";
 /// An open sheet or panel keeps the key focus on macOS, whatever is brought to the front.
 const WINDOW_NOT_KEY_MACOS: &str = "If a sheet, dialog or Open/Save panel of this app is open, it holds the keyboard and bringToFront() cannot change that: call await app.observe(), then finish or cancel it with its own controls. Otherwise: Menus and keys also need the key window, so do not retry app.menu or keys on this window from the background. Call await app.bringToFront(), retry the step, then await app.endForeground(). Without foreground approval, bind a window from candidateWindows or screen.discover() with screen.app({ bundleId, windowId }), or act by element number or setValue.";
+
+const BACKGROUND_UNAVAILABLE_MACOS: &str = "Do not repeat the refused step from the background; that includes app.menu(...) and app.rightClick(...). Observe first. If a file panel or sheet is open, finish or dismiss it before anything else: app.bringToFront() cannot make the parent window key while it is open. Otherwise use an element number, setValue or another control of the window, or call await app.bringToFront(), retry the step once, then await app.endForeground(). If app.menu(...) is still refused in front, the item is most likely switched off (set up the selection or mode it needs) or the app has no such menu (use the window's own control).";
+const BACKGROUND_UNAVAILABLE_WINDOWS: &str = "Do not repeat the refused step from the background; modifier chords, some right-clicks, and app.menu(...) on modern non-HMENU apps (WinUI/UWP/WPF/Electron) require another route or foreground focus. Observe first. If a modal or file dialog is open, finish or dismiss it with its own controls first. Otherwise use a UIA element number, setValue, or another control of the window, or call await app.bringToFront(), retry the step once, then await app.endForeground(). If app.menu(...) is still refused on a non-HMENU app, use the window's UIA menu controls from observe() or a keyboard shortcut instead.";
+const BACKGROUND_UNAVAILABLE_LINUX: &str = "Do not repeat the refused step from the background; modifier chords or compositor restrictions may require another route or foreground focus. Observe first. If a modal dialog or file chooser is open, finish or dismiss it first. Otherwise use an AT-SPI element number, setValue, or another control of the window, or call await app.bringToFront(), retry the step once, then await app.endForeground().";
+
+const NOT_EDITABLE_MACOS: &str = "Try background app.setValue(ref, text) first (zero focus steal) when AXTextArea/AXTextField supports AXValue, then verify via observe(); otherwise click the input or use bringToFront() + click + type.";
+const NOT_EDITABLE_OTHER: &str = "Try background app.setValue(ref, text) first (zero focus steal) when the control supports setValue, then verify via observe(); otherwise click the input or use bringToFront() + click + type.";
 
 /// Host-cataloged static hint, playbook slug, and safe fallback guidance for Tier 2 refusals.
 /// Never returns `RecoveryAction::Stop` or `RecoveryAction::AskUser` for Tier 2 codes.
 pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
+    pass_through_guidance_for_os(code, std::env::consts::OS)
+}
+
+/// Pure OS-dispatch version of [pass_through_guidance] for cross-OS verification.
+pub fn pass_through_guidance_for_os(code: &str, os: &str) -> PassThroughGuidance {
+    let is_macos = os == "macos";
+    let macos_multi_window_playbook = is_macos.then_some("multi-window-appkit");
     match code.trim().to_ascii_lowercase().as_str() {
         // The app's menus and keys need its key window too (a background `app.menu` refuses with
         // this same code), so the recovery brings the app forward or moves to another window.
         "window_not_key" | "focused_window_mismatch" => PassThroughGuidance {
             reason: "Target window is not the app's key window; nothing was sent.",
-            next_step: if cfg!(target_os = "macos") {
+            next_step: if is_macos {
                 WINDOW_NOT_KEY_MACOS
             } else {
                 WINDOW_NOT_KEY
             },
             next_call: Some("await app.bringToFront()"),
-            playbook: Some("multi-window-appkit"),
+            playbook: macos_multi_window_playbook,
             recovery_action: RecoveryAction::UseDifferentTool,
         },
         "panel_key_not_bound" => PassThroughGuidance {
-            reason: "The requested key could not be bound to the active sheet; nothing was sent.",
-            next_step: "Call await app.observe(), then use a control the sheet exposes by element number or id. Do not replay raw Return or Escape until the sheet's control is observed.",
+            reason: if is_macos {
+                "The requested key could not be bound to the active sheet; nothing was sent."
+            } else {
+                "The requested key could not be bound to the active modal dialog; nothing was sent."
+            },
+            next_step: if is_macos {
+                "Call await app.observe(), then use a control the sheet exposes by element number or id. Do not replay raw Return or Escape until the sheet's control is observed."
+            } else {
+                "Call await app.observe(), then use a control the modal dialog exposes by element number or id. Do not replay raw Return or Escape until the dialog's control is observed."
+            },
             next_call: Some("await app.observe()"),
-            playbook: Some("xpc-sheets-dialogs"),
+            playbook: is_macos.then_some("xpc-sheets-dialogs"),
             recovery_action: RecoveryAction::UseDifferentTool,
         },
         "input_busy"
@@ -207,7 +229,11 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
         },
         "not_editable" => PassThroughGuidance {
             reason: "Target element is not editable or did not accept focus; nothing was sent.",
-            next_step: "Try background app.setValue(ref, text) first (zero focus steal) when AXTextArea/AXTextField supports AXValue, then verify via observe(); otherwise click the input or use bringToFront() + click + type.",
+            next_step: if is_macos {
+                NOT_EDITABLE_MACOS
+            } else {
+                NOT_EDITABLE_OTHER
+            },
             next_call: Some("await app.setValue(ref, text)"),
             playbook: Some("electron-webview"),
             recovery_action: RecoveryAction::UseDifferentTool,
@@ -226,7 +252,7 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
             reason: "The requested menu path or option was not available; nothing was sent.",
             next_step: "Verify the menu/control via observe() or use a keyboard shortcut or button instead.",
             next_call: Some("await app.observe()"),
-            playbook: Some("multi-window-appkit"),
+            playbook: macos_multi_window_playbook,
             recovery_action: RecoveryAction::UseDifferentTool,
         },
         // The app may turn the item off only while it is in the background. The person's screen is still not
@@ -257,12 +283,16 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
             recovery_action: RecoveryAction::UseDifferentTool,
         },
         // Also the driver's answer to app.menu and a right click, so no step here may lead back to them from the
-        // background. bringToFront cannot help while a sheet holds the keyboard of its parent window.
+        // background. On macOS bringToFront cannot help while a sheet holds the keyboard of its parent window.
         "background_unavailable" => PassThroughGuidance {
             reason: "Background delivery was refused for this control or window state; nothing was sent.",
-            next_step: "Do not repeat the refused step from the background; that includes app.menu(...) and app.rightClick(...). Observe first. If a file panel or sheet is open, finish or dismiss it before anything else: app.bringToFront() cannot make the parent window key while it is open. Otherwise use an element number, setValue or another control of the window, or call await app.bringToFront(), retry the step once, then await app.endForeground(). If app.menu(...) is still refused in front, the item is most likely switched off (set up the selection or mode it needs) or the app has no such menu (use the window's own control).",
+            next_step: match os {
+                "macos" => BACKGROUND_UNAVAILABLE_MACOS,
+                "windows" => BACKGROUND_UNAVAILABLE_WINDOWS,
+                _ => BACKGROUND_UNAVAILABLE_LINUX,
+            },
             next_call: Some("await app.observe()"),
-            playbook: Some("multi-window-appkit"),
+            playbook: macos_multi_window_playbook,
             recovery_action: RecoveryAction::UseDifferentTool,
         },
         "background_occluded"
@@ -281,23 +311,35 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
         | "window_occluded"
         | "window_stack_occluded" => PassThroughGuidance {
             reason: "Background delivery was refused for this control or window state; nothing was sent.",
-            next_step: "Re-observe and switch route: use an AX element number, setValue, menu(), Window menu focus, or another unobstructed control.",
+            next_step: if is_macos {
+                "Re-observe and switch route: use an AX element number, setValue, menu(), Window menu focus, or another unobstructed control."
+            } else {
+                "Re-observe and switch route: use an element number, setValue, another unobstructed control, or call await app.bringToFront(), retry once, then await app.endForeground()."
+            },
             next_call: Some("await app.observe()"),
-            playbook: Some("multi-window-appkit"),
+            playbook: macos_multi_window_playbook,
             recovery_action: RecoveryAction::UseDifferentTool,
         },
         "stage_manager_thumbnail" => PassThroughGuidance {
-            reason: "This window is parked in the macOS Stage Manager thumbnail strip and cannot receive capture or background pointer input; nothing was sent.",
+            reason: if is_macos {
+                "This window is parked in the macOS Stage Manager thumbnail strip and cannot receive capture or background pointer input; nothing was sent."
+            } else {
+                "This window is parked off the active desktop stage and cannot receive capture or background pointer input; nothing was sent."
+            },
             next_step: "Bring the window onto the active stage with app.bringToFront() (or pick an active window from screen.discover()) before capturing or clicking.",
             next_call: Some("await screen.discover()"),
-            playbook: Some("multi-window-appkit"),
+            playbook: macos_multi_window_playbook,
             recovery_action: RecoveryAction::UseDifferentTool,
         },
         "foreground_unavailable" => PassThroughGuidance {
             reason: "The window could not be brought to the front; nothing was sent.",
-            next_step: "Re-observe or switch window via app.menu(['Window', title]) and continue.",
+            next_step: if is_macos {
+                "Re-observe or switch window via app.menu(['Window', title]) and continue."
+            } else {
+                "Re-observe, verify the target window is open and not minimized via screen.discover(), or act on another control and continue."
+            },
             next_call: Some("await app.observe()"),
-            playbook: Some("multi-window-appkit"),
+            playbook: macos_multi_window_playbook,
             recovery_action: RecoveryAction::UseDifferentTool,
         },
         "save_panel_restricted" => PassThroughGuidance {
@@ -356,7 +398,7 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
             reason: "Multiple windows or only off-screen/non-visible windows matched this app; nothing was sent.",
             next_step: "Call screen.discover() and bind the exact window with screen.app({ bundleId, windowId }), or bring an off-screen/minimized window forward before invoking menus.",
             next_call: Some("await screen.discover()"),
-            playbook: Some("multi-window-appkit"),
+            playbook: macos_multi_window_playbook,
             recovery_action: RecoveryAction::UseDifferentTool,
         },
         "window_id_not_found" | "window_target_not_found" | "window_target_resolution_failed" => {
@@ -441,7 +483,11 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
         },
         _ => PassThroughGuidance {
             reason: "The driver refused this step before input was sent.",
-            next_step: "Re-observe and continue with an alternative route (Window menu, setValue/type, menu/hotkey, or another control).",
+            next_step: if is_macos {
+                "Re-observe and continue with an alternative route (Window menu, setValue/type, menu/hotkey, or another control)."
+            } else {
+                "Re-observe and continue with an alternative route (element number, setValue/type, hotkey, bringToFront(), or another control)."
+            },
             next_call: Some("await app.observe()"),
             playbook: None,
             recovery_action: RecoveryAction::UseDifferentTool,
@@ -828,7 +874,11 @@ pub fn static_app_error_text(code: &str) -> Option<(&'static str, &'static str)>
         )),
         "not_editable" => Some((
             "Target element is not editable",
-            "The target did not accept focus or is not editable; nothing was sent. Try background app.setValue(ref, text) first when AXTextArea/AXTextField supports AXValue, or click the input / use bringToFront() + click + type.",
+            if cfg!(target_os = "macos") {
+                "The target did not accept focus or is not editable; nothing was sent. Try background app.setValue(ref, text) first when AXTextArea/AXTextField supports AXValue, or click the input / use bringToFront() + click + type."
+            } else {
+                "The target did not accept focus or is not editable; nothing was sent. Try background app.setValue(ref, text) first when the control supports setValue, or click the input / use bringToFront() + click + type."
+            },
         )),
         "action_unavailable" => Some((
             "Action unavailable on control",
@@ -867,5 +917,70 @@ pub fn static_app_error_text(code: &str) -> Option<(&'static str, &'static str)>
             "The computer use driver exited repeatedly without answering; wait briefly and observe the desktop again.",
         )),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod os_guidance_tests {
+    use super::*;
+
+    #[test]
+    fn pass_through_guidance_splits_macos_windows_and_linux_cleanly() {
+        let f = pass_through_guidance_for_os;
+        let (mac, win, lin) = (
+            f("background_unavailable", "macos"),
+            f("background_unavailable", "windows"),
+            f("background_unavailable", "linux"),
+        );
+        assert_eq!(mac.playbook, Some("multi-window-appkit"));
+        assert_eq!((win.playbook, lin.playbook), (None, None));
+        assert!(mac.next_step.contains("file panel or sheet"));
+        assert!(win.next_step.contains("UIA") && win.next_step.contains("non-HMENU"));
+        assert!(lin.next_step.contains("AT-SPI") && lin.next_step.contains("bringToFront()"));
+        assert!(!win.next_step.contains("file panel or sheet"));
+        let codes = [
+            "background_unavailable",
+            "window_not_key",
+            "focused_window_mismatch",
+            "panel_key_not_bound",
+            "menu_path_unavailable",
+            "option_not_found",
+            "background_occluded",
+            "stage_manager_thumbnail",
+            "foreground_unavailable",
+            "ambiguous_window_target",
+            "not_editable",
+            "unknown_future_refusal_code",
+        ];
+        for code in codes {
+            for os in ["windows", "linux"] {
+                let g = f(code, os);
+                assert!(
+                    !matches!(
+                        g.playbook,
+                        Some("multi-window-appkit" | "xpc-sheets-dialogs")
+                    ),
+                    "{code} {os}"
+                );
+                let bad = [
+                    "Window menu",
+                    "app.menu(['Window'",
+                    "AXTextArea",
+                    "AX element",
+                    "Stage Manager",
+                    "active sheet",
+                ];
+                assert!(
+                    !bad.iter()
+                        .any(|b| g.next_step.contains(b) || g.reason.contains(b)),
+                    "{code} {os}"
+                );
+            }
+        }
+        let (mk, wk) = (f("window_not_key", "macos"), f("window_not_key", "windows"));
+        assert!(mk.playbook == Some("multi-window-appkit") && mk.next_step.contains("Open/Save"));
+        assert!(wk.playbook.is_none() && !wk.next_step.contains("Open/Save"));
+        let cur = pass_through_guidance("background_unavailable").playbook;
+        assert_eq!(cur.is_some(), cfg!(target_os = "macos"));
     }
 }

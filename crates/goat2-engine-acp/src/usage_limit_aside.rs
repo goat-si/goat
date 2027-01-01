@@ -565,7 +565,7 @@ pub fn classify_aside_prompt_auth_error(error: &PromptError) -> Option<String> {
     let segment = effective_aside_segment(&raw_sanitized)?;
     if let Some(provider) = aside_connected_provider_auth_expired(&segment.raw_line) {
         return Some(format!(
-            "The {provider} sign-in connected in Aside has expired. Reconnect {provider} in Aside settings, then try again."
+            "The {provider} sign-in in Aside has expired. Sign in to {provider} in Aside again, or choose another model."
         ));
     }
     const SIGNED_OUT_MSG: &str =

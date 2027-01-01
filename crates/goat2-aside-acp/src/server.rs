@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
@@ -13,7 +14,8 @@ use crate::cli;
 use crate::commands::{self, AsideSkill};
 use crate::config::{AsideAcpConfig, load_user_models_file};
 use crate::errors::{AsideDiagnostic, AsideError};
-use crate::local_models::load_local_models;
+use crate::expired_sign_ins;
+use crate::local_models::{app_account, load_local_models, never_opened};
 use crate::remote::RemoteControlClient;
 use crate::session_delete::admit_and_spawn_delete;
 use crate::session_options::{handle_set_config_option, handle_set_mode};
@@ -27,6 +29,19 @@ use crate::usage::AsideUsageSummary;
 const AGENT_NAME: &str = "aside-acp";
 const AGENT_TITLE: &str = "Aside";
 const AGENT_VERSION: &str = "0.1.0";
+
+#[derive(Clone, Copy)]
+struct ServerTimeouts {
+    writer_io: Duration,
+    eof_cancel: Duration,
+    eof_writer_drain: Duration,
+}
+
+const SERVER_TIMEOUTS: ServerTimeouts = ServerTimeouts {
+    writer_io: Duration::from_secs(5),
+    eof_cancel: Duration::from_secs(5),
+    eof_writer_drain: Duration::from_secs(2),
+};
 
 #[derive(Debug, Clone)]
 pub(crate) struct LiveSession {
@@ -77,7 +92,7 @@ pub(crate) struct ServerContext {
     pub(crate) sessions: Mutex<HashMap<String, LiveSession>>,
     pub(crate) active_turns: Mutex<HashMap<String, ActiveTurnHandle>>,
     pub(crate) deleting_sessions: Mutex<HashSet<String>>,
-    pub(crate) pending_client_requests: Mutex<HashMap<String, oneshot::Sender<Value>>>,
+    pending_client_requests: Mutex<Option<HashMap<String, oneshot::Sender<Value>>>>,
     pub(crate) next_outbound_id: AtomicU64,
     pub(crate) writer_tx: mpsc::UnboundedSender<Value>,
     pub(crate) open_prompts: OpenPrompts,
@@ -98,7 +113,7 @@ impl ServerContext {
             sessions: Mutex::new(HashMap::new()),
             active_turns: Mutex::new(HashMap::new()),
             deleting_sessions: Mutex::new(HashSet::new()),
-            pending_client_requests: Mutex::new(HashMap::new()),
+            pending_client_requests: Mutex::new(Some(HashMap::new())),
             next_outbound_id: AtomicU64::new(1),
             writer_tx,
             open_prompts: OpenPrompts::default(),
@@ -153,6 +168,7 @@ impl ServerContext {
         self.pending_client_requests
             .lock()
             .await
+            .as_mut()?
             .insert(id_key.clone(), tx);
         self.send_message(json!({
             "jsonrpc": "2.0",
@@ -160,10 +176,35 @@ impl ServerContext {
             "method": method,
             "params": params
         }));
-        tokio::time::timeout(std::time::Duration::from_secs(300), rx)
+        let response = tokio::time::timeout(Duration::from_secs(300), rx)
             .await
             .ok()
-            .and_then(Result::ok)
+            .and_then(Result::ok);
+        if response.is_none() {
+            self.take_request(&id_key).await;
+        }
+        response
+    }
+
+    async fn take_request(&self, key: &str) -> Option<oneshot::Sender<Value>> {
+        let mut pending = self.pending_client_requests.lock().await;
+        pending.as_mut()?.remove(key)
+    }
+
+    async fn shutdown(&self, grace: Duration) {
+        // Close registration as well as existing waits. A suspended turn can ask again during shutdown.
+        self.pending_client_requests.lock().await.take();
+        let mut turns = Vec::new();
+        for turn in self.active_turns.lock().await.values() {
+            turn.cancel_tx.send_replace(true);
+            turns.push(turn.done_rx.clone());
+        }
+        let _ = tokio::time::timeout(grace, async {
+            for mut done in turns {
+                let _ = done.wait_for(|&finished| finished).await;
+            }
+        })
+        .await;
     }
 
     pub(crate) async fn resolve_catalog(
@@ -171,14 +212,23 @@ impl ServerContext {
         force_refresh: bool,
     ) -> (Option<String>, AsideCatalog) {
         let cached = self.catalog.lock().await.clone();
-        if !force_refresh && let Some((host_id, mut catalog)) = cached {
+        let same_account = |catalog: &AsideCatalog| {
+            catalog.transport_mode != TransportMode::CliFallback
+                || catalog.app_account == app_account(&self.config)
+        };
+        if !force_refresh
+            && let Some((host_id, mut catalog)) =
+                cached.filter(|(_, catalog)| same_account(catalog))
+        {
             // The model files are cheap to read again, unlike the usage call that verified the account.
             if catalog.transport_mode == TransportMode::CliFallback {
                 let remote_error = catalog.remote_error.take();
                 let cli_version = catalog.cli_version.take();
-                catalog = self.local_catalog(catalog.usage, catalog.diagnostic);
+                let app_account = catalog.app_account.take();
+                catalog = self.local_catalog(catalog.usage, catalog.diagnostic, catalog.account);
                 catalog.remote_error = remote_error;
                 catalog.cli_version = cli_version;
+                catalog.app_account = app_account;
                 *self.catalog.lock().await = Some((host_id.clone(), catalog.clone()));
             }
             return (host_id, catalog);
@@ -201,12 +251,16 @@ impl ServerContext {
 
     /// The catalog of the CLI transport, with the reason when the CLI gave no usage.
     async fn cli_catalog(&self) -> AsideCatalog {
-        let (usage, diagnostic) = match status::check_account(&self.config).await {
+        // Read first: after a switch during the check, the next session asks again.
+        let app_account = app_account(&self.config);
+        let (account, usage) = status::check_account(&self.config).await;
+        let (usage, diagnostic) = match usage {
             Ok(usage) => (Some(usage), None),
             Err(error) => (None, Some(error.diagnostic())),
         };
-        let mut catalog = self.local_catalog(usage, diagnostic);
+        let mut catalog = self.local_catalog(usage, diagnostic, account);
         catalog.cli_version = status::cli(&self.config).await.ok().map(|cli| cli.version);
+        catalog.app_account = app_account;
         catalog
     }
 
@@ -214,12 +268,36 @@ impl ServerContext {
         &self,
         usage: Option<AsideUsageSummary>,
         diagnostic: Option<AsideDiagnostic>,
+        account: Option<String>,
     ) -> AsideCatalog {
         let user_file = load_user_models_file(&self.config.models_config_path);
-        let local = load_local_models(&self.config);
+        let config = self.config_of(account.clone());
+        let local = load_local_models(&config);
         let mut catalog = AsideCatalog::fallback(usage, user_file.as_ref(), local);
-        catalog.diagnostic = diagnostic;
+        expired_sign_ins::mark(&self.state, &config, &mut catalog);
+        catalog.diagnostic = diagnostic.map(|found| match found.kind {
+            "browser_closed" if never_opened(&self.config) => AsideDiagnostic {
+                kind: "not_set_up",
+                ..found
+            },
+            _ => found,
+        });
+        catalog.account = account;
         catalog
+    }
+
+    /// The settings with the account Aside named: `aside account use` can choose another one than the
+    /// app shows.
+    fn config_of(&self, account: Option<String>) -> AsideAcpConfig {
+        let mut config = self.config.clone();
+        config.account = account.or(config.account);
+        config
+    }
+
+    /// The settings that the local turns of this bridge run with.
+    pub(crate) async fn config_in_use(&self) -> AsideAcpConfig {
+        let catalog = self.catalog.lock().await;
+        self.config_of(catalog.as_ref().and_then(|(_, c)| c.account.clone()))
     }
 
     pub(crate) async fn fallback_catalog_to_cli(&self) -> AsideCatalog {
@@ -412,10 +490,19 @@ impl ServerContext {
 }
 
 /// Run the ACP server over `reader` and `writer` until EOF.
-pub async fn run_server<R, W>(
+pub async fn run_server<R, W>(config: AsideAcpConfig, reader: R, writer: W) -> std::io::Result<()>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    run_server_with_timeouts(config, reader, writer, SERVER_TIMEOUTS).await
+}
+
+async fn run_server_with_timeouts<R, W>(
     config: AsideAcpConfig,
     reader: R,
     mut writer: W,
+    timeouts: ServerTimeouts,
 ) -> std::io::Result<()>
 where
     R: AsyncBufRead + Unpin,
@@ -424,7 +511,7 @@ where
     let (writer_tx, mut writer_rx) = mpsc::unbounded_channel::<Value>();
     let ctx = Arc::new(ServerContext::new(config, writer_tx));
     let mut scrubber = Scrubber::new(ctx.open_prompts.clone());
-    let writer_task = tokio::spawn(async move {
+    let mut writer_task = tokio::spawn(async move {
         loop {
             let received = writer_rx.recv().await;
             let ended = received.is_none();
@@ -435,16 +522,15 @@ where
             for msg in messages {
                 if let Ok(mut line) = serde_json::to_string(&msg) {
                     line.push('\n');
-                    if writer.write_all(line.as_bytes()).await.is_err() {
-                        return;
-                    }
-                    if writer.flush().await.is_err() {
-                        return;
-                    }
+                    let write = async {
+                        writer.write_all(line.as_bytes()).await?;
+                        writer.flush().await
+                    };
+                    tokio::time::timeout(timeouts.writer_io, write).await??;
                 }
             }
             if ended {
-                return;
+                return Ok::<_, std::io::Error>(());
             }
         }
     });
@@ -469,7 +555,7 @@ where
                 .as_str()
                 .map(str::to_owned)
                 .unwrap_or_else(|| id_val.to_string());
-            if let Some(tx) = ctx.pending_client_requests.lock().await.remove(&key) {
+            if let Some(tx) = ctx.take_request(&key).await {
                 let _ = tx.send(msg);
             }
             continue;
@@ -500,9 +586,17 @@ where
         }
     }
 
+    ctx.shutdown(timeouts.eof_cancel).await;
     drop(ctx);
-    let _ = writer_task.await;
-    Ok(())
+    // Tokio stdout can leave a blocking write behind. Report timeout to main, which exits
+    // without waiting for the runtime's blocking pool.
+    match tokio::time::timeout(timeouts.eof_writer_drain, &mut writer_task).await {
+        Ok(result) => result?,
+        Err(elapsed) => {
+            writer_task.abort();
+            Err(elapsed.into())
+        }
+    }
 }
 
 /// Convenience entry point binding to process stdin/stdout.
@@ -884,5 +978,67 @@ async fn handle_session_cancel(ctx: &Arc<ServerContext>, id: Option<Value>, para
     }
     if let Some(req_id) = id {
         ctx.send_response(req_id, json!({}));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_config(dir: &std::path::Path) -> AsideAcpConfig {
+        AsideAcpConfig {
+            aside_bin: "nonexistent-aside-cli".into(),
+            api_token: None,
+            api_url: crate::config::DEFAULT_ASIDE_API_URL.to_owned(),
+            account: None,
+            profile: None,
+            host: None,
+            caller_agent: "other".to_owned(),
+            state_dir: dir.join("state"),
+            models_config_path: dir.join("models.toml"),
+            aside_home: None,
+            local_app: None,
+            goat_mcp_url: None,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wedged_stdout_pipe_does_not_deadlock_server_shutdown() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let request = b"{\"id\":1,\"method\":\"initialize\"}\n";
+        for (write, drain) in [(1, 5), (5, 1)] {
+            let (out, _unread) = tokio::io::duplex(16);
+            let timeouts = ServerTimeouts {
+                writer_io: Duration::from_secs(write),
+                eof_writer_drain: Duration::from_secs(drain),
+                ..SERVER_TIMEOUTS
+            };
+            let server =
+                run_server_with_timeouts(test_config(dir.path()), &request[..], out, timeouts);
+            let err = tokio::time::timeout(Duration::from_secs(3), server)
+                .await
+                .expect("bounded shutdown")
+                .expect_err("blocked stdout");
+            assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_releases_pending_and_refuses_late_client_requests() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let ctx = ServerContext::new(test_config(dir.path()), tx);
+        let ask = || ctx.send_client_request("session/request_permission", json!({}));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let (reply, ()) = tokio::join!(ask(), async {
+                rx.recv().await.expect("registered request");
+                ctx.shutdown(Duration::from_secs(1)).await;
+            });
+            assert!(reply.is_none());
+            assert!(ask().await.is_none());
+            assert!(rx.try_recv().is_err());
+        })
+        .await
+        .expect("neither request waits for a disconnected client");
     }
 }

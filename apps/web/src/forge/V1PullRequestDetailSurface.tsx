@@ -43,6 +43,7 @@ import { AuthOrchestrationOperateScope, AuthSourceControlWriteScope } from "@goa
 import { useEnvironmentScope } from "../state/session";
 import { PullRequestMarkdownContext } from "../components/pullRequest/PullRequestMarkdown";
 import { pullRequestMarkdownPlugins } from "../components/pullRequest/pullRequestMarkdown.logic";
+import { PullRequestCodePanelHost } from "./PullRequestCodePanelHost";
 import { sourceControlClients } from "@goat2/client/runtime/sourceControlClients";
 import { usePrActions } from "./usePrActions.ts";
 import { usePrDiscussion } from "./usePrDiscussion.ts";
@@ -507,9 +508,7 @@ export function V1PullRequestDetailSurface({
       </div>
 
       {/* Tab Body */}
-      {effectiveTab === "code" && activeDetail && !error && enabled && visible && cwd && supportsDiff && port.getPullRequestDiff ? (
-        <PullRequestMarkdownContext value={markdownContext}><Suspense fallback={null}><V1PullRequestCode key={`${actionScopeKey}:${localViewedKey ?? ""}`} initialCommit={selectedCommit} onSelectedCommitChange={setSelectedCommit} revealUrl={revealUrl} onRevealSettled={onRevealSettled} port={port} cwd={cwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} viewedEnabled={viewedEnabled} viewedState={viewed} localViewedKey={localViewedKey} /></Suspense></PullRequestMarkdownContext>
-      ) : <ScrollArea className="min-h-0 flex-1">
+      <PullRequestCodePanelHost scopeKey={actionScopeKey} active={effectiveTab === "code"} canRender={Boolean(activeDetail && !error && enabled && supportsDiff && port.getPullRequestDiff)} visible={visible} cwd={cwd} renderCode={(activeCwd) => <PullRequestMarkdownContext value={markdownContext}><Suspense fallback={null}><V1PullRequestCode key={`${actionScopeKey}:${localViewedKey ?? ""}`} initialCommit={selectedCommit} onSelectedCommitChange={setSelectedCommit} revealUrl={revealUrl} onRevealSettled={onRevealSettled} port={port} cwd={activeCwd} threadId={threadId} reference={reference} version={version} refreshTick={refreshTick} viewedEnabled={viewedEnabled} viewedState={viewed} localViewedKey={localViewedKey} /></Suspense></PullRequestMarkdownContext>}><ScrollArea className="min-h-0 flex-1">
         <div className="min-w-0 space-y-4 p-3 text-sm">
           {error ? (
             <div className="flex flex-col items-center gap-2 py-6 text-center">
@@ -711,7 +710,7 @@ export function V1PullRequestDetailSurface({
             </div>
           )}
         </div>
-      </ScrollArea>}
+      </ScrollArea></PullRequestCodePanelHost>
       {activeDetail && cwd ? <div className="absolute right-4 bottom-3 z-20"><PullRequestComposer key={actionScopeKey} body={discussion.draft("composer", "")} setBody={(body) => discussion.setDraft("composer", body)} canComment={available("pull_request_comment") && prActions.permissions?.capabilities.comment === true && prActions.permissions.viewerPermissions.comment === true} followUp={available("pull_request_run_action") && actionPolicy(activeDetail, prActions, port).action(activeDetail.summary.state === "open" ? "close" : "reopen") ? activeDetail.summary.state === "open" ? "close" : activeDetail.summary.state === "closed" ? "reopen" : null : null} disabled={discussion.pending || prActions.pending} uncertain={discussion.uncertain} onSubmit={discussion.comment} /></div> : null}
     </div>
     </PullRequestPeopleContext>

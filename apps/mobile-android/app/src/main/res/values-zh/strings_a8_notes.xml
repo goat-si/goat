@@ -48,10 +48,6 @@
     <string name="a8_notes_this_hub">这台电脑</string>
     <string name="a8_notes_no_result_reported">未报告结果</string>
     <string name="a8_notes_no_result_yet">暂无结果</string>
-    <string name="a8_notes_unsaved_title">未保存的笔记</string>
-    <string name="a8_notes_unsaved_message">离开前请在此手机上保存修改或将其放弃。</string>
-    <string name="a8_notes_keep_editing">继续编辑</string>
-    <string name="a8_notes_discard_edits">放弃修改</string>
     <string name="a8_notes_delete_has_local_edits">此笔记在此手机上有未同步修改。删除前请先保存或放弃。</string>
     <string name="a8_notes_delete_has_outbox_edits">此手机上有此笔记的修改。删除前请先同步或放弃。</string>
     <string name="a8_notes_delete_conflict">此笔记已在电脑上发生更改。请查看后，如仍要删除请再次执行删除。</string>
