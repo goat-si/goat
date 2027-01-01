@@ -61,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.designsystem.l10n.describedAs
+import si.goat.mobile.designsystem.l10n.filesCopy
 import si.goat.mobile.features.devtools.FileEntryKind
 import si.goat.mobile.features.devtools.FilePreviewResult
 import si.goat.mobile.features.devtools.FileTreeEntryItem
@@ -236,7 +237,7 @@ fun FileBreadcrumbBar(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = crumb.title,
+                    text = if (crumb.path.isEmpty()) filesCopy()(crumb.title) else crumb.title,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (isLast) colors.foreground else colors.foregroundMuted,
@@ -423,7 +424,7 @@ internal fun FilePreviewPanelCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val metaSuffix = if (preview.meta.totalLines > 0) " · ${preview.meta.totalLines} lines" else ""
+                    val metaSuffix = if (preview.meta.totalLines > 0) " · " + filesCopy()("${preview.meta.totalLines} lines") else ""
                     Text(
                         text = "${preview.syntaxHint.uppercase()} · ${formatByteSize(preview.meta.totalBytes)}$metaSuffix",
                         style = GoatTokens.TabularNumericStyle,
@@ -459,8 +460,8 @@ internal fun FilePreviewPanelCard(
                     OversizedNotice(preview)
                 }
                 preview.isBinaryBlocked -> FailClosedPreviewNotice(
-                    title = "Binary file preview blocked",
-                    detail = "Binary content (${formatByteSize(preview.meta.totalBytes)}) is withheld fail-closed to keep the viewer safe and responsive.",
+                    title = filesCopy()("Binary file preview blocked"),
+                    detail = filesCopy()("Binary content (${formatByteSize(preview.meta.totalBytes)}) is withheld fail-closed to keep the viewer safe and responsive."),
                 )
                 preview.isOversizedBlocked -> OversizedNotice(preview)
                 preview.slice != null -> {
@@ -561,8 +562,8 @@ private fun RenderedFileText(
 
 @Composable
 private fun OversizedNotice(preview: FilePreviewResult) = FailClosedPreviewNotice(
-    title = "File exceeds mobile preview limit",
-    detail = "This file is ${formatByteSize(preview.meta.totalBytes)}, exceeding the ${formatByteSize(preview.meta.maxPreviewBytes)} safety cap. Inspect it in Terminal or on the host.",
+    title = filesCopy()("File exceeds mobile preview limit"),
+    detail = filesCopy()("This file is ${formatByteSize(preview.meta.totalBytes)}, exceeding the ${formatByteSize(preview.meta.maxPreviewBytes)} safety cap. Inspect it in Terminal or on the host."),
 )
 
 @Composable

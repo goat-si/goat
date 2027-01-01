@@ -301,3 +301,16 @@ Stacked on `dc142678a6d`. Android only. The same words on iOS were not checked i
 - Open: the file browser, the photo picker, the key buttons of Live Voice and possibly the thread menu still have English. That is the next change.
 - The translations were written by a model. No native speaker has read them.
 - NOT RUN: TalkBack, an Android emulator or device.
+## Android text that stayed English, part 2
+Stacked on `34e1b2bd8fa`. Android only.
+- The file browser, its search and previews, the photo picker and the key panel of Live Voice used English in every language. They share one
+  `CopyTranslator` table now (`l10n_files_source`, 59 phrases, nine languages).
+- Errors go through `message`, so only whole sentences of the app are translated. What a computer wrote stays as it came. "Workspace" is translated
+  only for the root of the path, because a folder can have that name.
+- A comment in the draft was signed "You" in every language (design audit P2 on `34e1b2bd8fa`). The name of a real reviewer is shown as it is.
+- The thread menu was on the open list by mistake. `ThreadHeaderText` already translates it.
+- In Korean the connection already replaces an error of the computer with a general sentence, before this page gets it. That is unchanged.
+- A Korean test searches file contents. A render of the file list, a file and the photo picker in Korean showed no English from the app.
+- Tests: 4,560 unit (22 skipped), no failures. 557 Compose with the four known failures, run before the change to "You".
+- The translations were written by a model. No native speaker has read them.
+- NOT RUN: TalkBack, an Android emulator or device. The key panel of Live Voice was not rendered in Korean.

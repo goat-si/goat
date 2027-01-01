@@ -64,6 +64,7 @@ import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatFeedbackBanner
 import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.designsystem.l10n.describedAs
+import si.goat.mobile.designsystem.l10n.filesCopy
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.attach.DynamicPickVisualMediaContract
@@ -87,6 +88,7 @@ fun PhotoAttachmentPickerSheet(
 ) {
     val context = LocalContext.current
     val colors = GoatTheme.colors
+    val tr = filesCopy()
     val scope = rememberCoroutineScope()
     var localError by remember { mutableStateOf<String?>(null) }
     var isProcessing by remember { mutableStateOf(false) }
@@ -209,7 +211,7 @@ fun PhotoAttachmentPickerSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             GoatSheetHeader(
-                title = "Add photo",
+                title = tr("Add photo"),
                 onClose = onDismiss,
                 // PHIL-02: silent at 0 attached.
                 subtitle = if (draftState.items.isEmpty()) null else "${draftState.items.size} / ${draftState.maxCount}",
@@ -218,7 +220,7 @@ fun PhotoAttachmentPickerSheet(
 
             if (localError != null) {
                 GoatFeedbackBanner(
-                    message = localError!!,
+                    message = tr.message(localError!!),
                     isDanger = true,
                     onDismiss = { localError = null },
                 )
@@ -229,11 +231,11 @@ fun PhotoAttachmentPickerSheet(
 
             PhotoPickerActionRow(
                 icon = Icons.Outlined.PhotoLibrary,
-                title = "Photo library",
+                title = tr("Photo library"),
                 subtitle = when (launchMode) {
-                    PhotoPickerLaunchMode.Disabled -> "Attachment limit reached (${draftState.maxCount} max)"
-                    PhotoPickerLaunchMode.Single -> "Choose 1 remaining photo"
-                    is PhotoPickerLaunchMode.Multiple -> "Choose up to ${launchMode.maxItems} photos"
+                    PhotoPickerLaunchMode.Disabled -> tr("Attachment limit reached (${draftState.maxCount} max)")
+                    PhotoPickerLaunchMode.Single -> tr("Choose 1 remaining photo")
+                    is PhotoPickerLaunchMode.Multiple -> tr("Choose up to ${launchMode.maxItems} photos")
                 },
                 enabled = canAttachMore,
                 onClick = {
@@ -256,11 +258,11 @@ fun PhotoAttachmentPickerSheet(
 
             PhotoPickerActionRow(
                 icon = Icons.Outlined.PhotoCamera,
-                title = "Take photo",
+                title = tr("Take photo"),
                 subtitle = if (canAttachMore) {
-                    "Capture a full-resolution photo with the camera"
+                    tr("Capture a full-resolution photo with the camera")
                 } else {
-                    "Remove an attachment before capturing another photo"
+                    tr("Remove an attachment before capturing another photo")
                 },
                 enabled = canAttachMore,
                 onClick = {

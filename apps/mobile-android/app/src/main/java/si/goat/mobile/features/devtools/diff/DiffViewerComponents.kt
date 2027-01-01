@@ -304,7 +304,7 @@ fun DiffReviewCommentCard(
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = comment.author,
+                    text = if (DiffReviewCommentDispatcher.isInDraft(comment)) stringResource(R.string.quote_author_you) else comment.author,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.foreground,

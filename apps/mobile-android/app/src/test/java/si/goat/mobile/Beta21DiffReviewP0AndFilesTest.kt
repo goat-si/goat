@@ -166,6 +166,7 @@ class Beta21DiffReviewP0AndFilesTest {
             type("코멘트를 입력하세요…", "Name this better")
             click("코멘트")
             assertNotNull("${texts()}", find("초안에 있음"))
+            assertNotNull("${texts()}", find("나"))
         }
         assertDraftHasComment()
         assertTrue(draft.draftText, "sectionTitle=\"Working Tree\"" in draft.draftText)
@@ -457,6 +458,18 @@ class Beta21DiffReviewP0AndFilesTest {
             click("val needle = 1")
             assertNotNull("${texts()}", find("305"))
             assertNull("the page with the match is shown", find("line 1"))
+        }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "ko-rKR-w480dp-h2400dp")
+    fun theFileSearchSpeaksKorean() {
+        answer("workspace_search_contents") { """{"workspaceSearchContents":{"matches":[],"truncated":false}}""" }
+        open(GoatRoute.ThreadFiles(GoatFilesScope(environmentId = ENV, threadId = THREAD))) {
+            type("파일 검색", "needle")
+            click("내용")
+            assertNotNull("${texts()}", find("일치하는 결과 없음"))
+            assertNotNull("${texts()}", find("\"needle\"이(가) 들어 있는 파일이 없습니다."))
         }
     }
 

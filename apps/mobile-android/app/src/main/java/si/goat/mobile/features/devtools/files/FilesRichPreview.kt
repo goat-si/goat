@@ -1,5 +1,6 @@
 package si.goat.mobile.features.devtools.files
 
+import si.goat.mobile.designsystem.l10n.filesCopy
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRoute
@@ -200,12 +201,12 @@ private fun WorkspaceSaveShareActions(payload: HostMediaPayload) {
         if (uri != null) attempt(SAVE_FAILED) { withContext(Dispatchers.IO) { writeDocument(context, uri, payload.bytes) } }
     }
     Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = GoatTheme.colors.danger) }
+        problem?.let { Text(filesCopy().message(it), style = MaterialTheme.typography.bodySmall, color = GoatTheme.colors.danger) }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PreviewActionButton(Icons.Rounded.SaveAlt, "Save", !busy, Modifier.weight(1f)) {
+            PreviewActionButton(Icons.Rounded.SaveAlt, filesCopy()("Save"), !busy, Modifier.weight(1f)) {
                 if (runCatching { saver.launch(RichContentSharing.safeFileName(payload.name)) }.isFailure) problem = SAVE_FAILED
             }
-            PreviewActionButton(Icons.Rounded.Share, "Share", !busy, Modifier.weight(1f)) {
+            PreviewActionButton(Icons.Rounded.Share, filesCopy()("Share"), !busy, Modifier.weight(1f)) {
                 attempt("Could not share this file.") {
                     RichContentSharing.shareBytesInBackground(context, payload.name, payload.mimeType, payload.bytes)
                 }
@@ -306,7 +307,7 @@ private fun WorkspaceExternalFileActions(payload: HostMediaPayload) {
         )
         Text(text = payload.mimeType, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
         actionFeedback?.let { feedback ->
-            Text(text = feedback, style = MaterialTheme.typography.bodySmall, color = colors.danger)
+            Text(text = filesCopy().message(feedback), style = MaterialTheme.typography.bodySmall, color = colors.danger)
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (canOpenExternally) {
@@ -412,7 +413,7 @@ internal fun WorkspaceRichMediaLoadingNotice() {
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         CircularProgressIndicator(color = colors.foreground, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
-        Text("Loading rich preview...", style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+        Text(filesCopy()("Loading rich preview..."), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
     }
 }
 
@@ -422,16 +423,16 @@ internal fun WorkspaceRichMediaErrorNotice(message: String, onRetry: () -> Unit)
     Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Rounded.Warning, contentDescription = null, tint = colors.warning, modifier = Modifier.size(18.dp))
-            Text("Rich preview unavailable", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+            Text(filesCopy()("Rich preview unavailable"), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
         }
-        Text(message, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+        Text(filesCopy().message(message), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
         OutlinedButton(
             onClick = onRetry,
             shape = RoundedCornerShape(12.dp),
             border = BorderStroke(GoatTokens.BorderWidth, colors.border),
             modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
         ) {
-            Text("Retry", color = colors.foreground)
+            Text(filesCopy()("Retry"), color = colors.foreground)
         }
     }
 }
