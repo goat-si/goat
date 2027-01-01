@@ -148,6 +148,7 @@ async fn runless_and_launched_requests_are_not_silenced() {
 async fn a_worker_question_rings_once_and_only_when_its_parent_can_no_longer_answer() {
     use crate::bot::runtime::Stall;
     use crate::core::{commands::ask, test_hosts::make_host_with};
+    use crate::engine::{EngineEvent, SteerStatus};
     use crate::push::{doorbell::Doorbell, sign::PushKind};
     use tokio::time::{Duration, timeout};
     let archived = serde_json::json!({"archivedAt":"2026-01-01T00:00:00Z"});
@@ -195,7 +196,7 @@ async fn a_worker_question_rings_once_and_only_when_its_parent_can_no_longer_ans
         .unwrap();
         let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
         assert!(
-            host.set_doorbell(Doorbell::recording(recorded.clone()))
+            host.set_doorbell(Doorbell::recording_previews(recorded.clone()))
                 .is_ok()
         );
         let until = async |what: &str, done: &dyn Fn() -> bool| {
@@ -224,44 +225,50 @@ async fn a_worker_question_rings_once_and_only_when_its_parent_can_no_longer_ans
         let sent = std::future::poll_fn(|cx| std::task::Poll::Ready(asking.as_mut().poll(cx)));
         assert!(sent.await.is_pending());
         let noted = || route(&host, &id).is_some_and(|r| r.wake.is_some());
-        let rung = || *recorded.lock().unwrap() == [PushKind::NeedsYou];
+        let fold = || host.store().fold(&parent).unwrap();
+        let quiet = || is_parents() && recorded.lock().unwrap().is_empty();
+        let once = [(PushKind::NeedsYou, Some("question".to_owned()))];
         if joins {
-            // The parent takes the question into the turn at work, which then ends without an answer.
+            // The parent takes the question into the turn at work, reads it and ends without an answer.
             tokio::spawn(asking);
             until("the wake is noted", &noted).await;
-            assert_eq!(fake.steer_inputs(&parent).len(), 1);
-            assert!(is_parents() && recorded.lock().unwrap().is_empty());
+            let taken = fold().steered_inputs;
+            assert!(taken.len() == 1 && quiet());
+            let read = EngineEvent::SteerUpdated {
+                turn_id: fake.active_turn(&parent).unwrap(),
+                input_ids: vec![taken[0].input_id.clone()],
+                status: SteerStatus::Completed,
+            };
+            assert!(fake.emit(&parent, read));
+            until("read", &|| fold().steered_inputs.is_empty()).await;
+            assert!(quiet());
             assert!(fake.finish_turn(&parent, "done"));
-            until("a ring", &rung).await;
-            assert!(!is_parents());
-            host.shutdown().await;
-            continue;
-        }
-        let fold = || host.store().fold(&parent).unwrap();
-        until("queued", &|| !fold().queued_inputs.is_empty()).await;
-        assert!(fake.finish_turn(&parent, "done"));
-        until("second turn", &|| fake.turn_inputs(&parent).len() == 2).await;
-        assert!(is_parents() && recorded.lock().unwrap().is_empty());
-        let Some(change) = change else {
-            // The turn with the question ends without an answer, also before the host looks, and the parent works on.
-            give_work("more work");
-            until("queued again", &|| !fold().queued_inputs.is_empty()).await;
+        } else {
+            until("queued", &|| !fold().queued_inputs.is_empty()).await;
             assert!(fake.finish_turn(&parent, "done"));
-            until("third turn", &|| fake.turn_inputs(&parent).len() == 3).await;
-            tokio::spawn(asking);
-            until("a ring", &rung).await;
-            assert!(!is_parents());
-            host.shutdown().await;
-            continue;
-        };
-        tokio::spawn(asking);
-        until("the wake is noted", &noted).await;
-        assert!(is_parents() && recorded.lock().unwrap().is_empty());
-        for _ in 0..2 {
-            set(&change);
-            assert_eq!(*recorded.lock().unwrap(), vec![PushKind::NeedsYou]);
+            until("second turn", &|| fake.turn_inputs(&parent).len() == 2).await;
+            assert!(quiet());
+            if let Some(change) = change {
+                tokio::spawn(asking);
+                until("the wake is noted", &noted).await;
+                assert!(quiet());
+                for _ in 0..2 {
+                    set(&change);
+                    assert_eq!(*recorded.lock().unwrap(), once);
+                }
+            } else {
+                // The turn with the question ends without an answer, also before the host looks, and the parent works on.
+                give_work("more work");
+                until("queued again", &|| !fold().queued_inputs.is_empty()).await;
+                assert!(fake.finish_turn(&parent, "done"));
+                until("third turn", &|| fake.turn_inputs(&parent).len() == 3).await;
+                tokio::spawn(asking);
+            }
         }
+        until("a ring", &|| !recorded.lock().unwrap().is_empty()).await;
+        assert!(!is_parents());
         host.shutdown().await;
+        assert_eq!(*recorded.lock().unwrap(), once);
     }
 }
 
