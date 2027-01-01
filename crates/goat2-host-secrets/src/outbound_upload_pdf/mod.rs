@@ -269,9 +269,11 @@ pub(crate) fn try_inspect_pdf(
     let Some(pdf_offset) = find_pdf_header_offset(bytes) else {
         return Ok(false);
     };
+    let mut budget = PdfBudget::new();
     let last_eof = rfind_subslice(&bytes[pdf_offset..], b"%%EOF").map(|rel| pdf_offset + rel + 5);
     if pdf_offset > 0
-        && (last_eof.is_none() || next_top_level_obj_header(bytes, pdf_offset).is_none())
+        && (last_eof.is_none()
+            || next_top_level_obj_header(bytes, pdf_offset, &mut budget, archive_member)?.is_none())
     {
         return Ok(false);
     }
@@ -312,7 +314,6 @@ pub(crate) fn try_inspect_pdf(
 
     let pdf_end = last_eof.unwrap_or(bytes.len());
     let body = &bytes[..pdf_end];
-    let mut budget = PdfBudget::new();
     let mut objects: HashMap<ObjId, Pv> = HashMap::new();
     let mut all_revs: HashMap<ObjId, Vec<Pv>> = HashMap::new();
     let mut ambiguous: HashSet<ObjId> = HashSet::new();
