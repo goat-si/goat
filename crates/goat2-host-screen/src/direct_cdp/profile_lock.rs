@@ -4,6 +4,7 @@
 
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+#[cfg(any(target_os = "linux", test))]
 use serde_json::{Map, Value, json};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -21,7 +22,7 @@ const MAX_ACQUIRE_ATTEMPTS: usize = 4;
 /// Maximum length of a persistent named profile identifier.
 const MAX_PROFILE_NAME_LEN: usize = 64;
 /// Bounded timeout for macOS `tmutil addexclusion` and `tmutil isexcluded` checks.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(unix, test)))]
 pub(crate) const TMUTIL_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Why acquiring a managed profile lock failed.
@@ -37,7 +38,9 @@ pub(crate) enum ProfileSecurityError {
     InvalidName,
     Symlink,
     NotDirectory,
+    #[cfg(unix)]
     WrongOwner,
+    #[cfg(unix)]
     InsecurePermissions,
     Io(String),
 }
@@ -64,7 +67,7 @@ pub(crate) enum OrphanReapOutcome {
 }
 
 /// Result of running macOS `tmutil addexclusion` + `isexcluded` verification.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(unix, test)))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TmutilOutcome {
     Excluded,
@@ -295,6 +298,7 @@ pub(crate) fn clean_stale_chromium_singletons(profile_dir: &Path) {
 
 /// Merges `"printing": { "enabled": false }` into `<profile_dir>/Default/Preferences` atomically
 /// before Chromium starts so headed sessions never open a blocking OS print dialog.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn write_disable_printing_preference(profile_dir: &Path) -> std::io::Result<()> {
     let default_dir = profile_dir.join("Default");
     match std::fs::symlink_metadata(&default_dir) {
@@ -449,7 +453,7 @@ pub(crate) fn process_start_time(pid: u32) -> Option<u64> {
 }
 
 /// Parses Linux `/proc/<pid>/stat` field 22 (`starttime`), rejecting zombies (`Z`) and dead (`X`).
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 pub(crate) fn parse_linux_proc_stat_start_time(stat: &str) -> Option<u64> {
     let after_comm = stat.rsplit_once(')')?.1;
     let mut fields = after_comm.split_whitespace();
@@ -633,7 +637,7 @@ pub(crate) fn reap_verified_orphan(
 
 /// Runs a short-lived command with a strict blocking timeout under `spawn_guard` and kills its
 /// whole process tree on timeout.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(unix, test)))]
 fn run_bounded_tool(
     binary: &Path,
     args: &[&std::ffi::OsStr],
@@ -711,7 +715,7 @@ fn run_bounded_tool(
 
 /// Excludes `path` from macOS Time Machine backups via `/usr/bin/tmutil addexclusion` and verifies
 /// the result via `tmutil isexcluded`, each bounded by `timeout` (1s in production).
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(unix, test)))]
 pub(crate) fn exclude_from_time_machine_with(
     tmutil_bin: &Path,
     path: &Path,

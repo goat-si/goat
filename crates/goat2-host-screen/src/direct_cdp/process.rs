@@ -9,11 +9,12 @@
 //! (Unix) or closes its kill-on-close job (Windows) on shutdown and on drop.
 
 use super::diagnostics::{self, LaunchProblem};
+#[cfg(target_os = "linux")]
+use super::profile_lock::write_disable_printing_preference;
 use super::profile_lock::{
     OrphanReapOutcome, ProcessIdentity, ProfileLock, clean_stale_chromium_singletons,
     clear_orphan_record, persistent_profile_path, prepare_profile_dirs, probe_devtools_active_port,
-    read_orphan_record, reap_verified_orphan, write_disable_printing_preference,
-    write_orphan_record,
+    read_orphan_record, reap_verified_orphan, write_orphan_record,
 };
 use super::stability::WsInstanceGuard;
 use super::transport::{CdpConnection, CdpError, CdpEvents, CdpTarget, CdpTransport};
@@ -60,6 +61,7 @@ pub(crate) struct LaunchSpec {
     /// Ephemeral throwaway profile (default) or opt-in persistent named profile.
     pub(crate) profile_mode: ProfileMode,
     /// Opt-in Linux `Xvfb` headed virtual-screen mode (falls back to headless if `Xvfb` is absent).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) virtual_screen: bool,
     /// Optional explicit `Xvfb` binary override on Linux (used by tests to simulate missing/custom `Xvfb`).
     #[cfg(target_os = "linux")]
