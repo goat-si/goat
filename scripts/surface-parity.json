@@ -377,11 +377,6 @@
         "web": "na: the macOS permission guide is shown by the packaged desktop app only",
         "hosted": "na: the macOS permission guide is shown by the packaged desktop app only"
       },
-      "client:create_vault_item": {
-        "desktop": "na: a host with host_status.vaultItems answers this; the lane that adds the screen removes this entry",
-        "web": "na: a host with host_status.vaultItems answers this; the lane that adds the screen removes this entry",
-        "hosted": "na: a host with host_status.vaultItems answers this; the lane that adds the screen removes this entry"
-      },
       "client:change_vault_password": {
         "desktop": "na: a host with host_status.vaultItems answers this; the lane that adds the screen removes this entry",
         "web": "na: a host with host_status.vaultItems answers this; the lane that adds the screen removes this entry",
