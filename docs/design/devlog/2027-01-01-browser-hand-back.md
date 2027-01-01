@@ -5,13 +5,16 @@ host therefore refused Done on a CAPTCHA every time (`crates/goat2-host-screen/s
 
 ## Decisions
 
-- **The end of an asked-for takeover returns the tab at once** and is reported to the host, like the end of a click or of typing. The agent
-  has to observe the page before it acts.
-- **`Manager.ts` says so explicitly.** `Input.ts` publishes the same state when the page of the tab goes away, and then nobody handed the tab
-  back.
-- **Only the end of a real hold counts, and not while the person acts** in the page or through a live picture.
+- **Handing a tab back returns it at once** and reports that to the host, like the end of a click or of typing. The agent has to observe
+  the page before it acts.
+- **Only the person can hand a tab back.** The app also ends takeovers by itself: a request closes, a run is stopped, a thread leaves the
+  page, or the page of the tab goes away. Somebody may still be typing then, so nothing changes there and the agent has to claim the tab. The
+  page sends `handedBack` with "Hand back" and "Resume" only, and a missing value means no.
+- **Not while a person acts** in the page, here or through a live picture on another machine.
+- **Handing back works after the page was replaced.** The app had already forgotten the takeover then, while its bar was still shown.
 
 ## Known limits
 
-- The app also ends a hold when the handoff request is answered or its thread leaves the page. The tab returns to the agent then as well.
-  Before, the agent could claim it at that point.
+- "Hand back" sends the release and the answer to an open request over two connections. When the answer arrives first, the host can still
+  refuse it once. The card for a CAPTCHA tries again by itself.
+- The bar of a takeover stays after the page was replaced, until the person presses it.

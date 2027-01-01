@@ -23,6 +23,7 @@ import { MAX_AGENT_TABS, MAX_AGENT_TABS_PER_THREAD, runtimeTabIdFor, type AgentT
 import { createLogCollectors, LOG_TIMESTAMP_THRESHOLD_MS } from "./AutomationPortLogs.ts";
 import type { AgentTab } from "./AutomationAgentTab.ts";
 import { createAgentTabLookups, refOf, stateEvent } from "./AutomationAgentTabLookups.ts";
+import { createHandBack } from "./AutomationHandBack.ts";
 import { createAgentTabSleep } from "./AutomationAgentTabSleep.ts";
 import { createPersonTabs } from "./AutomationPersonTabs.ts";
 import { EffectRefusedError, fenceWithRoutes, maskAgentUrl } from "./AutomationRoutes.ts";
@@ -916,21 +917,9 @@ export function createAutomationPorts(deps: {
   return {
     epoch,
     portFor,
-    ...createAgentTabLookups(agentTabs), isPrivatePopup: personTabs.isPrivatePopup,
+    ...createAgentTabLookups(agentTabs), isPrivatePopup: personTabs.isPrivatePopup, ...createHandBack({ agentTabs, state: deps.tabs.state, collabGuards, emit }),
     openAgentTabs: () => [...agentTabs].filter(([, t]) => t.seen && !t.closed).map(([id, t]) => ({ threadKey: t.threadKey, event: stateEvent(id, t, deps.tabs.state(id) ?? t.asleep?.state ?? null) })),
-    /** The person ended a takeover they had asked for. Only the caller knows that: a page that goes away ends the hold with the same state. */
-    handedBack(runtimeTabId: string): void {
-      const tab = agentTabs.get(runtimeTabId);
-      const state = deps.tabs.state(runtimeTabId);
-      if (!tab || tab.closed || state === null || state.controller === "human" || tab.controller !== "human" || tab.remoteHumanTakeover === true) return;
-      tab.incidentalHumanGesture = false;
-      tab.controller = "agent";
-      tab.surfaceGeneration += 1;
-      collabGuards.markNeedsFreshObserve(runtimeTabId);
-      emit(runtimeTabId, tab, state, "returned");
-    },
-    keepAgentTabAwake: (runtimeTabId: string): boolean => sleep.keepAwake(runtimeTabId),
-    noteAgentTabSleeping: (runtimeTabId: string): void => sleep.noteSleeping(runtimeTabId),
+    keepAgentTabAwake: sleep.keepAwake, noteAgentTabSleeping: sleep.noteSleeping,
     tabClosed: (runtimeTabId: string): void => { const t = agentTabs.get(runtimeTabId); if (t?.asleep && !t.closed) finalizeClosedTab(runtimeTabId, t, t.asleep.state); },
     posterSecretGuard: (runtimeTabId: string): { readonly fenced: boolean; readonly filledSecrets: ReadonlyArray<string> } =>
       ({ fenced: fence.hasTabFence(runtimeTabId) || fence.captureTaint(runtimeTabId, undefined).forgot, filledSecrets: fence.allFilledSecrets() }),

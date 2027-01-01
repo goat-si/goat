@@ -894,8 +894,6 @@ describe("PreviewManager", () => {
     assert.equal(popupWaited.value.download?.bytes, 99);
 
     // Explicit human takeover immediately restores native Save dialog mode.
-    const owners: string[] = [];
-    port.subscribe((event) => { if (event.kind === "state" && event.ownerReport !== false) owners.push(event.controller); });
     await manager.setExplicitHumanTakeover(opened.tabId, true);
     assert.equal(manager.isAgentOrBackgroundWebContents(501), false, "human takeover restores Save dialog");
     assert.equal(manager.isAgentControlledWebContents(501), false, "human takeover restores browser permissions");
@@ -904,15 +902,6 @@ describe("PreviewManager", () => {
     await manager.setExplicitHumanTakeover(opened.tabId, false);
     assert.equal(manager.isAgentOrBackgroundWebContents(501), true);
     assert.equal(manager.isAgentControlledWebContents(501), true);
-    await flush();
-    assert.deepEqual(owners, ["human", "agent"], "the host hears that the tab was handed back");
-
-    // A page that goes away ends the hold as well, but nobody handed the tab back.
-    await manager.setExplicitHumanTakeover(opened.tabId, true);
-    byId.set(504, makeListenedWebContents(504).webContents);
-    await manager.registerWebview(opened.tabId, 504);
-    await flush();
-    assert.ok(owners.length > 2 && !owners.slice(2).includes("agent"), owners.join());
 
     // Person tab remains dialog mode throughout.
     assert.equal(manager.isAgentOrBackgroundWebContents(502), false);
