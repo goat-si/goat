@@ -16,7 +16,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -26,6 +25,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
 import si.goat.mobile.core.ffi.QuotedMessage
+import si.goat.mobile.designsystem.l10n.describedAs
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.bots.LocalBotLinks
 import si.goat.mobile.features.quotes.GoatQuoteBlock
@@ -79,8 +79,8 @@ internal fun GoatBotUserBubbleText(
                 style = MaterialTheme.typography.bodyLarge,
                 color = colors.foreground,
                 onTextLayout = { layout = it },
-                modifier = touch.padding(horizontal = BUBBLE_HORIZONTAL, vertical = BUBBLE_VERTICAL).semantics {
-                    contentDescription = "You: $plainText"
+                modifier = touch.padding(horizontal = BUBBLE_HORIZONTAL, vertical = BUBBLE_VERTICAL).describedAs(stringResource(R.string.label_you_said, plainText))
+                    .semantics {
                     customActions = linkActions + menuActions
                 },
             )

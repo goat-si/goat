@@ -9,7 +9,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
-
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -304,7 +303,7 @@ fun FilesBrowserScreen(
                     state.searchResults.isEmpty() -> Column(modifier = Modifier.padding(16.dp)) {
                         GoatStateCard(
                             icon = Icons.Rounded.Search,
-                            headline = "No files found",
+                            headline = stringResource(R.string.label_no_files),
                             detail = "Try a different search.",
                             primaryLabel = stringResource(R.string.fleet_clear),
                             onPrimaryClick = { viewModel.updateSearchQuery("") },
@@ -491,12 +490,12 @@ fun FilesBrowserScreen(
                                         verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
                                         Text(
-                                            text = "No files found",
+                                            text = stringResource(R.string.label_no_files),
                                             style = MaterialTheme.typography.titleMedium,
                                             color = colors.foreground,
                                         )
                                         Text(
-                                            text = "The workspace is empty.",
+                                            text = stringResource(R.string.label_empty_workspace),
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = colors.foregroundMuted,
                                         )
@@ -550,7 +549,7 @@ fun FilesBrowserScreen(
             shape = RoundedCornerShape(GoatTokens.CardRadius),
             title = {
                 Text(
-                    text = "New folder",
+                    text = stringResource(R.string.b33_l7_folder_new),
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.foreground,
                 )
@@ -565,7 +564,7 @@ fun FilesBrowserScreen(
                         },
                         singleLine = true,
                         placeholder = {
-                            Text("Folder name", color = colors.foregroundTertiary)
+                            Text(stringResource(R.string.b33_l7_folder_name), color = colors.foregroundTertiary)
                         },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = colors.focus,

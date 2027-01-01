@@ -24,12 +24,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
+import si.goat.mobile.designsystem.l10n.describedAs
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
@@ -273,9 +275,9 @@ internal fun GoatBotStepsAbove(
                             openState.toggle(conversationKey, line.key)
                         }
                         .testTag("goat-bot-steps-toggle-${line.key}")
+                        .describedAs(state = stringResource(if (expanded) R.string.rich_details_expanded else R.string.rich_details_collapsed))
                         .semantics(mergeDescendants = true) {
                             contentDescription = headline
-                            stateDescription = if (expanded) "Expanded" else "Collapsed"
                         }
                         .padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,

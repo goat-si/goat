@@ -37,8 +37,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatMenu
@@ -46,6 +44,7 @@ import si.goat.mobile.designsystem.components.GoatMenuAction
 import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.designsystem.components.MessageMoreButton
 import si.goat.mobile.designsystem.components.copyText
+import si.goat.mobile.designsystem.l10n.describedAs
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
@@ -214,7 +213,7 @@ internal fun GoatBotSelectTextSheet(
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 16.dp)
-                    .semantics { contentDescription = "Message text" },
+                    .describedAs(stringResource(R.string.label_message_text)),
             ) {
                 Text(
                     text = InlineMarkScanner.strip(text),

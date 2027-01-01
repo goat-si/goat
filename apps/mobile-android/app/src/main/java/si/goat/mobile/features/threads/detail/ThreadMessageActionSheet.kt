@@ -52,7 +52,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.UUID
@@ -68,6 +67,7 @@ import si.goat.mobile.core.rpc.RPC_OUTCOME_UNKNOWN
 import si.goat.mobile.designsystem.components.GoatMenu
 import si.goat.mobile.designsystem.components.GoatMenuAction
 import si.goat.mobile.designsystem.components.GoatSelectionContainer
+import si.goat.mobile.designsystem.l10n.describedAs
 import si.goat.mobile.designsystem.l10n.firstLocale
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -521,7 +521,7 @@ private fun ThreadSelectTextSheet(
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 16.dp)
-                    .semantics { contentDescription = "Message text" },
+                    .describedAs(stringResource(R.string.label_message_text)),
             ) {
                 Text(text = text, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
             }

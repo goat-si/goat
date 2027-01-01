@@ -25,16 +25,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.rememberGoatHaptics
+import si.goat.mobile.designsystem.l10n.describedAs
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
@@ -101,18 +103,18 @@ fun ThreadAutomationMessageRow(
                         .heightIn(min = 40.dp)
                         .clickable(
                             role = Role.Button,
-                            onClickLabel = if (expanded) "Hide automation prompt" else "Show automation prompt",
+                            onClickLabel = stringResource(if (expanded) R.string.label_hide_prompt else R.string.label_show_prompt),
                         ) {
                             haptics.selection()
                             expanded = !expanded
                         }
+                        .describedAs(state = stringResource(if (expanded) R.string.rich_details_expanded else R.string.rich_details_collapsed))
                         .semantics {
                             contentDescription = if (summary.isNotEmpty()) {
                                 "Automation: $summary"
                             } else {
                                 "Automation"
                             }
-                            stateDescription = if (expanded) "Expanded" else "Collapsed"
                         }
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -198,7 +200,7 @@ fun ThreadAutomationMessageRow(
                         modifier = Modifier
                             .size(32.dp)
                             .workLogPressable(onTap = { onCopy(InlineMarkScanner.strip(item.body)) }, onLongPress = null)
-                            .semantics { contentDescription = "Copy prompt" },
+                            .describedAs(stringResource(R.string.label_copy_prompt)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(

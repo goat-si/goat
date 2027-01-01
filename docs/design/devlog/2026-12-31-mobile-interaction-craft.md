@@ -278,3 +278,19 @@ the iOS Simulator (iOS 27.3), driven with real taps on `dc142678a6d`, does not s
 - A click test on macOS gave the opposite result for the same views. Hit testing for iOS has to be checked on iOS.
 - Not checked: a finger on a real device, and the frames that VoiceOver and Voice Control use, which stay small for the plain text buttons.
 
+## Android text that stayed English (T4, T5)
+Stacked on `dc142678a6d`. Android only. The same words on iOS were not checked in this change.
+- **Screen reader labels:** about 45 labels and states, such as "Expanded", "Sent at" and "Copy prompt", were English in every language. They are string
+  resources in nine languages now. `Modifier.describedAs` takes the finished text, because a semantics block cannot read a resource.
+- **Diff review:** a Korean render of the page showed English that the search for literals had missed: "Working tree", "Changed files (0/1 reviewed)",
+  "LINE 2". The logic builds these sentences, so they use a `CopyTranslator` table (`l10n_diff_source`, 80 sentences), like pull requests. It covers
+  the page, both menus, the comment sheet and its messages. What the agent reads in the draft stays English, and the new test in
+  `Beta21DiffReviewP0AndFilesTest` checks both.
+- "2줄" says "two lines". A line number is "2번째 줄", as on the pull request page. Japanese had the same fault in the comment button.
+- Tests: 4,559 unit (22 skipped), no failures. 557 Compose with the four failures that `goat2` has since #8129. The Compose run was before the last
+  wording fix in Korean and Japanese.
+- Two tests of `Beta21DiffReviewP0AndFilesTest` (`p1_22_…`, links in Markdown) fail when the class runs alone, on `dc142678a6d` too. They pass in the
+  full suite.
+- Open: the file browser, the photo picker, the key buttons of Live Voice and possibly the thread menu still have English. That is the next change.
+- The translations were written by a model. No native speaker has read them.
+- NOT RUN: TalkBack, an Android emulator or device.

@@ -50,9 +50,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
@@ -60,8 +60,10 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatFeedbackBanner
 import si.goat.mobile.designsystem.components.GoatSheetHeader
+import si.goat.mobile.designsystem.l10n.describedAs
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.attach.DynamicPickVisualMediaContract
@@ -369,7 +371,7 @@ fun PhotoAttachmentDraftStrip(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "${state.items.size} / ${state.maxCount} photos",
+                    text = stringResource(R.string.label_photos_of, state.items.size, state.maxCount),
                     style = GoatTokens.TabularNumericStyle,
                     color = colors.foregroundMuted,
                 )
@@ -425,9 +427,7 @@ private fun DraftPhotoTile(
                         if (onPreview != null) {
                             Modifier
                                 .clickable(role = Role.Button, onClick = onPreview)
-                                .semantics {
-                                    contentDescription = "Preview ${item.displayName}, ${item.sizeLabel}"
-                                }
+                                .describedAs(stringResource(R.string.label_preview_file, item.displayName, item.sizeLabel))
                         } else {
                             Modifier
                         },
@@ -484,7 +484,7 @@ private fun DraftPhotoTile(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
-                        contentDescription = "Remove ${item.displayName}",
+                        contentDescription = stringResource(R.string.a8_composer_remove_attachment_a11y, item.displayName),
                         tint = colors.foreground,
                         modifier = Modifier.size(14.dp),
                     )

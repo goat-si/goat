@@ -2,7 +2,6 @@ package si.goat.mobile.features.devtools.diff
 
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
-
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -62,6 +61,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.designsystem.l10n.describedAs
+import si.goat.mobile.designsystem.l10n.diffCopy
 import si.goat.mobile.features.devtools.DiffFileStatus
 import si.goat.mobile.features.devtools.DiffFileSummaryItem
 import si.goat.mobile.features.devtools.DiffHunkItem
@@ -160,7 +161,7 @@ fun DiffReviewFilterDropdown(
                 )
                 Icon(
                     imageVector = Icons.Rounded.ArrowDropDown,
-                    contentDescription = "Choose review filter",
+                    contentDescription = stringResource(R.string.label_review_filter),
                     tint = colors.foregroundMuted,
                     modifier = Modifier.size(18.dp),
                 )
@@ -298,13 +299,11 @@ fun DiffFileRowCard(
                 onClick = onToggleReviewed,
                 modifier = Modifier
                     .size(GoatTokens.MinTouchTarget)
-                    .semantics {
-                        stateDescription = if (file.reviewed) "Reviewed" else "Unreviewed"
-                    },
+                    .describedAs(state = stringResource(if (file.reviewed) R.string.label_reviewed else R.string.label_unreviewed)),
             ) {
                 Icon(
                     imageVector = if (file.reviewed) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                    contentDescription = if (file.reviewed) "Mark ${file.path} unreviewed" else "Mark ${file.path} reviewed",
+                    contentDescription = stringResource(if (file.reviewed) R.string.label_mark_unreviewed else R.string.label_mark_reviewed, file.path),
                     tint = if (file.reviewed) colors.foreground else colors.foregroundTertiary,
                     modifier = Modifier.size(20.dp),
                 )
@@ -340,8 +339,8 @@ fun DiffHunkHeaderRow(
                 radius = GoatTokens.CardRadius,
             )
             .heightIn(min = GoatTokens.MinTouchTarget)
+            .describedAs(state = stringResource(if (!collapsed) R.string.rich_details_expanded else R.string.rich_details_collapsed))
             .semantics {
-                stateDescription = if (collapsed) "Collapsed" else "Expanded"
             }
             .clickable(onClick = onToggleCollapse)
             .padding(start = 10.dp, end = 4.dp),
@@ -368,7 +367,7 @@ fun DiffHunkHeaderRow(
         ) {
             Icon(
                 imageVector = Icons.Rounded.ContentCopy,
-                contentDescription = "Copy hunk ${hunk.oldStart} to ${hunk.newStart}",
+                contentDescription = stringResource(R.string.label_copy_hunk, hunk.oldStart, hunk.newStart),
                 tint = colors.foregroundMuted,
                 modifier = Modifier.size(16.dp),
             )
@@ -444,7 +443,7 @@ fun DiffReviewCommentCard(
             }
             if (!comment.resolved) {
                 Text(
-                    text = if (DiffReviewCommentDispatcher.isInDraft(comment)) "In draft" else stringResource(R.string.action_open),
+                    text = if (DiffReviewCommentDispatcher.isInDraft(comment)) diffCopy()("In draft") else stringResource(R.string.action_open),
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.foregroundMuted,
                 )
@@ -596,10 +595,7 @@ fun ReviewScreenHeader(
                             .sizeIn(minWidth = GoatLayout.MinTouchTarget, minHeight = GoatLayout.MinTouchTarget)
                             .clip(CircleShape)
                             .clickable(role = Role.Button) { sectionMenuExpanded = true }
-                            .semantics {
-                                contentDescription = "Select diff"
-                                stateDescription = "Menu"
-                            },
+                            .describedAs(stringResource(R.string.label_select_diff), stringResource(R.string.b25_a4_menu)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -613,7 +609,7 @@ fun ReviewScreenHeader(
                         expanded = sectionMenuExpanded,
                         onDismissRequest = { sectionMenuExpanded = false },
                         items = sectionMenuItems,
-                        title = "Select diff",
+                        title = stringResource(R.string.label_select_diff),
                     )
                 }
 
@@ -623,10 +619,7 @@ fun ReviewScreenHeader(
                             .sizeIn(minWidth = GoatLayout.MinTouchTarget, minHeight = GoatLayout.MinTouchTarget)
                             .clip(CircleShape)
                             .clickable(role = Role.Button) { gitMenuExpanded = true }
-                            .semantics {
-                                contentDescription = "Git controls"
-                                stateDescription = "Menu"
-                            },
+                            .describedAs(stringResource(R.string.label_git_controls), stringResource(R.string.b25_a4_menu)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -640,7 +633,7 @@ fun ReviewScreenHeader(
                         expanded = gitMenuExpanded,
                         onDismissRequest = { gitMenuExpanded = false },
                         items = gitMenuItems,
-                        title = "Git controls",
+                        title = stringResource(R.string.label_git_controls),
                     )
                 }
             }

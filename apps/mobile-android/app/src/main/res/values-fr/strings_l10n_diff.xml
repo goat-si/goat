@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="l10n_diff_text">
+        <item>Arborescence de travail</item>
+        <item>Indexé</item>
+        <item>Branche de base</item>
+        <item>Tour</item>
+        <item>Commit</item>
+        <item>Revue</item>
+        <item>Aucune modification</item>
+        <item>Pas un dépôt</item>
+        <item>{0} modifié(s)</item>
+        <item>{0} en avance</item>
+        <item>{0} en retard</item>
+        <item>Git indisponible</item>
+        <item>Cet espace de travail n’est pas un dépôt Git.</item>
+        <item>Pull</item>
+        <item>Push</item>
+        <item>Cette connexion ne peut pas modifier le contrôle de source.</item>
+        <item>Ajoutez un dépôt distant « origin » avant de pousser ou de créer une PR.</item>
+        <item>Tout est à jour.</item>
+        <item>Modifications par tour et de l’arborescence de travail</item>
+        <item>Commit, fichiers, branches</item>
+        <item>Tours</item>
+        <item>Tour {0}</item>
+        <item>Commits</item>
+        <item>Tous</item>
+        <item>Non relus</item>
+        <item>Relus</item>
+        <item>Masquer les fichiers de test</item>
+        <item>Retour à la ligne</item>
+        <item>Masquer la recherche de fichiers</item>
+        <item>Fichiers indexés, non indexés et non suivis</item>
+        <item>Aucune modification indexée à valider</item>
+        <item>Aucune modification par rapport à la branche de base</item>
+        <item>Aucune modification de fichier pendant ce tour</item>
+        <item>Aucune modification de fichier dans ce commit</item>
+        <item>{0} commentaire</item>
+        <item>{0} commentaires</item>
+        <item>Filtrer les fichiers modifiés</item>
+        <item>Chargement des modifications</item>
+        <item>Lecture des fichiers modifiés : {0}</item>
+        <item>Revue indisponible</item>
+        <item>Aucun fichier ne correspond au filtre</item>
+        <item>Réinitialisez la recherche ou les filtres de revue pour afficher tous les fichiers ({0}).</item>
+        <item>Réinitialiser les filtres</item>
+        <item>Chargement des blocs modifiés</item>
+        <item>Impossible de charger les modifications du fichier</item>
+        <item>Modifications du fichier binaire indisponibles</item>
+        <item>Les modifications des fichiers binaires ne peuvent pas être affichées sous forme de texte.</item>
+        <item>Les modifications sont affichées en partie pour ne pas ralentir le téléphone.</item>
+        <item>les modifications du fichier dépassent la limite de taille ({0} octets)</item>
+        <item>les modifications du fichier dépassent la limite de lignes ({0} lignes)</item>
+        <item>Commenter {0} à {1}</item>
+        <item>Commenter {0} lignes</item>
+        <item>Commenter le fichier</item>
+        <item>Commenter {0}</item>
+        <item>Sélectionner la fin de la plage</item>
+        <item>Fichiers modifiés ({0}/{1} relus)</item>
+        <item>1 test masqué</item>
+        <item>{0} tests masqués</item>
+        <item>LIGNE {0}</item>
+        <item>LIGNES {0}-{1}</item>
+        <item>{0} LIGNES SÉLECTIONNÉES</item>
+        <item>COMMENTAIRE SUR LE FICHIER</item>
+        <item>COMMENTAIRE DE REVUE</item>
+        <item>Dans le brouillon</item>
+        <item>Ouvrez cette revue depuis un fil pour ajouter un commentaire.</item>
+        <item>Aucune image dans le presse-papiers.</item>
+        <item>Vous pouvez joindre jusqu’à {0} fichiers par commentaire.</item>
+        <item>Impossible d’enregistrer l’image.</item>
+        <item>Format d’image non pris en charge.</item>
+        <item>Impossible de coller l’image.</item>
+        <item>Impossible de lire {0} des images choisies.</item>
+        <item>{0} marqué comme relu.</item>
+        <item>{0} marqué comme non relu.</item>
+        <item>Modifications de {0} copiées.</item>
+        <item>Bloc {0}→{1} copié.</item>
+        <item>Ajouté au brouillon du message.</item>
+        <item>1 pièce jointe du commentaire n’a pas été ajoutée. Un message peut contenir au maximum {0} pièces jointes.</item>
+        <item>{0} pièces jointes du commentaire n’ont pas été ajoutées. Un message peut contenir au maximum {1} pièces jointes.</item>
+        <item>Aucune plage de commits n’est disponible pour cette sélection.</item>
+        <item>Aucun commit à examiner.</item>
+    </string-array>
+</resources>

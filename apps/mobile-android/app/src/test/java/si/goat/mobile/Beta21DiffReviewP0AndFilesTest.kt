@@ -153,15 +153,32 @@ class Beta21DiffReviewP0AndFilesTest {
     // P0-03 ----------------------------------------------------------------------------------------------------------
 
     @Test
+    @Config(sdk = [34], qualifiers = "ko-rKR-w480dp-h2400dp")
+    fun theReviewSpeaksKoreanAndTheDraftKeepsTheWordsTheAgentReads() {
+        answerDiff()
+        answerLinkedPullRequest()
+        open(GoatRoute.ThreadReview(ref)) {
+            listOf("작업 트리", "변경된 파일(0/1 검토함)").forEach { assertNotNull("$it: ${texts()}", find(it)) }
+            click("+val two = 2")
+            assertNotNull("${texts()}", find("2번째 줄"))
+            type("코멘트를 입력하세요…", "Name this better")
+            click("코멘트")
+            assertNotNull("${texts()}", find("초안에 있음"))
+        }
+        assertDraftHasComment()
+        assertTrue(draft.draftText, "sectionTitle=\"Working Tree\"" in draft.draftText)
+    }
+
+    @Test
     fun p0_aLineCommentJoinsTheThreadDraftAndNothingLeavesThePhone() {
         answerDiff()
         answerLinkedPullRequest()
         drafts.put("$ENV::$THREAD", ThreadDraftEntry(draftText = "Earlier text"))
         open(GoatRoute.ThreadReview(ref)) {
             click("+val two = 2")
-            type("Leave a comment...", "Name this better")
+            type("Leave a comment…", "Name this better")
             assertNothingSent { click("Comment") }
-            assertNull("the sheet closes", find("Leave a comment..."))
+            assertNull("the sheet closes", find("Leave a comment…"))
             assertNotNull("the diff shows it as unsent: ${texts()}", find("In draft"))
         }
         assertDraftHasComment()
@@ -174,7 +191,7 @@ class Beta21DiffReviewP0AndFilesTest {
         answerLinkedPullRequest()
         open(GoatRoute.ThreadInspectorFullscreen(ref)) {
             click("+val two = 2")
-            type("Leave a comment...", "Name this better")
+            type("Leave a comment…", "Name this better")
             assertNothingSent { click("Comment") }
         }
         assertDraftHasComment()
@@ -192,7 +209,7 @@ class Beta21DiffReviewP0AndFilesTest {
             activity.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newRawUri("image", uri))
             click("Paste image")
             waitFor("the pasted image") { texts().any { it.endsWith(".png") } }
-            type("Leave a comment...", "Name this better")
+            type("Leave a comment…", "Name this better")
             assertNothingSent { click("Comment") }
         }
         assertDraftHasComment()
@@ -221,7 +238,7 @@ class Beta21DiffReviewP0AndFilesTest {
             click("+val three = 3")
             click("Comment on +2 to +3")
             assertNotNull("${texts()}", find("2 lines selected"))
-            type("Leave a comment...", "Merge these")
+            type("Leave a comment…", "Merge these")
             assertNothingSent { click("Comment") }
         }
         val text = draft.draftText
@@ -280,7 +297,7 @@ class Beta21DiffReviewP0AndFilesTest {
             assertTrue("a photo picker opens, got ${request?.intent}", request?.intent?.type?.startsWith("image/") == true)
             shadowOf(activity).receiveResult(request.intent, Activity.RESULT_OK, Intent().setData(image(activity, "content://pics/1")))
             waitFor("the picked image") { texts().any { it.endsWith(".png") } }
-            type("Leave a comment...", "See this")
+            type("Leave a comment…", "See this")
             assertNothingSent { click("Comment") }
         }
         assertEquals(1, draft.attachments.size)
@@ -300,13 +317,13 @@ class Beta21DiffReviewP0AndFilesTest {
                 ByteArrayInputStream(PNG)
             }
             shadowOf(activity).receiveResult(request.intent, Activity.RESULT_OK, Intent().setData(uri))
-            type("Leave a comment...", "See this")
+            type("Leave a comment…", "See this")
             click("Comment")
             assertEquals("nothing is added without the image", "", draft.draftText)
-            assertNotNull("${texts()}", find("Adding image..."))
+            assertNotNull("${texts()}", find("Adding image…"))
             mayRead.countDown()
             waitFor("the picked image") { texts().any { it.endsWith(".png") } }
-            assertNull("${texts()}", find("Adding image..."))
+            assertNull("${texts()}", find("Adding image…"))
             click("Comment")
         }
         assertTrue(draft.draftText, "See this" in draft.draftText)

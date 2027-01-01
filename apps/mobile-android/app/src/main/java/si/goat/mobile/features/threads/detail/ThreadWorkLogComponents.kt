@@ -48,18 +48,21 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import si.goat.mobile.R
 import si.goat.mobile.core.rpc.TurnItemRichMetadataStore
 import si.goat.mobile.designsystem.components.rememberBoundedClipboard
+import si.goat.mobile.designsystem.l10n.describedAs
 import si.goat.mobile.features.threads.ThreadFeedCheckpoint
 import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.designsystem.theme.GoatColorTokens
@@ -203,9 +206,9 @@ internal fun ThreadRunFoldRow(
                     .clip(RoundedCornerShape(6.dp))
                     .clickable(role = Role.Button, onClick = onToggle)
                     .padding(horizontal = 4.dp)
+                    .describedAs(state = stringResource(if (row.expanded) R.string.rich_details_expanded else R.string.rich_details_collapsed))
+                    .describedAs(pluralStringResource(R.plurals.label_work_items, row.hiddenItemCount, row.label, row.hiddenItemCount))
                     .semantics(mergeDescendants = true) {
-                        stateDescription = if (row.expanded) "Expanded" else "Collapsed"
-                        contentDescription = "${row.label}, ${row.hiddenItemCount} work ${if (row.hiddenItemCount == 1) "item" else "items"}"
                     },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -272,8 +275,8 @@ internal fun ThreadWorkGroupRow(
                 .clip(RoundedCornerShape(6.dp))
                 .clickable(role = Role.Button, onClick = onToggleGroup)
                 .padding(horizontal = 2.dp)
+                .describedAs(state = stringResource(if (row.expanded) R.string.rich_details_expanded else R.string.rich_details_collapsed))
                 .semantics(mergeDescendants = true) {
-                    stateDescription = if (row.expanded) "Expanded" else "Collapsed"
                     contentDescription = a11ySummary
                 },
             verticalAlignment = Alignment.CenterVertically,
@@ -489,9 +492,9 @@ internal fun ThreadWorkActivityRow(
                     },
                 )
                 .padding(horizontal = 2.dp)
+                .describedAs(state = stringResource(if (expanded) R.string.rich_details_expanded else R.string.rich_details_collapsed))
                 .semantics(mergeDescendants = true) {
                     if (effectiveCanExpand) {
-                        stateDescription = if (expanded) "Expanded" else "Collapsed"
                     }
                     contentDescription = a11yLabel
                 },

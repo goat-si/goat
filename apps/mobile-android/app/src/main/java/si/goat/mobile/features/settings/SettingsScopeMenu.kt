@@ -30,10 +30,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.Locale
+import si.goat.mobile.designsystem.l10n.describedAs
 import si.goat.mobile.features.pairing.pairing.EnvironmentMachineKind
 import si.goat.mobile.features.pairing.flow.machineKindIcon
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -369,7 +369,7 @@ private fun ScopeSubmenuEntryRow(label: String, onClick: () -> Unit) {
         onClick = onClick,
         modifier = Modifier
             .heightIn(min = GoatTokens.MinTouchTarget)
-            .semantics { stateDescription = "Submenu" },
+            .describedAs(state = stringResource(R.string.b23_set_submenu)),
         trailingIcon = {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
