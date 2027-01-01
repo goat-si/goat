@@ -533,8 +533,8 @@ fn blocks_filter_ambiguity_duplicate_keys_objstm_dups_polyglots_and_bombs() {
     // markers must NOT trip MAX_PDF_REVISIONS or quadratic range checks.
     let marker_pixels = b"%%EOF trailer xref\n ".repeat(200);
     let pixel_len = marker_pixels.len();
-    let mut many_streams: Vec<(u64, Vec<u8>)> = vec![(1, b"<< /Type /Catalog >>".to_vec())];
-    for id in 2..=65u64 {
+    let mut many_streams: Vec<(u32, Vec<u8>)> = vec![(1, b"<< /Type /Catalog >>".to_vec())];
+    for id in 2..=65u32 {
         many_streams.push((
             id,
             stream_obj(
