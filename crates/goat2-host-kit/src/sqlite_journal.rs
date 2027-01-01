@@ -40,12 +40,36 @@ pub fn sqlite_sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
 }
 
 /// A missing main file can mean the process stopped partway through quarantine.
-/// Check before even pre-creating a private database file.
+/// Check before even pre-creating a private database file, and refuse unsafe sidecars.
 pub fn quarantine_orphan_sidecars(db: &Path) -> io::Result<()> {
-    if !db.try_exists()? {
-        quarantine_sqlite(db, false)?;
+    match std::fs::symlink_metadata(db) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            quarantine_sqlite(db, false)?;
+            Ok(())
+        }
+        Err(err) => Err(err),
+        Ok(meta) if !is_plain_regular_file(&meta) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("refusing non-regular file {}", db.display()),
+        )),
+        Ok(_) => {
+            for suffix in SQLITE_SIDECAR_SUFFIXES {
+                let sidecar = sqlite_sidecar_path(db, suffix);
+                match std::fs::symlink_metadata(&sidecar) {
+                    Ok(meta) if !is_plain_regular_file(&meta) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!("refusing non-regular file {}", sidecar.display()),
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err),
+                }
+            }
+            Ok(())
+        }
     }
-    Ok(())
 }
 
 pub fn quarantine_corrupt_sqlite(db: &Path) -> io::Result<PathBuf> {
@@ -84,7 +108,7 @@ fn quarantine_sqlite(db: &Path, corrupt: bool) -> io::Result<PathBuf> {
         for (from, to) in moves {
             crate::durable_fs::rename_durable(&from, &to)?;
         }
-        if let Some(parent) = db.parent() {
+        if let Some(parent) = db.parent().filter(|p| !p.as_os_str().is_empty()) {
             crate::durable_fs::sync_parent_dir(parent)?;
         }
     }

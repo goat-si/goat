@@ -23,6 +23,50 @@ fn sidecar_path(db_path: &Path, suffix: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(os)
 }
 
+fn is_plain_regular_file(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_file() && (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) == 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_file()
+    }
+}
+
+fn quarantine_orphan_sidecars(db: &Path) -> io::Result<()> {
+    match std::fs::symlink_metadata(db) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            quarantine_sqlite(db, false)?;
+            Ok(())
+        }
+        Err(err) => Err(err),
+        Ok(meta) if !is_plain_regular_file(&meta) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("refusing non-regular file {}", db.display()),
+        )),
+        Ok(_) => {
+            for suffix in ["-wal", "-shm", "-journal"] {
+                let sidecar = sidecar_path(db, suffix);
+                match std::fs::symlink_metadata(&sidecar) {
+                    Ok(meta) if !is_plain_regular_file(&meta) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!("refusing non-regular file {}", sidecar.display()),
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err),
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
 fn quarantine_sqlite(db: &Path, corrupt: bool) -> io::Result<PathBuf> {
     let kind = if corrupt { "corrupt" } else { "orphan" };
     let dest = sidecar_path(db, &format!(".{kind}-{}", uuid::Uuid::new_v4().simple()));
@@ -36,7 +80,7 @@ fn quarantine_sqlite(db: &Path, corrupt: bool) -> io::Result<PathBuf> {
             Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
         }
         match std::fs::symlink_metadata(&from) {
-            Ok(meta) if !meta.is_file() => {
+            Ok(meta) if !is_plain_regular_file(&meta) => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     format!("refusing non-regular file {}", from.display()),
@@ -56,7 +100,7 @@ fn quarantine_sqlite(db: &Path, corrupt: bool) -> io::Result<PathBuf> {
             std::fs::rename(&from, &to)?;
         }
         #[cfg(unix)]
-        if let Some(parent) = db.parent() {
+        if let Some(parent) = db.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::File::open(parent)?.sync_all()?;
         }
     }
@@ -67,9 +111,7 @@ impl SyncDb {
     pub fn open(root: &Path, device_id: &str, limits: SyncLimits) -> Result<Self, MemoryError> {
         let dir = ensure_dir_no_symlinks(root, Path::new(SYNC_DIR))?;
         let db_path = dir.join(SYNC_DB_FILE);
-        if !db_path.try_exists()? {
-            quarantine_sqlite(&db_path, false)?;
-        }
+        quarantine_orphan_sidecars(&db_path)?;
         let open_once = || -> Result<Self, MemoryError> {
             let conn = Connection::open(&db_path)?;
             conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
@@ -333,7 +375,12 @@ impl SyncDb {
                 "INSERT INTO sync_floor_vector (origin, floor_seq) VALUES (?1, ?2)
                  ON CONFLICT(origin) DO UPDATE SET floor_seq = MAX(floor_seq, excluded.floor_seq)",
             )?
-            .execute(params![origin, floor_seq as i64])?;
+            .execute(params![
+                origin,
+                i64::try_from(floor_seq).map_err(|_| MemoryError::InvalidRequest(
+                    "invalid sync floor sequence".into()
+                ))?
+            ])?;
         Ok(())
     }
 
