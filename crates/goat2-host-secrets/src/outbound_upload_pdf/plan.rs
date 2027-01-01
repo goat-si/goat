@@ -334,6 +334,7 @@ pub(crate) struct PdfRoleAndContentPlan {
     pub(crate) resource_maps: Vec<HashMap<String, Vec<ObjId>>>,
     pub(crate) pages: Vec<PageContentPlan>,
     pub(crate) stream_res: HashMap<ObjId, usize>,
+    pub(crate) stream_rev_res: HashMap<(ObjId, usize), usize>,
     pub(crate) fallback_fonts: HashMap<String, Vec<ObjId>>,
 }
 
@@ -345,6 +346,7 @@ struct PlanBuilder<'a> {
     indirect_res_cache: HashMap<ObjId, usize>,
     pages: Vec<PageContentPlan>,
     stream_res: HashMap<ObjId, usize>,
+    stream_rev_res: HashMap<(ObjId, usize), usize>,
     fallback_fonts: HashMap<String, Vec<ObjId>>,
     member: Option<&'a str>,
 }
@@ -542,7 +544,7 @@ pub(crate) fn build_roles_and_content_plan<'a>(
     all_revs: &'a HashMap<ObjId, Vec<Pv>>,
     all_values: &[Pv],
     trailers: &[HashMap<String, Pv>],
-    stream_dicts: impl Iterator<Item = (ObjId, &'a HashMap<String, Pv>)>,
+    stream_dicts: impl Iterator<Item = (ObjId, usize, &'a HashMap<String, Pv>)>,
     budget: &mut PdfBudget,
     member: Option<&'a str>,
 ) -> Result<PdfRoleAndContentPlan, OutboundUploadViolation> {
@@ -554,6 +556,7 @@ pub(crate) fn build_roles_and_content_plan<'a>(
         indirect_res_cache: HashMap::new(),
         pages: Vec::new(),
         stream_res: HashMap::new(),
+        stream_rev_res: HashMap::new(),
         fallback_fonts: HashMap::new(),
         member,
     };
@@ -563,9 +566,10 @@ pub(crate) fn build_roles_and_content_plan<'a>(
     for t in trailers {
         b.visit_value(&Pv::Dict(t.clone()), 0, budget)?;
     }
-    for (obj_id, dict) in stream_dicts {
+    for (obj_id, raw_start, dict) in stream_dicts {
         if let Some(idx) = b.intern_resources(dict.get("Resources"), budget)? {
-            b.stream_res.entry(obj_id).or_insert(idx);
+            budget.charge_retained(32, b.member)?;
+            b.stream_rev_res.insert((obj_id, raw_start), idx);
         }
     }
     Ok(PdfRoleAndContentPlan {
@@ -574,6 +578,7 @@ pub(crate) fn build_roles_and_content_plan<'a>(
         resource_maps: b.resource_maps,
         pages: b.pages,
         stream_res: b.stream_res,
+        stream_rev_res: b.stream_rev_res,
         fallback_fonts: b.fallback_fonts,
     })
 }

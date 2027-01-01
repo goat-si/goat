@@ -388,4 +388,47 @@ fn blocks_split_contents_direct_and_indirect_actualtext_kerning_revisions_and_cm
         "unchanged Form XObject with later ToUnicode CMap revision secret",
         "github-token",
     );
+
+    // 11. Revised Form XObject with the same ObjId rebinding `/F1` from Font A (benign `cm_a`)
+    //     to Font B (secret `cm_b`): Rev 1 MUST use its own revision-specific `/Resources`!
+    let mut pdf_form_rebind = build_pdf(
+        &[
+            (1, b"<< /Type /Catalog >>".to_vec()),
+            (
+                4,
+                stream_obj(
+                    "/Type /XObject /Subtype /Form /Resources << /Font << /F1 5 0 R >> >> /Filter /FlateDecode",
+                    &zlib_compress(format!("BT /F1 12 Tf <{hex_all}> Tj ET").as_bytes()),
+                ),
+            ),
+            (
+                5,
+                b"<< /Type /Font /Subtype /Type0 /ToUnicode 6 0 R >>".to_vec(),
+            ),
+            (
+                6,
+                stream_obj("/Filter /FlateDecode", &zlib_compress(cm_a.as_bytes())),
+            ),
+            (
+                7,
+                b"<< /Type /Font /Subtype /Type0 /ToUnicode 8 0 R >>".to_vec(),
+            ),
+            (
+                8,
+                stream_obj("/Filter /FlateDecode", &zlib_compress(cm_b.as_bytes())),
+            ),
+        ],
+        "",
+    );
+    pdf_form_rebind.extend_from_slice(b"\n4 0 obj\n");
+    pdf_form_rebind.extend_from_slice(&stream_obj(
+        "/Type /XObject /Subtype /Form /Resources << /Font << /F1 7 0 R >> >> /Filter /FlateDecode",
+        &zlib_compress(format!("BT /F1 12 Tf <{hex_all}> Tj ET").as_bytes()),
+    ));
+    pdf_form_rebind.extend_from_slice(b"\nendobj\ntrailer << /Size 9 /Root 1 0 R >>\n%%EOF\n");
+    assert_blocked(
+        check_outbound_upload_bytes(Some("form_rebind_font.pdf"), &pdf_form_rebind),
+        "revised Form XObject rebinding /F1 to a second font with secret CMap",
+        "github-token",
+    );
 }

@@ -38,9 +38,13 @@ Eliminate false-positive `outbound_upload_secret_blocked` (`query-secret-param`,
   2. Replace `no_more_ei` with a strictly monotonic `ei_scan_from` cursor in `text.rs` so repeated `BI` tokens or non-delimited `EI` substrings can never rescan the stream suffix quadratically.
   3. Bind ToUnicode CMaps to each revision `cutoff` (including active CMap offsets in `seen_page_scans`), and preserve surrounding text runs across alternate CMap interpretations (`AB + (CD | XY) + EF` -> `ABCDEF` and `ABXYEF`, verified with a cross-run mixed-font test).
 
-- C-Gate Security Review R5 (`gpt-6.3-astra`, `REQUEST_CHANGES` on `08fa2dd7f5`): surfaced 2 final P1s, both closed in the next commit:
+- C-Gate Security Review R5 (`gpt-6.3-astra`, `REQUEST_CHANGES` on `08fa2dd7f5`): surfaced 2 final P1s, both closed in `074f61ab95`:
   1. Intern active CMap snapshots once per `(res_idx, cutoff)` into compact `u32` IDs (`res_cutoff_sig` + `sig_interner`) with deduplicated offsets and full `PdfBudget` accounting; enforce `MAX_FONT_CMAP_FANOUT` directly inside `collect_tounicode_refs`.
   2. Scan unchanged Form XObjects / remaining streams across every applicable `%%EOF` cutoff via the same deduplicated `(offsets, res_idx, sig_id)` cache (verified with 3-revision Form XObject CMap test), and aggregate inherited `/Parent /Resources` across all parent revisions.
+
+- C-Gate Security Review R6 (`gpt-6.3-astra`, `REQUEST_CHANGES` on `074f61ab95`): surfaced 1 P1 + 1 P2, both closed in the next commit:
+  1. Track Form/stream `/Resources` per `(ObjId, raw_start)` (`stream_rev_res`) and resolve `res_idx` per selected Form revision inside the cutoff loop so revised Form XObjects rebinding `/F1` from Font A to Font B scan with Font B's CMap (verified with `form_rebind_font.pdf` regression test).
+  2. Compact interned `offsets` via `shrink_to_fit()` and charge `offsets.capacity() * size_of::<usize>() + 32` in `mod.rs`.
 
 ## Decisions
 

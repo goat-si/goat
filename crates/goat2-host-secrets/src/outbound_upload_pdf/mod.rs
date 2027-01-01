@@ -618,7 +618,7 @@ pub(crate) fn try_inspect_pdf(
         &all_revs,
         &all_values,
         &trailers,
-        streams.iter().map(|s| (s.obj_id, &s.dict)),
+        streams.iter().map(|s| (s.obj_id, s.raw_start, &s.dict)),
         &mut budget,
         archive_member,
     )?;
@@ -818,8 +818,12 @@ pub(crate) fn try_inspect_pdf(
             existing
         } else {
             let next_id = sig_interner.len() as u32;
+            offsets.shrink_to_fit();
             budget.charge_retained(
-                offsets.len().saturating_mul(8).saturating_add(32),
+                offsets
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<usize>())
+                    .saturating_add(32),
                 archive_member,
             )?;
             sig_interner.insert(offsets, next_id);
@@ -872,14 +876,18 @@ pub(crate) fn try_inspect_pdf(
         }
     }
     for sid in decoded_stream_order {
-        let res_idx = plan.stream_res.get(&sid).copied();
-        let local_fonts = res_idx.and_then(|idx| plan.resource_maps.get(idx));
         if let Some(revs) = decoded_streams_by_id.get(&sid) {
             for &cutoff in &revision_ends {
                 let Some(rev_idx) = revs.iter().rposition(|(off, _, _)| *off <= cutoff) else {
                     continue;
                 };
                 let (off, lbl, data) = &revs[rev_idx];
+                let res_idx = plan
+                    .stream_rev_res
+                    .get(&(sid, *off))
+                    .copied()
+                    .or_else(|| plan.stream_res.get(&sid).copied());
+                let local_fonts = res_idx.and_then(|idx| plan.resource_maps.get(idx));
                 let sig_id = intern_cmap_sig(res_idx, cutoff, &mut budget)?;
                 if seen_scans.insert((vec![*off], res_idx, sig_id)) {
                     budget.charge_retained(40, archive_member)?;
