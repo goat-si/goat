@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { closeWhenStored, finishWindows, putWindowsAway } from "./finishWindows.ts";
+import { closeWhenStored, finishWindows, goesOn, putWindowsAway } from "./finishWindows.ts";
 
 it("does not wait for good for a window that never answers", async (test) => {
   test.mock.timers.enable({ apis: ["setTimeout"] });
@@ -55,6 +55,8 @@ it("takes a closed window away at once, and ends it when its apps are done", asy
   win.close();
   win.close();
   await turn();
+  // An update that does not come after all says this to every window.
+  goesOn(win.webContents);
   assert.deepEqual([did, away], [["goat2:before-close", "leaves full screen", "hides"], 1]);
   stored.resolve();
   await turn();

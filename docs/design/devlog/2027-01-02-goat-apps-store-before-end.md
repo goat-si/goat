@@ -16,8 +16,10 @@ macOS packages, with the storage file of the host read directly:
 | The agent closes the app | lost 5 of 5 | lost 5 of 5 |
 | GOAT quits, page on screen | kept 6 of 6 | kept 6 of 6 |
 | GOAT quits, page out of sight | not possible, the page is gone | lost 2 of 4 |
+| The window is closed, page out of sight | not measured | lost 3 of 3 |
 
-On the development build before the fix, closing by the person lost 3 of 3, closing by the agent 3 of 3, and a quit 2 of 3.
+The window of the package was closed through its debugging port, not with the red button. On the development build before the fix, closing by
+the person lost 3 of 3, closing by the agent 3 of 3, and a quit 2 of 3.
 
 ## Decisions
 
@@ -85,6 +87,8 @@ the window was hidden and GOAT waited 2.6 seconds.
   (`lsregister -u`) before deleting it.
 - Compare the installed apps, the command-line links, the launch agents and the data folders with a list made before.
 - A quit right after an agent's answer asks about the running thread. Wait until the host reports no busy thread.
+- Close the window with `/json/close/<id>` of the debugging port. `window.close()` in the page kept the change 6 of 6, stored 35 to 40 ms later in
+  the three rounds that were timed. The main window never ends that way, so such a check hides the fault.
 
 ### A real update with an open text field
 

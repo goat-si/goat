@@ -15,6 +15,8 @@ type AppWindow = Pick<BrowserWindow, "isDestroyed" | "isVisible" | "isFullScreen
 const silentSince = new WeakMap<AppContents, number>();
 /** They go with GOAT, whoever shows or closes one of them meanwhile. */
 const quitting = new WeakSet<AppContents>();
+/** Only being shown again keeps one of these. An update that does not come after all does not. */
+const closing = new WeakSet<AppContents>();
 
 const BEFORE_CLOSE = `(async () => {
   const waits = [];
@@ -45,7 +47,7 @@ export async function finishWindows(contents: readonly AppContents[]): Promise<v
 
 /** The window stays after all. */
 export function goesOn(contents: AppContents): void {
-  if (contents.isDestroyed() || quitting.has(contents)) return;
+  if (contents.isDestroyed() || quitting.has(contents) || closing.has(contents)) return;
   silentSince.delete(contents);
   void contents.executeJavaScript('window.dispatchEvent(new Event("goat2:shown-again"))').catch(() => undefined);
 }
@@ -100,12 +102,14 @@ export function closeWhenStored(win: AppWindow, { hasWaited, onAway }: { readonl
     event.preventDefault();
     if (state === "away") return;
     state = "away";
+    closing.add(win.webContents);
     onAway();
     void putAway(win, true).then(() => {
       if (win.isDestroyed()) return;
       state = win.isVisible() ? "open" : "done";
-      if (state === "open") goesOn(win.webContents);
-      else win.close();
+      if (state === "done") return win.close();
+      closing.delete(win.webContents);
+      goesOn(win.webContents);
     });
   });
 }
