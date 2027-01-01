@@ -59,19 +59,11 @@ async fn pre_cancelled_push_returns_cancelled_without_spawning_child() {
 #[cfg(unix)]
 #[tokio::test]
 async fn cancelling_hung_push_terminates_process_group_promptly_without_zombies() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().expect("tempdir");
-    let script = dir.path().join("fake-git-push.sh");
     // Simulate a hung `git push` that spawns a descendant (e.g. `ssh`) in the same process group,
-    // announces both PIDs on stderr, and blocks indefinitely.
-    std::fs::write(
-        &script,
-        "#!/bin/sh\nsleep 60 &\ngrandchild=$!\necho \"READY $$ $grandchild\" >&2\nwait\n",
-    )
-    .expect("write fake push script");
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
-        .expect("chmod fake push script");
+    // announces both PIDs on stderr, and blocks indefinitely. Not a script file: macOS can check a new
+    // one for seconds before it runs.
+    let hung_push = "sleep 60 &\ngrandchild=$!\necho \"READY $$ $grandchild\" >&2\nwait\n";
 
     let cancel = CancellationToken::new();
     let ready = Arc::new(Notify::new());
@@ -79,11 +71,11 @@ async fn cancelling_hung_push_terminates_process_group_promptly_without_zombies(
 
     let ready_sink = Arc::clone(&ready);
     let pids_sink = Arc::clone(&pids);
-    let git = Git::new(&script);
+    let git = Git::new("sh");
     let cwd = dir.path().to_path_buf();
     let run_cancel = cancel.clone();
 
-    let task = tokio::spawn(async move {
+    let mut task = tokio::spawn(async move {
         let on_line = |line: &str| {
             if let Some(rest) = line.strip_prefix("READY ") {
                 let mut parts = rest.split_whitespace();
@@ -99,7 +91,7 @@ async fn cancelling_hung_push_terminates_process_group_promptly_without_zombies(
         git.run(
             "git.push",
             &cwd,
-            &["push", "--", "origin", "HEAD:refs/heads/main"],
+            &["-c", hung_push],
             GitOptions {
                 timeout: Some(Duration::from_secs(60)),
                 on_line: Some(&on_line),
@@ -110,9 +102,12 @@ async fn cancelling_hung_push_terminates_process_group_promptly_without_zombies(
         .await
     });
 
-    tokio::time::timeout(Duration::from_secs(5), ready.notified())
-        .await
-        .expect("fake push script should signal READY");
+    tokio::select! {
+        ended = &mut task => panic!("the fake push ended before it was ready: {ended:?}"),
+        seen = tokio::time::timeout(Duration::from_secs(10), ready.notified()) => {
+            seen.expect("the fake push should signal READY");
+        }
+    }
     let (child_pid, grandchild_pid) = pids.lock().expect("pids").expect("recorded PIDs");
     assert!(pid_exists(child_pid), "child must be alive before cancel");
     assert!(
