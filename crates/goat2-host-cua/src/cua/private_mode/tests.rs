@@ -87,7 +87,7 @@ fn secure_tree() {
 fn excluded_bundles_synced_with_manifest_and_cross_platform_sensitive_apps() {
     assert_eq!(
         DEFAULT_EXCLUDED_MASK_BUNDLES,
-        super::super::manifest::excluded_bundle_ids()
+        super::super::manifest::EXCLUDED_BUNDLE_IDS
     );
     let policy = DisplayMaskPolicy::default_security(false).with_allowed_pids([42]);
     for vault in [
@@ -100,8 +100,8 @@ fn excluded_bundles_synced_with_manifest_and_cross_platform_sensitive_apps() {
         "org.keepassxc.keepassxc.proxy",
     ] {
         assert!(
-            policy.should_mask_window(42, Some(vault)),
-            "DisplayMaskPolicy must mask vault app {vault}"
+            policy.should_mask_window(42, Some(vault)) != cfg!(windows),
+            "DisplayMaskPolicy must mask vault app {vault}, which Windows allows"
         );
     }
     for id in super::super::manifest::excluded_bundle_ids() {
@@ -114,11 +114,8 @@ fn excluded_bundles_synced_with_manifest_and_cross_platform_sensitive_apps() {
         "com.apple.tccd",
         "com.apple.coreauthd",
         "com.apple.systempreferences",
-        "com.lastpass.lastpass",
         "si.goat.desktop.computer-use",
-        r"C:\Windows\regedit.exe",
-        r"C:\Windows\SystemApps\SecHealthUI.exe",
-        "Windows Security",
+        r"C:\Windows\System32\mmc.exe",
         "/usr/libexec/gcr-prompter",
         "/usr/bin/gnome-keyring-daemon",
         "polkit",

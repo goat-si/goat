@@ -3,8 +3,8 @@
 //! Allow once and Deny last for the current run and override Always allow. Always allow survives
 //! restarts via [AppApprovals::snapshot] until revocation or thread deletion, in every run of the
 //! thread, whoever started or steered it (owner 2027-01-01).
-//! Apps match by driver [app_key]. Manifest exclusions such as GOAT, credential stores and System
-//! Settings are [AppVerdict::Excluded] and cannot be approved.
+//! Apps match by driver [app_key]. Manifest exclusions such as GOAT, and off Windows credential stores and
+//! System Settings, are [AppVerdict::Excluded] and cannot be approved.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,6 +26,9 @@ pub fn is_excluded(app: &str) -> bool {
 /// `AlwaysAllow` because OS PID reuse would silently transfer approval to a different process.
 pub fn is_ephemeral_pid_key(app: &str) -> bool {
     let trimmed = app.trim();
+    if super::manifest::parse_window_grant_key(&trimmed.to_ascii_lowercase()).is_some() {
+        return true;
+    }
     if trimmed.len() < 5 {
         return false;
     }
@@ -323,7 +326,7 @@ mod tests {
         let mut a = AppApprovals::default();
         let (t, r1) = ids("t", "r1");
         for app in [
-            "com.1password.1password",
+            "com.apple.keychainaccess",
             "si.goat.goat2.dev",
             "System Settings",
         ] {
@@ -339,7 +342,7 @@ mod tests {
         a.restore(
             &t,
             ApprovalSnapshot {
-                apps: BTreeSet::from(["com.bitwarden.desktop".into(), "com.apple.TextEdit".into()]),
+                apps: BTreeSet::from(["com.apple.passwords".into(), "com.apple.TextEdit".into()]),
             },
         );
         assert_eq!(

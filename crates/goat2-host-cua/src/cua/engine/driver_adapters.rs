@@ -383,6 +383,17 @@ impl crate::cua::desktop::wait::WaitDriver for UnlockedWaitVia<'_> {
                 "The computer use driver connection recycled during waitFor; observe again.",
             )));
         }
+        if !CuaAppEngine::window_still_bound(
+            &mut inner,
+            self.thread,
+            self.target_pid,
+            self.target_window_id,
+        ) {
+            return Err(Box::new(fail(
+                "stale_reference",
+                "This window no longer shows the app it was bound as.",
+            )));
+        }
         if inner.generation != self.generation.load(std::sync::atomic::Ordering::Acquire)
             && !self.rebind_locked(&mut inner).await
         {

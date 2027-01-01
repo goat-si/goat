@@ -70,19 +70,29 @@ fn remote_admin_apps_and_tools_are_blocked_while_ordinary_apps_and_tools_pass() 
         "kitty",
         "wezterm",
         "xfce4-terminal",
-        "regedit",
-        "taskmgr",
         "mmc",
-        "systemsettings",
         "control.exe",
         "/usr/bin/gnome-terminal",
-        "com.1password.1password",
     ] {
         assert!(
             is_remote_blocked_app(blocked),
             "expected remote app to be blocked: {blocked}"
         );
     }
+    // The owner allows these on Windows, from the owner's other machines as well.
+    for app in [
+        "regedit",
+        r"C:\Windows\System32\Taskmgr.exe",
+        "systemsettings",
+        "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
+        "Microsoft.SecHealthUI_8wekyb3d8bbwe!SecHealthUI",
+        "com.1password.1password",
+    ] {
+        assert_eq!(is_remote_blocked_app(app), !cfg!(windows), "{app}");
+    }
+    assert!(is_remote_blocked_app("si.goat.goat2"));
+    // An allowed name in a folder does not open a blocked program.
+    assert!(is_remote_blocked_app(r"C:\1Password\cmd.exe"));
 
     for allowed in [
         "com.apple.TextEdit",
@@ -131,6 +141,28 @@ fn remote_admin_apps_and_tools_are_blocked_while_ordinary_apps_and_tools_pass() 
             "ordinary CUA tool should not be blocked: {allowed_tool}"
         );
     }
+}
+
+/// A frame window that now shows another app keeps no preview under the app it showed before.
+#[tokio::test]
+async fn binding_a_window_for_another_app_ends_the_old_previews() {
+    let engine = CuaAppEngine::new(None, None, Arc::new(DummyDesk));
+    for (thread, window_id, app) in [("t1", 10, "A"), ("t1", 20, "A"), ("t2", 10, "B")] {
+        engine.record_live_target(crate::cua::live_frames::LiveTargetInfo {
+            thread_id: ThreadId::new(thread),
+            pid: 7000,
+            window_id,
+            app_id: app.into(),
+            bundle_id: None,
+            app_name: None,
+            window_title: None,
+            updated_at_ms: 0,
+        });
+    }
+    engine.drop_live_targets_of_other_apps(7000, 10, "B");
+    let map = engine.live_targets.lock().unwrap();
+    assert_eq!(map[&ThreadId::new("t1")].len(), 1);
+    assert_eq!(map[&ThreadId::new("t2")].len(), 1);
 }
 
 #[tokio::test]
