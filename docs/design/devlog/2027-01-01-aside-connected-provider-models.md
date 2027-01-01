@@ -65,6 +65,9 @@ Live:
 - Mac, the real account `u0`, with the bridge alone, built at `436d55405b`: 23 custom provider models, 11 ChatGPT models and the 2 of
   Aside Free. `u1` and `u2` are signed out and gave only the 2 of Aside. A turn on ChatGPT's GPT-6 Luna FAILED, because Aside's
   ChatGPT sign-in had expired, and the bridge said so. A turn on `aside/instant` answered.
+- Mac, the same account with the bridge alone, built at `fc9997fd9f`, while the ChatGPT sign-in was still expired: ChatGPT was listed as
+  available, a turn on it failed with "The ChatGPT sign-in has expired.", and the next session 15 seconds later listed it as not
+  available with "Sign in again". The other two sources stayed available, and a turn on `aside/instant` answered.
 
 Tests: `connected_tests.rs` runs on every OS and failed before the change, with no model of either subscription and the models of a
 disconnected provider. The late reply, the account and the "not set up" state are in `usage_and_access.rs` (Unix only, as GOAT
@@ -82,7 +85,7 @@ earlier check, that a ChatGPT cache file without a list replaced a recorded empt
 provider or the name of a model was passed on. All are fixed and have a test. The one for the switch is Unix only and did not run on
 Windows A. The live checks above ran before these last fixes.
 
-- NOT RUN: an answered turn on a ChatGPT model (it needs a new ChatGPT sign-in in Aside), the expired sign-in on a real account, the
+- NOT RUN: an answered turn on a ChatGPT model and the end of its mark after a new sign-in (both need the person to sign in), the
   picker itself on a real account (Mac and Windows B ran the bridge alone), and a real account switch in GOAT on Windows B (the person
   decides).
 - NOT RUN, by connection: only a Claude subscription ran a turn. Grok has a list in a test. GitHub Copilot, Kimi Code, Muse Code, Vercel
