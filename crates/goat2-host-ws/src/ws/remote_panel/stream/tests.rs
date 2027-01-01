@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio updates existing stream.rs harness tests whose production changes live in stream.rs and sibling modules
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use goat2_contracts::{LiveViewInputEvent, PreviewFrameSurface, ThreadId};
@@ -334,7 +335,7 @@ async fn remote_terminal_resize_overflow_and_live_view_priority_release_and_work
         .lock()
         .unwrap()
         .get(&(machine.node_id.clone(), "term-2".into()))
-        .and_then(|(_, tx)| tx.pending_resize.lock().unwrap().clone());
+        .and_then(|(_, _, tx)| tx.pending_resize.lock().unwrap().clone());
     assert!(
         matches!(
             parked,
@@ -364,6 +365,7 @@ async fn remote_terminal_resize_overflow_and_live_view_priority_release_and_work
         .or_default()
         .push((
             "sub-lv-prio".into(),
+            1,
             PreviewCommandTx {
                 queue: cmd_tx,
                 priority_release: priority_release.clone(),
@@ -442,6 +444,8 @@ async fn remote_terminal_resize_overflow_and_live_view_priority_release_and_work
     // 3. Remote SubscribeWorkspace updates coalesce in O(1) watch slot to the latest folder set.
     let (ws_tx, ws_rx) = watch::channel(None);
     conn.workspace_updates
+        .lock()
+        .unwrap()
         .insert("sub-ws-1".into(), (machine.node_id.clone(), ws_tx));
     for i in 0..500 {
         handle_ui_frame(
@@ -544,3 +548,6 @@ async fn a_frame_cap_is_relayed_to_the_threads_machine() {
     subscribe.as_object_mut().unwrap().remove("machine");
     assert_eq!(relayed.await.expect("the subscription"), subscribe);
 }
+
+#[path = "wedge_tests.rs"]
+mod wedge_tests;

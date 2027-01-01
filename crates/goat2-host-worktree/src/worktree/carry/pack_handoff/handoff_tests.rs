@@ -48,7 +48,7 @@ fn git_stdin(dir: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
     out.stdout
 }
 
-fn write(path: &Path, bytes: &[u8]) {
+pub(super) fn write(path: &Path, bytes: &[u8]) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, bytes).unwrap();
 }
@@ -58,7 +58,7 @@ fn make_executable(path: &Path) {
 }
 
 /// Incompressible bytes (xorshift), so pack sizes follow file sizes.
-fn noise(len: usize, mut seed: u64) -> Vec<u8> {
+pub(super) fn noise(len: usize, mut seed: u64) -> Vec<u8> {
     let mut out = Vec::with_capacity(len + 8);
     while out.len() < len {
         seed ^= seed << 13;
@@ -70,16 +70,16 @@ fn noise(len: usize, mut seed: u64) -> Vec<u8> {
     out
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     _dir: tempfile::TempDir,
-    root: PathBuf,
-    src: PathBuf,
-    dst: PathBuf,
+    pub(super) root: PathBuf,
+    pub(super) src: PathBuf,
+    pub(super) dst: PathBuf,
     markers: PathBuf,
 }
 
 /// A source repository with one commit and a destination cloned from it at that commit.
-fn fixture() -> Fixture {
+pub(super) fn fixture() -> Fixture {
     let scratch = std::env::home_dir()
         .unwrap()
         .join(".cache/goat2/scratch/pack-handoff");
@@ -308,7 +308,7 @@ fn haves(f: &Fixture) -> Vec<String> {
     vec![git_in(&f.dst, &["rev-parse", "HEAD"])]
 }
 
-async fn capture_with(f: &Fixture, haves: &[String]) -> Result<PackOffer, HandoffError> {
+pub(super) async fn capture_with(f: &Fixture, haves: &[String]) -> Result<PackOffer, HandoffError> {
     capture_pack(
         &Git::default(),
         CaptureRequest {
