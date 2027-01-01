@@ -10,6 +10,7 @@ mod settings_schema;
 mod validation;
 
 pub use super::secret_fetch::*;
+pub use super::secret_save::*;
 pub use args::{
     BotCreateArgs, BotListArgs, BotReadArgs, BotUpdateArgs, ChannelListArgs, ChannelStatusArgs,
     EnvironmentSettingsSchemaArgs, McpEventsArgs, McpServerListArgs, McpServerStatusArgs,
@@ -44,6 +45,10 @@ pub fn handles(path: &str) -> bool {
             | "skill.set_enabled"
             | "secret.list"
             | "secret.fetch"
+            | "secret.set"
+            | "secret.create"
+            | "secret.rotate"
+            | "secret.delete"
             | "secret.locate_peer_vault"
             | "channel.list"
             | "channel.status"

@@ -411,8 +411,12 @@ pub fn build_aside_repl_stdin(validated_url: &str) -> Result<String, &'static st
 }
 
 fn hash_secret_ref_for_keying(thread_id: &str, raw_ref: &str) -> String {
+    hash_for_keying(b"goat2-provider-auth-respond-ref\0", thread_id, raw_ref)
+}
+
+fn hash_for_keying(domain: &[u8], thread_id: &str, raw_ref: &str) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"goat2-provider-auth-respond-ref\0");
+    hasher.update(domain);
     hasher.update(thread_id.as_bytes());
     hasher.update(b"\0");
     hasher.update(raw_ref.as_bytes());
@@ -428,6 +432,17 @@ pub fn sanitize_args_for_keying(path: &str, thread_id: &str, args: &Value) -> Va
         let mut cloned = args.clone();
         if let Some(obj) = cloned.as_object_mut() {
             obj.remove("agent");
+        }
+        return cloned;
+    }
+    if super::secret_save::takes_secret_value(path) {
+        let mut cloned = args.clone();
+        if let Some(held) = cloned.get_mut("value") {
+            let raw = held
+                .as_str()
+                .map_or_else(|| held.to_string(), str::to_owned);
+            let digest = hash_for_keying(b"goat2-vault-secret\0", thread_id, &raw);
+            *held = Value::String(digest);
         }
         return cloned;
     }
@@ -566,6 +581,21 @@ mod tests {
         other["secretRef"] = json!("secret-ref:ffffffffffffffffffffffffffffffff");
         let sanitized_other = sanitize_args_for_keying("provider.auth_respond", "thr_1", &other);
         assert_ne!(sanitized["secretRef"], sanitized_other["secretRef"]);
+
+        for path in ["secret.set", "secret.create", "secret.rotate"] {
+            let keyed = |value: Value| {
+                sanitize_args_for_keying(path, "thr_1", &json!({"name": "K", "value": value}))
+            };
+            let hidden = keyed(json!("canary-value"));
+            assert_eq!(hidden["name"], "K");
+            assert!(!hidden.to_string().contains("canary-value"), "{path}");
+            assert_eq!(hidden, keyed(json!("canary-value")));
+            let other = keyed(json!(12345678));
+            assert!(
+                other != hidden && !other.to_string().contains("12345678"),
+                "{path}"
+            );
+        }
     }
 
     #[test]

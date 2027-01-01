@@ -80,6 +80,10 @@ pub fn class_of(reason: &str) -> Option<FailureClass> {
         "peer_unreachable" => before(Unavailable),
         // A peer that cannot record a call's key refuses it before changing anything.
         "receipt_store_unavailable" => before(Unavailable),
+        "vault_unavailable" => before(Unavailable),
+        "vault_locked" => fixable(FailedPrecondition),
+        // The value is gone. A repeat could delete one that a person saved under the name since.
+        "partly_deleted" => c(Conflict),
         "remote_hosts_unavailable" => before(Unavailable),
         "machine_not_found" => before(NotFound),
         "ambiguous_host" => before(InvalidRequest),

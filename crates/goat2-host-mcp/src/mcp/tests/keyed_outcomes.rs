@@ -424,6 +424,15 @@ fn settlement_follows_v1_failure_classes() {
             err(ErrorCode::Conflict, "partly_moved", true),
             Settle::Release,
         ),
+        // secret.delete removed the value and not the name: a repeat gets this answer again and deletes nothing.
+        (
+            err(ErrorCode::Conflict, "partly_deleted", false),
+            Settle::Complete,
+        ),
+        (
+            err(ErrorCode::FailedPrecondition, "vault_locked", false),
+            Settle::Release,
+        ),
         // control.run lost an approval before its first step: the same key runs once a person approved again.
         (
             err(ErrorCode::Conflict, "approval_ended", true),
@@ -538,6 +547,32 @@ async fn a_failed_secret_fetch_frees_its_id_only_when_nothing_was_sent() {
         assert_eq!(again["status"] == "ok", frees, "{reason}: {again}");
         let sends = host.routes.lock().unwrap().len();
         assert_eq!(sends, if frees { 2 } else { 1 }, "{reason}");
+    }
+}
+
+#[tokio::test]
+async fn a_saved_secret_is_never_written_to_the_key_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, host) = serve_with(Some(dir.path().to_path_buf())).await;
+    for path in ["secret.set", "secret.create", "secret.rotate"] {
+        let save = |value: Value| json!({"path": path, "args": {"name": "K", "value": value, "clientRequestId": path}});
+        for _ in 0..2 {
+            let saved = call(&url, "good", "goat_call", save(json!("keyed-canary-value"))).await;
+            assert_eq!(saved["status"], "ok", "{saved}");
+        }
+        let other = call(&url, "good", "goat_call", save(json!("other-canary-value"))).await;
+        assert_eq!(other["error"]["reason"], "idempotency_mismatch", "{other}");
+        let number = call(&url, "good", "goat_call", save(json!(48151623))).await;
+        assert_eq!(number["error"]["reason"], "invalid_params", "{number}");
+        assert!(!number.to_string().contains("48151623"), "{number}");
+        let runs = host.routes.lock().unwrap().iter().filter(|route| **route == path).count();
+        assert_eq!(runs, 1, "{path}");
+    }
+    let files: Vec<_> = std::fs::read_dir(dir.path().join("mcp-keys")).unwrap().collect();
+    assert!(!files.is_empty());
+    for file in files {
+        let bytes = std::fs::read(file.unwrap().path()).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("canary-value"));
     }
 }
 

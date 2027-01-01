@@ -1,6 +1,7 @@
 //! The calls a code cell makes: each goes through the same Service::call pipeline as an outside call.
 
 use super::*;
+use goat2_host_ports::mcp::secret_save::takes_secret_value;
 
 struct ReadInflightGuard<'a>(&'a AtomicU32);
 impl Drop for ReadInflightGuard<'_> {
@@ -234,7 +235,10 @@ impl GoatCallPort for ServiceGoatCallPort {
             self.service.mark_private_cells(&self.caller.thread_id);
         }
 
-        let inner_args_summary = self.format_inner_args_summary(&args);
+        // The thread's log keeps these summaries.
+        let inner_args_summary = (!takes_secret_value(canonical_path))
+            .then(|| self.format_inner_args_summary(&args))
+            .flatten();
         let (call_idx, start_snapshot, start_total) = {
             let mut calls = self
                 .recorded_calls
@@ -287,6 +291,16 @@ impl GoatCallPort for ServiceGoatCallPort {
                 code: "invalid_argument".to_owned(),
                 reason: "not_callable_in_code_cell".to_owned(),
                 message: "Call html.preview directly with goat_call; code cells cannot return its screenshot image.".to_owned(),
+                retryable: false,
+                effect_started: false,
+            }
+        } else if takes_secret_value(canonical_path) {
+            GoatCallOutcome::Error {
+                code: "invalid_argument".to_owned(),
+                reason: "not_callable_in_code_cell".to_owned(),
+                message: format!(
+                    "Call {canonical_path} directly with goat_call: an approval card can show the code of a cell, and the value with it."
+                ),
                 retryable: false,
                 effect_started: false,
             }

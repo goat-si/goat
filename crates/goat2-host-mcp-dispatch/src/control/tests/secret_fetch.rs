@@ -1,4 +1,5 @@
-//! `secret.fetch` on a whole host: the vault access checks, the approval of one exact request, and the
+// discipline-allow: test-bloat-ratio unattended secret writes need whole-host proof of auth, sealed kinds, approvals and redaction
+//! Saved secrets on a whole host: the vault access checks, the approval of one exact request, and the
 //! way into the request rules. No test here reaches the network: every saved secret lacks a site, or
 //! the call is refused earlier. The vault is the file vault in the host's temporary data folder.
 
@@ -346,6 +347,254 @@ fn a_long_body_is_cut_so_the_reply_keeps_its_status() {
         let sent: Value = serde_json::from_str(text).unwrap();
         assert_eq!(sent["value"]["status"], 201, "{unit:?}");
     }
+}
+
+const SAVED: &str = "saved-canary-value-7Qx";
+
+fn save_args(name: &str, value: &str, key: &str) -> Value {
+    json!({"name": name, "value": value, "clientRequestId": key})
+}
+
+async fn vault_call(host: &Host, caller: &Caller, path: &str, args: Value) -> SurfaceResult {
+    let result = handle_host(host, caller, path, args)
+        .await
+        .expect("handled");
+    assert!(
+        !format!("{result:?}").contains("canary-value"),
+        "{result:?}"
+    );
+    result
+}
+
+fn saved_value(host: &Host, name: &str) -> Option<String> {
+    let value = vault_of(host).read_secret_value_by_name(name).unwrap();
+    value.map(|value| value.as_str().to_owned())
+}
+
+#[tokio::test]
+async fn a_thread_and_a_bot_save_and_rotate_without_a_card() {
+    use goat2_contracts::{BotFace, BotRole, ModelSelection, ThreadKind};
+    let (host, _dir, person, user) = person_run(RuntimeMode::ApprovalRequired).await;
+    let face: BotFace =
+        serde_json::from_value(json!({"shape": "circle", "color": "blue", "goat": false})).unwrap();
+    let model: ModelSelection =
+        serde_json::from_value(json!({"instanceId": "codex", "model": "gpt-5"})).unwrap();
+    let bot = crate::bot::registry::create_bot(
+        &host,
+        "Keeper".into(),
+        "test".into(),
+        face,
+        model,
+        BotRole::Member,
+    )
+    .unwrap();
+    let (bot_id, bot) = (bot.bot_id, bot.session_thread_id);
+    let mut as_bot = user.clone();
+    (as_bot.thread_id, as_bot.kind) = (bot.clone(), ThreadKind::Bot);
+    host.runtime_update(&bot, |rt| {
+        rt.kind = Some(ThreadKind::Bot);
+        rt.active_run = Some(as_bot.run_id.clone());
+        rt.process_generation = as_bot.process_generation;
+        rt.session_alive = true;
+    });
+
+    for (caller, name) in [(&user, "USER_KEY"), (&as_bot, "BOT_KEY")] {
+        let mut args = save_args(name, SAVED, "save-1");
+        args["site"] = json!("api.example.invalid");
+        let made = ok_val(vault_call(&host, caller, "secret.set", args.clone()).await);
+        assert_eq!(made["status"], "created", "{made}");
+        assert_eq!(made["site"], "https://api.example.invalid", "{made}");
+        assert_eq!(saved_value(&host, name).as_deref(), Some(SAVED));
+
+        let again = vault_call(&host, caller, "secret.create", args.clone()).await;
+        assert_eq!(err_parts(again).1, "already_exists");
+        args["site"] = json!("evil.example.invalid");
+        let moved = vault_call(&host, caller, "secret.set", args).await;
+        assert_eq!(err_parts(moved).1, "site_mismatch");
+        assert_eq!(saved_value(&host, name).as_deref(), Some(SAVED));
+
+        for path in ["secret.rotate", "secret.set"] {
+            let next = format!("{path}-canary-value");
+            let turned = vault_call(&host, caller, path, save_args(name, &next, path)).await;
+            let turned = ok_val(turned);
+            assert_eq!(turned["status"], "rotated", "{turned}");
+            assert_eq!(turned["site"], "https://api.example.invalid", "{turned}");
+            assert_eq!(saved_value(&host, name), Some(next));
+        }
+    }
+    let unknown = save_args("NO_SUCH_KEY", SAVED, "rotate-2");
+    let unknown = vault_call(&host, &user, "secret.rotate", unknown).await;
+    assert_eq!(err_parts(unknown).1, "secret_not_found");
+    for thread in [&person, &bot] {
+        assert!(opened_grant_requests(&host, thread).is_empty());
+    }
+
+    // The site check passes for the saved secret, and .invalid never resolves.
+    let mut fetch_args = call_args();
+    fetch_args["secret"] = json!("BOT_KEY");
+    let reached = fetch_approved(&host, &user, fetch_args).await;
+    assert_eq!(err_parts(reached).1, "dns_failed");
+
+    let caps = goat2_contracts::bot::BotSessionCapabilities {
+        personal_vaults: false,
+        ..goat2_contracts::bot::BotSessionCapabilities::PERSONAL_CAPABILITIES
+    };
+    crate::bot::registry::update_bot(&host, &bot_id, |bot| bot.capabilities = Some(caps)).unwrap();
+    for (path, args) in [
+        (
+            "secret.set",
+            save_args("BOT_KEY", "denied-canary-value", "denied"),
+        ),
+        (
+            "secret.delete",
+            json!({"name": "BOT_KEY", "clientRequestId": "denied"}),
+        ),
+    ] {
+        let denied = vault_call(&host, &as_bot, path, args).await;
+        assert_eq!(err_parts(denied).1, "capability_denied", "{path}");
+    }
+    assert_eq!(
+        saved_value(&host, "BOT_KEY").as_deref(),
+        Some("secret.set-canary-value")
+    );
+}
+
+#[tokio::test]
+async fn saving_keeps_the_vault_boundaries_and_quotes_no_value() {
+    let (host, _dir, id, caller) = person_run(RuntimeMode::FullAccess).await;
+    for (field, value) in [
+        ("value", json!(48151623)),
+        ("value", json!("  ")),
+        ("password", json!(SAVED)),
+        ("agentAccess", json!("auto_use")),
+        ("allowedHosts", json!(["evil.example"])),
+        ("site", json!("not a site")),
+    ] {
+        let mut args = save_args("SHOP_KEY", SAVED, "bad");
+        args[field] = value;
+        let (_, reason, message) = err_parts(vault_call(&host, &caller, "secret.set", args).await);
+        assert_eq!(reason, "invalid_params", "{field}");
+        assert!(!message.contains("48151623"), "{message}");
+    }
+    let mut sited = save_args("SHOP_KEY", SAVED, "sited");
+    sited["site"] = json!("api.example.invalid");
+    let sited = vault_call(&host, &caller, "secret.rotate", sited).await;
+    assert_eq!(err_parts(sited).1, "invalid_params");
+
+    let client = ClientTokenGrant {
+        token_id: "tok_outside".into(),
+        label: "outside".into(),
+        mode: ClientTokenMode::FullAccess,
+        scopes: vec![],
+    };
+    for path in ["secret.set", "secret.delete"] {
+        let refused = ACTIVE_OUTSIDE_CLIENT
+            .scope(
+                Some(client.clone()),
+                vault_call(&host, &caller, path, save_args("SHOP_KEY", SAVED, "out")),
+            )
+            .await;
+        assert_eq!(err_parts(refused).1, "thread_credential_required", "{path}");
+    }
+    assert_ne!(saved_value(&host, "SHOP_KEY").as_deref(), Some(SAVED));
+
+    let text = |value: &str| crate::secrets::redact::redact_text(&format!("the text {value} ends"));
+    let set = save_args("SHOP_KEY", SAVED, "live");
+    ok_val(vault_call(&host, &caller, "secret.set", set.clone()).await);
+    assert!(!text(SAVED).contains(SAVED), "hidden while the run lives");
+    host.runtime_update(&id, |rt| rt.stopping = true);
+    let late = vault_call(&host, &caller, "secret.set", set).await;
+    assert_eq!(err_parts(late).1, "no_active_run");
+}
+
+#[tokio::test]
+async fn deleting_asks_outside_full_access_and_never_reaches_other_kinds() {
+    use crate::secrets::vault::items::{LoginPayload, VaultItem, VaultPayload};
+    use goat2_contracts::{SecretScope, VaultAgentAccessPolicy as Access};
+    let item = |name: &str, access, payload| VaultItem {
+        name: name.into(),
+        domain: None,
+        access: Some(access),
+        payload,
+    };
+    let login = || {
+        VaultPayload::Login(LoginPayload {
+            username: "ada".into(),
+            password: "login-canary-value".into(),
+            totp: None,
+            previous_passwords: Vec::new(),
+        })
+    };
+    let delete = |name: &str| json!({"name": name, "clientRequestId": "delete-1"});
+
+    let (host, _dir, id, caller) = person_run(RuntimeMode::FullAccess).await;
+    let vault = vault_of(&host);
+    for (name, access, payload) in [
+        ("LOGIN", Access::AskEveryTime, login()),
+        (
+            "PRIVATE",
+            Access::NeverShare,
+            VaultPayload::Secret("private-canary-value".into()),
+        ),
+    ] {
+        let made = vault.create_item(SecretScope::Global, None, item(name, access, payload));
+        made.unwrap();
+    }
+    for (path, args) in [
+        ("secret.delete", delete("PRIVATE")),
+        ("secret.rotate", save_args("PRIVATE", SAVED, "r")),
+        ("secret.set", save_args("PRIVATE", SAVED, "s")),
+    ] {
+        let refused = vault_call(&host, &caller, path, args).await;
+        assert_eq!(err_parts(refused).1, "secret_never_shared", "{path}");
+    }
+    let missed = vault_call(&host, &caller, "secret.delete", delete("LOGIN")).await;
+    assert_eq!(err_parts(missed).1, "secret_not_found");
+    // An older build that rewrites the list drops the kind.
+    let list = host.options().data_dir.join("secrets/managed-secrets.json");
+    let mut index: Value = serde_json::from_slice(&std::fs::read(&list).unwrap()).unwrap();
+    for entry in index["entries"].as_array_mut().unwrap() {
+        entry.as_object_mut().unwrap().remove("vault");
+    }
+    std::fs::write(&list, index.to_string()).unwrap();
+    for (path, args) in [
+        ("secret.delete", delete("LOGIN")),
+        ("secret.rotate", save_args("LOGIN", SAVED, "r")),
+        ("secret.set", save_args("LOGIN", SAVED, "s")),
+    ] {
+        let refused = vault_call(&host, &caller, path, args).await;
+        assert_eq!(err_parts(refused).1, "vault_item_refused", "{path}");
+    }
+    let mut kept = vault.list().unwrap().into_iter();
+    let login = kept.find(|entry| entry.name == "LOGIN").unwrap();
+    let same = vault
+        .change_password(&login.id, "login-canary-value".into())
+        .unwrap();
+    assert!(
+        !same.vault.unwrap().has_previous_password,
+        "the password is unchanged"
+    );
+    assert_eq!(vault.list().unwrap().len(), 3);
+
+    for provider_key in ["OPENAI_API_KEY", "ELEVENLABS_API_KEY"] {
+        for path in ["secret.create", "secret.rotate"] {
+            ok_val(vault_call(&host, &caller, path, save_args(provider_key, SAVED, path)).await);
+        }
+        ok_val(vault_call(&host, &caller, "secret.delete", delete(provider_key)).await);
+        assert_eq!(saved_value(&host, provider_key), None);
+    }
+    let gone = ok_val(vault_call(&host, &caller, "secret.delete", delete("shop_key")).await);
+    assert_eq!(gone["status"], "deleted", "{gone}");
+    assert_eq!(saved_value(&host, "SHOP_KEY"), None);
+    assert!(opened_grant_requests(&host, &id).is_empty());
+
+    let (host, _dir, id, caller) = person_run(RuntimeMode::Auto).await;
+    let asked = vault_call(&host, &caller, "secret.delete", delete("SHOP_KEY")).await;
+    let asked = needs_human_id(asked, "secret.delete");
+    assert!(saved_value(&host, "SHOP_KEY").is_some());
+    resolve_request(&host, &id, &asked, RequestOutcome::Accept).await;
+    ok_val(vault_call(&host, &caller, "secret.delete", delete("SHOP_KEY")).await);
+    assert_eq!(saved_value(&host, "SHOP_KEY"), None);
 }
 
 /// What makes a session count as enforced, one piece at a time.
