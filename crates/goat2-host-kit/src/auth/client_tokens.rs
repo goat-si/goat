@@ -8,13 +8,14 @@
 use std::fmt;
 use std::io;
 
+use goat2_engine_api::goat_turn::{remove_goat_turns, without_goat_turns};
 use serde::{Deserialize, Serialize};
 
 #[path = "client_token_store.rs"]
 mod client_token_store;
 
 #[cfg(test)]
-#[path = "client_tokens_tests.rs"]
+#[path = "client_token_store_tests.rs"]
 mod tests;
 
 pub use client_token_store::ClientTokenStore;
@@ -108,7 +109,17 @@ pub enum ClientTokenMode {
     AutoAcceptEdits,
     Auto,
     FullAccess,
+    /// The connection of this computer's Aside. Alone it lists GOAT's tools, and with the ID of a running Aside turn it
+    /// acts as that thread. Saved as a kind beside [Self::ReadOnly] without scopes, which gives an older GOAT nothing.
+    #[serde(skip_deserializing)]
+    AsideConnection,
+    /// A kind that a newer GOAT saved. It signs in nowhere.
+    #[serde(skip_deserializing)]
+    Unknown,
 }
+
+/// How [ClientTokenMode::AsideConnection] is saved.
+pub(super) const ASIDE_CONNECTION_KIND: &str = "aside-connection";
 
 impl ClientTokenMode {
     /// Kebab-case wire representation of this mode.
@@ -119,6 +130,8 @@ impl ClientTokenMode {
             Self::AutoAcceptEdits => "auto-accept-edits",
             Self::Auto => "auto",
             Self::FullAccess => "full-access",
+            Self::AsideConnection => ASIDE_CONNECTION_KIND,
+            Self::Unknown => "unknown",
         }
     }
 
@@ -139,7 +152,7 @@ impl ClientTokenMode {
     /// Thread runtime mode ceiling permitted for this token mode (`None` for `ReadOnly`).
     pub fn runtime_mode_ceiling(&self) -> Option<goat2_contracts::RuntimeMode> {
         match self {
-            Self::ReadOnly => None,
+            Self::ReadOnly | Self::AsideConnection | Self::Unknown => None,
             Self::ApprovalRequired => Some(goat2_contracts::RuntimeMode::ApprovalRequired),
             Self::AutoAcceptEdits => Some(goat2_contracts::RuntimeMode::AutoAcceptEdits),
             Self::Auto => Some(goat2_contracts::RuntimeMode::Auto),
@@ -151,6 +164,7 @@ impl ClientTokenMode {
     pub fn default_scopes(&self) -> Vec<String> {
         match self {
             Self::ReadOnly => vec![SCOPE_ORCHESTRATION_READ.to_owned()],
+            Self::AsideConnection | Self::Unknown => Vec::new(),
             Self::ApprovalRequired | Self::AutoAcceptEdits | Self::Auto => DEFAULT_CLIENT_SCOPES
                 .iter()
                 .map(|s| (*s).to_owned())
@@ -203,6 +217,13 @@ pub fn resolve_mode_and_scopes(
     mode: Option<ClientTokenMode>,
     scopes: Option<&[String]>,
 ) -> Result<(ClientTokenMode, Vec<String>), ClientTokenError> {
+    if mode == Some(ClientTokenMode::Unknown)
+        || (mode == Some(ClientTokenMode::AsideConnection) && scopes.is_some())
+    {
+        return Err(ClientTokenError::InvalidMode(
+            "this kind of token takes no scopes and cannot be chosen by name".to_owned(),
+        ));
+    }
     let Some(raw_scopes) = scopes else {
         let resolved_mode = mode.unwrap_or_default();
         return Ok((resolved_mode, resolved_mode.default_scopes()));
@@ -282,6 +303,9 @@ pub struct ClientTokenSummary {
     pub last_used_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revoked_at: Option<String>,
+    /// The Aside account a key of Aside was made for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 /// Result returned once on token creation, carrying the raw bearer token.
@@ -315,9 +339,13 @@ impl ClientTokenGrant {
         self.scopes.iter().any(|s| s == scope)
     }
 
-    /// Returns `true` if this grant is restricted to [`ClientTokenMode::ReadOnly`].
+    /// Whether this grant changes nothing by itself.
     pub fn is_read_only(&self) -> bool {
-        self.mode == ClientTokenMode::ReadOnly
+        self.mode.runtime_mode_ceiling().is_none()
+    }
+
+    pub fn is_aside_connection(&self) -> bool {
+        self.mode == ClientTokenMode::AsideConnection
     }
 
     /// Thread runtime mode ceiling permitted by this grant.
@@ -329,6 +357,12 @@ impl ClientTokenGrant {
 tokio::task_local! {
     /// Task-local grant for the active external MCP client request, when authenticated via a client token.
     pub static ACTIVE_OUTSIDE_CLIENT: Option<ClientTokenGrant>;
+    /// The client token behind a call that acts as an Aside thread. It may be revoked while the call runs.
+    pub static ACTIVE_ASIDE_TOKEN: Option<String>;
+}
+
+pub fn active_aside_token() -> Option<String> {
+    ACTIVE_ASIDE_TOKEN.try_with(Clone::clone).ok().flatten()
 }
 
 /// Return the currently active external MCP client grant for this Tokio task, if any.
@@ -349,10 +383,11 @@ fn is_client_token_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
 }
 
-/// Scrub every bare `goat_mcp_<16+ base64url chars>` token from `text`.
+/// Scrub every bare `goat_mcp_<16+ base64url chars>` token and the id of every GOAT turn from `text`.
 pub fn redact_client_tokens(text: &str) -> String {
+    let text = without_goat_turns(text);
     if !text.contains(CLIENT_TOKEN_PREFIX) {
-        return text.to_owned();
+        return text.into_owned();
     }
     let bytes = text.as_bytes();
     let prefix_len = CLIENT_TOKEN_PREFIX.len();
@@ -378,15 +413,20 @@ pub fn redact_client_tokens(text: &str) -> String {
     out
 }
 
-/// Recursively scrub every bare `goat_mcp_...` token from a JSON value (strings, arrays, objects).
+/// [redact_client_tokens] for a JSON value (strings, arrays, objects).
 pub fn redact_client_tokens_value(value: &mut serde_json::Value) {
+    remove_goat_turns(value);
+    redact_token_values(value);
+}
+
+fn redact_token_values(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::String(s) if s.contains(CLIENT_TOKEN_PREFIX) => {
             *s = redact_client_tokens(s);
         }
         serde_json::Value::Array(items) => {
             for item in items {
-                redact_client_tokens_value(item);
+                redact_token_values(item);
             }
         }
         serde_json::Value::Object(map) => {
@@ -394,12 +434,12 @@ pub fn redact_client_tokens_value(value: &mut serde_json::Value) {
             if any_key_dirty {
                 let old = std::mem::take(map);
                 for (k, mut v) in old {
-                    redact_client_tokens_value(&mut v);
+                    redact_token_values(&mut v);
                     map.insert(redact_client_tokens(&k), v);
                 }
             } else {
                 for v in map.values_mut() {
-                    redact_client_tokens_value(v);
+                    redact_token_values(v);
                 }
             }
         }

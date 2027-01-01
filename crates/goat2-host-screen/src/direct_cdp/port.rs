@@ -620,6 +620,28 @@ impl DirectCdpTabPort {
                 )
                 .await
             }
+            "claim_external_tab" if self.inner.ownership == BrowserOwnership::Managed => {
+                let Some(id) = request.get("tabId").and_then(Value::as_str) else {
+                    return refused("params_not_allowed");
+                };
+                let Some(Some(tab_ref)) =
+                    browser.with_tab(id, |tab| (tab.thread_key == thread).then(|| tab.tab_ref()))
+                else {
+                    return refused("tab_closed");
+                };
+                let mut claim = request.clone();
+                claim.insert("tabRef".into(), tab_ref);
+                self.tab_op(
+                    &browser,
+                    thread,
+                    "claim",
+                    request_id,
+                    &claim,
+                    deadline,
+                    upload_roots,
+                )
+                .await
+            }
             "list_tabs" => super::ops_nav::list_tabs(&browser, thread, deadline).await,
             "select_tab" => super::ops_nav::select_tab(&browser, thread, request, deadline).await,
             _ => {
@@ -797,10 +819,12 @@ impl DirectCdpTabPort {
         {
             return refused(conflict.wire_code());
         }
+        // Active viewer and presence leases were checked above. A released tab still needs an explicit claim.
+        let needs_control = effecting && !matches!(op, "claim" | "keep") && !clears_routes;
+        if needs_control && controller == Controller::Human && !person_closes {
+            return refused("not_in_control");
+        }
         if op == "close" {
-            if controller == Controller::Human && !person_closes {
-                return refused("user_in_control");
-            }
             if external_tab_id.is_some() && !agent_owned {
                 return refused("user_owned_tab");
             }
@@ -823,10 +847,7 @@ impl DirectCdpTabPort {
                 Err(err) => refused(err.wire_code()),
             };
         }
-        if effecting && op != "claim" && op != "keep" && !clears_routes {
-            if controller == Controller::Human {
-                return refused("user_in_control");
-            }
+        if needs_control {
             if unknown_effect {
                 return refused("unavailable");
             }
@@ -883,12 +904,14 @@ impl DirectCdpTabPort {
             let _ = leases.renew(thread, tab_id, lease_id, thread, None);
         }
         if matches!(op, "observe" | "screenshot")
+            && request.get("internal") != Some(&Value::Bool(true))
             && READING.try_with(|_| ()).is_err()
             && result.get("kind").and_then(Value::as_str) == Some("ok")
         {
             browser.with_tab(tab_id, |t| {
                 t.must_look_again = false;
                 t.needs_fresh_observe = false;
+                t.unknown_effect = false;
             });
         }
         let result =

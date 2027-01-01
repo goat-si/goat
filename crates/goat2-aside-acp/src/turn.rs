@@ -615,6 +615,8 @@ async fn run_cli_turn(
     let told_dirs = created_with.as_ref().map(|_| snap.working_dirs.clone());
     let forward_told_dirs = told_dirs.clone();
     let (reached, reachable) = watch::channel(false);
+    let notice = Arc::<tokio::sync::Mutex<Option<Value>>>::default();
+    let forward_notice = Arc::clone(&notice);
     let forward_task = tokio::spawn(async move {
         let mut recorded_sid: Option<String> = None;
         let mut has_begun = false;
@@ -643,7 +645,9 @@ async fn run_cli_turn(
                 reached.send_replace(true);
             }
             if let Some(mut update) = cli_event_to_acp_update(&ev) {
-                has_begun = true;
+                if !std::mem::replace(&mut has_begun, true) {
+                    crate::goat_tools::tell(&fwd_ctx, &acp_sid, &forward_notice).await;
+                }
                 if let CliStreamEvent::ToolResult { images, .. } = ev
                     && fwd_ctx.config.on_this_machine()
                 {
@@ -659,6 +663,7 @@ async fn run_cli_turn(
     let cwd_opt = (!snap.cwd.is_empty()).then_some(snap.cwd.as_str());
     let (ready_tx, ready) = mpsc::channel(1);
     let (over_tx, over) = watch::channel(false);
+    let mut told = over.clone();
     let feed = SteerFeed {
         ctx,
         session_id: &snap.acp_session_id,
@@ -689,7 +694,14 @@ async fn run_cli_turn(
         let _ = over_tx.send(true);
         result
     };
-    let (result, ()) = tokio::join!(turn, feed.run());
+    // What a look finds after the first text is dropped, and the next turn looks again.
+    let look = async {
+        tokio::select! {
+            () = raised(&mut told) => {}
+            found = crate::goat_tools::look(ctx, &snap.acp_session_id) => *notice.lock().await = found,
+        }
+    };
+    let (result, (), ()) = tokio::join!(turn, feed.run(), look);
 
     let (observed_sid, has_begun) = forward_task.await.unwrap_or_default();
     // Some CLIs name the session before they look for it. A turn that has begun may have done some work.

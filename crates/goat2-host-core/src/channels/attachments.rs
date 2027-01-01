@@ -47,6 +47,7 @@ fn upload_err(err: UE) -> AttErr {
         UE::NotFound => "upload target not found",
         UE::WrongSize => "staged file size changed while ingesting",
         UE::TooLarge => "attachment exceeds upload cap",
+        UE::TurnId => "attachment holds a goatTurn value",
         UE::Storage => "failed to store attachment blob",
     })
 }

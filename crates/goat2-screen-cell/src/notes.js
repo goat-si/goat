@@ -88,7 +88,7 @@ const COMPUTER_USE_APP_ALIASES = {
 };
 
 const screenCodeBrowserNote = (name) =>
-  `${name}: for web pages use GOAT's browser with goat_screen_run and screen.tab() or screen.openTab({ url }). Background accessibility input can drop Korean/CJK composition and the Return that loads a typed address; keep the app target for the browser's own windows and dialogs, such as permission prompts.`;
+  `${name}: for web pages try GOAT's browser first with goat_screen_run and screen.tab() or screen.openTab({ url }). When no tab can reach the page, or the person wants this window used, operate it here. Background accessibility input can drop Korean/CJK composition and the Return that loads a typed address, so read the field back and check the page.`;
 
 const screenCodeElectronChatNote = (name) =>
   `${name}: Electron/WebView app — click-focus the message composer before typing (and use { id } when available); verify draft text with app.observe() or app.screenshot() because readback can report 0 chars. Confirm recipient and exact text with the person first, and pass { send: true } only on the final send action.`;

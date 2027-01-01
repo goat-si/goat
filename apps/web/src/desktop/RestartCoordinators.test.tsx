@@ -3,15 +3,18 @@
 import { UpdateButton } from "../updates/UpdateButton.tsx";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { DesktopUpdateRestartPhase, DesktopUpdateState, Goat2DesktopBridge, UpdateActionResult } from "../env.d.ts";
 import { ConfirmUpdateWorkspace, resetConfirmUpdateWorkspaceForTests } from "./ConfirmUpdateWorkspace.tsx";
 import { createDesktopUpdatesStore, describeDesktopUpdateStatus } from "./desktopUpdates.ts";
 import {
+  DesktopRestartCoordinator,
   RestartActiveWorkDialog,
   RestartProgressOverlay,
   UpdateRecoveryBanner,
 } from "../updates/RestartCoordinators.tsx";
+
+beforeAll(() => DesktopRestartCoordinator.preload());
 
 function makeState(overrides: Partial<DesktopUpdateState> = {}): DesktopUpdateState {
   return {

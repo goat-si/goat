@@ -2,7 +2,7 @@
 // discipline-allow: test-bloat-ratio exercises UpdateButton.tsx and ProviderUpdatesTrigger.tsx across stem boundaries
 import { act, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommandError, CommandValue } from "@goat2/contracts-rs";
 import clientFrameSchema from "@goat2/contracts-rs/schema/ClientFrame.schema.json";
 import { HostClient } from "../host/client.ts";
@@ -21,9 +21,11 @@ import type { ConnectionState, Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame } from "../host/wire.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { ProviderUpdatesAction } from "../components/ProviderUpdatesAction.tsx";
+import { ProviderUpdatesTriggerCore } from "./ProviderUpdatesTrigger.tsx";
 import { V1I18n } from "../i18n.tsx";
 import { UpdateEverythingDialog, type UpdateEverythingDialogProps } from "./UpdateEverythingDialog.tsx";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+beforeAll(() => ProviderUpdatesTriggerCore.preload());
 type RawClientFrame = Readonly<Record<string, unknown>>;
 class ScriptedTransport implements Transport {
   state: ConnectionState = "connecting";

@@ -148,7 +148,8 @@ impl BrowserLiveFramesHub {
 
     pub(super) async fn capture_target(&self, target: GroupedTarget) {
         let now = Instant::now();
-        if !self.port.enabled() {
+        let attached = self.attached.get();
+        if !self.port.enabled() && attached.is_none() {
             self.deliver_unavailable(
                 &target.viewer_ids,
                 PreviewFrameNoPicture::Unsupported,
@@ -157,10 +158,12 @@ impl BrowserLiveFramesHub {
             );
             return;
         }
-        let Some(tab_ref) = self
-            .port
-            .resolve_live_tab(&target.thread_id, target.tab_id.as_deref())
-        else {
+        // GOAT browser comes first, as it does for whoever takes control of "the newest tab".
+        let (thread, wanted) = (&target.thread_id, target.tab_id.as_deref());
+        let found = self.port.resolve_live_tab(thread, wanted);
+        let attached = attached.filter(|_| found.is_none());
+        let found = found.or_else(|| attached?.resolve(thread, wanted));
+        let Some(tab_ref) = found else {
             self.deliver_unavailable(
                 &target.viewer_ids,
                 PreviewFrameNoPicture::WindowGone,
@@ -182,10 +185,10 @@ impl BrowserLiveFramesHub {
             frame_cap: target.frame_cap(),
         };
         let deadline = now + CAPTURE_DEADLINE;
-        let sent = self
-            .port
-            .send_live_frame(&target.thread_id, request, deadline)
-            .await;
+        let sent = match attached {
+            Some(tabs) => tabs.live_frame(thread, &tab_ref, request, deadline).await,
+            None => self.port.send_live_frame(thread, request, deadline).await,
+        };
 
         let captured_done = Instant::now();
         match sent {

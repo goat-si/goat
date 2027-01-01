@@ -304,7 +304,11 @@ pub const ALLOWED_SKILL_ENV_KEYS: &[&str] = &[
     "GOAT_CODE_MODE_SKILL",
     "GOAT_CODE_MODE_SKILL_PATH",
     "GOAT_ARTIFACTS_SKILL_PATH",
+    HOST_MCP_URL_ENV,
 ];
+
+/// The address of the host's MCP server that programs outside GOAT use. Agents get another one ([McpEndpoint]).
+pub const HOST_MCP_URL_ENV: &str = "GOAT_HOST_MCP_URL";
 
 /// Returns `true` when `key` is a safe, non-secret GOAT skill/capability env var allowed in
 /// [SessionSkills::runtime_env].

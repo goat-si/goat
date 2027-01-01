@@ -44,10 +44,20 @@ pub(super) fn tab_call_action(method: TabMethod) -> Option<AgentCursorAction> {
     }
 }
 
+/// How clients know a tab by its cursor: they read any id they have no rule for as a desktop app. GOAT browser's ids have
+/// one, and `tab:` is the rule for the rest (packages/goat2-client/src/agentCursor.ts).
+fn cursor_target_id(tab_id: &str) -> String {
+    if tab_id.starts_with("chrome:") {
+        format!("tab:{tab_id}")
+    } else {
+        tab_id.to_owned()
+    }
+}
+
 pub(super) fn tab_cursor_ref(ctx: &TabCallCtx<'_>, tab_ref: &ScreenTabRef) -> ScreenTargetRef {
     ScreenTargetRef {
         thread_id: goat2_contracts::ThreadId::new(ctx.thread),
-        id: tab_ref.tab_id.as_str().to_owned(),
+        id: cursor_target_id(tab_ref.tab_id.as_str()),
         kind: ScreenTargetKind::Tab,
         environment_id: ctx.thread.to_owned(),
         run_id: ctx.run_id.to_owned(),
@@ -488,6 +498,13 @@ pub(super) fn emit_tab_action_cursor(
 mod cursor_meta_tests {
     use super::*;
     use std::sync::{Arc, Mutex as StdMutex};
+
+    #[test]
+    fn a_tab_in_the_persons_chrome_is_named_as_a_tab_and_goat_browsers_keep_their_ids() {
+        assert_eq!(cursor_target_id("chrome:work:7"), "tab:chrome:work:7");
+        let runtime_id = r#"["env","t1",null,"uuid"]"#;
+        assert_eq!(cursor_target_id(runtime_id), runtime_id);
+    }
 
     fn sample_tab_ref() -> ScreenTabRef {
         ScreenTabRef {

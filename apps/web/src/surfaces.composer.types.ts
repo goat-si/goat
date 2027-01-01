@@ -565,7 +565,7 @@ export declare function useV1ThreadComposerState(input: {
     readonly contextRecords?: ReadonlyArray<import("@goat2/contracts-rs").ComposerContextRecord>;
     readonly quotedMessage?: import("@goat2/contracts-rs").QuotedMessage | null;
   }) => void;
-  readonly clearAfterSend: (sentText: string, sentPastes?: ReadonlyArray<V1LargePasteChip>, sentQuote?: import("@goat2/contracts-rs").QuotedMessage | null) => void;
+  readonly clearAfterSend: (sentText: string | null, sentPastes?: ReadonlyArray<V1LargePasteChip>, sentQuote?: import("@goat2/contracts-rs").QuotedMessage | null) => void;
   readonly recordSent: (prompt: string, createdThreadKey?: string, keepInHistory?: boolean) => void;
   readonly navigateHistory: (direction: "backward" | "forward") => boolean;
   readonly stashEntries: ReadonlyArray<V1PromptStashEntry>;

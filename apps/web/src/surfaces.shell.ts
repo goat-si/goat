@@ -84,9 +84,9 @@ import { ProviderUpdatesTriggerCore as ProviderUpdatesSidebarActionComp } from "
 import { HostPressureAgents, RailHostPressureWarning as RailHostPressureWarningComp } from "./RailHostPressureWarning.tsx";
 import { openPaletteProject as openPaletteProjectFn } from "./palette/openPaletteProject.ts";
 import {
-  DeferredDesktopRestartCoordinator,
-  DeferredUpdateRecoveryBanner,
-} from "./updates/deferredRestartCoordinators.tsx";
+  DesktopRestartCoordinator as DesktopRestartCoordinatorComp,
+  UpdateRecoveryBanner as UpdateRecoveryBannerComp,
+} from "./updates/RestartCoordinators.tsx";
 import { webT } from "./i18n/index.ts";
 export { Alert as V1Alert, AlertDescription as V1AlertDescription } from "./components/ui/alert.tsx";
 
@@ -145,7 +145,7 @@ const MorePopover = deferredDialog<RailMorePopoverProps>(
   () => true,
   props => props.onClose(),
 );
-const DEFERRED_SURFACES = [MorePopover, HostPressureAgents, ThreadRightPanel, FleetScreen, FleetSidebar, InboxScreen, InboxSidebar, InboxDetail, GeneralScreen, StorageScreen, DiskUsageSection, WorktreeTableSection, WorktreeSettingsSection, OpenCommandPaletteDialog, ShortcutsDialog, DeferredHelpDocsDialog, DeferredReportProblemDialog, DeferredExpandedImageDialog, DeferredPersistentThreadTerminalDrawer, DeferredPersistentThreadTerminalPanel, featureSlotHost, DeferredProjectScriptEditorDialog, DeferredLinkPullRequestDialog, DeferredModelPicker, DeferredPreviewSessionStack, DeferredRateLimitBar, SecretRequestCard, SidebarOrganizePanel, ProactiveBriefingCard, DeferredComposerSecretTray, DeferredAccountJoinDock, DeferredCodeJoinDock, DeferredDesktopRestartCoordinator, DeferredUpdateRecoveryBanner, imageCompression];
+const DEFERRED_SURFACES = [MorePopover, HostPressureAgents, ThreadRightPanel, FleetScreen, FleetSidebar, InboxScreen, InboxSidebar, InboxDetail, GeneralScreen, StorageScreen, DiskUsageSection, WorktreeTableSection, WorktreeSettingsSection, OpenCommandPaletteDialog, ShortcutsDialog, DeferredHelpDocsDialog, DeferredReportProblemDialog, DeferredExpandedImageDialog, DeferredPersistentThreadTerminalDrawer, DeferredPersistentThreadTerminalPanel, featureSlotHost, DeferredProjectScriptEditorDialog, DeferredLinkPullRequestDialog, DeferredModelPicker, DeferredPreviewSessionStack, DeferredRateLimitBar, SecretRequestCard, SidebarOrganizePanel, ProactiveBriefingCard, DeferredComposerSecretTray, DeferredAccountJoinDock, DeferredCodeJoinDock, imageCompression];
 export const preloadDeferredSurfaces: typeof Api.preloadDeferredSurfaces = () => preloadWhenIdle(DEFERRED_SURFACES);
 /** Resolves once every deferred surface can render without suspending (tests that render them synchronously). */
 export const loadDeferredSurfaces: typeof Api.loadDeferredSurfaces = async () => { await Promise.all(DEFERRED_SURFACES.map((surface) => surface.preload())); };
@@ -276,5 +276,5 @@ export {
   useShortcutsHelpOpen,
 } from "./shortcutsHelpStore.ts";
 export const openPaletteProject: typeof Api.openPaletteProject = openPaletteProjectFn;
-export const DesktopRestartCoordinator: typeof Api.DesktopRestartCoordinator = DeferredDesktopRestartCoordinator;
-export const UpdateRecoveryBanner: typeof Api.UpdateRecoveryBanner = DeferredUpdateRecoveryBanner;
+export const DesktopRestartCoordinator: typeof Api.DesktopRestartCoordinator = DesktopRestartCoordinatorComp;
+export const UpdateRecoveryBanner: typeof Api.UpdateRecoveryBanner = UpdateRecoveryBannerComp;

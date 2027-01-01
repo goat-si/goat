@@ -148,7 +148,7 @@ export function PreviewAnnotationChips({
   if (annotations.length === 0) return null;
   return (
     <div
-      data-preview-annotation-chips=""
+      data-preview-annotation-chips={threadId}
       className="mb-2 flex flex-wrap gap-1.5"
       aria-label={t("browser.annotationsToSend")}
     >

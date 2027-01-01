@@ -52,6 +52,8 @@ use crate::screen::relay::TabSend;
 pub(super) mod family;
 #[path = "chrome_handoff.rs"]
 mod handoff;
+#[path = "chrome_live.rs"]
+mod live;
 
 const MAX_TABS_PER_THREAD: usize = 8;
 const MAX_TABS_TOTAL: usize = 32;
@@ -79,6 +81,7 @@ pub struct ChromeExtensionEngine {
     runtimes: AsyncMutex<HashMap<String, Arc<ProfileRuntime>>>,
     /// Maps minted `tab_id` -> `profile_key` so subsequent ops route directly to the right profile.
     tab_profiles: StdMutex<HashMap<String, String>>,
+    live: live::LiveTabs,
 }
 
 impl std::fmt::Debug for ChromeExtensionEngine {
@@ -108,6 +111,7 @@ impl ChromeExtensionEngine {
             })),
             runtimes: AsyncMutex::new(HashMap::new()),
             tab_profiles: StdMutex::new(HashMap::new()),
+            live: live::LiveTabs::default(),
         }
     }
 
@@ -181,6 +185,7 @@ impl ChromeExtensionEngine {
             port,
             event_bridge,
         });
+        self.live.connected(&profile_key, &runtime.browser);
         guard.insert(profile_key, runtime.clone());
         drop(guard);
         let blocked_hosts = self
@@ -703,6 +708,7 @@ impl ExternalTabEngine for ChromeExtensionEngine {
     }
 
     async fn notify_turn_ended(&self, thread_key: &ScreenRelayThreadKey) {
+        self.live.turn_ended(thread_key.as_str());
         let runtimes: Vec<Arc<ProfileRuntime>> = {
             let guard = self.runtimes.lock().await;
             guard.values().cloned().collect()

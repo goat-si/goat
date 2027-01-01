@@ -1,16 +1,19 @@
 // @vitest-environment jsdom
-// discipline-allow: test-bloat-ratio One suite covers rail.tsx, deferredApps.ts, appsShell.tsx and railApps.tsx, whose loading and pins only show together.
+// discipline-allow: test-bloat-ratio One suite covers rail.tsx and the window side of apps (deferredApps.ts, appsShell.tsx, railApps.tsx, keepTypingFocus.ts). No browser can be made to deliver a press, the focus and a key in the orders that count here.
 import { act, createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { noteAppPageDead, noteAppPageFailed, noteUnsavedInput, useAppPages } from "../goat-apps/appPages.ts";
+import type { KeyboardReport } from "../artifacts/ArtifactFrame.tsx";
+import { noteAppPageDead, noteAppPageFailed, noteUnsavedInput, startAppPages, useAppPages } from "../goat-apps/appPages.ts";
 import { setAppsHttpTransportForTest } from "../goat-apps/appsApi.ts";
 import { followInstalledApps, preloadStartApps, useRailApps } from "../goat-apps/deferredApps.ts";
 import { goatAppsStore } from "../goat-apps/GoatAppsStore.ts";
+import { keepTypingFocus, tellKeyboard } from "../goat-apps/keepTypingFocus.ts";
 import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
 import { DEFAULT_UI } from "../ui-state/uiState.ts";
-import { setHostedHttpSource } from "../hosted/hostedHttp.ts";
+import { clearHostedAssetBlobs, setHostedHttpSource } from "../hosted/hostedHttp.ts";
+import { invalidateAccount } from "../host/hostIdentity.ts";
 import { RailMoreApps } from "../sidebar/RailMoreApps.tsx";
 import { resolveGoat2RailDestinations } from "../sidebar/railPrefs.ts";
 import { createTestDom } from "../test/virtualListLayout.ts";
@@ -155,8 +158,58 @@ describe("pinned apps on the rail", () => {
     expect([tabs("thr-1"), tabs("thr-3")], "another window was faster for thr-3").toEqual([[], []]);
     expect(ui.set).not.toHaveBeenCalled();
 
+    // The addresses of pictures go with the connection, and the apps and their pages stay. Another account ends both, and the
+    // thread says what was not saved.
+    const stopPages = startAppPages(null);
+    await ask({ threadId: "thr-2" }, () => expect(Object.keys(useAppPages.getState().pages)).toEqual([id]));
+    noteUnsavedInput(id, useAppPages.getState().pages[id]!.load, "yes");
+    act(clearHostedAssetBlobs);
+    expect([goatAppsStore.getSnapshot().installed.length, Object.keys(useAppPages.getState().pages)]).toEqual([1, [id]]);
+    act(invalidateAccount);
+    expect([goatAppsStore.getSnapshot().installed.length, Object.keys(useAppPages.getState().pages)]).toEqual([0, []]);
+    expect(useAppPages.getState().ended[id]?.unsaved).toBe("yes");
+    stopPages();
+
     act(stop);
     expect(host.querySelector("[data-rail-app]")).toBeNull();
     setAppsHttpTransportForTest(null);
+  });
+});
+
+describe("the keyboard beside an app", () => {
+  const rows: ReadonlyArray<readonly [string, "app" | "message", (step: {
+    type: () => void; press: () => void; take: () => void; menu: () => void; says: (said: KeyboardReport) => void; wait: (ms: number) => void;
+  }) => void]> = [
+    ["a press that the window hears of after the focus", "app", ({ type, take, wait, says }) => { type(); take(); wait(20); says(25); says("focus"); }],
+    ["a page that took it without a press", "message", ({ type, take, says }) => { type(); take(); says("focus"); }],
+    ["a page that says nothing", "message", ({ type, take, wait }) => { type(); take(); wait(100); }],
+    ["a page that said nothing the last time", "message", ({ type, take, wait }) => { type(); take(); wait(100); take(); wait(1); }],
+    ["a press that the page tells late, after words that were meant for it", "app", ({ type, wait, says, take }) => { type(); wait(300); type(); says(200); take(); says("focus"); }],
+    ["a press that the page tells after the person went back to the message", "message", ({ type, wait, press, says, take }) => { type(); wait(300); press(); type(); says(200); take(); says("focus"); }],
+    ["a press on a menu that gives the focus back", "app", ({ says, take, wait, press, menu }) => { says(0); take(); wait(300); press(); menu(); take(); says("focus"); }],
+    ["a press beside the message after one in the app", "message", ({ says, wait, press, take }) => { says(0); wait(300); press(); take(); says("focus"); }],
+    ["a page of an older host", "app", ({ says, type, take }) => { says(null); type(); take(); }],
+  ];
+  it.each(rows)("%s: the %s has it", (_, owner, run) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const root = document.body.appendChild(document.createElement("div")), message = document.body.appendChild(document.createElement("input"));
+    const page = root.appendChild(document.createElement("iframe"));
+    const stop = keepTypingFocus(root);
+    const now = (target: Node, event: Event) => target.dispatchEvent(Object.defineProperty(event, "timeStamp", { value: performance.now() }));
+    message.focus();
+    run({
+      type: () => { now(message, new KeyboardEvent("keydown", { key: "a", bubbles: true })); vi.advanceTimersByTime(10); },
+      press: () => now(document.body, new MouseEvent("pointerdown", { bubbles: true })),
+      take: () => page.focus(),
+      menu: () => { const item = document.body.appendChild(document.createElement("button")); item.focus(); item.remove(); },
+      says: (said) => tellKeyboard(page, said),
+      wait: (ms) => vi.advanceTimersByTime(ms),
+    });
+    vi.advanceTimersByTime(200);
+    expect(document.activeElement).toBe(owner === "app" ? page : message);
+    stop();
+    root.remove();
+    message.remove();
+    vi.useRealTimers();
   });
 });

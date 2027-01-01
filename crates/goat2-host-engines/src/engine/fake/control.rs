@@ -780,6 +780,11 @@ impl FakeEngine {
         self.lock_shared().goat_turns.get(thread_id).cloned()
     }
 
+    /// The address of the host's MCP server for programs outside GOAT, as this thread's session got it.
+    pub fn host_mcp_url(&self, thread_id: &ThreadId) -> Option<String> {
+        self.lock_shared().host_mcp_urls.get(thread_id).cloned()
+    }
+
     /// The turn currently running in a thread's fake process.
     pub fn active_turn(&self, thread_id: &ThreadId) -> Option<String> {
         self.lock_shared().active_turn.get(thread_id).cloned()

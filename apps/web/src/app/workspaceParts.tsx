@@ -1,4 +1,4 @@
-import { UpdateButton } from "../updates/UpdateButton.tsx";
+import { deferredSurface } from "../deferredSurface.ts";
 // Small workspace pieces that subscribe to the host on their own so the workspace does not re-render with the cards.
 import { useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { bootRetry, shallowEqual, useCardsSelector, useClient } from "../host/HostProvider.tsx";
@@ -155,8 +155,14 @@ export function Disconnected() {
   );
 }
 
+const DeferredOfflineUpdateButton = deferredSurface(
+  () => import("../updates/UpdateButton.tsx").then((m) => m.UpdateButton),
+  { failed: () => null },
+);
+
 export function OfflineUpdates() {
-  return <V1Boundary style={{ position: "fixed", bottom: 8, left: 8, zIndex: 1 }}><UpdateButton /><DesktopRestartCoordinator /></V1Boundary>;
+  if (typeof window === "undefined" || !window.goat2Desktop?.getUpdateState) return null;
+  return <V1Boundary style={{ position: "fixed", bottom: 8, left: 8, zIndex: 1 }}><DeferredOfflineUpdateButton /><DesktopRestartCoordinator /></V1Boundary>;
 }
 
 /** Until the first account response, keep the boot screen through retries and explain terminal failures there. */

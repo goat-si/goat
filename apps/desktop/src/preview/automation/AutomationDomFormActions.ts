@@ -26,8 +26,10 @@ const fieldScript = (source: string) => `function(args, node) {${SENSITIVE_FIELD
 ${FIELD_TARGET_SOURCE}
   return (${source})(args, node);
 }`;
+const REPLACE_SCRIPT = fieldScript(readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/replace_field.js", import.meta.url), "utf8"));
 const FIELD_SCRIPTS = {
-  replace: fieldScript(readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/replace_field.js", import.meta.url), "utf8")),
+  replace: REPLACE_SCRIPT,
+  set: REPLACE_SCRIPT,
   paste: fieldScript(readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/paste_virtual.js", import.meta.url), "utf8")),
   canvas: fieldScript(readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/canvas_focus.js", import.meta.url), "utf8")),
 };
@@ -123,10 +125,14 @@ export function createFieldWrites(sessionFor: SessionFor) {
       const found = await sessionFor(tabId, frameId);
       if (found === null || typeof found === "string") return found;
       const node: { readonly world: number; readonly objectId?: string } | null = backendNodeId === undefined ? await pageWorld(found) : await resolveInOwnWorld(found, backendNodeId, frameId);
-      if (node === null) return null;
+      // The page left with the text, as a one-time code that submits itself does.
+      if (node === null) return op === "set" && args.phase === "took" ? "gone" : null;
       try {
-        const said = await fieldStep(found, node, FIELD_SCRIPTS[op], { ...args, focused: backendNodeId === undefined });
+        const said = await fieldStep(found, node, FIELD_SCRIPTS[op], { ...args, focused: backendNodeId === undefined, set: op === "set" });
         return typeof said === "string" ? said : null;
+      } catch (error) {
+        if (args.phase === "took" && !found.isDestroyed() && DOCUMENT_GONE.test(error instanceof Error ? error.message : String(error))) return "gone";
+        throw error;
       } finally {
         await RELEASE_OBJECT(found, node.objectId ?? null);
       }
@@ -200,8 +206,9 @@ async function stepUntilDialog(ctx: ActionContext, ref: AgentTabRef, backendNode
     said = await (opening ? Promise.race([running, opening.promise.then(() => null)]) : running);
     opening?.cancel();
   }
-  // Reading the focus at a canvas changes nothing. From the click on, a step that writes without a clear answer leaves the field unknown until it is observed again.
-  if (step.phase !== "looks" && step.op !== "canvas" && (said === null || !/^(?:ok|differs|handled|focus_mismatch|insert\n[^]*)$/.test(said))) {
+  // Reading the focus at a canvas changes nothing. From the click on, a step without a clear answer leaves the field unknown until it is observed again.
+  const clear = said !== null && (/^(?:ok|differs|handled|focus_mismatch|insert\n[^]*)$/.test(said) || (step.op === "set" && step.phase === "took" && said === "gone"));
+  if (step.phase !== "looks" && step.op !== "canvas" && !clear) {
     ctx.collabGuards?.latchUnknownEffect(ref.tabId, step.key, step.op, ctx.now());
   }
   return blocked ?? { said };

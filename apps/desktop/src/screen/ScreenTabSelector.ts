@@ -15,7 +15,7 @@ export async function resolveSelector(
   const named = />>\s*nth=-?\d{1,6}\s*$/.test(selector);
   const roleQuery = parseRoleSelector(selector.replace(/\s*>>\s*nth=0\s*$/, ""));
   if (roleQuery) {
-    const obs = observed ?? (await port.observe(tabRef));
+    const obs = observed ?? (await port.observe(tabRef, { internal: true }));
     if ("kind" in obs) return obs.reason;
     const match = findByRoleSelector(obs, roleQuery);
     if (!match) return { backendNodeId: null };

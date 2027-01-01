@@ -1,0 +1,11 @@
+<!doctype html><meta charset="utf-8"><title>ready</title>
+<button id="ask" onclick="const first = confirm('One?'); document.title = first + ' ' + prompt('Two?')">Ask</button>
+<button id="count" onclick="document.title = 'pressed ' + (window.pressed = (window.pressed || 0) + 1)">Count</button>
+<p><input id="entry" aria-label="Message" onkeydown="if (event.key === 'Enter') document.title = this.value"></p>
+<input id="my-text-id" aria-label="Text" style="width:150px">
+<button id="newtab" onclick="window.open('/user-tab?newtab')">New tab</button>
+<button id="popup" onclick="window.open('/user-tab?popup', '_blank', 'popup,width=500,height=500')">Open</button>
+<select id="pick" onchange="document.title = this.value"><option>Red</option><option value="blue">Blue</option></select>
+<input type="checkbox" id="agree" aria-label="Agree">
+<div id="editor" contenteditable="true" aria-label="Notes"></div>
+<button id="far" style="margin-top:200vh" onclick="document.title = 'far'">Below the fold</button>

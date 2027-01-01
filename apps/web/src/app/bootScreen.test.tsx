@@ -6,16 +6,17 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { act, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { HostProvider, createHostFromLocation, type HostContextValue } from "../host/HostProvider.tsx";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { createDesktopUpdatesStore } from "../desktop/desktopUpdates.ts";
 import type { DesktopUpdateState, Goat2DesktopBridge } from "../env.d.ts";
-import { RestartProgressOverlay } from "../updates/RestartCoordinators.tsx";
+import { DesktopRestartCoordinator, RestartProgressOverlay } from "../updates/RestartCoordinators.tsx";
 import * as cloudAccount from "../auth/cloudAccountClient.ts";
 import { BootDisconnected } from "./workspaceParts.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+beforeAll(() => DesktopRestartCoordinator.preload());
 
 const read = (path: string) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8");
 const INDEX = read("../../index.html");

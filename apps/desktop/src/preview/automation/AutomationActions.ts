@@ -18,6 +18,7 @@ import type { AutomationTabSource } from "./AutomationPorts.ts";
 import type { AutomationCollabGuards } from "./AutomationCollabGuards.ts";
 import { createDocIdentityReader, createSecretFillActions, liveOriginOf, type SecretFence } from "./AutomationSecretFence.ts";
 import { popupSummaryMeta } from "./AutomationPopupBridge.ts";
+import { personControlsTab } from "./AutomationHandBack.ts";
 import { createWitnessActions } from "./AutomationWitnessActions.ts";
 import { createReloadActions } from "./AutomationReloadAction.ts";
 import { createCaptureLiveFrameAction, type LiveFrameCaptureOptions } from "./AutomationLiveFrameAction.ts";
@@ -356,9 +357,7 @@ export function createAutomationActions(ctx: ActionContext): Omit<Pick<Automatio
       if (tab.generation !== ref.generation) {
         return { receipt: refusal("stale_generation", `Tab ${ref.tabId} is at generation ${tab.generation}, not ${ref.generation}.`) };
       }
-      if (state.controller === "human" || tab.remoteHumanTakeover === true || ctx.tabs.isExplicitHumanTakeover?.(ref.tabId) === true) {
-        return { receipt: refusal("user_in_control", "The person has control of this tab.") };
-      }
+      if (personControlsTab(ctx.tabs, ref.tabId, state, tab)) return { receipt: refusal("user_in_control", "The person has control of this tab.") };
       const receipt = await ctx.effect(
         requestId,
         `claim|${ref.tabId}`,

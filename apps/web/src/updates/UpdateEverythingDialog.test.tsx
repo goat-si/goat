@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommandError } from "@goat2/contracts-rs";
 import clientFrameSchema from "@goat2/contracts-rs/schema/ClientFrame.schema.json";
 import type {
@@ -13,12 +13,14 @@ import type {
 } from "../host/fleetUpdateRpc.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { ProviderUpdatesAction } from "../components/ProviderUpdatesAction.tsx";
+import { ProviderUpdatesTriggerCore } from "./ProviderUpdatesTrigger.tsx";
 import { UpdateEverythingDialog, type UpdateEverythingDialogProps } from "./UpdateEverythingDialog.tsx";
 import {
   type DialogFixture, setupDialog, flushMicrotasks, getRowCheckbox, getTab, makeApp, makeCheck,
 } from "./__tests__/updateDialogFixtures.tsx";
 
 let dialogFixture: DialogFixture;
+beforeAll(() => ProviderUpdatesTriggerCore.preload());
 beforeEach(() => {
   dialogFixture = setupDialog({ legacyMedia: true });
 });

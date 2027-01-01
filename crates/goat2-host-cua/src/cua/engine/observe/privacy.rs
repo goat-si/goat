@@ -24,6 +24,30 @@ pub(in crate::cua::engine) fn privacy_refusal(
     }
 }
 
+/// Stands for the title of a window the driver knows to be private, whatever its latest answer says.
+pub(in crate::cua::engine) const PRIVATE_TITLE: &str = "private browsing";
+
+/// The title a read is judged by: its own, or what the host knows when the answer names none.
+pub(super) fn judged_title(
+    inner: &Inner,
+    read: &WindowRead<'_>,
+    title: Option<&str>,
+) -> Option<String> {
+    let seen_as_private = inner.bound.get(&read.key).is_some_and(|bound| {
+        inner
+            .driver
+            .as_ref()
+            .is_some_and(|driver| driver.seen_as_private(bound.pid, bound.window_id))
+    });
+    if seen_as_private {
+        return Some(PRIVATE_TITLE.to_owned());
+    }
+    title
+        .filter(|title| !title.trim().is_empty())
+        .or(read.known_title.as_deref())
+        .map(str::to_owned)
+}
+
 impl CuaAppEngine {
     /// What a privacy refusal of the bound window does, before or after a driver read: every read
     /// the window keeps is forgotten (nothing may be paged, searched or acted on later), a window

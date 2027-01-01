@@ -36,6 +36,8 @@ pub struct StoredSessionRecord {
     /// The last update of them was not confirmed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub options_unconfirmed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub told_goat_tools: bool,
     /// The effort a session in Ultrabrowse goes back to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort_before_proactive: Option<String>,
