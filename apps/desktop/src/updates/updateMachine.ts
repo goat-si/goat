@@ -108,7 +108,14 @@ export type RestartHostResult =
 /** force: stop work, update app and host. ui-only: keep the host (only from the confirmation, only when proven). */
 export type DesktopUpdateInstallMode = "interactive" | "force" | "when-work-finishes" | "ui-only" | "cancel";
 
+export interface ReadyUpdateTarget {
+  readonly epoch: string;
+  readonly seq: number;
+  readonly version: string;
+}
+
 export interface DesktopUpdateInstallRequest {
+  readonly expectedReady?: ReadyUpdateTarget;
   readonly mode?: DesktopUpdateInstallMode;
   readonly attemptId?: string;
 }

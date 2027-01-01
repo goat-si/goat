@@ -21,7 +21,7 @@ import { bootstrapHostedAuthIfNeeded } from "../hosted/hostedAuth.ts";
 import { configureHostedFakeScene, extractAndStripPairingFragment, isHostedBrowserOrigin, isHostedFakeScene } from "../hosted/hostedRuntime.ts";
 import { DesktopRestartCoordinator } from "../desktop/RestartCoordinators.tsx";
 import { mountPrivacyMask } from "../privacy/privacyMaskController.ts";
-import { Disconnected } from "./workspaceParts.tsx";
+import { Disconnected, OfflineUpdates } from "./workspaceParts.tsx";
 import { Workspace } from "./Workspace.tsx";
 
 const loadTrayMenuFeed = () => import("../desktop/trayMenuFeed.ts");
@@ -54,7 +54,7 @@ export function App({ ui: store, scene }: { ui: UiStore; scene: string | null })
   useDesktopStrings();
   const effectiveScene = applyHostedOriginSceneGate(scene);
   const refused = useHostSelector((s) => s.accessRefused, Object.is);
-  if (refused && !isHostedBrowserOrigin()) return <Disconnected />;
+  if (refused && !isHostedBrowserOrigin()) return <><Disconnected /><OfflineUpdates /></>;
   if (effectiveScene === "2D0-1") return <div style={{ height: "100%", overflow: "auto" }}><FaceGallery renderFace={(face, size, state) => <GalleryFace face={face} size={size} state={state} />} /></div>;
   // Keep inbox counts, notifications and browser pages alive across modes. Mount overlays once inside [data-v1]
   // and signal their presence through context before child screens can mount duplicate toasts.

@@ -4,8 +4,8 @@ import {
   useDesktopUpdates,
   type DesktopUpdatesStore,
 } from "../desktop/desktopUpdates.ts";
-import type { AppliedDesktopUpdateInfo, DesktopUpdateState } from "../env.d.ts";
-import { useWebT, webT } from "../i18n/index.ts";
+import type { DesktopUpdateState } from "../env.d.ts";
+import { useWebT } from "../i18n/index.ts";
 import {
   AlertDialog,
   AlertDialogDescription,
@@ -18,32 +18,10 @@ import { visibleInterval } from "../lib/visibleInterval.ts";
 import { ChevronRightIcon } from "../components/solar";
 import { Button } from "../components/ui/button";
 import { BootBelow, BootStage } from "../shell/BootScreen.tsx";
-import { toastManager } from "../components/ui/toast";
-export { UpdateReadyBanner } from "./UpdateReadyBanner.tsx";
 
 const BANNER_CLICK_GUARD_MS = 500;
 const OVERLAY_ELAPSED_REVEAL_S = 5;
 const OVERLAY_STALLED_REVEAL_S = 15;
-
-export function showUpdateAppliedToast(
-  applied: AppliedDesktopUpdateInfo,
-  onWhatsChanged?: () => void,
-): void {
-  toastManager.add({
-    type: "success",
-    title: webT("desktop.updates.updatedToastTitle", { version: applied.targetVersion }),
-    description: webT("desktop.updates.updatedToastDescription"),
-    timeout: 8_000,
-    ...(onWhatsChanged
-      ? {
-          actionProps: {
-            children: webT("desktop.updates.updatedToastAction"),
-            onClick: onWhatsChanged,
-          },
-        }
-      : {}),
-  });
-}
 
 function restartStepKey(state: DesktopUpdateState):
   | "desktop.updates.restartStepPausing"
@@ -121,7 +99,7 @@ export function RestartActiveWorkDialog({
         : t("desktop.updates.confirmActiveOther", { count });
   const appOnly = state.restart?.uiOnlyAvailable === true;
   const answer = (mode: InstallAnswer | "cancel") => () => {
-    void desktop.installUpdate({ mode });
+    if (state.restart) void desktop.installUpdate({ mode, attemptId: state.restart.attemptId });
   };
 
   return (

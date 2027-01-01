@@ -685,7 +685,7 @@ function subsystemInstallDeps(): DesktopSubsystemInstallDeps {
     log, backgroundThrottling, hostEnv, powerGuard, supervisor, mainWindow,
     getPromptBridge: () => promptBridge, getBrowserSessions: () => browserSessions, getBrowserDownloads: () => browserDownloads,
     syncTrayComputerUseFromSafety, isDevChannel: IS_DEV_CHANNEL, channel: CHANNEL,
-    trustedInvoke, liveAppWindows, isAppUrl, createHiddenWindow,
+    trustedInvoke, liveAppWindows, allAppWindows, isAppUrl, createHiddenWindow,
     isSubsystemsInstalled: () => subsystemsInstalled, applicationUrl, isDevelopment: !app.isPackaged,
     activateTrayWindow, checkMacAccessibilityAccess,
     livePermissionDockContents: () => mainIpc.livePermissionDockContents(), livePromptContents: () => mainIpc.livePromptContents(),

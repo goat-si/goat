@@ -11,9 +11,8 @@ import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { CircleArrowUpIcon } from "../components/solar";
 import { Button } from "../components/ui/button";
-import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../components/ui/tooltip";
+import { UpdateButton } from "./UpdateButton.tsx";
 import { cn } from "../lib/utils";
-import { railFooterButton, railFooterIconSize } from "../shell/railFooter.ts";
 import { AutoUpdateDesktopSync } from "./AutoUpdateDesktopSync.tsx";
 import type { UpdateEverythingDialogProps } from "./UpdateEverythingDialog.tsx";
 import { countFleetUpdateMachines, type FleetUpdateTab } from "./updateEverything.logic.ts";
@@ -134,12 +133,12 @@ function ProviderUpdatesTriggerInner({
   const capability = shared.capability;
 
   if (!client) {
-    return null;
+    return variant === "sidebar" ? <UpdateButton /> : null;
   }
 
   // Fail-closed feature gate: hide all entry points until the host confirms fleet update support
   // (unless explicitly opened via defaultOpen in a controlled test/story).
-  if (capability !== "supported" && !open && !(variant === "sidebar" && bridge)) {
+  if (capability !== "supported" && !open && !(variant === "sidebar" && (bridge || appUpdate))) {
     return null;
   }
 
@@ -157,10 +156,7 @@ function ProviderUpdatesTriggerInner({
     onOpenChange?.(nextOpen);
   };
 
-  const restartReady = variant === "sidebar" && desktop.state?.status === "ready" && desktop.state.preStaged === true &&
-    !desktop.state.pendingRestartReason && !desktop.state.errorContext && !hostCoreStale;
-  const label = restartReady ? t("desktop.updates.installAction") :
-    // An old host core outranks the count, and its click opens the dialog that explains and restarts it.
+  const label =
     variant === "sidebar" && hostCoreStale ? t("desktop.updates.hostCoreTitle") :
     variant === "sidebar"
       ? totalCount ? t("fleetUpdates.trigger.availableCount", { count: totalCount }) : t("fleetUpdates.trigger.openModal")
@@ -213,31 +209,7 @@ function ProviderUpdatesTriggerInner({
   return (
     <>
       {variant === "sidebar" ? (
-        <TooltipProvider delay={0}><Tooltip>
-          <TooltipTrigger render={<button
-            type="button"
-            aria-label={label}
-            {...railFooterButton}
-            className={cn("relative flex shrink-0 cursor-pointer items-center justify-center rounded-lg", className)}
-            style={{ ...railFooterButton.style, color: "var(--goat2-muted)" }}
-            onClick={() => restartReady ? void desktop.installUpdate() : handleOpenChange(true)}
-            onPointerEnter={prefetchDialog}
-            onFocus={prefetchDialog}
-            data-fleet-update-trigger="sidebar"
-          />}>
-            <CircleArrowUpIcon size={railFooterIconSize} aria-hidden />
-            {totalCount ? (
-              <span
-                aria-hidden
-                data-rail-count={totalCount > 9 ? "wide" : ""}
-                style={{ backgroundColor: "var(--goat2-status-info)", color: "var(--goat2-primary-ink)" }}
-              >
-                {totalCount > 99 ? "99+" : totalCount}
-              </span>
-            ) : null}
-          </TooltipTrigger>
-          <TooltipPopup side="right">{label}</TooltipPopup>
-        </Tooltip></TooltipProvider>
+        <UpdateButton fleet={{ label, count: totalCount, open: () => handleOpenChange(true), prefetch: prefetchDialog, className }} />
       ) : (
         <Button
           type="button"

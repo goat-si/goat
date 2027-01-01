@@ -85,8 +85,7 @@ import { MachineCheckDialog } from "../secrets/MachineCheckDialog.tsx";
 import { btn, railTrigger, railCount, useRailDestinationMeta } from "./rail.tsx";
 import { ProactiveDot, useProactiveAttention } from "../bot-home/proactiveAttention.tsx";
 import { HostedFullScreenOverlay, HostedPrimaryHubOfflineBanner, HostedTempSessionCountdown, HostedTopBarActions, hostedAuthGateSnapshot, hostedFullScreenOverlayKind } from "./hostedGate.tsx";
-import { DockedSidebar, WorkspaceCardSync, WithHostCards, botRowsEqual, Disconnected, DesktopHostDownBanner } from "./workspaceParts.tsx";
-import { WorkspaceBannerRows } from "./WorkspaceBannerRows.tsx";
+import { DockedSidebar, WorkspaceStatusBannerFallback, WorkspaceCardSync, WithHostCards, botRowsEqual, Disconnected, DesktopHostDownBanner } from "./workspaceParts.tsx";
 import { BotChatRoute, FRAME_MODE_TITLES, FrameModeRoute, isFrameMode, SplitThreadPaneRoute, ThreadModeRoute, WorkerPanelRoute } from "./workspaceRoutes.tsx";
 import { appsOffered, followInstalledApps, useRailApps } from "../goat-apps/deferredApps.ts";
 import { railSlots } from "./railSlots.ts";
@@ -354,7 +353,7 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         title={title}
         actions={mergedActions}
       />
-      <WorkspaceBannerRows status={ui.mode !== "threads" && !(ui.mode === "bots" && bot !== null)} />
+      <WorkspaceStatusBannerFallback mode={ui.mode} hasBot={bot !== null} />
       </>
     );
   };
