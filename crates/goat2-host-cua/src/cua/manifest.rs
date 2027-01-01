@@ -518,11 +518,9 @@ const PROTECTED_EXECUTABLES: &[&str] = &[
     "sechealthui.exe",
     "securityhealthsystray",
     "securityhealthsystray.exe",
-    "consent.exe",
     "credentialuibroker",
     "credentialuibroker.exe",
     "credwiz",
-    "credwiz.exe",
     "vaultcmd",
     "vaultcmd.exe",
     "regedit",
@@ -534,7 +532,6 @@ const PROTECTED_EXECUTABLES: &[&str] = &[
     "logonui.exe",
     "winlogon",
     "winlogon.exe",
-    "runas.exe",
     "netplwiz",
     "netplwiz.exe",
     "gpedit.msc",
@@ -582,6 +579,11 @@ const PROTECTED_EXECUTABLES: &[&str] = &[
     "pinentry-tty",
 ];
 
+/// Windows executables allowed on Windows per owner decision (2027-01-01) and accepted as
+/// session-only manifest grants by `cua-driver` `0.87.0-goat.2+` (respecting OS/UIPI boundaries
+/// without bypassing UAC); kept excluded off Windows.
+const NON_WINDOWS_PROTECTED_EXECUTABLES: &[&str] = &["consent.exe", "credwiz.exe", "runas.exe"];
+
 /// The file name of a lowercase executable path.
 fn executable_basename(lower: &str) -> &str {
     let raw_basename = lower
@@ -598,7 +600,13 @@ fn executable_basename(lower: &str) -> &str {
         .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
 }
 
-fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) -> bool {
+fn excluded_on(
+    app: &ListedApp,
+    id: &str,
+    host: &HashSet<String>,
+    protected: bool,
+    windows: bool,
+) -> bool {
     let lower = id.trim().to_lowercase();
     let basename = executable_basename(&lower);
     if host.contains(&app_key(id))
@@ -610,7 +618,9 @@ fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) 
     if protected {
         return false;
     }
-    if PROTECTED_EXECUTABLES.contains(&basename) {
+    if PROTECTED_EXECUTABLES.contains(&basename)
+        || (!windows && NON_WINDOWS_PROTECTED_EXECUTABLES.contains(&basename))
+    {
         return true;
     }
     if is_protected_bundle(&lower) {
@@ -665,8 +675,14 @@ pub fn is_goat_window_app(app: &str) -> bool {
         || (GOAT_EXCLUDED_EXECUTABLES.contains(&basename)
             && (basename.starts_with("goat 2") || basename.starts_with("goat2-desktop")))
 }
+fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) -> bool {
+    excluded_on(app, id, host, protected, cfg!(windows))
+}
+pub fn is_excluded_application_on(app: &str, windows: bool) -> bool {
+    excluded_on(&ListedApp::default(), app, &HashSet::new(), false, windows)
+}
 pub fn is_excluded_application(app: &str) -> bool {
-    excluded(&ListedApp::default(), app, &HashSet::new(), false)
+    is_excluded_application_on(app, cfg!(windows))
 }
 fn trimmed(s: &Option<String>) -> &str {
     s.as_deref().unwrap_or("").trim()
