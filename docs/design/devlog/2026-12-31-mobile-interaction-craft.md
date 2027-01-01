@@ -380,4 +380,12 @@ Stacked on `8a389ed91c`. These forms asked before they closed with a dialog of t
 - **iOS:** the memory file editor, the older memory editor, the artifact text, the board plan and the scheduled task use `goatKeepsUnsavedText` now.
 - **Android:** the board plan and the scheduled task use `rememberDiscardGuard`. The artifact text keeps its draft between visits, so it did not need it.
 - The old dialogs are deleted with their texts. The board plan and the artifact text now show the same words as every other form.
-- Not changed, because they keep the words by themselves: notes on both, and the file editor on iOS.
+- **Android notes** use `rememberDiscardGuard` too. Words are saved 1.5 s after the last key, and a link that came sooner lost them. Found in review.
+- Not changed, because they keep the words by themselves: notes on iOS, which save them before the page goes, and the file editor on iOS.
+- Known limit (iOS, from reading the code): the scheduled task opens its destination list as a page of its own. A link that arrives while that list is
+  open does not ask, because the task is off screen and not registered then.
+- Tests, Android: 4,574 unit (22 skipped) and 557 Compose, no failures. `A8NotesRestoreTest` runs in `contactSheetPreviewDebug`, not in those two. It
+  passes, and fails at the question when the note is not registered for links.
+- Tests, iOS: 440 Swift Testing tests passed. Of 3,851 XCTest tests (13 skipped) one failed,
+  `Build26LiveVoiceWebRTCTests.testThePageTalksWebRTCWithTheSystemWebView`. Its class then passed 3 of 3 runs here and 3 of 3 on `8a389ed91c`.
+- NOT RUN (Android): the tests that need the Rust library, and an emulator or device (this Mac has no NDK for that library).

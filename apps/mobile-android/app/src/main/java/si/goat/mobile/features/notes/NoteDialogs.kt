@@ -10,24 +10,15 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 
 @Composable
 internal fun NoteScreenDialogs(
-    showUnsavedDialog: Boolean,
     showDiscardDialog: Boolean,
     showDeleteDialog: Boolean,
     row: NoteOutboxRow?,
     note: NoteDocumentItem?,
-    onDismissUnsaved: () -> Unit,
-    onDiscardUnsaved: () -> Unit,
     onDismissDiscardDraft: () -> Unit,
     onConfirmDiscardDraft: (Long) -> Unit,
     onDismissDelete: () -> Unit,
     onConfirmDelete: (NoteDocumentItem) -> Unit,
 ) {
-    if (showUnsavedDialog) {
-        NoteUnsavedDialog(
-            onKeepEditing = onDismissUnsaved,
-            onDiscard = onDiscardUnsaved,
-        )
-    }
     if (showDiscardDialog && row != null) {
         val targetVersion = row.localUpdatedAt
         NoteDiscardDraftDialog(
@@ -42,27 +33,6 @@ internal fun NoteScreenDialogs(
             onDelete = { onConfirmDelete(note) },
         )
     }
-}
-
-@Composable
-internal fun NoteUnsavedDialog(
-    onKeepEditing: () -> Unit,
-    onDiscard: () -> Unit,
-) {
-    val colors = GoatTheme.colors
-    AlertDialog(
-        onDismissRequest = onKeepEditing,
-        title = { Text(stringResource(R.string.a8_notes_unsaved_title)) },
-        text = { Text(stringResource(R.string.a8_notes_unsaved_message)) },
-        confirmButton = {
-            TextButton(onClick = onDiscard) {
-                Text(stringResource(R.string.a8_notes_discard_edits), color = colors.danger)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onKeepEditing) { Text(stringResource(R.string.a8_notes_keep_editing)) }
-        },
-    )
 }
 
 @Composable
