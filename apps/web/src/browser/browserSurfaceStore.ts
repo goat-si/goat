@@ -5,6 +5,8 @@ export interface BrowserSurfaceRect {
   readonly y: number;
   readonly width: number;
   readonly height: number;
+  /** Cuts off the part that the slot's scrolling container hides. */
+  readonly clipPath?: string | undefined;
 }
 
 export interface BrowserSurfacePresentation {
@@ -69,7 +71,8 @@ const rectEquals = (left: BrowserSurfaceRect | null, right: BrowserSurfaceRect):
   left.x === right.x &&
   left.y === right.y &&
   left.width === right.width &&
-  left.height === right.height;
+  left.height === right.height &&
+  left.clipPath === right.clipPath;
 
 export const useBrowserSurfaceStore = create<BrowserSurfaceStoreState>()((set) => ({
   activityByTabId: {},

@@ -13,6 +13,7 @@ export interface HostedBrowserWebviewWrapperStyle {
   readonly zIndex: number;
   readonly pointerEvents: "auto" | "none";
   readonly borderRadius?: number | string;
+  readonly clipPath?: string;
   readonly visibility?: "hidden" | "visible";
   readonly opacity?: number;
 }
@@ -49,6 +50,7 @@ export function resolveHostedBrowserWebviewWrapperStyle(input: {
       zIndex,
       pointerEvents: "auto",
       ...(cornerRadius !== 0 ? { borderRadius: cornerRadius } : {}),
+      ...(rect.clipPath ? { clipPath: rect.clipPath } : {}),
     };
   }
 

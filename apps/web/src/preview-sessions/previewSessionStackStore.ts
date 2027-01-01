@@ -115,17 +115,29 @@ export const usePreviewSessionStack = create<State>()((set, get) => ({
     return { pinned: { ...state.pinned, [thread]: nextThread } };
   }),
   syncPinned: (thread, cards) => set((state) => {
-    const current = state.pinned[thread];
-    if (!current) return state;
-    let changed = false;
+    const current = state.pinned[thread] ?? {};
     const nextThread: Record<string, PreviewCard> = { ...current };
+    let expanded = state.expanded[thread] ?? null;
+    let hidden = state.hidden[thread] ?? [];
+    let faded = state.faded[thread] ?? [];
+    let changed = false;
     for (const card of cards) {
-      if (card.id in current && JSON.stringify(current[card.id]) !== JSON.stringify(card)) {
-        nextThread[card.id] = card;
+      const replaced = card.priorId;
+      if (replaced !== undefined && faded.includes(replaced)) {
+        // The person did not close it, so the new id may come back the way the old one could.
+        const renamed = (ids: readonly string[]) => [...new Set(ids.map((id) => (id === replaced ? card.id : id)))];
+        hidden = renamed(hidden);
+        faded = renamed(faded);
         changed = true;
-      }
+      } else if (replaced !== undefined && hidden.includes(replaced) && !hidden.includes(card.id)) { hidden = [...hidden, card.id]; changed = true; }
+      if (replaced !== undefined && expanded === replaced) { expanded = card.id; changed = true; }
+      if (replaced !== undefined && replaced in nextThread) delete nextThread[replaced];
+      else if (!(card.id in current) || JSON.stringify(current[card.id]) === JSON.stringify(card)) continue;
+      nextThread[card.id] = card;
+      changed = true;
     }
-    return changed ? { pinned: { ...state.pinned, [thread]: nextThread } } : state;
+    if (!changed) return state;
+    return { pinned: { ...state.pinned, [thread]: nextThread }, expanded: { ...state.expanded, [thread]: expanded }, hidden: { ...state.hidden, [thread]: hidden }, faded: { ...state.faded, [thread]: faded } };
   }),
   setStage: (thread, open) => set((state) => {
     const stage = withFlag(state.stage, thread, open);
