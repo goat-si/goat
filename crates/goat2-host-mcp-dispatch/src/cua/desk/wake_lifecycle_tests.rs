@@ -284,11 +284,20 @@ mod wake_lifecycle {
             "foreground needs no card in full access (owner 2026-12-26), got {result:?}"
         );
         assert!(h.open_ids(&thread).is_empty(), "no card was opened");
-        // Typing a saved secret in the foreground still opens it.
-        desk.ask_foreground(&thread, &caller.run_id, "type a saved secret")
-            .await
-            .unwrap();
-        let card = crate::cua::desk::foreground_request_id(&thread, &caller.run_id);
+        // A card opened before the thread was raised to full access.
+        let (card, _) = crate::cua::desk::foreground_card(
+            &thread,
+            &caller.run_id,
+            crate::cua::desk::foreground_request_id(&thread, &caller.run_id),
+            "look at the screen",
+            None,
+            None,
+        );
+        let card = {
+            let id = card.request_id.clone();
+            h.host.append(&thread, vec![LogEvent::RequestOpened(card)]).unwrap();
+            id
+        };
         assert_eq!(h.open_ids(&thread), vec![card.clone()]);
 
         // The person approves after that run ended: the answered run gets exactly foreground
@@ -298,7 +307,6 @@ mod wake_lifecycle {
         let answered = h.caller(&thread, Some(&caller.run_id)).await;
         assert!(desk.foreground_allowed(&thread, &answered.run_id).await);
         assert!(!desk.full_access_run(&thread, &answered.run_id).await);
-        assert!(!desk.person_started(&thread, &answered.run_id).await);
         assert!(granted(&h.foreground(&answered).await));
         let apps = request_app(&h.host, &answered, "use an app", "com.apple.calculator").await;
         assert!(
@@ -506,10 +514,6 @@ mod wake_lifecycle {
         assert!(
             desk.foreground_allowed(&thread, &answered.run_id).await,
             "the run the person's late Approve started carries the approval"
-        );
-        assert!(
-            !desk.person_started(&thread, &answered.run_id).await,
-            "the late answer is a host follow-up, never the person's own message"
         );
         let result = h.foreground(&answered).await;
         assert!(

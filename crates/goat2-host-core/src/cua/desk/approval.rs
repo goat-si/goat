@@ -24,6 +24,7 @@ impl CuaProvenanceHost for Host {
             .or_else(|| crate::bot::registry::bot_of_thread(self, thread_id));
         if let Some(bot) = bot {
             bot.trust_origin == goat2_contracts::BotTrustOrigin::LocalOwner
+                && bot.archived_at.is_none()
         } else {
             card.bot_id.is_none() && card.kind != goat2_contracts::ThreadKind::Bot
         }
@@ -95,6 +96,12 @@ pub async fn is_full_access_app_run(
 ) -> bool {
     let views = host.cua_desk().map(|desk| &desk.views);
     is_full_access_app_run_with_views(host, views, thread_id, run_id, app).await
+}
+
+/// Whether this machine vouches for the run to another one ([is_inside_full_access_run_with_views]).
+pub async fn is_inside_full_access_run(host: &Host, thread_id: &ThreadId, run_id: &RunId) -> bool {
+    let views = host.cua_desk().map(|desk| &desk.views);
+    is_inside_full_access_run_with_views(host, views, thread_id, run_id).await
 }
 
 /// Whether nobody from outside stands behind the run ([is_inside_run_with_views]).
@@ -254,27 +261,6 @@ impl ApprovalDesk for HostDesk {
         .unwrap_or(false)
     }
 
-    async fn person_started(&self, thread: &ThreadId, run: &RunId) -> bool {
-        let Some(host) = self.host() else {
-            return false;
-        };
-        let thread = thread.clone();
-        let run = run.clone();
-        let views = self.views.clone();
-        tokio::task::spawn_blocking(move || {
-            let Some(card) = host.store().card(&thread) else {
-                return false;
-            };
-            views
-                .with_events(host.store().as_ref(), &thread, |events| {
-                    person_started_in(&card, events.iter().copied(), &run)
-                })
-                .unwrap_or(false)
-        })
-        .await
-        .unwrap_or(false)
-    }
-
     async fn full_access_run(&self, thread: &ThreadId, run: &RunId) -> bool {
         let Some(host) = self.host() else {
             return false;
@@ -294,22 +280,6 @@ impl ApprovalDesk for HostDesk {
             return false;
         };
         is_full_access_app_run_with_views(&host, Some(&self.views), thread, run, None).await
-    }
-
-    async fn ask_foreground(&self, thread: &ThreadId, run: &RunId, why: &str) -> Result<(), ()> {
-        // The card of `computer_use.request({ foreground: true })`, under the same ids.
-        let base = foreground_request_id(thread, run);
-        let Some(attempt) = self.state(thread, &base, None).await?.next_attempt() else {
-            return Ok(());
-        };
-        let host = self.host().ok_or(())?;
-        if self.active_run(thread).as_ref() != Some(run) {
-            return Err(());
-        }
-        let id = attempt_id(&base, attempt);
-        let (card, _) = foreground_card(thread, run, id, why, None, None);
-        let opened = host.append(thread, vec![LogEvent::RequestOpened(card)]);
-        opened.map(|_| ()).map_err(|_| ())
     }
 
     async fn active_run_full_access_app(&self, thread: &ThreadId, app: &str) -> Option<bool> {

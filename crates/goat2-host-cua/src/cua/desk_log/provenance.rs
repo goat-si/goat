@@ -241,8 +241,8 @@ impl DispatchedInputRuns {
 pub trait CuaProvenanceHost: Send + Sync {
     fn store(&self) -> Arc<dyn ThreadStore>;
     fn card_in_plan_mode(&self, card: &ThreadCard) -> bool;
-    /// True when the card has no bot lineage OR its bot resolves to a `BotTrustOrigin::LocalOwner`
-    /// profile (fails closed on untrusted or orphaned bots).
+    /// True when the card has no bot lineage OR its bot resolves to an active `BotTrustOrigin::LocalOwner`
+    /// profile (fails closed on untrusted, archived or orphaned bots).
     fn bot_lineage_is_local_owner(&self, thread_id: &ThreadId, card: &ThreadCard) -> bool;
     async fn is_scheduled_task_origin(&self, thread_id: &ThreadId, run_id: &RunId) -> bool;
     fn lookup_dispatched_input(

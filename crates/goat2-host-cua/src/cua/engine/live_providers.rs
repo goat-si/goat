@@ -28,7 +28,7 @@ impl crate::cua::live_frames::LiveControlProvider for EngineLiveControlProvider 
             None => {
                 engine.desk.full_access(&watch.thread_id).await
                     && engine
-                        .live_person_runs
+                        .live_full_access_runs
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .get(&watch.thread_id)
@@ -228,7 +228,7 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
             None => {
                 engine.desk.full_access(thread_id).await
                     && engine
-                        .live_person_runs
+                        .live_full_access_runs
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .get(thread_id)
@@ -458,7 +458,7 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 None => {
                     engine.desk.full_access(thread_id).await
                         && engine
-                            .live_person_runs
+                            .live_full_access_runs
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .get(thread_id)
