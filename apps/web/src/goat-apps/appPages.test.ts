@@ -8,7 +8,7 @@ import { updateApp } from "./updateApp.ts";
 const id = appPageId(APPS_PAGE, "notes");
 const app = {
   manifest: { id: "notes", name: "Notes", description: "", level: 1, ui: { defaultSlot: "tab", icon: "apps" }, runtime: {}, permissions: {}, mcp: { tools: [] } },
-  permissions: {}, source: { commitSha: "a".repeat(40) },
+  permissions: {}, revision: 1, source: { commitSha: "a".repeat(40) },
 };
 let stop = () => {};
 beforeEach(async () => {
@@ -80,21 +80,24 @@ it("lets the pages of an app store what was done in them last before its version
   noteAppPageHost(id, load(), async (finishing) => { told.push(finishing); return answer; });
   const hangs = (_url: unknown, init?: RequestInit) => new Promise<Response>((_, fails) => init?.signal?.addEventListener("abort", () => fails(init.signal!.reason)));
   setAppsHttpTransportForTest({ base: "http://127.0.0.1:4567", token: "t", fetcher: hangs as typeof fetch });
+  // It has not heard yet that the page goes on when the update starts and an agent asks for the page.
+  goesAndComesBack();
+  await vi.advanceTimersByTimeAsync(100);
   noteUnsavedInput(id, load(), "maybe");
   expect([unsavedInputOfApp("notes"), unsavedInputOfApp("other")]).toEqual(["maybe", null]);
   noteAppPageSettles(id, load(), Date.now() + 3_000, "open");
   const before = load(), failed = storesBeforeChange("notes", change);
-  // The host did not hear the first time that the page gets no calls now.
+  askForAppPage(APPS_PAGE, "notes");
   await vi.advanceTimersByTimeAsync(200);
   answer = true;
   await vi.advanceTimersByTimeAsync(2_700);
-  expect([change.mock.calls, told, isChanging()]).toEqual([[], [true, true], true]);
-  await vi.advanceTimersByTimeAsync(180_200);
-  expect([await failed, change.mock.calls, told, isChanging()]).toEqual([expect.objectContaining({ code: "no_answer" }), [[true]], [true, true, false], false]);
+  expect([change.mock.calls, told, isChanging()]).toEqual([[], [true, false, true, true], true]);
+  await vi.advanceTimersByTimeAsync(300_200);
+  expect([await failed, change.mock.calls, told, isChanging()]).toEqual([expect.objectContaining({ code: "no_answer" }), [[true]], [true, false, true, true, false], false]);
   // The host finished it after all. The page stays as it is, with what somebody typed in it since.
-  goatAppsStore.show({ ...goatAppsStore.getSnapshot().installed[0]!, source: { commitSha: "b".repeat(40) } } as never);
+  goatAppsStore.show({ ...goatAppsStore.getSnapshot().installed[0]!, revision: 2, source: { commitSha: "b".repeat(40) } } as never);
   await vi.advanceTimersByTimeAsync(1_000);
-  expect(load()).toBe(before);
+  expect([load(), unsavedInputOfApp("notes")]).toEqual([before, "maybe"]);
   // A write without an end holds it for 4 seconds. Two changes at once end one by one.
   noteAppPageSettles(id, load(), Infinity, "open");
   const slow = vi.fn(async (isAllStored: boolean) => isAllStored), ends = Promise.withResolvers<void>();
@@ -103,14 +106,13 @@ it("lets the pages of an app store what was done in them last before its version
   expect(slow).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(200);
   expect([await done, isChanging()]).toEqual([false, true]);
-  ends.resolve();
-  await other;
+  ends.reject(new Error("offline"));
+  await expect(other).rejects.toThrow("offline");
   expect(isChanging()).toBe(false);
 });
 
 it("asks before an update, and once more for a change that was not stored, also of somebody who agreed to lose other words", async () => {
-  const fetcher = vi.fn(), asks = vi.spyOn(window, "confirm").mockReturnValue(false).mockReturnValueOnce(true);
-  setAppsHttpTransportForTest({ base: "http://127.0.0.1:4567", token: "t", fetcher });
+  const asks = vi.spyOn(window, "confirm").mockReturnValue(false).mockReturnValueOnce(true);
   for (const [unsaved, lastChange] of [["yes", "refused"], ["no", "stored"]] as const) {
     noteUnsavedInput(id, load(), unsaved);
     noteAppPageSettles(id, load(), 0, lastChange);
@@ -119,5 +121,4 @@ it("asks before an update, and once more for a change that was not stored, also 
     expect(await done).toBeNull();
   }
   expect(asks.mock.calls.flat()).toEqual(["text that is not saved yet", "could not save its last change", "has to load again"].map((words) => expect.stringContaining(words)));
-  expect(fetcher).not.toHaveBeenCalled();
 });

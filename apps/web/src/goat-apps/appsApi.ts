@@ -262,8 +262,8 @@ export async function installLocalApp(
   );
 }
 
-/** Longer than the host itself waits for GitHub, which is 30 seconds for the address and 120 for the archive. */
-const UPDATE_MS = 180_000;
+/** Longer than the host itself waits for GitHub: with the account of this machine 10 seconds for each call of gh, 92 for the address and 120 for the archive. */
+const UPDATE_MS = 300_000;
 
 export async function updateAppSha(
   input: { readonly appId: string; readonly commitSha: string },

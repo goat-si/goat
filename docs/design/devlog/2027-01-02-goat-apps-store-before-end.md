@@ -95,8 +95,9 @@ field, unless they typed the 40 characters of another commit.
 - Until the update is over they get no calls and no input, and say so. Words typed during the download would be lost with the page. An agent's call
   waits up to 20 seconds, and is told to call again after that. `Update SHA` goes the same way.
 - The host downloads the new version before it ends a page. An update that fails leaves the pages as they are.
-- The window waits 3 minutes for the answer of the host, which itself waits 30 seconds for the address at GitHub and 120 for the archive. After that
-  the pages can be used again. If the host finishes the update later, they stay on screen with the old version until somebody loads them again.
+- The window waits 5 minutes for the answer of the host. The host needs at most 40 seconds for a public repository without a redirect. For one that
+  only the account of the machine can read it is about 250, with 10 for each call of `gh` on top. After that the pages can be used again. If the host
+  finishes the update later, they stay on screen with the old version until somebody loads them again.
 - That a page gets no calls is repeated to the host after 0.3, 1, 3 and 10 seconds until it answers. A host from before this change does not know
   the message and still gives the page calls.
 - A page in another window of the same host is not asked. It stays on screen with the old version and can store nothing more, as with an update by

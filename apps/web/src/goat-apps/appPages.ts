@@ -291,6 +291,8 @@ function goesOn(id: string, use: Use): void {
 /** Until the host heard it: it gives calls to a page that it does not know to be finishing, and none to one that goes on. */
 async function saysFinishing(id: string, use: Use, finishing: boolean): Promise<void> {
   const turn = ++use.turn, load = useAppPages.getState().pages[id]?.load;
+  // An agent that asks meanwhile must not start the other message, which would end this one.
+  use.isUnheard = false;
   const isLast = () => use.turn === turn && (use.endingAt !== null) === finishing && useAppPages.getState().pages[id]?.load === load;
   for (const wait of SAYS_AGAIN_MS) {
     if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
