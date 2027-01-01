@@ -820,6 +820,8 @@ pub struct UpdateTaskRequest {
     pub starts_at_ms: Option<Option<i64>>,
     /// When the routine ends (`None` = keep, `Some(None)` = no end).
     pub expires_at_ms: Option<Option<i64>>,
+    /// Whether somebody other than the owner gave the new prompt or script (`None` = keep what is noted).
+    pub is_outside: Option<bool>,
 }
 
 impl std::fmt::Debug for UpdateTaskRequest {

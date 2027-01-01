@@ -145,6 +145,10 @@ CREATE TABLE IF NOT EXISTS webhook_secret_rotations (
     task_id TEXT PRIMARY KEY NOT NULL REFERENCES scheduled_tasks(id) ON DELETE CASCADE,
     request_id TEXT NOT NULL
 );
+-- Tasks whose prompt or script is not the owner's, and the threads these began. Kept when the task is deleted.
+CREATE TABLE IF NOT EXISTS outside_origins (
+    id TEXT PRIMARY KEY NOT NULL
+) WITHOUT ROWID;
 ";
 
 pub(super) const SELECT_TASK_COLUMNS: &str = "

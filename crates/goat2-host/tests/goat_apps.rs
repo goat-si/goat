@@ -42,6 +42,8 @@ mod fake_config;
 const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 const TOKEN: &str = "ui-apps-token";
 const TOOL: &str = "app.canvas.read_layers";
+/// A PNG of 4 by 2 pixels.
+const PICTURE: &str = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR42mMQqYiCIwZkDgBbWgcx1DvrswAAAABJRU5ErkJggg==";
 /// What a GOAT says that somebody runs, where no app has a secret or a webhook yet.
 const NOT_YET: &str = "app_secrets_not_available";
 
@@ -181,14 +183,18 @@ impl Rig {
         self.rpc("install_github", body).await;
     }
 
-    async fn mcp(&self, grant: &McpGrant, path: &str, args: Value) -> Result<Value, String> {
+    async fn ask(&self, grant: &McpGrant, path: &str, args: Value) -> SurfaceResult {
         let breaker = McpCircuitBreaker::new(CircuitBreakerConfig::default()).unwrap();
         let args = json!({"path": path, "args": args});
         let called = self
             .service
             .call(&breaker, grant.clone(), "surface.call", args);
         // On the heap, or each call in a long test takes its room on the stack.
-        match Box::pin(called).await {
+        Box::pin(called).await
+    }
+
+    async fn mcp(&self, grant: &McpGrant, path: &str, args: Value) -> Result<Value, String> {
+        match self.ask(grant, path, args).await {
             SurfaceResult::Ok { value, .. } => Ok(value),
             SurfaceResult::Error { error } => Err(error.reason),
             SurfaceResult::NeedsHuman { .. } => Err("needs_human".into()),
@@ -363,7 +369,7 @@ async fn only_the_persons_window_manages_apps() {
     );
     for body in ["{}", ""] {
         let listed = list(&running.ui_token, body).await.unwrap();
-        let none = json!({"apps": [], "revision": 0});
+        let none = json!({"apps": [], "revision": 0, "threads": true});
         assert_eq!(listed.json::<Value>().await.unwrap(), none);
     }
     let window = async |headers: &[(&'static str, &'static str)]| {
@@ -412,7 +418,10 @@ async fn an_agent_reaches_a_web_app_through_its_open_frame() {
 
     let shell = json!({"kind": "desktop", "origin": "goat2://app"});
     let frame = r
-        .rpc("open", json!({"appId": "canvas", "shell": shell}))
+        .rpc(
+            "open",
+            json!({"appId": "canvas", "shell": shell, "threadId": r.grant.thread_id}),
+        )
         .await;
     let page = format!("{}{}", r.base, frame["renderUrl"].as_str().unwrap());
     let page = r.http.get(page).send().await.unwrap();
@@ -494,11 +503,20 @@ async fn an_agent_reaches_a_web_app_through_its_open_frame() {
             (&json!("canvas"), &json!("read_layers"))
         );
         assert_eq!(asked["args"], json!({"frame": "f1"}));
-        let answer = json!({"callId": asked["callId"], "ok": true, "value": {"layers": 3}});
+        let drawn = format!("data:image/png;base64,{PICTURE}");
+        let value = json!({"layers": 3, "dataUrl": drawn});
+        let answer = json!({"callId": asked["callId"], "ok": true, "value": value});
         assert_eq!(r.rpc("tool_result", answer).await["delivered"], true);
     };
-    let (answer, ()) = tokio::join!(call(), page);
-    assert_eq!(answer.unwrap()["result"], json!({"layers": 3}));
+    let asks = r.ask(&r.grant, TOOL, json!({"frame": "f1"}));
+    let (answer, ()) = tokio::join!(asks, page);
+    let SurfaceResult::Ok { value, images, .. } = answer else {
+        panic!("{answer:?}");
+    };
+    // The agent gets the picture as an image, and its text only says so.
+    assert_eq!(value["result"]["layers"], 3);
+    assert!(!value.to_string().contains(PICTURE), "{value}");
+    assert_eq!(value["result"]["dataUrl"]["imageRef"], images[0].image_ref);
 
     let close = json!({"appId": "canvas", "frameGeneration": frame["frameGeneration"]});
     r.rpc("close", close).await;
@@ -715,5 +733,5 @@ async fn a_tool_keeps_its_name_in_a_direct_call_and_in_a_cell() {
     assert!(direct.contains("app_not_open"), "{direct}");
     let code = format!("return await goat.call('{TOOL}', {{path: 'app.nowhere.wipe'}});");
     let cell = tool("goat_run", json!({ "code": code })).await;
-    assert!(cell.contains("only while its window is open"), "{cell}");
+    assert!(cell.contains("No GOAT window is open"), "{cell}");
 }

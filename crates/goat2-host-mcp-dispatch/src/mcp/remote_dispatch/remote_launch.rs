@@ -310,10 +310,11 @@ pub(super) async fn launch_on_remote_peer(
         None
     };
     let personal_origin = may_vouch
-        && host
-            .store()
-            .card(&caller.thread_id)
-            .is_some_and(|live| !requires_remote_session_capabilities(host, Some(&live), None));
+        && host.store().card(&caller.thread_id).is_some_and(|live| {
+            // The thread of an outside client is no person's own, nor is one that such a thread began.
+            crate::goat_apps::agent_of_owner(host, caller).is_some()
+                && !requires_remote_session_capabilities(host, Some(&live), None)
+        });
     let inside_origin =
         may_vouch_inside && crate::cua::desk::is_full_access_app_thread(host, &caller.thread_id);
     // Tests hold a launch here: its vouch is decided and its frame not yet written.
