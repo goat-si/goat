@@ -221,6 +221,15 @@ pub fn replace_goat_turns(value: &mut Value, stand_in: &dyn Fn(&str) -> String) 
     }
 }
 
+/// Whether bytes hold the id of a turn of this host. Text that only has the form of one does not count.
+pub fn holds_known_goat_turn(bytes: &[u8]) -> bool {
+    let letters = letters(bytes);
+    // A turn that starts or ends does not wait for a long look.
+    let all = (KNOWN.read().unwrap_or_else(PoisonError::into_inner).all).clone();
+    let ended = VecDeque::new();
+    !Known { all, ended }.places(&letters).is_empty()
+}
+
 /// Looks for an id in bytes that arrive in pieces.
 #[derive(Default)]
 pub struct GoatTurnScan {
