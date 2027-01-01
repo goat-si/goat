@@ -27,7 +27,7 @@ import { useSlackChannelList } from "./useSlackChannelList.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import {
   BORDER, BORDER_STRONG, DANGER, DANGER_BORDER, MONO, SURFACE, SURFACE_MUTED, WARN, boxStyle, cardStyle, choicePillStyle,
-  codeChipStyle, colGap, disclosureBtnStyle, inputStyle, pillStyle, rowBetween, rowCenter,
+  codeChipStyle, colGap, disclosureBtnStyle, inputStyle, pillStyle, rowBetween, rowCenter, unsavedDraftAttr,
 } from "./slackSettingsStyles.ts";
 
 export {
@@ -857,7 +857,7 @@ export function SlackSettingsPage({
   );
 
   return (
-    <div data-settings-page="slack" data-channel-settings-surface="" style={{ display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
+    <div data-settings-page="slack" data-channel-settings-surface="" data-settings-unsaved-draft={unsavedDraftAttr(isDirty)} style={{ display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
       <style>{SCOPED_STYLES}</style>
       <div style={{ boxSizing: "border-box", width: "100%", maxWidth: 720, padding: "28px 32px 48px", ...colGap(0) }}>
         <header style={{ ...colGap(4), marginBottom: 18 }}>

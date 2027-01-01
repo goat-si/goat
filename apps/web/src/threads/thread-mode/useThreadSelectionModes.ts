@@ -9,6 +9,7 @@ import type { MachineRef, RuntimeModeKnown } from "@goat2/contracts-rs";
 import type { ThreadCard } from "../../host/wire.ts";
 import { startableSelection, useThreadModelChange, type Selection } from "../../providers/ModelChip.tsx";
 import { onDefaultAccount, takenForThread } from "../../providers/newChatAccount.ts";
+import { isPaused } from "../../providers/accounts.ts";
 import { useProviderLock } from "../../providers/lock.ts";
 import { useDefaultAccounts } from "../../providers/accountView.ts";
 import { ThreadRateLimitRecovery } from "../../providers/deferredRateLimitRecovery.ts";
@@ -37,19 +38,34 @@ export function useThreadModelSelection({ card, newTarget, providerEntries }: {
   const lastUsedModel = useLastUsedModelSelection();
   const welcome = useWelcomeDefault();
   const savedDefault = welcome ? withoutPersistence(welcome) : null;
-  // The last-used model may have run on an account picked for one thread only; a new chat starts on the default account.
-  // The default chosen at setup names its account on purpose, so it stays as it is.
-  const accountView = useDefaultAccounts();
-  const localNewChatFallback: Selection | null = newTarget.machine
+  const targetMachine = (card ? card.machine : newTarget.machine) ?? null;
+  // The last-used model may have run on an account picked for one thread only; a new chat starts on the default account
+  // of the target machine (local or remote). The default chosen at setup names its account on purpose on this machine.
+  const accountView = useDefaultAccounts({ elsewhere: targetMachine !== null, machine: targetMachine });
+  const canUse = (s: Selection | null): s is Selection => {
+    if (!s) return false;
+    if (providerEntries === null) return !newTarget.machine;
+    if (!startableSelection(s, providerEntries, null).ok) return false;
+    const entry = providerEntries.find((e) => e.instanceId === s.instanceId);
+    return entry !== undefined && !isPaused(entry, accountView);
+  };
+  const onDefault = (s: Selection) => onDefaultAccount(s, providerEntries, accountView);
+  const newChatFallback: Selection | null = newTarget.machine && providerEntries === null
     ? null
-    : lastUsedModel && (providerEntries === null || startableSelection(lastUsedModel, providerEntries, null).ok)
-      ? onDefaultAccount(lastUsedModel, providerEntries, accountView)
-      : savedDefault && (providerEntries === null || startableSelection(savedDefault, providerEntries, null).ok)
-        ? savedDefault
+    : canUse(lastUsedModel)
+      ? onDefault(lastUsedModel)
+      : canUse(savedDefault)
+        ? (newTarget.machine ? onDefault(savedDefault) : savedDefault)
         : firstHealthyProviderSelection(providerEntries, accountView, lastUsedModel?.instanceId ?? null);
+  const effectivePicked =
+    pickedNewSelection && pickedNewSelection.machine !== selectionMachine
+      ? canUse(pickedNewSelection.selection)
+        ? { machine: pickedNewSelection.machine, selection: onDefault(pickedNewSelection.selection) }
+        : null
+      : pickedNewSelection;
   const newSelection =
-    selectionForMachine(pickedNewSelection, selectionMachine, providerEntries, !card && newTarget.machine !== null, localNewChatFallback ?? savedDefault) ??
-    (newTarget.machine ? null : localNewChatFallback);
+    selectionForMachine(effectivePicked, selectionMachine, providerEntries, !card && newTarget.machine !== null, newChatFallback) ??
+    (newTarget.machine ? null : newChatFallback);
   const displayedSelection = card ? modelChange.selection ?? card.engine.modelSelection : newSelection;
   // New chats start from the model an open thread uses, but not on a costly account that was taken for that thread.
   const rememberFromThread = (used: Selection) => {
@@ -61,7 +77,7 @@ export function useThreadModelSelection({ card, newTarget, providerEntries }: {
         modelChange.change?.(next);
       }
     : null;
-  return { modelChange, providerLock, setNewSelection, newSelection, displayedSelection, handleThreadModelChange, rememberFromThread, usageMachine: (card ? card.machine : newTarget.machine) ?? null };
+  return { modelChange, providerLock, setNewSelection, newSelection, displayedSelection, handleThreadModelChange, rememberFromThread, usageMachine: targetMachine };
 }
 
 /** The model change a person can make in the composer, and the rate-limit bar, which makes the same change to another
