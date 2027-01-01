@@ -4,6 +4,7 @@ import SwiftUI
 struct SecretRequestSheet: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Bindable var viewModel: ThreadDetailViewModel
     let card: ThreadSecretRequestCard
     @Bindable var flow: SecretRequestFlow
@@ -50,10 +51,12 @@ struct SecretRequestSheet: View {
                     }
                 }
                 .padding(20)
+                if stacks { footer }
             }
             .scrollDismissesKeyboard(.interactively)
+            .modifier(ShowsSecretNotice(notice: stacks ? flow.notice : nil))
             .background(palette.sheet.color.ignoresSafeArea())
-            .safeAreaInset(edge: .bottom, spacing: 0) { footer }
+            .safeAreaInset(edge: .bottom, spacing: 0) { if !stacks { footer } }
             .navigationTitle(SecretVaultL10n.pick("비밀 정보 요청", "Secret request"))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -218,6 +221,10 @@ struct SecretRequestSheet: View {
         }
     }
 
+    /// Side by side, large text leaves no room for the names of the buttons. One above the other and fixed at the bottom, they and
+    /// a long message would leave none for the form, so they scroll with it.
+    private var stacks: Bool { typeSize.drawsAccessibilityText }
+
     private var footer: some View {
         VStack(spacing: 10) {
             if let notice = flow.notice {
@@ -226,13 +233,15 @@ struct SecretRequestSheet: View {
                     .foregroundStyle(palette.danger.color)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
+                    .id(SecretFlowNotice.scrollID)
             }
-            HStack(spacing: 8) {
-                SecretPillButton(title: SecretVaultL10n.pick("거절", "Decline"), isDisabled: flow.isSending || !card.canRespond) {
+            let layout = stacks ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                SecretPillButton(title: SecretVaultL10n.pick("거절", "Decline"), isDisabled: flow.isSending || !card.canRespond, fillsWidth: stacks) {
                     Task { if await flow.decline() { dismiss() } }
                 }
                 if let onTakeOver {
-                    SecretPillButton(title: SecretVaultL10n.pick("직접 조작", "Take over"), isDisabled: flow.isSending, action: onTakeOver)
+                    SecretPillButton(title: SecretVaultL10n.pick("직접 조작", "Take over"), isDisabled: flow.isSending, fillsWidth: stacks, action: onTakeOver)
                 }
                 SecretPillButton(title: sendTitle, isPrimary: true, isDisabled: isLocked || flow.isSending || !canSend, fillsWidth: true, action: send)
             }
