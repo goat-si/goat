@@ -192,6 +192,26 @@ describe("tabLifecycle: Saved-Group safe grouping, pinned skip, claim in-place, 
     await vi.waitFor(() => expect(sent).toEqual(["https://example.com/2"]));
   });
 
+  it("tells the host once when a tracked tab's window is minimized and once when it is restored", async () => {
+    const h = createLifecycleHarness();
+    let state: chrome.windows.WindowState = "normal";
+    const api: TabLifecycleChromeApi = { ...h.api, getWindow: async (id) => ({ id, focused: false, incognito: false, state }) };
+    const sent: Array<readonly [number, boolean]> = [];
+    const manager = new TabLifecycleManager(api, h.urlGuard, {
+      emitTabUpdated: ({ tabId, minimized }) => sent.push([tabId, minimized]),
+      emitTabRemoved: () => {},
+      onTabDraggedOut: async () => {},
+    });
+    const { externalTabId } = await manager.openTab("thread-a", "https://example.com/");
+    h.tabs.set(900, { id: 900, windowId: 1, url: "https://untracked.example/", active: true, pinned: false, incognito: false });
+    const steps = ["normal", "minimized", "minimized", "normal", "maximized", "minimized", "fullscreen"] as const;
+    for (const next of steps) {
+      state = next;
+      await manager.handleWindowsChanged();
+    }
+    expect(sent).toEqual([false, true, false, true, false].map((minimized) => [externalTabId, minimized]));
+  });
+
   it("says nothing was opened when the browser refuses to create the tab", async () => {
     const h = createLifecycleHarness();
     Object.assign(h.api, { createTab: () => Promise.reject(new Error("No current window")) });

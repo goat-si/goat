@@ -61,7 +61,8 @@ export interface TabLifecycleChromeApi {
 }
 
 export interface TabLifecycleCallbacks {
-  readonly emitTabUpdated: (frame: TabUpdatedFrame) => void;
+  /** Answers false when the frame could not be sent. */
+  readonly emitTabUpdated: (frame: TabUpdatedFrame) => unknown;
   readonly emitTabRemoved: (frame: TabRemovedFrame) => void;
   readonly onTabDraggedOut: (tabId: number) => Promise<void>;
   /** Whether the person took this very tab, other than by pausing the agent as a whole. */
@@ -87,6 +88,8 @@ export class TabLifecycleManager {
   private readonly groupIdByThread = new Map<string, number>();
   private readonly threadByTabId = new Map<number, string>();
   private readonly expectedGroupByTabId = new Map<number, number>();
+  /** The window state the host was last told, per tracked tab. */
+  private readonly minimizedByTabId = new Map<number, boolean>();
   private groupQueue: Promise<void> = Promise.resolve();
   private readonly making = new Set<Promise<unknown>>();
   /** The tabs that exist but belong to nobody except the opening that made them. A claim ends that. */
@@ -495,11 +498,25 @@ export class TabLifecycleManager {
     }
   }
 
+  /**
+   * A window was moved, resized, minimized, restored or focused. Chrome sends no tab update for that, so the host
+   * hears about each tracked tab whose window went to or came back from minimized.
+   */
+  async handleWindowsChanged(): Promise<void> {
+    for (const tabId of new Set([...this.agentTabIds, ...this.claimedTabIds])) {
+      const tab = await this.api.getTab(tabId).catch(() => null);
+      const win = tab && (await this.api.getWindow(tab.windowId).catch(() => null));
+      if (!tab || !win || this.minimizedByTabId.get(tabId) === (win.state === "minimized")) continue;
+      await this.emitTabUpdatedWithWindowState(tabId, tab);
+    }
+  }
+
   private async emitTabUpdatedWithWindowState(tabId: number, seen: chrome.tabs.Tab): Promise<void> {
     const win = await this.api.getWindow(seen.windowId).catch(() => null);
     // The update waited for the tab's commands: an address from back then could undo a later navigation at the host.
     const tab = (await this.api.getTab(tabId).catch(() => null)) ?? seen;
-    this.callbacks.emitTabUpdated({
+    const minimized = win?.state === "minimized";
+    const sent = this.callbacks.emitTabUpdated({
       v: PROTOCOL_VERSION,
       t: "tab.updated",
       tabId,
@@ -507,8 +524,9 @@ export class TabLifecycleManager {
       ...(tab.title !== undefined ? { title: tab.title } : {}),
       ...(tab.status !== undefined ? { status: tab.status } : {}),
       discarded: tab.discarded === true,
-      minimized: win?.state === "minimized",
+      minimized,
     });
+    if (sent !== false) this.minimizedByTabId.set(tabId, minimized);
   }
 
   private async assignTabToAgentGroup(
@@ -556,6 +574,7 @@ export class TabLifecycleManager {
 
   private cleanupTrackedTab(tabId: number): void {
     this.openingTabIds.delete(tabId);
+    this.minimizedByTabId.delete(tabId);
     const changed =
       this.agentTabIds.delete(tabId) ||
       this.claimedTabIds.delete(tabId) ||
