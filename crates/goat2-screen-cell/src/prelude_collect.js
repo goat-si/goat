@@ -1,5 +1,6 @@
 // Structured reads of repeated page parts: tab.extract() and tab.collect().
-const __EXTRACT_PAGE_FN = __EXTRACT_PAGE.slice(__EXTRACT_PAGE.indexOf('(function'));
+// Without indents and comment lines, which would take room from the selectors.
+const __EXTRACT_PAGE_FN = __EXTRACT_PAGE.slice(__EXTRACT_PAGE.indexOf('(function')).replace(/^ +(\/\/.*\n)?/gm, '');
 const __EXTRACT_GETS = ['text', 'href', 'label'];
 const __extractFields = (given) => {
   const entries = Object.entries(given ?? { text: {}, href: { get: 'href' } });
@@ -30,7 +31,7 @@ const __readRows = async (call, what, fields, limits) => {
   // Desktop refuses a longer one without naming the reason.
   if (expression.length > 16384) throw __locatorProblem('The selectors of ' + what + ' are too long');
   const answer = await call('tab_evaluate', { expression });
-  const [status, more, total, read, place, from, , print] = answer && Array.isArray(answer.result) ? answer.result : [];
+  const [status, more, total, read, , place, from, print] = answer && Array.isArray(answer.result) ? answer.result : [];
   if (status === 'invalid_selector') throw __locatorProblem(what + ' got an invalid CSS selector');
   const whole = status === 'ok' && answer.truncated !== true && Array.isArray(read) &&
     read.every((row) => Array.isArray(row) && Array.isArray(row[0]) && Array.isArray(row[1]) && typeof row[2] === 'string');
@@ -84,7 +85,7 @@ const __callsRunOut = () => __goatBudgetState()[5] <= 10;
 const __rowList = (call, { rows, fields, key, maxRows, list: box, incomplete }) => {
   const whole = (row) => __safeStringify(fields.map(({ name }) => row[name] ?? null));
   const sign = (row) => (key === undefined || (row[key] ?? null) === null ? whole(row) : __safeStringify(row[key]));
-  const list = { found: new Map(), stuck: false, place: [], known: 0, print: '', scrolls: 0, incomplete };
+  const list = { found: new Map(), stuck: false, drops: false, late: false, first: [], dull: [], place: [], known: 0, print: '', scrolls: 0, incomplete };
   // The fields that every row so far had.
   let common = fields.map((_, index) => index);
   // With a key, a later look at a row replaces an earlier one, which may have been half loaded.
@@ -98,10 +99,15 @@ const __rowList = (call, { rows, fields, key, maxRows, list: box, incomplete }) 
   // Waits in the page until rows come or the list has moved, and reads what is new. A list that changed is read from its start.
   list.read = async (before, waitMs) => {
     for (let wait = waitMs; ; wait = 0) {
-      const got = await __readRows(call, 'collect', fields, { rows, maxRows: 200, maxChars: 48000, list: { known: list.known, print: list.print, before, waitMs: wait, box, expected: list.found.size < 10 ? [] : common } });
+      const got = await __readRows(call, 'collect', fields, { rows, maxRows: 200, maxChars: 48000, list: { known: list.known, print: list.print, before, waitMs: wait, box, kept: list.place[6] === 'named', first: list.first, drops: list.drops, dull: list.dull, expected: list.found.size < 10 ? [] : common } });
       got.rows.forEach(list.add);
       // The time was over and rows in view were still loading.
       if (got.place[5] === true) list.incomplete = true;
+      list.drops ||= got.place[8] === true;
+      // The first rows came after the first scroll, and can be gone.
+      if (list.drops && list.late) list.incomplete = true;
+      if (got.place[5] === true && wait > 0 && Array.isArray(got.place[9])) list.dull = [...new Set([...list.dull, ...got.place[9]])].slice(-9);
+      if (list.first.length === 0 && Array.isArray(got.place[10])) list.first = got.place[10];
       Object.assign(list, { known: (Number(got.from) || 0) + got.rows.length, print: String(got.print), place: got.place, stuck: got.more && got.rows.length === 0 });
       if (!got.more || list.stuck || list.found.size >= maxRows || __callsRunOut()) return;
     }
@@ -118,10 +124,10 @@ const __whyStop = (list, { maxRows, maxScrolls, waitMs }) => {
 // Scrolls once and reads. Answers why the list gave nothing more, or undefined when it grew or moved.
 const __scrollOn = async (list, act, { list: box, waitMs }) => {
   const { size } = list.found;
-  const [below, height, , before, , , given] = list.place;
+  const [below, height, , before, , , kind] = list.place;
   // The last row stays in sight, so a list that reuses its elements skips none.
   const deltaY = Math.min(20000, Math.max(0, Number(below) || 0) + Math.max(50, Math.round((Number(height) || 600) / 2)));
-  await act('scroll', 'scroll', { ...(box === undefined || given === 'page' ? {} : { selector: box }), deltaY }, false, true);
+  await act('scroll', 'scroll', { ...(box === undefined || kind === 'page' ? {} : { selector: box }), deltaY }, false, true);
   list.scrolls += 1;
   const end = __locatorNow() + waitMs;
   for (;;) {
@@ -146,20 +152,27 @@ const __collectRows = async (tab, call, act, given) => {
   let stopped;
   try {
     await list.read(null, options.waitMs);
+    list.late = list.known === 0;
     for (;;) {
-      if (list.place[2] === true && options.list === undefined)
+      // Later the rows read so far are worth more.
+      const first = list.scrolls === 0;
+      if (first && list.place[2] === true && options.list === undefined)
         throw __locatorProblem('These rows scroll inside an element of the page; pass its CSS selector as in');
-      if (options.list !== undefined && list.place[6] === 'fixed')
-        throw __locatorProblem('in names an element that does not scroll; name the element with the scroll bar, or leave in out when the page scrolls');
+      if (first && options.list !== undefined && list.place[6] === 'other')
+        throw __locatorProblem('in names an element that does not scroll these rows; name the one with the scroll bar');
       stopped ??= __whyStop(list, options);
       if (stopped !== undefined) break;
       stopped = await __scrollOn(list, act, options);
     }
+    // Rows that were scrolled past can have come in the meantime.
+    if (stopped === 'max_scrolls' && list.scrolls > 0 && list.place[7] === true) await list.read(null, options.waitMs);
   } catch (error) {
     // A person took the tab, or a limit was reached: what was read is kept.
     if (!(error instanceof ScreenError) || error.code === 'invalid_argument' || list.found.size === size) throw error;
     stopped = error.code;
   }
+  // Nothing more comes, and there are still empty places between the rows.
+  if (list.place[7] === true && (stopped === 'no_new_rows' || stopped === 'not_scrolled')) list.incomplete = true;
   const kept = Array.from(list.found.values());
   const withheld = options.withheld + (__withheldIn(kept).withheld ?? 0);
   return { rows: kept.map(({ row }) => row), stopped, scrolls: list.scrolls, ...(list.incomplete ? { incomplete: true } : {}), ...(withheld > 0 ? { withheld } : {}) };
