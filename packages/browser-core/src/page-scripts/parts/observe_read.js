@@ -1,12 +1,6 @@
   // How a page reads as text: the line, link, list item and table cell each run of text is in. Only ids and flags go
   // along with a text: words anywhere but in text and name are not searched for secrets.
   var reading = opts.read === true;
-  if (reading) {
-    // A name is a line of its own in a read, so only what has no words by itself gets one.
-    isRead = true;
-    NAMED_BY_WORDS = /^(?:button|link|heading)$/;
-    ACTING_ROLES = READ_ROLES;
-  }
   var flow = {};
   var lineNow = 1;
   var flowIds = 0;
@@ -20,14 +14,6 @@
   // The browser sends every other character as six.
   function sentSize(value) {
     return JSON.stringify(value).replace(/[^ -~]/g, "\\u0000").length;
-  }
-  var unsaid = [];
-  // A text that is drawn here and only a name says. The host searches it for the parts of a secret and never delivers it.
-  // It goes with the next row. isOnlyNamed: without that name nothing would say it.
-  function addUnsaid(parentId, words, isOnlyNamed) {
-    if (!words) return;
-    unsaid.push([words, parentId, isOnlyNamed]);
-    charsLeft -= sentSize(words);
   }
   var textCut = false;
   // Far more than is delivered of an address or a title.

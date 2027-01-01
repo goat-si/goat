@@ -487,7 +487,7 @@ async fn observe_value_filtered(
     {
         secrets.sensitive_values.extend(seen);
     }
-    redact::ObserveLimits::keep_texts_apart(&mut raw, &mut secrets);
+    redact::ObserveLimits::keep_texts_apart(&mut raw, &mut secrets, filters.read);
     let (mut observation, _) = redact::finalize_observation(&raw, &whole, &secrets);
     // Before anything can pick one of them.
     if !edge.is_empty() {
@@ -498,6 +498,9 @@ async fn observe_value_filtered(
         });
         let after = observation["elements"].as_array().map_or(0, Vec::len);
         redact::ObserveLimits::count_cut(&mut observation, (before - after).max(1));
+    }
+    if !filters.read {
+        whole.add_names(&mut observation, &raw, &secrets);
     }
     if let Some(kept) = &kept {
         redact::ObserveLimits::retain(&mut observation, |el| {

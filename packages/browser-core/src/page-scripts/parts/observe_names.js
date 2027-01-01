@@ -39,8 +39,6 @@
   var FIELD_TAGS = { INPUT: true, TEXTAREA: true, SELECT: true };
   // Longer than any name that is delivered.
   var MAX_NAME_TEXT = 16384;
-  // A read has the text of a component itself, and its names do not repeat it. Nor do those of fields.
-  var isRead = false;
   function squash(text) {
     return String(text || "").replace(/\s+/g, " ").trim();
   }
@@ -59,12 +57,13 @@
   function drawnWords(words, el, part) {
     return words.trim() && isDotted(frame.win.getComputedStyle(el, part || null)) ? "••••••••" : words;
   }
-  // A name joins its texts without a space, and a secret can be one of them or split over some. The host looks at each
-  // text between two marks and takes the marks out (keep_texts_apart in redact_observe.rs).
+  // A name joins its texts without a space, and a secret of a few letters is only known where it stands alone. The host
+  // looks at each short text between two marks and takes the marks out (keep_short_texts_apart in redact_observe.rs).
   var MARK = "\uFDD0";
   function marked(words) {
-    var text = squash(unmarked(words));
-    return text ? (/^\s/.test(words) ? " " : "") + MARK + text + MARK + (/\s$/.test(words) ? " " : "") : words;
+    var short = squash(unmarked(words));
+    if (!short || short.length > 3) return words;
+    return (/^\s/.test(words) ? " " : "") + MARK + short + MARK + (/\s$/.test(words) ? " " : "");
   }
   function unmarked(text) {
     return text.split(MARK).join("");
@@ -81,29 +80,17 @@
     }
     return false;
   }
-  var assignedTo = method(HTMLSlotElement.prototype, "assignedNodes");
-  // What is drawn in a node: the open shadow tree of a host, and what a slot is given.
-  function drawnIn(node) {
-    var shadow = nodeTypeOf(node) === 1 ? shadowRootOf(node) : null;
-    var given = nodeTypeOf(node) === 1 && tagOf(node) === "SLOT" ? assignedTo(node, { flatten: true }) : [];
-    return given.length > 0 ? given : childNodesOf(shadow || node);
-  }
-  function isField(el) {
-    return Boolean(FIELD_TAGS[tagOf(el)]) || el.isContentEditable === true || /^\s*textbox\b/i.test(attributeOf(el, "role") || "");
-  }
   // The text a person sees in root, without what its fields hold. A label that is hidden as a whole still names what
   // points at it, so everything in a hidden root counts.
   function visibleText(root) {
     var ofElement = nodeTypeOf(root) === 1;
-    if (ofElement && isField(root)) return "";
+    if (ofElement && (FIELD_TAGS[tagOf(root)] || root.isContentEditable === true)) return "";
     var rootStyle = ofElement ? frame.win.getComputedStyle(root) : null;
     var rootHidden = ofElement && (!isDisplayed(root, rootStyle) || isHiddenSelf(rootStyle));
     var pieces = [];
     var room = MAX_NAME_TEXT;
     function add(node, shown, depth) {
-      var children = isRead ? childNodesOf(node) : drawnIn(node);
-      for (var i = 0; i < children.length && room > 0; i += 1) {
-        var child = children[i];
+      for (var child = firstChildOf(node); child && room > 0; child = nextSiblingOf(child)) {
         if (nodeTypeOf(child) === 3) {
           var piece = shown ? marked(shownWords(child)) : "";
           pieces.push(piece);
@@ -111,9 +98,10 @@
           continue;
         }
         if (nodeTypeOf(child) !== 1 || depth > 256) continue;
-        if (TEXTLESS_TAGS[tagOf(child)] || isField(child)) continue;
+        var tag = tagOf(child);
+        if (TEXTLESS_TAGS[tag] || FIELD_TAGS[tag] || child.isContentEditable === true) continue;
         var style = frame.win.getComputedStyle(child);
-        if (!rootHidden && (!isDisplayed(child, style) || isTransparent(style))) continue;
+        if (!rootHidden && !isDisplayed(child, style)) continue;
         add(child, rootHidden || !isHiddenSelf(style), depth + 1);
       }
     }
@@ -184,23 +172,72 @@
   }
 
   function labelForInput(el) {
-    var wasRead = isRead;
-    isRead = true;
     var all = allLabelTextsForInput(el, labelText);
-    isRead = wasRead;
     return all.length > 0 ? all[0] : "";
   }
 
-  // The name of an element that is no field. words says that it repeats the texts in it, and extra that a read of the page
-  // has no such text there.
+  // The name of an element that is no field.
   function nameOf(el, tag, role) {
-    var given = labelledByText(el, labelText) || (attributeOf(el, "aria-label") || "").trim();
-    if (!given && tag === "IMG") given = drawnWords(attributeOf(el, "alt") || "", el).trim();
-    if (given) return { name: given };
-    var words = NAMED_BY_WORDS.test(role) ? visibleText(el) : "";
-    if (words) return { name: words, words: true };
-    var extra = (tag === "INPUT" && buttonWords(el)) || (tag === "SVG" && titleOf(el)) || (isActing(el, role) && attributeOf(el, "title")) || "";
-    return { name: extra.trim(), extra: true };
+    var name = labelledByText(el, labelText) || (attributeOf(el, "aria-label") || "").trim();
+    if (!name && tag === "IMG") name = drawnWords(attributeOf(el, "alt") || "", el).trim();
+    if (!name && (role === "button" || role === "link" || role === "heading")) {
+      name = visibleText(el) || (shadowRootOf(el) ? visibleText(shadowRootOf(el)) : "");
+    }
+    return name;
+  }
+
+  var TAG_ROLES = {
+    BUTTON: "button", TEXTAREA: "textbox", IMG: "img", CANVAS: "canvas", NAV: "navigation", MAIN: "main", HEADER: "banner",
+    FOOTER: "contentinfo", ASIDE: "complementary", FORM: "form", UL: "list", OL: "list", LI: "listitem", TABLE: "table",
+    TR: "row", TD: "cell", TH: "columnheader", DIALOG: "dialog", ARTICLE: "article", SECTION: "region", P: "paragraph",
+    IFRAME: "iframe", H1: "heading", H2: "heading", H3: "heading", H4: "heading", H5: "heading", H6: "heading"
+  };
+  var INPUT_ROLES = {
+    checkbox: "checkbox", radio: "radio", button: "button", submit: "button", reset: "button", file: "button",
+    search: "searchbox", range: "slider", number: "spinbutton"
+  };
+  function computeRole(el) {
+    var explicit = (attributeOf(el, "role") || "").trim();
+    if (explicit) return explicit;
+    var tag = tagOf(el);
+    if (tag === "A" && hasAttribute(el, "href")) return "link";
+    if (tag === "SELECT") return el.multiple ? "listbox" : "combobox";
+    if (tag === "INPUT") {
+      var type = (attributeOf(el, "type") || "text").toLowerCase();
+      return Object.prototype.hasOwnProperty.call(INPUT_ROLES, type) ? INPUT_ROLES[type] : "textbox";
+    }
+    return TAG_ROLES[tag] || (el.isContentEditable ? "textbox" : "generic");
+  }
+  var ACTING_ROLES = /^(?:button|link|heading|img|canvas|checkbox|radio|tab|menuitem|dialog)$/;
+  function isActing(el, role) {
+    return ACTING_ROLES.test(role) || hasAttribute(el, "onclick") || el.tabIndex >= 0;
+  }
+
+  // What follows makes the row of a control say more than its own texts. It goes along as "better": the host masks the rows
+  // as they are, and only then adds a name, and only of texts that it delivered (add_names in redact_observe.rs).
+  var assignedTo = method(HTMLSlotElement.prototype, "assignedNodes");
+  // What is drawn in a node: the open shadow tree of a host, and what a slot is given.
+  function drawnIn(node) {
+    var shadow = nodeTypeOf(node) === 1 ? shadowRootOf(node) : null;
+    var given = nodeTypeOf(node) === 1 && tagOf(node) === "SLOT" ? assignedTo(node, { flatten: true }) : [];
+    return given.length > 0 ? given : childNodesOf(shadow || node);
+  }
+  // The texts that show in an element, as its rows have them, or null when they are too many.
+  function shownPieces(root) {
+    var pieces = [];
+    function add(node, depth) {
+      var children = drawnIn(node);
+      for (var i = 0; i < children.length && pieces.length < 64; i += 1) {
+        var child = children[i];
+        var type = nodeTypeOf(child);
+        if (type === 3) pieces.push(shownWords(child));
+        if (type !== 1 || depth > 64 || TEXTLESS_TAGS[tagOf(child)] || FIELD_TAGS[tagOf(child)] || child.isContentEditable === true) continue;
+        var style = frame.win.getComputedStyle(child);
+        if (isDisplayed(child, style) && !isHiddenSelf(style) && !isTransparent(style)) add(child, depth + 1);
+      }
+    }
+    add(root, 0);
+    return pieces.length < 64 ? pieces : null;
   }
   var NAMED_BY_WORDS = /^(?:button|link|heading|option|tab|menuitem(?:checkbox|radio)?|switch|checkbox|radio)$/;
   // What a button made of an input says. The browser fills in the usual words.
@@ -210,12 +247,23 @@
     var usual = { submit: "Submit", image: "Submit", reset: "Reset" };
     return drawnWords(words || "", el).trim() || (Object.prototype.hasOwnProperty.call(usual, type) ? usual[type] : "");
   }
-  // The words an SVG picture shows on hover.
   function titleOf(svg) {
     for (var child = firstChildOf(svg); child; child = nextSiblingOf(child)) {
-      if (nodeTypeOf(child) === 1 && tagOf(child) === "TITLE") return drawnWords(rawText(child), child);
+      if (nodeTypeOf(child) === 1 && tagOf(child) === "TITLE") return child;
     }
-    return "";
+    return null;
+  }
+  // The name of an element whose row has none: words are texts of the page, given is from an attribute.
+  function betterName(el, tag, role) {
+    var ids = (attributeOf(el, "aria-labelledby") || "").trim();
+    var label = ids && findInRoot(el, ids.split(/\s+/)[0]);
+    if (label) return isInSensitiveEditor(label) ? {} : { words: shownPieces(label) };
+    var given = (attributeOf(el, "aria-label") || "").trim();
+    if (given) return { given: given };
+    var titled = tag === "SVG" ? titleOf(el) : NAMED_BY_WORDS.test(role) ? el : null;
+    var words = titled && shownPieces(titled);
+    if (words && words.join("").trim()) return { words: words };
+    return { given: ((tag === "INPUT" && buttonWords(el)) || attributeOf(el, "title") || "").trim() };
   }
 
   // How many elements the search for hidden controls may look at in all.
@@ -248,53 +296,31 @@
     if (!/^(?:file|checkbox|radio)$/.test((attributeOf(control, "type") || "").toLowerCase())) return null;
     return control.checkVisibility({ visibilityProperty: true }) || othersIn(label, control) ? null : control;
   }
-  // The label's own words, or the name its control has by itself when that says more, as beside a mere icon.
-  function nameOfPair(label, control) {
-    var words = labelText(label);
-    var given = labelledByText(control, labelText) || (attributeOf(control, "aria-label") || attributeOf(control, "title") || "").trim();
-    return given.length > unmarked(words).length ? { name: given } : { name: words, words: true };
+  // What the row of a label says when it stands for a control that the page hides, or null.
+  function betterLabel(label) {
+    var control = hiddenControl(label);
+    var info = control && fieldInfo(control, frame.win.getComputedStyle(control));
+    if (!info || info.sensitive) return null;
+    var words = shownPieces(label);
+    var better = words && words.join("").trim() ? { words: words } : betterName(control, "INPUT", "");
+    if (!better.words && !better.given && info.field.kind === "file") better = { given: "Choose File" };
+    better.role = computeRole(control);
+    better.field = info.field;
+    better.states = [].concat(control.checked === true ? "checked" : [], matches(control, ":disabled") ? "disabled" : []);
+    return better;
   }
-
-  var TAG_ROLES = {
-    BUTTON: "button", TEXTAREA: "textbox", IMG: "img", CANVAS: "canvas", NAV: "navigation", MAIN: "main", HEADER: "banner",
-    FOOTER: "contentinfo", ASIDE: "complementary", FORM: "form", UL: "list", OL: "list", LI: "listitem", TABLE: "table",
-    TR: "row", TD: "cell", TH: "columnheader", DIALOG: "dialog", ARTICLE: "article", SECTION: "region", P: "paragraph",
-    IFRAME: "iframe", H1: "heading", H2: "heading", H3: "heading", H4: "heading", H5: "heading", H6: "heading"
-  };
-  var INPUT_ROLES = {
-    checkbox: "checkbox", radio: "radio", button: "button", submit: "button", reset: "button", file: "button",
-    search: "searchbox", range: "slider", number: "spinbutton", image: "button"
-  };
-  function computeRole(el) {
-    // The first of several roles counts. A rich editor without a role of its own is a text box.
-    var explicit = (attributeOf(el, "role") || "").trim();
-    if (!isRead) explicit = explicit.toLowerCase().split(/\s+/)[0];
-    if (explicit === "generic" && el.isContentEditable === true) return "textbox";
-    if (explicit) return explicit;
-    var tag = tagOf(el);
-    if (tag === "SVG" && titleOf(el)) return "img";
-    if (tag === "A" && hasAttribute(el, "href")) return "link";
-    if (tag === "SELECT") return el.multiple ? "listbox" : "combobox";
-    if (tag === "INPUT") {
-      var type = (attributeOf(el, "type") || "text").toLowerCase();
-      return Object.prototype.hasOwnProperty.call(INPUT_ROLES, type) ? INPUT_ROLES[type] : "textbox";
-    }
-    return TAG_ROLES[tag] || (el.isContentEditable ? "textbox" : "generic");
-  }
-  var ACTING_ROLES = /^(?:button|link|heading|img|canvas|checkbox|radio|switch|tab|menuitem(?:checkbox|radio)?|option|dialog)$/;
-  // The roles whose names a read has too.
-  var READ_ROLES = /^(?:button|link|heading|img|canvas|checkbox|radio|tab|menuitem|dialog)$/;
-  function isReadName(el, role, named, ownText) {
-    var exact = (attributeOf(el, "role") || "").trim() || (tagOf(el) === "SVG" ? "generic" : role);
-    return !named.extra && (READ_ROLES.test(exact) || hasAttribute(el, "onclick") || el.tabIndex >= 0 || ownText !== "");
-  }
-  function isActing(el, role) {
-    return ACTING_ROLES.test(role) || hasAttribute(el, "onclick") || el.tabIndex >= 0;
-  }
-  // The title of a whole picture is the name of its row.
-  function isPictureTitle(el) {
-    var up = tagOf(el) === "TITLE" ? parentElementOf(el) : null;
-    return Boolean(up) && !reading && tagOf(up) === "SVG" && isActing(up, computeRole(up));
+  // What the row of an element can say besides its own texts, or null. name is the one it has.
+  function betterRow(el, tag, role, isField, name) {
+    if (tag === "LABEL") return betterLabel(el);
+    var first = role.toLowerCase().split(/\s+/)[0];
+    var isImage = tag === "INPUT" && /^image$/i.test(attributeOf(el, "type") || "");
+    if (isField && !isImage) return first === "generic" && el.isContentEditable === true ? { role: "textbox" } : null;
+    if (tag === "SVG" && first === "generic" && titleOf(el)) first = "img";
+    if (isImage) first = "button";
+    var acts = ACTS.test(first) || /^(?:heading|img)$/.test(first) || el.tabIndex >= 0;
+    var better = acts && !name ? betterName(el, tag, first) : {};
+    if (first !== role) better.role = first;
+    return better.role || better.given || better.words ? better : null;
   }
   // Buttons and links that show a hand, and what is in them.
   var pointerElements = new WeakSet();

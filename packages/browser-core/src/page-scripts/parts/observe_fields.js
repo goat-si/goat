@@ -186,7 +186,7 @@
     if (!native && !editable) return null;
     var type = tag === "INPUT" ? (attributeOf(el, "type") || "text").toLowerCase() : "";
     var tracked = isTracked(el);
-    if (!tracked && (type === "hidden" || type === "button" || type === "submit" || type === "reset" || (type === "image" && !isRead))) return null;
+    if (!tracked && (type === "hidden" || type === "button" || type === "submit" || type === "reset")) return null;
     var value = native && tag !== "SELECT" ? safeReadFieldValue(el, tag) : editable ? el.textContent || "" : "";
     var sensitive = tracked || (!NON_SENSITIVE_INPUT_TYPES[type] && holdsSecret(el, style, type, value));
     // Plain text drawn as a field is page text, unless what it is labelled with makes it a secret.

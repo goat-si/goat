@@ -269,8 +269,6 @@
   var skipInlineIframes = Boolean(opts && opts.skipInlineIframes);
   var elements = [];
   var omittedCap = 0;
-  // Whether the walk is in the title of a picture.
-  var inTitle = false;
   var parentIds = new WeakMap();
   // The name each delivered element has, by its id.
   var namesById = new Map();
@@ -302,9 +300,8 @@
     function push(entry) {
       charsLeft -= sentSize(entry);
       var fits = elements.length < maxElements && charsLeft >= 0;
-      if (!fits) omittedCap += 1;
-      else elements.push(entry);
-      if (fits && unsaid.length > 0) entry.unsaid = unsaid.splice(0);
+      if (fits) elements.push(entry);
+      else omittedCap += 1;
       return fits;
     }
     function addText(node, parentId, raw) {
@@ -324,8 +321,8 @@
 
     // A picture, an icon button or a box with a label reads as its name.
     function addName(el, tag, role, parentId) {
-      var named = isActing(el, role) ? nameOf(el, tag, role) : { extra: true };
-      if (!named.extra) addText(el, parentId, " " + named.name + " ");
+      var name = isActing(el, role) ? nameOf(el, tag, role) : "";
+      if (name) addText(el, parentId, " " + name + " ");
     }
 
     function walk(node, parentId, inField, depth, fromSlot) {
@@ -345,7 +342,7 @@
         var tr = frame.doc.createRange();
         tr.selectNodeContents(node);
         var trect = tr.getBoundingClientRect();
-        if (trect.width < 1 && trect.height < 1) return addUnsaid(parentId, slottedText, true);
+        if (trect.width < 1 && trect.height < 1) return;
         textBounds = tabBounds(trect);
       } catch (e) {}
       var textEntry = {
@@ -390,43 +387,25 @@
       return { entry: frameEntry, inner: inner };
     }
 
-    // Whether an element that shows has a row. A read has rows for fields alone.
-    function isListed(el, parentId, fInfo, isInteractive, ownText) {
-      return reading ? fInfo !== null : (isInteractive || ownText !== "") && !isIcon(el, parentId);
-    }
-    // The picture on a button says what the button's name says.
-    function isIcon(el, parentId) {
-      if (tagOf(el) !== "SVG" || hasAttribute(el, "role") || hasAttribute(el, "aria-label")) return false;
-      return (namesById.get(composedParentId(el, parentId)) || "").indexOf(titleOf(el) || "\n") >= 0;
-    }
-
-    // What the row of an element says. control is the hidden field that a label stands for.
-    function describe(entry, current, control, fInfo, ownText) {
+    // What the row of an element says.
+    function describe(entry, current, fInfo, ownText) {
       var tag = tagOf(current);
-      if (control) addUnsaid(entry.backendNodeId, directText(current), false);
-      if (fInfo) {
-        entry.field = fInfo.field;
-        if (fInfo.sensitive) {
-          entry.sensitive = true;
-        } else {
-          var pair = control ? nameOfPair(current, control) : { name: labelForInput(current) };
-          var fieldLabel = pair.name;
-          if (pair.words) entry.words = true;
-          if (control) entry.aside = true;
-          if (!fieldLabel && fInfo.field.kind === "file") fieldLabel = "Choose File";
-          if (fieldLabel) entry.name = fieldLabel;
-          listOptions(current, entry.field);
-        }
-      } else {
-        var named = nameOf(current, tag, entry.role);
-        var name = named.name;
+      if (!fInfo) {
+        var name = nameOf(current, tag, entry.role);
         if (name) entry.name = name;
-        if (named.words) entry.words = true;
-        if (!isReadName(current, entry.role, named, ownText)) entry.aside = true;
         if (ownText && ownText !== unmarked(name)) entry.text = ownText;
-        else if (ownText) entry.own = true;
         if (tag === "A" && current.href) entry.href = String(current.href).slice(0, MAX_ADDRESS);
+        return;
       }
+      entry.field = fInfo.field;
+      if (fInfo.sensitive) {
+        entry.sensitive = true;
+        return;
+      }
+      var fieldLabel = labelForInput(current);
+      if (!fieldLabel && fInfo.field.kind === "file") fieldLabel = "Choose File";
+      if (fieldLabel) entry.name = fieldLabel;
+      listOptions(current, entry.field);
     }
 
     // inField: false, "editable" inside an editable element, or "closed" inside any other field. Nothing in a field is
@@ -467,9 +446,8 @@
       var opened = tag === "IFRAME" && !skipInlineIframes ? openFrame(current, style) : null;
       var inner = opened && opened.inner;
 
-      var control = reading || inField ? null : hiddenControl(current);
-      var role = computeRole(control || current);
-      var fInfo = inField ? null : fieldInfo(control || current, control ? frame.win.getComputedStyle(control) : style);
+      var role = computeRole(current);
+      var fInfo = inField ? null : fieldInfo(current, style);
       var shadow = shadowRootOf(current);
       var hasShadow = Boolean(shadow);
       var ownText = (fInfo || hasShadow) ? "" : directText(current);
@@ -478,17 +456,16 @@
       var saidBefore = said;
       var nextParentId = parentId;
       var nextInField = inField;
-      if (fInfo && !control) nextInField = fInfo.field.kind === "contenteditable" && !fInfo.sensitive ? "editable" : "closed";
+      if (fInfo) nextInField = fInfo.field.kind === "contenteditable" && !fInfo.sensitive ? "editable" : "closed";
       // The words of a button or a link in a box of their own say nothing its name does not.
       var repeatsParent =
         !isInteractive && role === "generic" && ownText !== "" && namesById.get(composedParentId(current, parentId)) === ownText;
 
+      var isListed = !hiddenSelf && (reading ? fInfo !== null : !inField && !repeatsParent && (isInteractive || ownText !== ""));
       var hand = !reading && !inField && showsHand(current, style, role);
-      var wasInTitle = inTitle;
-      inTitle = inTitle || isPictureTitle(current);
+      var better = reading || inField || hiddenSelf ? null : betterRow(current, tag, role, fInfo !== null, isListed ? nameOf(current, tag, role) : "");
 
-      if (!reading && !inField && !hiddenSelf && (repeatsParent || inTitle)) addUnsaid(composedParentId(current, parentId), ownText, false);
-      else if ((reading || !inField) && !hiddenSelf && isListed(current, parentId, fInfo, isInteractive, ownText)) {
+      if (isListed || better) {
         if (elements.length >= maxElements) {
           omittedCap += 1;
         } else {
@@ -497,9 +474,9 @@
           var parentBackendNodeId = composedParentId(current, parentId);
           var rect = boxOf(current);
           var bounds = tabBounds(rect);
-          var states = computeStates(control || current, rect, style);
+          var states = computeStates(current, rect, style);
           if (hand) states.push("pointer");
-          if (isInteractive && states.indexOf("offscreen") === -1 && isOccluded(current, rect, style)) states.push("occluded");
+          if ((isInteractive || better) && states.indexOf("offscreen") === -1 && isOccluded(current, rect, style)) states.push("occluded");
 
           var entry = {
             frameId: frame.id,
@@ -511,12 +488,14 @@
           if (states.length > 0) entry.states = states;
           if (/^H[1-6]$/.test(tag)) entry.level = Number(tag.slice(1));
 
-          describe(entry, current, control, fInfo, ownText);
-
+          if (isListed) describe(entry, current, fInfo, ownText);
+          else entry.added = true;
+          if (better) entry.better = better;
           if (reading) readField(entry);
           if (push(entry)) {
             nextParentId = backendNodeId;
-            if (entry.name) namesById.set(backendNodeId, unmarked(entry.name));
+            // A row of its own changes nothing for the rows in it.
+            namesById.set(backendNodeId, isListed ? unmarked(entry.name || "") : namesById.get(parentBackendNodeId));
           }
         }
       }
@@ -535,21 +514,15 @@
         }
         return;
       }
-      if (hasShadow) {
-        watch(shadow);
-        // Only a name around it shows this text.
-        if (!reading && !inField && !hiddenSelf && !fInfo) addUnsaid(nextParentId, directText(shadow), true);
-      }
+      if (hasShadow) watch(shadow);
       var kids = childNodesOf(shadow || current);
       for (var ci = 0; ci < kids.length; ci += 1) {
         walk(kids[ci], nextParentId, nextInField, depth + (hasShadow ? 2 : 1), false);
       }
-      inTitle = wasInTitle;
       if (reading && said === saidBefore && !fInfo && !inField) addName(current, tag, role, parentId);
     }
 
     walk(root, null, false, 0, false);
-    if (unsaid.length > 0 && elements.length > 0) elements[elements.length - 1].after = unsaid;
   }
 
   countUnseenChanges();

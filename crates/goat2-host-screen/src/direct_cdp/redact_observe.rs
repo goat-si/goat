@@ -259,9 +259,16 @@ fn clamp(s: String, limit: usize, remaining: &mut usize, cut: &mut bool) -> Stri
 const MARK: char = '\u{fdd0}';
 
 impl ObserveLimits {
+    /// See [pieces::add_names].
+    pub(crate) fn add_names(&self, seen: &mut Value, raw: &Value, secrets: &DynamicSecrets) {
+        pieces::add_names(seen, raw, secrets, self);
+    }
     /// Takes the marks out of the names and labels, and hides each text between two that is a secret by itself. Joined to
     /// others it would not be found: a code with each digit in a slot of its own reads whole in its heading.
-    pub(crate) fn keep_texts_apart(raw: &mut Value, secrets: &mut DynamicSecrets) {
+    pub(crate) fn keep_texts_apart(raw: &mut Value, secrets: &mut DynamicSecrets, read: bool) {
+        if read {
+            pieces::without_added(raw);
+        }
         let values = &mut secrets.sensitive_values;
         let unmarked = values.iter().filter(|value| value.contains(MARK));
         let unmarked: Vec<String> = unmarked.map(|value| value.replace(MARK, "")).collect();
@@ -332,9 +339,6 @@ const STATES: &str = "active checked mixed disabled expanded collapsed pressed s
     occluded offscreen readonly required invalid modal";
 const KINDS: &str = "text password email number tel url search date textarea contenteditable select checkbox \
     radio range file other";
-
-/// What the page sends for the search for split secrets alone.
-const SEARCHED: [&str; 5] = ["unsaid", "after", "words", "own", "aside"];
 
 pub(crate) fn finalize_observation(
     raw: &Value,
@@ -440,9 +444,6 @@ pub(crate) fn finalize_observation(
         let role = e["role"].as_str().filter(|s| ROLES.contains(s));
         let role = role.unwrap_or("generic");
         let mut v = json!({"frameId":clean(id, redactor, false),"backendNodeId":node,"parentBackendNodeId":e["parentBackendNodeId"].as_u64(),"role":role});
-        for key in SEARCHED.into_iter().filter(|key| !e[key].is_null()) {
-            v[key] = e[key].clone();
-        }
         let states = e["states"].as_array().into_iter().flatten();
         let states: Vec<_> = states
             .filter_map(Value::as_str)
@@ -592,9 +593,6 @@ pub(crate) fn finalize_observation(
     if let Some(redactor) = redactor {
         let _ =
             redact_cross_frame_fragments(&mut elements, &redactor.secret_values(), "[REDACTED]");
-    }
-    for element in elements.iter_mut().filter_map(Value::as_object_mut) {
-        element.retain(|key, _| !SEARCHED.contains(&key.as_str()));
     }
     let total: usize = reasons.values().fold(0usize, |a, b| a.saturating_add(*b));
     let reference = json!({"threadId":clean(raw["ref"]["threadId"].as_str().unwrap_or(""), redactor, false).chars().take(256).collect::<String>(),"tabId":clean(raw["ref"]["tabId"].as_str().unwrap_or(""), redactor, false).chars().take(256).collect::<String>(),"generation":raw["ref"]["generation"].as_u64().unwrap_or(0)});

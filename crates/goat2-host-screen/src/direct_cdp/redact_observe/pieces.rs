@@ -3,9 +3,12 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::{DynamicSecretRedactor, clean, column_of, is_apart, share};
+use super::{
+    DynamicSecretRedactor, DynamicSecrets, ObserveLimits, ROLES, clamp, clean, column_of,
+    field_kind, is_apart, one_spaced, share,
+};
 
 /// The places [clean] hides in a text. What it kept is found again in order, and where that is not certain, more counts
 /// as hidden.
@@ -404,4 +407,127 @@ pub(super) fn masked_texts(
         (at, text)
     };
     (read.map(masked).collect(), left == 0)
+}
+
+/// Whether a text from an attribute can be a part of a secret. Words of a few letters are in any long token, and "in" is
+/// in many passwords.
+fn can_be_part(text: &str, secret: &str) -> bool {
+    let (text, secret) = (one_spaced(text), one_spaced(secret));
+    let least = match secret.len() {
+        ..=16 => 3,
+        17..=64 => 4,
+        _ => 8,
+    };
+    let is_number = |text: &str| text.bytes().all(|b| b.is_ascii_digit());
+    let counts =
+        |part: &str| part.chars().count() >= least || secret.len() <= 16 && is_number(part);
+    let mut edges = secret
+        .char_indices()
+        .map(|(at, _)| secret.split_at(at))
+        .skip(1);
+    secret.chars().count() > 3
+        && (secret.len() <= 16 && secret.contains(text.as_str())
+            || text
+                .split(' ')
+                .any(|word| counts(word) && secret.contains(word))
+            || edges.any(|(start, end)| {
+                counts(start) && text.ends_with(start) || counts(end) && text.starts_with(end)
+            }))
+}
+
+/// Takes the rows out that only names were added for. A read has none.
+pub(super) fn without_added(raw: &mut Value) {
+    let Some(elements) = raw["elements"].as_array_mut() else {
+        return;
+    };
+    let added = elements.iter().filter(|e| e["added"] == true);
+    let id = |e: &Value, key: &str| e[key].as_u64();
+    let added: HashMap<u64, Option<u64>> = added
+        .filter_map(|e| Some((id(e, "backendNodeId")?, id(e, "parentBackendNodeId"))))
+        .collect();
+    elements.retain(|e| e["added"] != true);
+    for element in elements {
+        while let Some(up) = id(element, "parentBackendNodeId").and_then(|up| added.get(&up)) {
+            element["parentBackendNodeId"] = json!(up);
+        }
+    }
+}
+
+/// Says what can be used in the rows of controls whose own texts do not. Runs on rows that are masked already, so a name
+/// made of the words of the page has only words that are delivered. A text from an attribute is delivered by nothing else:
+/// when one of them can be a part of a secret, none is used, since a single one missing would tell which.
+pub(super) fn add_names(
+    observation: &mut Value,
+    raw: &Value,
+    secrets: &DynamicSecrets,
+    limits: &ObserveLimits,
+) {
+    let redactor = DynamicSecretRedactor::strict(secrets);
+    let items = raw["elements"].as_array().into_iter().flatten();
+    let better = items.filter(|e| e["better"].is_object());
+    let better: HashMap<u64, &Value> = better
+        .filter_map(|e| Some((e["backendNodeId"].as_u64()?, &e["better"])))
+        .collect();
+    let values = secrets.secret_values();
+    let mut given = better
+        .values()
+        .filter_map(|better| better["given"].as_str());
+    let is_risky = given.any(|text| values.iter().any(|secret| can_be_part(text, secret)));
+    let Some(elements) = observation["elements"].as_array_mut() else {
+        return;
+    };
+    let texts = elements.iter().flat_map(|e| [&e["text"], &e["name"]]);
+    let delivered: HashSet<String> = texts
+        .filter_map(|text| text.as_str().map(one_spaced))
+        .collect();
+    for element in elements {
+        let id = element["backendNodeId"].as_u64();
+        let Some(better) = id.and_then(|id| better.get(&id)) else {
+            continue;
+        };
+        if element["omitted"].is_string() {
+            continue;
+        }
+        if let Some(role) = better["role"].as_str().filter(|role| ROLES.contains(role)) {
+            element["role"] = json!(role);
+        }
+        if let Some(field) = better["field"].as_object() {
+            let kind =
+                json!({"kind": field_kind(&field["kind"]), "filled": field["filled"] == true});
+            element["field"] = kind;
+            if let Some(checked) = field.get("checked").and_then(Value::as_bool) {
+                element["field"]["checked"] = json!(checked);
+            }
+            let states = element["states"].as_array().cloned().unwrap_or_default();
+            let more = better["states"].as_array().cloned().unwrap_or_default();
+            let more = more
+                .into_iter()
+                .filter(|state| state == "checked" || state == "disabled");
+            let states: Vec<Value> = more.chain(states).collect();
+            if !states.is_empty() {
+                element["states"] = json!(states);
+            }
+        }
+        let words = better["words"].as_array();
+        let words: Option<Vec<&str>> =
+            words.and_then(|all| all.iter().map(Value::as_str).collect());
+        let is_known =
+            |word: &&str| word.trim().is_empty() || delivered.contains(&one_spaced(word));
+        let name = match words {
+            Some(words) if words.iter().all(is_known) => words.concat(),
+            Some(_) => continue,
+            None if is_risky => continue,
+            None => better["given"].as_str().unwrap_or("").to_owned(),
+        };
+        let name = one_spaced(&name);
+        let (mut room, mut cut) = (limits.max_name_chars, false);
+        if !name.is_empty() && clean(&name, redactor.as_ref(), false) == name {
+            element["name"] = json!(clamp(name, limits.max_name_chars, &mut room, &mut cut));
+            if element["text"] == element["name"]
+                && let Some(element) = element.as_object_mut()
+            {
+                element.remove("text");
+            }
+        }
+    }
 }

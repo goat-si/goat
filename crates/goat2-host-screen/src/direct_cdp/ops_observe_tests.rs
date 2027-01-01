@@ -448,7 +448,7 @@ async fn a_page_has_these_rows() {
 <label>Upload<input type=file hidden></label><label for=c><b>Accept</b></label><input type=checkbox id=c style=display:none>
 <label>Two <input type=checkbox hidden><button>In</button></label><div contenteditable role=generic aria-label=Msg>Draft</div>
 <input type=submit value=Send><input type=submit><input type=reset><input type=image alt=Go src=x>"##,
-        "heading Card pointer|paragraph Text pointer|generic in pointer|option One|menuitemcheckbox Mark|img Chart|button Close|generic Tip|button Upload file|checkbox Accept checkbox|generic Two|button In|textbox Msg contenteditable|button Send|button Submit|button Reset|button Go pointer",
+        "heading Card pointer|paragraph Text pointer|generic in pointer|option One|menuitemcheckbox Mark|img Chart|generic Chart offscreen|button Close|img Close|generic Tip|button Upload file|checkbox Accept checkbox|generic Accept|generic Two|button In|textbox Msg contenteditable|button Send|button Submit|button Reset|button Go other pointer",
         r#"<button>Save<style>.x{color:red}</style><script>var y = 1</script><template>tpl</template><span style="display:none">gone</span><span style="visibility:hidden">unseen<i style="visibility:visible"> now</i></span><span hidden>attr</span></button>
 <h2>Plan <select><option>Free</option><option>Pro</option></select><span contenteditable>typed</span></h2><label>Amount<select><option>EUR</option></select></label>
 <p id=hint style="display:none">Hidden hint<script>1</script></p><a href=/a aria-labelledby=hint>x</a>
@@ -498,7 +498,7 @@ async fn names_never_give_away_what_rows_hide() {
         <div role=tab><i>x</i><h4>zebra</h4></div><h4>fish</h4>|<h3>zebra</h3><label><input type=file hidden></label><p>fish|\
         <i aria-label=zebra tabindex=0></i><input type=reset><p role=option><i>fish</i> <i>x</i>|\
         <b>zebra</b><p role=switch aria-label=Dark></p><b>fish</b>|<b>zebra</b><label><input type=checkbox hidden aria-label=Keep></label><b>fish</b>|\
-        <label>zebra <b>fish</b><input type=checkbox hidden></label>|<p role=option><i>copy</i><x-z></x-z></p><b>fish</b><script>document.querySelector('x-z').attachShadow({mode: 'open'}).innerHTML = 'zebra'</script>|\
+        <label>zebra <b>fish</b><input type=checkbox hidden></label>|<input type=password value=zq7wvk><p role=option><i>copy</i><x-z></x-z></p><b>wvk</b><script>document.querySelector('x-z').attachShadow({mode: 'open'}).innerHTML = 'zq7'</script>|\
         <input type=password value=zq7wvk><input type=button value=zq7><svg><title>x</title></svg><b>wvk</b>|<label>zebra<input type=checkbox hidden aria-label='Keep me signed in'></label><b>fish</b>|\
         <svg aria-label=Logo><title>zebra</title></svg><b>fish</b>|<b id=z>zebra</b><b>fish</b><button aria-labelledby=z></button>|\
         <svg style=-webkit-text-security:disc><title>zq7title</title></svg>|<input type=password value=zq7><p role=option>Code<b>zq7.</b></p><label>CVV<b>zq7:</b><input type=checkbox hidden></label><p role=tab><b>pin zq7</b><b>copy</b>|\
@@ -515,14 +515,16 @@ async fn names_never_give_away_what_rows_hide() {
         let Some(seen) = seen(body).await else { return };
         assert_absent(&seen, "zebra|fish|\"bra|\"sh\"|zq7|zq 7|Goz|Gok");
     }
-    // Digits far apart are no code. Hiding just those of the code would tell it.
+    // Digits far apart are no code. Which of them it has is not told by what is hidden or has no name either.
     let body = "<input type=password value=1590><input type=password value=0715><form>Find <input name=matches></form><select id=d></select><script>\
         for (let i = 1; i < 32; i++) { d.add(new Option(('0' + i).slice(-2))); document.body.insertAdjacentHTML('beforeend', '<button>' + i + '</button><p role=option>' + i + '</p><a href=/x>' + i + '</a><input type=button value=' + i + '>') }\
         for (let i = 0; i < 60; i++) document.cookie = 'session' + i + '=eyJ' + i + 'e1'.repeat(150); document.body.append(...Array.from({length: 1500}, () => Object.assign(document.createElement('p'), {textContent: 'The tree '.repeat(6)})))</script>";
     let Some(seen) = seen(body).await else { return };
-    assert_absent(&seen, "moreOptions");
-    // Of the numbers that only a name says, all are hidden or none.
-    assert_eq!(seen.to_string().matches("REDACTED").count(), 31);
+    assert_absent(&seen, "moreOptions|REDACTED");
+    let nameless = elements(&seen)
+        .iter()
+        .filter(|e| e["role"] == "button" && e["name"].is_null());
+    assert_eq!(nameless.count(), 31);
 }
 
 /// Where not everything fits, what can be used in view comes first. The rows keep the order of the page.
