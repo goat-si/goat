@@ -47,6 +47,7 @@
   "providers.aside.goatTools.keyEndsSoon": "Срок ключа, с которым Aside входит в этот GOAT, скоро закончится. Создайте новый и укажите его в записи GOAT в Aside. До этого действует старый.",
   "providers.aside.goatTools.keyInUse": "Aside использовал ключ этого аккаунта для этого GOAT. Если у агента всё ещё нет инструментов GOAT, запись может быть в другом аккаунте Aside.",
   "providers.aside.goatTools.keyNoAccount": "Ключ без аккаунта Aside",
+  "providers.aside.goatTools.keyOldToken": "Ключ из прежней настройки с API-токеном ({provider})",
   "providers.aside.goatTools.keyOther": "Ключ для аккаунта Aside {account}",
   "providers.aside.goatTools.keyRefused": "Ключ, который Aside использовал для этого GOAT, больше не действует. Если он всё ещё указан в записи GOAT в Aside, создайте новый и укажите его там.",
   "providers.aside.goatTools.keyUnused": "Создан {made}, ещё не использован",

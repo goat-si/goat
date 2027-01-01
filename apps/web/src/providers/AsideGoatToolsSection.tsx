@@ -127,6 +127,13 @@ export function AsideKeyRows({ instanceId, config }: { readonly instanceId: stri
   const { keys, key } = useAsideGoatTools(instanceId, useAsideMachineId(), [...config].sort().join(","));
   const [hasFailed, setHasFailed] = useState(false);
   const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(uiTimeLocale(), { dateStyle: "medium" }) : "");
+  const label = (account: string | null, isOwn: boolean) => {
+    if (isOwn) return tr("providers.aside.goatTools.key");
+    if (!account) return tr("providers.aside.goatTools.keyNoAccount");
+    // The host names the provider where an API token hides the account.
+    const provider = account.startsWith("provider:") ? account.slice("provider:".length) : null;
+    return provider ? tr("providers.aside.goatTools.keyOldToken", { provider }) : tr("providers.aside.goatTools.keyOther", { account });
+  };
   const revoke = async (id: string) => {
     const isSure = await confirmDialog(tr("providers.aside.goatTools.revokeConfirm"), { variant: "destructive", initialFocus: "cancel" });
     if (!isSure) return;
@@ -138,7 +145,7 @@ export function AsideKeyRows({ instanceId, config }: { readonly instanceId: stri
   return (
     <>
       {keys.map(({ id, account, isOwn, createdAt, expiresAt, lastUsedAt }) => (
-        <Row key={id} label={isOwn ? tr("providers.aside.goatTools.key") : tr(account ? "providers.aside.goatTools.keyOther" : "providers.aside.goatTools.keyNoAccount", { account: account ?? "" })} actions={<Button danger onClick={() => void revoke(id)}>{tr("providers.aside.folderGrants.revoke")}</Button>}>
+        <Row key={id} label={label(account, isOwn)} actions={<Button danger onClick={() => void revoke(id)}>{tr("providers.aside.folderGrants.revoke")}</Button>}>
           <span style={text(12, MUTED)}>
             {tr(lastUsedAt ? "providers.aside.goatTools.keyUsed" : "providers.aside.goatTools.keyUnused", { made: day(createdAt), used: day(lastUsedAt), ends: day(expiresAt) })}
           </span>

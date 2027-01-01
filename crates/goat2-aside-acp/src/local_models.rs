@@ -684,16 +684,13 @@ pub(crate) fn never_opened(config: &AsideAcpConfig) -> bool {
 
 /// The account the Aside app of this machine shows, when the settings name none.
 pub(crate) fn app_account(config: &AsideAcpConfig) -> Option<String> {
-    let home = home_in_use(config).filter(|_| config.account.is_none())?;
+    let home = home_in_use(config).filter(|_| config.account_selector().is_none())?;
     account_folder(home, None)
 }
 
 /// The name of the account's folder below <home>/u.
 pub(crate) fn account_folder(home: &Path, selector: Option<&str>) -> Option<String> {
-    let selected = selector
-        .map(str::trim)
-        .filter(|account| !account.is_empty() && *account != "default");
-    let id = match selected {
+    let id = match goat2_engine_api::aside_skills::named_account(selector) {
         Some(account) => goat2_engine_api::aside_skills::selected_account_id(account)?,
         None => read_metadata::<AccountsFile>(home, &["accounts.json"])
             .and_then(|file| file.current_account_id)
