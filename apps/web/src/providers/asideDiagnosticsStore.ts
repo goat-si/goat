@@ -156,10 +156,10 @@ function demoDiagnosticsFor(instanceId: string): AsideDiagnosticsReport {
   };
 }
 
-function buildDiagnosticsUrl(base: string, instanceId: string, remoteMachineId: string | null): string {
+function buildAsideUrl(base: string, path: "diagnostics" | "goat-tools", instanceId: string, remoteMachineId: string | null): string {
   const params = new URLSearchParams({ instanceId });
   if (remoteMachineId) params.set("machine", remoteMachineId);
-  return `${base}/api/providers/aside/diagnostics?${params.toString()}`;
+  return `${base}/api/providers/aside/${path}?${params.toString()}`;
 }
 
 function buildRevokeUrl(base: string, remoteMachineId: string | null): string {
@@ -254,7 +254,7 @@ export async function refreshAsideDiagnostics(
 
   try {
     const res = await endpoint.fetchFn(
-      buildDiagnosticsUrl(endpoint.base, instanceId, remoteMachineId),
+      buildAsideUrl(endpoint.base, "diagnostics", instanceId, remoteMachineId),
       {
         method: "GET",
         headers: buildAuthHeaders(endpoint.token, false),
@@ -402,4 +402,39 @@ export function useAsideDiagnostics(
   const getSnapshot = enabled ? store.getStableSnapshot(key) : noopSnapshot;
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, noopSnapshot);
   return { key, snapshot };
+}
+
+/** Whether Aside has this GOAT's MCP server. "state" is null while GOAT does not know. */
+export interface AsideGoatTools {
+  readonly state: "connected" | "missing" | "off" | "no_tools" | "other_goat" | "wrong_address" | null;
+  readonly address: string | null;
+  /** Makes a key for this GOAT on its own computer. */
+  readonly keyCommand: string | null;
+}
+
+const goatToolsStore = createScopedStore<AsideGoatTools, undefined>({ initialSnapshot: { state: null, address: null, keyCommand: null } });
+
+export function useAsideGoatTools(instanceId: string, remoteMachineId: string | null, configSignature: string): AsideGoatTools {
+  const key = asideDiagnosticsKey(instanceId, remoteMachineId, configSignature);
+  const subscribe = goatToolsStore.getStableSubscribe(key, undefined, (entry) => {
+    const load = async () => {
+      const endpoint = resolveEndpoint();
+      if (!endpoint || isDemoAsideScene()) return;
+      entry.controller?.abort();
+      const { signal } = (entry.controller = new AbortController());
+      try {
+        const res = await endpoint.fetchFn(buildAsideUrl(endpoint.base, "goat-tools", instanceId, remoteMachineId), {
+          headers: buildAuthHeaders(endpoint.token, false),
+          signal,
+        });
+        const found = res.ok ? ((await res.json()) as Partial<AsideGoatTools>) : {};
+        if (!signal.aborted) goatToolsStore.emit(entry, { state: found.state ?? null, address: found.address ?? null, keyCommand: found.keyCommand ?? null });
+      } catch {
+        // Not known, which shows nothing. A host without the route answers so too.
+      }
+    };
+    void load();
+    return subscribeDesktopHostEndpoint(() => void load());
+  });
+  return useSyncExternalStore(subscribe, goatToolsStore.getStableSnapshot(key), goatToolsStore.noopSnapshot);
 }

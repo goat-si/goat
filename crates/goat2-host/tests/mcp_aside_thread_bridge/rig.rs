@@ -124,6 +124,8 @@ impl Rig {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/mcp", listener.local_addr().unwrap());
         host.set_mcp_url(url.clone());
+        // Agents get another address than the programs outside GOAT, and Aside is one of those.
+        host.set_agent_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
         host.sandbox_probe().wait_settled().await; // Windows lists goat_run only after it.
         let app = goat2_host::mcp::router(Arc::new(McpSurface(host.clone())))

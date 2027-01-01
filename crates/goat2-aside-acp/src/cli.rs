@@ -337,6 +337,14 @@ pub(crate) async fn list_skills(cfg: &AsideAcpConfig) -> Result<Value, AsideErro
         .map_err(|_| AsideError::internal("aside skills list did not answer with JSON"))
 }
 
+/// Runs a script that only reads in Aside's REPL.
+pub(crate) async fn run_repl(cfg: &AsideAcpConfig, code: &str) -> Result<String, AsideError> {
+    let mut args = vec!["repl".to_owned()];
+    push_common_scope_flags(cfg, &mut args);
+    args.extend(["--".to_owned(), code.to_owned()]);
+    run_query(cfg, &args, DISCOVERY_TIMEOUT_SECS).await
+}
+
 async fn run_discovery_json(cfg: &AsideAcpConfig, args: &[String]) -> Result<Value, AsideError> {
     crate::status::app_open(cfg).await?;
     let mut cmd = build_aside_command(cfg, None)?;

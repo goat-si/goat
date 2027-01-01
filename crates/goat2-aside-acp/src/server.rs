@@ -42,6 +42,8 @@ pub(crate) struct LiveSession {
     pub(crate) committed_selection: Option<SessionSelection>,
     /// An update of the options or folders went out and was not confirmed, so Aside may have either.
     pub(crate) options_unconfirmed: bool,
+    /// The person read in this thread that its agent has no GOAT tools.
+    pub(crate) told_goat_tools: bool,
     /// The effort the session had when Ultrabrowse was switched on.
     pub(crate) effort_before_proactive: Option<String>,
     pub(crate) transport: TransportMode,
@@ -79,6 +81,8 @@ pub(crate) struct ServerContext {
     pub(crate) next_outbound_id: AtomicU64,
     pub(crate) writer_tx: mpsc::UnboundedSender<Value>,
     pub(crate) open_prompts: OpenPrompts,
+    /// When Aside was last seen with GOAT's tools.
+    pub(crate) goat_tools_found: Mutex<Option<std::time::Instant>>,
     /// Until when nobody asks for the size of a context, after a question took too long.
     pub(crate) context_pause: std::sync::Mutex<Option<tokio::time::Instant>>,
 }
@@ -98,6 +102,7 @@ impl ServerContext {
             next_outbound_id: AtomicU64::new(1),
             writer_tx,
             open_prompts: OpenPrompts::default(),
+            goat_tools_found: Mutex::default(),
             context_pause: std::sync::Mutex::default(),
         }
     }
@@ -245,6 +250,7 @@ impl ServerContext {
             mode: sess.selection.mode.clone(),
             committed_selection: sess.committed_selection.clone(),
             options_unconfirmed: sess.options_unconfirmed,
+            told_goat_tools: sess.told_goat_tools,
             effort_before_proactive: sess.effort_before_proactive.clone(),
             recent_summary: sess.recent_summary.clone(),
         };
@@ -694,6 +700,7 @@ async fn handle_session_new(ctx: &Arc<ServerContext>, id: Option<Value>, params:
         selection: selection.clone(),
         committed_selection: None,
         options_unconfirmed: false,
+        told_goat_tools: false,
         effort_before_proactive: None,
         transport,
         remote_host_id: host_id,
@@ -819,6 +826,7 @@ async fn handle_session_resume(ctx: &Arc<ServerContext>, id: Option<Value>, para
                 selection: sel,
                 committed_selection: committed,
                 options_unconfirmed: rec.options_unconfirmed,
+                told_goat_tools: rec.told_goat_tools,
                 effort_before_proactive: rec.effort_before_proactive,
                 transport: bound_transport,
                 remote_host_id: rec.remote_host_id,

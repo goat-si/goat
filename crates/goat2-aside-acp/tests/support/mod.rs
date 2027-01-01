@@ -21,6 +21,7 @@ pub fn cli_config(dir: &Path, aside_bin: PathBuf) -> AsideAcpConfig {
         models_config_path: dir.join("missing-models.toml"),
         aside_home: None,
         local_app: None,
+        goat_mcp_url: None,
     }
 }
 

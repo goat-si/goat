@@ -37,6 +37,10 @@ async fn asides_tool_list_does_not_depend_on_a_running_turn() {
         assert!(required.is_none_or(|names| !names.contains(&json!("goatTurn"))));
     }
     let one = rig.start("aside", "one").await;
+    // The thread and Settings look for the same address in Aside.
+    let looked_for = Some(rig.url.clone());
+    assert_eq!(rig.aside.host_mcp_url(&one), looked_for);
+    assert_eq!(goat2_host::api::WsHost::mcp_url(&rig.host), looked_for);
     assert_eq!(rig.tools(&token, Some(&session)).await, idle, "one runs");
     let _two = rig.start("aside", "two").await;
     assert_eq!(rig.tools(&token, Some(&session)).await, idle, "two run");

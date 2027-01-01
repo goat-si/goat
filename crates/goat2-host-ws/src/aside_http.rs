@@ -11,7 +11,7 @@
 //!   `X-Content-Type-Options: nosniff`, and Origin-matched CORS headers.
 //! - Never returns `apiToken`, raw emails, userIds, or unredacted profile paths.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -24,6 +24,8 @@ use axum::routing::{get, post};
 use goat2_aside_acp::config::{AsideAcpConfig, DEFAULT_ASIDE_API_URL};
 use goat2_aside_acp::errors::AsideError;
 use goat2_aside_acp::ext::{self, RevokeFolderGrantRequest};
+use goat2_aside_acp::goat_tools;
+use goat2_engine_api::verbatim::simplify_verbatim;
 use goat2_host_engines::providers::aside_config::{
     AsideConfigError, ResolvedAsideInstance, resolve_aside_instance,
 };
@@ -33,8 +35,8 @@ use serde_json::json;
 use crate::account_http::json_response;
 use crate::api::WsHost;
 use crate::http_common::{
-    ErrorEnvelope, HttpAnswer, HttpSurfaceGuard, Outdated, PeerBody, PeerPolicy, check_bearer_auth,
-    error_json, finish_no_store, preflight, read_bounded, relay_peer_json,
+    ErrorEnvelope, HttpAnswer, HttpSurfaceGuard, Outdated, PeerBody, PeerPolicy, Refused,
+    check_bearer_auth, error_json, finish_no_store, preflight, read_bounded, relay_peer_json,
 };
 use crate::http_guard::HttpGuard;
 use crate::peer_http_proxy::{PeerHttpRequest, extract_remote_machine};
@@ -45,6 +47,7 @@ const PEER_PROXY_TIMEOUT: Duration = Duration::from_secs(20);
 const LOCAL_REVOKE_BUDGET: Duration = Duration::from_secs(15);
 
 const PATH_DIAGNOSTICS: &str = "/api/providers/aside/diagnostics";
+const PATH_GOAT_TOOLS: &str = "/api/providers/aside/goat-tools";
 const PATH_REVOKE_GRANT: &str = "/api/providers/aside/folder-grants/revoke";
 
 static REVOKE_LOCK: LazyLock<tokio::sync::Mutex<()>> =
@@ -114,6 +117,7 @@ fn build_router(state: AsideHttpState) -> Router {
             PATH_DIAGNOSTICS,
             get(get_diagnostics).options(preflight_get),
         )
+        .route(PATH_GOAT_TOOLS, get(get_goat_tools).options(preflight_get))
         .route(
             PATH_REVOKE_GRANT,
             post(post_revoke_grant).options(preflight_post),
@@ -257,34 +261,95 @@ fn map_aside_err(err: &AsideError) -> (StatusCode, &'static str) {
     }
 }
 
-async fn get_diagnostics(
-    State(state): State<AsideHttpState>,
-    RawQuery(raw_query): RawQuery,
-    headers: HeaderMap,
-) -> HttpAnswer {
-    check_bearer_auth(&state, &headers)?;
+/// The settings of the Aside account a GET names, or the answer when another machine or an error gives it.
+async fn aside_config(
+    state: &AsideHttpState,
+    headers: &HeaderMap,
+    raw_query: Option<&str>,
+    path: &'static str,
+) -> Result<(String, AsideAcpConfig), Refused> {
+    check_bearer_auth(state, headers)?;
     let request = PeerHttpRequest {
         method: "GET",
-        path_and_query: PATH_DIAGNOSTICS,
+        path_and_query: path,
         content_type: None,
         body: &[],
         max_response_bytes: MAX_RESPONSE_BYTES,
         timeout: PEER_PROXY_TIMEOUT,
     };
-    if let Some(answer) = relayed(&state, &headers, raw_query.as_deref(), request).await? {
-        return Ok(answer);
+    if let Some(answer) = relayed(state, headers, raw_query, request).await? {
+        return Err(answer.into());
     }
 
-    let instance_id = query_instance_id(raw_query.as_deref());
+    let instance_id = query_instance_id(raw_query);
     let resolved = match resolve_aside_instance(&state.data_dir, &instance_id) {
         Ok(r) => r,
         Err(err) => {
             let (status, code, msg) = map_config_err(err);
-            return Ok(error_json(&state, &headers, status, code, &msg));
+            return Err(error_json(state, headers, status, code, &msg).into());
         }
     };
-    let cfg = to_aside_config(&resolved);
+    let mut cfg = to_aside_config(&resolved);
+    cfg.goat_mcp_url = state.host.mcp_url();
+    Ok((instance_id, cfg))
+}
+
+async fn get_diagnostics(
+    State(state): State<AsideHttpState>,
+    RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
+) -> HttpAnswer {
+    let named = aside_config(&state, &headers, raw_query.as_deref(), PATH_DIAGNOSTICS).await;
+    let (instance_id, cfg) = named?;
     let report = ext::collect_diagnostics(&cfg).await;
+    Ok(finish_no_store(
+        &state,
+        &headers,
+        json_response(
+            StatusCode::OK,
+            json!({ "instanceId": instance_id, "diagnostics": report }),
+        ),
+    ))
+}
+
+/// What a person runs on this computer to make a key for this GOAT, in PowerShell on Windows and in any shell elsewhere.
+fn key_command(program: &Path, data_dir: &Path, windows: bool) -> String {
+    let quoted = |path: &Path| {
+        let mut path = path.to_string_lossy().into_owned();
+        if windows {
+            path = simplify_verbatim(&path).unwrap_or(path);
+            // PowerShell takes the curly ones for quotes too.
+            for quote in ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'] {
+                path = path.replace(quote, &format!("{quote}{quote}"));
+            }
+        } else {
+            path = path.replace('\'', r"'\''");
+        }
+        format!("'{path}'")
+    };
+    let (run, program, data_dir) = (
+        if windows { "& " } else { "" },
+        quoted(program),
+        quoted(data_dir),
+    );
+    format!(
+        "{run}{program} auth client create --label Aside --mode full-access --data-dir {data_dir}"
+    )
+}
+
+async fn get_goat_tools(
+    State(state): State<AsideHttpState>,
+    RawQuery(raw_query): RawQuery,
+    headers: HeaderMap,
+) -> HttpAnswer {
+    let named = aside_config(&state, &headers, raw_query.as_deref(), PATH_GOAT_TOOLS).await;
+    let (instance_id, cfg) = named?;
+    let found = goat_tools::check(&cfg).await;
+    // Another GOAT on this computer may own the goat2 of the PATH.
+    let program = goat2_engine_api::process::current_exe_dir()
+        .map(|dir| dir.join(format!("goat2{}", std::env::consts::EXE_SUFFIX)))
+        .filter(|program| program.is_file())
+        .unwrap_or_else(|| "goat2".into());
     Ok(finish_no_store(
         &state,
         &headers,
@@ -292,7 +357,9 @@ async fn get_diagnostics(
             StatusCode::OK,
             json!({
                 "instanceId": instance_id,
-                "diagnostics": report
+                "state": found,
+                "address": cfg.goat_mcp_url,
+                "keyCommand": key_command(&program, &state.data_dir, cfg!(windows)),
             }),
         ),
     ))

@@ -38,6 +38,8 @@ pub struct AsideAcpConfig {
     pub aside_home: Option<PathBuf>,
     /// Where the Aside app of this machine listens. None where there is no such app (Linux).
     pub local_app: Option<String>,
+    /// The address of the GOAT MCP server that started this bridge.
+    pub goat_mcp_url: Option<String>,
 }
 
 impl fmt::Debug for AsideAcpConfig {
@@ -124,6 +126,7 @@ impl AsideAcpConfig {
             models_config_path: "unused".into(),
             aside_home: None,
             local_app: None,
+            goat_mcp_url: None,
         }
     }
 
@@ -164,6 +167,7 @@ impl AsideAcpConfig {
             models_config_path,
             aside_home,
             local_app: cfg!(any(windows, target_os = "macos")).then(|| LOCAL_ASIDE_APP.to_owned()),
+            goat_mcp_url: env_non_empty(goat2_engine_api::HOST_MCP_URL_ENV),
         }
     }
 

@@ -2,8 +2,8 @@
 import "../i18n/groups/providers.ts";
 import { useId, useState, type ReactNode } from "react";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
-import { AsideDiagnosticsPanel } from "./AsideDiagnosticsPanel.tsx";
-import { invalidateAsideDiagnostics } from "./asideDiagnosticsStore.ts";
+import { AsideDiagnosticsPanel, useAsideMachineId } from "./AsideDiagnosticsPanel.tsx";
+import { invalidateAsideDiagnostics, useAsideGoatTools } from "./asideDiagnosticsStore.ts";
 import { Button, ErrorLine, FAINT, Row, Toggle, text } from "./ui.tsx";
 
 const MIN_ASIDE_API_TOKEN_LENGTH = 6;
@@ -54,6 +54,7 @@ export function AsideDetailsFields({ instanceId, config, sharesActiveThread, bus
     setOverrides({ asideAccount: "", asideProfile: "", asideHost: "" });
   }
 
+  const goatTools = useAsideGoatTools(instanceId, useAsideMachineId(), [...config].sort().join(","));
   const tokenErrorId = useId();
   const urlErrorId = useId();
   const hasToken = config.includes("apiToken");
@@ -178,6 +179,12 @@ export function AsideDetailsFields({ instanceId, config, sharesActiveThread, bus
           </Row>
         );
       })}
+
+      {goatTools.state === "connected" ? (
+        <Row label={tr("providers.aside.goatTools")}>
+          <span style={text(12, FAINT)}>{tr("providers.aside.goatTools.connected")}</span>
+        </Row>
+      ) : null}
 
       <Row
         label={tr("providers.aside.shareThread")}

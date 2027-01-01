@@ -8,6 +8,7 @@ vi.mock("../surfaces.ts", () => ({
 }));
 import { AccountSection } from "./AccountSection.tsx";
 import { AsideDetailsFields } from "./AsideDetailsFields.tsx";
+import { AsideGoatToolsSection } from "./AsideGoatToolsSection.tsx";
 import { ProvidersProvider } from "./context.tsx";
 import type { HostProviderPort } from "./hostProviderPort.ts";
 import { ModelPickerSetup } from "./ModelPickerSetup.tsx";
@@ -292,63 +293,61 @@ describe("Aside setup guidance surfaces", () => {
   });
 });
 
+const reply = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+/** Diagnostics with a token and nothing found, except for what a test names. */
+const report = (found: object = {}, config: object = {}) => reply({
+  diagnostics: {
+    config: {
+      apiUrl: "https://api.aside.com", customApiUrl: false, hasApiToken: true,
+      accountSelectorActive: false, onThisMachine: false, preferredTransport: "remote_control", ...config,
+    },
+    accounts: [], hosts: [], profiles: [], folderGrants: [], remoteHostId: "host-1", grantsAvailable: true, ...found,
+  },
+});
+
+/** A host that answers for Aside. */
+function serveAside(
+  diagnostics: (init?: RequestInit) => Response | Promise<Response>,
+  goatTools: object = { state: null },
+  revoke: (path: string) => void = () => {},
+) {
+  (window as { goat2Host?: { wsUrl: string; token: string } }).goat2Host = { wsUrl: "ws://127.0.0.1:4242/ws", token: "ui-test-tok" };
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.includes("/api/providers/aside/goat-tools")) return reply(goatTools);
+    if (url.includes("/api/providers/aside/diagnostics")) return diagnostics(init);
+    if (!url.includes("/api/providers/aside/folder-grants/revoke") || init?.method !== "POST") return reply({}, 404);
+    const { path } = JSON.parse(String(init.body ?? "{}")) as { path: string };
+    revoke(path);
+    return reply({ hostId: "host-1", path, revoked: true });
+  });
+}
+
 describe("Aside diagnostics & folder grants panel", () => {
   it("loads non-secret diagnostics, discovered selectors, and folder grants on expand, and revokes after confirmation", async () => {
-    (window as { goat2Host?: { wsUrl: string; token: string } }).goat2Host = {
-      wsUrl: "ws://127.0.0.1:4242/ws",
-      token: "ui-test-tok",
-    };
     let grants = [
       { path: "/Users/dev/goat2", grantId: "grant-1", scope: "read-write" },
       { path: "/Users/dev/docs", grantId: "grant-2", scope: "read-only" },
     ];
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.includes("/api/providers/aside/diagnostics")) {
-        return new Response(
-          JSON.stringify({
-            instanceId: "aside-diag",
-            diagnostics: {
-              config: {
-                apiUrl: "https://api.aside.example",
-                customApiUrl: true,
-                hasApiToken: true,
-                account: "u0",
-                accountSelectorActive: false,
-                profile: "prof-a",
-                host: "studio-1",
-                onThisMachine: false,
-                preferredTransport: "remote_control",
-              },
-              accounts: [
-                { selector: "u0", label: "Work", active: true, subscriptionPlan: "Pro", hasSession: true },
-                { selector: "u1", label: "Personal", active: false, subscriptionPlan: "Free", hasSession: false },
-              ],
-              hosts: [
-                { id: "studio-1", label: "Mac Studio", online: true, remoteControlEnabled: true, isDefault: true, isLocal: false },
-                { id: "mini-2", label: "Mac mini", online: false, remoteControlEnabled: true, isDefault: false, isLocal: false },
-              ],
-              profiles: [
-                { profileId: "prof-a", label: "Default", connected: true },
-                { profileId: "prof-b", label: "QA", connected: false },
-              ],
-              folderGrants: grants,
-              remoteHostId: "studio-1",
-              grantsAvailable: true,
-            },
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
-      }
-      if (url.includes("/api/providers/aside/folder-grants/revoke") && init?.method === "POST") {
-        const body = JSON.parse(String(init.body ?? "{}")) as { path?: string };
-        grants = grants.filter((g) => g.path !== body.path);
-        return new Response(JSON.stringify({ hostId: "studio-1", path: body.path, revoked: true }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      return new Response("not found", { status: 404 });
+    const fetchSpy = serveAside(() => report({
+      accounts: [
+        { selector: "u0", label: "Work", active: true, subscriptionPlan: "Pro", hasSession: true },
+        { selector: "u1", label: "Personal", active: false, subscriptionPlan: "Free", hasSession: false },
+      ],
+      hosts: [
+        { id: "studio-1", label: "Mac Studio", online: true, remoteControlEnabled: true, isDefault: true, isLocal: false },
+        { id: "mini-2", label: "Mac mini", online: false, remoteControlEnabled: true, isDefault: false, isLocal: false },
+      ],
+      profiles: [
+        { profileId: "prof-a", label: "Default", connected: true },
+        { profileId: "prof-b", label: "QA", connected: false },
+      ],
+      folderGrants: grants,
+      remoteHostId: "studio-1",
+    }, { apiUrl: "https://api.aside.example", customApiUrl: true, account: "u0", profile: "prof-a", host: "studio-1" }), undefined, (path) => {
+      grants = grants.filter((g) => g.path !== path);
     });
 
     const call = vi.fn().mockResolvedValue(undefined);
@@ -359,7 +358,7 @@ describe("Aside diagnostics & folder grants panel", () => {
 
     // Silent by default: collapsed until opened.
     expect(container.querySelector("[data-aside-diag-api-url]")).toBeNull();
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalledWith(expect.stringContaining("/aside/diagnostics"), expect.anything());
 
     await toggleDiagnostics(container);
 
@@ -428,36 +427,23 @@ describe("Aside diagnostics & folder grants panel", () => {
     expect(container.querySelector('[data-aside-folder-grant="/Users/dev/docs"]')).not.toBeNull();
   });
 
-  it("shows token guidance when Remote Control apiToken is not configured", async () => {
-    (window as { goat2Host?: { wsUrl: string; token: string } }).goat2Host = {
-      wsUrl: "ws://127.0.0.1:4242/ws",
-      token: "ui-test-tok",
-    };
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          instanceId: "aside-cli-only",
-          diagnostics: {
-            config: {
-              apiUrl: "https://api.aside.com",
-              customApiUrl: false,
-              hasApiToken: false,
-              accountSelectorActive: false,
-              onThisMachine: true,
-              preferredTransport: "cli_fallback",
-            },
-            accounts: [],
-            hosts: [],
-            profiles: [],
-            folderGrants: [],
-            grantsAvailable: false,
-          },
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
+  it("shows token guidance without an apiToken, and that Aside lacks GOAT's tools", async () => {
+    serveAside(
+      () => report({ grantsAvailable: false }, { hasApiToken: false, onThisMachine: true, preferredTransport: "cli_fallback" }),
+      { state: "missing", address: "http://127.0.0.1:4242/mcp", keyCommand: "'/A b/goat2' auth client create" },
     );
 
-    const { container } = mountDiagnostics("aside-cli-only", []);
+    const config: string[] = [];
+    const { container } = view.mount(
+      <>
+        <AsideGoatToolsSection instanceId="aside-cli-only" config={config} />
+        {details(vi.fn().mockResolvedValue(undefined), asideEntry({ instanceId: "aside-cli-only", config }))}
+      </>,
+    );
+    await act(async () => {});
+    const goatTools = container.querySelector('section[aria-label="GOAT tools in Aside"]');
+    expect(goatTools?.textContent).toContain("In the MCP settings of Aside, add the address http://127.0.0.1:4242/mcp.For the key");
+    expect(goatTools?.querySelector("code")?.textContent).toBe("'/A b/goat2' auth client create");
 
     await toggleDiagnostics(container);
     expect(container.textContent).toContain("Local CLI");
@@ -467,47 +453,20 @@ describe("Aside diagnostics & folder grants panel", () => {
   });
 
   it("recovers cleanly when closed mid-load and reopened with an AbortSignal-honoring fetch", async () => {
-    (window as { goat2Host?: { wsUrl: string; token: string } }).goat2Host = {
-      wsUrl: "ws://127.0.0.1:4242/ws",
-      token: "ui-test-tok",
-    };
     let attempts = 0;
-    vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+    serveAside((init) => {
       attempts += 1;
       if (attempts === 1) {
         return new Promise<Response>((_resolve, reject) => {
-          init?.signal?.addEventListener("abort", () => {
-            reject(new DOMException("Aborted", "AbortError"));
-          });
+          init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
         });
       }
-      return Promise.resolve(
-        new Response(
-          JSON.stringify({
-            instanceId: "aside-abort",
-            diagnostics: {
-              config: {
-                apiUrl: "https://api.aside.com",
-                customApiUrl: false,
-                hasApiToken: true,
-                accountSelectorActive: false,
-                onThisMachine: true,
-                preferredTransport: "remote_control",
-              },
-              accounts: [],
-              hosts: [],
-              profiles: [],
-              folderGrants: [{ path: "/Users/dev/recovered" }],
-              folderGrantsOmitted: 2,
-              remoteHostId: "host-1",
-              grantsAvailable: true,
-              discoveryErrors: [{ scope: "profiles", kind: "signed_out", message: "Aside CLI is signed out." }],
-            },
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      );
-    });
+      return report({
+        folderGrants: [{ path: "/Users/dev/recovered" }],
+        folderGrantsOmitted: 2,
+        discoveryErrors: [{ scope: "profiles", kind: "signed_out", message: "Aside CLI is signed out." }],
+      }, { onThisMachine: true });
+    }, { state: "connected" });
 
     const { container } = mountDiagnostics("aside-abort");
 
@@ -516,57 +475,19 @@ describe("Aside diagnostics & folder grants panel", () => {
     await toggleDiagnostics(container);
     await toggleDiagnostics(container);
     expect(attempts).toBe(2);
+    expect(rowByLabel(container, "GOAT tools in Aside").textContent).toContain("GOAT's tools are listed");
     expect(container.querySelector('[data-aside-folder-grant="/Users/dev/recovered"]')).not.toBeNull();
     expect(container.querySelector("[data-aside-folder-grants-omitted]")?.textContent).toContain("2");
     expect(container.querySelector("[data-aside-discovery-errors]")?.textContent).toContain("profiles");
   });
 
   it("clears revoking state and removes grant even if post-revoke refresh fails with 504", async () => {
-    (window as { goat2Host?: { wsUrl: string; token: string } }).goat2Host = {
-      wsUrl: "ws://127.0.0.1:4242/ws",
-      token: "ui-test-tok",
-    };
     let diagCalls = 0;
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.includes("/api/providers/aside/diagnostics")) {
-        diagCalls += 1;
-        if (diagCalls === 1) {
-          return new Response(
-            JSON.stringify({
-              instanceId: "aside-504",
-              diagnostics: {
-                config: {
-                  apiUrl: "https://api.aside.com",
-                  customApiUrl: false,
-                  hasApiToken: true,
-                  accountSelectorActive: false,
-                  onThisMachine: false,
-                  preferredTransport: "remote_control",
-                },
-                accounts: [],
-                hosts: [],
-                profiles: [],
-                folderGrants: [{ path: "/Users/dev/a" }, { path: "/Users/dev/b" }],
-                remoteHostId: "host-1",
-                grantsAvailable: true,
-              },
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } },
-          );
-        }
-        return new Response(JSON.stringify({ error: { message: "Gateway timeout" } }), {
-          status: 504,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      if (url.includes("/api/providers/aside/folder-grants/revoke") && init?.method === "POST") {
-        return new Response(JSON.stringify({ hostId: "host-1", path: "/Users/dev/a", revoked: true }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      return new Response("not found", { status: 404 });
+    serveAside(() => {
+      diagCalls += 1;
+      return diagCalls === 1
+        ? report({ folderGrants: [{ path: "/Users/dev/a" }, { path: "/Users/dev/b" }] })
+        : reply({ error: { message: "Gateway timeout" } }, 504);
     });
 
     const { container } = mountDiagnostics("aside-504");
@@ -590,35 +511,7 @@ describe("Aside diagnostics & folder grants panel", () => {
   });
 
   it("shows omitted grants notice instead of 'No granted folders.' when all grants were omitted", async () => {
-    (window as { goat2Host?: { wsUrl: string; token: string } }).goat2Host = {
-      wsUrl: "ws://127.0.0.1:4242/ws",
-      token: "ui-test-tok",
-    };
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          instanceId: "aside-omitted-only",
-          diagnostics: {
-            config: {
-              apiUrl: "https://api.aside.com",
-              customApiUrl: false,
-              hasApiToken: true,
-              accountSelectorActive: false,
-              onThisMachine: false,
-              preferredTransport: "remote_control",
-            },
-            accounts: [],
-            hosts: [],
-            profiles: [],
-            folderGrants: [],
-            folderGrantsOmitted: 3,
-            remoteHostId: "host-1",
-            grantsAvailable: true,
-          },
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
-    );
+    serveAside(() => report({ folderGrantsOmitted: 3 }));
 
     const { container } = mountDiagnostics("aside-omitted-only");
 

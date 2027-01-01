@@ -233,6 +233,8 @@ struct Shared {
     active_turn: HashMap<ThreadId, String>,
     /// The newest [EngineSession::set_goat_turn](crate::engine::EngineSession::set_goat_turn) of each thread.
     goat_turns: HashMap<ThreadId, String>,
+    /// [HOST_MCP_URL_ENV](goat2_engine_api::HOST_MCP_URL_ENV) of each thread's session.
+    host_mcp_urls: HashMap<ThreadId, String>,
     persistent_turn: HashMap<ThreadId, String>,
     rss: HashMap<ThreadId, u64>,
     pgids: HashMap<ThreadId, i32>,

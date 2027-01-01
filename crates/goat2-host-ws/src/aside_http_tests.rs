@@ -95,6 +95,15 @@ esac
     path
 }
 
+fn request(method: &str, uri: &str, signed_in: bool, body: &'static str) -> Request<Body> {
+    let mut request = Request::builder().method(method).uri(uri);
+    if signed_in {
+        request = request.header("authorization", "Bearer ui-tok");
+    }
+    let request = request.header("content-type", "application/json");
+    request.body(Body::from(body)).expect("req")
+}
+
 async fn call_app(app: &mut Router, req: Request<Body>) -> (StatusCode, HeaderMap, Value) {
     let resp = app.call(req).await.expect("service");
     let status = resp.status();
@@ -115,22 +124,23 @@ async fn rejects_unauthenticated_requests_and_sets_no_store_headers() {
         "ui-secret-token".to_owned(),
         HttpGuard::new(HttpGuardConfig::for_server(Some(4000))),
     );
-    let req = Request::builder()
-        .method("GET")
-        .uri("/api/providers/aside/diagnostics?instanceId=aside")
-        .body(Body::empty())
-        .expect("req");
+    let req = request(
+        "GET",
+        "/api/providers/aside/diagnostics?instanceId=aside",
+        false,
+        "",
+    );
     let (status, headers, body) = call_app(&mut app, req).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(headers["cache-control"], "no-store");
     assert_eq!(body["error"]["code"], "unauthorized");
 
-    let revoke_req = Request::builder()
-        .method("POST")
-        .uri("/api/providers/aside/folder-grants/revoke")
-        .header("content-type", "application/json")
-        .body(Body::from(r#"{"path":"/Users/a/repo"}"#))
-        .expect("req");
+    let revoke_req = request(
+        "POST",
+        "/api/providers/aside/folder-grants/revoke",
+        false,
+        r#"{"path":"/Users/a/repo"}"#,
+    );
     let (status, _, _) = call_app(&mut app, revoke_req).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
@@ -218,12 +228,12 @@ async fn diagnostics_and_revoke_flow_strips_secrets_and_validates_traversal() {
         HttpGuard::new(HttpGuardConfig::for_server(Some(4000))),
     );
 
-    let diag_req = Request::builder()
-        .method("GET")
-        .uri("/api/providers/aside/diagnostics?instanceId=aside")
-        .header("authorization", "Bearer ui-tok")
-        .body(Body::empty())
-        .expect("req");
+    let diag_req = request(
+        "GET",
+        "/api/providers/aside/diagnostics?instanceId=aside",
+        true,
+        "",
+    );
     let (status, headers, body) = call_app(&mut app, diag_req).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["cache-control"], "no-store");
@@ -243,29 +253,47 @@ async fn diagnostics_and_revoke_flow_strips_secrets_and_validates_traversal() {
     );
     assert_eq!(body["diagnostics"]["accounts"][0]["selector"], "u0");
 
+    // This fake CLI does not say what Aside has.
+    let tools = "/api/providers/aside/goat-tools?instanceId=aside";
+    let (status, _, body) = call_app(&mut app, request("GET", tools, true, "")).await;
+    assert_eq!((status, &body["state"]), (StatusCode::OK, &Value::Null));
+    // The key is made for this GOAT, whichever one the goat2 of the PATH belongs to.
+    let command = body["keyCommand"].as_str().expect("command");
+    let folder = format!("--data-dir '{}'", dir.path().display());
+    assert!(command.ends_with(&folder), "{command}");
+    for (windows, program, folder, expected) in [
+        (false, "/A b/goat2", "/it's", r"'/A b/goat2' ... '/it'\''s'"),
+        (
+            true,
+            r"\\?\C:\A b\goat2.exe",
+            r"D:\it's\x’y",
+            r"& 'C:\A b\goat2.exe' ... 'D:\it''s\x’’y'",
+        ),
+    ] {
+        let create = "auth client create --label Aside --mode full-access --data-dir";
+        let command = super::key_command(program.as_ref(), folder.as_ref(), windows);
+        assert_eq!(command, expected.replace("...", create));
+    }
+    let (status, _, _) = call_app(&mut app, request("GET", tools, false, "")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
     // Traversal must be rejected with 400.
-    let bad_revoke = Request::builder()
-        .method("POST")
-        .uri("/api/providers/aside/folder-grants/revoke")
-        .header("authorization", "Bearer ui-tok")
-        .header("content-type", "application/json")
-        .body(Body::from(
-            r#"{"instanceId":"aside","path":"/Users/dev/../etc/passwd"}"#,
-        ))
-        .expect("req");
+    let bad_revoke = request(
+        "POST",
+        "/api/providers/aside/folder-grants/revoke",
+        true,
+        r#"{"instanceId":"aside","path":"/Users/dev/../etc/passwd"}"#,
+    );
     let (status, _, _) = call_app(&mut app, bad_revoke).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
     // Valid revoke succeeds.
-    let ok_revoke = Request::builder()
-        .method("POST")
-        .uri("/api/providers/aside/folder-grants/revoke")
-        .header("authorization", "Bearer ui-tok")
-        .header("content-type", "application/json")
-        .body(Body::from(
-            r#"{"instanceId":"aside","path":"/Users/dev/project","grantId":"g1"}"#,
-        ))
-        .expect("req");
+    let ok_revoke = request(
+        "POST",
+        "/api/providers/aside/folder-grants/revoke",
+        true,
+        r#"{"instanceId":"aside","path":"/Users/dev/project","grantId":"g1"}"#,
+    );
     let (status, _, body) = call_app(&mut app, ok_revoke).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["revoked"], true);
