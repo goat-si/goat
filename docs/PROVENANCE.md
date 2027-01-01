@@ -3314,8 +3314,8 @@ Lifts GOAT 1's `Settings › Shortcuts` (`KeybindingsSettingsPanel`) verbatim vi
 
 | GOAT 2 path (relative to the former lift folder; see Lift lock graduated) | v1 source (`@916b5ccc1b2`) | How |
 |---|---|---|
-| `components/settings/KeybindingsSettings.tsx` | `apps/web/src/components/settings/KeybindingsSettings.tsx` | adapted (Phase 18 INV-06): replaces translucent `backdrop-blur-xs` error overlay with opaque `bg-popover` status card and disables header `Condition`/`Group` actions while `When` expression has a parse error (deliberate delta vs v1: prevents clicking/tabbing hidden visual editor actions behind the opaque mask) |
-| `components/settings/KeybindingSettingsParts.tsx` | `apps/web/src/components/settings/KeybindingSettingsParts.tsx` | verbatim (`v1-lift.d/shortcuts.txt`) |
+| `components/settings/KeybindingsSettings.tsx` | `apps/web/src/components/settings/KeybindingsSettings.tsx` | adapted (Phase 18 INV-06): replaces translucent `backdrop-blur-xs` error overlay with opaque `bg-popover` status card and disables header `Condition`/`Group` actions while `When` expression has a parse error (deliberate delta vs v1: prevents clicking/tabbing hidden visual editor actions behind the opaque mask). The condition editor, drafts, rows and save/remove logic live in `apps/web/src/settings/keybindings/` |
+| `components/settings/KeybindingSettingsParts.tsx` | `apps/web/src/components/settings/KeybindingSettingsParts.tsx` | adapted: also holds small frames taken from `KeybindingsSettings.tsx`, because their Tailwind classes occur in no other file `postcss.config.js` scans |
 | `components/settings/KeybindingPill.tsx` | `apps/web/src/components/settings/KeybindingPill.tsx` | verbatim (`v1-lift.d/shortcuts.txt`) |
 | `components/settings/keybindingsSearchEscape.ts` | `apps/web/src/components/settings/keybindingsSearchEscape.ts` | verbatim (`v1-lift.d/shortcuts.txt`) |
 | `components/settings/useKeybindingDisplayLabel.ts` | `apps/web/src/components/settings/useKeybindingDisplayLabel.ts` | verbatim (`v1-lift.d/shortcuts.txt`) |

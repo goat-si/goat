@@ -1923,6 +1923,8 @@
   "src/settings/connectors/ConnectorsHubSection.tsx",
   "src/settings/connectors/StarterCatalogDialog.tsx",
   "src/settings/connectors/ToolApprovalTierPicker.tsx",
+  "src/settings/keybindings/KeybindingRows.tsx",
+  "src/settings/keybindings/KeybindingWhenEditor.tsx",
   "src/settings/webI18n.ts",
   "src/shell/SortableWorkspaceRail.tsx",
   "src/shortcuts/dispatcher.ts",

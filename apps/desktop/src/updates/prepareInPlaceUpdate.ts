@@ -1,16 +1,20 @@
 import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { rawFs } from "./rawFs.ts";
-import { basename, dirname, isAbsolute, join, resolve, sep, win32 } from "node:path";
+import { basename, dirname, isAbsolute, join, win32 } from "node:path";
+import { assertLinuxElfArch, resolveAppImageTarget, resolveLinuxTarballTarget, validateLinuxArchive } from "./linuxUpdateArchive.ts";
+import { resolveMacTarget, stageMacApp, verifyMacApp } from "./macUpdateApp.ts";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
-import { isMacAppTranslocatedPath } from "./updateInstallation.ts";
-import { claimStagingDir, parsePlist, PREPARED_CLAIM_FILENAME, STAGING_PREFIX, sweepStaleStaging, sweepSwapSiblings } from "./updateLeftovers.ts";
+import { claimStagingDir, PREPARED_CLAIM_FILENAME, STAGING_PREFIX, sweepStaleStaging, sweepSwapSiblings } from "./updateLeftovers.ts";
 import type { StagingSubPhase } from "./updateMachine.ts";
+import { assertTreeContained, fail, findSingleTopLevel } from "./updateTree.ts";
 import { verifyWindowsInstallerAuthenticode } from "./windowsAuthenticode.ts";
 import { assertDefaultInstallFolder, resolveWindowsInstallIdentity } from "./windowsUpdateInstaller.ts";
 
+export { assertTreeContained } from "./updateTree.ts";
+
 // Real files only: the Electron ASAR hook would turn app.asar into a folder (rawFs.ts).
-const { access, chmod, copyFile, cp, lstat, mkdir, open, readdir, readlink, realpath, rename, rm, statfs, writeFile } = rawFs;
+const { access, chmod, copyFile, cp, lstat, mkdir, open, readdir, readlink, rename, rm, statfs, writeFile } = rawFs;
 
 export interface ExecFileResult {
   readonly stdout: string;
@@ -133,25 +137,6 @@ export class UpdateDiskSpaceError extends UpdateDiagnostic {
   }
 }
 
-function fail(detail: string): never {
-  throw new UpdateDiagnostic("updateDiagnostic77", { v1: detail });
-}
-
-function isInside(child: string, root: string): boolean {
-  const prefix = root.endsWith(sep) ? root : root + sep;
-  return child.startsWith(prefix);
-}
-
-export async function assertUpdateWritable(path: string, probe: typeof access = access): Promise<void> {
-  try {
-    await probe(path, constants.W_OK);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === "EROFS") throw new UpdateDiagnostic("updateInstallReadOnlyVolume");
-    throw new UpdateDiagnostic("updateInstallNeedsAdmin");
-  }
-}
-
-/** Every symlink in the staged tree must stay inside it (relative, resolving under the root). */
 /**
  * Clears group/other write bits on every directory and regular file under `root`, root included.
  * `tar --no-same-permissions` applies the process umask, and the Debian/Ubuntu default of 0002
@@ -168,24 +153,6 @@ export async function clearGroupOtherWrite(root: string): Promise<void> {
     if ((info.mode & 0o022) !== 0) await chmod(path, info.mode & 0o7755);
     if (info.isDirectory()) {
       for (const name of await readdir(path)) pending.push(join(path, name));
-    }
-  }
-}
-
-export async function assertTreeContained(root: string): Promise<void> {
-  const pending = [root];
-  while (pending.length > 0) {
-    const dir = pending.pop() as string;
-    for (const entry of await readdir(dir, { withFileTypes: true })) {
-      const full = join(dir, entry.name);
-      if (entry.isSymbolicLink()) {
-        const target = await readlink(full);
-        if (isAbsolute(target) || !isInside(resolve(dirname(full), target), root)) {
-          fail("the update contains a link that points outside the app");
-        }
-      } else if (entry.isDirectory()) {
-        pending.push(full);
-      }
     }
   }
 }
@@ -294,54 +261,6 @@ async function assertPreExtractDiskSpace(
       throw new UpdateDiskSpaceError(required, freeTarget, basename(targetPath));
     }
   }
-}
-
-async function validateLinuxArchive(deps: InPlaceUpdateDeps, archive: string): Promise<void> {
-  const options = ["-P", "--quoting-style=escape"];
-  const names = (await deps.execFile("tar", ["-tzf", archive, ...options])).stdout.trimEnd().split("\n");
-  const kinds = (await deps.execFile("tar", ["-tvzf", archive, ...options])).stdout.trimEnd().split("\n");
-  const safe = (name: string) =>
-    name.length > 0 && !name.startsWith("/") && !name.includes("\\") && !name.split("/").includes("..");
-  if (names.length !== kinds.length || names.some((name) => !safe(name))) fail("unsafe update archive entry");
-  for (const [i, line] of kinds.entries()) {
-    if (line.startsWith("-") || line.startsWith("d")) continue;
-    const marker = `${names[i]} -> `;
-    const index = line.indexOf(marker);
-    if (!line.startsWith("l") || index < 0 || line.indexOf(marker, index + 1) !== -1 || !safe(line.slice(index + marker.length))) {
-      fail("unsafe update archive entry");
-    }
-  }
-}
-
-/** L1: Verify ELF e_machine matches target architecture when the executable is an ELF binary. */
-export async function assertLinuxElfArch(exePath: string, expectedArch: string): Promise<void> {
-  const handle = await open(exePath, "r");
-  const header = Buffer.alloc(20);
-  try {
-    const { bytesRead } = await handle.read(header, 0, 20, 0);
-    if (bytesRead < 20) return;
-  } finally {
-    await handle.close();
-  }
-  // Not an ELF binary (e.g., shell wrapper or plain-text test stub).
-  if (header[0] !== 0x7f || header[1] !== 0x45 || header[2] !== 0x4c || header[3] !== 0x46) return;
-  const littleEndian = header[5] !== 2;
-  const eMachine = littleEndian ? header.readUInt16LE(18) : header.readUInt16BE(18);
-  const expectedMachine = expectedArch === "x64" ? 0x3e : expectedArch === "arm64" ? 0xb7 : null;
-  if (expectedMachine !== null && eMachine !== expectedMachine) {
-    fail(`the update executable architecture (ELF e_machine=0x${eMachine.toString(16)}) does not match ${expectedArch}`);
-  }
-}
-
-async function findSingleTopLevel(root: string, accept: (name: string) => boolean, what: string): Promise<string> {
-  const matches = (await readdir(root)).filter(accept);
-  if (matches.length !== 1) fail("expected exactly one " + what + " in the update, found " + matches.length);
-  const found = join(root, matches[0] as string);
-  const info = await lstat(found);
-  if (info.isSymbolicLink() || !info.isDirectory()) fail("the " + what + " in the update is not a plain folder");
-  const real = await realpath(found);
-  if (!isInside(real, await realpath(root))) fail("the " + what + " in the update escapes its folder");
-  return found;
 }
 
 async function listTree(root: string): Promise<Map<string, "dir" | "file" | "link" | "other">> {
@@ -484,6 +403,22 @@ async function resolveBundledSwapBin(
   return null;
 }
 
+/** Copies the bundled goat2-host into the staging folder, where the swap helper runs it. */
+async function stageSwapExchangeBin(
+  platform: "darwin" | "linux",
+  execPath: string,
+  targetPath: string,
+  stagingDir: string,
+  deps: InPlaceUpdateDeps,
+): Promise<string | undefined> {
+  const hostBin = await resolveBundledSwapBin(platform, execPath, targetPath, deps);
+  if (hostBin === null) return undefined;
+  const copied = join(stagingDir, "goat2-swap-exchange");
+  await copyFile(hostBin, copied);
+  await chmod(copied, 0o700);
+  return copied;
+}
+
 export async function exchangeAvailable(
   platform: NodeJS.Platform,
   env: Readonly<Record<string, string | undefined>>,
@@ -502,245 +437,6 @@ export async function exchangeAvailable(
   const help = await deps.execFile("mv", ["--help"]).catch(() => null);
   if (help !== null && help.stdout.includes("--exchange")) return true;
   return false;
-}
-
-async function readBundleId(deps: InPlaceUpdateDeps, appPath: string): Promise<string> {
-  let out: ExecFileResult;
-  try {
-    out = await deps.execFile("plutil", ["-extract", "CFBundleIdentifier", "raw", "-o", "-", join(appPath, "Contents", "Info.plist")]);
-  } catch {
-    return fail("could not read the bundle identifier of " + basename(appPath));
-  }
-  const id = out.stdout.trim();
-  if (id.length === 0) fail("the bundle identifier of " + basename(appPath) + " is empty");
-  return id;
-}
-
-async function readShortVersion(deps: InPlaceUpdateDeps, appPath: string): Promise<string> {
-  let out: ExecFileResult;
-  try {
-    out = await deps.execFile("plutil", ["-extract", "CFBundleShortVersionString", "raw", "-o", "-", join(appPath, "Contents", "Info.plist")]);
-  } catch {
-    return fail("could not read the version of " + basename(appPath));
-  }
-  return out.stdout.trim();
-}
-
-interface MacCodesignInfo {
-  readonly teamId: string | null;
-  readonly requirement: string | null;
-  readonly cdHash: string | null;
-}
-
-/** M2: Reads TeamIdentifier, designated requirement, and CDHash in ONE codesign -d -r- --verbose=2 call. */
-async function readMacCodesignInfo(deps: InPlaceUpdateDeps, appPath: string): Promise<MacCodesignInfo> {
-  try {
-    const out = await deps.execFile("codesign", ["-d", "-r-", "--verbose=2", appPath]);
-    const text = out.stderr + "\n" + out.stdout;
-    const teamRaw = /^TeamIdentifier=(.+)$/mu.exec(text)?.[1]?.trim();
-    const teamId = teamRaw === undefined || teamRaw.length === 0 || teamRaw === "not set" ? null : teamRaw;
-    const reqRaw = /^designated => (.+)$/mu.exec(text)?.[1]?.trim();
-    const requirement = reqRaw === undefined || reqRaw.length === 0 ? null : reqRaw;
-    const cdHashRaw = /^CDHash=([0-9a-f]+)$/imu.exec(text)?.[1]?.trim();
-    const cdHash = cdHashRaw === undefined || cdHashRaw.length === 0 ? null : cdHashRaw;
-    return { teamId, requirement, cdHash };
-  } catch {
-    return { teamId: null, requirement: null, cdHash: null };
-  }
-}
-
-async function resolveMacTarget(bundlePath: string | null | undefined): Promise<string> {
-  if (typeof bundlePath !== "string" || !bundlePath.endsWith(".app")) {
-    fail("GOAT is not running from an .app bundle, so it cannot replace itself");
-  }
-  if (isMacAppTranslocatedPath(bundlePath)) throw new UpdateDiagnostic("updateInstallTranslocated");
-  let info: Awaited<ReturnType<typeof lstat>>;
-  try {
-    info = await lstat(bundlePath);
-  } catch {
-    return fail("the installed app was not found");
-  }
-  if (info.isSymbolicLink() || !info.isDirectory()) fail("the installed app is a symlink or not a folder");
-  const target = await realpath(bundlePath);
-  if (!target.endsWith(".app")) fail("the installed app resolves outside an .app bundle");
-  await assertUpdateWritable(dirname(target));
-  await assertUpdateWritable(target);
-  const contentsPath = join(target, "Contents");
-  const contentsStat = await lstat(contentsPath).catch((err) => {
-    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return null;
-    throw err;
-  });
-  if (contentsStat !== null) {
-    await assertUpdateWritable(contentsPath);
-  }
-  return target;
-}
-
-function extractMountPointFromAttachPlist(xml: string): string | null {
-  const root = parsePlist(xml);
-  if (typeof root !== "object" || root === null || Array.isArray(root)) return null;
-  const entities = (root as Record<string, unknown>)["system-entities"];
-  if (!Array.isArray(entities)) return null;
-  for (const entity of entities) {
-    if (typeof entity !== "object" || entity === null || Array.isArray(entity)) continue;
-    const mp = (entity as Record<string, unknown>)["mount-point"];
-    if (typeof mp === "string" && mp.length > 0) return mp;
-  }
-  return null;
-}
-
-async function stageMacApp(
-  request: InPlaceUpdateRequest,
-  deps: InPlaceUpdateDeps,
-  stagingDir: string,
-  method: "mac-dmg" | "mac-zip",
-): Promise<string> {
-  const isAppName = (name: string) => name.endsWith(".app") && !name.startsWith(".");
-  if (method === "mac-zip") {
-    request.onStagingPhase?.("extracting");
-    const extractDir = join(stagingDir, "x");
-    await mkdir(extractDir, { mode: 0o700 });
-    try {
-      await deps.execFile("ditto", ["-xk", request.downloadedFile, extractDir]);
-    } catch {
-      fail("could not unpack the update archive");
-    }
-    return findSingleTopLevel(extractDir, isAppName, ".app bundle");
-  }
-  request.onStagingPhase?.("mounting");
-  const mountRoot = join(stagingDir, "mnt");
-  const copyDir = join(stagingDir, "x");
-  await mkdir(mountRoot, { mode: 0o700 });
-  await mkdir(copyDir, { mode: 0o700 });
-  let mountDir = mountRoot;
-  try {
-    const attachOut = await deps.execFile("hdiutil", [
-      "attach",
-      "-nobrowse",
-      "-readonly",
-      "-noautoopen",
-      "-noverify",
-      "-mountrandom",
-      mountRoot,
-      "-plist",
-      request.downloadedFile,
-    ]);
-    const parsedMount = extractMountPointFromAttachPlist(attachOut.stdout);
-    if (parsedMount !== null) mountDir = parsedMount;
-  } catch {
-    fail("could not open the update disk image");
-  }
-  try {
-    request.onStagingPhase?.("extracting");
-    const mountedApp = await findSingleTopLevel(mountDir, isAppName, ".app bundle");
-    const staged = join(copyDir, basename(mountedApp));
-    try {
-      await deps.execFile("ditto", [mountedApp, staged]);
-    } catch {
-      fail("could not copy the app out of the update disk image");
-    }
-    return staged;
-  } finally {
-    let detached = true;
-    try {
-      await deps.execFile("hdiutil", ["detach", mountDir]);
-    } catch {
-      detached = await deps.execFile("hdiutil", ["detach", "-force", mountDir]).then(() => true, () => false);
-    }
-    if (!detached) fail("could not eject the update disk image");
-  }
-}
-
-/**
- * M2: Single-pass `codesign --verify --deep --strict -R=<req>` (eliminating the duplicate full walk).
- * Enforces Team ID match (plus strict expectedTeamId pin when provided) and designated requirement.
- */
-async function verifyMacApp(
-  request: InPlaceUpdateRequest,
-  deps: InPlaceUpdateDeps,
-  targetPath: string,
-  stagedApp: string,
-): Promise<{ readonly cdHash?: string }> {
-  request.onStagingPhase?.("verifying_signature");
-  await assertTreeContained(stagedApp);
-  const stagedId = await readBundleId(deps, stagedApp);
-  const currentId = await readBundleId(deps, targetPath);
-  if (stagedId !== currentId || (request.expectedBundleId !== undefined && stagedId !== request.expectedBundleId)) {
-    fail("the update is for " + stagedId + ", but this app is " + currentId);
-  }
-  if (request.expectedVersion !== undefined) {
-    const stagedVersion = await readShortVersion(deps, stagedApp);
-    if (stagedVersion !== request.expectedVersion) {
-      fail("the update reports version " + stagedVersion + ", but " + request.expectedVersion + " was offered");
-    }
-  }
-  if (!request.isPackaged) return {};
-  const currentSig = await readMacCodesignInfo(deps, targetPath);
-  if (currentSig.teamId === null) {
-    fail("this app has no signing team, so an update cannot be checked against it");
-  }
-  if (request.expectedTeamId !== undefined && currentSig.teamId !== request.expectedTeamId) {
-    fail("this app's signing team does not match the expected release team");
-  }
-  if (currentSig.requirement === null) {
-    fail("could not read the designated requirement of this app");
-  }
-  const stagedSig = await readMacCodesignInfo(deps, stagedApp);
-  if (stagedSig.teamId !== currentSig.teamId) {
-    fail("the update is signed by a different developer than this app");
-  }
-  // Single deep+strict codesign verify that validates signature integrity AND designated requirement together.
-  try {
-    await deps.execFile("codesign", ["--verify", "--deep", "--strict", "-R=" + currentSig.requirement, stagedApp]);
-  } catch {
-    fail("the update code signature is invalid or does not meet the designated requirement of this app");
-  }
-  return stagedSig.cdHash ? { cdHash: stagedSig.cdHash } : {};
-}
-
-async function resolveLinuxTarballTarget(execPath: string): Promise<{ readonly targetDir: string; readonly exeName: string }> {
-  let info: Awaited<ReturnType<typeof lstat>>;
-  try {
-    info = await lstat(execPath);
-  } catch {
-    return fail("the running executable was not found");
-  }
-  if (info.isSymbolicLink() || !info.isFile()) fail("the running executable is a symlink or not a file");
-  const real = await realpath(execPath);
-  const exeName = basename(real);
-  if (exeName !== "goat2-desktop" && exeName !== "goat2-desktop-nightly") {
-    fail("GOAT is not running from an unpacked release folder, so it cannot replace itself");
-  }
-  const targetDir = dirname(real);
-  const dirInfo = await lstat(targetDir);
-  if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) fail("the app folder is a symlink");
-  // L2: Reject mount-point targetDir (cannot exchange across mounts).
-  const parentInfo = await lstat(dirname(targetDir));
-  if (dirInfo.dev !== parentInfo.dev) {
-    fail("the app folder is a mount point and cannot be replaced atomically");
-  }
-  await assertUpdateWritable(dirname(targetDir));
-  await assertUpdateWritable(targetDir);
-  return { targetDir, exeName };
-}
-
-async function resolveAppImageTarget(appImage: string | undefined, appDir?: string): Promise<string> {
-  if (typeof appImage !== "string" || !isAbsolute(appImage)) {
-    fail("GOAT is not running as an AppImage, so it cannot replace itself");
-  }
-  if (typeof appDir === "string" && appDir.length > 0 && !isAbsolute(appDir)) {
-    fail("invalid AppImage mount directory");
-  }
-  let info: Awaited<ReturnType<typeof lstat>>;
-  try {
-    info = await lstat(appImage);
-  } catch {
-    return fail("the running AppImage was not found");
-  }
-  if (info.isSymbolicLink() || !info.isFile()) fail("the running AppImage is a symlink or not a file");
-  await assertUpdateWritable(dirname(appImage));
-  await assertUpdateWritable(appImage);
-  return appImage;
 }
 
 export function selectInPlaceMethod(platform: NodeJS.Platform, downloadedFile: string): InPlaceMethod | null {
@@ -865,13 +561,7 @@ async function prepareInPlaceUpdateInner(
       const verified = await verifyMacApp(request, deps, targetPath, staged);
       expectedCdHash = verified.cdHash;
       // Copy bundled goat2-host into $STAGING so macOS swap verification uses dirfd + openat + fstat + renameatx_np natively.
-      const macHostBin = await resolveBundledSwapBin("darwin", request.execPath, targetPath, deps);
-      if (macHostBin !== null) {
-        const copied = join(stagingDir, "goat2-swap-exchange");
-        await copyFile(macHostBin, copied);
-        await chmod(copied, 0o700);
-        swapExchangeBin = copied;
-      }
+      swapExchangeBin = await stageSwapExchangeBin("darwin", request.execPath, targetPath, stagingDir, deps);
     } else if (method === "linux-appimage") {
       request.onStagingPhase?.("extracting");
       staged = join(stagingDir, basename(targetPath));
@@ -906,13 +596,7 @@ async function prepareInPlaceUpdateInner(
         relaunchPath = join(targetPath, exeName + ".sh");
       }
       // L2: Copy bundled goat2-host into $STAGING so minimal distros without python3/mv --exchange can still atomic-swap.
-      const hostBin = await resolveBundledSwapBin("linux", request.execPath, targetPath, deps);
-      if (hostBin !== null) {
-        const copied = join(stagingDir, "goat2-swap-exchange");
-        await copyFile(hostBin, copied);
-        await chmod(copied, 0o700);
-        swapExchangeBin = copied;
-      }
+      swapExchangeBin = await stageSwapExchangeBin("linux", request.execPath, targetPath, stagingDir, deps);
     }
 
     if (

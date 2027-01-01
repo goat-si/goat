@@ -216,3 +216,95 @@ export function WhenExpressionRemoveButton({
     </Tooltip>
   );
 }
+
+/** The box around one level of a condition tree. */
+export function WhenTreeFrame({
+  kind,
+  depth,
+  children,
+}: {
+  kind: "not" | "group";
+  depth: number;
+  children: ReactNode;
+}) {
+  const nested = depth > 0;
+  return (
+    <div
+      className={
+        kind === "not"
+          ? cn(
+              "space-y-2 rounded-lg border border-border/70 bg-muted/20 p-2",
+              nested && "border-border/50 bg-background/50",
+            )
+          : cn(
+              "space-y-2 rounded-lg border border-border/60 bg-muted/10 p-2",
+              nested && "border-border/70 bg-background/55",
+            )
+      }
+    >
+      {children}
+    </div>
+  );
+}
+
+/** One child of a tree level, with the line that joins it to its parent. */
+export function WhenTreeBranch({ strong, children }: { strong: boolean; children: ReactNode }) {
+  const line = strong ? "bg-border" : "bg-border/70";
+  return (
+    <div className="relative pl-4">
+      <span className={cn("absolute top-0 bottom-0 left-1.5 w-px", line)} aria-hidden />
+      <span className={cn("absolute top-4 left-1.5 h-px w-2.5", line)} aria-hidden />
+      {children}
+    </div>
+  );
+}
+
+export function WhenBuilderFrame({ children }: { children: ReactNode }) {
+  return <div className="w-[min(34rem,calc(100vw-2rem))] space-y-3">{children}</div>;
+}
+
+export function WhenParseErrorMask() {
+  const gt = useGT();
+  return (
+    <div
+      role="status"
+      data-when-parse-error-mask=""
+      className="flex min-h-[68px] items-center justify-center rounded-lg border border-destructive/30 bg-popover p-4 text-center text-xs text-destructive"
+    >
+      {gt("Fix the expression above to continue editing visually.")}
+    </div>
+  );
+}
+
+export function KeybindingPillButton({
+  buttonRef,
+  label,
+  onClick,
+  children,
+}: {
+  buttonRef: RefObject<HTMLButtonElement | null>;
+  label: string;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      className="inline-flex h-8 cursor-pointer items-center rounded-md border border-transparent px-1.5 sm:h-7 outline-none transition-colors hover:border-border/70 hover:bg-accent focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/24 -mr-1.5"
+    >
+      {children}
+    </button>
+  );
+}
+
+/** Shows a row's menu while the row is hovered or focused, or the menu is open. */
+export function KeybindingHoverSlot({ children }: { children: ReactNode }) {
+  return (
+    <span className="flex items-center opacity-0 transition-opacity group-focus-within/row:opacity-100 group-hover/row:opacity-100 has-data-popup-open:opacity-100 pointer-coarse:opacity-100">
+      {children}
+    </span>
+  );
+}
