@@ -1,6 +1,6 @@
 // Shell-safe core of ProviderUpdatesAction (triggers the GOAT 1 parity Fleet Update modal).
-// Loaded lazily via ProviderUpdatesTrigger.tsx so desktopUpdates.ts, updateEverything.logic.ts,
-// and fleetUpdateProbe.ts stay out of the entry and first-frame bundles.
+// Loaded lazily via ProviderUpdatesTrigger.tsx so desktopUpdates.ts, UpdateButton.tsx,
+// fleetUpdateCount.ts, and fleetUpdateProbe.ts stay out of the entry and first-frame bundles.
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useDesktopUpdates } from "../desktop/desktopUpdates.ts";
 import { createNewerHostUpdateCheck } from "../desktop/newerHostUpdateCheck.ts";
@@ -10,12 +10,11 @@ import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { CircleArrowUpIcon } from "../components/solar";
 import { Button } from "../components/ui/button";
-import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../components/ui/tooltip";
 import { cn } from "../lib/utils";
-import { railFooterButton, railFooterIconSize } from "../shell/railFooter.ts";
 import { AutoUpdateDesktopSync } from "./AutoUpdateDesktopSync.tsx";
+import { UpdateButton } from "./UpdateButton.tsx";
 import type { UpdateEverythingDialogProps } from "./UpdateEverythingDialog.tsx";
-import { countFleetUpdateMachines } from "./updateEverything.logic.ts";
+import { countFleetUpdateMachines } from "./fleetUpdateCount.ts";
 import { deferredSurface } from "../deferredSurface.ts";
 import { DeferredLoadFailedToast } from "../DeferredLoadFailed.tsx";
 import type { ProviderUpdatesActionProps, SettingsRowRenderProps } from "./ProviderUpdatesTrigger.tsx";
@@ -86,10 +85,8 @@ function resolveTriggerLabel(
   t: ReturnType<typeof useWebT>,
   variant: NonNullable<ProviderUpdatesActionProps["variant"]>,
   totalCount: number | null,
-  restartReady: boolean,
   hostCoreStale: boolean,
 ): string {
-  if (restartReady) return t("desktop.updates.installAction");
   // An old host core outranks the count, and its click opens the dialog that explains and restarts it.
   if (variant === "sidebar" && hostCoreStale) return t("desktop.updates.hostCoreTitle");
   if (variant === "sidebar") {
@@ -105,46 +102,6 @@ function resolveTriggerLabel(
     : t("fleetUpdates.trigger.openModal");
 }
 
-function SidebarUpdateTriggerButton({
-  label,
-  className,
-  totalCount,
-  onClick,
-}: {
-  readonly label: string;
-  readonly className?: string | undefined;
-  readonly totalCount: number | null;
-  readonly onClick: () => void;
-}) {
-  return (
-    <TooltipProvider delay={0}><Tooltip>
-      <TooltipTrigger render={<button
-        type="button"
-        aria-label={label}
-        {...railFooterButton}
-        className={cn("relative flex shrink-0 cursor-pointer items-center justify-center rounded-lg", className)}
-        style={{ ...railFooterButton.style, color: "var(--goat2-muted)" }}
-        onClick={onClick}
-        onPointerEnter={prefetchDialog}
-        onFocus={prefetchDialog}
-        data-fleet-update-trigger="sidebar"
-      />}>
-        <CircleArrowUpIcon size={railFooterIconSize} aria-hidden />
-        {totalCount ? (
-          <span
-            aria-hidden
-            data-rail-count={totalCount > 9 ? "wide" : ""}
-            style={{ backgroundColor: "var(--goat2-status-info)", color: "var(--goat2-primary-ink)" }}
-          >
-            {totalCount > 99 ? "99+" : totalCount}
-          </span>
-        ) : null}
-      </TooltipTrigger>
-      <TooltipPopup side="right">{label}</TooltipPopup>
-    </Tooltip></TooltipProvider>
-  );
-}
-
 function hasDesktopBridge(): boolean {
   return (
     typeof window !== "undefined" &&
@@ -157,35 +114,26 @@ function hasDesktopBridge(): boolean {
 function summarizeTriggerCounts(
   shared: FleetProbeSnapshot,
   desktopState: ReturnType<typeof useDesktopUpdates>["state"],
-  variant: NonNullable<ProviderUpdatesActionProps["variant"]>,
 ) {
   const snapshot = shared.latest ?? shared.settled;
   const fleetCount = shared.displayedCount ?? countFleetUpdateMachines(snapshot, {}) ?? countFleetUpdateMachines(shared.settled, {});
   const appUpdate = desktopState !== null && ACTIVE_APP_UPDATE_STATUSES.has(desktopState.status);
   const hostCoreStale = !!desktopState?.hostCore;
   const totalCount = fleetCount === null && !appUpdate && !hostCoreStale ? null : (fleetCount ?? 0) + Number(appUpdate) + Number(hostCoreStale);
-  const restartReady =
-    variant === "sidebar" &&
-    desktopState?.status === "ready" &&
-    desktopState.preStaged === true &&
-    !desktopState.pendingRestartReason &&
-    !desktopState.errorContext &&
-    !hostCoreStale;
-  return { snapshot, hostCoreStale, totalCount, restartReady };
+  return { snapshot, appUpdate, hostCoreStale, totalCount };
 }
 
 function isTriggerHidden(
-  hasClient: boolean,
   capability: FleetProbeSnapshot["capability"],
   variant: NonNullable<ProviderUpdatesActionProps["variant"]>,
   totalCount: number | null,
   open: boolean,
   bridge: boolean,
+  appUpdate: boolean,
 ): boolean {
-  if (!hasClient) return true;
   // Fail-closed feature gate: hide all entry points until the host confirms fleet update support
   // (unless explicitly opened via defaultOpen in a controlled test/story).
-  if (capability !== "supported" && !open && !(variant === "sidebar" && bridge)) return true;
+  if (capability !== "supported" && !open && !(variant === "sidebar" && (bridge || appUpdate))) return true;
   return variant === "sidebar" && (totalCount === null || totalCount === 0) && !open && !bridge;
 }
 
@@ -204,19 +152,15 @@ function TriggerActionControl({
   label,
   className,
   totalCount,
-  restartReady,
   renderSettingsRow,
   onOpen,
-  onInstall,
 }: {
   readonly variant: NonNullable<ProviderUpdatesActionProps["variant"]>;
   readonly label: string;
   readonly className?: string | undefined;
   readonly totalCount: number | null;
-  readonly restartReady: boolean;
   readonly renderSettingsRow?: ((props: SettingsRowRenderProps) => ReactNode) | undefined;
   readonly onOpen: () => void;
-  readonly onInstall: () => void;
 }) {
   const t = useWebT();
   if (variant === "settingsRow" && renderSettingsRow) {
@@ -235,11 +179,8 @@ function TriggerActionControl({
   }
   if (variant === "sidebar") {
     return (
-      <SidebarUpdateTriggerButton
-        label={label}
-        className={className}
-        totalCount={totalCount}
-        onClick={() => (restartReady ? onInstall() : onOpen())}
+      <UpdateButton
+        fleet={{ label, count: totalCount, open: onOpen, prefetch: prefetchDialog, className }}
       />
     );
   }
@@ -276,7 +217,7 @@ function ProviderUpdatesTriggerInner({
   const [open, setOpen] = useState<boolean>(defaultOpen);
   const [dialogMounted, setDialogMounted] = useState<boolean>(defaultOpen);
   if (open && !dialogMounted) setDialogMounted(true);
-  const { snapshot, hostCoreStale, totalCount, restartReady } = summarizeTriggerCounts(shared, desktop.state, variant);
+  const { snapshot, appUpdate, hostCoreStale, totalCount } = summarizeTriggerCounts(shared, desktop.state);
   // The checker remembers the versions it has checked, so one is kept per app version: a new one each render would ask
   // for the same update again from the effect below.
   const [newerCheckFor] = useState(() => cacheLast(newerHostCheck));
@@ -290,7 +231,11 @@ function ProviderUpdatesTriggerInner({
     }
   }, [variant, bridge, snapshot, checkNewer]);
 
-  if (isTriggerHidden(Boolean(client), shared.capability, variant, totalCount, open, bridge)) return null;
+  if (!client) {
+    return variant === "sidebar" ? <UpdateButton /> : null;
+  }
+
+  if (isTriggerHidden(shared.capability, variant, totalCount, open, bridge, appUpdate)) return null;
 
   const handleOpenChange = (nextOpen: boolean) => {
     // Fetch the modal now (again after a failed load): a later successful load replaces a failure.
@@ -307,13 +252,11 @@ function ProviderUpdatesTriggerInner({
     <>
       <TriggerActionControl
         variant={variant}
-        label={resolveTriggerLabel(t, variant, totalCount, restartReady, hostCoreStale)}
+        label={resolveTriggerLabel(t, variant, totalCount, hostCoreStale)}
         className={className}
         totalCount={totalCount}
-        restartReady={restartReady}
         renderSettingsRow={renderSettingsRow}
         onOpen={() => handleOpenChange(true)}
-        onInstall={() => { void desktop.installUpdate(); }}
       />
       {dialogMounted ? (
         <UpdateEverythingDialog

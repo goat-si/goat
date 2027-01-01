@@ -8,13 +8,11 @@
 //   (AboutVersionSection.tsx "Automatic updates are not available in this build.").
 // - Open source licenses: v1 opened its own route (/settings/open-source-licenses); GOAT 2 opens the same panel inside
 //   About, with a way back.
-// - Release notes (P1-04.3 item 2, GOAT 1 #3991): v1 showed an offered update's notes in the sidebar update pill's
-//   popover (SidebarUpdateReleaseNotes.tsx @ 916b5ccc1b2). GOAT 2 has no pill, so the same "What's changed" list sits
-//   under the Updates row. v1's GitHub release links are left out: GOAT 2 has no public release page per version yet,
-//   so cut-off changes and releases are counted instead.
 // - Not carried: the mobile app and nightly beta rows (no GOAT 2 mobile release yet), the privacy policy row (no GOAT 2
 //   policy page yet) and Diagnostics (no GOAT 2 diagnostics page yet).
 import "./i18n/groups/settings.ts";
+import { useAppliedUpdate } from "./desktop/ConfirmUpdateWorkspace.tsx";
+import { desktopReleasePageUrl } from "./desktop/desktopUpdates.ts";
 import { useRef, useState, type KeyboardEvent } from "react";
 import { getWebLocale, useWebLocale, useWebT, webT, type WebLocale, type WebTranslationKey } from "./i18n/index.ts";
 import { AboutVersionTitle } from "./components/settings/AboutVersionTitle";
@@ -119,6 +117,19 @@ function UpdateReleaseNotes({
         </>
       ) : null}
     </div>
+  );
+}
+
+function AppliedReleaseNotes() {
+  const applied = useAppliedUpdate((state) => state.info);
+  const t = useWebT();
+  if (!applied) return null;
+  if (applied.releaseNotes.length) return <UpdateReleaseNotes releaseNotes={applied.releaseNotes} omittedReleaseCount={0} />;
+  return (
+    <a href={desktopReleasePageUrl(applied.targetVersion)} target="_blank" rel="noreferrer noopener"
+      className="block px-4 py-2 text-xs underline underline-offset-4 sm:px-5">
+      {t("settings.about.releaseNotes.changesIn", { version: applied.targetVersion })}
+    </a>
   );
 }
 
@@ -256,7 +267,7 @@ export function AboutSettingsScreen({ updateStatus }: { readonly updateStatus?: 
               releaseNotes={updateStatus.releaseNotes}
               omittedReleaseCount={updateStatus.omittedReleaseCount ?? 0}
             />
-          ) : null}
+          ) : <AppliedReleaseNotes />}
           <ProviderUpdatesAction variant="settingsRow" />
           {updateStatus?.installPolicy !== undefined ? (
             <SettingsRow

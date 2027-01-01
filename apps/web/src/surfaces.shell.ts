@@ -85,9 +85,7 @@ import { HostPressureAgents, RailHostPressureWarning as RailHostPressureWarningC
 import { openPaletteProject as openPaletteProjectFn } from "./palette/openPaletteProject.ts";
 import {
   DesktopRestartCoordinator as DesktopRestartCoordinatorComp,
-  UpdateReadyBanner as UpdateReadyBannerComp,
   UpdateRecoveryBanner as UpdateRecoveryBannerComp,
-  showUpdateAppliedToast as showUpdateAppliedToastFn,
 } from "./updates/RestartCoordinators.tsx";
 import { webT } from "./i18n/index.ts";
 export { Alert as V1Alert, AlertDescription as V1AlertDescription } from "./components/ui/alert.tsx";
@@ -279,6 +277,4 @@ export {
 } from "./shortcutsHelpStore.ts";
 export const openPaletteProject: typeof Api.openPaletteProject = openPaletteProjectFn;
 export const DesktopRestartCoordinator: typeof Api.DesktopRestartCoordinator = DesktopRestartCoordinatorComp;
-export const UpdateReadyBanner: typeof Api.UpdateReadyBanner = UpdateReadyBannerComp;
 export const UpdateRecoveryBanner: typeof Api.UpdateRecoveryBanner = UpdateRecoveryBannerComp;
-export const showUpdateAppliedToast: typeof Api.showUpdateAppliedToast = showUpdateAppliedToastFn;
