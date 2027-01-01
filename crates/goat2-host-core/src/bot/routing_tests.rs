@@ -141,8 +141,8 @@ async fn runless_and_launched_requests_are_not_silenced() {
     host.shutdown().await;
 }
 
-/// The question is the parent's from the moment its thread has it, and the person's once the parent can no longer answer.
-/// On a Hub, which Stall::Receipt stands for, that thread tells the asker only after the whole turn.
+/// The question is the parent's while it is being asked and has not answered, and the person's once it can no longer
+/// answer. On a Hub, which Stall::Receipt stands for, asking ends only with the parent's whole turn.
 #[tokio::test]
 async fn a_worker_question_rings_once_and_only_when_its_parent_can_no_longer_answer() {
     use crate::bot::runtime::Stall;
@@ -205,11 +205,19 @@ async fn a_worker_question_rings_once_and_only_when_its_parent_can_no_longer_ans
         host.append(&worker.id, vec![LogEvent::RequestOpened(request.clone())])
             .unwrap();
         let id = super::super::decisions::item_id(&worker.id, &request);
-        tokio::spawn(opened(host.clone(), worker.id.clone(), request));
         let is_parents = || routed_to(&host, &id, false).0 == DecisionRoute::Parent;
-        until("the parent's while it waits for the next turn", &is_parents).await;
+        // The parent's thread gets the question, and its first turn ends before the host looks at what the thread said.
+        let mut asking = Box::pin(opened(host.clone(), worker.id.clone(), request));
+        let sent = std::future::poll_fn(|cx| std::task::Poll::Ready(asking.as_mut().poll(cx)));
+        assert!(sent.await.is_pending());
+        let fold = || host.store().fold(&parent).unwrap();
+        until("queued", &|| !fold().queued_inputs.is_empty()).await;
         assert!(fake.finish_turn(&parent, "done"));
         until("second turn", &|| fake.turn_inputs(&parent).len() == 2).await;
+        assert!(is_parents() && recorded.lock().unwrap().is_empty());
+        tokio::spawn(asking);
+        let noted = || route(&host, &id).is_some_and(|r| r.wake.is_some());
+        until("the wake is noted", &noted).await;
         assert!(is_parents() && recorded.lock().unwrap().is_empty());
         let changed: Box<goat2_contracts::ThreadChanged> = serde_json::from_value(change).unwrap();
         for _ in 0..2 {
