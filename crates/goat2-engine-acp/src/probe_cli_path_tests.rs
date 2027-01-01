@@ -48,7 +48,7 @@ exit 1
         }),
         ..Default::default()
     };
-    (config, ask_about(&dirs[3].join(name)))
+    (config, ask_about(&root.join("asks").join(name)))
 }
 
 fn marker(root: &Path) -> String {

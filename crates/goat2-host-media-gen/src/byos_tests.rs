@@ -12,6 +12,7 @@ use goat2_contracts::{
     MediaEditImageArgs, MediaGenerateImageArgs, MediaProviderChoice, MediaRouteKind, RuntimeMode,
     ThreadId,
 };
+use goat2_engine_api::macos_asks::test_support::ask_about;
 use goat2_host_assets::assets::AssetService;
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use serde_json::json;
@@ -970,11 +971,13 @@ async fn a_cli_that_macos_asks_about_is_not_started() {
             (row.cli_auth, row.ready)
         })
     };
-    assert_eq!(states().await, [(Some(NotSignedIn), false); 3]);
+    let asked_about = [NotSignedIn, NotSignedIn, NotSignedIn].map(|state| (Some(state), false));
+    assert_eq!(states().await, asked_about);
     assert!(runner.state.lock().await.specs.is_empty());
 
     drop(asks);
-    assert_eq!(states().await[1..], [(Some(SignedIn), true); 2]);
+    let allowed = [SignedIn, SignedIn].map(|state| (Some(state), true));
+    assert_eq!(states().await[1..], allowed);
 }
 
 #[tokio::test]
