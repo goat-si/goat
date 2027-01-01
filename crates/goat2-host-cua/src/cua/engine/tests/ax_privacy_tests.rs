@@ -50,6 +50,11 @@ async fn ax_privacy_rig(
                 {{"pid": 42, "window_id": 7, "title": {listed_title:?}, "layer": 0, "bounds": {{"x": 0, "y": 0, "width": 400, "height": 300}}}}
             ]}})}})
             handled = True
+        elif name == "click" and os.path.exists({stale_path:?}):
+            with open({title_path:?}, "w", encoding="utf-8") as title_file:
+                title_file.write({AX_PRIVATE_TITLE:?})
+            send({{"jsonrpc": "2.0", "id": req_id, "result": err_result({{"code": "stale_element_token", "effect": "refused"}})}})
+            handled = True
         elif name == "get_window_state":
             if {gated}:
                 gate = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -59,6 +64,9 @@ async fn ax_privacy_rig(
                 gate.close()
             with open({title_path:?}, encoding="utf-8") as title_file:
                 tree_title = title_file.read()
+            if tree_title == "driver refuses":
+                send({{"jsonrpc": "2.0", "id": req_id, "result": err_result({{"code": "private_mode", "effect": "refused"}})}})
+                continue
             elements = [{{"element_index": 0, "element_token": "tok-win", "role": "AXWindow", "label": "Inbox", "frame": {{"x": 0, "y": 0, "w": 400, "h": 300}}}}]
             lines = ['- [0] AXWindow "Inbox"']
             for i in range(1, {rows}):
@@ -83,6 +91,7 @@ async fn ax_privacy_rig(
         gated = if gated { "True" } else { "False" },
         gate_path = gate_path.display().to_string(),
         title_path = title.display().to_string(),
+        stale_path = dir.path().join("stale-click").display().to_string(),
     );
     let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, &extra);
     let exe = write_fake_mcp_executable(dir.path(), "fake-driver-ax-privacy", &script);
@@ -423,22 +432,26 @@ async fn ax_read_of_a_normal_window_still_returns_its_tree() {
 
 /// A rig whose window belongs to Chrome.
 #[cfg(unix)]
-async fn browser_privacy_rig(listed_title: &str, tree_title: &str) -> AxPrivacyRig {
-    let rig = ax_privacy_rig(listed_title, tree_title, 2, false).await;
+async fn browser_privacy_rig(listed_title: &str, tree_title: &str, rows: usize) -> AxPrivacyRig {
+    let rig = ax_privacy_rig(listed_title, tree_title, rows, false).await;
     for binding in rig.engine.inner.lock().await.bindings.values_mut() {
         *binding = ("com.google.Chrome".into(), Some("com.google.Chrome".into()));
     }
     rig
 }
 
+#[cfg(unix)]
+fn calls_of(rig: &AxPrivacyRig, tool: &str) -> usize {
+    let log = std::fs::read_to_string(&rig.log).unwrap();
+    log.lines()
+        .filter(|line| serde_json::from_str::<Value>(line).unwrap()["tool"] == tool)
+        .count()
+}
+
 /// Presses a key that names no element, and says whether the driver got it.
 #[cfg(unix)]
 async fn browser_key_lands(rig: &AxPrivacyRig) -> bool {
-    let presses = || {
-        let log = std::fs::read_to_string(&rig.log).unwrap();
-        log.lines().filter(|line| line.contains("press_key")).count()
-    };
-    let before = presses();
+    let before = calls_of(rig, "press_key");
     let ctx = startup_ctx_from(bound_ctx());
     let answer = rig
         .engine
@@ -448,64 +461,114 @@ async fn browser_key_lands(rig: &AxPrivacyRig) -> bool {
         assert_eq!(error.code(), "stale_reference");
         assert!(error.nothing_sent());
     }
-    assert_eq!(presses() - before, usize::from(answer.is_ok()));
+    assert_eq!(
+        calls_of(rig, "press_key") - before,
+        usize::from(answer.is_ok())
+    );
     answer.is_ok()
 }
 
-/// Input that names no element needs no read of its own, so a browser window takes none until a read of it was
-/// admitted. Any later refusal, through whichever handle or kind of read, ends that, and so does a new driver.
+/// Input that names no element needs no read of its own, so a browser window takes none until a read showed an
+/// ordinary window. Whatever spoils that, through any handle or kind of read, ends it.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_browser_window_takes_no_input_before_an_admitted_read() {
-    let rig = browser_privacy_rig("Account", AX_PRIVATE_TITLE).await;
-    let screenshot = |ctx| rig.engine.call(ctx, AppMethod::Screenshot, json!({}));
+async fn a_browser_window_takes_no_input_before_an_ordinary_read() {
+    let rig = browser_privacy_rig("Account", AX_PRIVATE_TITLE, AX_PAGED_ROWS).await;
+    let call = |ctx, method, args| rig.engine.call(ctx, method, args);
+    let tree = AppMethod::GetAccessibilityTree;
     let mut other_handle = bound_ctx();
     other_handle.target_ref.as_mut().unwrap()["id"] = json!("another-handle");
 
     assert!(!browser_key_lands(&rig).await, "never read");
+    let menu = json!({"path": ["Edit", "Select All"]});
+    call(bound_ctx(), AppMethod::InvokeMenu, menu)
+        .await
+        .expect_err("a menu needs the read too");
+    assert_eq!(calls_of(&rig, "invoke_menu"), 0);
     let private = ax_tree_read(&rig, json!({})).await.expect_err("private");
     assert!(!browser_key_lands(&rig).await, "private tree");
 
-    for refusal in ["tree", "screenshot", "other handle", "new driver"] {
+    for spoiler in [
+        "tree",
+        "screenshot",
+        "other handle, then a cached page",
+        "private, then an untitled picture",
+        "driver refuses",
+        "new driver",
+    ] {
         std::fs::write(&rig.title, "Account").unwrap();
         ax_tree_read(&rig, json!({})).await.expect("ordinary window");
-        assert!(browser_key_lands(&rig).await, "before {refusal}");
+        assert!(browser_key_lands(&rig).await, "before {spoiler}");
+        ax_tree_read(&rig, json!({})).await.expect("pages to serve later");
         std::fs::write(&rig.title, AX_PRIVATE_TITLE).unwrap();
-        match refusal {
-            "tree" => drop(ax_tree_read(&rig, json!({})).await.expect_err(refusal)),
+        match spoiler {
+            "tree" => drop(ax_tree_read(&rig, json!({})).await.expect_err(spoiler)),
             "screenshot" => {
-                let error = screenshot(bound_ctx()).await.expect_err(refusal);
+                let error = call(bound_ctx(), AppMethod::Screenshot, json!({}))
+                    .await
+                    .expect_err(spoiler);
                 assert_eq!(error.code(), private.code(), "refused as private");
             }
-            "other handle" => drop(
-                rig.engine
-                    .call(
-                        other_handle.clone(),
-                        AppMethod::GetAccessibilityTree,
-                        json!({}),
-                    )
+            "other handle, then a cached page" => {
+                call(other_handle.clone(), tree, json!({}))
                     .await
-                    .expect_err(refusal),
-            ),
+                    .expect_err(spoiler);
+                let reads = calls_of(&rig, "get_window_state");
+                call(bound_ctx(), tree, json!({"after": 0}))
+                    .await
+                    .expect("the page is cached");
+                assert_eq!(calls_of(&rig, "get_window_state"), reads);
+            }
+            "private, then an untitled picture" => {
+                ax_tree_read(&rig, json!({})).await.expect_err(spoiler);
+                std::fs::write(&rig.title, "").unwrap();
+                let _ = call(bound_ctx(), AppMethod::Screenshot, json!({})).await;
+            }
+            "driver refuses" => {
+                std::fs::write(&rig.title, spoiler).unwrap();
+                ax_tree_read(&rig, json!({})).await.expect_err(spoiler);
+            }
             _ => rig
                 .engine
                 .restart_driver
                 .store(true, std::sync::atomic::Ordering::SeqCst),
         }
-        assert!(!browser_key_lands(&rig).await, "after {refusal}");
+        assert!(!browser_key_lands(&rig).await, "after {spoiler}");
     }
 }
 
-/// A screenshot is not refused by the listed title, so without a title of its own it proves nothing.
+/// A click whose element went stale is looked up in a fresh read. If that read shows a private window, the click
+/// is not sent again.
 #[cfg(unix)]
 #[tokio::test]
-async fn an_untitled_screenshot_does_not_admit_a_browser_window_listed_as_private() {
-    for (listed, lands) in [(AX_PRIVATE_TITLE, false), ("", false), ("Account", true)] {
-        let rig = browser_privacy_rig(listed, "").await;
-        rig.engine
+async fn a_recovered_click_stops_at_a_window_that_turned_private() {
+    let rig = browser_privacy_rig("Account", "Account", 2).await;
+    let read = ax_tree_read(&rig, json!({})).await.expect("ordinary window");
+    let element = read.value["elements"][1]["ref"].clone();
+    std::fs::write(rig.title.with_file_name("stale-click"), "").unwrap();
+    rig.engine
+        .call(
+            startup_ctx_from(bound_ctx()),
+            AppMethod::Click,
+            json!({"elementRef": element}),
+        )
+        .await
+        .expect_err("private by now");
+    assert_eq!(calls_of(&rig, "click"), 1);
+    assert!(!browser_key_lands(&rig).await);
+}
+
+/// A picture without a title is refused by the listed one. Where nothing says private, it counts as a read.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_untitled_picture_is_judged_by_the_listed_title() {
+    for (listed, ordinary) in [(AX_PRIVATE_TITLE, false), ("Account", true), ("", true)] {
+        let rig = browser_privacy_rig(listed, "", 2).await;
+        let picture = rig
+            .engine
             .call(bound_ctx(), AppMethod::Screenshot, json!({}))
-            .await
-            .expect("the picture itself is not refused");
-        assert_eq!(browser_key_lands(&rig).await, lands, "{listed:?}");
+            .await;
+        assert_eq!(picture.is_ok(), ordinary, "{listed:?}");
+        assert_eq!(browser_key_lands(&rig).await, ordinary, "{listed:?}");
     }
 }

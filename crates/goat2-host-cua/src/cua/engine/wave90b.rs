@@ -42,15 +42,14 @@ impl CuaAppEngine {
         let Some(bound) = inner.bound.get(key) else {
             return Ok(());
         };
-        // Only an admitted read proves that a browser window is not private. Menus and raising the window put
-        // nothing into a page.
+        // Only a read proves that a browser window is not private. Raising the window puts nothing into it.
         if is_private_mode_enabled_from_env()
-            && !matches!(tool, "invoke_menu" | "bring_to_front")
-            && inner
-                .admitted_windows
-                .get(&(key.0.clone(), bound.pid, bound.window_id))
-                != Some(&inner.generation)
+            && tool != "bring_to_front"
             && crate::cua::desktop::browser_identity::is_browser(bound)
+            && !inner
+                .driver
+                .as_ref()
+                .is_some_and(|driver| driver.read_as_ordinary(bound.window_id))
         {
             return Err(not_sent(
                 "stale_reference",

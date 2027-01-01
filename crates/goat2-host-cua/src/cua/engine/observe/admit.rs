@@ -133,6 +133,11 @@ impl CuaAppEngine {
     ) -> Result<AppReply, AppError> {
         let ctx = read.ctx;
         let title = observed_title(&outcome);
+        // A picture that names no window is judged by the title the host knows.
+        let judged_title = title
+            .as_deref()
+            .filter(|title| !title.trim().is_empty())
+            .or(read.known_title.as_deref());
         let mut value = outcome.value;
         let (active_window_id, basis) =
             self.note_read_window(pending.inner, read, title.as_deref());
@@ -167,7 +172,7 @@ impl CuaAppEngine {
         let bundle_id = read.bundle_id.as_deref();
         let window_masked = read.mask_policy.should_mask_window(read.pid, bundle_id);
         let private_title = read.mask_policy.private_mode_enabled
-            && title.as_deref().is_some_and(|title| {
+            && judged_title.is_some_and(|title| {
                 crate::cua::private_mode::is_private_browsing_title(title, bundle_id)
             });
         let secure_owner_matches = !watch_saw_secure
@@ -185,7 +190,7 @@ impl CuaAppEngine {
             &read.mask_policy,
             read.pid,
             bundle_id,
-            title.as_deref(),
+            judged_title,
             saw_secure,
         )) {
             pending.refuse(reason);
@@ -239,18 +244,6 @@ impl CuaAppEngine {
         self.apply_display_layout_guard(read.args, basis, &mut value)?;
         if ephemeral && let Some(ref img) = image {
             Self::store_ephemeral_frame_locked(inner, &ctx.thread, read.pid, active_window_id, img);
-        }
-        // A picture without a title says nothing about the window, and the listing may know it is private.
-        let named = |title: &&str| !title.trim().is_empty();
-        if title
-            .as_deref()
-            .filter(named)
-            .or(read.known_title.as_deref().filter(named))
-            .is_some_and(|title| {
-                !crate::cua::private_mode::is_private_browsing_title(title, bundle_id)
-            })
-        {
-            inner.admit_window(&read.key);
         }
         Ok(AppReply {
             value,

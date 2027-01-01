@@ -516,9 +516,6 @@ struct Inner {
     bound_windows_cache: HashMap<(ThreadId, u64), (String, Vec<WindowEntry>)>,
     /// Cached `list_apps` rows keyed by driver generation and fetch time.
     last_apps_list: Option<(u64, std::time::Instant, Vec<Value>)>,
-    /// Windows an admitted read showed not to be private: (thread, pid, window) to the driver generation that read it.
-    /// Input to a browser window needs one.
-    admitted_windows: HashMap<(ThreadId, u64, u64), u64>,
     /// What the next driver dispatch checks on the clipboard counter; `send_input_raw` takes it.
     clipboard_intent: Option<crate::cua::desktop::clipboard_owner::ClipboardIntent>,
     /// The counter read right before a copy was sent (`Some(None)` when it could not be read).

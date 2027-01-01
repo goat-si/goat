@@ -149,7 +149,6 @@ impl CuaAppEngine {
             &mut value,
         );
         self.apply_display_layout_guard(read.args, basis, &mut value)?;
-        inner.admit_window(&read.key);
         Ok(AppReply {
             value,
             effect: Effect::NotSent,
