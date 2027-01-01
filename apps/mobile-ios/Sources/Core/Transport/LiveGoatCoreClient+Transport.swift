@@ -226,6 +226,19 @@ extension LiveGoatCoreClient {
         NotificationCenter.default.post(name: .goatLiveThreadDidChange, object: nil, userInfo: userInfo)
     }
 
+    private static let maxSupersededSocketIDsPerEnv = 64
+
+    func recordSupersededSocketLocked(environmentID: String, socketID: String) {
+        guard !socketID.isEmpty else { return }
+        var history = supersededSocketIDsByEnv[environmentID] ?? []
+        history.removeAll { $0 == socketID }
+        history.append(socketID)
+        if history.count > Self.maxSupersededSocketIDsPerEnv {
+            history.removeFirst(history.count - Self.maxSupersededSocketIDsPerEnv)
+        }
+        supersededSocketIDsByEnv[environmentID] = history
+    }
+
     @discardableResult
     private func promoteConnectedSocket(environmentID: String, socketID: String) -> Bool {
         ensureRustFFIBridgesAttached()
@@ -239,21 +252,16 @@ extension LiveGoatCoreClient {
             if candidate.hasPrefix("pen-\(environmentID)-") {
                 let returning = previous == nil && candidate == interruptedSocketIDByEnv[environmentID] && reconnectTokenByEnv[environmentID] != nil
                 guard candidate == currentPending || candidate == previous || returning else { return (nil, nil, [], nil) }
-            } else if let previous, previous != candidate, currentPending != candidate,
+            } else if candidate != currentPending,
                       supersededSocketIDsByEnv[environmentID]?.contains(candidate) == true {
-                // Reject late connected/hello from a previously superseded unmanaged socket while another live socket is active.
+                // Reject late connected/hello from a previously superseded or explicitly closed unmanaged socket
+                // unconditionally, even after its replacement disconnects (`previous == nil`).
                 return (nil, nil, [], nil)
             }
             interruptedSocketIDByEnv.removeValue(forKey: environmentID)
             if currentPending == candidate { pendingSocketIDByEnv.removeValue(forKey: environmentID) }
             if let previous, previous != candidate {
-                var history = supersededSocketIDsByEnv[environmentID] ?? []
-                history.removeAll { $0 == previous || $0 == candidate }
-                history.append(previous)
-                if history.count > 8 { history.removeFirst(history.count - 8) }
-                supersededSocketIDsByEnv[environmentID] = history
-            } else if previous == nil {
-                supersededSocketIDsByEnv[environmentID]?.removeAll { $0 == candidate }
+                recordSupersededSocketLocked(environmentID: environmentID, socketID: previous)
             }
             socketIDByEnv[environmentID] = candidate
             connectionStatusByEnv[environmentID] = .online
@@ -313,6 +321,7 @@ extension LiveGoatCoreClient {
             }
         }
         promoteConnectedSocket(environmentID: environmentID, socketID: socketID)
+        guard isCurrentSocket(environmentID: environmentID, socketID: socketID) else { return }
         sendPushCoalesceIfSupported(environmentID: environmentID, socketID: socketID)
         requestCardsAfterHello(environmentID: environmentID, socketID: socketID)
     }
@@ -444,7 +453,10 @@ extension LiveGoatCoreClient {
             if pendingMatch { pendingSocketIDByEnv.removeValue(forKey: envID) }
             if activeMatch {
                 interruptedSocketIDByEnv[envID] = closeCode == 1006 && wasGoverned ? socketID : nil
-                socketIDByEnv.removeValue(forKey: envID)
+                let closedActive = socketIDByEnv.removeValue(forKey: envID)
+                if let closedActive, interruptedSocketIDByEnv[envID] != closedActive {
+                    recordSupersededSocketLocked(environmentID: envID, socketID: closedActive)
+                }
                 subscribedThreadsByEnv.removeValue(forKey: envID)
                 lastDrainedSocketIDByEnv.removeValue(forKey: envID)
             }

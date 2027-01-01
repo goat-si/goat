@@ -635,6 +635,8 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
         let removed: Bool = lock.withLock {
             guard socketIDByEnv[environmentID] == socketID else { return false }
             socketIDByEnv.removeValue(forKey: environmentID)
+            interruptedSocketIDByEnv.removeValue(forKey: environmentID)
+            recordSupersededSocketLocked(environmentID: environmentID, socketID: socketID)
             subscribedThreadsByEnv.removeValue(forKey: environmentID)
             lastDrainedSocketIDByEnv.removeValue(forKey: environmentID)
             invalidateOfflineShellSummaryLocked()

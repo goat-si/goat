@@ -749,6 +749,7 @@ extension LiveGoatCoreClient {
             reconnectTokenByEnv.removeValue(forKey: machine.environmentID)
             let prev = pendingSocketIDByEnv[machine.environmentID]
             interruptedSocketIDByEnv.removeValue(forKey: machine.environmentID)
+            supersededSocketIDsByEnv[machine.environmentID]?.removeAll { $0 == req.socketID }
             pendingSocketIDByEnv[machine.environmentID] = req.socketID
             connectionStatusByEnv[machine.environmentID] = .connecting
             subscribedThreadsByEnv.removeValue(forKey: machine.environmentID)

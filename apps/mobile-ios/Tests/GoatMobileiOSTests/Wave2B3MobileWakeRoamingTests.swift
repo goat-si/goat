@@ -594,6 +594,53 @@ final class Wave2B3MobileWakeRoamingTests: XCTestCase {
         XCTAssertFalse(bridge.closedSockets.contains(where: { $0.socketID == "sock-fresh-2" }))
     }
 
+    func testSupersededUnmanagedSocketCannotReturnAfterReplacementDisconnectsOrAfterManyReplacements() async throws {
+        let bridge = WakeRoamingSpyBridge()
+        let client = LiveGoatCoreClient(
+            bridge: bridge, machineStore: makeStore(),
+            reconnectBaseDelaySeconds: 10.0, reconnectMaxDelaySeconds: 30.0, enableNetworkMonitor: false
+        )
+        defer { client.handleSceneDidEnterBackground() }
+
+        func emit(_ socketID: String, _ state: String, detail: String? = nil) async {
+            bridge.inner.triggerWake(with: NativeChangeBatch(
+                changes: [.socketStateChanged(environmentID: "env-b3-1", socketID: socketID, state: state, detail: detail)],
+                hasMore: false
+            ))
+            await client.waitForDrainIdle()
+        }
+
+        _ = try await client.loadWorkspaceSnapshot()
+        await emit(try XCTUnwrap(bridge.inner.openedSockets.first).socketID, "connected")
+
+        // (a) Unmanaged socket A is superseded by B, then B disconnects -> offline with active reconnect timer.
+        await emit("sock-unmanaged-a", "connected")
+        XCTAssertEqual(client.lock.withLock { client.socketIDByEnv["env-b3-1"] }, "sock-unmanaged-a")
+        await emit("sock-unmanaged-b", "connected")
+        XCTAssertEqual(client.lock.withLock { client.socketIDByEnv["env-b3-1"] }, "sock-unmanaged-b")
+        await emit("sock-unmanaged-b", "disconnected", detail: "closeCode=1006")
+
+        let tokenBefore = try XCTUnwrap(client.lock.withLock { client.reconnectTokenByEnv["env-b3-1"] })
+        XCTAssertNil(client.lock.withLock { client.socketIDByEnv["env-b3-1"] })
+        XCTAssertEqual(client.lock.withLock { client.connectionStatusByEnv["env-b3-1"] }, .offline)
+        XCTAssertTrue(client.hasPendingReconnectTimerForTesting)
+
+        // Late queued hello/connected for superseded A must be rejected unconditionally even when previous == nil.
+        client.handlePhoneHelloConnected(environmentID: "env-b3-1", socketID: "sock-unmanaged-a")
+        XCTAssertNil(client.lock.withLock { client.socketIDByEnv["env-b3-1"] }, "Superseded socket A must not promote after B disconnects")
+        XCTAssertEqual(client.lock.withLock { client.connectionStatusByEnv["env-b3-1"] }, .offline)
+        XCTAssertEqual(client.lock.withLock { client.reconnectTokenByEnv["env-b3-1"] }, tokenBefore)
+        XCTAssertTrue(client.hasPendingReconnectTimerForTesting)
+
+        // (b) After >8 replacements (12 replacements), the original superseded socket A must STILL be rejected.
+        for idx in 1...12 { await emit("sock-replace-\(idx)", "connected") }
+        XCTAssertEqual(client.lock.withLock { client.socketIDByEnv["env-b3-1"] }, "sock-replace-12")
+
+        client.handlePhoneHelloConnected(environmentID: "env-b3-1", socketID: "sock-unmanaged-a")
+        XCTAssertEqual(client.lock.withLock { client.socketIDByEnv["env-b3-1"] }, "sock-replace-12", "Superseded A must remain rejected after 12 replacements")
+        XCTAssertFalse(bridge.closedSockets.contains(where: { $0.socketID == "sock-replace-12" }))
+    }
+
     func testGovernorPreservesSlotOwnershipWhenPrimaryDropsDuringParallelDial() {
         let governor = LiveMobileSocketGovernor()
         let d1 = governor.requestDial(environmentID: "env-1", socketID: "sock-1", routeKind: .relay, demand: .homeOrExisting)
