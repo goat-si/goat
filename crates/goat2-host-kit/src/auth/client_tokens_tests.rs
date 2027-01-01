@@ -182,11 +182,11 @@ fn restart_persistence_across_new_store_instances() {
     );
     // The next key ends an unused one, and Aside is told apart from others when it comes with an old key.
     let next = create(&store2, "Aside", ASIDE, None);
-    assert!(store2.sign_in("goat_mcp_unknown").is_none() && !store2.is_aside_key_refused());
-    assert!(store2.sign_in(&aside.token).is_none() && store2.is_aside_key_refused());
-    assert!(store2.sign_in(&next.token).is_some() && !store2.is_aside_key_refused());
+    assert!(store2.sign_in("goat_mcp_unknown").is_none() && !store2.is_aside_key_refused(None));
+    assert!(store2.sign_in(&aside.token).is_none() && store2.is_aside_key_refused(None));
+    assert!(store2.sign_in(&next.token).is_some() && !store2.is_aside_key_refused(None));
     // An older entry that comes again and again beside it asks for nothing.
-    assert!(store2.sign_in(&aside.token).is_none() && !store2.is_aside_key_refused());
+    assert!(store2.sign_in(&aside.token).is_none() && !store2.is_aside_key_refused(None));
     // Cancel ends no key in use, and one of the two comes first when both come at once.
     assert!(!store2.cancel_aside_key(&next.summary.id).unwrap() && signs_in(&store2, &next));
     assert!(!store2.cancel_aside_key(&active.summary.id).unwrap());
@@ -206,18 +206,18 @@ fn restart_persistence_across_new_store_instances() {
     }
     let next = create(&store2, "Aside", ASIDE, None);
     // One that ends soon works until the key made in its place is used.
-    assert!(store2.sign_in(&next.token).is_some() && !store2.is_aside_key_ending());
+    assert!(store2.sign_in(&next.token).is_some() && !store2.is_aside_key_ending(None));
     let soon = (Utc::now() + chrono::Duration::days(13)).to_rfc3339();
     change_last(&store2, |last| last.expires_at = Some(soon));
     let renewed = create(&store2, "Aside", ASIDE, None);
-    assert!(store2.is_aside_key_ending() && signs_in(&store2, &next));
-    assert!(store2.sign_in(&renewed.token).is_some() && !store2.is_aside_key_ending());
+    assert!(store2.is_aside_key_ending(None) && signs_in(&store2, &next));
+    assert!(store2.sign_in(&renewed.token).is_some() && !store2.is_aside_key_ending(None));
     assert!(!signs_in(&store2, &next));
     // A use counts as a sign of an entry for ten minutes, and not after the key was revoked.
     for key in store2.aside_keys() {
-        assert!(store2.is_aside_key_in_use() && store2.revoke(&key.id).unwrap());
+        assert!(store2.is_aside_key_in_use(None) && store2.revoke(&key.id).unwrap());
     }
-    assert!(!store2.is_aside_key_in_use());
+    assert!(!store2.is_aside_key_in_use(None));
     let renewed = create(&store2, "Aside", ASIDE, None);
     // Unused for ten minutes it ends by itself, and once used it stays.
     for (is_used, age, stays) in [
@@ -231,7 +231,7 @@ fn restart_persistence_across_new_store_instances() {
             last.last_used_at = is_used.then(|| last.created_at.clone());
         });
         assert_eq!(signs_in(&store2, &renewed), stays);
-        assert!(!store2.is_aside_key_in_use());
+        assert!(!store2.is_aside_key_in_use(None));
         assert_eq!(
             store2
                 .aside_keys()
@@ -254,6 +254,40 @@ fn restart_persistence_across_new_store_instances() {
             .unwrap()
             .contains("made-later")
     );
+}
+
+/// What happens to the key of one Aside account changes nothing for another, whichever came first.
+#[test]
+fn keys_of_an_aside_account_leave_those_of_another_alone() {
+    for (mine, other) in [
+        (Some("u0"), Some("u1")),
+        (Some("u1"), Some("u0")),
+        (Some("u1"), None),
+    ] {
+        let (_dir, store) = open();
+        let theirs = store.create_aside_key(other).unwrap();
+        let first = store.create_aside_key(mine).unwrap();
+        assert_eq!(first.summary.account.as_deref(), mine);
+        let second = store.create_aside_key(mine).unwrap();
+        assert!(signs_in(&store, &theirs) && !signs_in(&store, &first));
+        assert!(store.sign_in(&theirs.token).is_some() && store.sign_in(&second.token).is_some());
+        // A newer key of one account does not hide that Aside brings an ended one in the other.
+        assert!(store.revoke(&theirs.summary.id).unwrap());
+        let newest = store.create_aside_key(mine).unwrap();
+        assert!(store.sign_in(&theirs.token).is_none() && store.sign_in(&newest.token).is_some());
+        assert!(store.is_aside_key_refused(other) && !store.is_aside_key_refused(mine));
+        let renewed = store.create_aside_key(other).unwrap();
+        assert!(store.sign_in(&renewed.token).is_some() && !store.is_aside_key_refused(other));
+        assert!(signs_in(&store, &second) && signs_in(&store, &newest));
+        // The same for a use, and for a new key in place of one that ends soon.
+        let soon = (Utc::now() + chrono::Duration::days(13)).to_rfc3339();
+        change_last(&store, |last| last.expires_at = Some(soon));
+        assert!(store.is_aside_key_ending(other) && !store.is_aside_key_ending(mine));
+        let third = store.create_aside_key(mine).unwrap();
+        assert!(store.sign_in(&third.token).is_some() && signs_in(&store, &renewed));
+        assert!(store.is_aside_key_in_use(other) && store.revoke(&renewed.summary.id).unwrap());
+        assert!(!store.is_aside_key_in_use(other) && store.is_aside_key_in_use(mine));
+    }
 }
 
 #[test]

@@ -303,6 +303,9 @@ pub struct ClientTokenSummary {
     pub last_used_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revoked_at: Option<String>,
+    /// The Aside account a key of Aside was made for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 /// Result returned once on token creation, carrying the raw bearer token.
