@@ -45,3 +45,30 @@ NOT RUN: full `cargo test --workspace` (scoped crate suites + clippy across all 
 
 ## Open Gaps
 None (ready for coordinator batch/train integration via verified git bundle).
+
+## 2027-01-01 · PR #8288 follow-up
+
+Verified the fetched carry branch at `0a34525a901579b33d27957e200473397a1d198b`.
+The C4 plan covers the two pack RPC directions, saved offloads, retry after placement and terminal worker ownership.
+
+- At `bccea66027f`, `pack_handoff/rpc.rs:80-111` accepts unknown fields on offer requests and probe replies.
+  The offer result is JSON. The production sender in `mcp/offload.rs:758-829` reads the destination's probe,
+  captures locally and saves the work. Advertise on both responses, opt in on direct offer requests,
+  and default missing capabilities on old peers and saved moves to hex. The outer Pen frame stays unchanged.
+- At the carry head, `pack_handoff/rpc.rs:492-495` removes staging even after a failed receipt write.
+  Since `pack_handoff/restore.rs:94-103` requires a fresh branch and path, keep a replayable answer in
+  staging on that failure. Return an error if neither location can persist it.
+- At `remote_panel/stream/fallback.rs:49`, a stopped terminal can reuse the same state for a new resize.
+  Match cleanup to the task owning the current abort handle.
+- GOAT 1 at `916b5ccc1b2`, `apps/server/src/orchestration-v2/goat/RecreateWorktree.remoteFailure.test.ts:23`,
+  exercises local recreation from a base. A search for `PackHandoff` and `WireHandoffChunk` in its server
+  found no corresponding Pen transfer to port.
+- Check the failure paths with focused tests first, then run formatting, Clippy, the worktree, MCP dispatch and
+  WebSocket suites, diff discipline and repository ratchets on the final commit. Independent review precedes merge.
+
+Observed with `cargo test -p goat2-host-worktree -p goat2-host-mcp-dispatch -p goat2-host-ws --lib --no-fail-fast -- failed_receipt_write offer_advertises_base64 retiring_worker a_transfer_cut_by_a_restart a_running_thread_continues`:
+four failures and one passing modern-peer control before the changes, then five passed with zero failures.
+The receipt test also checks replay after the receipts directory recovers and rejection of a changed branch.
+The staged answer shares the existing staging expiry. A successful primary receipt keeps its seven-day retention.
+
+NOT RUN: live two-machine upgrade. The tests drive both wire formats through the local RPC adapter and replay a saved transfer.

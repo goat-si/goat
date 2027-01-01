@@ -213,6 +213,7 @@ struct Target<'a> {
     refusals: Mutex<Vec<StartFailure>>,
     /// The person writes in the source while the work is placed.
     reused: bool,
+    legacy: bool,
     starts: Mutex<Vec<Value>>,
     /// Pack messages that carried work.
     sent: AtomicUsize,
@@ -225,6 +226,7 @@ impl<'a> Target<'a> {
             key: KEY,
             refusals: Mutex::default(),
             reused: false,
+            legacy: false,
             starts: Mutex::default(),
             sent: AtomicUsize::new(0),
         }
@@ -277,6 +279,11 @@ impl MoveTarget for Target<'_> {
             assert!(archived(self.source));
             self.sent.fetch_add(1, Ordering::SeqCst);
         }
+        if action == "stage_chunk" {
+            let chunk = &payload["chunk"];
+            assert_eq!(chunk.get("bytesHex").is_some(), self.legacy);
+            assert_eq!(chunk.get("bytesBase64").is_some(), !self.legacy);
+        }
         if action == "restore" && self.reused {
             say(
                 &self.source.host,
@@ -287,9 +294,13 @@ impl MoveTarget for Target<'_> {
         }
         let data = self.source.clone.with_file_name("target-data");
         let roots = [self.source.clone.clone(), data.join("worktrees")];
-        handle_pack_handoff_rpc(&data, &roots, action, move_id, Some(payload))
+        let mut answer = handle_pack_handoff_rpc(&data, &roots, action, move_id, Some(payload))
             .await
-            .map_err(|(code, why)| format!("{code}: {why}"))
+            .map_err(|(code, why)| format!("{code}: {why}"))?;
+        if action == "probe" && self.legacy {
+            answer.as_object_mut().unwrap().remove("supportsBase64");
+        }
+        Ok(answer)
     }
 
     async fn start(&self, frame: ClientFrame) -> Result<ThreadId, StartFailure> {
@@ -424,7 +435,8 @@ async fn a_lost_start_answer_is_asked_again_and_never_placed_twice() {
 #[tokio::test]
 async fn a_transfer_cut_by_a_restart_is_sent_again() {
     let source = source().await;
-    let target = Target::new(&source);
+    let mut target = Target::new(&source);
+    target.legacy = true;
     let (saved, mut record) = fresh(&source);
     prepare(&source.host, &saved, &mut record, &target)
         .await

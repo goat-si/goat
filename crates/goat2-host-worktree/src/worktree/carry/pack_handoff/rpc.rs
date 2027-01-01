@@ -111,6 +111,16 @@ fn decode_base64(s: &str) -> Result<Vec<u8>, (String, String)> {
     Ok(out)
 }
 
+fn encode_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
 fn decode_hex(s: &str) -> Result<Vec<u8>, (String, String)> {
     if !s.len().is_multiple_of(2) {
         return Err(("invalid_handoff".into(), "odd hex length in chunk".into()));
@@ -142,13 +152,13 @@ pub struct WireHandoffChunk {
 }
 
 impl WireHandoffChunk {
-    pub fn from_chunk(chunk: &HandoffChunk) -> Self {
+    pub fn from_chunk(chunk: &HandoffChunk, supports_base64: bool) -> Self {
         Self {
             handoff_id: chunk.handoff_id.clone(),
             index: chunk.index,
             sha256: chunk.sha256.clone(),
-            bytes_base64: Some(encode_base64(&chunk.bytes)),
-            bytes_hex: None,
+            bytes_base64: supports_base64.then(|| encode_base64(&chunk.bytes)),
+            bytes_hex: (!supports_base64).then(|| encode_hex(&chunk.bytes)),
         }
     }
 
@@ -165,7 +175,7 @@ impl WireHandoffChunk {
             (None, None) => {
                 return Err((
                     "invalid_handoff".into(),
-                    "chunk missing bytesBase64 payload".into(),
+                    "chunk missing bytesBase64 or bytesHex payload".into(),
                 ));
             }
         };
@@ -187,6 +197,8 @@ struct OfferPayload {
     transcript: Vec<String>,
     #[serde(default)]
     chunk_index: Option<u32>,
+    #[serde(default)]
+    supports_base64: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -210,6 +222,9 @@ pub struct ProbeAnswer {
     pub haves: Vec<String>,
     /// A free folder for the restored worktree, under this host's own worktrees.
     pub worktree_dir: String,
+    /// Older destinations only accept bytesHex in stage_chunk.
+    #[serde(default)]
+    pub supports_base64: bool,
 }
 
 /// A restore that finished, as answered.
@@ -228,11 +243,21 @@ fn receipt_path(data_dir: &Path, handoff_id: &str) -> PathBuf {
         .join(format!("{handoff_id}.json"))
 }
 
+fn staged_receipt_path(data_dir: &Path, handoff_id: &str) -> PathBuf {
+    staging_root(data_dir).join(handoff_id).join("receipt.json")
+}
+
 /// The first answer to this very restore, or None when there was none. The same handoff id with
 /// other arguments is refused: it would name work this host already placed somewhere else.
 fn saved_receipt(data_dir: &Path, req: &RestorePayload) -> Result<Option<Value>, (String, String)> {
     let path = receipt_path(data_dir, &req.manifest.handoff_id);
-    let bytes = match std::fs::read(&path) {
+    let bytes = match std::fs::read(&path).or_else(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            std::fs::read(staged_receipt_path(data_dir, &req.manifest.handoff_id))
+        } else {
+            Err(error)
+        }
+    }) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
@@ -261,8 +286,8 @@ fn saved_receipt(data_dir: &Path, req: &RestorePayload) -> Result<Option<Value>,
     Ok(Some(saved.answer))
 }
 
-fn save_receipt(data_dir: &Path, req: RestorePayload, answer: &Value) -> std::io::Result<()> {
-    let path = receipt_path(data_dir, &req.manifest.handoff_id);
+fn save_receipt(data_dir: &Path, handoff_id: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let path = receipt_path(data_dir, handoff_id);
     let dir = staging_root(data_dir).join(RECEIPTS);
     std::fs::create_dir_all(&dir)?;
     for entry in std::fs::read_dir(&dir)?.flatten() {
@@ -274,14 +299,7 @@ fn save_receipt(data_dir: &Path, req: RestorePayload, answer: &Value) -> std::io
             let _ = std::fs::remove_file(entry.path());
         }
     }
-    let bytes = serde_json::to_vec(&SavedReceipt {
-        manifest: req.manifest,
-        destination_repo: req.destination_repo,
-        branch: req.branch,
-        worktree_dir: req.worktree_dir,
-        answer: answer.clone(),
-    })?;
-    goat2_host_kit::durable_fs::write_file_atomic_with_mode(&path, &bytes, 0o600)
+    goat2_host_kit::durable_fs::write_file_atomic_private(&path, bytes)
 }
 
 /// The commits of `repo` a pack may build on, newest branches first after HEAD.
@@ -488,9 +506,29 @@ async fn restore(
         "tip": receipt.tip,
         "snapshot": receipt.snapshot,
     });
-    // Record receipt BEFORE deleting staging so there is never a window where neither exists.
-    if let Err(error) = save_receipt(data_dir, req, &answer) {
-        tracing::warn!(%error, "pack handoff: restore receipt not written");
+    let id = &staging.manifest().handoff_id;
+    let bytes = serde_json::to_vec(&SavedReceipt {
+        manifest: req.manifest,
+        destination_repo: req.destination_repo,
+        branch: req.branch,
+        worktree_dir: req.worktree_dir,
+        answer: answer.clone(),
+    })
+    .map_err(|e| ("failed".to_owned(), e.to_string()))?;
+    if let Err(error) = save_receipt(data_dir, id, &bytes) {
+        // Git has already created the branch. A retry must replay the answer, not place it again.
+        tracing::warn!(%error, "pack handoff: keeping receipt with staged chunks");
+        goat2_host_kit::durable_fs::write_file_atomic_private(
+            &staged_receipt_path(data_dir, id),
+            &bytes,
+        )
+        .map_err(|e| {
+            (
+                "failed".to_owned(),
+                format!("worktree placed but could not record the restore receipt: {e}"),
+            )
+        })?;
+        return Ok(answer);
     }
     match crate::worktree::blocking::off_worker(move || staging.complete()).await {
         Ok(Ok(())) => {}
@@ -543,6 +581,7 @@ pub async fn handle_pack_handoff_rpc(
             serde_json::to_value(ProbeAnswer {
                 haves,
                 worktree_dir: dir.display().to_string(),
+                supports_base64: true,
             })
             .map_err(|e| ("failed".into(), e.to_string()))
         }
@@ -564,11 +603,12 @@ pub async fn handle_pack_handoff_rpc(
             let chunk = req
                 .chunk_index
                 .and_then(|idx| offer.chunk(idx))
-                .map(|c| WireHandoffChunk::from_chunk(&c));
+                .map(|c| WireHandoffChunk::from_chunk(&c, req.supports_base64));
             Ok(json!({
                 "handoffId": trimmed_id,
                 "manifest": offer.manifest(),
                 "chunkCount": offer.manifest().chunk_count(),
+                "supportsBase64": true,
                 "chunk": chunk,
             }))
         }

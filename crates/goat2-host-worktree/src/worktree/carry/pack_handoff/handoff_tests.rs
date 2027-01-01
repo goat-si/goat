@@ -1374,7 +1374,7 @@ async fn a_move_probes_captures_under_its_lease_and_repeats_its_restore() {
 
     for index in 0..manifest.chunk_count() {
         let chunk = offer.chunk(u32::try_from(index).unwrap()).unwrap();
-        let chunk = WireHandoffChunk::from_chunk(&chunk);
+        let chunk = WireHandoffChunk::from_chunk(&chunk, probe.supports_base64);
         call("stage_chunk", json!({"manifest": manifest, "chunk": chunk}))
             .await
             .expect("chunk");

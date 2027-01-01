@@ -823,6 +823,7 @@ async fn prepare(
         manifest,
         destination_repo: destination,
         worktree_dir: probe.worktree_dir,
+        supports_base64: probe.supports_base64,
         branch,
         start,
     });
@@ -906,7 +907,7 @@ async fn send(
             let Some(chunk) = offer.chunk(index) else {
                 break;
             };
-            let chunk = WireHandoffChunk::from_chunk(&chunk);
+            let chunk = WireHandoffChunk::from_chunk(&chunk, work.supports_base64);
             let payload = json!({ "manifest": work.manifest, "chunk": chunk });
             let answer = again(target, "stage_chunk", &record.id, payload).await?;
             if let Ok(receipt) = serde_json::from_value::<StageChunkReceipt>(answer) {

@@ -32,9 +32,9 @@ pub(super) struct FallbackTerminalEntry {
 pub(super) type FallbackTerminalMap = Arc<Mutex<HashMap<(String, String), FallbackTerminalEntry>>>;
 
 struct WorkerCleanupGuard {
+    worker_id: tokio::task::Id,
     map: FallbackTerminalMap,
     key: (String, String),
-    state: Arc<Mutex<FallbackTerminalState>>,
 }
 
 impl Drop for WorkerCleanupGuard {
@@ -42,7 +42,7 @@ impl Drop for WorkerCleanupGuard {
         // Lock order is always map -> state.
         let mut guard = self.map.lock().unwrap_or_else(|p| p.into_inner());
         let remove = guard.get(&self.key).is_some_and(|entry| {
-            if !Arc::ptr_eq(&entry.state, &self.state) {
+            if entry.abort.as_ref().map(tokio::task::AbortHandle::id) != Some(self.worker_id) {
                 return false;
             }
             let mut st = entry.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -289,7 +289,7 @@ fn spawn_worker(spec: WorkerSpec) -> tokio::task::AbortHandle {
         let _cleanup = WorkerCleanupGuard {
             map: map.clone(),
             key: key.clone(),
-            state: state.clone(),
+            worker_id: tokio::task::id(),
         };
         loop {
             let next_frame = {
@@ -338,4 +338,40 @@ fn spawn_worker(spec: WorkerSpec) -> tokio::task::AbortHandle {
         }
     })
     .abort_handle()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn retiring_worker_leaves_a_restarted_resize_worker_running() {
+        let map = FallbackTerminalMap::default();
+        let key = ("node".to_owned(), "terminal".to_owned());
+        let state = Arc::new(Mutex::new(FallbackTerminalState {
+            stopped: true,
+            ..Default::default()
+        }));
+        let successor = tokio::spawn(std::future::pending::<()>());
+        state.lock().unwrap().running = true;
+        map.lock().unwrap().insert(
+            key.clone(),
+            FallbackTerminalEntry {
+                state: state.clone(),
+                abort: Some(successor.abort_handle()),
+            },
+        );
+        tokio::spawn(async move {
+            drop(WorkerCleanupGuard {
+                map,
+                key,
+                worker_id: tokio::task::id(),
+            });
+        })
+        .await
+        .unwrap();
+        successor.abort();
+        assert!(successor.await.unwrap_err().is_cancelled());
+        assert!(state.lock().unwrap().running);
+    }
 }
