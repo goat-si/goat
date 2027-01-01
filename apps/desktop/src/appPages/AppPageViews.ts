@@ -71,17 +71,55 @@ function goBackInto({ owner, view }: Page, win: BrowserWindow) {
   if (owner.isFocused() && win.isFocused()) view.webContents.focus();
 }
 
-/** What the person does in a page counts at once, whatever an agent is doing there. Agents send all of theirs over CDP. */
-function watchPerson(page: Page, overtakes: () => void) {
+/** Shorter than the pause after which an agent may go on (HUMAN_INPUT_IDLE_MS). */
+export const STILL_THERE_MS = 300;
+/** Whether the cursor stands in a text of the document that has the focus. */
+const IS_IN_TEXT = `(() => {
+  let at = document.activeElement;
+  while (at && at.shadowRoot && at.shadowRoot.activeElement) at = at.shadowRoot.activeElement;
+  if (!at) return false;
+  if (at.isContentEditable || at.editContext) return true;
+  const textless = ["button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit"];
+  const isField = at.tagName === "TEXTAREA" || (at.tagName === "INPUT" && !textless.includes(at.type));
+  return isField && !at.disabled && !at.readOnly;
+})()`;
+
+/**
+ * What the person does in a page counts at once, whatever an agent is doing there. Agents send all of theirs over CDP. A page has
+ * one cursor. While that of the person stands in a text, what they type next belongs there, however long they think and also
+ * after a look at another program. So they count as acting until they leave the text.
+ */
+function watchPerson(page: Page, hasLeft: () => boolean, overtakes: () => void) {
   const contents = page.view.webContents;
+  let looking: ReturnType<typeof setInterval> | undefined, isAsked = false;
   const acts = (kind: "pointer" | "key") => {
     if (page.isAgents) overtakes();
     page.isAgents = false;
     contents.emit(PERSON_ACTS, { kind });
+    looking ??= setInterval(look, STILL_THERE_MS);
   };
+  const stop = () => {
+    clearInterval(looking);
+    looking = undefined;
+  };
+  const look = () => {
+    if (contents.isDestroyed() || hasLeft()) return stop();
+    // A busy page answers late. Until then nothing has changed.
+    if (isAsked) return acts("pointer");
+    isAsked = true;
+    void Promise.resolve(contents.focusedFrame?.executeJavaScript(IS_IN_TEXT)).catch(() => false).then((isInText: unknown) => {
+      isAsked = false;
+      if (isInText !== true || contents.isDestroyed() || hasLeft()) stop();
+      else if (looking) acts("pointer");
+    });
+  };
+  // Back from a dialog of GOAT, for example. An agent that was there since has moved the cursor.
+  contents.on("focus", () => { if (!page.isAgents) looking ??= setInterval(look, STILL_THERE_MS); });
   contents.on("before-input-event", (_event, input) => {
-    if (input.type !== "keyDown" || isInputOverCdp(contents)) return;
-    if (input.key === "Tab") page.tabbedAt = Date.now();
+    // macOS shows a key that its input method takes, as every key of a Korean text, only when it goes up.
+    const isKey = input.type === "keyDown" || (input.type === "keyUp" && input.key.length === 1);
+    if (!isKey || isInputOverCdp(contents)) return;
+    if (input.type === "keyDown" && input.key === "Tab") page.tabbedAt = Date.now();
     // Whoever types there has the focus there, as after a press.
     acts("pointer");
     acts("key");
@@ -242,7 +280,9 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     pages.set(key, page);
     byContents.set(contents.id, page);
     guardContents(contents, request.url);
-    watchPerson(page, () => tell(page, { page: request.page, type: "personActs" }));
+    // Into GOAT or another page. The keyboard stays in the page while another program is in front.
+    const hasLeft = () => owner.isDestroyed() || owner.isFocused() || [...pages.values()].some((other) => other !== page && other.owner === owner && other.view.webContents.isFocused());
+    watchPerson(page, hasLeft, () => tell(page, { page: request.page, type: "personActs" }));
     passShortcuts(page, agents);
     endWithWindow(owner);
     contents.on("did-frame-finish-load", (_event, _isMainFrame, process, routing) => {

@@ -5,7 +5,7 @@ import { EventEmitter } from "node:events";
 import { beforeEach, describe, it, mock } from "node:test";
 import { debuggerThatMarksInput, PERSON_ACTS } from "../preview/cdpInput.ts";
 import type { AutomationPort } from "../preview/automation/AutomationPort.ts";
-import { clipToWindow, createAppPageViews, FREE_FOR_MS } from "./AppPageViews.ts";
+import { clipToWindow, createAppPageViews, FREE_FOR_MS, STILL_THERE_MS } from "./AppPageViews.ts";
 import { addressMask, appAddress } from "./appPageAddress.ts";
 import { appPageContents } from "./appPageContents.ts";
 import { isAppPageUrl } from "./appPageRules.ts";
@@ -161,15 +161,57 @@ describe("the pages of apps", () => {
     await now.open(now.owner);
     const acts: string[] = [];
     now.page.on(PERSON_ACTS, ({ kind }: { readonly kind: string }) => acts.push(kind));
-    const key = (type: string) => now.page.emit("before-input-event", {}, { type, key: "a" });
+    const key = (type: string, name = "a") => now.page.emit("before-input-event", {}, { type, key: name });
     const press = (type: string) => now.page.emit("before-mouse-event", {}, { type });
-    const debuggee = debuggerThatMarksInput({ id: now.page.id, getType: () => "window", debugger: { sendCommand: (method: string) => { if (method === "Input.dispatchKeyEvent") key("keyDown"); else press("mouseDown"); return Promise.resolve(); } } as unknown as Electron.Debugger });
+    const debuggee = debuggerThatMarksInput({ id: now.page.id, getType: () => "window", debugger: { sendCommand: (method: string) => { if (method === "Input.dispatchKeyEvent") key("keyDown"), key("keyUp"); else press("mouseDown"); return Promise.resolve(); } } as unknown as Electron.Debugger });
     const sent = [debuggee.sendCommand("Input.dispatchKeyEvent"), debuggee.sendCommand("Input.dispatchMouseEvent")];
     assert.deepEqual(acts, [], "all of this is the agent's");
-    key("keyUp"), press("mouseMove");
+    key("keyUp", "Meta"), press("mouseMove");
     key("keyDown"), press("mouseDown");
     assert.deepEqual(acts, ["pointer", "key", "pointer"]);
+    key("keyUp");
+    assert.deepEqual(acts.slice(3), ["pointer", "key"], "all that macOS shows of a key that its input method takes");
     await Promise.all(sent);
+  });
+
+  it("keep agents away as long as the cursor of the person stands in a text", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    await now.open(now.owner);
+    let answer: () => Promise<unknown> = async () => true;
+    Object.assign(now.page, { focusedFrame: { executeJavaScript: () => answer() } });
+    const acts = mock.fn();
+    now.page.on(PERSON_ACTS, acts);
+    const later = async () => {
+      acts.mock.resetCalls();
+      for (let n = 0; n < 2; n += 1) {
+        t.mock.timers.tick(STILL_THERE_MS);
+        await new Promise(setImmediate);
+      }
+      return acts.mock.callCount();
+    };
+    now.owner.focused = false;
+    now.page.emit("before-mouse-event", {}, { type: "mouseDown" });
+    assert.equal(await later(), 2, "they think");
+    now.win.focused = false;
+    assert.equal(await later(), 2, "they look something up in another program");
+    now.owner.focused = true;
+    assert.equal(await later(), 0, "they are back in GOAT");
+    now.owner.focused = false;
+    now.page.emit("focus");
+    assert.equal(await later(), 2, "a dialog gave them the keyboard back");
+    answer = async () => false;
+    assert.equal(await later(), 0, "their press closed the text");
+    now.page.emit("before-mouse-event", {}, { type: "mouseDown" });
+    assert.equal(await later(), 0, "the press alone holds nobody");
+    answer = () => new Promise(() => {});
+    now.page.emit("before-mouse-event", {}, { type: "mouseDown" });
+    assert.equal(await later(), 1, "a busy page has not answered yet");
+    now.owner.focused = true;
+    await later();
+    now.stepStarts("goat2-local:thr_1", "app:notes")!();
+    now.owner.focused = false;
+    now.page.emit("focus");
+    assert.equal(await later(), 0, "the agent has moved the cursor since");
   });
 
   it("give the keyboard back to GOAT when it needs it, and not for a passing notice", async () => {
