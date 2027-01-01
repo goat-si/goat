@@ -283,3 +283,28 @@ fn begin_webhook_post_claims_a_pending_admission_once() {
     let listed = store.list_deliveries("t1", 10).unwrap();
     assert_eq!(listed[0].error.as_deref(), Some("semantic filter: no"));
 }
+
+#[test]
+fn schedule_store_open_quarantines_corrupt_db_and_recreates_clean_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    let corrupt = b"corrupt scheduled-tasks sqlite header";
+    std::fs::write(path(SCHEDULED_TASKS_DB_FILE), corrupt).unwrap();
+    std::fs::write(path("scheduled-tasks.sqlite-wal"), b"stale wal").unwrap();
+    std::fs::write(path("scheduled-tasks.sqlite-shm"), b"stale shm").unwrap();
+
+    let mut store = ScheduleStore::open(dir.path()).unwrap();
+    assert!(std::fs::read_dir(dir.path()).unwrap().any(|entry| {
+        let file = entry.unwrap();
+        file.file_name()
+            .to_string_lossy()
+            .starts_with("scheduled-tasks.sqlite.corrupt-")
+            && std::fs::read(file.path()).unwrap() == corrupt
+    }));
+    let wal = std::fs::read(path("scheduled-tasks.sqlite-wal")).unwrap_or_default();
+    assert_ne!(wal, b"stale wal");
+    store
+        .insert_task(&sample_due_task("recovered-task", 1000))
+        .unwrap();
+    assert!(store.get_task("recovered-task").unwrap().is_some());
+}

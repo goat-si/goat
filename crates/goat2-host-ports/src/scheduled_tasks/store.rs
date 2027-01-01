@@ -120,6 +120,64 @@ fn configure_auto_vacuum(conn: &Connection) -> Result<(), rusqlite::Error> {
     Ok(())
 }
 
+fn is_sqlite_corruption(err: &rusqlite::Error) -> bool {
+    matches!(
+        err.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+    )
+}
+
+fn schedule_sidecar(db_path: &Path, suffix: &str) -> std::path::PathBuf {
+    let mut os = db_path.as_os_str().to_os_string();
+    os.push(suffix);
+    std::path::PathBuf::from(os)
+}
+
+fn quarantine_corrupt_schedule_db(db_path: &Path) -> std::io::Result<std::path::PathBuf> {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let mut dest = schedule_sidecar(db_path, &format!(".corrupt-{ts}"));
+    if std::fs::symlink_metadata(&dest).is_ok() {
+        dest = schedule_sidecar(
+            db_path,
+            &format!(".corrupt-{ts}-{}", uuid::Uuid::new_v4().simple()),
+        );
+    }
+    // Validate every path read-only before renaming any sidecar so a symlinked DB never leaves
+    // partially-renamed sidecars behind.
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let from = schedule_sidecar(db_path, suffix);
+        match std::fs::symlink_metadata(&from) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("refusing to quarantine non-regular file {}", from.display()),
+                ));
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+    }
+    for suffix in ["-wal", "-shm", "-journal", ""] {
+        let from = schedule_sidecar(db_path, suffix);
+        let to = schedule_sidecar(&dest, suffix);
+        if let Err(err) = std::fs::rename(&from, &to)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(err);
+        }
+    }
+    if let Some(parent) = db_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = goat2_host_kit::durable_fs::sync_parent_dir(parent);
+    }
+    Ok(dest)
+}
+
 impl ScheduleStore {
     /// Open (or create) `<data_dir>/scheduled-tasks.sqlite`.
     pub fn open(data_dir: &Path) -> Result<Self, ScheduleError> {
@@ -130,28 +188,52 @@ impl ScheduleStore {
         })?;
         let path = data_dir.join(SCHEDULED_TASKS_DB_FILE);
         ensure_private_file(&path);
-        let conn = Connection::open(&path).map_err(db_err)?;
-        conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))
-            .map_err(db_err)?;
-        // Must be configured before journal_mode=WAL or table creation on a brand-new DB.
-        let journal = Journal::prepare(&conn, "scheduled-tasks").map_err(db_err)?;
-        configure_auto_vacuum(&conn).map_err(db_err)?;
-        journal.apply(&conn, "FULL").map_err(db_err)?;
-        conn.pragma_update(None, "journal_size_limit", 4 * 1024 * 1024)
-            .map_err(db_err)?;
-        conn.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)
-            .map_err(db_err)?;
-        conn.execute_batch("PRAGMA foreign_keys = ON;")
-            .map_err(db_err)?;
-        conn.execute_batch(SCHEMA_SQL).map_err(db_err)?;
-        migrate_columns(&conn).map_err(db_err)?;
+        let open_once = || -> Result<Connection, rusqlite::Error> {
+            let conn = Connection::open(&path)?;
+            conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
+            let check: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+            if check != "ok" {
+                return Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                    Some(format!(
+                        "scheduled-tasks.sqlite quick_check failed: {check}"
+                    )),
+                ));
+            }
+            // Must be configured before journal_mode=WAL or table creation on a brand-new DB.
+            let journal = Journal::prepare(&conn, "scheduled-tasks")?;
+            configure_auto_vacuum(&conn)?;
+            journal.apply(&conn, "FULL")?;
+            conn.pragma_update(None, "journal_size_limit", 4 * 1024 * 1024)?;
+            conn.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)?;
+            conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+            conn.execute_batch(SCHEMA_SQL)?;
+            migrate_columns(&conn)?;
+            Ok(conn)
+        };
+        let conn = match open_once() {
+            Ok(conn) => conn,
+            Err(err) if is_sqlite_corruption(&err) => {
+                let kept = quarantine_corrupt_schedule_db(&path).map_err(|e| {
+                    ScheduleError::Internal(format!(
+                        "failed to quarantine corrupt scheduled tasks database: {e}"
+                    ))
+                })?;
+                tracing::warn!(
+                    reason = %err,
+                    kept = %kept.display(),
+                    "corrupt scheduled-tasks.sqlite quarantined; recreating clean store"
+                );
+                ensure_private_file(&path);
+                open_once().map_err(db_err)?
+            }
+            Err(err) => return Err(db_err(err)),
+        };
         ensure_private_file(&path);
         for suffix in ["-wal", "-shm"] {
-            let mut side = path.as_os_str().to_owned();
-            side.push(suffix);
-            let side_path = Path::new(&side);
+            let side_path = schedule_sidecar(&path, suffix);
             if side_path.exists() {
-                ensure_private_file(side_path);
+                ensure_private_file(&side_path);
             }
         }
         Ok(Self {

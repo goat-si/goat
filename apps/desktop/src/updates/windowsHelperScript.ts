@@ -1,3 +1,4 @@
+import { ROLLBACK_PS, VERIFY_RELAUNCH_PS } from "./updaterRollbackAndCancel.ts";
 import { BACKGROUND_RELAUNCH_FLAG } from "./updatePresence.ts";
 
 export const WINDOWS_DEFAULT_INSTALLER_TIMEOUT_SECONDS = 240;
@@ -80,31 +81,7 @@ function Get-RegisteredDir {
   return ''
 }
 
-function Start-App([string]$Path) {
-  if ($Activation -eq 'none') { return }
-  try {
-    $info = New-Object System.Diagnostics.ProcessStartInfo
-    $info.FileName = $Path
-    if ($Activation -eq 'background') { $info.Arguments = '@@BACKGROUND_RELAUNCH_FLAG@@' }
-    $info.UseShellExecute = $false
-    $info.CreateNoWindow = $true
-    $info.WorkingDirectory = [IO.Path]::GetDirectoryName($Path)
-    if ($RelaunchDataDir) { $info.EnvironmentVariables['GOAT2_DATA_DIR'] = $RelaunchDataDir }
-    $started = [System.Diagnostics.Process]::Start($info)
-    Write-Log "started $Path (pid $($started.Id))"
-  } catch {
-    Write-Log ('could not start ' + $Path + ': ' + $_.Exception.Message)
-  }
-}
-
-function Start-Previous {
-  if (Test-Path -LiteralPath $CurrentExe -PathType Leaf) { Start-App $CurrentExe; return }
-  $installed = [IO.Path]::Combine((Get-InstallDir), $ExeName)
-  if (Test-Path -LiteralPath $installed -PathType Leaf) { Start-App $installed; return }
-  Write-Log 'no installed app to start again'
-}
-
-function Open-Lock {
+${ROLLBACK_PS}function Open-Lock {
   try {
     return [IO.File]::Open($LockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
   } catch {
@@ -527,6 +504,9 @@ try {
     Start-Previous
     exit 8
   }
+  $rollbackDir = $installDir.TrimEnd('\') + '.rollback'
+  $hasRollback = Backup-InstallForRollback $installDir $rollbackDir
+  if ($hasRollback) { Write-Log "previous app preserved at $rollbackDir until relaunch is verified" }
   Write-Log 'running the installer silently'
   $info = New-Object System.Diagnostics.ProcessStartInfo
   $info.FileName = $SetupPath
@@ -579,6 +559,7 @@ try {
       }
     }
     if (-not $killOk -or -not $installerExited -or $strayFound) {
+      Remove-RollbackDir $rollbackDir
       Write-Log "stalled installer pid $($installer.Id) teardown unproven (killExit=$killExit exited=$installerExited stray=$strayFound); refusing to relaunch"
       Write-Result -HelperExitCode 4 -Reason 'installer-timeout' -Detail 'installer process tree could not be stopped cleanly; reinstall manually'
       Release-Lock
@@ -619,6 +600,10 @@ try {
       $restored = $true
       Write-Log "verified existing install at $installDir stayed intact after installer timeout"
     }
+    if (-not $restored -and $hasRollback -and -not (Test-Path -LiteralPath $installDir)) {
+      $restored = Restore-RollbackDir $rollbackDir $installDir
+    }
+    Remove-RollbackDir $rollbackDir
     if ($restored) {
       Write-Result -HelperExitCode 4 -Reason 'installer-timeout'
       Release-Lock
@@ -631,6 +616,10 @@ try {
   }
   $code = $installer.ExitCode
   if ($code -ne 0) {
+    if ($hasRollback -and -not (Test-Path -LiteralPath ([IO.Path]::Combine($installDir, $ExeName)) -PathType Leaf)) {
+      [void](Restore-RollbackDir $rollbackDir $installDir)
+    }
+    Remove-RollbackDir $rollbackDir
     Write-Log "the installer failed with exit code $code; the previous version stays installed"
     Write-Result -HelperExitCode 5 -Reason 'installer' -Dir $installDir -InstallerExitCode $code
     Release-Lock
@@ -640,6 +629,8 @@ try {
   }
   $installedExe = [IO.Path]::Combine((Get-InstallDir), $ExeName)
   if (-not (Test-Path -LiteralPath $installedExe -PathType Leaf)) {
+    if ($hasRollback) { [void](Restore-RollbackDir $rollbackDir $installDir) }
+    Remove-RollbackDir $rollbackDir
     Write-Log "the installer finished but $installedExe is missing"
     Write-Result -HelperExitCode 6 -Reason 'installed-missing'
     Release-Lock
@@ -648,9 +639,7 @@ try {
   }
   Write-Log 'update installed; starting the new version'
   Release-Lock
-  Start-App $installedExe
-  exit 0
-} catch {
+${VERIFY_RELAUNCH_PS}} catch {
   Dispose-Watched
   Write-Log ('update helper failed: ' + $_.Exception.Message)
   Write-Result -HelperExitCode 9 -Reason 'helper-error' -Detail $_.Exception.Message

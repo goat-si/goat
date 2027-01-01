@@ -1,33 +1,115 @@
 use super::*;
 
+fn is_sqlite_corruption(err: &rusqlite::Error) -> bool {
+    matches!(
+        err.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+    )
+}
+
+fn corrupt_error(msg: String) -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+        Some(msg),
+    )
+}
+
+fn sync_parent_dir(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(handle) = std::fs::File::open(dir) {
+        let _ = handle.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+fn sidecar_path(db_path: &Path, suffix: &str) -> std::path::PathBuf {
+    let mut os = db_path.as_os_str().to_os_string();
+    os.push(suffix);
+    std::path::PathBuf::from(os)
+}
+
+/// Quarantines a corrupt SQLite database and its `-wal`/`-shm`/`-journal` sidecars under
+/// `<db>.corrupt-<epoch_secs>` (with a unique suffix if already taken) and syncs the parent dir.
+fn quarantine_corrupt_sqlite(db_path: &Path) -> std::io::Result<std::path::PathBuf> {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let mut dest = sidecar_path(db_path, &format!(".corrupt-{ts}"));
+    if std::fs::symlink_metadata(&dest).is_ok() {
+        dest = sidecar_path(
+            db_path,
+            &format!(".corrupt-{ts}-{}", uuid::Uuid::new_v4().simple()),
+        );
+    }
+    // Validate every path read-only before renaming any sidecar so a symlinked DB never leaves
+    // partially-renamed sidecars behind.
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let from = sidecar_path(db_path, suffix);
+        match std::fs::symlink_metadata(&from) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("refusing to quarantine non-regular file {}", from.display()),
+                ));
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+    }
+    for suffix in ["-wal", "-shm", "-journal", ""] {
+        let from = sidecar_path(db_path, suffix);
+        let to = sidecar_path(&dest, suffix);
+        if let Err(err) = std::fs::rename(&from, &to)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(err);
+        }
+    }
+    if let Some(parent) = db_path.parent() {
+        sync_parent_dir(parent);
+    }
+    Ok(dest)
+}
+
 impl SyncDb {
     pub fn open(root: &Path, device_id: &str, limits: SyncLimits) -> Result<Self, MemoryError> {
         let dir = ensure_dir_no_symlinks(root, Path::new(SYNC_DIR))?;
         let db_path = dir.join(SYNC_DB_FILE);
-        let conn = Connection::open(&db_path)?;
-        conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
+        let open_once = |recovered: bool| -> Result<Self, MemoryError> {
+            let conn = Connection::open(&db_path)?;
+            conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
 
-        // Must be set before journal_mode=WAL or table creation on a brand-new database;
-        // migrate pre-existing databases with a one-time best-effort VACUUM.
-        let page_count: i64 = conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
-        let auto_vacuum: i64 = conn.pragma_query_value(None, "auto_vacuum", |r| r.get(0))?;
-        if auto_vacuum != 2 {
-            conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
-            if page_count > 0 {
-                let _ = conn.execute_batch("VACUUM;");
+            let check: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+            if check != "ok" {
+                return Err(MemoryError::Sqlite(corrupt_error(format!(
+                    "sync.sqlite quick_check failed: {check}"
+                ))));
             }
-        }
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)?;
-        conn.pragma_update(None, "journal_size_limit", 64 * 1024 * 1024_i64)?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.pragma_update(None, "secure_delete", "ON")?;
-        conn.pragma_update(None, "foreign_keys", "ON")?;
-        conn.pragma_update(None, "temp_store", "MEMORY")?;
-        conn.pragma_update(None, "mmap_size", 0)?;
 
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS sync_meta (
+            // Must be set before journal_mode=WAL or table creation on a brand-new database;
+            // migrate pre-existing databases with a one-time best-effort VACUUM.
+            let page_count: i64 = conn.pragma_query_value(None, "page_count", |r| r.get(0))?;
+            let auto_vacuum: i64 = conn.pragma_query_value(None, "auto_vacuum", |r| r.get(0))?;
+            if auto_vacuum != 2 {
+                conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+                if page_count > 0 {
+                    let _ = conn.execute_batch("VACUUM;");
+                }
+            }
+            conn.pragma_update(None, "journal_mode", "WAL")?;
+            conn.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)?;
+            conn.pragma_update(None, "journal_size_limit", 64 * 1024 * 1024_i64)?;
+            conn.pragma_update(None, "synchronous", "FULL")?;
+            conn.pragma_update(None, "secure_delete", "ON")?;
+            conn.pragma_update(None, "foreign_keys", "ON")?;
+            conn.pragma_update(None, "temp_store", "MEMORY")?;
+            conn.pragma_update(None, "mmap_size", 0)?;
+
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS sync_meta (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
              );
@@ -91,28 +173,41 @@ impl SyncDb {
                 content_sha256 TEXT NOT NULL,
                 deleted INTEGER NOT NULL DEFAULT 0
              );",
-        )?;
+            )?;
 
-        set_meta_if_absent(&conn, "device_id", device_id)?;
-        set_meta_if_absent(&conn, "local_seq", "0")?;
-        set_meta_if_absent(&conn, "hlc_ms", "0")?;
-        set_meta_if_absent(&conn, "hlc_c", "0")?;
-        set_meta_if_absent(&conn, "snapshot_needed", "0")?;
-        set_meta_if_absent(
-            &conn,
-            "protocol_version",
-            &SYNC_PROTOCOL_VERSION.to_string(),
-        )?;
+            set_meta_if_absent(&conn, "device_id", device_id)?;
+            set_meta_if_absent(&conn, "local_seq", "0")?;
+            set_meta_if_absent(&conn, "hlc_ms", "0")?;
+            set_meta_if_absent(&conn, "hlc_c", "0")?;
+            set_meta_if_absent(&conn, "snapshot_needed", if recovered { "1" } else { "0" })?;
+            if recovered {
+                set_meta(&conn, "snapshot_needed", "1")?;
+            }
+            set_meta_if_absent(
+                &conn,
+                "protocol_version",
+                &SYNC_PROTOCOL_VERSION.to_string(),
+            )?;
 
-        let last_ms = get_meta_u64(&conn, "hlc_ms")?.unwrap_or(0);
-        let last_c = get_meta_u64(&conn, "hlc_c")?.unwrap_or(0) as u32;
+            let last_ms = get_meta_u64(&conn, "hlc_ms")?.unwrap_or(0);
+            let last_c = get_meta_u64(&conn, "hlc_c")?.unwrap_or(0) as u32;
 
-        Ok(Self {
-            conn,
-            device_id: device_id.to_owned(),
-            limits,
-            clock: HlcClock::new(last_ms, last_c),
-        })
+            Ok(Self {
+                conn,
+                device_id: device_id.to_owned(),
+                limits,
+                clock: HlcClock::new(last_ms, last_c),
+            })
+        };
+
+        match open_once(false) {
+            Ok(db) => Ok(db),
+            Err(MemoryError::Sqlite(ref err)) if is_sqlite_corruption(err) => {
+                quarantine_corrupt_sqlite(&db_path)?;
+                open_once(true)
+            }
+            Err(err) => Err(err),
+        }
     }
 
     pub fn device_id(&self) -> &str {
@@ -382,5 +477,89 @@ impl SyncDb {
             ],
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod corruption_tests {
+    use super::*;
+
+    #[test]
+    fn sync_db_open_quarantines_corrupt_db_recreates_and_sets_snapshot_needed() {
+        let dir = tempfile::tempdir().unwrap();
+        let sync_dir = dir.path().join(SYNC_DIR);
+        std::fs::create_dir_all(&sync_dir).unwrap();
+        let db_path = sync_dir.join(SYNC_DB_FILE);
+        std::fs::write(&db_path, b"not a valid sqlite database header at all").unwrap();
+        std::fs::write(sync_dir.join("sync.sqlite-wal"), b"stale wal").unwrap();
+        std::fs::write(sync_dir.join("sync.sqlite-shm"), b"stale shm").unwrap();
+
+        let mut db = SyncDb::open(dir.path(), "dev-corrupt", SyncLimits::default())
+            .expect("corrupt sync.sqlite must be quarantined and recreated");
+        assert!(
+            db.snapshot_needed().unwrap(),
+            "recovered sync.sqlite must set snapshot_needed=1"
+        );
+        let quarantined: Vec<_> = std::fs::read_dir(&sync_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("sync.sqlite.corrupt-"))
+            .collect();
+        assert!(
+            quarantined
+                .iter()
+                .any(|n| !n.ends_with("-wal") && !n.ends_with("-shm")),
+            "expected quarantined corrupt db file, found {quarantined:?}"
+        );
+        // Stale -wal must never remain with its old bytes to poison the recreated DB.
+        let wal_bytes = std::fs::read(sync_dir.join("sync.sqlite-wal")).unwrap_or_default();
+        assert_ne!(wal_bytes, b"stale wal");
+
+        let op = db
+            .append_local_op(
+                "notes/recovered.md",
+                MemoryOpKind::Put,
+                None,
+                Some("ok".to_owned()),
+                None,
+                None,
+                1_700_000_000_001,
+            )
+            .unwrap();
+        assert_eq!(op.seq, 1);
+    }
+
+    #[test]
+    fn sync_db_open_recovers_from_interior_btree_corruption() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let mut db = SyncDb::open(dir.path(), "dev-btree", SyncLimits::default()).unwrap();
+            for i in 0..8u64 {
+                db.append_local_op(
+                    &format!("notes/k-{i}.md"),
+                    MemoryOpKind::Put,
+                    None,
+                    Some("x".repeat(1024)),
+                    None,
+                    None,
+                    1_700_000_000_100 + i,
+                )
+                .unwrap();
+            }
+            db.run_incremental_vacuum_with_checkpoint(true).unwrap();
+        }
+        let db_path = dir.path().join(SYNC_DIR).join(SYNC_DB_FILE);
+        let mut raw = std::fs::read(&db_path).unwrap();
+        assert!(raw.len() > 4096);
+        let end = 8192.min(raw.len());
+        for b in &mut raw[4096..end] {
+            *b = 0xFF;
+        }
+        std::fs::write(&db_path, &raw).unwrap();
+
+        let db = SyncDb::open(dir.path(), "dev-btree", SyncLimits::default())
+            .expect("interior B-tree corruption must quarantine and recreate");
+        assert!(db.snapshot_needed().unwrap());
     }
 }
