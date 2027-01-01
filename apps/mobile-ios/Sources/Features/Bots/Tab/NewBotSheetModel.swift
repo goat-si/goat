@@ -125,7 +125,8 @@ public final class NewBotSheetModel: Identifiable {
     }
 
     public var machinePickerEnabled: Bool {
-        onlineMachines.count >= 2 && !busy
+        guard !busy else { return false }
+        return onlineMachines.count >= 2 || !machineID.isEmpty && onlineMachines.contains { $0.id != machineID }
     }
 
     public var canChooseAlternateMachineWhenBlocked: Bool {
@@ -193,6 +194,12 @@ public final class NewBotSheetModel: Identifiable {
         let face = BotFaceContractBridge.deriveBotFace(botID: seed)
         shapeIndex = face.shapeIndex
         colorHex = face.colorHex
+    }
+
+    /// Computers come and go while the sheet is open. The chosen one stays chosen, and the sheet says when it is away.
+    func updateMachines(_ online: [MachineChoice]) {
+        onlineMachines = online
+        if online.isEmpty { choosingMachine = false }
     }
 
     public func selectMachine(_ choice: MachineChoice) {

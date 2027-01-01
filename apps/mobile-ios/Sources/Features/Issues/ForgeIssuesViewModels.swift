@@ -371,6 +371,7 @@ public final class ForgeIssueDetailViewModel {
             capabilities = loadedCaps
         } catch {
             guard gen == loadGeneration, !Task.isCancelled else { return }
+            hasLoadedComments = false
             errorMessage = error.localizedDescription
         }
     }
@@ -411,6 +412,7 @@ public final class ForgeIssueDetailViewModel {
                 }
             }
             commentPages = merged
+            hasLoadedComments = true
             rebuildFlattenedComments()
             currentCommentPage = actual
             let oldest = commentPages.first?.page ?? actual

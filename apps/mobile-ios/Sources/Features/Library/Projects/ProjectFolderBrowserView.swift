@@ -101,6 +101,7 @@ private struct ProjectNewFolderSheet: View {
     let draft: ProjectNewFolderDraft
     let onEntered: (String) -> Void
     @State private var name: String
+    @FocusState private var isFocused: Bool
 
     init(viewModel: ProjectFolderBrowserViewModel, draft: ProjectNewFolderDraft, onEntered: @escaping (String) -> Void) {
         self.viewModel = viewModel
@@ -124,6 +125,8 @@ private struct ProjectNewFolderSheet: View {
                         .autocorrectionDisabled()
                         .projectPathKeyboard()
                         .submitLabel(.done)
+                        .focused($isFocused)
+                        .onAppear { isFocused = true }
                         .disabled(viewModel.isCreatingFolder)
                         .onSubmit(submit)
                         .accessibilityLabel(ProjectFolderCopy.folderName)

@@ -229,6 +229,8 @@ public struct MediaStudioMaskCanvasSheet: View {
     @State private var isExporting = false
     @State private var exportError: String?
     @State private var asksToDiscard = false
+    /// Where the finger went down that the upload does not know about. Its stroke stays out when the upload fails, too.
+    @State private var ignoredStart: CGPoint?
     public let reference: MediaStudioReference
     public let onClose: () -> Void
 
@@ -434,7 +436,8 @@ public struct MediaStudioMaskCanvasSheet: View {
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
                             // The upload has the strokes of when Done was tapped.
-                            guard !isExporting else { return }
+                            if isExporting { ignoredStart = value.startLocation }
+                            guard ignoredStart != value.startLocation else { return }
                             let normalized = CGPoint(
                                 x: value.location.x / safeSize.width,
                                 y: value.location.y / safeSize.height
@@ -446,6 +449,7 @@ public struct MediaStudioMaskCanvasSheet: View {
                             }
                         }
                         .onEnded { _ in
+                            ignoredStart = nil
                             canvasModel.endStroke()
                         }
                 )
