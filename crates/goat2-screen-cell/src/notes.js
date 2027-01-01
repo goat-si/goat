@@ -88,7 +88,7 @@ const COMPUTER_USE_APP_ALIASES = {
 };
 
 const screenCodeBrowserNote = (name) =>
-  `${name}: for web pages use GOAT's browser with goat_screen_run and screen.tab() or screen.openTab({ url }). Background accessibility input can drop Korean/CJK composition and the Return that loads a typed address; keep the app target for the browser's own windows and dialogs, such as permission prompts.`;
+  `${name}: for web pages try GOAT's browser first with goat_screen_run and screen.tab() or screen.openTab({ url }). When no tab can reach the page, or the person wants this window used, operate it here. Background accessibility input can drop Korean/CJK composition and the Return that loads a typed address, so read the field back and check the page.`;
 
 const screenCodeElectronChatNote = (name) =>
   `${name}: Electron/WebView app — click-focus the message composer before typing (and use { id } when available); verify draft text with app.observe() or app.screenshot() because readback can report 0 chars. Confirm recipient and exact text with the person first, and pass { send: true } only on the final send action.`;
@@ -134,8 +134,9 @@ const SCREEN_CODE_APP_NOTES = {
     KakaoTalk: [
       "KakaoTalk: open a chat by double-clicking its row in the list (`app.click(row, { count: 2 })`), then observe that its chat window opened before continuing.",
       "Opening a chat marks its messages read for the sender. When only reading, use the chat list previews and do not open the chat.",
-      'Locate the message field by its accessibility `{ id }` (or click-focus it), type drafts with `app.type(text, { id })`, and verify Korean/CJK composition via readback before sending.',
-      'Confirm the recipient and exact text with the person first; pass `{ send: true }` only on the final send action, then observe to verify the field cleared and the new bubble landed.',
+      'In a chat window, the composer (`Document "RichEdit Control" [id=1006]`) stores its `"메시지 입력"` placeholder inside the text buffer: background `app.type()`/`app.setValue()` (and plain calls even under `bringToFront()`) leave placeholder mode stuck and the Send (`전송`) button disabled.',
+      'To activate the composer cleanly: call `await app.bringToFront()`, send one real foreground key (`await app.press("a", undefined, { delivery_mode: "foreground" })`) so `"메시지 입력"` clears, write the exact draft with `await app.setValue({ id: "1006" }, text)`, nudge KakaoTalk\'s edit state with foreground `End` -> `Space` -> `BackSpace` (`{ delivery_mode: "foreground" }`), then `await app.endForeground()` and verify the draft via `observe()`.',
+      'Confirm the recipient and exact text with the person first; pass `{ send: true }` only on the final send (`await app.press("Enter", { id: "1006" }, { send: true })`), then observe to verify the composer cleared back to `"메시지 입력"` and the new bubble landed.',
     ].join("\n"),
     Arc: screenCodeBrowserNote("Arc"),
     Slack: screenCodeElectronChatNote("Slack"),

@@ -649,3 +649,52 @@ async fn a_ref_outlives_a_ticking_clock_and_no_other_change() {
         assert_eq!(out, json!({"held": held, "changed": changed}));
     }
 }
+
+#[tokio::test]
+async fn builtin_claim_waits_for_the_viewer_then_reclaims_the_page() {
+    use super::tests::completed_cell;
+    use crate::direct_cdp::test_support::soon;
+    use goat2_contracts::{ThreadId, screen_relay::ScreenTabRequest::*};
+    let Some(rig) = Rig::page("<button>Save</button>").await else {
+        return;
+    };
+    let thread = ThreadId::new("t");
+    let run = |id, code| completed_cell(&rig.supervisor, "handoff", id, code);
+    let open = format!(
+        "globalThis.tab = await screen.openTab({{url:'{}'}});",
+        rig.url
+    );
+    let before = format!("{open} globalThis.old = (await tab.observe()).ref(1);");
+    run("before", &before).await;
+    let tab_ref = rig.port.resolve_live_tab(&thread, None).unwrap();
+    let take = HumanTakeControl {
+        tab_ref: tab_ref.clone(),
+    };
+    let send = |op| rig.port.send(&thread, op, soon());
+    send(take).await;
+    let claim = r#"
+        const attempt = call => call().then(() => "ok", e =>
+            [e.code, e.nextStep.includes("wait"), e.nextStep.includes("tab.claim()"), e.nextStep.includes("tab.observe()")]);
+        const before = await attempt(() => tab.reload());
+        const claimed = await attempt(() => screen.claimTab({engine:"builtin", tabId:tab.tabId}));
+        return [before, claimed, (await screen.listTabs()).tabs[0].controller];
+    "#;
+    let held = run("held", claim).await;
+    send(HumanReleaseControl { tab_ref }).await;
+    let released = run("released", claim).await;
+    let check = r#"
+        const result = call => call().then(() => "ok", e => e.code);
+        const click = await result(() => tab.click(old));
+        const blind = await result(() => tab.reload());
+        await tab.observe();
+        return [click, blind, await result(() => tab.reload())];
+    "#;
+    let stale = run("check", check).await;
+    rig.port.shutdown().await;
+    let wait = json!(["user_in_control", true, false, true]);
+    let claim = json!(["not_in_control", false, true, true]);
+    assert_eq!(held.frame["value"], json!([wait, wait, "human"]));
+    assert_eq!(released.frame["value"], json!([claim, "ok", "agent"]));
+    let guarded = json!(["stale_ref", "stale_generation", "ok"]);
+    assert_eq!(stale.frame["value"], guarded);
+}

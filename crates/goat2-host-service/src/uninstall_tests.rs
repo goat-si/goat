@@ -559,7 +559,8 @@ fn a_purge_keeps_what_every_data_folder_shares_while_another_exists() {
     holder.lock().unwrap();
     data::apply(&request, &[], &mut Report::default());
     assert!(data.join("workspace-leases/a.holder").exists());
-    drop(holder);
+    // Dropping the file is not enough: a program that another test starts right now holds a copy of it for a moment.
+    holder.unlock().unwrap();
 
     a.data(".goat2");
     data::apply(&request, &[], &mut Report::default());
@@ -582,6 +583,6 @@ fn a_purge_never_deletes_the_folder_of_a_pen_node_that_stays() {
     );
     assert!(data::pen_lock(&data, std::time::Duration::ZERO).is_err());
     assert_eq!(plan_now(false).blockers, Vec::<String>::new());
-    drop(node);
+    node.unlock().unwrap();
     assert_eq!(plan_now(true).blockers, Vec::<String>::new());
 }

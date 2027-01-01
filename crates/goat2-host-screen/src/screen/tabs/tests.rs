@@ -75,7 +75,7 @@ fn tab_session(
     (supervisor(&relay, None), attached)
 }
 
-async fn completed_cell(s: &Supervisor, turn: &str, id: &str, code: &str) -> CellResult {
+pub(super) async fn completed_cell(s: &Supervisor, turn: &str, id: &str, code: &str) -> CellResult {
     let res = cell(s, turn, id, code).await;
     assert_eq!(res.frame["status"], "completed", "{}", res.frame);
     res

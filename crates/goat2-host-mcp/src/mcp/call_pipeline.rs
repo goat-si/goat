@@ -26,6 +26,13 @@ mod decode;
 mod tests;
 mod validate;
 
+fn sensitive_arguments(path: &str) -> bool {
+    matches!(
+        path,
+        "control.run" | "control.plan" | "environment.settings_update"
+    ) || goat2_contracts::is_vault_call(Some(path), &Value::Null)
+}
+
 fn key_mismatch(path: &str) -> SurfaceResult {
     if path == "pull_request.create" {
         return SurfaceResult::err(
@@ -516,10 +523,17 @@ impl Service {
                 caller.thread_id.as_str(),
                 &args,
             );
+            // The durable store salts and hashes keyed_args itself. Only a fingerprint
+            // may stay in the replay map for calls carrying a value, even on write failure.
+            let replay_args = if sensitive_arguments(path) {
+                Value::String(crate::screen::journal::step_fingerprint(path, &keyed_args))
+            } else {
+                keyed_args.clone()
+            };
             let result: SurfaceResult = async {
                 let mut map = self.reservations.lock().await;
                 if let Some((old, rx)) = map.get(&key) {
-                    if old != &keyed_args {
+                    if old != &replay_args {
                         return key_mismatch(path);
                     }
                     let mut rx = rx.clone();
@@ -538,7 +552,7 @@ impl Service {
                 // in one detached task, so a caller that goes away can never leave a reserved key
                 // behind without its call (review r3 P2).
                 let (tx, mut rx) = watch::channel(None);
-                map.insert(key.clone(), (keyed_args.clone(), rx.clone()));
+                map.insert(key.clone(), (replay_args, rx.clone()));
                 drop(map);
                 let svc = self.clone();
                 let breaker = breaker.clone();
@@ -552,7 +566,7 @@ impl Service {
                         Keys::Unavailable => Some(storage_failed()),
                         Keys::Durable(store) => {
                             let (reserve_store, k, a) =
-                                (store.clone(), key.clone(), keyed_args.clone());
+                                (store.clone(), key.clone(), keyed_args);
                             match tokio::task::spawn_blocking(move || {
                                 reserve_store.reserve(&k, &a, now_ms())
                             })
@@ -573,7 +587,6 @@ impl Service {
                         tx.send_replace(Some(answer));
                         return;
                     }
-                    let held_args = args.clone();
                     let settled = Arc::new(tokio::sync::Notify::new());
                     let (mut result, operation) = svc
                         .execute(
@@ -703,22 +716,13 @@ impl Service {
                     // stays bounded); otherwise the map keeps replaying it for this start.
                     if release || kept {
                         svc.reservations.lock().await.remove(&key);
-                    } else if settle == Settle::Unknown {
-                        // Not kept durably (memory-only, or the write failed): later retries in this
-                        // start read outcome_unknown as a durable store would answer, while the
-                        // callers waiting now hear the outcome (review P2).
-                        let (_, unknown) = watch::channel(Some(outcome_unknown(path)));
-                        svc.reservations
-                            .lock()
-                            .await
-                            .insert(key.clone(), (held_args, unknown));
-                    } else if receipt != result {
-                        // Not kept durably either: a later retry reads the receipt, as from a store.
-                        let (_, reduced) = watch::channel(Some(receipt));
-                        svc.reservations
-                            .lock()
-                            .await
-                            .insert(key.clone(), (held_args, reduced));
+                    } else if (settle == Settle::Unknown || receipt != result)
+                        && let Some((_, receiver)) = svc.reservations.lock().await.get_mut(&key)
+                    {
+                        // Current waiters hear the original result. A retry gets only the
+                        // reduced receipt or outcome_unknown, under the same argument identity.
+                        let replay = if settle == Settle::Unknown { outcome_unknown(path) } else { receipt };
+                        *receiver = watch::channel(Some(replay)).1;
                     }
                     settled.notify_one();
                     if tx.borrow().is_none() {

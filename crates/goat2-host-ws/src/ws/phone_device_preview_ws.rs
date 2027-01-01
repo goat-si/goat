@@ -5,12 +5,13 @@
 //! - `GET /api/device-hub/vendor/serve-emu/ws`: tightly allowlisted text-JSON WebSocket proxy to
 //!   loopback `serve-emu/ws` with live `remoteLiveAccess.devices` and pairing revocation.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
-use axum::extract::ws::{CloseFrame, Message as AxumWsMsg, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{Message as AxumWsMsg, WebSocket, WebSocketUpgrade};
 use axum::extract::{RawQuery, State};
 use axum::http::StatusCode;
 use axum::http::header::AUTHORIZATION;
@@ -29,6 +30,14 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::ws::phone::{PhoneAddr, PhoneDeliveryClient};
 
+#[path = "phone_device_preview_ws_writer.rs"]
+mod writer;
+
+use self::writer::{
+    ClientStopKind, DeviceStreamWriter, LatestDeviceFrame, PendingInputSequence, flush_held_inputs,
+    flush_pending_sequence_releases, is_raw_image_bytes, is_text_video_frame,
+    send_unauthorized_and_close, track_serve_emu_touch,
+};
 use super::input::DeviceInputPlatform;
 use super::ws_codec::{
     HeldInputState, MAX_WS_CLIENT_FRAME_BYTES, encode_unified_client_message, is_release_frame,
@@ -311,42 +320,6 @@ async fn send_upstream_bounded(
     )
 }
 
-async fn flush_held_inputs(
-    held: &mut HeldInputState,
-    platform: DeviceInputPlatform,
-    upstream_tx: &mut futures_util::stream::SplitSink<UpstreamWs, TungMsg>,
-) {
-    for frame in held.drain_release_frames(platform) {
-        if !send_upstream_bounded(upstream_tx, frame, WS_CLOSE_TIMEOUT).await {
-            break;
-        }
-    }
-}
-
-async fn send_unauthorized_and_close(
-    client_tx: &mut futures_util::stream::SplitSink<WebSocket, AxumWsMsg>,
-    upstream_tx: &mut futures_util::stream::SplitSink<UpstreamWs, TungMsg>,
-) {
-    // Always close upstream first with a short bound so stalled mobile clients can never pin
-    // loopback device sockets or exhaust `ws_slots`.
-    let _ = send_upstream_bounded(upstream_tx, TungMsg::Close(None), WS_CLOSE_TIMEOUT).await;
-    let _ = send_client_bounded(
-        client_tx,
-        AxumWsMsg::Text(r#"{"type":"unauthorized"}"#.into()),
-        WS_CLOSE_TIMEOUT,
-    )
-    .await;
-    let _ = send_client_bounded(
-        client_tx,
-        AxumWsMsg::Close(Some(CloseFrame {
-            code: 1008,
-            reason: "access_revoked".into(),
-        })),
-        WS_CLOSE_TIMEOUT,
-    )
-    .await;
-}
-
 /// `GET /api/device-hub/vendor/serve-emu/ws` — authenticated Android emulator text-JSON input WS.
 pub(super) async fn get_serve_emu_ws(
     State(state): State<PhoneDevicePreviewState>,
@@ -419,6 +392,9 @@ async fn run_serve_emu_bridge(
         tokio::time::interval_at(Instant::now() + WS_PING_INTERVAL, WS_PING_INTERVAL);
     ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut awaiting_pong_since: Option<Instant> = None;
+    let mut held_touch: Option<(f64, f64)> = None;
+    let mut unauthorized = false;
+    let mut upstream_closed = false;
 
     let still_ok = || owner_device_preview_admitted(&state.auth, &client) && ticket.check().is_ok();
     if !still_ok() {
@@ -430,16 +406,10 @@ async fn run_serve_emu_bridge(
         let pong_deadline = awaiting_pong_since.map(|sent| sent + WS_PONG_TIMEOUT);
         tokio::select! {
             _ = gate_rx.changed() => {
-                if !still_ok() {
-                    send_unauthorized_and_close(&mut client_tx, &mut upstream_tx).await;
-                    break;
-                }
+                if !still_ok() { unauthorized = true; break; }
             }
             _ = membership_rx.changed() => {
-                if !still_ok() {
-                    send_unauthorized_and_close(&mut client_tx, &mut upstream_tx).await;
-                    break;
-                }
+                if !still_ok() { unauthorized = true; break; }
             }
             _ = async {
                 match live_rx.as_mut() {
@@ -447,16 +417,10 @@ async fn run_serve_emu_bridge(
                     None => std::future::pending().await,
                 }
             } => {
-                if !still_ok() {
-                    send_unauthorized_and_close(&mut client_tx, &mut upstream_tx).await;
-                    break;
-                }
+                if !still_ok() { unauthorized = true; break; }
             }
             _ = ping_interval.tick() => {
-                if !still_ok() {
-                    send_unauthorized_and_close(&mut client_tx, &mut upstream_tx).await;
-                    break;
-                }
+                if !still_ok() { unauthorized = true; break; }
                 if awaiting_pong_since.is_none() {
                     if !send_client_bounded(
                         &mut client_tx,
@@ -476,21 +440,19 @@ async fn run_serve_emu_bridge(
                     None => std::future::pending().await,
                 }
             } => {
-                let _ = send_upstream_bounded(&mut upstream_tx, TungMsg::Close(None), WS_CLOSE_TIMEOUT).await;
                 break;
             }
             msg = client_rx.next() => {
                 let Some(Ok(msg)) = msg else { break };
-                if !still_ok() {
-                    send_unauthorized_and_close(&mut client_tx, &mut upstream_tx).await;
-                    break;
-                }
+                if !still_ok() { unauthorized = true; break; }
                 match msg {
                     AxumWsMsg::Text(text) => {
-                        if let Some(validated) = validate_serve_emu_client_text(text.as_str())
-                            && !send_upstream_bounded(&mut upstream_tx, TungMsg::Text(validated.into()), WS_WRITE_TIMEOUT).await
-                        {
-                            break;
+                        if let Some(validated) = validate_serve_emu_client_text(text.as_str()) {
+                            track_serve_emu_touch(&mut held_touch, &validated);
+                            if !send_upstream_bounded(&mut upstream_tx, TungMsg::Text(validated.into()), WS_WRITE_TIMEOUT).await {
+                                upstream_closed = true;
+                                break;
+                            }
                         }
                     }
                     AxumWsMsg::Pong(_) => {
@@ -503,18 +465,14 @@ async fn run_serve_emu_bridge(
                         }
                     }
                     AxumWsMsg::Close(_) => {
-                        let _ = send_upstream_bounded(&mut upstream_tx, TungMsg::Close(None), WS_CLOSE_TIMEOUT).await;
                         break;
                     }
                     _ => {}
                 }
             }
             msg = upstream_rx.next() => {
-                let Some(Ok(msg)) = msg else { break };
-                if !still_ok() {
-                    send_unauthorized_and_close(&mut client_tx, &mut upstream_tx).await;
-                    break;
-                }
+                let Some(Ok(msg)) = msg else { upstream_closed = true; break };
+                if !still_ok() { unauthorized = true; break; }
                 match msg {
                     TungMsg::Text(text) => {
                         let ok = text.len() <= MAX_WS_UPSTREAM_FRAME_BYTES
@@ -526,10 +484,12 @@ async fn run_serve_emu_bridge(
                     TungMsg::Ping(data) => {
                         let ok = send_upstream_bounded(&mut upstream_tx, TungMsg::Pong(data), WS_WRITE_TIMEOUT).await;
                         if !ok {
+                            upstream_closed = true;
                             break;
                         }
                     }
                     TungMsg::Close(_) => {
+                        upstream_closed = true;
                         let _ = send_client_bounded(&mut client_tx, AxumWsMsg::Close(None), WS_CLOSE_TIMEOUT).await;
                         break;
                     }
@@ -537,6 +497,17 @@ async fn run_serve_emu_bridge(
                 }
             }
         }
+    }
+    if !upstream_closed && let Some((x, y)) = held_touch.take() {
+        let up = json!({ "type": "touch", "action": "up", "x": x, "y": y }).to_string();
+        let _ = send_upstream_bounded(&mut upstream_tx, TungMsg::Text(up.into()), WS_CLOSE_TIMEOUT)
+            .await;
+    }
+    if unauthorized {
+        send_unauthorized_and_close(&mut client_tx, &mut upstream_tx).await;
+    } else if !upstream_closed {
+        let _ =
+            send_upstream_bounded(&mut upstream_tx, TungMsg::Close(None), WS_CLOSE_TIMEOUT).await;
     }
 }
 
@@ -722,6 +693,7 @@ async fn run_unified_device_stream(
     let mut membership_rx = state.auth.phones.watch_membership();
     let mut upstream_input_unavailable = false;
     let mut held = HeldInputState::default();
+    let mut pending_seq: Option<PendingInputSequence> = None;
     let mut ping_interval =
         tokio::time::interval_at(Instant::now() + WS_PING_INTERVAL, WS_PING_INTERVAL);
     ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -735,88 +707,117 @@ async fn run_unified_device_stream(
         control_ticket = None;
     }
 
+    let mut writer = DeviceStreamWriter::spawn(client_tx, platform);
     if platform == DeviceInputPlatform::Android {
         let connected = control_ticket.is_some();
-        if !send_client_bounded(
-            &mut client_tx,
-            AxumWsMsg::Text(
-                json!({ "type": "input", "connected": connected })
-                    .to_string()
-                    .into(),
-            ),
-            WS_WRITE_TIMEOUT,
-        )
-        .await
-        {
+        if !writer.try_send_ctrl(AxumWsMsg::Text(
+            json!({ "type": "input", "connected": connected })
+                .to_string()
+                .into(),
+        )) {
+            let _ = send_upstream_bounded(&mut upstream_tx, TungMsg::Close(None), WS_CLOSE_TIMEOUT)
+                .await;
+            writer.finish(ClientStopKind::Close).await;
             return;
         }
     } else if control_ticket.is_none()
-        && !send_client_bounded(
-            &mut client_tx,
-            AxumWsMsg::Text(
-                json!({ "type": "input", "connected": false })
-                    .to_string()
-                    .into(),
-            ),
-            WS_WRITE_TIMEOUT,
-        )
-        .await
+        && !writer.try_send_ctrl(AxumWsMsg::Text(
+            json!({ "type": "input", "connected": false })
+                .to_string()
+                .into(),
+        ))
     {
+        let _ =
+            send_upstream_bounded(&mut upstream_tx, TungMsg::Close(None), WS_CLOSE_TIMEOUT).await;
+        writer.finish(ClientStopKind::Close).await;
         return;
     }
 
+    let mut stop_kind = ClientStopKind::Close;
+    let mut upstream_closed = false;
+
     loop {
         let pong_deadline = awaiting_pong_since.map(|sent| sent + WS_PONG_TIMEOUT);
+        let seq_deadline = pending_seq.as_ref().map(|seq| seq.next_at);
         tokio::select! {
+            biased;
+            _ = &mut writer.done_rx => {
+                stop_kind = ClientStopKind::None;
+                break;
+            }
             _ = gate_rx.changed() => {
                 if !fence_guard.view_ok(&state.auth, &client) {
-                    flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
-                    send_unauthorized_and_close(&mut client_tx, &mut upstream_tx).await;
+                    stop_kind = ClientStopKind::Unauthorized;
                     break;
                 }
             }
             _ = membership_rx.changed() => {
                 if !fence_guard.view_ok(&state.auth, &client) {
-                    flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
-                    send_unauthorized_and_close(&mut client_tx, &mut upstream_tx).await;
+                    stop_kind = ClientStopKind::Unauthorized;
                     break;
                 }
             }
             _ = fence_guard.live_rx.changed() => {
                 if !fence_guard.view_ok(&state.auth, &client) {
-                    flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
-                    send_unauthorized_and_close(&mut client_tx, &mut upstream_tx).await;
+                    stop_kind = ClientStopKind::Unauthorized;
                     break;
                 }
                 if control_ticket.as_ref().is_some_and(|t| t.check().is_err()) {
                     control_ticket = None;
+                    flush_pending_sequence_releases(&mut pending_seq, &mut upstream_tx).await;
                     flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
-                    if !send_client_bounded(
-                        &mut client_tx,
-                        AxumWsMsg::Text(json!({ "type": "input", "connected": false }).to_string().into()),
-                        WS_WRITE_TIMEOUT,
-                    )
-                    .await
-                    {
+                    if !writer.try_send_ctrl(AxumWsMsg::Text(
+                        json!({ "type": "input", "connected": false }).to_string().into(),
+                    )) {
                         break;
+                    }
+                }
+            }
+            _ = async {
+                match seq_deadline {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if !fence_guard.view_ok(&state.auth, &client) {
+                    stop_kind = ClientStopKind::Unauthorized;
+                    break;
+                }
+                if control_ticket.as_ref().is_none_or(|t| t.check().is_err()) {
+                    control_ticket = None;
+                    flush_pending_sequence_releases(&mut pending_seq, &mut upstream_tx).await;
+                    flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
+                    if !writer.try_send_ctrl(AxumWsMsg::Text(
+                        json!({ "type": "input", "connected": false }).to_string().into(),
+                    )) {
+                        break;
+                    }
+                    continue;
+                }
+                if let Some(seq) = pending_seq.as_mut() {
+                    if let Some(frame) = seq.frames.pop_front() {
+                        seq.started = true;
+                        if !send_upstream_bounded(&mut upstream_tx, frame, WS_WRITE_TIMEOUT).await {
+                            upstream_closed = true;
+                            break;
+                        }
+                        if seq.frames.is_empty() {
+                            pending_seq = None;
+                        } else {
+                            seq.next_at = Instant::now() + seq.gap;
+                        }
+                    } else {
+                        pending_seq = None;
                     }
                 }
             }
             _ = ping_interval.tick() => {
                 if !fence_guard.view_ok(&state.auth, &client) {
-                    flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
-                    send_unauthorized_and_close(&mut client_tx, &mut upstream_tx).await;
+                    stop_kind = ClientStopKind::Unauthorized;
                     break;
                 }
                 if awaiting_pong_since.is_none() {
-                    if !send_client_bounded(
-                        &mut client_tx,
-                        AxumWsMsg::Ping(WS_KEEPALIVE_PAYLOAD.to_vec().into()),
-                        WS_WRITE_TIMEOUT,
-                    )
-                    .await
-                    {
-                        flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
+                    if !writer.try_send_ctrl(AxumWsMsg::Ping(WS_KEEPALIVE_PAYLOAD.to_vec().into())) {
                         break;
                     }
                     awaiting_pong_since = Some(Instant::now());
@@ -828,19 +829,12 @@ async fn run_unified_device_stream(
                     None => std::future::pending().await,
                 }
             } => {
-                flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
-                let _ = send_upstream_bounded(&mut upstream_tx, TungMsg::Close(None), WS_CLOSE_TIMEOUT).await;
                 break;
             }
             msg = client_rx.next() => {
-                let Some(Ok(msg)) = msg else {
-                    flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
-                    let _ = send_upstream_bounded(&mut upstream_tx, TungMsg::Close(None), WS_CLOSE_TIMEOUT).await;
-                    break;
-                };
+                let Some(Ok(msg)) = msg else { break };
                 if !fence_guard.view_ok(&state.auth, &client) {
-                    flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
-                    send_unauthorized_and_close(&mut client_tx, &mut upstream_tx).await;
+                    stop_kind = ClientStopKind::Unauthorized;
                     break;
                 }
                 match msg {
@@ -848,58 +842,68 @@ async fn run_unified_device_stream(
                         let can_control = control_ticket.as_ref().is_some_and(|t| t.check().is_ok());
                         if !can_control {
                             control_ticket = None;
+                            flush_pending_sequence_releases(&mut pending_seq, &mut upstream_tx).await;
                             flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
-                            let _ = send_client_bounded(
-                                &mut client_tx,
-                                AxumWsMsg::Text(json!({ "type": "input", "connected": false }).to_string().into()),
-                                WS_WRITE_TIMEOUT,
-                            )
-                            .await;
+                            if !writer.try_send_ctrl(AxumWsMsg::Text(
+                                json!({ "type": "input", "connected": false }).to_string().into(),
+                            )) {
+                                break;
+                            }
                             continue;
                         }
                         if let Some((frames, gap)) = encode_unified_client_message(platform, text.as_str(), &mut held) {
-                            let total = frames.len();
-                            let mut failed = false;
-                            for (i, frame) in frames.iter().enumerate() {
-                                if !fence_guard.view_ok(&state.auth, &client)
-                                    || control_ticket.as_ref().is_none_or(|t| t.check().is_err())
-                                {
-                                    if i > 0 {
-                                        for owed in frames[i..].iter().filter(|m| is_release_frame(m)) {
-                                            let _ = send_upstream_bounded(&mut upstream_tx, owed.clone(), WS_CLOSE_TIMEOUT).await;
+                            // Release any interrupted prior swipe before starting new input.
+                            flush_pending_sequence_releases(&mut pending_seq, &mut upstream_tx).await;
+                            if gap.is_zero() {
+                                let mut failed = false;
+                                for (i, frame) in frames.iter().enumerate() {
+                                    if !fence_guard.view_ok(&state.auth, &client)
+                                        || control_ticket.as_ref().is_none_or(|t| t.check().is_err())
+                                    {
+                                        if i > 0 {
+                                            for owed in frames[i..].iter().filter(|m| is_release_frame(m)) {
+                                                let _ = send_upstream_bounded(&mut upstream_tx, owed.clone(), WS_CLOSE_TIMEOUT).await;
+                                            }
                                         }
+                                        control_ticket = None;
+                                        flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
+                                        if !fence_guard.view_ok(&state.auth, &client) {
+                                            stop_kind = ClientStopKind::Unauthorized;
+                                            failed = true;
+                                            break;
+                                        }
+                                        if !writer.try_send_ctrl(AxumWsMsg::Text(
+                                            json!({ "type": "input", "connected": false }).to_string().into(),
+                                        )) {
+                                            failed = true;
+                                        }
+                                        break;
                                     }
-                                    control_ticket = None;
-                                    flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
-                                    if !fence_guard.view_ok(&state.auth, &client) {
-                                        send_unauthorized_and_close(&mut client_tx, &mut upstream_tx).await;
-                                        return;
+                                    if !send_upstream_bounded(&mut upstream_tx, frame.clone(), WS_WRITE_TIMEOUT).await {
+                                        upstream_closed = true;
+                                        failed = true;
+                                        break;
                                     }
-                                    let _ = send_client_bounded(
-                                        &mut client_tx,
-                                        AxumWsMsg::Text(json!({ "type": "input", "connected": false }).to_string().into()),
-                                        WS_WRITE_TIMEOUT,
-                                    )
-                                    .await;
+                                }
+                                if failed {
                                     break;
                                 }
-                                if !send_upstream_bounded(&mut upstream_tx, frame.clone(), WS_WRITE_TIMEOUT).await {
-                                    failed = true;
-                                    break;
-                                }
-                                if !gap.is_zero() && i + 1 < total {
-                                    // Race swipe pacing gap against live revocation so a lowering
-                                    // preempts immediately and flushes owed release frames.
-                                    tokio::select! {
-                                        _ = tokio::time::sleep(gap) => {}
-                                        _ = gate_rx.changed() => {}
-                                        _ = membership_rx.changed() => {}
-                                        _ = fence_guard.live_rx.changed() => {}
+                            } else {
+                                let mut queue = VecDeque::from(frames);
+                                if let Some(first) = queue.pop_front() {
+                                    if !send_upstream_bounded(&mut upstream_tx, first, WS_WRITE_TIMEOUT).await {
+                                        upstream_closed = true;
+                                        break;
+                                    }
+                                    if !queue.is_empty() {
+                                        pending_seq = Some(PendingInputSequence {
+                                            frames: queue,
+                                            gap,
+                                            started: true,
+                                            next_at: Instant::now() + gap,
+                                        });
                                     }
                                 }
-                            }
-                            if failed {
-                                break;
                             }
                         }
                     }
@@ -907,25 +911,21 @@ async fn run_unified_device_stream(
                         awaiting_pong_since = None;
                     }
                     AxumWsMsg::Ping(data) => {
-                        let ok = send_client_bounded(&mut client_tx, AxumWsMsg::Pong(data), WS_WRITE_TIMEOUT).await;
+                        let ok = writer.try_send_ctrl(AxumWsMsg::Pong(data));
                         if !ok {
-                            flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
                             break;
                         }
                     }
                     AxumWsMsg::Close(_) => {
-                        flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
-                        let _ = send_upstream_bounded(&mut upstream_tx, TungMsg::Close(None), WS_CLOSE_TIMEOUT).await;
                         break;
                     }
                     _ => {}
                 }
             }
             msg = upstream_rx.next() => {
-                let Some(Ok(msg)) = msg else { break };
+                let Some(Ok(msg)) = msg else { upstream_closed = true; break };
                 if !fence_guard.view_ok(&state.auth, &client) {
-                    flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
-                    send_unauthorized_and_close(&mut client_tx, &mut upstream_tx).await;
+                    stop_kind = ClientStopKind::Unauthorized;
                     break;
                 }
                 let can_control = control_ticket.as_ref().is_some_and(|t| t.check().is_ok());
@@ -934,12 +934,14 @@ async fn run_unified_device_stream(
                         if bytes.len() > MAX_WS_UPSTREAM_FRAME_BYTES {
                             break;
                         }
-                        if let Some(out) = translate_upstream_binary(
+                        if is_raw_image_bytes(&bytes) {
+                            writer.set_latest_frame(LatestDeviceFrame::BinaryImage(bytes.to_vec()));
+                        } else if let Some(out) = translate_upstream_binary(
                             platform,
                             &bytes,
                             can_control,
                             &mut upstream_input_unavailable,
-                        ) && !send_client_bounded(&mut client_tx, AxumWsMsg::Text(out.into()), WS_WRITE_TIMEOUT).await
+                        ) && !writer.try_send_ctrl(AxumWsMsg::Text(out.into()))
                         {
                             break;
                         }
@@ -952,19 +954,23 @@ async fn run_unified_device_stream(
                             text.as_str(),
                             can_control,
                             &mut upstream_input_unavailable,
-                        ) && !send_client_bounded(&mut client_tx, AxumWsMsg::Text(out.into()), WS_WRITE_TIMEOUT).await
-                        {
-                            break;
+                        ) {
+                            if is_text_video_frame(&out) {
+                                writer.set_latest_frame(LatestDeviceFrame::TextFrame(out));
+                            } else if !writer.try_send_ctrl(AxumWsMsg::Text(out.into())) {
+                                break;
+                            }
                         }
                     }
                     TungMsg::Ping(data) => {
                         let ok = send_upstream_bounded(&mut upstream_tx, TungMsg::Pong(data), WS_WRITE_TIMEOUT).await;
                         if !ok {
+                            upstream_closed = true;
                             break;
                         }
                     }
                     TungMsg::Close(_) => {
-                        let _ = send_client_bounded(&mut client_tx, AxumWsMsg::Close(None), WS_CLOSE_TIMEOUT).await;
+                        upstream_closed = true;
                         break;
                     }
                     _ => {}
@@ -972,4 +978,13 @@ async fn run_unified_device_stream(
             }
         }
     }
+
+    // Unconditional teardown: never leave touches, swipes, or iOS HID keys stuck on ANY exit path.
+    if !upstream_closed {
+        flush_pending_sequence_releases(&mut pending_seq, &mut upstream_tx).await;
+        flush_held_inputs(&mut held, platform, &mut upstream_tx).await;
+        let _ =
+            send_upstream_bounded(&mut upstream_tx, TungMsg::Close(None), WS_CLOSE_TIMEOUT).await;
+    }
+    writer.finish(stop_kind).await;
 }

@@ -39,6 +39,8 @@ tokio.workspace = true
 tracing.workspace = true
 # zip's deflate-flate2 needs a flate2 backend (same as goat2-host-assets).
 flate2 = "1"
+# Bounded JPEG decoding for structural validation of PDF /DCTDecode image streams (already in Cargo.lock).
+zune-jpeg = "0.5"
 url.workspace = true
 uuid.workspace = true
 zeroize.workspace = true

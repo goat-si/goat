@@ -52,11 +52,7 @@ struct ArtifactEditorSheet: View {
             }
         }
         .tint(palette.foreground.color)
-        .interactiveDismissDisabled(model.draft?.isChanged == true || model.actionBusy)
-        .alert(t(.discardTitle), isPresented: $confirmsDiscard) {
-            Button(t(.discard), role: .destructive) { model.endEditing() }
-            Button(t(.keepEditing), role: .cancel) {}
-        }
+        .goatKeepsUnsavedText(model.draft?.isChanged == true, isBusy: model.actionBusy, asksToDiscard: $confirmsDiscard) { model.endEditing() }
         .onDisappear { model.endEditing() }
     }
 

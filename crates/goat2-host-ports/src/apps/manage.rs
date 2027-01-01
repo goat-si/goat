@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use goat2_contracts::goat_app::{GoatAppManifest, GoatAppOrigin, GoatAppSource};
+use goat2_engine_api::goat_turn::{holds_known_goat_turn, without_goat_turns};
 use goat2_host_assets::app_bundle::{self, Unpacked, document::Bundle};
 use goat2_host_kit::primitives::now_ms;
 use goat2_host_store::apps::{
@@ -42,6 +43,10 @@ impl Fetched {
                 &message,
             ));
         }
+        refuse_turn_id("goat-app.json", app.manifest_text.as_bytes())?;
+        for file in &app.files {
+            refuse_turn_id(&file.path, &file.bytes)?;
+        }
         check_pages(&app.manifest, &bundle(&app.files)).map_err(store_refusal)?;
         let bundle_id = bundle_id(&app.manifest_text, &app.files).map_err(store_refusal)?;
         Ok(Self {
@@ -80,6 +85,17 @@ impl Fetched {
             "skippedFiles": self.app.skipped,
         })
     }
+}
+
+/// An app keeps its files as they are, so they hold no turn ID.
+fn refuse_turn_id(path: &str, bytes: &[u8]) -> Result<(), Box<SurfaceError>> {
+    if !holds_known_goat_turn(path.as_bytes()) && !holds_known_goat_turn(bytes) {
+        return Ok(());
+    }
+    let path = without_goat_turns(path);
+    let message = format!("{path} holds a goatTurn value. Remove the value first.");
+    let kind = ErrorCode::InvalidRequest;
+    Err(refusal(kind, "app_holds_goat_turn", &message))
 }
 
 impl AppsHub {
@@ -249,6 +265,14 @@ impl AppsHub {
                 self.record(&app_id).await?
             }
             step => {
+                if let RemixStep::Change(remix) = &step {
+                    for (path, bytes) in remix {
+                        // A file that is taken away may have any name.
+                        if let Some(bytes) = bytes {
+                            refuse_turn_id(path, bytes)?;
+                        }
+                    }
+                }
                 let change = move |hub: &Self| {
                     let RemixStep::Change(remix) = step else {
                         return hub.store.remix(&app_id, None);

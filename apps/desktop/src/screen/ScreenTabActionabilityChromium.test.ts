@@ -37,6 +37,10 @@ const PAGES: Record<string, string> = {
     <div id="bar">Header</div>${list(3)}${COUNT_CLICKS}`,
   "/selection": `<!doctype html><input id="text" value="one two"><textarea id="area">one two</textarea>
     <input id="mail" type="email" value="one@two.kr"><input id="num" type="number" value="1234"><input id="day" type="date" value="2026-12-27">`,
+  "/long": `<!doctype html><style>input,textarea,div[contenteditable]{width:120px;font:14px monospace}</style>
+    <input id="text"><textarea id="area" rows="3"></textarea><div id="rich" contenteditable></div>
+    <input id="mail" type="email"><input id="num" type="number"><label id="label">Name <input id="labelled"></label>
+    <span id="wrap"><input id="wrapped"></span><iframe id="frame" srcdoc="<input id=framed style='width:60px'>"></iframe>`,
   "/typing": `<!doctype html><body style="margin:0"><input id="covered"><input id="other" style="position:fixed;z-index:1;top:80px;right:0;width:30px">
     <div id="modal" role="dialog" style="position:fixed;inset:0 0 auto;height:60px;background:#ccc"></div>
     <div style="margin-top:80px"><input id="robbed" onfocus="other.focus()"><div id="robbedRich" contenteditable onfocus="other.focus()">rich</div></div>
@@ -73,14 +77,14 @@ describe("Desktop actions on real Chrome", { skip: TEST_CHROME === undefined ? "
   before(async () => { tab = await openChromiumTab(PAGES); });
   after(async () => { await tab?.close(); });
 
-  it("set_value replaces the text of every kind of text field and leaves no key down", async () => {
+  it("set_value replaces the text of every kind of text field without a key", async () => {
     await tab.open("/fields");
     for (const id of ["text", "area", "rich", "mail", "odd", "wrapped"]) {
       await tab.evaluate("keys.length = 0");
       const text = id === "mail" ? "x@y.z" : "new";
       assert.equal((await tab.run("set_value", { target: css(`#${id}`), text })).kind, "ok", id);
       assert.equal(await tab.evaluate(`${id}.value ?? ${id}.textContent`), text, id);
-      assert.deepEqual(await tab.evaluate("keys"), ["keydown:a", "keyup:a", "keydown:Backspace", "keyup:Backspace"], id);
+      assert.deepEqual(await tab.evaluate("keys"), [], id);
     }
     assert.equal((await tab.run("set_value", { target: css("#wrapper"), text: "by label" })).kind, "ok");
     assert.equal(await tab.evaluate("wrapped.value"), "by label");
@@ -164,6 +168,33 @@ describe("Desktop actions on real Chrome", { skip: TEST_CHROME === undefined ? "
     assert.equal(await tab.evaluate("document.querySelector('iframe').contentDocument.querySelector('input').value"), "X");
     assert.deepEqual(await tab.run("type_text", { target: css("#leaves"), text: "a\nsecond" }), { kind: "unknown", reason: "lost_channel" });
     assert.equal(await tab.evaluate("other.value"), "");
+  });
+
+  it("type_text on a named field adds to the end of what it holds", async () => {
+    await tab.open("/long");
+    const chunks = ["A", "B", "C", "D"].map((letter) => letter.repeat(10));
+    for (const [target, read] of [
+      ["text", "text.value"], ["area", "area.value"], ["rich", "rich.textContent"], ["label", "labelled.value"], ["wrap", "wrapped.value"],
+      ["framed", "frame.contentDocument.querySelector('input').value"],
+    ] as const) {
+      for (const chunk of chunks) assert.equal((await tab.run("type_text", { target: css("#" + target), text: chunk })).kind, "ok", target);
+      assert.equal(await tab.evaluate(read), chunks.join(""), target);
+    }
+    // These fields do not tell or take a caret position.
+    for (const text of ["aaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbb@c.kr"]) await tab.run("type_text", { target: css("#mail"), text });
+    assert.equal(await tab.evaluate("mail.value"), "aaaaaaaaaaaaaaabbbbbbbbbbbbbbb@c.kr");
+    for (const text of ["1111111111", "2222222222"]) await tab.run("type_text", { target: css("#num"), text });
+    assert.equal(await tab.evaluate("num.value"), "11111111112222222222");
+  });
+
+  it("type_text without a target leaves the caret and the selection alone", async () => {
+    await tab.open("/long");
+    await tab.evaluate("text.value = 'one two'; text.focus(); text.setSelectionRange(4, 7)");
+    assert.equal((await tab.run("type_text", { text: "2" })).kind, "ok");
+    assert.equal(await tab.evaluate("text.value"), "one 2");
+    await tab.evaluate("text.setSelectionRange(0, 0)");
+    await tab.run("type_text", { text: "no " });
+    assert.equal(await tab.evaluate("text.value"), "no one 2");
   });
 
   it("does not scroll a page behind a modal, and refuses when no scroll frees the target", async () => {

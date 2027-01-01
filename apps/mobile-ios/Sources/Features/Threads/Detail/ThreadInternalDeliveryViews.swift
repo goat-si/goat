@@ -27,12 +27,45 @@ private func reportToggleLabel(_ isExpanded: Bool, _ locale: Locale) -> String {
     isExpanded ? GoatL10n.sourceText("Hide report", locale: locale) : GoatL10n.sourceText("Show report", locale: locale)
 }
 
+@MainActor
+private func deliverySource(_ id: String?, on machine: String?, in context: ThreadDeliveryContext?) -> ThreadDeliveryResolvedTarget? {
+    guard let id, !id.isEmpty else { return nil }
+    return context?.resolveThread?(id, machine)
+        ?? ThreadDeliveryResolvedTarget(title: nil, openTargetID: id, machineName: machine)
+}
+
+private struct ThreadDeliveryOpenButton: View {
+    @Environment(\.goatOpenThreadReference) private var openThread
+    @Environment(\.goatPalette) private var palette
+    let target: ThreadDeliveryResolvedTarget?
+    let locale: Locale
+
+    var body: some View {
+        if let openThread, let target {
+            Button { openThread(target.openTargetID) } label: {
+                HStack(spacing: 4) {
+                    Text(GoatL10n.sourceText("Open thread", locale: locale))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(palette.foreground.color)
+                    Image(systemName: "arrow.up.right")
+                        .font(.caption)
+                        .foregroundStyle(palette.iconMuted.color)
+                        .accessibilityHidden(true)
+                }
+                .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
 private struct ThreadSingleRemoteReportCard: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Environment(\.goatOpenFeedFile) private var openFeedFile
-    @Environment(\.goatOpenThreadReference) private var openThreadReference
     @Environment(\.threadDeliveryContext) private var deliveryContext
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let report: ThreadRemoteReport
     @State private var isExpanded = false
 
@@ -40,152 +73,40 @@ private struct ThreadSingleRemoteReportCard: View {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
-    private func resolveTarget() -> ThreadDeliveryResolvedTarget? {
-        guard let threadID = report.threadID, !threadID.isEmpty else { return nil }
-        if let resolved = deliveryContext?.resolveThread?(threadID, report.machine) {
-            return resolved
-        }
-        return ThreadDeliveryResolvedTarget(title: nil, openTargetID: threadID, machineName: report.machine)
-    }
-
     private func displayTitle(for target: ThreadDeliveryResolvedTarget?) -> String {
-        if let resolvedTitle = target?.title, !resolvedTitle.isEmpty {
-            return resolvedTitle
-        }
-        if let threadID = report.threadID, !threadID.isEmpty {
-            return ThreadRemoteReportsParser.shortThreadIDLabel(threadID)
-        }
-        if let machine = report.machine, !machine.isEmpty {
-            return machine
-        }
+        if let title = target?.title, !title.isEmpty { return title }
+        if let id = report.threadID, !id.isEmpty { return ThreadRemoteReportsParser.shortThreadIDLabel(id) }
+        if let machine = report.machine, !machine.isEmpty { return machine }
         return MobileFeatureL10n.string(.threadDeliveryReport, locale: effectiveLocale)
     }
 
-    private var statusLabel: String {
+    private var status: (label: String, color: Color) {
+        let locale = effectiveLocale
         switch report.status {
-        case .completed:
-            return MobileFeatureL10n.string(.remoteReportCompleted, locale: effectiveLocale)
-        case .progress:
-            return MobileFeatureL10n.string(.remoteReportInProgress, locale: effectiveLocale)
-        case .needsInput:
-            return MobileFeatureL10n.string(.remoteReportNeedsInput, locale: effectiveLocale)
-        case .failed:
-            return MobileFeatureL10n.string(.remoteReportFailed, locale: effectiveLocale)
+        case .completed: return (MobileFeatureL10n.string(.remoteReportCompleted, locale: locale), palette.statusOnline.color)
+        case .progress: return (MobileFeatureL10n.string(.remoteReportInProgress, locale: locale), palette.focus.color)
+        case .needsInput: return (MobileFeatureL10n.string(.remoteReportNeedsInput, locale: locale), palette.warning.color)
+        case .failed: return (MobileFeatureL10n.string(.remoteReportFailed, locale: locale), palette.danger.color)
         case .unknown:
-            let trimmed = report.statusText.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? MobileFeatureL10n.string(.remoteReportFallback, locale: effectiveLocale) : trimmed
+            let label = CrossThreadText.trimmed(report.statusText) ?? MobileFeatureL10n.string(.remoteReportFallback, locale: locale)
+            return (label, palette.foregroundMuted.color)
         }
-    }
-
-    private var statusColor: Color {
-        switch report.status {
-        case .completed: return palette.statusOnline.color
-        case .progress: return palette.focus.color
-        case .needsInput: return palette.warning.color
-        case .failed: return palette.danger.color
-        case .unknown: return palette.foregroundMuted.color
-        }
-    }
-
-    private func openSourceThread(_ target: ThreadDeliveryResolvedTarget?) {
-        guard let target, let openThreadReference else { return }
-        openThreadReference(target.openTargetID)
     }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        let target = resolveTarget()
+        let target = deliverySource(report.threadID, on: report.machine, in: deliveryContext)
         let title = displayTitle(for: target)
-        let canOpenSourceThread = openThreadReference != nil && target != nil
-        let machineLabel = report.machine ?? target?.machineName
-        let previewText = report.preview
-
+        let status = self.status
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(statusColor)
-                    .frame(width: 8, height: 8)
-                    .accessibilityHidden(true)
-
-                if canOpenSourceThread {
-                    Button { openSourceThread(target) } label: {
-                        HStack(spacing: 4) {
-                            Text(title)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(palette.foreground.color)
-                                .lineLimit(1)
-                            Image(systemName: "arrow.up.right")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(palette.iconMuted.color)
-                                .accessibilityHidden(true)
-                        }
-                        .frame(minHeight: 32)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(GoatL10n.sourceText("Open \(title)", locale: effectiveLocale))
-                } else {
-                    Text(title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(palette.foreground.color)
-                        .lineLimit(1)
-                }
-
-                if let machine = machineLabel, !machine.isEmpty, machine != title {
-                    Text(machine)
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .lineLimit(1)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(palette.recessedTray.color, in: Capsule())
-                }
-                Text(statusLabel)
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(statusColor)
-                    .lineLimit(1)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(palette.recessedTray.color, in: Capsule())
-
-                Spacer(minLength: 4)
-
-                Button {
-                    withAnimation(.snappy(duration: 0.18)) { isExpanded.toggle() }
-                } label: {
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.iconMuted.color)
-                        .frame(width: 32, height: GoatTokens.Layout.minTouchTarget)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(reportToggleLabel(isExpanded, effectiveLocale))
+            ThreadDeliverySummary(
+                title: title, note: status.label, marker: .status(status.color),
+                machine: report.machine ?? target?.machineName,
+                preview: report.preview, target: target, isExpanded: isExpanded,
+                toggleLabel: reportToggleLabel(isExpanded, effectiveLocale)
+            ) {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) { isExpanded.toggle() }
             }
-            .padding(.leading, 14)
-            .padding(.trailing, 8)
-            .padding(.top, 4)
-
-            if !isExpanded, !previewText.isEmpty {
-                Button {
-                    withAnimation(.snappy(duration: 0.18)) { isExpanded.toggle() }
-                } label: {
-                    Text(previewText)
-                        .font(.subheadline)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, 10)
-                        .padding(.top, 2)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            } else if !isExpanded {
-                Spacer().frame(height: 6)
-            }
-
             if isExpanded {
                 VStack(alignment: .leading, spacing: 8) {
                     if !report.body.isEmpty {
@@ -202,22 +123,7 @@ private struct ThreadSingleRemoteReportCard: View {
                                 .font(.caption)
                                 .foregroundStyle(palette.foregroundMuted.color)
                         }
-                        if canOpenSourceThread {
-                            Button { openSourceThread(target) } label: {
-                                HStack(spacing: 4) {
-                                    Text(GoatL10n.sourceText("Open thread", locale: effectiveLocale))
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(palette.foreground.color)
-                                    Image(systemName: "arrow.up.right")
-                                        .font(.system(size: 10, weight: .medium))
-                                        .foregroundStyle(palette.iconMuted.color)
-                                        .accessibilityHidden(true)
-                                }
-                                .frame(minHeight: 32)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
+                        ThreadDeliveryOpenButton(target: target, locale: effectiveLocale)
                     }
                 }
                 .padding(.horizontal, 14)
@@ -274,6 +180,7 @@ struct ThreadInternalDeliveryCardView: View {
     @Environment(\.goatOpenFeedFile) private var openFeedFile
     @Environment(\.goatOpenThreadReference) private var openThreadReference
     @Environment(\.threadDeliveryContext) private var deliveryContext
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(WorkspaceViewModel.self) private var workspace: WorkspaceViewModel?
     let presentation: ThreadInternalDeliveryPresentation
     let timestampLabel: String
@@ -304,7 +211,7 @@ struct ThreadInternalDeliveryCardView: View {
     }
 
     private func toggleExpanded() {
-        withAnimation(.snappy(duration: 0.18)) {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) {
             if let externalExpanded {
                 externalExpanded.wrappedValue.toggle()
             } else {
@@ -315,14 +222,6 @@ struct ThreadInternalDeliveryCardView: View {
 
     private var effectiveLocale: Locale {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-    }
-
-    private func resolveSourceTarget() -> ThreadDeliveryResolvedTarget? {
-        guard let threadID = presentation.senderThreadID, !threadID.isEmpty else { return nil }
-        if let resolved = deliveryContext?.resolveThread?(threadID, presentation.senderMachine) {
-            return resolved
-        }
-        return ThreadDeliveryResolvedTarget(title: nil, openTargetID: threadID, machineName: presentation.senderMachine)
     }
 
     private func openSourceThread(_ target: ThreadDeliveryResolvedTarget?) {
@@ -513,7 +412,7 @@ struct ThreadInternalDeliveryCardView: View {
 
     private var card: some View {
         let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        let sourceTarget = resolveSourceTarget()
+        let sourceTarget = deliverySource(presentation.senderThreadID, on: presentation.senderMachine, in: deliveryContext)
         let canOpenSourceThread = openThreadReference != nil && sourceTarget != nil
         let title = Self.localizedTitle(
             for: presentation,
@@ -526,6 +425,14 @@ struct ThreadInternalDeliveryCardView: View {
         return VStack(alignment: .leading, spacing: 0) {
             if isChildWake {
                 childWakeHeader(title: title, target: sourceTarget)
+            } else if presentation.kind == .crossThread {
+                ThreadDeliverySummary(
+                    title: title, note: timestampLabel, marker: .symbol(iconName),
+                    machine: presentation.senderMachine ?? sourceTarget?.machineName,
+                    preview: collapsedLine, target: sourceTarget, isExpanded: isExpanded,
+                    toggleLabel: isExpanded ? CrossThreadCopy.hideMessage(effectiveLocale) : CrossThreadCopy.showMessage(effectiveLocale),
+                    onToggle: toggleExpanded
+                )
             } else {
                 HStack(spacing: 8) {
                     Image(systemName: iconName)
@@ -587,28 +494,26 @@ struct ThreadInternalDeliveryCardView: View {
                 .padding(.leading, 14)
                 .padding(.trailing, 8)
                 .padding(.top, 4)
-            }
 
-            if isChildWake, !isExpanded {
-                EmptyView()
-            } else if !isExpanded, !collapsedLine.isEmpty {
-                Button {
-                    toggleExpanded()
-                } label: {
-                    Text(collapsedLine)
-                        .font(.subheadline)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .lineLimit(presentation.kind == .crossThread && !dynamicTypeSize.isAccessibilitySize ? 1 : 2)
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, 10)
-                        .padding(.top, 2)
-                        .contentShape(Rectangle())
+                if !isExpanded, !presentation.summary.isEmpty {
+                    Button {
+                        toggleExpanded()
+                    } label: {
+                        Text(presentation.summary)
+                            .font(.subheadline)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 14)
+                            .padding(.bottom, 10)
+                            .padding(.top, 2)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                } else if !isExpanded {
+                    Spacer().frame(height: 6)
                 }
-                .buttonStyle(.plain)
-            } else if !isExpanded {
-                Spacer().frame(height: 6)
             }
 
             if isExpanded {
@@ -616,22 +521,7 @@ struct ThreadInternalDeliveryCardView: View {
                     report
                     if canOpenSourceThread || isChildWake {
                         HStack(spacing: 8) {
-                            if canOpenSourceThread {
-                                Button { openSourceThread(sourceTarget) } label: {
-                                    HStack(spacing: 4) {
-                                        Text(GoatL10n.sourceText("Open thread", locale: effectiveLocale))
-                                            .font(.caption.weight(.medium))
-                                            .foregroundStyle(palette.foreground.color)
-                                        Image(systemName: "arrow.up.right")
-                                            .font(.system(size: 10, weight: .medium))
-                                            .foregroundStyle(palette.iconMuted.color)
-                                            .accessibilityHidden(true)
-                                    }
-                                    .frame(minHeight: 32)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                            }
+                            ThreadDeliveryOpenButton(target: sourceTarget, locale: effectiveLocale)
                             if isChildWake {
                                 Spacer(minLength: 0)
                                 childWakeTimestamp

@@ -56,7 +56,9 @@ import si.goat.mobile.features.richcontent.media.ExternalViewerOpenResult
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.designsystem.components.GoatDiscardDialog
 import si.goat.mobile.designsystem.components.GoatFeedbackBanner
+import si.goat.mobile.designsystem.components.rememberDiscardGuard
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.richcontent.markdown.isWebLinkNeverFromAMessage
@@ -117,7 +119,6 @@ fun NoteDestination(
     var error by rememberSaveable(environmentId, path) { mutableStateOf<String?>(null) }
     var reloadNonce by remember(environmentId, path) { mutableIntStateOf(0) }
     var previousRow by remember(environmentId, path) { mutableStateOf<NoteOutboxRow?>(row) }
-    var showUnsavedDialog by rememberSaveable(environmentId, path) { mutableStateOf(false) }
     var showDiscardDialog by rememberSaveable(environmentId, path) { mutableStateOf(false) }
     var showDeleteDialog by rememberSaveable(environmentId, path) { mutableStateOf(false) }
     val undoHistory = remember(environmentId, path) { NoteUndoHistory(editorState.body) }
@@ -205,13 +206,14 @@ fun NoteDestination(
         }
     }
 
+    // Leaving cancels a write that may have reached the computer. Sent again, it would conflict with the same words.
+    val discard = rememberDiscardGuard(isDirty = dirty, isBusy = saving) {
+        editorState = editorState.copy(dirty = false)
+        navigator.goBack()
+    }
+
     fun requestBack() {
-        if (saving) return
-        if (dirty) {
-            showUnsavedDialog = true
-        } else {
-            navigator.goBack()
-        }
+        if (!saving) discard.close()
     }
 
     BackHandler(enabled = dirty || saving) { requestBack() }
@@ -643,18 +645,12 @@ fun NoteDestination(
         }
     }
 
+    GoatDiscardDialog(discard)
     NoteScreenDialogs(
-        showUnsavedDialog = showUnsavedDialog,
         showDiscardDialog = showDiscardDialog,
         showDeleteDialog = showDeleteDialog,
         row = row,
         note = note,
-        onDismissUnsaved = { showUnsavedDialog = false },
-        onDiscardUnsaved = {
-            showUnsavedDialog = false
-            editorState = editorState.copy(dirty = false)
-            navigator.goBack()
-        },
         onDismissDiscardDraft = { showDiscardDialog = false },
         onConfirmDiscardDraft = { targetVersion ->
             showDiscardDialog = false

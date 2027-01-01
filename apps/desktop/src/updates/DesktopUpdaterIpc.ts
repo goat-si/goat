@@ -1,4 +1,7 @@
+import type { BrowserWindow } from "electron";
+import type { UpdateMenuNotice } from "./menuUpdateCheck.ts";
 import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
+import { matchesReadyTarget, readyTarget } from "./desktopUpdatesHelpers.ts";
 import { createReadySnooze } from "./readySnooze.ts";
 import { desktopText } from "../i18n/desktopText.ts";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
@@ -61,6 +64,8 @@ export interface InstallDesktopUpdaterIpcOptions<TEvent extends UpdaterIpcEvent 
 }
 
 export interface DesktopUpdaterIpcController {
+  readonly readySnooze: Pick<ReturnType<typeof createReadySnooze>, "get" | "snooze">;
+  presentMenuResult(win: BrowserWindow | undefined, notice: UpdateMenuNotice): Promise<boolean>;
   /** Sends the current update state snapshot to a newly loaded renderer target. */
   syncTarget(target: UpdaterBroadcastTarget): void;
   dispose(): void;
@@ -73,6 +78,25 @@ const VALID_INSTALL_MODES = new Set<DesktopUpdateInstallMode>([
   "ui-only",
   "cancel",
 ]);
+
+async function installFromRenderer<TEvent extends UpdaterIpcEvent>(
+  options: InstallDesktopUpdaterIpcOptions<TEvent>, request: DesktopUpdateInstallRequest | undefined,
+  readySnooze: DesktopUpdaterIpcController["readySnooze"],
+) {
+  const { updates } = options;
+  // Only a new request reads the work first. An answer to the open question must not be overtaken by a later one.
+  if (options.beforeInstall !== undefined && (request?.mode ?? "interactive") === "interactive") {
+    try {
+      await options.beforeInstall();
+    } catch (error) {
+      options.log?.(`updates: beforeInstall refresh failed (continuing fail-closed): ${String(error)}`);
+    }
+  }
+  if (request?.expectedReady && !matchesReadyTarget(request.expectedReady, readyTarget(updates.getState(), readySnooze.get()))) {
+    return { accepted: false, completed: false, state: updates.getState() };
+  }
+  return updates.install(request);
+}
 
 function parseInstallRequest(raw: unknown): DesktopUpdateInstallRequest | undefined {
   if (raw === undefined || raw === null) return undefined;
@@ -94,7 +118,14 @@ function parseInstallRequest(raw: unknown): DesktopUpdateInstallRequest | undefi
     }
     attemptId = obj["attemptId"];
   }
+  const target = obj["expectedReady"];
+  if (target !== undefined && (!target || typeof target !== "object" ||
+    !("epoch" in target) || typeof target.epoch !== "string" || !("seq" in target) || !Number.isSafeInteger(target.seq) ||
+    !("version" in target) || typeof target.version !== "string" || (mode && mode !== "interactive"))) {
+    throw new UpdateDiagnostic("updateDiagnostic77", { v1: "invalid update target" });
+  }
   return {
+    ...(target ? { expectedReady: target as NonNullable<DesktopUpdateInstallRequest["expectedReady"]> } : {}),
     ...(mode !== undefined ? { mode } : {}),
     ...(attemptId !== undefined ? { attemptId } : {}),
   };
@@ -107,6 +138,7 @@ function normalizeConfirmWorkspaceResult(raw: ConfirmUpdateWorkspaceResult | boo
 }
 
 const HANDLED_UPDATE_CHANNELS = [
+  IPC_CHANNELS.UPDATE_MENU_SHOWN,
   IPC_CHANNELS.UPDATE_GET_STATE,
   IPC_CHANNELS.UPDATE_READY_SNOOZE_GET,
   IPC_CHANNELS.UPDATE_READY_SNOOZE,
@@ -121,6 +153,64 @@ const HANDLED_UPDATE_CHANNELS = [
   IPC_CHANNELS.UPDATE_DISMISS_POST_UPDATE,
   IPC_CHANNELS.UPDATE_CONFIRM_WORKSPACE,
 ] as const;
+
+function menuDelivery<TEvent extends UpdaterIpcEvent>(
+  { ipcMain, getBroadcastTargets }: InstallDesktopUpdaterIpcOptions<TEvent>,
+  assertTrusted: (event: TEvent) => void,
+) {
+  let disposed = false;
+  let nextMenuId = 0;
+  let pending: { id: number; target: Electron.WebContents; win: BrowserWindow; claimed: boolean; finish(shown: boolean): void } | undefined;
+  ipcMain.handle(IPC_CHANNELS.UPDATE_MENU_SHOWN, (event, id, stage) => {
+    assertTrusted(event);
+    if (!pending || event.sender !== pending.target || pending.id !== id) return false;
+    const { win, target } = pending;
+    const live = !win.isDestroyed() && win.isVisible() && !target.isDestroyed() && !target.isCrashed() && !target.isLoadingMainFrame();
+    if (stage === "claim" && live && !pending.claimed) {
+      pending.claimed = true;
+      return true;
+    }
+    if (stage !== "shown" || !pending.claimed) return false;
+    pending.finish(live);
+    return live;
+  });
+
+  return {
+    async presentMenuResult(win: BrowserWindow | undefined, notice: UpdateMenuNotice) {
+      if (disposed || pending || !win || win.isDestroyed() || !win.isVisible()) return false;
+      const target = win.webContents;
+      if (target.isDestroyed() || target.isCrashed() || target.isLoadingMainFrame() ||
+        !Array.from(getBroadcastTargets()).includes(target)) return false;
+      const id = ++nextMenuId;
+      return new Promise<boolean>((resolve) => {
+        const finish = (shown: boolean) => {
+          if (pending?.id !== id) return;
+          pending = undefined;
+          clearTimeout(timer);
+          target.off("destroyed", failed);
+          target.off("render-process-gone", failed);
+          target.off("did-navigate", failed);
+          target.off("unresponsive", failed);
+          resolve(shown);
+        };
+        const failed = () => finish(false);
+        const deadline = Date.now() + 2000;
+        const timer = setTimeout(failed, 2000);
+        pending = { target, win, id, claimed: false, finish };
+        target.once("destroyed", failed);
+        target.once("render-process-gone", failed);
+        target.once("did-navigate", failed);
+        target.once("unresponsive", failed);
+        try { target.send(IPC_CHANNELS.UPDATE_MENU, { id, notice, deadline }); }
+        catch { failed(); }
+      });
+    },
+    dispose() {
+      disposed = true;
+      pending?.finish(false);
+    },
+  };
+}
 
 export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = UpdaterIpcEvent>(
   options: InstallDesktopUpdaterIpcOptions<TEvent>,
@@ -142,6 +232,7 @@ export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = Update
     }
   };
 
+  const menu = menuDelivery(options, assertTrusted);
   ipcMain.handle(IPC_CHANNELS.UPDATE_GET_STATE, (event): DesktopUpdateState => {
     assertTrusted(event);
     return updates.getState();
@@ -227,15 +318,7 @@ export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = Update
     async (event, rawRequest?: unknown): Promise<UpdateActionResult> => {
       assertTrusted(event);
       const request = parseInstallRequest(rawRequest);
-      // Only a new request reads the work first. An answer to the open question must not be overtaken by a later one.
-      if (options.beforeInstall !== undefined && (request?.mode ?? "interactive") === "interactive") {
-        try {
-          await options.beforeInstall();
-        } catch (error) {
-          options.log?.(`updates: beforeInstall refresh failed (continuing fail-closed): ${String(error)}`);
-        }
-      }
-      return updates.install(request);
+      return installFromRenderer(options, request, readySnooze);
     },
   );
 
@@ -306,6 +389,8 @@ export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = Update
   });
 
   return {
+    readySnooze,
+    presentMenuResult: menu.presentMenuResult,
     syncTarget(target: UpdaterBroadcastTarget): void {
       if (disposed) return;
       sendStateToTarget(target, updates.getState());
@@ -313,6 +398,7 @@ export function installDesktopUpdaterIpc<TEvent extends UpdaterIpcEvent = Update
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      menu.dispose();
       readySnooze.dispose();
       unsubscribe();
       for (const channel of HANDLED_UPDATE_CHANNELS) {

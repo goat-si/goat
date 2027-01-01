@@ -7,7 +7,7 @@ export const DEVELOPMENT_INSTRUCTIONS = "## GOAT development discipline\n\nDefau
 
 export const BROWSER_INSTRUCTIONS = "<browser>\nUse `screen.tab()` in `goat_screen_run` for all page renders (local HTML, dev servers, responsive QA, screenshots). Launch Chrome/Chromium/Playwright/Puppeteer only on explicit request or required project tests. Repeat in child briefs. Never use temp HOME on macOS. `tab.read()`/`tab.observe()`. Secrets only via `tab.fillSecret`/`tab.fillLogin`.\n</browser>";
 
-const SCREEN_CODE_INSTRUCTIONS = "<screen_code>\nshell/API (data, plumbing) > `screen.tab()` (web) > `screen.app()` (desktop) > `screen.phone()` (iOS/Android); never `screen.app()` on web. Phones, simulators, emulators: UI via `screen.phone()`; `adb`/`simctl` input only as a reported fallback. Run `goat_screen_run` cells; batch decided steps, observe at end.\n</screen_code>";
+const SCREEN_CODE_INSTRUCTIONS = "<screen_code>\nshell/API (data, plumbing) > `screen.tab()` (web) > `screen.app()` (desktop) > `screen.phone()` (iOS/Android); on web `screen.tab()` first. Phones, simulators, emulators: UI via `screen.phone()`; `adb`/`simctl` input only as a reported fallback. Run `goat_screen_run` cells; batch decided steps, observe at end.\n</screen_code>";
 
 export function screenCodeInstructions(skillPath: string | undefined): string {
   return SCREEN_CODE_INSTRUCTIONS +

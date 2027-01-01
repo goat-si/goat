@@ -733,6 +733,156 @@ pub fn is_code_run_tool_call(name: Option<&str>, input: &serde_json::Value) -> b
     )
 }
 
+static VAULT_TOOL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(concat!(
+        r"(?i)^(?:(?:mcp__?|@)?goat(?:-[a-z0-9_-]+|_direct)?(?:__|[./:_]))?(?:goat_)?",
+        r"(?:vault[._][a-z0-9_.-]+|secret[._](?:set|save|create|rotate|delete|revoke))$"
+    ))
+    .unwrap()
+});
+
+fn sensitive_action(text: &str) -> bool {
+    text.contains("create_secret")
+        || text.contains("rotate_secret")
+        || text.contains("mcpServers")
+        || text.contains("cliProxyEndpoint")
+}
+
+pub(super) fn vault_text(text: &str) -> bool {
+    // A bare dotted name can also be a file argument. Only a tool position
+    // identifies it in free text. Structured calls always use is_vault_call.
+    let mut tool = true;
+    let tokens =
+        text.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '.' | '-' | '/'));
+    for token in tokens.filter(|s| !s.is_empty()) {
+        if (tool || !token.starts_with("vault.") || token == "vault.store")
+            && VAULT_TOOL.is_match(token)
+        {
+            return true;
+        }
+        tool = matches!(
+            token,
+            "acp-mcp-call" | "goat_call" | "goat.call" | "surface.call"
+        ) || matches!(token, "path" | "name" | "tool" | "tool_name" | "ToolName")
+            || matches!(token, "Allow" | "Run" | "Running" | "Tool");
+    }
+    sensitive_action(text)
+        || (text.contains("resource")
+            && text.contains("verb")
+            && (text.contains("vault") || text.contains("secret")))
+}
+
+/// Classify before reducing a provider's arguments to a dispatch target. Below a
+/// concrete target a path or name is data, such as a file called vault.rs.
+pub fn is_vault_call(name: Option<&str>, input: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    fn sensitive(value: &Value, depth: usize) -> bool {
+        if depth > 32 {
+            return true;
+        }
+        match value {
+            Value::Object(map) => map
+                .iter()
+                .any(|(k, v)| sensitive_action(k) || sensitive(v, depth + 1)),
+            Value::Array(list) => list.iter().any(|v| sensitive(v, depth + 1)),
+            Value::String(s) => {
+                sensitive_action(s)
+                    || (s.trim_start().starts_with('{')
+                        && s.contains(r"\u")
+                        && parse_string_arguments(s).is_none_or(|mut args| {
+                            let hit = sensitive(&args, depth + 1);
+                            super::sanitize::wipe(&mut args);
+                            hit
+                        }))
+            }
+            _ => false,
+        }
+    }
+
+    fn named(id: &str, input: &Value) -> bool {
+        let control = [
+            "control.plan",
+            "control_plan",
+            "control.run",
+            "control_run",
+            "environment.settings_update",
+            "environment_settings_update",
+        ];
+        VAULT_TOOL.is_match(id) || control.iter().any(|n| id.ends_with(n)) && sensitive(input, 0)
+    }
+
+    fn check(name: Option<&str>, input: &Value, depth: usize) -> bool {
+        if depth > MAX_DISPATCH_DEPTH + 2 {
+            return true;
+        }
+        let wrappers = [
+            "goat_call",
+            "surface.call",
+            "goat_surface_call",
+            "use_tool",
+            "call_mcp_tool",
+        ];
+        let wrapper = |id: &str| wrappers.iter().any(|n| id.ends_with(n));
+        let proxy_names = ["tool_name", "toolName", "ToolName"];
+        let proxy = proxy_names.iter().any(|k| input.get(k).is_some())
+            || input.get("ServerName").is_some()
+            || input.get("server").is_some();
+        if let Some(id) = name.and_then(canonical_tool_token) {
+            if named(id, input) {
+                return true;
+            }
+            if !proxy && !wrapper(id) {
+                return false;
+            }
+        }
+        if let Some(text) = input.as_str() {
+            let Some(mut parsed) = parse_string_arguments(text) else {
+                return vault_text(text);
+            };
+            let matched = check(None, &parsed, depth + 1);
+            super::sanitize::wipe(&mut parsed);
+            return matched;
+        }
+        if !input.is_object() {
+            return false;
+        }
+        let target = goat_call_target(input);
+        let path = target
+            .get("path")
+            .and_then(Value::as_str)
+            .and_then(canonical_tool_token);
+        if !proxy
+            && let Some(id) = path
+            && !wrapper(id)
+        {
+            return named(id, input);
+        }
+        let ids = |k| {
+            input
+                .get(k)
+                .and_then(Value::as_str)
+                .and_then(canonical_tool_token)
+        };
+        let mut tools = proxy_names.into_iter().chain(["tool"]).filter_map(ids);
+        if tools
+            .clone()
+            .chain(["path", "name"].into_iter().filter_map(ids))
+            .chain(path)
+            .any(|id| named(id, input))
+        {
+            return true;
+        }
+        if proxy && tools.clone().next().is_some() && !tools.any(wrapper) {
+            return false;
+        }
+        ["tool_input", "Arguments", "arguments", "args", "input"]
+            .into_iter()
+            .filter_map(|k| input.get(k))
+            .any(|args| check(None, args, depth + 1))
+    }
+    check(name, input, 0)
+}
+
 /// True when a tool call is GOAT's own `thread.send`: called by name on GOAT's MCP server (`goat`,
 /// its `goat-direct` twin or a per-thread `goat-<thread>` name), or through `goat_call` with that path.
 /// A name another server qualifies does not match, and neither does a call that does not resolve.

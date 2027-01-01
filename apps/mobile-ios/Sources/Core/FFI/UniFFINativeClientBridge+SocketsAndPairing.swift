@@ -7,6 +7,9 @@ import ObjectiveC
 public protocol PenRoamingBridgeProtocol: AnyObject, Sendable {
     func penForgetPaths()
     @discardableResult func penRetireTunnels() -> UInt32
+    /// Retires only stale tunnels when supported by the native library, preserving healthy tunnels.
+    /// Returns `nil` when only unconditional `penRetireTunnels()` is implemented.
+    @discardableResult func penRetireStaleTunnels() -> UInt32?
     func noteDirectHintNetworkChanged()
     /// The phone is on another network. Idle HTTP sessions close, a running transfer ends on its own and is not reused.
     func evictIdleHttpSessions()
@@ -15,6 +18,7 @@ public protocol PenRoamingBridgeProtocol: AnyObject, Sendable {
 }
 
 public extension PenRoamingBridgeProtocol {
+    @discardableResult func penRetireStaleTunnels() -> UInt32? { nil }
     func isSocketOnRelay(socketID: String) -> Bool { false }
     func evictIdleHttpSessions() {}
 }
@@ -387,6 +391,7 @@ extension UniFFINativeClientBridge {
 extension UniFFINativeClientBridge: PenRoamingBridgeProtocol {
     public func penForgetPaths() { GoatClientCore.penForgetPaths() }
     @discardableResult public func penRetireTunnels() -> UInt32 { GoatClientCore.penRetireTunnels() }
+    @discardableResult public func penRetireStaleTunnels() -> UInt32? { GoatClientCore.penRetireStaleTunnels().tunnelsRetired }
     public func evictIdleHttpSessions() { _ = lock.withLock { penHttpMediaStorage }?.evict() }
     public func noteDirectHintNetworkChanged() { handle.penTransport().directHintCache()?.noteNetworkChanged() }
 
@@ -406,6 +411,7 @@ extension UniFFINativeClientBridge: PenRoamingBridgeProtocol {
 extension UniFFINativeClientBridge: PenRoamingBridgeProtocol {
     public func penForgetPaths() {}
     @discardableResult public func penRetireTunnels() -> UInt32 { 0 }
+    @discardableResult public func penRetireStaleTunnels() -> UInt32? { nil }
     public func noteDirectHintNetworkChanged() {}
     @discardableResult public func cancelPendingSocketOpen(socketID: String, generation: UInt64) -> Bool { false }
     public func isSocketOnRelay(socketID: String) -> Bool { false }

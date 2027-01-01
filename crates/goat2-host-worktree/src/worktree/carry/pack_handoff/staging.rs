@@ -42,8 +42,8 @@ struct Meta {
     manifest: HandoffManifest,
 }
 
-/// A whole pack whose size and SHA-256 match its manifest; only [`HandoffStaging::finish`] makes one.
-/// A clone shares the bytes.
+/// A whole pack whose size and SHA-256 match its manifest; only [`HandoffStaging::assemble`]
+/// (and [`HandoffStaging::finish`]) makes one. A clone shares the bytes.
 #[derive(Clone)]
 pub struct VerifiedPack {
     manifest: HandoffManifest,
@@ -263,10 +263,12 @@ impl HandoffStaging {
             .collect()
     }
 
-    /// Joins the chunks, checks each one and the whole pack again, and removes the folder. A chunk
-    /// that went bad on disk is dropped (it becomes missing again); a pack whose chunks all match
-    /// but whose whole SHA-256 does not is refused and its staging removed.
-    pub fn finish(self, now: SystemTime) -> Result<VerifiedPack, HandoffError> {
+    /// Joins the chunks and checks each one and the whole pack again, **keeping** the staging
+    /// folder on disk until the caller commits with [`Self::complete`] (so a failed or interrupted
+    /// `restore_pack` can retry without losing staged chunks). A chunk that went bad on disk is
+    /// dropped (it becomes missing again); a pack whose chunks all match but whose whole SHA-256
+    /// does not is permanently inconsistent, so its staging is removed and the call fails.
+    pub fn assemble(&self, now: SystemTime) -> Result<VerifiedPack, HandoffError> {
         #[cfg(test)]
         crate::worktree::blocking::step_probe::hit("pack chunks", &self.dir);
         self.live(now)?;
@@ -292,13 +294,30 @@ impl HandoffStaging {
             bytes.extend_from_slice(&chunk);
         }
         let pack = VerifiedPack {
-            manifest: self.manifest,
+            manifest: self.manifest.clone(),
             bytes: std::sync::Arc::new(bytes),
         };
-        let verified = pack.verify();
-        // Finished or refused for good: the chunks have no further use.
+        if let Err(err) = pack.verify() {
+            // Every chunk matched its hash, yet the combined pack disagrees with the manifest:
+            // permanently inconsistent, so clear staging.
+            let _ = remove_dir(&self.dir);
+            return Err(err);
+        }
+        Ok(pack)
+    }
+
+    /// Removes the staging folder after `restore_pack` has succeeded and no longer needs the chunks.
+    pub fn complete(self) -> Result<(), HandoffError> {
+        remove_dir(&self.dir).map_err(|e| io_failed("Cannot remove handoff staging", e))
+    }
+
+    /// Joins the chunks, checks each one and the whole pack again, and removes the folder.
+    /// Restore flows that must remain retryable if `restore_pack` fails should call
+    /// [`Self::assemble`] first and [`Self::complete`] only after restore succeeds.
+    pub fn finish(self, now: SystemTime) -> Result<VerifiedPack, HandoffError> {
+        let pack = self.assemble(now)?;
         let _ = remove_dir(&self.dir);
-        verified.map(|()| pack)
+        Ok(pack)
     }
 
     /// Gives the transfer up and removes its staging folder.

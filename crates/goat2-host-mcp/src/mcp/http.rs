@@ -58,6 +58,12 @@ async fn auth(
     let Some(grant) = state.host.grant(&token) else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
+    if (grant.client.as_ref()).is_some_and(|client| client.is_aside_connection()) {
+        req = match aside_connection::admit(req).await {
+            Ok(req) => req,
+            Err(refused) => return refused,
+        };
+    }
     let path = req.uri().path().to_owned();
     if path == crate::http_guard::MCP_RUNTIME_CHALLENGE_PATH {
         req.extensions_mut().insert(grant);

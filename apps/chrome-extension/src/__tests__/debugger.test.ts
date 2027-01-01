@@ -991,8 +991,8 @@ describe("CDP sensitive surface refusals", () => {
   });
 
   it("allows input to an ordinary field after a safe probe", async () => {
-    const h = createHarness();
-    await expect(h.dbg.sendCommand(10, "Input.insertText", { text: "ordinary" })).resolves.toEqual({});
-    expect(h.sentCommands.filter((c) => c.method === "Input.insertText")).toHaveLength(1);
+    const h = createHarness(), params = { text: "오늘 날씨 ABC" };
+    await expect(h.dbg.sendCommand(10, "Input.insertText", params)).resolves.toEqual({});
+    expect(h.sentCommands.filter((c) => c.method.startsWith("Input."))).toEqual([{ target: { tabId: 10 }, method: "Input.insertText", params }]);
   });
 });

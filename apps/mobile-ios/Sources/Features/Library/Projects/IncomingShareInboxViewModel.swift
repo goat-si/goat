@@ -15,6 +15,8 @@ public final class IncomingShareInboxViewModel {
     public private(set) var presentation = IncomingSharePresentationState.empty
     public private(set) var shareIDToPresent: String?
     public private(set) var isSheetOpen = false
+    /// The share offered to the workspace. It stays so while a form with unsaved text keeps it from opening.
+    private var offeredShareID: String?
 
     private var generation: UInt64 = 0
     private var operationActive = false
@@ -128,6 +130,23 @@ public final class IncomingShareInboxViewModel {
     public func retryImport() async {
         importError = nil
         await refresh(ingestNative: true)
+    }
+
+    /// The share to open now. One that a form kept back is not offered again until no form holds text.
+    func shareToOpen(formsHoldText: Bool) -> IncomingShareDraft? {
+        let isOffered = drafts.contains { $0.id == offeredShareID }
+        if isSheetOpen || (isOffered && formsHoldText) { return nil }
+        if !isOffered { offeredShareID = shareIDToPresent }
+        return drafts.first { $0.id == offeredShareID }
+    }
+
+    /// Runs `open` once for an offered share, which is then used up.
+    func openOffered(_ id: String, _ open: () -> Bool) -> Bool {
+        guard offeredShareID == id, open() else { return false }
+        offeredShareID = nil
+        setSheetOpen(true)
+        Task { await consume(id: id) }
+        return true
     }
 
     public func setSheetOpen(_ open: Bool) {

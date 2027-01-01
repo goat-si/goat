@@ -12,7 +12,7 @@ import {
   errorMessageOf, isValidSlackChannelId, normalizeSlackChannelId, slackChannelLabel,
   type SlackChannelOption, type SlackConnectionConfig,
 } from "./slackSettingsModel.ts";
-import { boxStyle, codeChipStyle, colGap, disclosureBtnStyle, inputStyle, rowBetween, rowCenter } from "./slackSettingsStyles.ts";
+import { boxStyle, codeChipStyle, colGap, disclosureBtnStyle, inputStyle, rowBetween, rowCenter, unsavedDraftAttr } from "./slackSettingsStyles.ts";
 
 export interface SlackToolOptInsPanelProps {
   readonly config: Pick<SlackConnectionConfig, "connectionId" | "toolOptIns" | "hasUserToken">;
@@ -164,9 +164,11 @@ export function SlackToolOptInsPanel({ config, channels, idPrefix, inline = fals
     </Button>
   );
 
+  const unsavedDraft = unsavedDraftAttr(dirty, token.trim().length > 0);
+
   if (inline) {
     return (
-      <section aria-label={t("settings.slack.tools.title")} data-slack-tool-opt-ins="" style={{ ...colGap(10), borderTop: `1px solid ${LINE}`, paddingTop: 10 }}>
+      <section aria-label={t("settings.slack.tools.title")} data-slack-tool-opt-ins="" data-settings-unsaved-draft={unsavedDraft} style={{ ...colGap(10), borderTop: `1px solid ${LINE}`, paddingTop: 10 }}>
         <div style={rowBetween}>
           <div style={rowCenter}>
             <span style={text(13, INK, 600)}>{t("settings.slack.tools.title")}</span>
@@ -200,7 +202,7 @@ export function SlackToolOptInsPanel({ config, channels, idPrefix, inline = fals
 
   return (
     <Section title={t("settings.slack.tools.title")}>
-      <div data-slack-tool-opt-ins="" style={colGap(12)}>
+      <div data-slack-tool-opt-ins="" data-settings-unsaved-draft={unsavedDraft} style={colGap(12)}>
         <div style={text(12, MUTED)}>{t("settings.slack.tools.intro")}</div>
         {TOOLS.map((tool) => (
           <div key={tool.key} data-slack-tool={tool.key} style={{ ...boxStyle(), ...colGap(8) }}>

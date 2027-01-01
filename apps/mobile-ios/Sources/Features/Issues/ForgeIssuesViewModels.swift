@@ -436,7 +436,7 @@ public final class ForgeIssueDetailViewModel {
         actionErrorMessage = nil
         defer { isSubmitting = false }
         do {
-            try await comment.send { text in
+            let posted: Void? = try await comment.send { text in
                 try await client.commentOnForgeIssue(
                     environmentID: environmentID,
                     cwd: cwd,
@@ -446,6 +446,7 @@ public final class ForgeIssueDetailViewModel {
                     threadID: threadID
                 )
             }
+            guard posted != nil else { return false }
             await loadAll()
             return true
         } catch {

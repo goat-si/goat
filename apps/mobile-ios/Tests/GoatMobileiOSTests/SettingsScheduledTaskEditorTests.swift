@@ -135,7 +135,12 @@ struct SettingsScheduledTaskEditorTests {
         #expect(dismissed == 1, "Dirty editor must ask before discarding")
         #expect(model.leaveGuardAlert == .discardChanges)
 
-        model.cancelLeaveGuard()
+        // A link asks while the notice about saving is open. The notice closes after it.
+        model.setLeaveGuard(.saving, isShown: true)
+        model.setLeaveGuard(.discardChanges, isShown: true)
+        model.setLeaveGuard(.saving, isShown: false)
+        #expect(model.leaveGuardAlert == .discardChanges)
+        model.setLeaveGuard(.discardChanges, isShown: false)
         #expect(model.leaveGuardAlert == nil)
 
         model.confirmDiscard { dismissed += 1 }

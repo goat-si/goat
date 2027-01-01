@@ -734,36 +734,27 @@ describe("ComposerPromptEditor + V1ThreadComposer (TipTap rich composer integrat
     act(() => {
       textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }));
     });
-    // IME composition must block Ctrl+Enter too
+    // Plain Enter during IME is blocked, while platform Mod+Enter still submits for Korean/CJK IME users.
     act(() => {
+      textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true }));
+      textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true, cancelable: true }));
       textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, isComposing: true, bubbles: true, cancelable: true }));
       textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, keyCode: 229, bubbles: true, cancelable: true }));
     });
     expect(submissions).toEqual([
-      { text: "follow up", alternate: false },
-      { text: "follow up", alternate: true },
+      { text: "follow up", alternate: false }, { text: "follow up", alternate: true },
+      { text: "follow up", alternate: true }, { text: "follow up", alternate: true },
     ]);
 
-    // Switch to sendShortcut = "mod-enter": Ctrl+Enter -> alternate=false; Ctrl+Shift+Enter -> alternate=true
-    act(() => {
-      handle!.setValue("follow up");
-      setShortcut("mod-enter");
-    });
+    // Switch to sendShortcut = "mod-enter": Ctrl+Enter -> alternate=false; Ctrl+Shift+Enter -> alternate=true (including IME)
+    act(() => { handle!.setValue("follow up"); setShortcut("mod-enter"); });
     act(() => {
       textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }));
-    });
-    act(() => {
       textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
-    });
-    // IME must block Ctrl+Shift+Enter too
-    act(() => {
       textbox.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, shiftKey: true, isComposing: true, bubbles: true, cancelable: true }));
     });
-    expect(submissions).toEqual([
-      { text: "follow up", alternate: false },
-      { text: "follow up", alternate: true },
-      { text: "follow up", alternate: false },
-      { text: "follow up", alternate: true },
+    expect(submissions.slice(4)).toEqual([
+      { text: "follow up", alternate: false }, { text: "follow up", alternate: true }, { text: "follow up", alternate: true },
     ]);
   });
 

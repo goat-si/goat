@@ -39,6 +39,13 @@ pub(crate) const STILL_FN: &str = "(function () { var held = globalThis.__goat2_
 pub(crate) const MOVE_FN: &str = "(function () { var held = globalThis.__goat2_stilled__; if (held instanceof Map) { held.forEach(function (rate, a) { a.playbackRate = rate; }); held.clear(); clearInterval(held.timer); } return true; })";
 
 tokio::task_local! { static LOOKING: (); }
+tokio::task_local! { static WATCHING: (); }
+
+/// Runs a capture for a person's live view. It is no look of the agent's: the agent still has to observe the page after a
+/// hand-back, and GOAT's control bar stays where the person can press it.
+pub(crate) async fn watching<F: Future>(operation: F) -> F::Output {
+    WATCHING.scope((), operation).await
+}
 
 /// Runs the agent's own observe or read. The same page script also resolves selectors and waits, and those are no look.
 pub(crate) async fn looking<F: Future>(operation: F) -> F::Output {
@@ -90,6 +97,9 @@ pub(crate) fn effect_of(method: &str, params: &Value) -> Effect {
             } else {
                 Effect::Act
             }
+        }
+        _ if method == "Page.captureScreenshot" && WATCHING.try_with(|()| ()).is_ok() => {
+            Effect::Read
         }
         _ => Effect::Act,
     }

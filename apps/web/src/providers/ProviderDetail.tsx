@@ -6,7 +6,7 @@ import type { ServerProviderEntry } from "./wire.ts";
 import { useLatestRef } from "../lib/useLatest.ts";
 import { useAction, useProviderCall, useProviderEntries, useProviderPort } from "./context.tsx";
 import { CLOUD, DRIVERS } from "./catalogMeta.ts";
-import { headerLine, providerState, readyNote, title, titleParts, iconOf, warningNote } from "./view.ts";
+import { headerLine, providerState, readyNote, title, titleParts, iconOf } from "./view.ts";
 import { Button, DotMark, ErrorLine, FAINT, INK, Logo, MUTED, Row, Section, Toggle, text } from "./ui.tsx";
 import type { ProviderAccountEdit } from "@goat2/contracts-rs";
 import { accountsOf, isPaused } from "./accounts.ts";
@@ -18,15 +18,18 @@ import { AccountPolicyRows } from "./AccountPolicyRows.tsx";
 import { AccountLogoutConfirm } from "./AccountLogoutConfirm.tsx";
 import { AccountSection } from "./AccountSection.tsx";
 import { AddAccountModal } from "./AddAccountModal.tsx";
+import { AsideGoatToolsSection } from "./AsideGoatToolsSection.tsx";
 import type { ProviderOrderState } from "./providerOrder.ts";
 import { CodeModeSection } from "./CodeModeSection.tsx";
 import { CodexHooksSection } from "./CodexHooksSection.tsx";
 import { useSignInAfterInstall } from "./signInAfterInstall.ts";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 import { useSettingsMachineScope } from "../settings/settingsScope.tsx";
 import { INSTALLING, wireInstance } from "./providerInstance.ts";
 import { UsageSection } from "./UsageSection.tsx";
 import { ProviderDetailsSection } from "./ProviderDetailsSection.tsx";
+import { ProviderWarning } from "./AsideAccountSwitch.tsx";
 import { InstallCard, InstallProgress, RepairCard } from "./ProviderSetupCards.tsx";
 
 export { UsageSection } from "./UsageSection.tsx";
@@ -273,8 +276,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onDeleted,
       </div>
       <ErrorLine error={act.error} />
       <Banner e={e} />
-      {readyNote(e) ? <div data-provider-note="" style={{ marginTop: 10, ...text(13, MUTED) }}>{readyNote(e)}</div> : null}
-      {warningNote(e) ? <div data-provider-warning-note="" role="status" style={{ marginTop: 10, ...text(13, MUTED) }}>{warningNote(e)}</div> : null}
+      <ProviderNotes e={e} />
       {state.need === "repair" && !state.busy ? <RepairCard e={e} onReinstall={e.setup?.canInstall ? install : null} busy={act.busy === "install"} /> : null}
       {state.need === "install" && !state.busy && e.enabled ? <InstallCard e={e} onInstall={e.setup?.canInstall ? install : null} busy={act.busy === "install"} /> : null}
       {e.install && (INSTALLING.has(e.install.phase) || e.install.phase === "failed") ? <InstallProgress e={e} onCancel={cancelInstall} onRetry={install} /> : null}
@@ -329,7 +331,7 @@ function Banner({ e }: { e: ServerProviderEntry }) {
   const s = providerState(e);
   if (s.need !== "sign-in" || !e.enabled) return null;
   // Omit instructions to visit provider settings because the sign-in button is already here.
-  const hostWhy = e.probe.message && e.probe.message !== "Not signed in" && !/provider settings/i.test(e.probe.message) ? e.probe.message : null;
+  const hostWhy = e.probe.message && e.probe.message !== "Not signed in" && !/provider settings/i.test(e.probe.message) ? localizeHostError(e.probe.message) : null;
   const why = e.probe.auth.action?.message ?? hostWhy
     ?? tr("providers.banner.signInWhy", { name: titleParts(e).name });
   return (
@@ -393,5 +395,16 @@ function CloudSection({ cloud }: { cloud: string }) {
         <Toggle on={false} disabled label={tr("providers.detail.toggleAria", { name: c.label })} title={tr("providers.cloud.later")} />
       </div>
     </Section>
+  );
+}
+
+/** What the host says about this provider, and what keeps GOAT's tools from Aside's agent. */
+function ProviderNotes({ e }: { e: ServerProviderEntry }) {
+  return (
+    <>
+      {readyNote(e) ? <div data-provider-note="" style={{ marginTop: 10, ...text(13, MUTED) }}>{readyNote(e)}</div> : null}
+      <ProviderWarning e={e} />
+      {e.driver === "aside" && e.enabled && e.probe.installed ? <AsideGoatToolsSection instanceId={e.instanceId} config={e.config ?? []} /> : null}
+    </>
   );
 }

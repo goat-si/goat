@@ -546,7 +546,7 @@ impl CuaAppEngine {
         }
     }
 
-    /// Re-runs full desktop input guard admission (`browser_surface::guard`, `prepare_desktop_input`,
+    /// Re-runs full desktop input guard admission (`prepare_desktop_input`,
     /// `menubar_refusal`, `is_secure_role_or_subrole`, and `clipboard_intent` / `paste_still_owned`)
     /// against the recovered element token before issuing the single retry.
     #[allow(
@@ -595,7 +595,6 @@ impl CuaAppEngine {
         tracker.clipboard.observe(self.pasteboard.change_count());
         let tok_owned = recovered_token.to_owned();
         let resolve = |_el: &Map<String, Value>, _b: &BoundWindow| Some(tok_owned.clone());
-        crate::cua::desktop::browser_surface::guard(bound, tool, args_map, &resolve)?;
         let prepared = prepare_desktop_input(
             tool,
             normalized_args,

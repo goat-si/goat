@@ -2,7 +2,7 @@
 // discipline-allow: test-bloat-ratio covers previewCardIdentity.ts, previewSessionStackStore.ts and useComputerUseSessions.ts together, where pins were lost
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { HostProvider, type HostContextValue } from "../host/HostProvider.tsx";
 import { emptyState, emptyThread } from "../host/store.ts";
 import { item, line } from "../host/fakeHost.ts";
@@ -24,6 +24,7 @@ vi.mock("../assets/assetUrls.ts", () => ({ useAssetUrls: (_env: unknown, resourc
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 let cleanups: Array<() => void> = [];
+beforeAll(() => ComputerUseEmergencyStopCoordinator.preload());
 afterEach(() => {
   for (const fn of cleanups.reverse()) fn();
   cleanups = [];

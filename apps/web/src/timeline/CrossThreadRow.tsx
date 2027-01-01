@@ -10,7 +10,10 @@ import { cn } from "../lib/utils";
 import { Button } from "../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 
+export const CROSS_THREAD_SURFACE = "w-full min-w-0 rounded-2xl border border-border/60 bg-muted/45 text-sm text-foreground";
+
 export interface CrossThreadRowProps {
+  readonly report?: { readonly dot: string; readonly text: string; readonly locating: boolean };
   readonly bot: BotIdentity | null;
   readonly name: string;
   /** What the row says in place of the name, such as "Sent to Ops". */
@@ -34,30 +37,42 @@ export interface CrossThreadRowProps {
 export function CrossThreadRow(props: CrossThreadRowProps) {
   const t = useWebT();
   const bodyId = useId();
-  const { bot, expanded, onOpen, bodyRef } = props;
+  const { bot, expanded, onOpen, bodyRef, report } = props;
   const openLabel = t("chat.crossThread.open", { name: props.name });
   return (
     <div
-      className="w-full min-w-0 rounded-2xl border border-border/60 bg-muted/45 text-sm text-foreground"
-      data-cross-thread-row={bot ? "bot" : "thread"}
+      className={report ? "@container min-w-0" : CROSS_THREAD_SURFACE}
+      data-cross-thread-row={report ? undefined : bot ? "bot" : "thread"}
     >
       <div className="flex min-w-0 items-center gap-1 pe-1.5">
         <button
           type="button"
           aria-expanded={expanded}
           aria-controls={bodyId}
+          aria-label={report ? [
+            expanded ? t("chat.remoteReport.hide") : t("chat.remoteReport.show"),
+            props.name, props.machine, props.status,
+          ].filter(Boolean).join(" · ") : undefined}
+          aria-describedby={report ? `${bodyId}-preview` : undefined}
           data-scroll-anchor-ignore
           onClick={props.onToggle}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-2xl px-3 py-2 text-left focus-visible:outline-2 focus-visible:outline-ring"
+          className={cn(
+            "flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-2xl px-3 py-2 text-left focus-visible:outline-2 focus-visible:outline-ring",
+            report && "@max-sm:gap-1 @max-sm:px-2",
+          )}
         >
-          {bot ? (
+          {report ? (
+            <span aria-hidden className={cn("size-2 shrink-0 rounded-full", report.dot)} />
+          ) : bot ? (
             <BotIdentityFace bot={bot} size={20} />
           ) : (
             <span className="flex size-5 shrink-0 items-center justify-center">
               <MessagesSquareIcon aria-hidden className="size-4 text-muted-foreground" />
             </span>
           )}
-          <span className="max-w-[45%] shrink-0 truncate font-semibold">{props.title ?? props.name}</span>
+          <span className={cn("max-w-[45%] truncate font-semibold", !report && "shrink-0")}>
+            {props.title ?? props.name}
+          </span>
           {bot ? (
             <span className="shrink-0 text-2xs text-muted-foreground" data-cross-thread-role="">
               {t(bot.role === "main" ? "botSidebar.roleMain" : "botSidebar.roleMember")}
@@ -66,17 +81,24 @@ export function CrossThreadRow(props: CrossThreadRowProps) {
           {props.machine !== null ? (
             <span
               className="shrink-0 truncate text-2xs text-muted-foreground"
-              style={{ maxWidth: "25%" }}
+              style={{ maxWidth: report ? "20%" : "25%" }}
               data-cross-thread-machine=""
             >
-              · {props.machine}
+              {report ? null : "· "}{props.machine}
             </span>
           ) : null}
-          <span className="min-w-0 flex-1 truncate text-muted-foreground" data-cross-thread-preview="">
+          <span
+            className={cn("min-w-0 truncate text-muted-foreground", report ? "flex-[1_1_25%]" : "flex-1")}
+            id={report ? `${bodyId}-preview` : undefined}
+            data-cross-thread-preview=""
+          >
             {typeof props.preview === "string" ? props.preview.normalize("NFC") : props.preview}
           </span>
           {props.status ? (
-            <span className="shrink-0 text-xs text-muted-foreground" data-cross-thread-status="">
+            <span
+              className={cn("shrink-0 text-xs", report ? ["max-w-[40%] truncate font-medium", report.text] : "text-muted-foreground")}
+              data-cross-thread-status=""
+            >
               {props.status}
             </span>
           ) : null}
@@ -89,6 +111,7 @@ export function CrossThreadRow(props: CrossThreadRowProps) {
                 size="icon-xs"
                 variant="ghost-muted"
                 aria-label={openLabel}
+                aria-busy={report?.locating || undefined}
                 aria-disabled={onOpen === null || undefined}
                 data-cross-thread-open=""
                 onClick={() => onOpen?.()}

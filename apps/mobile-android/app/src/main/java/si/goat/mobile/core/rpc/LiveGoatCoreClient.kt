@@ -67,6 +67,7 @@ import si.goat.mobile.core.transport.BackgroundSocketClose
 import si.goat.mobile.core.transport.FleetHubClient
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
 import si.goat.mobile.core.transport.LiveThreadsAndFleetClients
+import si.goat.mobile.core.transport.NetworkConnectivityPolicy
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.features.artifacts.ArtifactParityHost
 import si.goat.mobile.features.bots.GoatBotLibraryClient
@@ -194,6 +195,7 @@ class LiveGoatCoreClient private constructor(
     private val pushPolicySentSocketByEnv = ConcurrentHashMap<String, String>()
     private val remoteProvidersSentSocketByKey = ConcurrentHashMap<String, String>()
     private val quiescedInBackground = AtomicBoolean(false)
+    private val bridgeResumed = AtomicBoolean(true)
     @Volatile private var bridgeLifecycleOwnedByDriver = false
     @Volatile private var bridgeMemoryOwnedByDriver = false
     @Volatile private var visible = true
@@ -693,6 +695,7 @@ class LiveGoatCoreClient private constructor(
         visible = false; runtime.markBackgrounded(); runtime.reportVisibility(false); runtime.setForeground(false)
         backgroundClose.onBackground()
         if (quiescedInBackground.compareAndSet(false, true)) {
+            bridgeResumed.set(false)
             runCatching {
                 bridge.setActiveSurface(NativeClientSurface.Background, clockMs())
                 if (!bridgeLifecycleOwnedByDriver) bridge.quiesceAndClose(deadlineMs = 20L, nowMs = clockMs())
@@ -700,21 +703,21 @@ class LiveGoatCoreClient private constructor(
         }
     }
 
+    private fun ensureBridgeResumed() {
+        if (!bridgeLifecycleOwnedByDriver && bridgeResumed.compareAndSet(false, true) && runCatching { bridge.resumeWrites(clockMs()) }.isFailure) {
+            bridgeResumed.set(false)
+        }
+    }
+
     override fun willEnterForeground() {
-        visible = true; quiescedInBackground.set(false); runtime.reportVisibility(true)
-        if (!bridgeLifecycleOwnedByDriver) runCatching { bridge.resumeWrites(clockMs()) }
+        visible = true; quiescedInBackground.set(false); runtime.reportVisibility(true); ensureBridgeResumed()
     }
 
     override fun didBecomeActive() {
         backgroundClose.onForeground()
         visible = true; quiescedInBackground.set(false); runtime.reportVisibility(true); runtime.setForeground(true)
-        runCatching {
-            if (!bridgeLifecycleOwnedByDriver) bridge.resumeWrites(clockMs())
-            bridge.setActiveSurface(lastForegroundSurface, clockMs())
-        }
-        runtime.retryOfflineHostsImmediately(reason = "foreground")
-        runtime.probeConnectedSocketsOnForeground()
-        runtime.scheduleDrain()
+        ensureBridgeResumed(); runCatching { bridge.setActiveSurface(lastForegroundSurface, clockMs()) }
+        runtime.retryOfflineHostsImmediately(reason = "foreground"); runtime.probeConnectedSocketsOnForeground(); runtime.scheduleDrain()
     }
 
     /**
@@ -735,17 +738,17 @@ class LiveGoatCoreClient private constructor(
         hostConnector.tryDial(host, explicitDemand = true)
     }
 
-    /**
-     * Wi-Fi to 5G and back: a connection of the old network still looks fine, so the connected ones are asked for an answer, and a
-     * second one is dialled beside each. Without [isPathChange] this is the first network the app sees, which replaces nothing.
-     */
+    /** Wi-Fi to 5G and back: connected sockets prove themselves and dial replacements; `isPathChange=false` is initial boot. */
     fun onNetworkAvailable(isPathChange: Boolean = true) {
+        runtime.reconnect.setNetworkOffline(false)
         if (isPathChange) runCatching { bridge.noteNetworkChanged() } // Before any dial asks for direct addresses again.
         runtime.fastRecovery.onNetworkChanged()
         if (visible && isPathChange) runtime.linkHealth.onNetworkPathChange()
         runtime.retryOfflineHostsImmediately(reason = "network", supersedePending = false)
         if (visible) runtime.fastRecovery.probeAll()
     }
+    fun onNetworkLost() = NetworkConnectivityPolicy.handleTotalNetworkLoss(runtime)
+    internal fun hasHealthyForegroundConnections(): Boolean = NetworkConnectivityPolicy.hasHealthyForegroundConnections(runtime)
 
     override fun onUiHidden() {
         runtime.evictIdleThreadFlowsIfNeeded()

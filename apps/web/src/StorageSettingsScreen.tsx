@@ -44,8 +44,7 @@ import { useHostStorageSettings } from "./storageSettingsHost";
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 import { Goat2WorktreeCleanupPreviewPanel } from "./worktreeCleanup.tsx";
 import { WorktreeAgentRulesPreview } from "./WorktreeAgentRulesPreview";
-import { V1WorktreeSettingsSection } from "./WorktreeSettingsSection";
-import { V1WorktreeTableSection } from "./WorktreeTableSection";
+import { StorageWorktreesSection } from "./settings/StorageWorktreesSection.tsx";
 
 function CleanupResults({
   report,
@@ -268,8 +267,8 @@ function CleanupConfirmDialog({
 export interface StorageSettingsScreenProps {
   /** Mounted for Disk usage when host_status.disk is reported (P5-U2's exported DiskUsageSection). */
   readonly diskUsageSection?: ReactNode;
-  /** Mounted for the live Worktrees rules section (P5-U2's exported WorktreeSettingsSection), receiving the leading Worktree location row. */
-  readonly renderWorktreeSection?: (leadingRow: ReactNode) => ReactNode;
+  /** Mounted for the live Worktrees rules section (P5-U2's exported WorktreeSettingsSection), receiving the leading Worktree location row and whether the page is scoped to a remote machine. */
+  readonly renderWorktreeSection?: (leadingRow: ReactNode, isRemoteScope: boolean) => ReactNode;
   /** Mounted inside id="storage-cleanup" (P5-U2's exported WorktreeCleanupPreviewPanel). */
   readonly previewPanel?: ReactNode;
 }
@@ -454,14 +453,12 @@ export function StorageSettingsScreen({
         )}
 
         {/* GOAT 1 StorageSettings.tsx:565-750 — Worktrees (Worktree location as Row 1 inside P5-U2's WorktreeSettingsSection, followed by the live worktree inventory table when the host serves it). */}
-        {renderWorktreeSection !== undefined ? (
-          renderWorktreeSection(worktreeLocationRow)
-        ) : (
-          <>
-            <V1WorktreeSettingsSection leadingRow={worktreeLocationRow} />
-            {!isRemoteScope ? <V1WorktreeTableSection /> : null}
-          </>
-        )}
+        <StorageWorktreesSection
+          renderWorktreeSection={renderWorktreeSection}
+          worktreeLocationRow={worktreeLocationRow}
+          isRemoteScope={isRemoteScope}
+          environmentLabel={environmentLabel}
+        />
         {/* P5-10: the pinned rules a host of this build adds to agents in managed worktrees; a remote machine runs its own build. */}
         <WorktreeAgentRulesPreview remote={isRemoteScope} />
 

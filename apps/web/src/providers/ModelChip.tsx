@@ -24,7 +24,6 @@ import { shouldDeferProviderSwitch, type ProviderLock } from "./lock.ts";
 import { useWebT, webT } from "../i18n/index.ts";
 import { useDocumentListener } from "../hooks/useGlobalListener.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
-import { consumeEscape } from "../ui-state/escapeStack.ts";
 import { AnchoredPopup } from "../popup/AnchoredPopup.tsx";
 import { translateTrait } from "./ModelCatalogBadges.tsx";
 import type { PersistenceChoice } from "./PersistenceToggle.tsx";
@@ -155,6 +154,8 @@ function effortLabel(selection: Selection, m: ServerProviderModel | undefined): 
   return track.kind === "boolean" ? track.label : step && step.id !== PROVIDERS_CHOICE ? step.label : null;
 }
 
+import { isModelChipArrowSource, useModelChipFocus } from "./modelChipFocus.ts";
+
 const EMPTY_SELECTION: Selection = { instanceId: "", model: "" };
 
 export function ModelChip({ selection: selected, onChange, onSwitchNow = null, label, disabled, error, applying, handoffReady = false, switchingStopsTurn = false, scopeKey = null, locked = null, variant = "composer", popupAlign, openRequestNonce, entriesOverride, machine, onOpenProviders, lockedReason = null, persistence, accountScope = "here", deferRequest = null }: {
@@ -215,6 +216,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const ref = useRef<HTMLDivElement>(null);
   const popupRef = useRef<HTMLDivElement | null>(null);
   const off = disabled === true || onChange === null;
+  const [attachTrigger, attachChipRoot, onTriggerClick, closeReset, onEscapeKey] = useModelChipFocus(open, openRequestNonce ?? 0, off, setOpen, setEffortOpen);
   const prevScopeKeyRef = useRef(scopeKey);
   const prevTurnActiveRef = useRef(switchingStopsTurn);
   useEffect(() => {
@@ -265,13 +267,6 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const handleCancelDeferred = () => {
     setDeferredSelection(null);
   };
-  // Each new openRequestNonce (the modelPicker.toggle shortcut) opens the picker once, unless the chip is off then.
-  const openNonce = openRequestNonce ?? 0;
-  const [seenOpenNonce, setSeenOpenNonce] = useState(openNonce);
-  if (openNonce !== seenOpenNonce) {
-    setSeenOpenNonce(openNonce);
-    if (openNonce > 0 && !off) setOpen(true);
-  }
   // Escape closed the effort popup while a change was applied and the button was disabled: it gets the focus back once it
   // is enabled again, unless the person went elsewhere.
   const attachEffort = (button: HTMLButtonElement | null) => {
@@ -281,16 +276,15 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
     if (document.activeElement === document.body && !off) button.focus();
   };
   const popupOpen = open || effortOpen;
-  useDocumentListener("mousedown", (e) => { const target = e.target as Node; if (!ref.current?.contains(target) && !popupRef.current?.contains(target) && !effortPopupRef.current?.contains(target)) { setOpen(false); setEffortOpen(false); } }, { enabled: popupOpen });
+  useDocumentListener("mousedown", (e) => { const target = e.target as Node; if (!ref.current?.contains(target) && !popupRef.current?.contains(target) && !effortPopupRef.current?.contains(target)) closeReset(true); }, { enabled: popupOpen });
   useDocumentListener("keydown", (e) => {
     if (isImeComposingEvent(e)) return;
     // Escape stack tier 3 (ui-state/escapeStack.ts): the Escape that closes the picker never also stops the turn.
-    if (e.key === "Escape") { consumeEscape(e); if (effortOpen) { setEffortOpen(false); if (effortRef.current?.disabled && applying) restoreEffortFocus.current = true; else effortRef.current?.focus(); } else setOpen(false); return; }
+    if (e.key === "Escape") { onEscapeKey(e, effortOpen, Boolean(applying), effortRef, restoreEffortFocus); return; }
     if (effortOpen) return;
     if ((e.key !== "ArrowDown" && e.key !== "ArrowUp") || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-    // Search is not auto-focused on open; let ArrowDown/ArrowUp from the trigger (or body) enter the pickable model list.
-    const activeEl = document.activeElement;
-    if (activeEl !== document.body && !ref.current?.contains(activeEl)) return;
+    // Search is not auto-focused on open; let ArrowDown/ArrowUp from the trigger (or body/container) enter the pickable model list.
+    if (!isModelChipArrowSource(document.activeElement, ref.current, popupRef.current)) return;
     const buttons = [...(popupRef.current?.querySelectorAll<HTMLButtonElement>("button[data-model-row]:not(:disabled)") ?? [])];
     if (buttons.length === 0) return;
     e.preventDefault();
@@ -354,7 +348,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   // A locked chip shows only its reason: Base UI suppresses a parent tooltip over an enabled nested trigger, so the name and
   // speed hints switch off while the chip is locked.
   return (
-    <div ref={ref} data-model-chip="" data-model-chip-variant={variant} style={{ position: "relative", display: "flex", alignItems: "center", gap: composer ? 0 : 8, minWidth: 0, flexShrink: 1 }}>
+    <div ref={(el) => attachChipRoot(el, ref, popupRef)} data-model-chip="" data-model-chip-variant={variant} style={{ position: "relative", display: "flex", alignItems: "center", gap: composer ? 0 : 8, minWidth: 0, flexShrink: 1 }}>
       {/* The rail shows the bolt only for Fast and Ultrafast (owner 2026-12-18); Standard is set from the popover or picker. */}
       {composer && selected && speed && tierChoice ? (
         <HintTooltip label={lockedReason ? undefined : t("modelChip.speed.cycle", { speed: speedLabel })}>
@@ -366,8 +360,8 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
         </HintTooltip>
       ) : null}
       <HintTooltip label={lockedReason ?? undefined} describe>
-        <button type="button" data-model-chip-trigger="" aria-label={t("providers.modelChip.triggerAria", { label, model: selected ? [selection.model === PROVIDERS_CHOICE ? short : selection.model, otherAccount].filter(Boolean).join(" \u00b7 ") : shown })} aria-haspopup="dialog" aria-expanded={open} disabled={off}
-          onClick={() => { setEffortOpen(false); setOpen((o) => !o); }} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1, display: "flex", ...shrinkBox }}>
+        <button ref={attachTrigger} type="button" data-model-chip-trigger="" aria-label={t("providers.modelChip.triggerAria", { label, model: selected ? [selection.model === PROVIDERS_CHOICE ? short : selection.model, otherAccount].filter(Boolean).join(" \u00b7 ") : shown })} aria-haspopup="dialog" aria-expanded={open} disabled={off}
+          onClick={onTriggerClick} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1, display: "flex", ...shrinkBox }}>
           <span data-model-chip-frame="" style={{ ...frame, ...shrinkBox }}>
             {selected ? logo : null}<HintTooltip label={lockedReason ? undefined : composer && otherAccount ? shown + " \u00b7 " + otherAccount : shown}><span data-model-chip-label="" style={nameStyle}>{shown}</span></HintTooltip>
             {!composer && tierChoice ? <HintTooltip label={lockedReason ? undefined : tierChoice.label}><span data-model-chip-speed={tierChoice.key} style={{ color: INK, display: "flex", flexShrink: 0 }}><SpeedGlyph level={tierChoice.level} size={12} /></span></HintTooltip> : null}
@@ -478,7 +472,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
             activeSelection={selection}
             width={420}
             onPick={handlePick}
-            onClose={() => setOpen(false)}
+            onClose={() => closeReset()}
             locked={locked}
             switchingStopsTurn={switchingStopsTurn}
           />

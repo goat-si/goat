@@ -1,0 +1,368 @@
+use super::shortcuts::{HostOs, destructive_action_on};
+use super::*;
+use serde_json::{Map, Value, json};
+
+const EVERY_OS: [HostOs; 3] = [HostOs::MacOs, HostOs::Windows, HostOs::Linux];
+
+fn blocked_on(os: HostOs, key: &str, modifiers: &[&str]) -> bool {
+    let args = json!({"key": key, "modifiers": modifiers});
+    destructive_action_on(os, args.as_object().unwrap()).is_some()
+}
+
+fn admission(method: &str, args: &Map<String, Value>, bundle: Option<&str>) -> Admission {
+    admit_desktop_input(&GuardInput {
+        method,
+        args,
+        app_id: "Editor",
+        bundle_id: bundle,
+        element_token: None,
+        element: None,
+        placed: None,
+        window_bounds: None,
+        last_clicked_table_cell: None,
+        drag_endpoints: None,
+        strict: Some(false),
+        clipboard_owned_by_cell: false,
+    })
+}
+
+#[test]
+fn destructive_shortcut_refused_even_without_strict_guards() {
+    let args = json!({"key":"command+q", "modifiers":["fn"]});
+    let error = admission("press_key", args.as_object().unwrap(), None)
+        .refused
+        .expect("quit must be refused");
+    assert_eq!(
+        error.detail.as_deref(),
+        Some("destructive_shortcut_requires_flag")
+    );
+}
+
+#[test]
+fn destructive_shortcuts_and_safe_edits() {
+    for chord in [
+        "cmd+q",
+        "cmd+shift+q",
+        "cmd+option+shift+q",
+        "cmd+option+escape",
+        "cmd+option+shift+escape",
+        "ctrl+cmd+q",
+        "ctrl+cmd+power",
+        "ctrl+cmd+eject",
+        "ctrl+option+cmd+power",
+        "ctrl+option+cmd+eject",
+        "alt+f4",
+        "ctrl+alt+delete",
+        "ctrl+alt+forward_delete",
+        "ctrl+alt+del",
+        "Control+Option+Del",
+        "ctrl+alt+KP_Delete",
+        "ctrl+shift+escape",
+    ] {
+        let args = json!({"key": chord});
+        assert!(
+            admission("hotkey", args.as_object().unwrap(), None)
+                .refused
+                .is_some(),
+            "{chord}"
+        );
+    }
+    for key in ["del", "Delete", "KP_Delete"] {
+        let args = json!({"key": key, "modifiers": ["ctrl", "alt"]});
+        assert!(
+            admission("press_key", args.as_object().unwrap(), None)
+                .refused
+                .is_some(),
+            "{key}"
+        );
+    }
+    for chord in ["cmd+w", "cmd+c", "cmd+z"] {
+        let args = json!({"key": chord});
+        assert!(
+            admission("press_key", args.as_object().unwrap(), None)
+                .refused
+                .is_none(),
+            "{chord}"
+        );
+    }
+}
+
+#[test]
+fn approved_shortcut_is_stripped_from_driver_input() {
+    use crate::cua::desktop::{
+        bound::BoundWindow,
+        input_plan::{DriverVersions, prepare_desktop_input},
+    };
+    let mut bound = BoundWindow::new(json!({"id":"test"}), 1, 1, "Editor".into());
+    let args = json!({"key":"cmd+q", "destructive":true});
+    let prepared = prepare_desktop_input(
+        "press_key",
+        args.as_object().unwrap(),
+        &mut bound,
+        &|_, _| None,
+        None,
+        DriverVersions::default(),
+    )
+    .unwrap();
+    assert!(!prepared.forwarded.contains_key("destructive"));
+}
+
+#[test]
+fn batch_preflight_refuses_destructive_chord() {
+    for args in [
+        json!({"key":"cmd+q"}),
+        json!({"key":"del", "modifiers":["ctrl", "alt"]}),
+        json!({"key":"q\u{200B}", "modifiers":["lcmd"]}),
+        json!({"key":"keysym:0xff15"}),
+    ] {
+        batch_preflight_refuses(&args);
+    }
+}
+
+fn batch_preflight_refuses(args: &Value) {
+    let calls = [1_u64, 2];
+    let result = preflight_desktop_batch(
+        &calls,
+        |id| {
+            Ok((
+                *id,
+                GuardInput {
+                    method: "press_key",
+                    args: args.as_object().unwrap(),
+                    app_id: "Editor",
+                    bundle_id: None,
+                    element_token: None,
+                    element: None,
+                    placed: None,
+                    window_bounds: None,
+                    last_clicked_table_cell: None,
+                    drag_endpoints: None,
+                    strict: Some(false),
+                    clipboard_owned_by_cell: false,
+                },
+            ))
+        },
+        |id| *id,
+    )
+    .unwrap();
+    assert_eq!(
+        result[0].1.detail.as_deref(),
+        Some("destructive_shortcut_requires_flag")
+    );
+    assert_eq!(result[1].1.code, "not_run");
+}
+
+#[test]
+fn system_shortcuts_are_refused_on_every_os() {
+    for os in EVERY_OS {
+        for (key, mods) in [
+            ("q", &["cmd"][..]),
+            ("q", &["lcmd"]),
+            ("q", &["command_r"]),
+            ("q", &["Left-Command"]),
+            ("q", &["RightMeta"]),
+            ("lcmd+q", &[]),
+            ("escape", &["cmd", "opt"]),
+            ("escape", &["rcmd", "loption"]),
+            ("f4", &["alt"]),
+            ("f4", &["lalt"]),
+            ("f4", &["mod1"]),
+            ("f4", &["menu"]),
+            ("delete", &["ctrl", "alt"]),
+            ("del", &["ctrl_l", "alt_r"]),
+            ("escape", &["ctrl", "shift"]),
+            ("escape", &["rctrl", "lshift"]),
+            ("ctrl+alt+delete", &[]),
+            ("lctrl+lalt+del", &[]),
+            ("Control_L+Alt_L+Delete", &[]),
+            ("tab", &["cmd"]),
+            ("tab", &["win"]),
+            ("space", &["cmd"]),
+            (" ", &["super"]),
+            ("SysRq", &["alt"]),
+            ("Sys_Req", &[]),
+            ("sysrq", &[]),
+            ("Terminate_Server", &[]),
+            ("XF86PowerOff", &[]),
+            ("power", &[]),
+            ("eject", &["cmd", "option"]),
+            ("XF86Sleep", &[]),
+            ("XF86LogOff", &[]),
+            ("XF86ScreenSaver", &[]),
+            ("XF86Switch_VT_1", &[]),
+            ("XF86Switch_VT_12", &[]),
+        ] {
+            assert!(blocked_on(os, key, mods), "{os:?} {key:?} {mods:?}");
+        }
+    }
+    for os in [HostOs::Windows, HostOs::Linux] {
+        for (key, mods) in [
+            ("l", &["win"][..]),
+            ("l", &["super"]),
+            ("l", &["mod4"]),
+            ("l", &["logo"]),
+            ("L", &["lwin"]),
+            ("super+l", &[]),
+            ("tab", &["alt"]),
+            ("tab", &["alt", "shift"]),
+        ] {
+            assert!(blocked_on(os, key, mods), "{os:?} {key:?} {mods:?}");
+        }
+    }
+    assert!(blocked_on(HostOs::Windows, "escape", &["ctrl"]));
+    assert!(blocked_on(HostOs::Windows, "escape", &["alt"]));
+    for (key, mods) in [
+        ("delete", &["cmd", "shift"][..]),
+        ("backspace", &["command", "shift"]),
+    ] {
+        assert!(blocked_on(HostOs::MacOs, key, mods), "mac {key:?} {mods:?}");
+    }
+    for (key, mods) in [
+        ("backspace", &["ctrl", "alt"][..]),
+        ("BackSpace", &["control", "alt"]),
+        ("q", &["ctrl"]),
+        ("l", &["ctrl", "alt"]),
+        ("F1", &["ctrl", "alt"]),
+        ("f7", &["lctrl", "ralt"]),
+        ("f12", &["ctrl", "alt"]),
+        ("ctrl+alt+f2", &[]),
+        ("Print", &["alt"]),
+    ] {
+        assert!(
+            blocked_on(HostOs::Linux, key, mods),
+            "Linux {key:?} {mods:?}"
+        );
+    }
+}
+
+#[test]
+fn numeric_keysyms_cannot_bypass_the_shortcut_guard() {
+    for os in EVERY_OS {
+        for (key, mods) in [
+            ("keysym:0xff15", &[][..]),
+            ("0xFF15", &["alt"]),
+            ("keysym:0x71", &["cmd"]),
+            ("0x51", &["cmd"]),
+            ("U0071", &["cmd"]),
+            ("U+0071", &["cmd"]),
+            ("0x1000071", &["cmd"]),
+            ("keysym:0xffff", &["ctrl", "alt"]),
+            ("0xff9f", &["ctrl", "alt"]),
+            ("keysym:0xffc1", &["alt"]),
+            ("0xfed5", &[]),
+            ("0x1008fe01", &[]),
+            ("0x1008ff2a", &[]),
+            ("ctrl+alt+keysym:0xffff", &[]),
+            ("keysym:0xff1b", &["ctrl", "shift"]),
+            ("U+0020", &["cmd"]),
+            ("U0020", &["super"]),
+            ("0x1000020", &["cmd"]),
+            ("U+007F", &["ctrl", "alt"]),
+        ] {
+            assert!(blocked_on(os, key, mods), "{os:?} {key:?} {mods:?}");
+        }
+    }
+    for (key, mods) in [
+        ("keysym:0xff08", &["ctrl", "alt"][..]),
+        ("0xffbe", &["ctrl", "alt"]),
+        ("keysym:0xffc9", &["ctrl", "alt"]),
+        ("keysym:0x6c", &["super"]),
+        ("keysym:0xff61", &["alt"]),
+    ] {
+        assert!(
+            blocked_on(HostOs::Linux, key, mods),
+            "Linux {key:?} {mods:?}"
+        );
+    }
+}
+
+#[test]
+fn hidden_characters_cannot_bypass_the_shortcut_guard() {
+    for os in EVERY_OS {
+        for (key, mods) in [
+            ("q\u{200B}", &["cmd"][..]),
+            ("\u{FEFF}q", &["cmd"]),
+            ("q", &["c\u{200D}md"]),
+            ("q", &["\u{202E}cmd"]),
+            ("cmd\u{2060}+q", &[]),
+            ("f\u{00AD}4", &["alt"]),
+            ("Del\u{0007}", &["ctrl", "alt"]),
+            ("\u{007F}", &["ctrl", "alt"]),
+            ("ctrl+alt+\u{007F}", &[]),
+            ("Sys\u{200C}Rq", &[]),
+        ] {
+            assert!(blocked_on(os, key, mods), "{os:?} {key:?} {mods:?}");
+        }
+    }
+    let args = json!({"key":"q\u{200B}", "modifiers":["c\u{200D}md"]});
+    let error = admission("press_key", args.as_object().unwrap(), None)
+        .refused
+        .expect("hidden characters must not hide cmd+q");
+    assert_eq!(
+        error.detail.as_deref(),
+        Some("destructive_shortcut_requires_flag")
+    );
+}
+
+#[test]
+fn everyday_app_shortcuts_still_pass() {
+    for os in EVERY_OS {
+        for (key, mods) in [
+            ("c", &["cmd"][..]),
+            ("v", &["cmd"]),
+            ("a", &["cmd"]),
+            ("z", &["cmd"]),
+            ("z", &["cmd", "shift"]),
+            ("s", &["cmd", "shift"]),
+            ("w", &["cmd"]),
+            ("c", &["ctrl"]),
+            ("v", &["ctrl"]),
+            ("a", &["ctrl"]),
+            ("l", &["ctrl"]),
+            ("t", &["ctrl"]),
+            ("q", &[]),
+            ("enter", &[]),
+            ("Return", &["cmd"]),
+            ("\r", &[]),
+            ("tab", &[]),
+            ("tab", &["shift"]),
+            ("tab", &["ctrl"]),
+            ("tab", &["ctrl", "shift"]),
+            ("space", &[]),
+            (" ", &[]),
+            ("space", &["ctrl"]),
+            ("space", &["shift"]),
+            ("escape", &[]),
+            ("escape", &["shift"]),
+            ("f4", &[]),
+            ("f5", &[]),
+            ("f1", &["ctrl"]),
+            ("f2", &["alt"]),
+            ("backspace", &[]),
+            ("backspace", &["option"]),
+            ("backspace", &["ctrl"]),
+            ("delete", &["cmd"]),
+            ("print", &[]),
+            ("keysym:0x63", &["ctrl"]),
+            ("0xff0d", &[]),
+            ("plus", &["cmd"]),
+        ] {
+            assert!(!blocked_on(os, key, mods), "{os:?} {key:?} {mods:?}");
+        }
+    }
+    // Cmd+L focuses the address bar on macOS; Option+Tab and Alt+Print are ordinary there too.
+    for (key, mods) in [
+        ("l", &["cmd"][..]),
+        ("cmd+l", &[]),
+        ("tab", &["option"]),
+        ("print", &["alt"]),
+        ("f1", &["ctrl", "option"]),
+        ("backspace", &["ctrl", "option"]),
+    ] {
+        assert!(
+            !blocked_on(HostOs::MacOs, key, mods),
+            "macOS {key:?} {mods:?}"
+        );
+    }
+    assert!(!blocked_on(HostOs::Windows, "f1", &["ctrl", "alt"]));
+}

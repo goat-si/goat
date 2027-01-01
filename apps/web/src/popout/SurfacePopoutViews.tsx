@@ -36,6 +36,7 @@ import {
   SurfacePopoutStatusPill,
 } from "./SurfacePopoutChrome.tsx";
 import { PopoutSurfaceContext, returnPopoutToMain } from "./surfacePopout.ts";
+import { basenameOf, buildContextLabel, createPopoutCloseShortcutRef, encodeSurfacePopoutPanelTab, surfaceKindLabelKey } from "./surfacePopoutClose.ts";
 import type { DesktopSurfacePopoutRef, PopoutDiffScope } from "./threadPopoutLocation.ts";
 
 const FilePreviewPanel = lazy(() => import("../components/files/FilePreviewPanel"));
@@ -45,23 +46,6 @@ const V1ChangesSurface = lazy(() =>
 const TerminalViewport = lazy(() =>
   import("../components/ThreadTerminalDrawer.tsx").then((m) => ({ default: m.TerminalViewport })),
 );
-
-function basenameOf(path: string): string {
-  const normalized = path.replaceAll("\\", "/").replace(/\/+$/u, "");
-  const slash = normalized.lastIndexOf("/");
-  return slash >= 0 ? normalized.slice(slash + 1) : normalized;
-}
-
-function surfaceKindLabelKey(surface: DesktopSurfacePopoutRef["surface"]) {
-  if (surface === "file") return "popout.surface.kind.file" as const;
-  if (surface === "diff") return "popout.surface.kind.diff" as const;
-  return "popout.surface.kind.terminal" as const;
-}
-
-function buildContextLabel(project: string | null, threadTitle: string | null): string | null {
-  if (project && threadTitle && project !== threadTitle) return `${project} / ${threadTitle}`;
-  return project ?? threadTitle ?? null;
-}
 
 function MissingSurfaceCard({ client, cardKey, popout, onRetry }: {
   readonly client: HostClient;
@@ -76,7 +60,7 @@ function MissingSurfaceCard({ client, cardKey, popout, onRetry }: {
   return (
     <SurfacePopoutState
       surface={popout.surface}
-      onReturnToMain={() => void returnPopoutToMain(popout)}
+      onReturnToMain={() => void returnPopoutToMain(popout, { panelTab: encodeSurfacePopoutPanelTab(popout) })}
       onClose={() => window.close()}
       {...(lookup === "failed"
         ? { kind: "error", message: t("popout.surface.failed.description"), onRetry }
@@ -140,9 +124,10 @@ export function SurfacePopoutViews({ popout }: { readonly popout: DesktopSurface
     .join(" · ");
 
   const documentTitle = contextLabel ? `${targetLabel} — ${contextLabel}` : targetLabel;
-  const onReturn = () => void returnPopoutToMain(popout);
+  const onReturn = () => void returnPopoutToMain(popout, { panelTab: encodeSurfacePopoutPanelTab(popout, activeFilePath) });
   const onClose = () => window.close();
   const onRetry = () => window.location.reload();
+  const attachPopoutCloseShortcut = createPopoutCloseShortcutRef(popout.surface);
 
   const unavailable = card === undefined || Boolean(card.archivedAt);
 
@@ -275,6 +260,7 @@ export function SurfacePopoutViews({ popout }: { readonly popout: DesktopSurface
         <V1Boundary style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0 }}>
           <AppAtomRegistryProvider>
             <TimelineThreadContext.Provider value={cardKey}>
+              <span key={popout.surface} ref={attachPopoutCloseShortcut} hidden />
               <span ref={attachTimelineHost} hidden />
               <span key={`${cardKey}\0${resolvedCwd ?? ""}`} ref={attachTimelineScope} hidden />
               {body}

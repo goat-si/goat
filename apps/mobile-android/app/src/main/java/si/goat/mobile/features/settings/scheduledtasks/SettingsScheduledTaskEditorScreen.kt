@@ -47,6 +47,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import si.goat.mobile.designsystem.components.GoatDiscardDialog
+import si.goat.mobile.designsystem.components.rememberDiscardGuard
 import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -138,10 +140,13 @@ internal fun SettingsScheduledTaskEditorContent(
     androidx.compose.runtime.DisposableEffect(viewModel) {
         onDispose { viewModel.leaveWebhook() }
     }
-    val preventRemove = true
-    BackHandler(enabled = preventRemove) {
-        viewModel.requestBack(actions.back)
+    val discard = rememberDiscardGuard(isDirty = state.hasChanges, isBusy = state.saving) {
+        viewModel.discardSession()
+        actions.back()
     }
+    GoatDiscardDialog(discard)
+    val leave = { if (state.saving) viewModel.warnWhileSaving() else discard.close() }
+    BackHandler(onBack = leave)
 
     Column(
         modifier
@@ -154,7 +159,7 @@ internal fun SettingsScheduledTaskEditorContent(
             Modifier.fillMaxWidth().padding(end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = { viewModel.requestBack(actions.back) }) {
+            IconButton(onClick = leave) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = localizedSettingsText("Back"))
             }
             Text(shownTitle, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = colors.foreground)
@@ -326,6 +331,10 @@ internal fun SettingsScheduledTaskEditorContent(
         }
     }
 
+    state.webhookSecretOnce?.let { secret -> WebhookSecretOnceSheet(secret, viewModel::dismissWebhookSecret) }
+
+    // One question at a time. The others come back when the person keeps editing.
+    if (discard.isAsking) return
     state.alertDialog?.let { dialog ->
         AlertDialog(
             onDismissRequest = viewModel::dismissAlert,
@@ -370,23 +379,6 @@ internal fun SettingsScheduledTaskEditorContent(
                 TextButton(onClick = viewModel::confirmRotateWebhook) { Text(localizedSettingsText("Rotate"), color = colors.danger) }
             },
             dismissButton = { TextButton(onClick = viewModel::dismissRotateWebhook) { Text(localizedSettingsText("Cancel")) } },
-            containerColor = colors.card,
-        )
-    }
-
-    state.webhookSecretOnce?.let { secret -> WebhookSecretOnceSheet(secret, viewModel::dismissWebhookSecret) }
-
-    if (state.pendingDiscardConfirm) {
-        AlertDialog(
-            onDismissRequest = viewModel::dismissDiscard,
-            title = { Text(localizedSettingsText("Discard changes?")) },
-            text = { Text(localizedSettingsText("Your unsaved changes will be lost.")) },
-            confirmButton = {
-                TextButton(onClick = { viewModel.confirmDiscard(actions.back) }) {
-                    Text(localizedSettingsText("Discard changes"), color = colors.danger)
-                }
-            },
-            dismissButton = { TextButton(onClick = viewModel::dismissDiscard) { Text(localizedSettingsText("Keep editing")) } },
             containerColor = colors.card,
         )
     }

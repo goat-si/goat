@@ -15,7 +15,7 @@ use tokio::{
     time::Instant,
 };
 
-use super::io::{MAX_PENDING_BYTES, Outbox, error_reply, id_key, protocol_version};
+use super::io::{MAX_PENDING_BYTES, Outbox, OversizedMeta, error_reply, id_key, protocol_version};
 use super::state::{Cache, now_epoch_ms, save_quarantine_state};
 use super::{LazyStdioConfig, stop_process};
 
@@ -63,6 +63,8 @@ pub(super) struct Running {
 pub(super) enum ChildEvent {
     /// The permit holds the line's bytes against the read budget until the loop has handled it.
     Line(Vec<u8>, OwnedSemaphorePermit),
+    /// A child stdout line exceeded `MAX_LINE_BYTES` and was discarded with its top-level metadata.
+    TooLong(OversizedMeta),
     Eof,
 }
 

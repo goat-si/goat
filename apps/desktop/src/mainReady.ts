@@ -189,6 +189,7 @@ export function desktopMenuActions(input: {
   readonly keepOnTop: NonNullable<DesktopApplicationMenuActions["keepOnTop"]>;
 }) {
   const { DISPLAY_NAME, IS_DEV_CHANNEL, desktopUpdaterBackend, lazy, startHost, restartHost, zoomMain, runMainContentsCommand, activateTrayWindow, mainWindow } = input;
+  let checking = false;
   const applicationMenuActions = {
     displayName: DISPLAY_NAME,
     platform: process.platform,
@@ -197,15 +198,22 @@ export function desktopMenuActions(input: {
     ...(!IS_DEV_CHANNEL && desktopUpdaterBackend.hasUpdateFeed
       ? {
           checkForUpdates: () => {
+            if (checking) return;
+            const win = mainWindow();
+            const original = win && !win.isDestroyed() && !win.webContents.isDestroyed() &&
+              !win.webContents.isCrashed() && !win.webContents.isLoadingMainFrame() ? win : undefined;
             activateTrayWindow();
+            checking = true;
             void lazy.checkForUpdatesFromMenu({
               displayName: DISPLAY_NAME,
               updates: desktopUpdaterBackend.updates,
+              readySnooze: desktopUpdaterBackend.ipc.readySnooze,
+              showInAppUpdateWindow: (result) => desktopUpdaterBackend.ipc.presentMenuResult(original, result),
               showMessageBox: (options) => {
                 const win = mainWindow();
-                return win ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options);
+                return win && !win.isDestroyed() ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options);
               },
-            });
+            }).finally(() => { checking = false; });
           },
         }
       : {}),

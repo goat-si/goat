@@ -13,7 +13,7 @@ import { focusLost, readNodeCenter, resolveFieldNode, textSurface, canvasInput, 
 import { refuseSeveral, refuseWhileCovered, resolveObservedElementForChecked, resolveTargetNodeUntil, targetWaitEnd } from "./ScreenTabTargetWait.ts";
 import { serveEmulateOp } from "./ScreenTabEmulate.ts";
 import { settleCheckedClick } from "./ScreenTabCheckedClick.ts";
-import { dispatchRichTextSteps, normalizeInputText } from "./ScreenTabRichInput.ts";
+import { dispatchRichTextSteps } from "./ScreenTabRichInput.ts";
 import { evaluateTruncationFields } from "../preview/automation/AutomationEvaluateResult.ts";
 import {
   MAX_DRAG_POINTS,
@@ -25,11 +25,11 @@ import {
   quadCenter,
   keyDescriptor,
   editingCommand,
-  tapEditingKey,
 } from "./ScreenTabInput.ts";
 import { LEAPFROG_EFFECTING_OPS, LEAPFROG_READ_OPS, serveLeapfrogOp } from "./ScreenTabLeapfrog.ts";
 import { serveAnalyzeOp, serveNetworkOp, serveWsFramesOp } from "./ScreenTabInspect.ts";
 import { noteFieldWrite, refuseIfHumanEdited, type FieldNode } from "./ScreenTabHumanEdits.ts";
+import { serveSetValueOp } from "./ScreenTabSetValue.ts";
 import { serveSelectOp, serveTextOp, type WithInput } from "./ScreenTabSharedOps.ts";
 import { resolveVerifyNode, serveWaitForOp } from "./ScreenTabWait.ts";
 import { SCROLL_OFFSETS_READ_MS, SCROLL_SETTLE_MAX_MS, scrollOffsetsReader, waitForScrollToSettle, type ScrollFallbackPort } from "./ScreenTabScroll.ts";
@@ -51,7 +51,6 @@ import {
   attachVerification,
   captureActionSnapshot,
   checkCondition,
-  checkPendingDialogOutcome,
   classifyBrowserActionOutcome,
   finalizeDialogGuardedInputOutcome,
   hasPendingDialogBefore,
@@ -289,8 +288,15 @@ async function focusTarget(port: AutomationPort, lease: CdpLease, tabRef: AgentT
   return (await lost()) ?? clicked;
 }
 
-const leasedInput = (port: AutomationPort, tabRef: AgentTabRef, id: string, steps: StepState): WithInput => (work) => withLease(port, tabRef, (lease) =>
-  work({ click: (to, node) => focusTarget(port, lease, tabRef, to, id, steps, node), send: (m, p, reqId) => sendEffectStep(lease, m, p, reqId, steps) }));
+/** The click lands in the middle of a field, so a long text would be typed into itself. */
+async function caretToEnd(port: AutomationPort, tabRef: AgentTabRef, node: FieldNode | undefined, id: string): Promise<ScreenTabOutcome | null> {
+  if (!node || typeof port.fieldStep !== "function") return null;
+  const answer = await port.fieldStep(tabRef, node.backendNodeId, { op: "set", key: id, phase: "ends", text: "", ...(node.frameId !== undefined ? { frameId: node.frameId } : {}) });
+  return !isRefusal(answer) && answer.said === "ok" ? null : { kind: "unknown", reason: "lost_channel" };
+}
+
+const leasedInput = (port: AutomationPort, tabRef: AgentTabRef, id: string, steps: StepState, needsField = false): WithInput => (work) => withLease(port, tabRef, (lease) =>
+  work({ click: (to, node) => focusTarget(port, lease, tabRef, to, id, steps, node, needsField), send: (m, p, reqId) => sendEffectStep(lease, m, p, reqId, steps) }));
 
 async function clickAt(
   lease: CdpLease,
@@ -481,6 +487,8 @@ export async function serveExtendedTabOp(input: {
         if (target) {
           const clicked = await focusTarget(port, lease, tabRef, target, id, steps, verifyTarget, false, canvas);
           if (clicked.kind !== "ok") return clicked;
+          const lost = await caretToEnd(port, tabRef, verifyTarget, id);
+          if (lost) return lost;
         }
         return typeInto(lease, steps, id, text, await surfaceNow(port, tabRef, verifyTarget, text, id, steps, canvas));
       }, canvas);
@@ -642,41 +650,7 @@ export async function serveExtendedTabOp(input: {
         return attachVerification(outcome, classifyBrowserActionOutcome("scroll", before, after));
       });
     }
-    case "set_value": {
-      const target = parseTarget(request["target"]);
-      const rawText = request["text"];
-      if (!target || typeof rawText !== "string") return refused("params_not_allowed");
-      const text = normalizeInputText(rawText);
-      const editTarget = target.kind === "ref" ? target.elementRef : undefined;
-      const edited = await refuseIfHumanEdited(port, tabRef, editTarget, id); if (edited) return edited;
-      const field = await resolveFieldNode(port, tabRef, target);
-      if ("kind" in field) return field;
-      const verifyTarget = field.node;
-      const hadDialogBefore = await hasPendingDialogBefore(port, tabRef);
-      const before = hadDialogBefore ? null : await captureActionSnapshot(port, tabRef, verifyTargetOpts(verifyTarget, deadline, now));
-      let inputKind: "rich_editor" | "native_textarea" | "native_input" = "native_input";
-      if (verifyTarget && typeof port.setSpecializedInputValue === "function") {
-        const spec = await port.setSpecializedInputValue(id, tabRef, verifyTarget.backendNodeId, text, { ...(verifyTarget.frameId !== undefined ? { frameId: verifyTarget.frameId } : {}), deadlineAt: deadline });
-        if ("kind" in spec) return receiptToOutcome(spec);
-        if (spec.status === "ok" && spec.receipt) {
-          return noteFieldWrite(port, tabRef, verifyTarget, text, await finalizeDialogGuardedInputOutcome({ port, tabRef, op: "set_value", outcome: receiptToOutcome(spec.receipt), hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) }));
-        }
-        if (spec.inputKind) inputKind = spec.inputKind;
-      }
-      const steps = newSteps();
-      const outcome = await withLease(port, tabRef, async (lease) => {
-        const clicked = await focusTarget(port, lease, tabRef, target, id, steps, verifyTarget, true);
-        if (clicked.kind !== "ok") return clicked;
-        const sendKey = (params: Record<string, unknown>, reqId: string) => sendEffectStep(lease, "Input.dispatchKeyEvent", params, reqId, steps);
-        const selAll = await tapEditingKey(sendKey, { key: "a", command: "selectAll", id: stepRequestId(id, "sa"), releaseId: stepRequestId(id, "sau") });
-        if ("kind" in selAll) return selAll;
-        const cleared = await tapEditingKey(sendKey, { key: "Backspace", command: "deleteBackward", id: text.length === 0 ? id : stepRequestId(id, "db"), releaseId: stepRequestId(id, "dbu") });
-        if ("kind" in cleared) return cleared;
-        if (text.length === 0) return receiptToOutcome(cleared.receipt);
-        return typeInto(lease, steps, id, text, inputKind);
-      });
-      return noteFieldWrite(port, tabRef, verifyTarget, text, await finalizeDialogGuardedInputOutcome({ port, tabRef, op: "set_value", outcome, hadDialogBefore, before, verifyOpts: verifyTargetOpts(verifyTarget, deadline, now) }));
-    }
+    case "set_value": return serveSetValueOp({ port, id, tabRef, request, deadline, now }, leasedInput(port, tabRef, id, newSteps(), true));
     case "drag": {
       const rawPath = request["path"];
       const requestedSteps = parseDragSteps(request["steps"]);

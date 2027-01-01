@@ -101,7 +101,7 @@ internal fun MediaMaskCanvasOverlay(
     }
 
     // Done closes through onCancel after a successful upload; only the person leaving goes through the guard.
-    val discardGuard = rememberDiscardGuard(isDirty = canvasState.hasUnsavedStrokes, onClose = onCancel)
+    val discardGuard = rememberDiscardGuard(isDirty = canvasState.hasUnsavedStrokes, isBusy = saving, onClose = onCancel)
     BackHandler(enabled = !saving, onBack = discardGuard::close)
     if (discardGuard.isAsking) {
         GoatConfirmDialog(

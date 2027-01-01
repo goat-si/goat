@@ -1,6 +1,6 @@
 # Playbook: Electron & Embedded WebView Apps
 
-Use this playbook for Chromium/Electron desktop shells (Slack, Discord, VS Code, Notion, Linear, Teams) and native apps embedding WebView content. Never use `screen.app()` for ordinary browser web pages — use `screen.tab()` / `screen.openTab({ url })` instead.
+Use this playbook for Chromium/Electron desktop shells (Slack, Discord, VS Code, Notion, Linear, Teams) and native apps embedding WebView content. For ordinary web pages prefer `screen.tab()` / `screen.openTab({ url })`. The same steps work for a browser window that no tab can reach.
 
 ## 1. Deep WebArea trees
 - Electron windows expose a large embedded document subtree (`AXWebArea` on macOS, `Document`/`WebArea` on Windows UIA and Linux AT-SPI).

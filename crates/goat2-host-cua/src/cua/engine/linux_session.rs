@@ -19,6 +19,10 @@ pub(super) enum LinuxSession {
 
 impl CuaAppEngine {
     pub(super) async fn linux_display_probe(&self) -> Result<Arc<LinuxDesktop>, AppReadiness> {
+        #[cfg(test)]
+        if let Some(desktop) = LinuxDesktop::current() {
+            return Ok(desktop);
+        }
         let result = match tokio::task::spawn_blocking(probe_linux_session_gate).await {
             Ok(res) => res,
             Err(join_err) => {
@@ -66,40 +70,114 @@ impl CuaAppEngine {
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
-    pub(crate) fn record_linux_display(
+    pub(super) fn linux_display_matches_admitted(&self, display: &Arc<LinuxDesktop>) -> bool {
+        let session = self
+            .linux_session
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        matches!(&*session, LinuxSession::Admitted(admitted) if admitted == display)
+            && display.still_current()
+    }
+
+    pub(super) fn commit_linux_probe_sample(
         &self,
         display: Arc<LinuxDesktop>,
         ready: AppReadiness,
-    ) -> AppReadiness {
+        sampled_at: std::time::Instant,
+        preflight_seq: u64,
+        start_epoch: u64,
+        fx: super::stop::ProbeSideEffects,
+    ) -> super::stop::ProbeSampleCommit {
         let mut session = self
             .linux_session
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let mut cached = self.ready.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut inv = self
+            .ready_invalidation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if inv.epoch != start_epoch || inv.at.is_some_and(|inv_at| sampled_at < inv_at) {
+            return super::stop::ProbeSampleCommit::PreInvalidation;
+        }
+        if super::stop::is_sample_superseded(
+            &inv,
+            sampled_at,
+            preflight_seq,
+            &ready,
+            fx.preflight_blocked,
+        ) {
+            let fresh = cached
+                .as_ref()
+                .filter(|(at, r)| {
+                    at.elapsed() < READY_FOR
+                        && (*r != AppReadiness::Ready
+                            || (!self.is_stop_fenced()
+                                && matches!(&*session, LinuxSession::Admitted(a) if a.still_current())))
+                })
+                .map(|(_, r)| r.clone());
+            return super::stop::ProbeSampleCommit::Superseded(fresh);
+        }
+        if ready == AppReadiness::Ready && sampled_at.elapsed() >= READY_FOR {
+            return super::stop::ProbeSampleCommit::Expired;
+        }
+        super::stop::record_sample_watermarks(&mut inv, sampled_at, preflight_seq);
+        inv.commit_seq = inv.commit_seq.saturating_add(1);
+        let commit_seq = inv.commit_seq;
         match ready {
             AppReadiness::Ready => {
                 // The server may have changed while check_permissions was in flight.
                 if !display.still_current() {
-                    self.block_linux_display(&mut session, "display_unavailable");
-                    return AppReadiness::NotReady {
-                        code: "display_unavailable",
-                        next_step: linux_preflight_next_step("display_unavailable"),
+                    *session = LinuxSession::Blocked("display_unavailable");
+                    *cached = None;
+                    inv.epoch = inv.epoch.saturating_add(1);
+                    inv.commit_seq = inv.commit_seq.saturating_add(1);
+                    inv.at = Some(std::time::Instant::now());
+                    self.restart_driver
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    return super::stop::ProbeSampleCommit::Accepted {
+                        ready: AppReadiness::NotReady {
+                            code: "display_unavailable",
+                            next_step: linux_preflight_next_step("display_unavailable"),
+                        },
+                        commit_seq: inv.commit_seq,
+                        publish_activity: false,
+                        fenced: false,
                     };
                 }
                 if let LinuxSession::Admitted(previous) = &*session
                     && previous != &display
                 {
-                    self.block_linux_display(&mut session, "display_unavailable");
+                    self.restart_driver
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
                 }
                 *session = LinuxSession::Admitted(display);
-                *self.ready.lock().unwrap_or_else(PoisonError::into_inner) =
-                    Some((std::time::Instant::now(), ready.clone()));
+                *cached = (!self.is_stop_fenced()).then(|| (sampled_at, ready.clone()));
             }
             AppReadiness::NotReady { code, .. } if is_linux_blocking_code(code) => {
-                self.block_linux_display(&mut session, code);
+                *session = LinuxSession::Blocked(code);
+                *cached = None;
+                inv.epoch = inv.epoch.saturating_add(1);
+                inv.commit_seq = inv.commit_seq.saturating_add(1);
+                inv.at = Some(std::time::Instant::now());
+                self.restart_driver
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
             }
-            _ => self.invalidate_readiness(),
+            _ => {
+                *cached = None;
+            }
         }
-        ready
+        let publish_activity = self.apply_probe_side_effects_locked(fx, &mut cached, &mut inv);
+        let fenced = ready == AppReadiness::Ready && self.is_stop_fenced();
+        if fenced {
+            *cached = None;
+        }
+        super::stop::ProbeSampleCommit::Accepted {
+            ready,
+            commit_seq,
+            publish_activity,
+            fenced,
+        }
     }
 
     pub(super) async fn start_on_linux_desktop<F>(
@@ -164,4 +242,58 @@ impl CuaAppEngine {
             linux_preflight_next_step(code),
         ))
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn commit_linux_probe_sample_rejects_expired_ready_without_mutating_session() {
+    use super::app_engine::availability_snapshot_tests::NoopDesk;
+    use super::stop::{ProbeSampleCommit, ProbeSideEffects};
+    use std::{
+        os::unix::{fs::PermissionsExt, net::UnixListener},
+        sync::atomic::Ordering::SeqCst,
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("cua-lx-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let (rt, dbus) = (dir.path().join("rt"), dir.path().join("rt/bus"));
+    std::fs::create_dir_all(&rt).unwrap();
+    std::fs::set_permissions(&rt, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let _wl = UnixListener::bind(rt.join("wayland-0")).unwrap();
+    let _db = UnixListener::bind(&dbus).unwrap();
+    let env = vec![
+        ("XDG_SESSION_TYPE".into(), "wayland".into()),
+        ("WAYLAND_DISPLAY".into(), "wayland-0".into()),
+        ("XDG_RUNTIME_DIR".into(), rt.to_string_lossy().into_owned()),
+        (
+            "DBUS_SESSION_BUS_ADDRESS".into(),
+            format!("unix:path={}", dbus.display()),
+        ),
+    ];
+    let display = crate::cua::permissions::linux_display::local_display(&env).unwrap();
+    let desktop = Arc::new(LinuxDesktop { display, env });
+    let e = CuaAppEngine::new(None, None, Arc::new(NoopDesk));
+    e.grants_missing.store(true, SeqCst);
+    let exp = std::time::Instant::now()
+        .checked_sub(READY_FOR + Duration::from_secs(1))
+        .unwrap();
+    let fx = ProbeSideEffects {
+        grants_missing: Some(false),
+        ..Default::default()
+    };
+    let r = e.commit_linux_probe_sample(
+        desktop,
+        AppReadiness::Ready,
+        exp,
+        1,
+        e.readiness_epoch(),
+        fx,
+    );
+    assert_eq!(r, ProbeSampleCommit::Expired);
+    assert!(e.ready.lock().unwrap().is_none() && e.grants_missing.load(SeqCst));
+    assert!(matches!(
+        *e.linux_session.lock().unwrap(),
+        LinuxSession::Unchecked
+    ));
 }

@@ -88,7 +88,7 @@ export function BackupModelsCard({ bot, selection, editable }: { bot: BotProfile
   }
 
   return (
-    <BotCard title={t("settings.bot.backups.title")} data="backup-models" busy={cmd.busy}
+    <BotCard title={t("settings.bot.backups.title")} data="backup-models" busy={cmd.busy} unsaved={dirty}
       description={t("settings.bot.backups.description", { name: bot.name })}
       footer={<>
         {problem ? <InlineError>{t(problem === "too_many" ? limitKey(APPROVED_FALLBACKS_LIMIT) : PROBLEM_KEYS[problem], { count: APPROVED_FALLBACKS_LIMIT })}</InlineError> : cmd.error ? <InlineError>{cmd.error}</InlineError> : null}

@@ -109,6 +109,26 @@ const buttonLabels = () => buttons().map((b) => b.textContent);
 const press = async () => { await act(async () => { buttons()[0]!.click(); await Promise.resolve(); }); };
 
 describe("this machine", () => {
+  it("says above its models why Aside may list too few, and leads to the next step", () => {
+    const message = "Aside CLI 1.26.906.1630 is too old for GOAT. Update the CLI in Aside under Settings > Developers, then check again.";
+    const models = (e: ServerProviderEntry) => ["openai-codex/gpt", "aside/normal"].map((slug) => ({ ...e.probe.models[0]!, slug, name: slug }));
+    const providerSources = [{ id: "openai-codex", label: "ChatGPT", available: false, status: "Sign in again" }, { id: "aside", label: "Aside Free", available: true }];
+    const list = entries.map((e): ServerProviderEntry => (e.instanceId === "opencode" ? {
+      ...e, driver: "aside", setup: { canAuthenticate: false, canInstall: false },
+      probe: { ...e.probe, status: "warning", auth: { status: "unknown" }, message, models: models(e), providerSources },
+    } : e));
+    picker({ list });
+    act(() => document.querySelector<HTMLButtonElement>('[data-rail-provider="aside"]')!.click());
+    expect(document.querySelector("[data-model-note] span")?.textContent).toBe(message);
+    // The models of a provider whose sign-in has expired cannot be picked.
+    expect([...document.querySelectorAll("[data-model-row]")].map((row) => row.textContent)).toEqual(["aside/normal"]);
+    act(() => document.querySelector<HTMLButtonElement>("[data-provider-source-pill]")!.click());
+    const expired = document.querySelector<HTMLButtonElement>('[data-provider-source-row="openai-codex"] button')!;
+    expect([expired.disabled, expired.textContent]).toEqual([true, "ChatGPTSign in again"]);
+    act(() => document.querySelector<HTMLButtonElement>("[data-model-note-action]")!.click());
+    expect(opened).toEqual([expect.objectContaining({ instanceId: "opencode" })]);
+  });
+
   it("shows one sentence and one button, with no second Sign in label in the header", () => {
     picker();
     expect(copy()).toBe("Sign in to Claude to use these models.");

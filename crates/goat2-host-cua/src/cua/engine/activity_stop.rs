@@ -370,6 +370,7 @@ pub(super) struct EngineStopHandle {
     pub(super) desk: Arc<dyn ApprovalDesk>,
     pub(super) inner: Arc<tokio::sync::Mutex<Inner>>,
     pub(super) ready: Arc<std::sync::Mutex<Option<(std::time::Instant, AppReadiness)>>>,
+    pub(super) ready_invalidation: Arc<std::sync::Mutex<ReadinessInvalidation>>,
     pub(super) pause: Arc<std::sync::Mutex<ScreenPause>>,
     pub(super) in_flight_threads: Arc<std::sync::Mutex<HashMap<ThreadId, usize>>>,
     pub(super) pending_approval_count: Arc<std::sync::atomic::AtomicUsize>,
@@ -390,7 +391,7 @@ pub(super) struct EngineStopHandle {
 
 impl EngineStopHandle {
     pub(super) fn mark_unconfirmed_stop_locked(&self, inner: &mut Inner) {
-        *self.ready.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        invalidate_readiness_state(&self.ready, &self.ready_invalidation);
         *self
             .embedded_callbacks
             .lock()
@@ -485,7 +486,7 @@ impl EngineStopHandle {
             kill.kill_now();
         }
         self.activity.clear_all();
-        *self.ready.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        invalidate_readiness_state(&self.ready, &self.ready_invalidation);
         self.overlay_bridge
             .lock()
             .unwrap_or_else(|e| e.into_inner())

@@ -7,7 +7,10 @@
 use std::path::Path;
 use std::time::Duration;
 
-use goat2_host_kit::sqlite_journal::{Journal, maintain_sqlite};
+use goat2_host_kit::sqlite_journal::{
+    Journal, maintain_sqlite, quarantine_corrupt_sqlite, quarantine_orphan_sidecars,
+    sqlite_sidecar_path,
+};
 use rusqlite::{Connection, params};
 
 const SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;
@@ -120,6 +123,13 @@ fn configure_auto_vacuum(conn: &Connection) -> Result<(), rusqlite::Error> {
     Ok(())
 }
 
+fn is_sqlite_corruption(err: &rusqlite::Error) -> bool {
+    matches!(
+        err.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+    )
+}
+
 impl ScheduleStore {
     /// Open (or create) `<data_dir>/scheduled-tasks.sqlite`.
     pub fn open(data_dir: &Path) -> Result<Self, ScheduleError> {
@@ -129,29 +139,56 @@ impl ScheduleStore {
             ))
         })?;
         let path = data_dir.join(SCHEDULED_TASKS_DB_FILE);
+        quarantine_orphan_sidecars(&path).map_err(|e| {
+            ScheduleError::Internal(format!("failed to quarantine scheduled task sidecars: {e}"))
+        })?;
         ensure_private_file(&path);
-        let conn = Connection::open(&path).map_err(db_err)?;
-        conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))
-            .map_err(db_err)?;
-        // Must be configured before journal_mode=WAL or table creation on a brand-new DB.
-        let journal = Journal::prepare(&conn, "scheduled-tasks").map_err(db_err)?;
-        configure_auto_vacuum(&conn).map_err(db_err)?;
-        journal.apply(&conn, "FULL").map_err(db_err)?;
-        conn.pragma_update(None, "journal_size_limit", 4 * 1024 * 1024)
-            .map_err(db_err)?;
-        conn.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)
-            .map_err(db_err)?;
-        conn.execute_batch("PRAGMA foreign_keys = ON;")
-            .map_err(db_err)?;
-        conn.execute_batch(SCHEMA_SQL).map_err(db_err)?;
-        migrate_columns(&conn).map_err(db_err)?;
+        let open_once = || -> Result<Connection, rusqlite::Error> {
+            let conn = Connection::open(&path)?;
+            conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
+            let check: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+            if check != "ok" {
+                return Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
+                    Some(format!(
+                        "scheduled-tasks.sqlite quick_check failed: {check}"
+                    )),
+                ));
+            }
+            // Must be configured before journal_mode=WAL or table creation on a brand-new DB.
+            let journal = Journal::prepare(&conn, "scheduled-tasks")?;
+            configure_auto_vacuum(&conn)?;
+            journal.apply(&conn, "FULL")?;
+            conn.pragma_update(None, "journal_size_limit", 4 * 1024 * 1024)?;
+            conn.pragma_update(None, "wal_autocheckpoint", SQLITE_WAL_AUTOCHECKPOINT_PAGES)?;
+            conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+            conn.execute_batch(SCHEMA_SQL)?;
+            migrate_columns(&conn)?;
+            Ok(conn)
+        };
+        let conn = match open_once() {
+            Ok(conn) => conn,
+            Err(err) if is_sqlite_corruption(&err) => {
+                let kept = quarantine_corrupt_sqlite(&path).map_err(|e| {
+                    ScheduleError::Internal(format!(
+                        "failed to quarantine corrupt scheduled tasks database: {e}"
+                    ))
+                })?;
+                tracing::warn!(
+                    reason = %err,
+                    kept = %kept.display(),
+                    "corrupt scheduled-tasks.sqlite quarantined; recreating clean store"
+                );
+                ensure_private_file(&path);
+                open_once().map_err(db_err)?
+            }
+            Err(err) => return Err(db_err(err)),
+        };
         ensure_private_file(&path);
         for suffix in ["-wal", "-shm"] {
-            let mut side = path.as_os_str().to_owned();
-            side.push(suffix);
-            let side_path = Path::new(&side);
+            let side_path = sqlite_sidecar_path(&path, suffix);
             if side_path.exists() {
-                ensure_private_file(side_path);
+                ensure_private_file(&side_path);
             }
         }
         Ok(Self {

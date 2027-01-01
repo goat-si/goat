@@ -376,4 +376,36 @@ describe("remote new-thread machine options", () => {
       workspaceRoot: "/srv/studio/goat",
     });
   });
+
+  it("shows explicit offline status, clears stale remote providers when selected machine disconnects, and auto-reloads on reconnect (#4)", async () => {
+    command.mockResolvedValue({ ok: true, value: { machineNewThreadOptions: options } });
+    await act(async () => root.render(<NewThreadMachinePicker />));
+    await act(async () => targetNewThreadMachine({ nodeId: "remote", name: "Studio" }));
+    expect(readNewThreadDraft().remoteProviders).toEqual(providers);
+    expect(container.querySelector("[data-machine-unavailable]")).toBeNull();
+    expect(container.querySelector("[data-machine-offline-notice]")).toBeNull();
+
+    // Machine disconnects while selected: stays visible with explicit offline badge & notice, clears stale providers.
+    fleetMachines = [
+      { status: { machine: { nodeId: "local", name: "Local" }, state: "online", path: null }, cached: false, sample: undefined },
+      { status: { machine: { nodeId: "remote", name: "Studio" }, state: "offline", path: "direct" }, cached: true, sample: undefined },
+      { status: { machine: { nodeId: "offline", name: "Offline" }, state: "offline", path: "direct" }, cached: true, sample: undefined },
+    ];
+    await act(async () => root.render(<NewThreadMachinePicker />));
+    const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Run on"]');
+    expect(trigger?.getAttribute("data-machine-unavailable")).toBe("true");
+    expect(trigger?.querySelector("[data-machine-trigger-status]")?.textContent).toContain("Offline");
+    expect(container.querySelector("[data-machine-offline-notice]")?.textContent).toContain("Studio");
+    expect(container.querySelector("[data-machine-offline-notice]")?.textContent).toContain("Offline");
+    expect(readNewThreadDraft().remoteProviders).toBeNull();
+
+    // Machine comes back online: badge/notice clear and options automatically reload.
+    command.mockClear();
+    fleetMachines = defaultFleetMachines();
+    await act(async () => root.render(<NewThreadMachinePicker />));
+    expect(command).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("[data-machine-unavailable]")).toBeNull();
+    expect(container.querySelector("[data-machine-offline-notice]")).toBeNull();
+    expect(readNewThreadDraft().remoteProviders).toEqual(providers);
+  });
 });

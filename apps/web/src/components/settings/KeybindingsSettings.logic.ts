@@ -8,6 +8,7 @@ import {
   type KeybindingWhenNode,
   type ResolvedKeybindingRule,
   type ResolvedKeybindingsConfig,
+  type ServerRemoveKeybindingInput,
 } from "@goat2/contracts";
 import {
   DEFAULT_RESOLVED_KEYBINDINGS,
@@ -66,6 +67,15 @@ export interface KeybindingRow {
 
 export type WhenVariableOption = string;
 export type KeybindingCommandOption = KeybindingCommand;
+
+/** The saved rule a row stands for, as the server needs it to remove or replace that rule. */
+export function rowKeybindingTarget(row: KeybindingRow): ServerRemoveKeybindingInput {
+  return {
+    command: row.command,
+    key: row.key,
+    ...(row.when.trim().length > 0 ? { when: row.when } : {}),
+  };
+}
 
 const CORE_WHEN_VARIABLES = [
   "terminalFocus",

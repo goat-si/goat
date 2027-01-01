@@ -28,10 +28,10 @@ export function StorageSettingsMain({ hash }: { readonly hash?: string | undefin
     >
       <StorageSettingsScreen
         diskUsageSection={<DiskUsageSection />}
-        renderWorktreeSection={(leadingRow) => (
+        renderWorktreeSection={(leadingRow, isRemoteScope) => (
           <>
             <WorktreeSettingsSection leadingRow={leadingRow} />
-            <WorktreeTableSection />
+            {!isRemoteScope ? <WorktreeTableSection /> : null}
           </>
         )}
         previewPanel={<WorktreeCleanupPreviewPanel />}

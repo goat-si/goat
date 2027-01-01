@@ -494,7 +494,10 @@ pub fn apply_desktop_pointer_args(
         ]
         .iter()
         .any(|k| given(args, k));
-    if given(forwarded, "element_token") && has_conflict_point {
+    // A hover goes out without its element's token, so its own argument says that it names one.
+    let names_element = given(forwarded, "element_token")
+        || (method == "move_cursor" && args.get("elementRef").is_some_and(Value::is_object));
+    if names_element && has_conflict_point {
         clear_points(forwarded);
         return Err(boxed(
             "invalid_argument",

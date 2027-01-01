@@ -303,6 +303,7 @@ impl CuaDriver {
             _active_helper: None,
             shared_session: None,
             mcp_flags: std::sync::atomic::AtomicU8::new(mcp_flags.to_bits()),
+            window_privacy: Default::default(),
             #[cfg(test)]
             in_memory_test_driver: false,
         };

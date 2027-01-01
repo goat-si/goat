@@ -24,10 +24,6 @@
     <string name="b22_plan_changed_elsewhere">다른 곳에서 “%1$s”(으)로 바뀌었습니다.</string>
     <string name="b22_plan_removed_elsewhere">다른 곳에서 삭제되었습니다.</string>
     <string name="b22_plan_removed_here_changed_elsewhere">삭제한 항목인데 다른 곳에서 바뀌었습니다.</string>
-    <string name="b22_plan_discard_title">변경한 내용을 버릴까요?</string>
-    <string name="b22_plan_discard_body">계획은 원래대로 유지됩니다.</string>
-    <string name="b22_plan_discard">버리기</string>
-    <string name="b22_plan_keep_editing">계속 편집</string>
     <string name="b22_diff_more_below">위 변경 다음 %1$d줄 보기</string>
     <string name="b22_diff_more_above">아래 변경 이전 %1$d줄 보기</string>
     <string name="b22_files_actions">파일 작업</string>

@@ -198,7 +198,7 @@ pub(in crate::screen) async fn reset_cell_emulation(
             emulation: reset,
         };
         use goat2_contracts::screen_relay::ScreenTabRefusalReason::{
-            StaleGeneration, TabClosed, UserInControl,
+            NotInControl, StaleGeneration, TabClosed, UserInControl,
         };
         let cleared = match port
             .send(&thread, request, Instant::now() + EMULATION_RESET_BUDGET)
@@ -210,7 +210,7 @@ pub(in crate::screen) async fn reset_cell_emulation(
             TabSend::Answered(ScreenTabOutcome::Refused {
                 // Explicit takeover transfers cleanup to the desktop emulation
                 // keeper. Waiting here for another agent reset prevents claim().
-                reason: TabClosed | StaleGeneration | UserInControl,
+                reason: TabClosed | StaleGeneration | UserInControl | NotInControl,
                 ..
             }) => true,
             _ => false,

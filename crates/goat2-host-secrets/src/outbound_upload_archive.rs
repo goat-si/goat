@@ -35,6 +35,7 @@ use crate::outbound_upload_path::{
     detect_archive_goat_data_roots, is_sensitive_segments, is_sensitive_under_archive_roots,
     is_uninspectable_compressed_segments, normalized_segments,
 };
+use crate::outbound_upload_pdf::try_inspect_pdf;
 use crate::outbound_upload_zip_meta::{
     find_apk_signing_block, inspect_central_directory, is_valid_zip64_eocd_metadata,
     locate_eocd_and_cd, tail_has_eocd,
@@ -778,6 +779,9 @@ pub(crate) fn inspect_payload_bytes(
         return Ok(());
     }
     if try_inspect_tar(bytes, archive_member, depth, total_decompressed)? {
+        return Ok(());
+    }
+    if try_inspect_pdf(bytes, archive_member, depth, total_decompressed)? {
         return Ok(());
     }
     if let Some(layout) = detect_compiled_binary(bytes) {

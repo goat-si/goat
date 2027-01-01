@@ -3,6 +3,7 @@ package si.goat.mobile.designsystem.components
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,40 +29,75 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.navigation.KeepUnsavedForm
+import si.goat.mobile.navigation.UnsavedForm
 
 /**
  * Asks before a form closes with words the person typed. Every way out goes through it: the close button and Back call
- * [close], and a sheet that can be dragged or tapped away asks [holds]. A form that saved closes without it.
+ * [close], and a sheet that can be dragged or tapped away asks [holds]. A form that saved closes without it. One that is
+ * busy saving or sending also keeps a link waiting, and stays whatever the answer is.
  */
 @Stable
-internal class GoatDiscardGuard(private val isDirty: () -> Boolean, private val onClose: () -> Unit) {
+internal class GoatDiscardGuard(
+    private val isDirty: () -> Boolean,
+    private val isBusy: () -> Boolean = { false },
+    private val onClose: () -> Unit,
+) : UnsavedForm {
     var isAsking by mutableStateOf(false)
         private set
 
-    /** Closes a form with nothing to lose, and asks about any other. */
+    private var afterDiscard: (() -> Unit)? = null
+
+    /** The form is still on screen with its words when the link that waited opens. */
+    private var isDiscarding = false
+
+    override fun holds(then: () -> Unit): Boolean {
+        if (isDiscarding || !(isBusy() || isDirty())) return false
+        isAsking = true
+        afterDiscard = then
+        return true
+    }
+
+    /** Closes a form with nothing to lose, and asks about any other. Does nothing while the form is busy. */
     fun close() {
-        if (!holds()) onClose()
+        if (!isBusy() && !holds()) onClose()
     }
 
     /** True when the form has to stay because the person is asked first. */
-    fun holds(): Boolean = isDirty().also { if (it) isAsking = true }
+    fun holds(): Boolean = isDirty().also {
+        afterDiscard = null
+        if (it) isAsking = true
+    }
 
     fun keepEditing() {
         isAsking = false
+        afterDiscard = null
     }
 
     fun discard() {
-        isAsking = false
+        val next = afterDiscard
+        keepEditing()
+        if (isBusy()) return
+        isDiscarding = true
         onClose()
+        next?.invoke()
+        isDiscarding = false
     }
 }
 
-/** Show a [GoatDiscardDialog] for it next to the form. */
+/** Show a [GoatDiscardDialog] for it next to the form. A page whose form is not always there says when it [isOpen]. */
 @Composable
-internal fun rememberDiscardGuard(isDirty: Boolean, onClose: () -> Unit): GoatDiscardGuard {
+internal fun rememberDiscardGuard(isDirty: Boolean, isBusy: Boolean = false, isOpen: Boolean = true, onClose: () -> Unit): GoatDiscardGuard {
     val dirty by rememberUpdatedState(isDirty)
+    val busy by rememberUpdatedState(isBusy)
     val close by rememberUpdatedState(onClose)
-    return remember { GoatDiscardGuard({ dirty }, { close() }) }
+    val guard = remember { GoatDiscardGuard({ dirty }, { busy }, { close() }) }
+    if (isOpen) {
+        KeepUnsavedForm(guard)
+        // The question goes with the form it is about.
+        DisposableEffect(guard) { onDispose(guard::keepEditing) }
+    }
+    return guard
 }
 
 @Composable
@@ -101,7 +137,7 @@ internal class GoatFormSheet(val state: SheetState, val close: () -> Unit, val l
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun rememberGoatFormSheet(isDirty: Boolean, isBusy: Boolean = false, skipPartiallyExpanded: Boolean = true, onClose: () -> Unit): GoatFormSheet {
-    val guard = rememberDiscardGuard(isDirty = isDirty, onClose = onClose)
+    val guard = rememberDiscardGuard(isDirty = isDirty, isBusy = isBusy, onClose = onClose)
     // The sheet keeps the first of these it is given, so it reads what is true when it is asked.
     val mayHide by rememberUpdatedState({ !isBusy && !guard.holds() })
     val closeNow by rememberUpdatedState(onClose)

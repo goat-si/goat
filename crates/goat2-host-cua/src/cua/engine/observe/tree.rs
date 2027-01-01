@@ -98,7 +98,8 @@ impl CuaAppEngine {
         // secure input was on at any point of the read, or the window it came from is
         // private/excluded by the title it was read under.
         let saw_secure = watch.finish(|| self.is_secure_input_active());
-        let tree_title = title.as_deref().or(read.known_title.as_deref());
+        let tree_title = privacy::judged_title(inner, read, title.as_deref());
+        let tree_title = tree_title.as_deref();
         if let Some((reason, error)) = privacy_refusal(evaluate_capture_privacy(
             &read.mask_policy,
             read.pid,

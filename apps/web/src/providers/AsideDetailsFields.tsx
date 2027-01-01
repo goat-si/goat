@@ -2,8 +2,9 @@
 import "../i18n/groups/providers.ts";
 import { useId, useState, type ReactNode } from "react";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
-import { AsideDiagnosticsPanel } from "./AsideDiagnosticsPanel.tsx";
-import { invalidateAsideDiagnostics } from "./asideDiagnosticsStore.ts";
+import { AsideDiagnosticsPanel, useAsideMachineId } from "./AsideDiagnosticsPanel.tsx";
+import { AsideKeyRows, AsideToolsListedRow } from "./AsideGoatToolsSection.tsx";
+import { invalidateAsideDiagnostics, useAsideGoatTools } from "./asideDiagnosticsStore.ts";
 import { Button, ErrorLine, FAINT, Row, Toggle, text } from "./ui.tsx";
 
 const MIN_ASIDE_API_TOKEN_LENGTH = 6;
@@ -54,6 +55,7 @@ export function AsideDetailsFields({ instanceId, config, sharesActiveThread, bus
     setOverrides({ asideAccount: "", asideProfile: "", asideHost: "" });
   }
 
+  const goatTools = useAsideGoatTools(instanceId, useAsideMachineId(), [...config].sort().join(","));
   const tokenErrorId = useId();
   const urlErrorId = useId();
   const hasToken = config.includes("apiToken");
@@ -178,6 +180,10 @@ export function AsideDetailsFields({ instanceId, config, sharesActiveThread, bus
           </Row>
         );
       })}
+
+      <AsideToolsListedRow instanceId={instanceId} config={config} />
+
+      {goatTools.state === "key_used" ? null : <AsideKeyRows instanceId={instanceId} config={config} />}
 
       <Row
         label={tr("providers.aside.shareThread")}
