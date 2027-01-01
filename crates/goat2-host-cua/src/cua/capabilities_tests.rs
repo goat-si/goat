@@ -436,6 +436,7 @@ async fn make_v0792_test_driver(
     version: &str,
     manifest_text: String,
     advertise_v0792_tools: bool,
+    extra_tools: Vec<Value>,
 ) -> (CuaDriver, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
     let (client_io, server_io) = tokio::io::duplex(64 * 1024);
     let ver = version.to_owned();
@@ -511,6 +512,7 @@ async fn make_v0792_test_driver(
                             }
                         }));
                     }
+                    tools.extend(extra_tools.iter().cloned());
                     json!({ "tools": tools })
                 }
                 "tools/call" => {
@@ -621,7 +623,7 @@ async fn driver_v0792_capabilities_negotiate_and_enforce_boundaries() {
 
     // 1) Older driver version fails closed before sending any tools/call.
     let (old_driver, old_calls, old_task) =
-        make_v0792_test_driver("0.73.1-goat.15", opt_in.clone(), true).await;
+        make_v0792_test_driver("0.73.1-goat.15", opt_in.clone(), true, vec![]).await;
     assert_eq!(
         old_driver.probe_capabilities().await,
         DriverCapabilities::default()
@@ -648,7 +650,7 @@ async fn driver_v0792_capabilities_negotiate_and_enforce_boundaries() {
     // 2) v0.79.2 driver with default production manifest stays fail-closed (not opted in).
     let default_manifest = capability_manifest(&[], None);
     let (default_driver, default_calls, default_task) =
-        make_v0792_test_driver("0.79.2-goat.1", default_manifest, true).await;
+        make_v0792_test_driver("0.79.2-goat.1", default_manifest, true, vec![]).await;
     assert!(default_driver.probe_capabilities().await.rich_paste);
     assert!(matches!(
         default_driver.clipboard_write_rich(&paste_req, None).await,
@@ -658,7 +660,7 @@ async fn driver_v0792_capabilities_negotiate_and_enforce_boundaries() {
     default_task.abort();
 
     // 3) v0.79.2 driver with opt-in manifest succeeds and enforces denylist + --read-only.
-    let (driver, calls, task) = make_v0792_test_driver("0.79.2-goat.1", opt_in, true).await;
+    let (driver, calls, task) = make_v0792_test_driver("0.79.2-goat.1", opt_in, true, vec![]).await;
     assert_eq!(
         driver
             .tool_supported(ClipboardWriteRichInput::TOOL_NAME)
@@ -761,39 +763,41 @@ async fn driver_v0792_capabilities_negotiate_and_enforce_boundaries() {
 #[test]
 fn post_087_additive_capabilities_negotiate_fail_closed_and_independently() {
     let props = |keys: &[&str]| keys.iter().map(|k| (*k).to_owned()).collect::<HashSet<_>>();
+    let flags = |c: DriverCapabilities| {
+        (
+            c.locked_input,
+            c.drag_path,
+            c.display_monitors,
+            c.smart_punctuation,
+            c.text_styles,
+        )
+    };
     let base = full_v0792_advertised_map();
-    let baseline = DriverCapabilities::negotiate("0.88.0-goat.1", &base);
-    assert!(
-        !(baseline.locked_input
-            || baseline.drag_path
-            || baseline.display_monitors
-            || baseline.smart_punctuation
-            || baseline.text_styles)
+    assert_eq!(
+        flags(DriverCapabilities::negotiate("0.88.0-goat.1", &base)),
+        (false, false, false, false, false)
     );
 
     let mut all = base.clone();
-    all.insert("click".into(), props(&["x", "y", "locked_input"]));
-    all.insert(
-        "drag".into(),
-        props(&["from_x", "from_y", "to_x", "to_y", "waypoints"]),
-    );
-    all.insert("list_monitors".into(), props(&["session"]));
-    all.insert("type_text".into(), props(&["text", "smart_punctuation"]));
-    all.insert(
-        "get_window_state".into(),
-        props(&["pid", "window_id", "include_text_styles"]),
-    );
+    for (tool, keys) in [
+        ("click", &["x", "y", "locked_input"][..]),
+        ("drag", &["from_x", "from_y", "to_x", "to_y", "waypoints"]),
+        ("list_monitors", &["session"]),
+        ("type_text", &["text", "smart_punctuation"]),
+        (
+            "get_window_state",
+            &["pid", "window_id", "include_text_styles"],
+        ),
+    ] {
+        all.insert(tool.into(), props(keys));
+    }
     assert_eq!(
         DriverCapabilities::negotiate("0.79.1-goat.9", &all),
         DriverCapabilities::default()
     );
-    let full = DriverCapabilities::negotiate("0.88.0-goat.1", &all);
-    assert!(
-        full.locked_input
-            && full.drag_path
-            && full.display_monitors
-            && full.smart_punctuation
-            && full.text_styles
+    assert_eq!(
+        flags(DriverCapabilities::negotiate("0.88.0-goat.1", &all)),
+        (true, true, true, true, true)
     );
 
     let mut partial = base.clone();
@@ -807,13 +811,9 @@ fn post_087_additive_capabilities_negotiate_fail_closed_and_independently() {
     alt.insert("drag_path".into(), props(&["path"]));
     alt.insert("get_desktop_state".into(), props(&["include_monitors"]));
     alt.insert("get_text_styles".into(), props(&["pid", "window_id"]));
-    let alt_caps = DriverCapabilities::negotiate("0.88.0-goat.1", &alt);
-    assert!(
-        alt_caps.drag_path
-            && alt_caps.text_styles
-            && !alt_caps.display_monitors
-            && !alt_caps.locked_input
-            && !alt_caps.smart_punctuation
+    assert_eq!(
+        flags(DriverCapabilities::negotiate("0.88.0-goat.1", &alt)),
+        (false, true, false, false, true)
     );
     alt.insert("list_windows".into(), props(&["monitor_id"]));
     assert!(DriverCapabilities::negotiate("0.88.0-goat.1", &alt).display_monitors);
@@ -821,59 +821,37 @@ fn post_087_additive_capabilities_negotiate_fail_closed_and_independently() {
 
 #[tokio::test]
 async fn live_probe_negotiates_dynamic_tool_set_and_post_087_capabilities() {
-    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
-    let task = tokio::spawn(async move {
-        let (read_half, mut write_half) = tokio::io::split(server_io);
-        let mut lines = tokio::io::BufReader::new(read_half).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            let Ok(msg) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
-            if method.starts_with("notifications/") {
-                continue;
-            }
-            let result = match method {
-                "initialize" => {
-                    json!({"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}, "serverInfo": {"name": "cua-driver", "version": "0.88.0-goat.1"}})
-                }
-                "tools/list" => json!({"tools": [
-                    {"name": "move_cursor", "inputSchema": {"type": "object", "properties": {"x": {"type": "number"}}}},
-                    {"name": "set_agent_cursor_enabled", "inputSchema": {"type": "object", "properties": {"enabled": {"type": "boolean"}}}},
-                    {"name": "set_agent_cursor_badge", "inputSchema": {"type": "object", "properties": {"show_session_label": {"type": "boolean"}}}},
-                    {"name": "drag", "inputSchema": {"type": "object", "properties": {"waypoints": {"type": "array"}}}},
-                    {"name": "type_text", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}, "smart_punctuation": {"type": "boolean"}}}},
-                    {"name": "list_monitors", "inputSchema": {"type": "object", "properties": {}}}
-                ]}),
-                _ => json!({}),
-            };
-            let mut out = serde_json::to_string(&json!({"jsonrpc": "2.0", "id": msg.get("id").cloned().unwrap_or(Value::Null), "result": result})).unwrap();
-            out.push('\n');
-            if write_half.write_all(out.as_bytes()).await.is_err() {
-                break;
-            }
-            let _ = write_half.flush().await;
-        }
-    });
-    let client = ().serve(client_io).await.expect("connect test MCP");
-    let driver = CuaDriver::from_test_mcp_service(
-        client,
-        "0.88.0-goat.1".into(),
+    let extra = vec![
+        json!({"name": "move_cursor", "inputSchema": {"type": "object", "properties": {"x": {"type": "number"}}}}),
+        json!({"name": "set_agent_cursor_enabled", "inputSchema": {"type": "object", "properties": {"enabled": {"type": "boolean"}}}}),
+        json!({"name": "set_agent_cursor_badge", "inputSchema": {"type": "object", "properties": {"show_session_label": {"type": "boolean"}}}}),
+        json!({"name": "drag", "inputSchema": {"type": "object", "properties": {"waypoints": {"type": "array"}}}}),
+        json!({"name": "type_text", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}, "smart_punctuation": {"type": "boolean"}}}}),
+        json!({"name": "list_monitors", "inputSchema": {"type": "object", "properties": {}}}),
+    ];
+    let (driver, _, task) = make_v0792_test_driver(
+        "0.88.0-goat.1",
         capability_manifest(&[], None),
-    );
+        false,
+        extra,
+    )
+    .await;
     assert_eq!(driver.tool_set(), super::manifest::ToolSet::Merged);
     assert_eq!(
         driver.probe_tool_set().await,
         super::manifest::ToolSet::Split
     );
     assert_eq!(driver.tool_set(), super::manifest::ToolSet::Split);
-    let caps = driver.probe_capabilities().await;
-    assert!(
-        caps.drag_path
-            && caps.smart_punctuation
-            && caps.display_monitors
-            && !caps.locked_input
-            && !caps.text_styles
+    let c = driver.probe_capabilities().await;
+    assert_eq!(
+        (
+            c.locked_input,
+            c.drag_path,
+            c.display_monitors,
+            c.smart_punctuation,
+            c.text_styles
+        ),
+        (false, true, true, true, false)
     );
     task.abort();
 }
