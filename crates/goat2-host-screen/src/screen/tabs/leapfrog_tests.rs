@@ -14,7 +14,7 @@ fn evaluate_expressions(seen: &[Value]) -> Vec<&str> {
 async fn text_label_placeholder_and_test_id_locators_resolve_through_the_read_only_chain() {
     let (s, recorded) = tab_session(|req| match req {
         ScreenTabRequest::Evaluate { .. } => Some(ok(Some(
-            json!({"result": {"status": "ok", "selector": "html > :nth-child(2) > :nth-child(1)", "count": 1, "text": "Save"}}),
+            json!({"result": {"status": "ok", "selector": "html > :nth-child(2) > :nth-child(1)", "count": 1, "text": ["Save", "\n"]}}),
         ))),
         other => desktop(other),
     });
@@ -67,7 +67,7 @@ async fn text_label_placeholder_and_test_id_locators_resolve_through_the_read_on
 async fn nth_first_last_and_filter_chains_pass_the_evaluate_guard() {
     let (s, recorded) = tab_session(|req| match req {
         ScreenTabRequest::Evaluate { .. } => Some(ok(Some(
-            json!({"result": {"status": "ok", "selector": "html > :nth-child(2)", "count": 2, "text": "Row"}}),
+            json!({"result": {"status": "ok", "selector": "html > :nth-child(2)", "count": 2, "text": ["Row", "\n"]}}),
         ))),
         other => desktop(other),
     });
@@ -679,7 +679,7 @@ async fn b5_get_by_role_regex_state_filters_nfc_and_eval_guard_pass() {
             Some(ok(Some(json!({"pressed": true}))))
         }
         ScreenTabRequest::Evaluate { .. } => Some(ok(Some(json!({
-            "result": {"status": "ok", "count": 1, "text": "Hidden Match", "selector": "html > :nth-child(2)"}
+            "result": {"status": "ok", "count": 1, "text": ["Hidden Match", "\n"], "selector": "html > :nth-child(2)"}
         })))),
         other => desktop(other),
     });

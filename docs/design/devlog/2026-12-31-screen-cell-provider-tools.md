@@ -142,6 +142,21 @@ Reading rows (eighth pull request):
   show its part. A masked evaluate of the whole row hides it, one of that element shows it too.
 - Links and labels are masked alone, as in any evaluate call. Frames and shadow roots are not read.
 
+Text of a locator (ninth pull request):
+
+- `text()` of a locator and the names in a `target_ambiguous` answer had the same fault as the first versions of extract. The page script
+  cleaned the text up before the host masked it. A Cookie header in the middle of a text and a known secret with two spaces were shown.
+- The script now sends the text as the page has it and once more on one line. The cell goes through both in order. What is hidden in
+  either stays hidden, and the words on the same line can go with it.
+- A first version sent every text twice. The host refuses a reply over 64 KB, so long pages could not be read any more. A text that
+  does not fit twice is now sent once, as the page has it. A token on the line after the word Bearer then shows, as in an evaluate call.
+  A text that does not fit even once goes without its indentation. Known limit: a known secret of several indented lines is not found
+  in such a text.
+- A name put together from several elements keeps a line break between them, or a Cookie header in the second one would show.
+- Desktop reads an answer together with the one before it. After a text that ended in `token=` it masked the names in the next answer, and
+  the locator found nothing. Each text now ends with a line break. An answer that is masked all the same is an error.
+- The random test found 189 texts in 1,000 pages before that a masked evaluate of the same element hides, and none in 12,000 after.
+
 ## Verification Proofs
 The pull request lists the commands and results for its final head. Pi 1.12.0 loaded the two files in RPC mode, and refused
 the extension when the second file was missing.
