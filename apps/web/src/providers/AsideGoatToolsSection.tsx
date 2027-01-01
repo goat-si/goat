@@ -6,7 +6,7 @@ import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { confirmDialog } from "../surfaces.ts";
 import { uiTimeLocale } from "../timestampFormat.ts";
 import { MONO_VALUE, useAsideMachineId } from "./AsideDiagnosticsPanel.tsx";
-import { cancelAsideGoatTools, connectAsideGoatTools, copyAsideKey, revokeAsideKey, showAside, useAsideGoatTools } from "./asideDiagnosticsStore.ts";
+import { cancelAsideGoatTools, connectAsideGoatTools, copyAsideKey, revokeAsideKey, showAside, useAsideGoatTools, waitingAsideKey } from "./asideDiagnosticsStore.ts";
 import { Button, ErrorLine, INK, MUTED, Row, Section, text } from "./ui.tsx";
 
 // Another machine may run a newer GOAT and answer with a state this one does not know.
@@ -42,20 +42,25 @@ function CopyRow({ label, shown, copy }: { readonly label: string; readonly show
 export function AsideGoatToolsSection({ instanceId, config }: { readonly instanceId: string; readonly config: readonly string[] }) {
   const tr = useWebT();
   const machineId = useAsideMachineId();
-  const { state, address, canShow, made, step, key } = useAsideGoatTools(instanceId, machineId, [...config].sort().join(","));
-  const problem = state ? PROBLEMS[state] : undefined;
-  if (!problem && !made && step !== "done" && step !== "used") return null;
+  const tools = useAsideGoatTools(instanceId, machineId, [...config].sort().join(","));
+  const { state, address, canShow, account, made, step, key } = tools;
+  const waiting = waitingAsideKey(tools);
+  const needsKey = state !== null && NEEDS_KEY.includes(state);
+  const problem = state && !(waiting && needsKey) ? PROBLEMS[state] : undefined;
+  if (!problem && !made && !waiting && step !== "done" && step !== "used") return null;
   const say = (words: string) => <span role="status" style={text(13, INK)}>{words}</span>;
   const hasEntry = state !== null && HAS_ENTRY.includes(state);
   const name = state === "other_goat" ? "goat-2" : "goat";
   return (
     <Section title={tr("providers.aside.goatTools")}>
       {step === "done" ? say(tr("providers.aside.goatTools.done")) : problem ? say(tr(problem, { address: address ?? "" })) : null}
+      {waiting ? say(tr("providers.aside.goatTools.keyWaiting", { time: waiting.endsAt.toLocaleTimeString(uiTimeLocale(), { timeStyle: "short" }) })) : null}
       {step === "closed" || step === "failed" || step === "used" ? say(tr(`providers.aside.goatTools.${step}`)) : null}
       {state === "key_used" ? <AsideKeyRows instanceId={instanceId} config={config} /> : null}
       {made ? (
         <>
           <span style={text(13, INK)}>{tr(hasEntry ? "providers.aside.goatTools.stepsEdit" : "providers.aside.goatTools.steps", ASIDE)}</span>
+          {account ? <span style={text(13, INK)}>{tr("providers.aside.goatTools.inAccount", { account })}</span> : null}
           {hasEntry ? null : (
             <>
               <CopyRow label={ASIDE.name} shown={name} copy={() => writeClipboardText(name)} />
@@ -70,12 +75,12 @@ export function AsideGoatToolsSection({ instanceId, config }: { readonly instanc
             <a href={HELP} target="_blank" rel="noreferrer" style={text(12, MUTED)}>{tr("providers.aside.goatTools.help")}</a>
           </div>
         </>
-      ) : state && NEEDS_KEY.includes(state) && step !== "done" ? (
+      ) : needsKey && step !== "done" ? (
         machineId ? (
           <span style={text(12, MUTED)}>{tr("providers.aside.goatTools.elsewhere")}</span>
         ) : (
           <div style={{ display: "flex" }}>
-            <Button primary disabled={step === "making"} onClick={() => void connectAsideGoatTools(key)}>{tr(hasEntry ? "providers.aside.goatTools.newKey" : "providers.aside.goatTools.connect")}</Button>
+            <Button primary={!waiting} disabled={step === "making"} onClick={() => void connectAsideGoatTools(key)}>{tr(hasEntry || waiting ? "providers.aside.goatTools.newKey" : "providers.aside.goatTools.connect")}</Button>
           </div>
         )
       ) : null}
@@ -83,7 +88,7 @@ export function AsideGoatToolsSection({ instanceId, config }: { readonly instanc
   );
 }
 
-/** The keys Aside has for this GOAT, in Details. */
+/** The keys Aside has for this GOAT, in Details. One of another account is here when no other provider has that account. */
 export function AsideKeyRows({ instanceId, config }: { readonly instanceId: string; readonly config: readonly string[] }) {
   const tr = useWebT();
   const { keys, key } = useAsideGoatTools(instanceId, useAsideMachineId(), [...config].sort().join(","));
@@ -95,8 +100,8 @@ export function AsideKeyRows({ instanceId, config }: { readonly instanceId: stri
   };
   return (
     <>
-      {keys.map(({ id, createdAt, expiresAt, lastUsedAt }) => (
-        <Row key={id} label={tr("providers.aside.goatTools.key")} actions={<Button danger onClick={() => void revoke(id)}>{tr("providers.aside.folderGrants.revoke")}</Button>}>
+      {keys.map(({ id, account, isOwn, createdAt, expiresAt, lastUsedAt }) => (
+        <Row key={id} label={isOwn ? tr("providers.aside.goatTools.key") : tr(account ? "providers.aside.goatTools.keyOther" : "providers.aside.goatTools.keyNoAccount", { account: account ?? "" })} actions={<Button danger onClick={() => void revoke(id)}>{tr("providers.aside.folderGrants.revoke")}</Button>}>
           <span style={text(12, MUTED)}>
             {tr(lastUsedAt ? "providers.aside.goatTools.keyUsed" : "providers.aside.goatTools.keyUnused", { made: day(createdAt), used: day(lastUsedAt), ends: day(expiresAt) })}
           </span>

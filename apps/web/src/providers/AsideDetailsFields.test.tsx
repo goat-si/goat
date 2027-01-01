@@ -428,7 +428,8 @@ describe("Aside diagnostics & folder grants panel", () => {
   });
 
   it("shows token guidance without an apiToken, and connects GOAT's tools without showing the key", async () => {
-    const goatTools = { state: "missing", id: "k1", key: "goat_mcp_secret", address: "http://127.0.0.1:4242/mcp", canShow: true, used: true, keys: [{ id: "k1", createdAt: AT, expiresAt: AT, lastUsedAt: null }] };
+    const goatTools = { state: "missing", id: "k1", key: "goat_mcp_secret", address: "http://127.0.0.1:4242/mcp", canShow: true, used: true, account: "Team (u0)", keys: [] as object[] };
+    const key = { id: "k1", account: "u0", isOwn: true, createdAt: AT, expiresAt: AT, lastUsedAt: null as string | null };
     const fetchSpy = serveAside(
       () => report({ grantsAvailable: false }, { hasApiToken: false, onThisMachine: true, preferredTransport: "cli_fallback" }),
       goatTools,
@@ -438,12 +439,17 @@ describe("Aside diagnostics & folder grants panel", () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
 
     const config: string[] = [];
-    const { container } = view.mount(
+    const page = (
       <>
         <AsideGoatToolsSection instanceId="aside-cli-only" config={config} />
         {details(vi.fn().mockResolvedValue(undefined), asideEntry({ instanceId: "aside-cli-only", config }))}
-      </>,
+      </>
     );
+    let { container } = view.mount(page);
+    const tick = async () => {
+      await act(async () => vi.advanceTimersByTime(3_000));
+      await act(async () => window.dispatchEvent(new Event("focus")));
+    };
     await act(async () => {});
     const section = () => container.querySelector('section[aria-label="GOAT tools in Aside"]');
     const press = async (label: string) => {
@@ -457,12 +463,36 @@ describe("Aside diagnostics & folder grants panel", () => {
     expect(container.textContent).not.toContain(goatTools.key);
     await press("Copy: HTTP headers");
     expect(clipboard.text).toBe("Authorization=Bearer goat_mcp_secret");
+    expect(section()?.textContent).toContain("Do this in the Aside account Team (u0).");
+    // Who leaves the page and comes back is told of the key before a new one is offered.
+    view.cleanup();
+    goatTools.keys = [key];
+    ({ container } = view.mount(page));
+    await act(async () => {});
+    expect(section()?.textContent).toMatch(/A key is waiting for Aside to use it\. It ends at .*Make a new key$/);
+    await press("Make a new key");
+    // The form closes once Aside used the key, also when no entry is found.
+    goatTools.state = "key_used";
+    goatTools.keys = [{ ...key, lastUsedAt: AT }];
+    await tick();
+    expect(section()?.querySelector("code")).toBeNull();
+    expect([clipboard.text, section()?.textContent]).toEqual(["", expect.stringContaining("may be in another Aside account")]);
+    goatTools.state = "missing";
+    await press("Revoke");
+    confirmDialogMock.mockResolvedValueOnce(true);
+    await press("Revoke");
+    await press("Connect GOAT tools");
+    // A key for another account has no place here.
+    goatTools.account = "Home (u1)";
+    await tick();
+    expect(section()?.querySelector("code")).toBeNull();
+    await press("Connect GOAT tools");
     goatTools.state = "key_used";
     await press("Cancel");
     expect(section()?.textContent).toContain("Aside already uses this key");
     expect(section()?.querySelector("code")).toBeNull();
     // It does not say that there is no entry, and offers a new connection only once the key is gone.
-    expect(section()?.textContent).toContain("Aside has used its key for this GOAT.");
+    expect(section()?.textContent).toContain("Aside has used this account's key for this GOAT.");
     expect(section()?.textContent).not.toMatch(/no entry|Connect GOAT tools/);
     goatTools.state = "missing";
     confirmDialogMock.mockResolvedValueOnce(true);
@@ -474,9 +504,14 @@ describe("Aside diagnostics & folder grants panel", () => {
     await act(async () => vi.advanceTimersByTime(3_000));
     expect(section()?.textContent).toContain("Put the line below in place of the old one");
     expect(section()?.querySelectorAll("code")).toHaveLength(1);
+    // Revoked in Details, the key is gone from the form and the clipboard.
+    await press("Copy: HTTP headers");
+    confirmDialogMock.mockResolvedValueOnce(true);
+    await act(async () => [...container.querySelectorAll("button")].find((button) => button.textContent === "Revoke")?.click());
+    expect([clipboard.text, section()?.querySelector("code")]).toEqual(["", null]);
+    await press("Make a new key");
     goatTools.state = "connected";
-    await act(async () => vi.advanceTimersByTime(3_000));
-    await act(async () => window.dispatchEvent(new Event("focus")));
+    await tick();
     expect(section()?.textContent).toContain("Connected. The tools are there from your next message.");
     expect(clipboard.text).toBe("");
     vi.useRealTimers();
