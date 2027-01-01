@@ -395,96 +395,156 @@ fn mark_used_sets_timestamp_and_throttles_within_interval() {
 
 #[test]
 fn mode_and_scope_validation_rules() {
-    use ClientTokenMode::{ApprovalRequired, Auto, FullAccess, ReadOnly};
-    const READ: &str = SCOPE_ORCHESTRATION_READ;
-    const OPERATE: &str = SCOPE_ORCHESTRATION_OPERATE;
-    const APPROVE: &str = SCOPE_ORCHESTRATION_APPROVE;
-    let resolve = |mode, scopes: &[&str]| {
-        let scopes: Vec<_> = scopes.iter().map(|scope| (*scope).to_owned()).collect();
-        resolve_mode_and_scopes(mode, Some(&scopes))
-    };
+    // Default mode & scopes.
     let (mode, scopes) = resolve_mode_and_scopes(None, None).unwrap();
+    assert_eq!(mode, ClientTokenMode::ApprovalRequired);
     assert_eq!(
-        (mode, scopes),
-        (ApprovalRequired, vec![READ.to_owned(), OPERATE.to_owned()])
+        scopes,
+        vec![
+            SCOPE_ORCHESTRATION_READ.to_owned(),
+            SCOPE_ORCHESTRATION_OPERATE.to_owned(),
+        ]
     );
 
     // FullAccess defaults to all 18 AUTH_STANDARD_CLIENT_SCOPES.
-    let (mode, scopes) = resolve_mode_and_scopes(Some(FullAccess), None).unwrap();
-    assert_eq!((mode, scopes.len()), (FullAccess, 18));
+    let (mode, scopes) = resolve_mode_and_scopes(Some(ClientTokenMode::FullAccess), None).unwrap();
+    assert_eq!(mode, ClientTokenMode::FullAccess);
+    assert_eq!(scopes.len(), 18);
     assert_eq!(scopes.len(), AUTH_STANDARD_CLIENT_SCOPES.len());
-    assert!(!scopes.iter().any(|s| s == APPROVE));
+    assert!(!scopes.iter().any(|s| s == SCOPE_ORCHESTRATION_APPROVE));
 
-    // Without a mode, orchestration:operate decides whether it is read-only.
-    for (mode, asked, expected_mode, expected) in [
-        (
-            None,
-            &[OPERATE, APPROVE, OPERATE][..],
-            ApprovalRequired,
-            &[OPERATE, APPROVE][..],
-        ),
-        (
-            Some(ReadOnly),
-            &[READ, SCOPE_DIAGNOSTICS_READ],
-            ReadOnly,
-            &[READ, SCOPE_DIAGNOSTICS_READ],
-        ),
-        (None, &[READ], ReadOnly, &[READ]),
-    ] {
-        let (mode, scopes) = resolve(mode, asked).unwrap();
-        assert_eq!(mode, expected_mode);
-        assert_eq!(scopes, expected);
-    }
-
-    // The exact v1 message.
-    let err = resolve(None, &[READ, APPROVE]).unwrap_err().to_string();
+    // orchestration:approve without orchestration:operate is rejected with exact v1 message.
+    let err = resolve_mode_and_scopes(
+        None,
+        Some(&[
+            SCOPE_ORCHESTRATION_READ.to_owned(),
+            SCOPE_ORCHESTRATION_APPROVE.to_owned(),
+        ]),
+    )
+    .unwrap_err();
     assert!(
-        err.contains("orchestration:approve needs orchestration:operate."),
+        err.to_string()
+            .contains("orchestration:approve needs orchestration:operate."),
         "unexpected error: {err}"
     );
-    // Write scopes with ReadOnly, and another mode without orchestration:operate.
-    for (mode, scopes) in [
-        (ReadOnly, &[READ, SCOPE_FILESYSTEM_WRITE][..]),
-        (Auto, &[READ]),
-    ] {
-        assert!(matches!(
-            resolve(Some(mode), scopes),
-            Err(ClientTokenError::InvalidMode(_))
-        ));
-    }
-    assert!(matches!(
-        resolve(None, &["admin:root"]),
-        Err(ClientTokenError::InvalidScope(_))
-    ));
+
+    // orchestration:approve WITH orchestration:operate succeeds.
+    let (mode, scopes) = resolve_mode_and_scopes(
+        None,
+        Some(&[
+            SCOPE_ORCHESTRATION_OPERATE.to_owned(),
+            SCOPE_ORCHESTRATION_APPROVE.to_owned(),
+            SCOPE_ORCHESTRATION_OPERATE.to_owned(),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(mode, ClientTokenMode::ApprovalRequired);
+    assert_eq!(
+        scopes,
+        vec![
+            SCOPE_ORCHESTRATION_OPERATE.to_owned(),
+            SCOPE_ORCHESTRATION_APPROVE.to_owned(),
+        ]
+    );
+
+    // ReadOnly with write scopes is rejected.
+    let err = resolve_mode_and_scopes(
+        Some(ClientTokenMode::ReadOnly),
+        Some(&[
+            SCOPE_ORCHESTRATION_READ.to_owned(),
+            SCOPE_FILESYSTEM_WRITE.to_owned(),
+        ]),
+    )
+    .unwrap_err();
+    assert!(matches!(err, ClientTokenError::InvalidMode(_)));
+
+    // ReadOnly with read scopes succeeds.
+    let (mode, scopes) = resolve_mode_and_scopes(
+        Some(ClientTokenMode::ReadOnly),
+        Some(&[
+            SCOPE_ORCHESTRATION_READ.to_owned(),
+            SCOPE_DIAGNOSTICS_READ.to_owned(),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(mode, ClientTokenMode::ReadOnly);
+    assert_eq!(
+        scopes,
+        vec![
+            SCOPE_ORCHESTRATION_READ.to_owned(),
+            SCOPE_DIAGNOSTICS_READ.to_owned(),
+        ]
+    );
+
+    // Explicit scopes without mode and without orchestration:operate resolve to ReadOnly.
+    let (mode, scopes) =
+        resolve_mode_and_scopes(None, Some(&[SCOPE_ORCHESTRATION_READ.to_owned()])).unwrap();
+    assert_eq!(mode, ClientTokenMode::ReadOnly);
+    assert_eq!(scopes, vec![SCOPE_ORCHESTRATION_READ.to_owned()]);
+
+    // Non-read-only explicit mode without orchestration:operate is rejected.
+    let err = resolve_mode_and_scopes(
+        Some(ClientTokenMode::Auto),
+        Some(&[SCOPE_ORCHESTRATION_READ.to_owned()]),
+    )
+    .unwrap_err();
+    assert!(matches!(err, ClientTokenError::InvalidMode(_)));
+
+    // Unknown scope is rejected.
+    let err = resolve_mode_and_scopes(None, Some(&["admin:root".to_owned()])).unwrap_err();
+    assert!(matches!(err, ClientTokenError::InvalidScope(_)));
 }
 
 #[test]
 fn label_and_ttl_validation() {
-    let (_dir, store) = open();
-    let long = "a".repeat(MAX_LABEL_CHARS + 1);
-    let huge = Some(MAX_CLIENT_TOKEN_TTL_SECS + 1);
-    let refused = |label: &str, ttl_secs| {
-        let label = label.to_owned();
-        let request = CreateClientTokenRequest {
-            label,
+    let dir = tempfile::tempdir().unwrap();
+    let store = ClientTokenStore::new(dir.path());
+
+    assert!(matches!(
+        store.create(CreateClientTokenRequest {
+            label: "   ".to_owned(),
             mode: None,
             scopes: None,
-            ttl_secs,
-        };
-        store.create(request).unwrap_err()
-    };
-    for label in ["   ", &long, "line1\nline2"] {
-        assert!(matches!(
-            refused(label, None),
-            ClientTokenError::InvalidLabel(_)
-        ));
-    }
-    for ttl_secs in [Some(0), huge] {
-        assert!(matches!(
-            refused("TTL", ttl_secs),
-            ClientTokenError::InvalidTtl(_)
-        ));
-    }
+            ttl_secs: None,
+        }),
+        Err(ClientTokenError::InvalidLabel(_))
+    ));
+    assert!(matches!(
+        store.create(CreateClientTokenRequest {
+            label: "a".repeat(MAX_LABEL_CHARS + 1),
+            mode: None,
+            scopes: None,
+            ttl_secs: None,
+        }),
+        Err(ClientTokenError::InvalidLabel(_))
+    ));
+    assert!(matches!(
+        store.create(CreateClientTokenRequest {
+            label: "line1\nline2".to_owned(),
+            mode: None,
+            scopes: None,
+            ttl_secs: None,
+        }),
+        Err(ClientTokenError::InvalidLabel(_))
+    ));
+    assert!(matches!(
+        store.create(CreateClientTokenRequest {
+            label: "Zero TTL".to_owned(),
+            mode: None,
+            scopes: None,
+            ttl_secs: Some(0),
+        }),
+        Err(ClientTokenError::InvalidTtl(_))
+    ));
+    assert!(matches!(
+        store.create(CreateClientTokenRequest {
+            label: "Huge TTL".to_owned(),
+            mode: None,
+            scopes: None,
+            ttl_secs: Some(MAX_CLIENT_TOKEN_TTL_SECS + 1),
+        }),
+        Err(ClientTokenError::InvalidTtl(_))
+    ));
 }
 
 #[tokio::test]

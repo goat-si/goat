@@ -5,6 +5,7 @@ use std::path::Path;
 use axum::extract::Path as AxumPath;
 use axum::http::Request;
 use goat2_contracts::{BotProfile, MachineRef};
+#[cfg(unix)]
 use goat2_host_kit::auth::CreateClientTokenRequest;
 #[cfg(unix)]
 use tokio::net::TcpListener;
