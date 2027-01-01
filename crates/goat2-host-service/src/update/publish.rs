@@ -174,7 +174,7 @@ fn rename_noreplace_nfs_fallback(from: &Path, to: &Path) -> io::Result<()> {
             Err(e) => return Err(e),
         }
         return fs::rename(from, to).map_err(|e| {
-            if e.raw_os_error() == Some(libc::ENOTEMPTY) {
+            if matches!(e.raw_os_error(), Some(libc::ENOTEMPTY | libc::ENOTDIR)) {
                 io::Error::new(io::ErrorKind::AlreadyExists, e)
             } else {
                 e
@@ -497,7 +497,14 @@ mod tests {
     #[test]
     fn rename_noreplace_falls_back_on_nfs_unsupported_errnos_and_rejects_existing_dst() {
         let dir = tempfile::tempdir().unwrap();
-        for errno in [libc::ENOSYS, libc::EINVAL, libc::EOPNOTSUPP] {
+        let errnos: &[i32] = &[
+            libc::ENOSYS,
+            libc::EINVAL,
+            libc::EOPNOTSUPP,
+            #[cfg(target_os = "macos")]
+            libc::ENOTSUP,
+        ];
+        for &errno in errnos {
             let src = dir.path().join(format!("src-file-{errno}"));
             let dst = dir.path().join(format!("dst-file-{errno}"));
             fs::write(&src, format!("payload-{errno}")).unwrap();

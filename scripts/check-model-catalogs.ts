@@ -19,6 +19,13 @@ export const ALLOWED_SPEED_TIER_MODES: ReadonlySet<string> = new Set([
 const EXPERIMENTAL_MARKERS: ReadonlySet<string> = new Set([
   "experimental", "exp", "preview", "alpha", "beta", "canary", "nightly", "unstable", "internal", "rc",
 ]);
+const MANIFEST_TO_CATALOG_PROVIDERS: Readonly<Record<string, readonly string[]>> = {
+  claudeagent: ["anthropic", "claude", "claudeagent"], claudecloud: ["anthropic", "claude", "claudecloud"],
+  codex: ["openai", "codex"], codexcloud: ["openai", "codex"],
+  gemini: ["google", "gemini"], antigravity: ["google", "antigravity"], grok: ["xai", "grok"],
+};
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)$/;
+const HTTP_DATE_RE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
 
 export type ModelStability = "ga" | "experimental";
 export type CheckSeverity = "error" | "warning";
@@ -54,14 +61,20 @@ export interface VerifyReport {
   readonly findings: readonly CatalogFinding[];
 }
 
-const fail = (code: FindingCode, where: string, message: string, severity: CheckSeverity = "error"): CatalogFinding => ({
-  code, severity, where, message,
-});
+const fail = (code: FindingCode, where: string, message: string, severity: CheckSeverity = "error"): CatalogFinding => ({ code, severity, where, message });
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const trimmedString = (v: unknown): string | undefined => (typeof v === "string" && v.trim().length > 0 ? v.trim() : undefined);
 const readAliases = (raw: unknown): string[] => (Array.isArray(raw) ? raw.map(trimmedString).filter((v): v is string => v !== undefined) : []);
+const providerSlugKey = (provider: string, canonicalSlug: string): string => `${provider.toLowerCase()}\0${canonicalSlug}`;
 
 export const canonicalizeSlug = (slug: string): string => slug.trim().replace(/\[[^\]]*\]$/, "").trim().toLowerCase();
+
+export function parseStrictTimestampMs(raw: string): number | null {
+  const text = raw.trim();
+  if (!ISO_DATE_RE.test(text) && !HTTP_DATE_RE.test(text)) return null;
+  const ms = Date.parse(text);
+  return Number.isFinite(ms) ? ms : null;
+}
 
 export function parseStrictSemver(raw: string): Semver | null {
   const m = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(raw.trim());
@@ -70,12 +83,14 @@ export function parseStrictSemver(raw: string): Semver | null {
   return Number.isSafeInteger(major) && Number.isSafeInteger(minor) && Number.isSafeInteger(patch) ? { major, minor, patch } : null;
 }
 
+function hasExperimentalToken(raw: string): boolean {
+  const tokens = raw.toLowerCase().split(/[-_./:@\s]+/).filter((t) => t.length > 0);
+  return tokens.some((t) => EXPERIMENTAL_MARKERS.has(t) && !ALLOWED_SPEED_TIER_MODES.has(t));
+}
+
 function extractSpeedTierModes(entry: Record<string, unknown>, profileObj?: Record<string, unknown>): string[] {
   const modes = new Set<string>();
-  const add = (raw: unknown) => {
-    const lower = trimmedString(raw)?.toLowerCase();
-    if (lower && ALLOWED_SPEED_TIER_MODES.has(lower)) modes.add(lower);
-  };
+  const add = (raw: unknown) => { const lower = trimmedString(raw)?.toLowerCase(); if (lower && ALLOWED_SPEED_TIER_MODES.has(lower)) modes.add(lower); };
   const collect = (raw: unknown) => {
     if (!Array.isArray(raw)) return;
     for (const item of raw) add(typeof item === "string" ? item : isRecord(item) ? (item.id ?? item.name) : undefined);
@@ -106,12 +121,10 @@ export function classifyModelStability(
   const speedTierModes = extractSpeedTierModes(entry, profileObj);
   if (entry.experimental === true) return { stability: "experimental", speedTierModes };
   for (const field of [entry.status, entry.stage, entry.releaseChannel, entry.channel]) {
-    const val = trimmedString(field)?.toLowerCase();
-    if (val && EXPERIMENTAL_MARKERS.has(val)) return { stability: "experimental", speedTierModes };
+    const val = trimmedString(field);
+    if (val && hasExperimentalToken(val)) return { stability: "experimental", speedTierModes };
   }
-  const tokens = canonicalizeSlug(slug).split(/[-_./:@\s]+/).filter((t) => t.length > 0);
-  const isExp = tokens.some((t) => EXPERIMENTAL_MARKERS.has(t) && !ALLOWED_SPEED_TIER_MODES.has(t));
-  return { stability: isExp ? "experimental" : "ga", speedTierModes };
+  return { stability: hasExperimentalToken(canonicalizeSlug(slug)) ? "experimental" : "ga", speedTierModes };
 }
 
 function readMinVersion(entry: Record<string, unknown>): string | undefined {
@@ -236,6 +249,10 @@ export function parseCatalogFeed(
   return { feed: { source, fetchedAt, expiresAt, models, baselineReleaseCount }, findings };
 }
 
+export function uniqueReleaseCount(models: readonly NormalizedModelEntry[]): number {
+  return new Set(models.map((m) => providerSlugKey(m.provider, m.canonicalSlug))).size;
+}
+
 export function checkFeedFreshness(
   feed: CatalogFeed,
   nowMs: number,
@@ -243,17 +260,20 @@ export function checkFeedFreshness(
   maxClockSkewMs = DEFAULT_MAX_CLOCK_SKEW_MS,
 ): CatalogFinding[] {
   const findings: CatalogFinding[] = [];
+  if (!Number.isFinite(maxFeedAgeMs) || maxFeedAgeMs <= 0) {
+    return [fail("invalid_feed_timestamp", feed.source, `Invalid maxFeedAgeMs (${maxFeedAgeMs}).`)];
+  }
   if (!feed.fetchedAt && !feed.expiresAt) {
     return [fail("missing_feed_timestamp", feed.source, "Feed has neither fetchedAt/updatedAt nor expiresAt timestamp (fail-closed).")];
   }
   if (feed.expiresAt) {
-    const expiresMs = Date.parse(feed.expiresAt);
-    if (!Number.isFinite(expiresMs)) findings.push(fail("invalid_feed_timestamp", feed.source, `Unparseable expiresAt timestamp "${feed.expiresAt}".`));
+    const expiresMs = parseStrictTimestampMs(feed.expiresAt);
+    if (expiresMs === null) findings.push(fail("invalid_feed_timestamp", feed.source, `Unparseable expiresAt timestamp "${feed.expiresAt}".`));
     else if (nowMs > expiresMs) findings.push(fail("expired_feed", feed.source, `Feed expired at ${feed.expiresAt}.`));
   }
   if (feed.fetchedAt) {
-    const fetchedMs = Date.parse(feed.fetchedAt);
-    if (!Number.isFinite(fetchedMs)) findings.push(fail("invalid_feed_timestamp", feed.source, `Unparseable fetchedAt timestamp "${feed.fetchedAt}".`));
+    const fetchedMs = parseStrictTimestampMs(feed.fetchedAt);
+    if (fetchedMs === null) findings.push(fail("invalid_feed_timestamp", feed.source, `Unparseable fetchedAt timestamp "${feed.fetchedAt}".`));
     else if (fetchedMs - nowMs > maxClockSkewMs) findings.push(fail("invalid_feed_timestamp", feed.source, `Feed timestamp ${feed.fetchedAt} is ahead of current time beyond skew tolerance.`));
     else if (nowMs - fetchedMs > maxFeedAgeMs) findings.push(fail("expired_feed", feed.source, `Feed timestamp ${feed.fetchedAt} exceeds max age of ${Math.round(maxFeedAgeMs / 3_600_000)}h.`));
   }
@@ -270,7 +290,6 @@ function entriesContradict(a: NormalizedModelEntry, b: NormalizedModelEntry): st
   if (a.contextWindowTokens !== undefined && b.contextWindowTokens !== undefined && a.contextWindowTokens !== b.contextWindowTokens) {
     diffs.push(`contextWindowTokens (${a.contextWindowTokens} vs ${b.contextWindowTokens})`);
   }
-  if (a.provider !== b.provider) diffs.push(`provider (${a.provider} vs ${b.provider})`);
   return diffs;
 }
 
@@ -279,19 +298,20 @@ export function checkDuplicateSlugs(models: readonly NormalizedModelEntry[], whe
   const seen = new Map<string, NormalizedModelEntry>();
   const aliasOwner = new Map<string, string>();
   for (const model of models) {
-    const existing = seen.get(model.canonicalSlug);
+    const key = providerSlugKey(model.provider, model.canonicalSlug);
+    const existing = seen.get(key);
     if (existing) {
       const diffs = entriesContradict(existing, model);
-      if (diffs.length > 0) findings.push(fail("contradictory_duplicate_slug", `${where}#${model.slug}`, `Contradictory duplicate slug "${model.canonicalSlug}": ${diffs.join(", ")}.`));
+      if (diffs.length > 0) findings.push(fail("contradictory_duplicate_slug", `${where}#${model.slug}`, `Contradictory duplicate slug "${model.canonicalSlug}" (${model.provider}): ${diffs.join(", ")}.`));
       else if (strictUnique) findings.push(fail("duplicate_slug", `${where}#${model.slug}`, `Duplicate slug "${model.canonicalSlug}" in manifest.`));
     } else {
-      seen.set(model.canonicalSlug, model);
+      seen.set(key, model);
     }
     for (const alias of model.aliases) {
-      const key = canonicalizeSlug(alias);
-      const owner = aliasOwner.get(key);
+      const aliasKey = providerSlugKey(model.provider, canonicalizeSlug(alias));
+      const owner = aliasOwner.get(aliasKey);
       if (owner && owner !== model.canonicalSlug) findings.push(fail("contradictory_alias", `${where}#${model.slug}`, `Alias "${alias}" maps to both "${owner}" and "${model.canonicalSlug}".`));
-      else aliasOwner.set(key, model.canonicalSlug);
+      else aliasOwner.set(aliasKey, model.canonicalSlug);
     }
   }
   return findings;
@@ -299,22 +319,26 @@ export function checkDuplicateSlugs(models: readonly NormalizedModelEntry[], whe
 
 export function checkMinVersions(models: readonly NormalizedModelEntry[], where: string, baselineBySlug?: ReadonlyMap<string, Semver>): CatalogFinding[] {
   const findings: CatalogFinding[] = [];
-  const parsed: { readonly model: NormalizedModelEntry; readonly semver: Semver }[] = [];
+  const byProvider = new Map<string, { readonly model: NormalizedModelEntry; readonly semver: Semver }[]>();
   for (const model of models) {
     if (model.minVersion === undefined) continue;
     const semver = parseStrictSemver(model.minVersion);
     if (!semver) { findings.push(fail("invalid_min_version", `${where}#${model.slug}`, `Invalid minVersion "${model.minVersion}" (expected strict MAJOR.MINOR.PATCH).`)); continue; }
-    parsed.push({ model, semver });
+    const prov = model.provider.toLowerCase();
+    const list = byProvider.get(prov) ?? [];
+    list.push({ model, semver });
+    byProvider.set(prov, list);
     const base = baselineBySlug?.get(model.canonicalSlug);
     if (base && semver.major !== base.major) {
       findings.push(fail("min_version_major_jump", `${where}#${model.slug}`, `minVersion major jump on "${model.slug}": ${base.major}.${base.minor}.${base.patch} -> ${model.minVersion}.`));
     }
   }
-  const first = parsed[0];
-  if (first && parsed.length >= 2) {
+  for (const list of byProvider.values()) {
+    const first = list[0];
+    if (!first || list.length < 2) continue;
     let minMajor = first.semver.major;
-    for (const entry of parsed) if (entry.semver.major < minMajor) minMajor = entry.semver.major;
-    for (const entry of parsed) {
+    for (const entry of list) if (entry.semver.major < minMajor) minMajor = entry.semver.major;
+    for (const entry of list) {
       if (entry.semver.major > minMajor) {
         findings.push(fail("min_version_major_jump", `${where}#${entry.model.slug}`, `minVersion "${entry.model.minVersion}" jumps major version above baseline major ${minMajor}.`));
       }
@@ -330,6 +354,13 @@ export function checkReleaseDrop(baselineCount: number, currentCount: number, wh
     return [fail("release_drop_exceeded", where, `Release count dropped ${pct}% (${baselineCount} -> ${currentCount}, limit ${Math.round(maxDropRatio * 100)}%).`)];
   }
   return [];
+}
+
+function matchingLiveEntries(manifestProvider: string, candidates: readonly NormalizedModelEntry[]): readonly NormalizedModelEntry[] {
+  const mapped = MANIFEST_TO_CATALOG_PROVIDERS[manifestProvider.toLowerCase()];
+  if (!mapped) return candidates;
+  const preferred = candidates.filter((entry) => mapped.includes(entry.provider.toLowerCase()));
+  return preferred.length > 0 ? preferred : candidates;
 }
 
 export function verifyModelCatalog(manifests: readonly BundledManifest[], feed: CatalogFeed | null, options: VerifyOptions): VerifyReport {
@@ -348,18 +379,26 @@ export function verifyModelCatalog(manifests: readonly BundledManifest[], feed: 
     ...checkDuplicateSlugs(feed.models, feed.source, false),
     ...checkMinVersions(feed.models, feed.source, bundledMinVersions),
   );
-  const uniqueCatalog = new Map<string, NormalizedModelEntry>();
-  for (const model of feed.models) if (!uniqueCatalog.has(model.canonicalSlug)) uniqueCatalog.set(model.canonicalSlug, model);
-  findings.push(...checkReleaseDrop(options.baselineReleaseCount ?? feed.baselineReleaseCount ?? 0, uniqueCatalog.size, feed.source, options.maxReleaseDropRatio ?? MAX_RELEASE_DROP_RATIO));
+  const bySlug = new Map<string, NormalizedModelEntry[]>();
+  for (const model of feed.models) {
+    const list = bySlug.get(model.canonicalSlug) ?? [];
+    list.push(model);
+    bySlug.set(model.canonicalSlug, list);
+  }
+  const releaseCount = uniqueReleaseCount(feed.models);
+  findings.push(...checkReleaseDrop(options.baselineReleaseCount ?? feed.baselineReleaseCount ?? 0, releaseCount, feed.source, options.maxReleaseDropRatio ?? MAX_RELEASE_DROP_RATIO));
   for (const manifest of manifests) {
     for (const bundled of manifest.models) {
-      const live = uniqueCatalog.get(bundled.canonicalSlug);
-      if (live && bundled.stability === "ga" && live.stability === "experimental") {
-        findings.push(fail("stability_drift", `${manifest.sourcePath}#${bundled.slug}`, `Bundled GA model "${bundled.slug}" is marked experimental in live catalog "${feed.source}".`));
+      const candidates = bySlug.get(bundled.canonicalSlug);
+      if (!candidates || bundled.stability !== "ga") continue;
+      const scoped = matchingLiveEntries(manifest.provider, candidates);
+      const drifted = scoped.find((live) => live.stability === "experimental");
+      if (drifted) {
+        findings.push(fail("stability_drift", `${manifest.sourcePath}#${bundled.slug}`, `Bundled GA model "${bundled.slug}" is marked experimental in live catalog "${feed.source}" (${drifted.provider}).`));
       }
     }
   }
-  return { ok: findings.every((f) => f.severity !== "error"), manifestsChecked: manifests.length, catalogModelsChecked: uniqueCatalog.size, findings };
+  return { ok: findings.every((f) => f.severity !== "error"), manifestsChecked: manifests.length, catalogModelsChecked: releaseCount, findings };
 }
 
 export function discoverBundledManifestPaths(repoRoot: string): string[] {
@@ -377,16 +416,22 @@ export function discoverBundledManifestPaths(repoRoot: string): string[] {
   return results.sort();
 }
 
-export async function fetchCatalogText(
-  urlText: string,
-  timeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
-): Promise<{ readonly text: string; readonly fetchedAt?: string; readonly expiresAt?: string }> {
+function assertAllowedCatalogUrl(urlText: string): URL {
   const parsedUrl = new URL(urlText);
-  const isLoopback = parsedUrl.hostname === "127.0.0.1" || parsedUrl.hostname === "localhost" || parsedUrl.hostname === "::1";
+  const isLoopback = parsedUrl.hostname === "127.0.0.1" || parsedUrl.hostname === "localhost" || parsedUrl.hostname === "[::1]";
   if (parsedUrl.protocol !== "https:" && !(parsedUrl.protocol === "http:" && isLoopback)) {
     throw new Error(`Refusing non-HTTPS catalog URL: ${parsedUrl.origin}`);
   }
+  return parsedUrl;
+}
+
+export async function fetchCatalogText(
+  urlText: string,
+  timeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
+): Promise<{ readonly text: string; readonly fetchedAt?: string }> {
+  const parsedUrl = assertAllowedCatalogUrl(urlText);
   const response = await fetch(parsedUrl, { signal: AbortSignal.timeout(timeoutMs), headers: { accept: "application/json" } });
+  if (response.url) assertAllowedCatalogUrl(response.url);
   if (!response.ok) throw new Error(`HTTP ${response.status} fetching ${parsedUrl.origin}${parsedUrl.pathname}`);
   const contentLength = Number(response.headers.get("content-length") ?? "0");
   if (Number.isFinite(contentLength) && contentLength > MAX_CATALOG_BYTES) throw new Error(`Catalog response exceeds ${MAX_CATALOG_BYTES} bytes.`);
@@ -395,30 +440,31 @@ export async function fetchCatalogText(
   return {
     text: buffer.toString("utf8"),
     fetchedAt: response.headers.get("last-modified") ?? response.headers.get("date") ?? undefined,
-    expiresAt: response.headers.get("expires") ?? undefined,
   };
 }
 
 function parseCliArgs(argv: readonly string[]) {
   const manifests: string[] = [];
-  let catalogFile: string | undefined;
-  let catalogUrl = DEFAULT_CATALOG_URL;
-  let baselineFile: string | undefined;
-  let maxAgeHours: number | undefined;
-  let nowIso: string | undefined;
-  let manifestsOnly = false;
-  let json = false;
+  let catalogFile: string | undefined, catalogUrl = DEFAULT_CATALOG_URL, baselineFile: string | undefined;
+  let maxAgeHours: number | undefined, nowIso: string | undefined, manifestsOnly = false, json = false;
+  const take = (flag: string, next: string | undefined): string => {
+    if (!next || next.startsWith("--")) throw new Error(`Missing value for ${flag}`);
+    return next;
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const [arg, next] = [argv[i], argv[i + 1]];
-    if (arg === "--manifest" && next) { manifests.push(next); i += 1; }
-    else if (arg === "--catalog" && next) { catalogFile = next; i += 1; }
-    else if (arg === "--url" && next) { catalogUrl = next; i += 1; }
-    else if (arg === "--baseline" && next) { baselineFile = next; i += 1; }
-    else if (arg === "--max-age-hours" && next) { maxAgeHours = Number(next); i += 1; }
-    else if (arg === "--now" && next) { nowIso = next; i += 1; }
+    if (arg === "--manifest") { manifests.push(take(arg, next)); i += 1; }
+    else if (arg === "--catalog") { catalogFile = take(arg, next); i += 1; }
+    else if (arg === "--url") { catalogUrl = take(arg, next); i += 1; }
+    else if (arg === "--baseline") { baselineFile = take(arg, next); i += 1; }
+    else if (arg === "--max-age-hours") {
+      const parsed = Number(take(arg, next));
+      if (!Number.isFinite(parsed) || parsed <= 0) throw new Error(`Invalid --max-age-hours: ${next}`);
+      maxAgeHours = parsed; i += 1;
+    } else if (arg === "--now") { nowIso = take(arg, next); i += 1; }
     else if (arg === "--manifests-only") manifestsOnly = true;
     else if (arg === "--json") json = true;
-    else throw new Error(`Unknown or incomplete argument: ${arg}`);
+    else throw new Error(`Unknown argument: ${arg}`);
   }
   return { manifests, catalogFile, catalogUrl, baselineFile, maxAgeHours, nowIso, manifestsOnly, json };
 }
@@ -426,21 +472,24 @@ function parseCliArgs(argv: readonly string[]) {
 export async function runCli(argv: readonly string[], repoRoot: string): Promise<VerifyReport> {
   const opts = parseCliArgs(argv);
   const manifestPaths = opts.manifests.length > 0 ? opts.manifests : discoverBundledManifestPaths(repoRoot);
-  const findings: CatalogFinding[] = [];
-  const manifests: BundledManifest[] = [];
+  const findings: CatalogFinding[] = [], manifests: BundledManifest[] = [];
+  if (manifestPaths.length === 0) findings.push(fail("malformed_manifest", repoRoot, "No bundled provider manifests discovered."));
   for (const path of manifestPaths) {
     const label = NodePath.relative(repoRoot, path) || path;
     try {
       const parsed = parseBundledManifest(JSON.parse(NodeFS.readFileSync(path, "utf8")) as unknown, label);
       findings.push(...parsed.findings);
       if (parsed.manifest) manifests.push(parsed.manifest);
-    } catch (err) {
-      findings.push(fail("malformed_manifest", label, err instanceof Error ? err.message : String(err)));
-    }
+    } catch (err) { findings.push(fail("malformed_manifest", label, err instanceof Error ? err.message : String(err))); }
   }
-  const baselineReleaseCount = opts.baselineFile
-    ? parseCatalogFeed(NodeFS.readFileSync(opts.baselineFile, "utf8"), opts.baselineFile).feed?.models.length
-    : undefined;
+  let baselineReleaseCount: number | undefined;
+  if (opts.baselineFile) {
+    try {
+      const parsedBase = parseCatalogFeed(NodeFS.readFileSync(opts.baselineFile, "utf8"), opts.baselineFile);
+      findings.push(...parsedBase.findings);
+      if (parsedBase.feed) baselineReleaseCount = uniqueReleaseCount(parsedBase.feed.models);
+    } catch (err) { findings.push(fail("malformed_catalog", opts.baselineFile, err instanceof Error ? err.message : String(err))); }
+  }
   let feed: CatalogFeed | null = null;
   if (!opts.manifestsOnly) {
     try {
@@ -448,12 +497,10 @@ export async function runCli(argv: readonly string[], repoRoot: string): Promise
       const parsedFeed = parseCatalogFeed(loaded.text, opts.catalogFile ?? opts.catalogUrl, loaded);
       findings.push(...parsedFeed.findings);
       feed = parsedFeed.feed;
-    } catch (err) {
-      findings.push(fail("fetch_failed", opts.catalogFile ?? opts.catalogUrl, err instanceof Error ? err.message : String(err)));
-    }
+    } catch (err) { findings.push(fail("fetch_failed", opts.catalogFile ?? opts.catalogUrl, err instanceof Error ? err.message : String(err))); }
   }
-  const nowMs = opts.nowIso ? Date.parse(opts.nowIso) : Date.now();
-  if (!Number.isFinite(nowMs)) throw new Error(`Invalid --now timestamp: ${opts.nowIso}`);
+  const nowMs = opts.nowIso ? parseStrictTimestampMs(opts.nowIso) : Date.now();
+  if (nowMs === null) throw new Error(`Invalid --now timestamp: ${opts.nowIso}`);
   const maxFeedAgeMs = opts.maxAgeHours !== undefined ? opts.maxAgeHours * 3_600_000 : DEFAULT_MAX_FEED_AGE_MS;
   const report = verifyModelCatalog(manifests, feed, { nowMs, maxFeedAgeMs, baselineReleaseCount });
   const allFindings = [...findings, ...report.findings];
@@ -462,17 +509,12 @@ export async function runCli(argv: readonly string[], repoRoot: string): Promise
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const repoRoot = NodePath.resolve(fileURLToPath(new URL(".", import.meta.url)), "..");
-  runCli(process.argv.slice(2), repoRoot)
-    .then((report) => {
-      if (process.argv.includes("--json")) console.log(JSON.stringify(report, null, 2));
-      else {
-        for (const f of report.findings) console.error(`[${f.severity.toUpperCase()}] ${f.code} (${f.where}): ${f.message}`);
-        console.log(`check-model-catalogs: ${report.ok ? "ok" : "FAILED"} (${report.manifestsChecked} manifest(s), ${report.catalogModelsChecked} catalog model(s), ${report.findings.length} finding(s))`);
-      }
-      if (!report.ok) process.exitCode = 1;
-    })
-    .catch((err) => {
-      console.error(`check-model-catalogs failed: ${err instanceof Error ? err.message : String(err)}`);
-      process.exitCode = 1;
-    });
+  runCli(process.argv.slice(2), repoRoot).then((report) => {
+    if (process.argv.includes("--json")) console.log(JSON.stringify(report, null, 2));
+    else {
+      for (const f of report.findings) console.error(`[${f.severity.toUpperCase()}] ${f.code} (${f.where}): ${f.message}`);
+      console.log(`check-model-catalogs: ${report.ok ? "ok" : "FAILED"} (${report.manifestsChecked} manifest(s), ${report.catalogModelsChecked} catalog model(s), ${report.findings.length} finding(s))`);
+    }
+    if (!report.ok) process.exitCode = 1;
+  }).catch((err) => { console.error(`check-model-catalogs failed: ${err instanceof Error ? err.message : String(err)}`); process.exitCode = 1; });
 }

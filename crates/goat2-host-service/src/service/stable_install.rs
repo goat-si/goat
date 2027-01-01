@@ -627,7 +627,7 @@ fn rename_noreplace_nfs_fallback(from: &Path, to: &Path) -> io::Result<()> {
             Err(e) => return Err(e),
         }
         return fs::rename(from, to).map_err(|e| {
-            if e.raw_os_error() == Some(libc::ENOTEMPTY) {
+            if matches!(e.raw_os_error(), Some(libc::ENOTEMPTY | libc::ENOTDIR)) {
                 io::Error::new(io::ErrorKind::AlreadyExists, e)
             } else {
                 e
@@ -725,7 +725,14 @@ mod nfs_fallback_tests {
     #[test]
     fn nfs_fallback_publishes_and_preserves_already_exists_conflicts() {
         let dir = tempfile::tempdir().unwrap();
-        for errno in [libc::ENOSYS, libc::EINVAL, libc::EOPNOTSUPP] {
+        let errnos: &[i32] = &[
+            libc::ENOSYS,
+            libc::EINVAL,
+            libc::EOPNOTSUPP,
+            #[cfg(target_os = "macos")]
+            libc::ENOTSUP,
+        ];
+        for &errno in errnos {
             let src = dir.path().join(format!("staged-{errno}"));
             let dst = dir.path().join(format!("active-{errno}"));
             fs::write(&src, "bin").unwrap();

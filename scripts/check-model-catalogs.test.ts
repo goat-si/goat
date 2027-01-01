@@ -11,6 +11,7 @@ import {
   parseBundledManifest,
   parseCatalogFeed,
   parseStrictSemver,
+  parseStrictTimestampMs,
   runCli,
   verifyModelCatalog,
 } from "./check-model-catalogs.ts";
@@ -75,28 +76,26 @@ test("rejects malformed and truncated catalog fixtures fail-closed", () => {
     ["corrupt json", "{not-json", "malformed_catalog"],
     ["array root", "[]", "malformed_catalog"],
     ["zero models", JSON.stringify({ fetchedAt: FRESH_AT, models: [] }), "truncated_catalog"],
-    [
-      "missing slug",
-      JSON.stringify({ fetchedAt: FRESH_AT, models: [{ name: "No Slug" }] }),
-      "malformed_catalog",
-    ],
+    ["missing slug", JSON.stringify({ fetchedAt: FRESH_AT, models: [{ name: "No Slug" }] }), "malformed_catalog"],
   ] as const) {
     const parsed = parseCatalogFeed(raw, `fixture:${label}`);
-    assert.ok(
-      parsed.findings.some((f) => f.code === expectedCode),
-      `${label}: expected ${expectedCode}, got ${JSON.stringify(parsed.findings)}`,
-    );
+    assert.ok(parsed.findings.some((f) => f.code === expectedCode), `${label}: ${JSON.stringify(parsed.findings)}`);
   }
 });
 
-test("rejects expired, stale, missing, invalid, and future feed timestamps", () => {
+test("rejects expired, stale, missing, invalid, bare-numeric, and future feed timestamps", () => {
+  assert.equal(parseStrictTimestampMs("0"), null);
+  assert.equal(parseStrictTimestampMs("-1"), null);
+  assert.ok(parseStrictTimestampMs("Thu, 01 Jan 2027 12:00:00 GMT") !== null);
+
   const manifest = sampleManifest();
   const baseModels = [
-    { id: "claude-opus-5-6", name: "Claude Opus 5.6", status: "active" },
-    { id: "claude-sonnet-5-6", name: "Claude Sonnet 5.6", status: "active" },
+    { id: "claude-opus-5-6", status: "active" },
+    { id: "claude-sonnet-5-6", status: "active" },
   ];
   const cases: readonly [string, Record<string, unknown>, string][] = [
     ["missing timestamp", { models: baseModels }, "missing_feed_timestamp"],
+    ["bare numeric expiresAt", { expiresAt: "0", models: baseModels }, "invalid_feed_timestamp"],
     ["invalid expiresAt", { expiresAt: "not-a-date", models: baseModels }, "invalid_feed_timestamp"],
     ["expired expiresAt", { expiresAt: "2027-01-01T23:59:59Z", models: baseModels }, "expired_feed"],
     ["stale fetchedAt", { fetchedAt: "2026-12-20T00:00:00Z", models: baseModels }, "expired_feed"],
@@ -107,43 +106,27 @@ test("rejects expired, stale, missing, invalid, and future feed timestamps", () 
     assert.ok(feed);
     const report = verifyModelCatalog([manifest], feed, { nowMs: NOW_MS });
     assert.equal(report.ok, false, label);
-    assert.ok(
-      report.findings.some((f) => f.code === code),
-      `${label}: expected ${code}, got ${JSON.stringify(report.findings)}`,
-    );
+    assert.ok(report.findings.some((f) => f.code === code), `${label}: ${JSON.stringify(report.findings)}`);
   }
 });
 
-test("rejects >50% release drops while accepting exactly 50% retention", () => {
+test("rejects >50% release drops while accepting 50% retention and consistent multi-provider counts", () => {
   const manifest = sampleManifest();
-  const makeModels = (count: number) =>
-    Array.from({ length: count }, (_, idx) => ({ id: `model-${idx}`, status: "active" }));
+  const makeModels = (count: number) => Array.from({ length: count }, (_, idx) => ({ id: `model-${idx}`, status: "active" }));
 
-  const dropped = parseCatalogFeed(
-    JSON.stringify({ fetchedAt: FRESH_AT, expiresAt: EXPIRES_FUTURE, models: makeModels(4) }),
-    "fixture:drop",
-  );
+  const dropped = parseCatalogFeed(JSON.stringify({ fetchedAt: FRESH_AT, expiresAt: EXPIRES_FUTURE, models: makeModels(4) }), "fixture:drop");
   assert.ok(dropped.feed);
-  const droppedReport = verifyModelCatalog([manifest], dropped.feed, {
-    nowMs: NOW_MS,
-    baselineReleaseCount: 10,
-  });
+  const droppedReport = verifyModelCatalog([manifest], dropped.feed, { nowMs: NOW_MS, baselineReleaseCount: 10 });
   assert.equal(droppedReport.ok, false);
   assert.ok(droppedReport.findings.some((f) => f.code === "release_drop_exceeded"));
 
-  const boundary = parseCatalogFeed(
-    JSON.stringify({ fetchedAt: FRESH_AT, expiresAt: EXPIRES_FUTURE, models: makeModels(5) }),
-    "fixture:boundary",
-  );
+  const boundary = parseCatalogFeed(JSON.stringify({ fetchedAt: FRESH_AT, expiresAt: EXPIRES_FUTURE, models: makeModels(5) }), "fixture:boundary");
   assert.ok(boundary.feed);
-  const boundaryReport = verifyModelCatalog([manifest], boundary.feed, {
-    nowMs: NOW_MS,
-    baselineReleaseCount: 10,
-  });
+  const boundaryReport = verifyModelCatalog([manifest], boundary.feed, { nowMs: NOW_MS, baselineReleaseCount: 10 });
   assert.equal(boundaryReport.ok, true, JSON.stringify(boundaryReport.findings));
 });
 
-test("rejects malformed minVersion and major-version jumps while allowing minor/patch bumps", () => {
+test("rejects malformed minVersion and major-version jumps while scoping per provider", () => {
   assert.deepEqual(parseStrictSemver("2.1.280"), { major: 2, minor: 1, patch: 280 });
   assert.equal(parseStrictSemver("2.1"), null);
   assert.equal(parseStrictSemver("3.0.0-beta"), null);
@@ -164,22 +147,22 @@ test("rejects malformed minVersion and major-version jumps while allowing minor/
   assert.equal(jumpReport.ok, false);
   assert.ok(jumpReport.findings.some((f) => f.code === "min_version_major_jump"));
 
-  const minorBump = parseCatalogFeed(
+  const crossProvider = parseCatalogFeed(
     JSON.stringify({
       fetchedAt: FRESH_AT,
-      models: [
-        { id: "claude-opus-5-6", status: "active", minVersion: "2.2.0" },
-        { id: "claude-sonnet-5-6", status: "active", minVersion: "2.2.1" },
-      ],
+      providers: {
+        openai: { id: "openai", models: { "gpt-6-astra": { id: "gpt-6-astra", status: "active", minVersion: "0.180.0" } } },
+        anthropic: { id: "anthropic", models: { "claude-opus-5-6": { id: "claude-opus-5-6", status: "active", minVersion: "2.2.0" } } },
+      },
     }),
-    "fixture:minor-bump",
+    "fixture:cross-provider-semver",
   );
-  assert.ok(minorBump.feed);
-  const okReport = verifyModelCatalog([manifest], minorBump.feed, { nowMs: NOW_MS });
-  assert.equal(okReport.ok, true, JSON.stringify(okReport.findings));
+  assert.ok(crossProvider.feed);
+  const crossReport = verifyModelCatalog([manifest], crossProvider.feed, { nowMs: NOW_MS });
+  assert.equal(crossReport.ok, true, JSON.stringify(crossReport.findings));
 });
 
-test("rejects contradictory duplicate slugs and alias collisions", () => {
+test("rejects contradictory duplicate slugs within a provider while allowing multi-provider feeds", () => {
   const manifest = sampleManifest();
   const contradictory = parseCatalogFeed(
     JSON.stringify({
@@ -195,6 +178,34 @@ test("rejects contradictory duplicate slugs and alias collisions", () => {
   const report = verifyModelCatalog([manifest], contradictory.feed, { nowMs: NOW_MS });
   assert.equal(report.ok, false);
   assert.ok(report.findings.some((f) => f.code === "contradictory_duplicate_slug"));
+
+  const multiProvider = parseCatalogFeed(
+    JSON.stringify({
+      fetchedAt: FRESH_AT,
+      providers: {
+        openrouter: { id: "openrouter", models: { "claude-opus-5-6": { id: "claude-opus-5-6", status: "active" } } },
+        anthropic: { id: "anthropic", models: { "claude-opus-5-6": { id: "claude-opus-5-6", status: "active", additionalSpeedTiers: ["fast"] } } },
+      },
+    }),
+    "fixture:multi-provider",
+  );
+  assert.ok(multiProvider.feed);
+  assert.equal(verifyModelCatalog([manifest], multiProvider.feed, { nowMs: NOW_MS }).ok, true);
+
+  const shadowedDrift = parseCatalogFeed(
+    JSON.stringify({
+      fetchedAt: FRESH_AT,
+      providers: {
+        openrouter: { id: "openrouter", models: { "claude-opus-5-6": { id: "claude-opus-5-6", status: "active" } } },
+        anthropic: { id: "anthropic", models: { "claude-opus-5-6": { id: "claude-opus-5-6", status: "public-preview" } } },
+      },
+    }),
+    "fixture:shadowed-drift",
+  );
+  assert.ok(shadowedDrift.feed);
+  const driftReport = verifyModelCatalog([manifest], shadowedDrift.feed, { nowMs: NOW_MS });
+  assert.equal(driftReport.ok, false);
+  assert.ok(driftReport.findings.some((f) => f.code === "stability_drift"));
 
   const aliasCollision = parseBundledManifest(
     {
@@ -221,83 +232,46 @@ test("allows speed/tier modes without misclassifying GA models as experimental",
     capabilities: { supportsFastMode: true },
   });
   assert.equal(gaWithModes.stability, "ga");
-  assert.ok(gaWithModes.speedTierModes.includes("fast"));
-  assert.ok(gaWithModes.speedTierModes.includes("ultrafast"));
-  assert.ok(gaWithModes.speedTierModes.includes("priority"));
-  assert.ok(gaWithModes.speedTierModes.includes("fastmode"));
-
-  const realExperimental = classifyModelStability("gpt-6-preview", { status: "active" });
-  assert.equal(realExperimental.stability, "experimental");
-
-  const manifest = sampleManifest();
-  const feedWithSpeedModes = parseCatalogFeed(
-    JSON.stringify({
-      fetchedAt: FRESH_AT,
-      providers: {
-        anthropic: {
-          id: "anthropic",
-          models: {
-            "claude-opus-5-6": {
-              id: "claude-opus-5-6",
-              status: "active",
-              additionalSpeedTiers: ["fast", "priority"],
-              limit: { context: 1_000_000 },
-            },
-            "claude-sonnet-5-6": {
-              id: "claude-sonnet-5-6",
-              status: "active",
-              serviceTier: "ultrafast",
-              limit: { context: 1_000_000 },
-            },
-          },
-        },
-      },
-    }),
-    "fixture:models-dev",
-  );
-  assert.ok(feedWithSpeedModes.feed);
-  const okReport = verifyModelCatalog([manifest], feedWithSpeedModes.feed, { nowMs: NOW_MS });
-  assert.equal(okReport.ok, true, JSON.stringify(okReport.findings));
-
-  const driftedExp = parseCatalogFeed(
-    JSON.stringify({
-      fetchedAt: FRESH_AT,
-      models: [{ id: "claude-opus-5-6", status: "experimental", experimental: true }],
-    }),
-    "fixture:exp-drift",
-  );
-  assert.ok(driftedExp.feed);
-  const driftReport = verifyModelCatalog([manifest], driftedExp.feed, { nowMs: NOW_MS });
-  assert.equal(driftReport.ok, false);
-  assert.ok(driftReport.findings.some((f) => f.code === "stability_drift"));
+  assert.deepEqual(gaWithModes.speedTierModes, ["fast", "fastmode", "priority", "ultrafast"]);
+  assert.equal(classifyModelStability("gpt-6-preview", { status: "active" }).stability, "experimental");
+  assert.equal(classifyModelStability("gpt-6", { status: "public-preview" }).stability, "experimental");
+  assert.equal(classifyModelStability("gpt-6", { stage: "beta-1" }).stability, "experimental");
 });
 
-test("validates bundled repository manifests via CLI offline mode", async () => {
+test("CLI validates bundled manifests, fails closed on corrupt baselines, zero manifests, and bad args", async () => {
   const paths = discoverBundledManifestPaths(REPO_ROOT);
   assert.ok(paths.some((p) => p.endsWith("model-manifest.claudeAgent.json")));
 
   const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat-catalog-test-"));
   try {
-    const catalogPath = NodePath.join(tmpDir, "catalog.json");
+    const multiCatalogPath = NodePath.join(tmpDir, "multi.json");
+    const badBaselinePath = NodePath.join(tmpDir, "bad-baseline.json");
     NodeFS.writeFileSync(
-      catalogPath,
+      multiCatalogPath,
       JSON.stringify({
         fetchedAt: FRESH_AT,
         expiresAt: EXPIRES_FUTURE,
-        models: [
-          { id: "claude-opus-5-6", status: "active", additionalSpeedTiers: ["fast"] },
-          { id: "claude-sonnet-5-6", status: "active", serviceTier: "priority" },
-          { id: "claude-haiku-5-5", status: "active" },
-        ],
+        providers: {
+          anthropic: { id: "anthropic", models: { "claude-opus-5-6": { id: "claude-opus-5-6", status: "active", additionalSpeedTiers: ["fast"] } } },
+          openrouter: { id: "openrouter", models: { "claude-opus-5-6": { id: "claude-opus-5-6", status: "active" } } },
+        },
       }),
     );
-    const report = await runCli(
-      ["--catalog", catalogPath, "--now", "2027-01-02T00:00:00Z"],
-      REPO_ROOT,
-    );
-    assert.equal(report.ok, true, JSON.stringify(report.findings));
-    assert.ok(report.manifestsChecked >= 1);
-    assert.equal(report.catalogModelsChecked, 3);
+    NodeFS.writeFileSync(badBaselinePath, "{corrupt");
+
+    const okSelf = await runCli(["--catalog", multiCatalogPath, "--baseline", multiCatalogPath, "--now", "2027-01-02T00:00:00Z"], REPO_ROOT);
+    assert.equal(okSelf.ok, true, JSON.stringify(okSelf.findings));
+    assert.equal(okSelf.catalogModelsChecked, 2);
+
+    const badBase = await runCli(["--catalog", multiCatalogPath, "--baseline", badBaselinePath, "--now", "2027-01-02T00:00:00Z"], REPO_ROOT);
+    assert.equal(badBase.ok, false);
+    assert.ok(badBase.findings.some((f) => f.code === "malformed_catalog"));
+
+    const zeroManifests = await runCli(["--manifests-only"], tmpDir);
+    assert.equal(zeroManifests.ok, false);
+    assert.ok(zeroManifests.findings.some((f) => f.code === "malformed_manifest"));
+
+    await assert.rejects(() => runCli(["--max-age-hours", "nope", "--manifests-only"], REPO_ROOT));
   } finally {
     NodeFS.rmSync(tmpDir, { recursive: true, force: true });
   }
