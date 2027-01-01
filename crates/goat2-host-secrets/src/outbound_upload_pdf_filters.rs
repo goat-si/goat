@@ -17,7 +17,7 @@ use crate::outbound_upload_compressed::{
 use crate::outbound_upload_guard::{
     OutboundUploadFindingKind, OutboundUploadViolation, scan_bytes_in_scope,
 };
-use crate::outbound_upload_pdf_syntax::{ObjId, Pv, resolve_int, resolve_strict};
+use crate::outbound_upload_pdf_syntax::{ObjId, Pv, resolve_strict};
 
 const MAX_PDF_FILTER_STAGES: usize = 4;
 
@@ -82,34 +82,32 @@ pub(crate) fn resolve_decode_parms<'a>(
 
 pub(crate) fn parse_predictor_parms(
     objects: &HashMap<ObjId, Pv>,
+    ambiguous: &HashSet<ObjId>,
     parms: Option<&HashMap<String, Pv>>,
-) -> PredictorParams {
+) -> Result<PredictorParams, ()> {
     let mut p = PredictorParams::default();
-    let Some(d) = parms else { return p };
-    if let Some(v) = resolve_int(objects, d.get("Predictor"))
-        && let Ok(u) = u32::try_from(v)
-    {
-        p.predictor = u;
+    let Some(d) = parms else { return Ok(p) };
+    if let Some(v) = resolve_strict(objects, ambiguous, d.get("Predictor"))? {
+        let Pv::Int(n) = v else { return Err(()) };
+        p.predictor = u32::try_from(*n).map_err(|_| ())?;
     }
-    if let Some(v) = resolve_int(objects, d.get("Colors"))
-        && let Ok(u) = usize::try_from(v)
-    {
-        p.colors = u;
+    if let Some(v) = resolve_strict(objects, ambiguous, d.get("Colors"))? {
+        let Pv::Int(n) = v else { return Err(()) };
+        p.colors = usize::try_from(*n).map_err(|_| ())?;
     }
-    if let Some(v) = resolve_int(objects, d.get("BitsPerComponent"))
-        && let Ok(u) = usize::try_from(v)
-    {
-        p.bpc = u;
+    if let Some(v) = resolve_strict(objects, ambiguous, d.get("BitsPerComponent"))? {
+        let Pv::Int(n) = v else { return Err(()) };
+        p.bpc = usize::try_from(*n).map_err(|_| ())?;
     }
-    if let Some(v) = resolve_int(objects, d.get("Columns"))
-        && let Ok(u) = usize::try_from(v)
-    {
-        p.columns = u;
+    if let Some(v) = resolve_strict(objects, ambiguous, d.get("Columns"))? {
+        let Pv::Int(n) = v else { return Err(()) };
+        p.columns = usize::try_from(*n).map_err(|_| ())?;
     }
-    if let Some(v) = resolve_int(objects, d.get("EarlyChange")) {
-        p.early_change = v != 0;
+    if let Some(v) = resolve_strict(objects, ambiguous, d.get("EarlyChange"))? {
+        let Pv::Int(n) = v else { return Err(()) };
+        p.early_change = *n != 0;
     }
-    p
+    Ok(p)
 }
 
 /// Maximum decompressed size for a single non-image PDF stream (64 MiB).
@@ -771,7 +769,14 @@ pub(crate) fn decode_non_image_stream(
                 "unresolved or ambiguous PDF DecodeParms reference",
             ));
         };
-        let parms = parse_predictor_parms(objects, parms_dict);
+        let Ok(parms) = parse_predictor_parms(objects, ambiguous, parms_dict) else {
+            scan_bytes_in_scope(&data, SecretMatchScope::AllText, member, 0, true)?;
+            return Err(pdf_violation(
+                "corrupt_pdf_stream",
+                member,
+                "unresolved or ambiguous PDF predictor parameters",
+            ));
+        };
         let decoded = match filter {
             PdfFilter::Crypt => {
                 return Err(pdf_violation(

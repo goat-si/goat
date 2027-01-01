@@ -39,11 +39,10 @@ use crate::outbound_upload_pdf_syntax::{
     Lexer, MAX_PDF_OBJECTS, MAX_PDF_STREAMS, ObjId, PdfBudget, Pv, Tok, check_filespec_filenames,
     collect_classic_xref_offsets, collect_xref_stream_offsets, find_endstream_for_indirect_length,
     find_pdf_header_offset, find_subslice, is_ws, next_top_level_obj_header, parse_obj_header_at,
-    parse_value, resolve, resolve_int, resolve_name, resolve_strict, rfind_subslice,
-    scan_pdf_value_strings,
+    parse_value, resolve_int, resolve_name, resolve_strict, rfind_subslice, scan_pdf_value_strings,
 };
 use crate::outbound_upload_pdf_text::{
-    ToUnicodeMap, build_content_scan_plan, parse_tounicode_cmap, scan_content_stream_sequence,
+    ToUnicodeMap, build_roles_and_content_plan, parse_tounicode_cmap, scan_content_stream_sequence,
 };
 
 const MAX_CLOSURE_ROUNDS: usize = 16;
@@ -190,60 +189,6 @@ fn parse_object_at(
         return Ok(lx.pos.max(after_val));
     }
     Ok(hdr_end)
-}
-
-fn collect_refs(v: Option<&Pv>, out: &mut HashSet<ObjId>) {
-    match v {
-        Some(Pv::Ref(id)) => {
-            out.insert(*id);
-        }
-        Some(Pv::Arr(items)) => {
-            for item in items {
-                if let Pv::Ref(id) = item {
-                    out.insert(*id);
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-fn collect_stream_roles(
-    objects: &HashMap<ObjId, Pv>,
-    all_values: &[Pv],
-    trailers: &[HashMap<String, Pv>],
-) -> (HashSet<ObjId>, HashSet<ObjId>) {
-    let mut embedded_file_objs = HashSet::new();
-    let mut non_image_role_objs = HashSet::new();
-
-    let mut visit_dict = |d: &HashMap<String, Pv>| {
-        if let Some(Pv::Dict(ef)) = resolve(objects, d.get("EF")) {
-            for v in ef.values() {
-                collect_refs(Some(v), &mut embedded_file_objs);
-                collect_refs(Some(v), &mut non_image_role_objs);
-            }
-        }
-        for key in [
-            "Contents",
-            "Metadata",
-            "ToUnicode",
-            "JS",
-            "OpenAction",
-            "AA",
-        ] {
-            collect_refs(d.get(key), &mut non_image_role_objs);
-        }
-    };
-
-    for val in all_values {
-        if let Pv::Dict(d) = val {
-            visit_dict(d);
-        }
-    }
-    for t in trailers {
-        visit_dict(t);
-    }
-    (embedded_file_objs, non_image_role_objs)
 }
 
 fn has_encrypt_key(
@@ -598,13 +543,20 @@ pub(crate) fn try_inspect_pdf(
         check_filespec_filenames(&tv, &objects, &ambiguous, archive_member, 0, &mut budget)?;
     }
 
-    let (embedded_file_objs, non_image_role_objs) =
-        collect_stream_roles(&objects, &all_values, &trailers);
+    let plan = build_roles_and_content_plan(
+        &objects,
+        &all_values,
+        &trailers,
+        streams.iter().map(|s| (s.obj_id, &s.dict)),
+        &mut budget,
+        archive_member,
+    )?;
 
     // Pass 2: inspect all remaining streams. Attachment and content/document roles are enforced
-    // BEFORE any image exemption, and conflicting roles fail closed.
-    let mut cmaps: HashMap<ObjId, ToUnicodeMap> = HashMap::new();
-    let mut decoded_streams_by_id: HashMap<ObjId, (String, Vec<u8>)> = HashMap::new();
+    // BEFORE any image exemption, and conflicting roles fail closed. All revision payloads for
+    // the same ObjId are retained so incremental saves cannot overwrite earlier kerning/CMap text.
+    let mut cmaps: HashMap<ObjId, Vec<ToUnicodeMap>> = HashMap::new();
+    let mut decoded_streams_by_id: HashMap<ObjId, Vec<(String, Vec<u8>)>> = HashMap::new();
     let mut decoded_stream_order: Vec<ObjId> = Vec::new();
 
     for s in &streams {
@@ -654,9 +606,9 @@ pub(crate) fn try_inspect_pdf(
         let subtype_strict = resolve_strict(&objects, &ambiguous, s.dict.get("Subtype"));
         let type_strict = resolve_strict(&objects, &ambiguous, s.dict.get("Type"));
         let is_image_subtype = matches!(subtype_strict, Ok(Some(Pv::Name(n))) if n == "Image");
-        let is_embedded = embedded_file_objs.contains(&s.obj_id)
+        let is_embedded = plan.embedded_file_objs.contains(&s.obj_id)
             || matches!(type_strict, Ok(Some(Pv::Name(n))) if n == "EmbeddedFile");
-        let has_non_image_role = non_image_role_objs.contains(&s.obj_id)
+        let has_non_image_role = plan.non_image_role_objs.contains(&s.obj_id)
             || matches!(type_strict, Ok(Some(Pv::Name(n))) if matches!(n.as_str(), "Metadata" | "ObjStm" | "XRef"));
 
         if is_embedded {
@@ -750,61 +702,77 @@ pub(crate) fn try_inspect_pdf(
             true,
         )?;
         if let Some(map) = parse_tounicode_cmap(&decoded, &mut budget, Some(&stream_label))? {
-            cmaps.insert(s.obj_id, map);
+            cmaps.entry(s.obj_id).or_default().push(map);
         } else if !matches!(type_strict, Ok(Some(Pv::Name(n))) if n == "Metadata") {
             budget.charge_retained(decoded.len(), Some(&stream_label))?;
-            decoded_stream_order.push(s.obj_id);
-            decoded_streams_by_id.insert(s.obj_id, (stream_label, decoded));
+            if !decoded_streams_by_id.contains_key(&s.obj_id) {
+                decoded_stream_order.push(s.obj_id);
+            }
+            decoded_streams_by_id
+                .entry(s.obj_id)
+                .or_default()
+                .push((stream_label, decoded));
         }
     }
 
-    // Extract and scan ordered Page `/Contents` arrays (preserving active font and text state
-    // across stream boundaries), then scan any remaining Form/unreferenced content streams.
-    let plan = build_content_scan_plan(
-        &objects,
-        &all_values,
-        streams.iter().map(|s| (s.obj_id, &s.dict)),
-        archive_member,
-    )?;
-    let mut visited_content: HashSet<ObjId> = HashSet::new();
+    // Extract and scan ordered Page `/Contents` arrays (preserving active font, text state, and
+    // earlier revisions), then scan any remaining Form/unreferenced content stream revisions.
+    let mut visited_revs: HashSet<(ObjId, usize)> = HashSet::new();
     for page in &plan.pages {
-        let mut seq: Vec<&[u8]> = Vec::new();
-        let mut label: Option<&str> = archive_member;
-        for &sid in &page.stream_ids {
-            if let Some((lbl, data)) = decoded_streams_by_id.get(&sid) {
-                visited_content.insert(sid);
-                if seq.is_empty() {
-                    label = Some(lbl.as_str());
+        let local_fonts = page.res_idx.and_then(|idx| plan.resource_maps.get(idx));
+        let max_revs = page
+            .stream_ids
+            .iter()
+            .filter_map(|sid| decoded_streams_by_id.get(sid).map(Vec::len))
+            .max()
+            .unwrap_or(0);
+        for rev in 0..max_revs {
+            let mut seq: Vec<&[u8]> = Vec::new();
+            let mut label: Option<&str> = archive_member;
+            for &sid in &page.stream_ids {
+                if let Some(revs) = decoded_streams_by_id.get(&sid) {
+                    let pick = rev.min(revs.len() - 1);
+                    visited_revs.insert((sid, pick));
+                    let (lbl, data) = &revs[pick];
+                    if seq.is_empty() {
+                        label = Some(lbl.as_str());
+                    }
+                    seq.push(data.as_slice());
                 }
-                seq.push(data.as_slice());
             }
-        }
-        if !seq.is_empty() {
-            scan_content_stream_sequence(
-                &seq,
-                Some(&page.fonts),
-                &plan.fallback_fonts,
-                &cmaps,
-                label,
-                total_decompressed,
-                &mut budget,
-            )?;
+            if !seq.is_empty() {
+                scan_content_stream_sequence(
+                    &seq,
+                    local_fonts,
+                    &plan.fallback_fonts,
+                    &cmaps,
+                    label,
+                    total_decompressed,
+                    &mut budget,
+                )?;
+            }
         }
     }
     for sid in decoded_stream_order {
-        if visited_content.contains(&sid) {
-            continue;
-        }
-        if let Some((lbl, data)) = decoded_streams_by_id.get(&sid) {
-            scan_content_stream_sequence(
-                &[data.as_slice()],
-                plan.stream_fonts.get(&sid),
-                &plan.fallback_fonts,
-                &cmaps,
-                Some(lbl.as_str()),
-                total_decompressed,
-                &mut budget,
-            )?;
+        let local_fonts = plan
+            .stream_res
+            .get(&sid)
+            .and_then(|&idx| plan.resource_maps.get(idx));
+        if let Some(revs) = decoded_streams_by_id.get(&sid) {
+            for (rev_idx, (lbl, data)) in revs.iter().enumerate() {
+                if visited_revs.contains(&(sid, rev_idx)) {
+                    continue;
+                }
+                scan_content_stream_sequence(
+                    &[data.as_slice()],
+                    local_fonts,
+                    &plan.fallback_fonts,
+                    &cmaps,
+                    Some(lbl.as_str()),
+                    total_decompressed,
+                    &mut budget,
+                )?;
+            }
         }
     }
 
@@ -831,4 +799,4 @@ pub(crate) fn try_inspect_pdf(
 
 #[cfg(test)]
 #[path = "outbound_upload_pdf_tests.rs"]
-mod tests;
+pub(crate) mod tests;

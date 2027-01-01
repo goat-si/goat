@@ -1,7 +1,7 @@
-//! PDF `/ToUnicode` CMap parsing, per-font resource indexing, ordered page `/Contents` state
-//! tracking, `/ActualText` extraction, and bounded text scanning for `outbound_upload_pdf`.
+//! PDF `/ToUnicode` CMap parsing, shared resource indexing, role/page planning, ordered page
+//! `/Contents` state tracking, `/ActualText` extraction, and bounded text scanning.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use goat2_secret_redaction::SecretMatchScope;
 
@@ -12,7 +12,7 @@ use crate::outbound_upload_pdf_filters::{
 };
 use crate::outbound_upload_pdf_syntax::{
     Lexer, MAX_PDF_NESTING, ObjId, PdfBudget, Pv, Tok, decode_pdf_text_bytes, find_subslice,
-    is_delim, is_ws, parse_value, resolve_dict,
+    is_delim, is_ws, parse_value, resolve, resolve_dict,
 };
 
 const MAX_PDF_CMAP_ENTRIES: usize = 1_000_000;
@@ -222,121 +222,395 @@ pub(crate) fn parse_tounicode_cmap(
     Ok((!map.entries.is_empty()).then_some(map))
 }
 
-fn collect_font_cmaps_from_resources(
+fn collect_tounicode_refs(val: &Pv, out: &mut Vec<ObjId>) {
+    match val {
+        Pv::Ref(id) if !out.contains(id) => {
+            out.push(*id);
+        }
+        Pv::Ambiguous(items) => {
+            for item in items {
+                collect_tounicode_refs(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn build_resource_font_map(
     res_dict: &HashMap<String, Pv>,
     objects: &HashMap<ObjId, Pv>,
-    out: &mut HashMap<String, Vec<ObjId>>,
+    fallback_fonts: &mut HashMap<String, Vec<ObjId>>,
+    budget: &mut PdfBudget,
     member: Option<&str>,
-) -> Result<(), OutboundUploadViolation> {
+) -> Result<HashMap<String, Vec<ObjId>>, OutboundUploadViolation> {
+    let mut local = HashMap::new();
     let Some(fonts) = resolve_dict(objects, res_dict.get("Font")) else {
-        return Ok(());
+        return Ok(local);
     };
     for (font_name, font_val) in fonts {
+        budget.spend(1, member)?;
         let Some(font_dict) = resolve_dict(objects, Some(font_val)) else {
             continue;
         };
-        if let Some(Pv::Ref(cmap_id)) = font_dict.get("ToUnicode") {
-            let entry = out.entry(font_name.clone()).or_default();
-            if !entry.contains(cmap_id) {
-                if entry.len() >= MAX_FONT_CMAP_FANOUT {
-                    return Err(pdf_violation(
-                        "pdf_limit_exceeded",
-                        member,
-                        "PDF font ToUnicode CMap fanout exceeds safe scan limit",
-                    ));
-                }
-                entry.push(*cmap_id);
+        let Some(tu_val) = font_dict.get("ToUnicode") else {
+            continue;
+        };
+        let mut cmap_ids = Vec::new();
+        collect_tounicode_refs(tu_val, &mut cmap_ids);
+        if cmap_ids.is_empty() {
+            continue;
+        }
+        if cmap_ids.len() > MAX_FONT_CMAP_FANOUT {
+            return Err(pdf_violation(
+                "pdf_limit_exceeded",
+                member,
+                "PDF font ToUnicode CMap fanout exceeds safe scan limit",
+            ));
+        }
+        budget.charge_retained(font_name.len().saturating_add(cmap_ids.len() * 16), member)?;
+        let fb = fallback_fonts.entry(font_name.clone()).or_default();
+        for &cid in &cmap_ids {
+            // Cap stored fallback entries at MAX_FONT_CMAP_FANOUT + 1 (sentinel for ambiguous
+            // fallback) without failing benign multi-page merges whose pages have unique maps.
+            if fb.len() <= MAX_FONT_CMAP_FANOUT && !fb.contains(&cid) {
+                budget.charge_retained(16, member)?;
+                fb.push(cid);
             }
         }
+        local.insert(font_name.clone(), cmap_ids);
+    }
+    Ok(local)
+}
+
+fn resolve_contents_stream_ids(
+    val: Option<&Pv>,
+    objects: &HashMap<ObjId, Pv>,
+    out: &mut Vec<ObjId>,
+    depth: usize,
+    budget: &mut PdfBudget,
+    member: Option<&str>,
+) -> Result<(), OutboundUploadViolation> {
+    if depth > MAX_PDF_NESTING {
+        return Err(pdf_violation(
+            "pdf_limit_exceeded",
+            member,
+            "PDF /Contents nesting depth exceeded",
+        ));
+    }
+    let Some(v) = val else { return Ok(()) };
+    budget.spend(1, member)?;
+    match v {
+        Pv::Ref(id) => {
+            if let Some(Pv::Arr(items)) = objects.get(id) {
+                for item in items {
+                    resolve_contents_stream_ids(
+                        Some(item),
+                        objects,
+                        out,
+                        depth + 1,
+                        budget,
+                        member,
+                    )?;
+                }
+            } else {
+                out.push(*id);
+            }
+        }
+        Pv::Arr(items) | Pv::Ambiguous(items) => {
+            for item in items {
+                resolve_contents_stream_ids(Some(item), objects, out, depth + 1, budget, member)?;
+            }
+        }
+        _ => {}
     }
     Ok(())
 }
 
-fn resolve_inherited_resources<'a>(
-    dict: &'a HashMap<String, Pv>,
-    objects: &'a HashMap<ObjId, Pv>,
-) -> Option<&'a HashMap<String, Pv>> {
-    if let Some(res) = resolve_dict(objects, dict.get("Resources")) {
-        return Some(res);
+fn collect_refs_recursive(
+    val: Option<&Pv>,
+    objects: &HashMap<ObjId, Pv>,
+    out: &mut HashSet<ObjId>,
+    depth: usize,
+    budget: &mut PdfBudget,
+    member: Option<&str>,
+) -> Result<(), OutboundUploadViolation> {
+    if depth > MAX_PDF_NESTING {
+        return Err(pdf_violation(
+            "pdf_limit_exceeded",
+            member,
+            "PDF role reference nesting depth exceeded",
+        ));
     }
-    let mut parent = resolve_dict(objects, dict.get("Parent"));
-    for _ in 0..16 {
-        let Some(p) = parent else { break };
-        if let Some(res) = resolve_dict(objects, p.get("Resources")) {
-            return Some(res);
+    let Some(v) = val else { return Ok(()) };
+    budget.spend(1, member)?;
+    match v {
+        Pv::Ref(id) => {
+            out.insert(*id);
+            if let Some(Pv::Arr(items)) = objects.get(id) {
+                for item in items {
+                    collect_refs_recursive(Some(item), objects, out, depth + 1, budget, member)?;
+                }
+            }
         }
-        parent = resolve_dict(objects, p.get("Parent"));
+        Pv::Arr(items) | Pv::Ambiguous(items) => {
+            for item in items {
+                collect_refs_recursive(Some(item), objects, out, depth + 1, budget, member)?;
+            }
+        }
+        _ => {}
     }
-    None
+    Ok(())
 }
 
 pub(crate) struct PageContentPlan {
     pub(crate) stream_ids: Vec<ObjId>,
-    pub(crate) fonts: HashMap<String, Vec<ObjId>>,
+    pub(crate) res_idx: Option<usize>,
 }
 
-pub(crate) struct ContentScanPlan {
+pub(crate) struct PdfRoleAndContentPlan {
+    pub(crate) embedded_file_objs: HashSet<ObjId>,
+    pub(crate) non_image_role_objs: HashSet<ObjId>,
+    pub(crate) resource_maps: Vec<HashMap<String, Vec<ObjId>>>,
     pub(crate) pages: Vec<PageContentPlan>,
-    pub(crate) stream_fonts: HashMap<ObjId, HashMap<String, Vec<ObjId>>>,
+    pub(crate) stream_res: HashMap<ObjId, usize>,
     pub(crate) fallback_fonts: HashMap<String, Vec<ObjId>>,
 }
 
-pub(crate) fn build_content_scan_plan<'a>(
-    objects: &HashMap<ObjId, Pv>,
-    all_values: &[Pv],
-    stream_dicts: impl Iterator<Item = (ObjId, &'a HashMap<String, Pv>)>,
-    member: Option<&str>,
-) -> Result<ContentScanPlan, OutboundUploadViolation> {
-    let mut pages = Vec::new();
-    let mut stream_fonts: HashMap<ObjId, HashMap<String, Vec<ObjId>>> = HashMap::new();
-    let mut fallback_fonts: HashMap<String, Vec<ObjId>> = HashMap::new();
+struct PlanBuilder<'a> {
+    objects: &'a HashMap<ObjId, Pv>,
+    embedded_file_objs: HashSet<ObjId>,
+    non_image_role_objs: HashSet<ObjId>,
+    resource_maps: Vec<HashMap<String, Vec<ObjId>>>,
+    indirect_res_cache: HashMap<ObjId, usize>,
+    pages: Vec<PageContentPlan>,
+    stream_res: HashMap<ObjId, usize>,
+    fallback_fonts: HashMap<String, Vec<ObjId>>,
+    member: Option<&'a str>,
+}
 
-    for val in all_values {
-        let Pv::Dict(d) = val else { continue };
-        let res = resolve_inherited_resources(d, objects);
-        if let Some(r) = res {
-            collect_font_cmaps_from_resources(r, objects, &mut fallback_fonts, member)?;
+impl<'a> PlanBuilder<'a> {
+    fn intern_resources(
+        &mut self,
+        res_val: Option<&Pv>,
+        budget: &mut PdfBudget,
+    ) -> Result<Option<usize>, OutboundUploadViolation> {
+        let Some(val) = res_val else {
+            return Ok(None);
+        };
+        if let Pv::Ref(res_id) = val {
+            if let Some(&idx) = self.indirect_res_cache.get(res_id) {
+                return Ok(Some(idx));
+            }
+            let Some(res_dict) = resolve_dict(self.objects, Some(val)) else {
+                return Ok(None);
+            };
+            let map = build_resource_font_map(
+                res_dict,
+                self.objects,
+                &mut self.fallback_fonts,
+                budget,
+                self.member,
+            )?;
+            let idx = self.resource_maps.len();
+            self.resource_maps.push(map);
+            self.indirect_res_cache.insert(*res_id, idx);
+            return Ok(Some(idx));
         }
-        if let Some(contents) = d.get("Contents") {
-            let mut ids = Vec::new();
-            match contents {
-                Pv::Ref(id) => ids.push(*id),
-                Pv::Arr(arr) => {
-                    for item in arr {
-                        if let Pv::Ref(id) = item {
-                            ids.push(*id);
+        let Some(res_dict) = resolve_dict(self.objects, Some(val)) else {
+            return Ok(None);
+        };
+        let map = build_resource_font_map(
+            res_dict,
+            self.objects,
+            &mut self.fallback_fonts,
+            budget,
+            self.member,
+        )?;
+        let idx = self.resource_maps.len();
+        self.resource_maps.push(map);
+        Ok(Some(idx))
+    }
+
+    fn resolve_inherited_res_idx(
+        &mut self,
+        dict: &HashMap<String, Pv>,
+        budget: &mut PdfBudget,
+    ) -> Result<Option<usize>, OutboundUploadViolation> {
+        if let Some(idx) = self.intern_resources(dict.get("Resources"), budget)? {
+            return Ok(Some(idx));
+        }
+        let mut parent = resolve_dict(self.objects, dict.get("Parent"));
+        for _ in 0..16 {
+            let Some(p) = parent else { break };
+            if let Some(idx) = self.intern_resources(p.get("Resources"), budget)? {
+                return Ok(Some(idx));
+            }
+            parent = resolve_dict(self.objects, p.get("Parent"));
+        }
+        Ok(None)
+    }
+
+    fn visit_value(
+        &mut self,
+        val: &Pv,
+        depth: usize,
+        budget: &mut PdfBudget,
+    ) -> Result<(), OutboundUploadViolation> {
+        if depth > MAX_PDF_NESTING {
+            return Err(pdf_violation(
+                "pdf_limit_exceeded",
+                self.member,
+                "PDF structure nesting depth exceeded during planning",
+            ));
+        }
+        budget.spend(1, self.member)?;
+        match val {
+            Pv::Arr(items) | Pv::Ambiguous(items) => {
+                for item in items {
+                    self.visit_value(item, depth + 1, budget)?;
+                }
+            }
+            Pv::Dict(d) => {
+                if let Some(ef_val) = d.get("EF") {
+                    self.visit_ef_value(ef_val, 0, budget)?;
+                }
+                for key in [
+                    "Contents",
+                    "Metadata",
+                    "ToUnicode",
+                    "JS",
+                    "OpenAction",
+                    "AA",
+                ] {
+                    if let Some(v) = d.get(key) {
+                        collect_refs_recursive(
+                            Some(v),
+                            self.objects,
+                            &mut self.non_image_role_objs,
+                            0,
+                            budget,
+                            self.member,
+                        )?;
+                    }
+                }
+                if let Some(contents_val) = d.get("Contents") {
+                    let mut ids = Vec::new();
+                    resolve_contents_stream_ids(
+                        Some(contents_val),
+                        self.objects,
+                        &mut ids,
+                        0,
+                        budget,
+                        self.member,
+                    )?;
+                    if !ids.is_empty() {
+                        let res_idx = self.resolve_inherited_res_idx(d, budget)?;
+                        if let Some(idx) = res_idx {
+                            for &sid in &ids {
+                                self.stream_res.entry(sid).or_insert(idx);
+                            }
                         }
+                        self.pages.push(PageContentPlan {
+                            stream_ids: ids,
+                            res_idx,
+                        });
                     }
                 }
-                _ => {}
+                for v in d.values() {
+                    self.visit_value(v, depth + 1, budget)?;
+                }
             }
-            if !ids.is_empty() {
-                let mut page_fonts = HashMap::new();
-                if let Some(r) = res {
-                    collect_font_cmaps_from_resources(r, objects, &mut page_fonts, member)?;
-                    for &sid in &ids {
-                        let entry = stream_fonts.entry(sid).or_default();
-                        collect_font_cmaps_from_resources(r, objects, entry, member)?;
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn visit_ef_value(
+        &mut self,
+        val: &Pv,
+        depth: usize,
+        budget: &mut PdfBudget,
+    ) -> Result<(), OutboundUploadViolation> {
+        if depth > MAX_PDF_NESTING {
+            return Err(pdf_violation(
+                "pdf_limit_exceeded",
+                self.member,
+                "PDF /EF nesting depth exceeded",
+            ));
+        }
+        match val {
+            Pv::Ambiguous(items) => {
+                for item in items {
+                    self.visit_ef_value(item, depth + 1, budget)?;
+                }
+            }
+            _ => {
+                if let Some(Pv::Dict(ef)) = resolve(self.objects, Some(val)) {
+                    for v in ef.values() {
+                        collect_refs_recursive(
+                            Some(v),
+                            self.objects,
+                            &mut self.embedded_file_objs,
+                            0,
+                            budget,
+                            self.member,
+                        )?;
+                        collect_refs_recursive(
+                            Some(v),
+                            self.objects,
+                            &mut self.non_image_role_objs,
+                            0,
+                            budget,
+                            self.member,
+                        )?;
                     }
                 }
-                pages.push(PageContentPlan {
-                    stream_ids: ids,
-                    fonts: page_fonts,
-                });
             }
         }
+        Ok(())
+    }
+}
+
+/// Shared bounded traversal that collects both stream roles (`/EF`, `/Contents`, `/Metadata`,
+/// `/ToUnicode`, `/JS`, `/OpenAction`, `/AA` — including nested direct dicts and indirect
+/// `/Contents` arrays) and shared, deduplicated Page/Form font resource maps.
+pub(crate) fn build_roles_and_content_plan<'a>(
+    objects: &'a HashMap<ObjId, Pv>,
+    all_values: &[Pv],
+    trailers: &[HashMap<String, Pv>],
+    stream_dicts: impl Iterator<Item = (ObjId, &'a HashMap<String, Pv>)>,
+    budget: &mut PdfBudget,
+    member: Option<&'a str>,
+) -> Result<PdfRoleAndContentPlan, OutboundUploadViolation> {
+    let mut b = PlanBuilder {
+        objects,
+        embedded_file_objs: HashSet::new(),
+        non_image_role_objs: HashSet::new(),
+        resource_maps: Vec::new(),
+        indirect_res_cache: HashMap::new(),
+        pages: Vec::new(),
+        stream_res: HashMap::new(),
+        fallback_fonts: HashMap::new(),
+        member,
+    };
+    for val in all_values {
+        b.visit_value(val, 0, budget)?;
+    }
+    for t in trailers {
+        b.visit_value(&Pv::Dict(t.clone()), 0, budget)?;
     }
     for (obj_id, dict) in stream_dicts {
-        if let Some(r) = resolve_dict(objects, dict.get("Resources")) {
-            let entry = stream_fonts.entry(obj_id).or_default();
-            collect_font_cmaps_from_resources(r, objects, entry, member)?;
-            collect_font_cmaps_from_resources(r, objects, &mut fallback_fonts, member)?;
+        if let Some(idx) = b.intern_resources(dict.get("Resources"), budget)? {
+            b.stream_res.entry(obj_id).or_insert(idx);
         }
     }
-    Ok(ContentScanPlan {
-        pages,
-        stream_fonts,
-        fallback_fonts,
+    Ok(PdfRoleAndContentPlan {
+        embedded_file_objs: b.embedded_file_objs,
+        non_image_role_objs: b.non_image_role_objs,
+        resource_maps: b.resource_maps,
+        pages: b.pages,
+        stream_res: b.stream_res,
+        fallback_fonts: b.fallback_fonts,
     })
 }
 
@@ -453,7 +727,7 @@ fn inspect_operand_value(
             let decoded = decode_pdf_text_bytes(raw);
             scan_bytes_in_scope(&decoded, SecretMatchScope::AllText, member, 0, true)?;
         }
-        Pv::Arr(items) => {
+        Pv::Arr(items) | Pv::Ambiguous(items) => {
             for item in items {
                 inspect_operand_value(item, spaced, compact, depth + 1, member, budget)?;
             }
@@ -476,15 +750,57 @@ fn inspect_operand_value(
     Ok(())
 }
 
+fn resolve_active_cmaps<'a>(
+    font: Option<&str>,
+    local_fonts: Option<&HashMap<String, Vec<ObjId>>>,
+    fallback_fonts: &HashMap<String, Vec<ObjId>>,
+    cmaps: &'a HashMap<ObjId, Vec<ToUnicodeMap>>,
+    member: Option<&str>,
+) -> Result<Vec<&'a ToUnicodeMap>, OutboundUploadViolation> {
+    let Some(name) = font else {
+        return Ok(Vec::new());
+    };
+    let (ids, from_fallback) = match local_fonts.and_then(|m| m.get(name)) {
+        Some(v) => (v, false),
+        None => match fallback_fonts.get(name) {
+            Some(v) => (v, true),
+            None => return Ok(Vec::new()),
+        },
+    };
+    if from_fallback && ids.len() > MAX_FONT_CMAP_FANOUT {
+        return Err(pdf_violation(
+            "pdf_limit_exceeded",
+            member,
+            "ambiguous fallback PDF font ToUnicode CMap fanout exceeded safe limit",
+        ));
+    }
+    let mut out = Vec::new();
+    for id in ids {
+        if let Some(revs) = cmaps.get(id) {
+            for m in revs {
+                if out.len() >= MAX_FONT_CMAP_FANOUT {
+                    return Err(pdf_violation(
+                        "pdf_limit_exceeded",
+                        member,
+                        "PDF font ToUnicode CMap revision fanout exceeded safe limit",
+                    ));
+                }
+                out.push(m);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Scans an ordered sequence of PDF content streams (e.g. a Page's `/Contents` array) while
 /// preserving `active_font`, text buffers (`spaced`/`compact`), and `/ActualText` across stream
 /// boundaries under strict expansion and memory bounds.
 #[allow(clippy::too_many_arguments)] // reason: sequence scanner needs stream slice, font maps, CMaps, and shared budgets
 pub(crate) fn scan_content_stream_sequence(
     streams: &[&[u8]],
-    stream_fonts: Option<&HashMap<String, Vec<ObjId>>>,
+    local_fonts: Option<&HashMap<String, Vec<ObjId>>>,
     fallback_fonts: &HashMap<String, Vec<ObjId>>,
-    cmaps: &HashMap<ObjId, ToUnicodeMap>,
+    cmaps: &HashMap<ObjId, Vec<ToUnicodeMap>>,
     member: Option<&str>,
     total_decompressed: &mut u64,
     budget: &mut PdfBudget,
@@ -494,19 +810,6 @@ pub(crate) fn scan_content_stream_sequence(
     let mut compact = String::new();
     let mut alt_spaced = String::new();
     let mut remaining = MAX_PDF_STREAM_BYTES;
-
-    let active_cmaps = |font: Option<&str>| -> Vec<&ToUnicodeMap> {
-        let Some(name) = font else {
-            return Vec::new();
-        };
-        let ids = stream_fonts
-            .and_then(|m| m.get(name))
-            .or_else(|| fallback_fonts.get(name));
-        let Some(ids) = ids else {
-            return Vec::new();
-        };
-        ids.iter().filter_map(|id| cmaps.get(id)).collect()
-    };
 
     for &data in streams {
         let mut lx = Lexer::new(data, 0);
@@ -539,7 +842,13 @@ pub(crate) fn scan_content_stream_sequence(
                         }
                         "Tj" | "'" | "\"" => {
                             if let Some(Pv::Str(s)) = operands.last() {
-                                let maps = active_cmaps(active_font.as_deref());
+                                let maps = resolve_active_cmaps(
+                                    active_font.as_deref(),
+                                    local_fonts,
+                                    fallback_fonts,
+                                    cmaps,
+                                    member,
+                                )?;
                                 let piece = decode_content_string(
                                     s,
                                     maps.first().copied(),
@@ -567,7 +876,13 @@ pub(crate) fn scan_content_stream_sequence(
                         }
                         "TJ" => {
                             if let Some(Pv::Arr(items)) = operands.last() {
-                                let maps = active_cmaps(active_font.as_deref());
+                                let maps = resolve_active_cmaps(
+                                    active_font.as_deref(),
+                                    local_fonts,
+                                    fallback_fonts,
+                                    cmaps,
+                                    member,
+                                )?;
                                 for item in items {
                                     match item {
                                         Pv::Str(s) => {
@@ -642,3 +957,7 @@ pub(crate) fn scan_content_stream_sequence(
     flush_text_window(&mut alt_spaced, member, true)?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "outbound_upload_pdf_text_tests.rs"]
+mod tests;

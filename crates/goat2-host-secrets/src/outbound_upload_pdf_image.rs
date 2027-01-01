@@ -762,16 +762,19 @@ pub(crate) fn inspect_image_stream(
 
     let validated = match final_filter {
         PdfFilter::FlateDecode => {
-            let parms = parse_predictor_parms(objects, final_parms_dict);
-            inspect_validated_flate_image(
-                codec_bytes,
-                spec,
-                parms,
-                member,
-                codec_base,
-                depth,
-                total_decompressed,
-            )?
+            if let Ok(parms) = parse_predictor_parms(objects, ambiguous, final_parms_dict) {
+                inspect_validated_flate_image(
+                    codec_bytes,
+                    spec,
+                    parms,
+                    member,
+                    codec_base,
+                    depth,
+                    total_decompressed,
+                )?
+            } else {
+                false
+            }
         }
         PdfFilter::DctDecode => inspect_validated_jpeg_image(
             codec_bytes,
@@ -799,7 +802,20 @@ pub(crate) fn inspect_image_stream(
             }
         }
         PdfFilter::RunLengthDecode | PdfFilter::LzwDecode => {
-            let parms = parse_predictor_parms(objects, final_parms_dict);
+            let Ok(parms) = parse_predictor_parms(objects, ambiguous, final_parms_dict) else {
+                scan_bytes_in_scope(
+                    codec_bytes,
+                    SecretMatchScope::AllText,
+                    member,
+                    codec_base,
+                    true,
+                )?;
+                return Err(pdf_violation(
+                    "corrupt_pdf_stream",
+                    member,
+                    "unresolved or ambiguous PDF image predictor parameters",
+                ));
+            };
             let max_out = spec
                 .expected_raster_bytes()
                 .map_or(MAX_PDF_STREAM_BYTES, |b| {
@@ -898,3 +914,7 @@ pub(crate) fn inspect_image_stream(
         "PDF image stream failed structural validation and cannot be scanned safely",
     ))
 }
+
+#[cfg(test)]
+#[path = "outbound_upload_pdf_image_tests.rs"]
+mod tests;

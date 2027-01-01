@@ -524,7 +524,7 @@ pub(crate) fn inspect_validated_ccitt_image(
         }
     }
 
-    if decoded_rows == 0 || (!ccitt.end_of_block && decoded_rows != spec.height) {
+    if decoded_rows != spec.height {
         return Ok(false);
     }
     if ccitt.k < 0 && ccitt.end_of_block && decoded_rows == spec.height {

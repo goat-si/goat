@@ -20,6 +20,14 @@ Eliminate false-positive `outbound_upload_secret_blocked` (`query-secret-param`,
   7. Preserve ordered Page `/Contents` arrays (`active_font` + text buffers across stream boundaries) and extract/scan `/ActualText`/`/Alt`/`/E` + string operands.
   8. Unify on-disk header probe (`1032 B`) and 128 MiB cap across byte and file entry points.
 
+- C-Gate Security Review R2 (`gpt-6.3-astra`, `REQUEST_CHANGES` on `950a772d32`; verified independently that GdkPixbuf decodes the new 8x8 JPEG fixture): surfaced 5 P1s + P2 notes, all closed in the next commit:
+  1. Shared bounded recursive traversal (`build_roles_and_content_plan`) resolving indirect `/Contents` arrays and nested direct `/EF` / role dicts.
+  2. Retain ALL revision payloads for same-ID content streams and ToUnicode CMaps (`Vec<...>`) so incremental saves cannot overwrite earlier kerning-split or CMap-encoded text.
+  3. Deduplicate shared `/Resources` font maps by indirect `ObjId` (`resource_maps: Vec<...>`, `res_idx: Option<usize>`) under `PdfBudget` instead of cloning per page/stream.
+  4. Scope `MAX_FONT_CMAP_FANOUT` (`8`) strictly to actual ambiguity so benign multi-page merges (9+ pages with unique page-local `/F1` ToUnicode maps) pass cleanly.
+  5. Introduce `Pv::Ambiguous` for duplicate dictionary keys (inspected for strings/roles, rejected by `resolve_strict` and `has_encrypt_key`) and enforce strict resolution on indirect predictor fields.
+  6. Require `decoded_rows == spec.height` for CCITT G4/G3 validation, fix `[0..1024)` header search boundary (`MAX_PDF_HEADER_SEARCH + 5`), and split tests cleanly by owning module (`outbound_upload_pdf_tests.rs`, `outbound_upload_pdf_image_tests.rs`, `outbound_upload_pdf_text_tests.rs`) with full regression coverage.
+
 ## Decisions
 
 1. **Pure scanner accuracy (no one-time human override in this PR)**: Eliminates `#8264` false positives directly (including on mobile) without widening the outbound exfiltration attack surface or adding cross-layer override UI/contracts.

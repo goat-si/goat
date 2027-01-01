@@ -9,7 +9,7 @@ use crate::outbound_upload_guard::{
     check_outbound_upload_file,
 };
 
-fn zlib_compress(data: &[u8]) -> Vec<u8> {
+pub(crate) fn zlib_compress(data: &[u8]) -> Vec<u8> {
     let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
     enc.write_all(data).expect("zlib write");
     enc.finish().expect("zlib finish")
@@ -17,7 +17,7 @@ fn zlib_compress(data: &[u8]) -> Vec<u8> {
 
 /// Builds a valid RFC 1950 zlib stream using stored blocks so its raw bytes deterministically
 /// contain arbitrary ASCII substrings (like `query-secret-param`), matching #8264.
-fn zlib_stored_block(data: &[u8]) -> Vec<u8> {
+pub(crate) fn zlib_stored_block(data: &[u8]) -> Vec<u8> {
     assert!(data.len() <= u16::MAX as usize);
     let mut out = vec![0x78, 0x01, 0x01];
     let len = data.len() as u16;
@@ -29,7 +29,7 @@ fn zlib_stored_block(data: &[u8]) -> Vec<u8> {
     out
 }
 
-fn build_pdf(objects: &[(u32, Vec<u8>)], trailer_extra: &str) -> Vec<u8> {
+pub(crate) fn build_pdf(objects: &[(u32, Vec<u8>)], trailer_extra: &str) -> Vec<u8> {
     let mut pdf = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let mut offsets: Vec<(u32, usize)> = Vec::new();
     for (num, body) in objects {
@@ -58,14 +58,18 @@ fn build_pdf(objects: &[(u32, Vec<u8>)], trailer_extra: &str) -> Vec<u8> {
     pdf
 }
 
-fn stream_obj(dict_entries: &str, data: &[u8]) -> Vec<u8> {
+pub(crate) fn stream_obj(dict_entries: &str, data: &[u8]) -> Vec<u8> {
     let mut out = format!("<< {dict_entries} /Length {} >>\nstream\n", data.len()).into_bytes();
     out.extend_from_slice(data);
     out.extend_from_slice(b"\nendstream");
     out
 }
 
-fn assert_blocked(res: Result<(), OutboundUploadViolation>, label: &str, expected_pat: &str) {
+pub(crate) fn assert_blocked(
+    res: Result<(), OutboundUploadViolation>,
+    label: &str,
+    expected_pat: &str,
+) {
     let err = res.expect_err(&format!("{label}: expected block"));
     assert_eq!(err.code, ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED, "{label}");
     assert_eq!(
@@ -73,176 +77,6 @@ fn assert_blocked(res: Result<(), OutboundUploadViolation>, label: &str, expecte
         Some(expected_pat),
         "{label}: unexpected pattern in {err:?}"
     );
-}
-
-/// Builds a spec-compliant ITU-T T.81 baseline grayscale JPEG (valid DQT, DC/AC DHT, SOF0, SOS,
-/// Huffman-coded 8x8 MCUs, EOI) decodable by `zune-jpeg` in strict mode and libjpeg/GdkPixbuf.
-fn build_valid_jpeg(w: u16, h: u16, extra_segments: &[(u8, &[u8])]) -> Vec<u8> {
-    let mut out = vec![0xFF, 0xD8];
-    for &(marker, body) in extra_segments {
-        out.push(0xFF);
-        out.push(marker);
-        out.extend_from_slice(&((body.len() + 2) as u16).to_be_bytes());
-        out.extend_from_slice(body);
-    }
-    // DQT table 0 (8-bit precision, 64 quantization values = 16)
-    out.extend_from_slice(&[0xFF, 0xDB, 0x00, 0x43, 0x00]);
-    out.extend_from_slice(&[16u8; 64]);
-    // SOF0: 8-bit, height, width, 1 component (DeviceGray)
-    out.extend_from_slice(&[0xFF, 0xC0, 0x00, 0x0B, 0x08]);
-    out.extend_from_slice(&h.to_be_bytes());
-    out.extend_from_slice(&w.to_be_bytes());
-    out.extend_from_slice(&[1, 1, 0x11, 0]);
-    // DHT DC table 0: bit `0` -> symbol 0 (DC diff = 0)
-    out.extend_from_slice(&[0xFF, 0xC4, 0x00, 0x14, 0x00, 1]);
-    out.extend_from_slice(&[0u8; 15]);
-    out.push(0x00);
-    // DHT AC table 0: bit `0` -> symbol 0x00 (EOB)
-    out.extend_from_slice(&[0xFF, 0xC4, 0x00, 0x14, 0x10, 1]);
-    out.extend_from_slice(&[0u8; 15]);
-    out.push(0x00);
-    // SOS: 1 component (id=1, dc=0, ac=0)
-    out.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x08, 1, 1, 0x00, 0, 63, 0]);
-    // Each 8x8 MCU needs 2 zero bits (`0` DC=0, `0` AC=EOB); pad trailing bits with 1s.
-    let mcus = usize::from(w).div_ceil(8) * usize::from(h).div_ceil(8);
-    let total_bits = mcus * 2;
-    let full_zero_bytes = total_bits / 8;
-    out.resize(out.len() + full_zero_bytes, 0x00);
-    let rem = total_bits % 8;
-    if rem != 0 {
-        out.push((1u8 << (8 - rem)) - 1);
-    }
-    out.extend_from_slice(&[0xFF, 0xD9]);
-    out
-}
-
-/// Builds a synthetic marker-only JPEG missing DQT/DHT with arbitrary bytes after SOS.
-fn build_fake_marker_only_jpeg(w: u16, h: u16, fake_scan_bytes: &[u8]) -> Vec<u8> {
-    let mut out = vec![0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x0B, 0x08];
-    out.extend_from_slice(&h.to_be_bytes());
-    out.extend_from_slice(&w.to_be_bytes());
-    out.extend_from_slice(&[1, 1, 0x11, 0, 0xFF, 0xDA, 0x00, 0x08, 1, 1, 0, 0, 63, 0]);
-    out.extend_from_slice(fake_scan_bytes);
-    out.extend_from_slice(&[0xFF, 0xD9]);
-    out
-}
-
-fn build_valid_icc(desc_text: &[u8]) -> Vec<u8> {
-    let mut desc_payload = b"desc\x00\x00\x00\x00".to_vec();
-    desc_payload.extend_from_slice(&((desc_text.len() + 1) as u32).to_be_bytes());
-    desc_payload.extend_from_slice(desc_text);
-    desc_payload.push(0);
-    let tag_off = 144u32;
-    let total_len = tag_off as usize + desc_payload.len();
-    let mut profile = vec![0u8; tag_off as usize];
-    profile[0..4].copy_from_slice(&(total_len as u32).to_be_bytes());
-    profile[36..40].copy_from_slice(b"acsp");
-    profile[128..132].copy_from_slice(&1u32.to_be_bytes());
-    profile[132..136].copy_from_slice(b"desc");
-    profile[136..140].copy_from_slice(&tag_off.to_be_bytes());
-    profile[140..144].copy_from_slice(&(desc_payload.len() as u32).to_be_bytes());
-    profile.extend_from_slice(&desc_payload);
-    profile
-}
-
-#[test]
-fn allows_benign_pdf_compressed_image_codecs_including_issue_8264_repro() {
-    // 1. Exact #8264 repro: FlateDecode RGB image whose compressed stream bytes accidentally
-    //    contain a `query-secret-param` match (`?token=...`).
-    let mut pixels = vec![0x42u8; 300];
-    let faux = b"?token=accidental_compressed_bytes_123456";
-    pixels[..faux.len()].copy_from_slice(faux);
-    let flate_img = zlib_stored_block(&pixels);
-
-    // 2. FlateDecode grayscale image with PNG predictor (/Predictor 12).
-    let mut png_pred_rows = Vec::new();
-    for _ in 0..4 {
-        png_pred_rows.push(0u8);
-        png_pred_rows.extend_from_slice(&[0x11, 0x22, 0x33, 0x44]);
-    }
-    let flate_pred_img = zlib_compress(&png_pred_rows);
-
-    // 3. Real spec-compliant DCTDecode JPEG (decoded by zune-jpeg) + valid APP2 ICC profile.
-    let icc = build_valid_icc(b"sRGB IEC61966-2.1");
-    let mut app2 = b"ICC_PROFILE\0\x01\x01".to_vec();
-    app2.extend_from_slice(&icc);
-    let jpeg_img = build_valid_jpeg(8, 8, &[(0xE2, &app2)]);
-
-    // 4. CCITTFaxDecode Group 4 (K = -1): 2x2 all-white -> two V(0) bits `11` + EOFB.
-    let ccitt_g4 = vec![0xC0, 0x04, 0x00, 0x40];
-
-    // 5. RunLengthDecode 4x1 grayscale image + EOD (128).
-    let rle_img = vec![3, 0x10, 0x20, 0x30, 0x40, 128];
-
-    // 6. Clean JPXDecode stream (keeps full AllText scope; benign bytes still pass).
-    let clean_jpx = b"\x00\x00\x00\x0CjP  \r\n\x87\n\x00\x00\x00\x14ftypjp2 \x00\x00\x00\x00jp2 ";
-
-    // 7. Clean FlateDecode page content stream.
-    let page_stream = zlib_compress(b"BT /F1 12 Tf (Quarterly Report 2027) Tj ET");
-
-    let pdf = build_pdf(
-        &[
-            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
-            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
-            (
-                3,
-                b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_vec(),
-            ),
-            (4, stream_obj("/Filter /FlateDecode", &page_stream)),
-            (
-                5,
-                stream_obj(
-                    "/Type /XObject /Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode",
-                    &flate_img,
-                ),
-            ),
-            (
-                6,
-                stream_obj(
-                    "/Type /XObject /Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /DecodeParms << /Predictor 12 /Colors 1 /BitsPerComponent 8 /Columns 4 >>",
-                    &flate_pred_img,
-                ),
-            ),
-            (
-                7,
-                stream_obj(
-                    "/Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode",
-                    &jpeg_img,
-                ),
-            ),
-            (
-                8,
-                stream_obj(
-                    "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ImageMask true /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 2 /Rows 2 >>",
-                    &ccitt_g4,
-                ),
-            ),
-            (
-                9,
-                stream_obj(
-                    "/Type /XObject /Subtype /Image /Width 4 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /RunLengthDecode",
-                    &rle_img,
-                ),
-            ),
-            (
-                10,
-                stream_obj(
-                    "/Type /XObject /Subtype /Image /Width 8 /Height 8 /Filter /JPXDecode",
-                    clean_jpx,
-                ),
-            ),
-        ],
-        "",
-    );
-
-    check_outbound_upload_bytes(Some("report.pdf"), &pdf).expect(
-        "benign multi-codec PDF matching query-secret-param in FlateDecode image must pass",
-    );
-
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("report.pdf");
-    std::fs::write(&path, &pdf).expect("write pdf");
-    check_outbound_upload_file(&path).expect("benign on-disk PDF must pass");
 }
 
 #[test]
@@ -283,96 +117,7 @@ fn validates_real_repository_pdf_fixtures_and_blocks_encrypted_pdf() {
 }
 
 #[test]
-fn blocks_real_secrets_in_text_uris_metadata_cmaps_contents_arrays_actualtext_and_objstm() {
-    // 1. Ordered /Contents array [4 0 R 5 0 R] preserving /F1 font state and split text.
-    let secret_str = b"ghp_1234567890abcdefghij";
-    let mut cmap1 = String::from("1 begincodespacerange\n<0001> <00FF>\nendcodespacerange\n");
-    cmap1.push_str(&format!("{} beginbfchar\n", secret_str.len()));
-    let mut hex_a = String::new();
-    let mut hex_b = String::new();
-    for (i, &ch) in secret_str.iter().enumerate() {
-        let cid = i + 1;
-        cmap1.push_str(&format!("<{cid:04X}> <{:04X}>\n", ch));
-        if i < 10 {
-            hex_a.push_str(&format!("{cid:04X}"));
-        } else {
-            hex_b.push_str(&format!("{cid:04X}"));
-        }
-    }
-    cmap1.push_str("endbfchar\n");
-    let cmap2 = "1 beginbfrange\n<0001> <0020> <0020>\nendbfrange\n";
-    let s1 = zlib_compress(format!("BT /F1 12 Tf <{hex_a}> Tj").as_bytes());
-    let s2 = zlib_compress(format!("<{hex_b}> Tj /F2 12 Tf <0001> Tj ET").as_bytes());
-    let pdf_split = build_pdf(
-        &[
-            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
-            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
-            (
-                3,
-                b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 6 0 R /F2 7 0 R >> >> /Contents [4 0 R 5 0 R] >>"
-                    .to_vec(),
-            ),
-            (4, stream_obj("/Filter /FlateDecode", &s1)),
-            (5, stream_obj("/Filter /FlateDecode", &s2)),
-            (6, b"<< /Type /Font /Subtype /Type0 /ToUnicode 8 0 R >>".to_vec()),
-            (7, b"<< /Type /Font /Subtype /Type0 /ToUnicode 9 0 R >>".to_vec()),
-            (8, stream_obj("/Filter /FlateDecode", &zlib_compress(cmap1.as_bytes()))),
-            (9, stream_obj("/Filter /FlateDecode", &zlib_compress(cmap2.as_bytes()))),
-        ],
-        "",
-    );
-    assert_blocked(
-        check_outbound_upload_bytes(Some("split_contents.pdf"), &pdf_split),
-        "split /Contents array with inherited /F1 CMap",
-        "github-token",
-    );
-
-    // 2. UTF-16BE /ActualText inside BDC marked-content property dict.
-    let mut actual_hex = String::from("FEFF");
-    for u in "https://x.test?token=actual_text_secret_999".encode_utf16() {
-        actual_hex.push_str(&format!("{u:04X}"));
-    }
-    let bdc_stream = zlib_compress(
-        format!("/Span << /ActualText <{actual_hex}> >> BDC BT (ok) Tj ET EMC").as_bytes(),
-    );
-    let pdf_actual = build_pdf(
-        &[
-            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
-            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
-            (
-                3,
-                b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_vec(),
-            ),
-            (4, stream_obj("/Filter /FlateDecode", &bdc_stream)),
-        ],
-        "",
-    );
-    assert_blocked(
-        check_outbound_upload_bytes(Some("actualtext.pdf"), &pdf_actual),
-        "UTF-16BE /ActualText inside BDC",
-        "query-secret-param",
-    );
-
-    // 3. Kerning-split TJ array + hex /URI + UTF-16BE /Info /Title + XMP + incremental revision.
-    let tj_secret = zlib_compress(b"BT [(https://x.test?api_ke) -15 (y=super_secret_999)] TJ ET");
-    let pdf_tj = build_pdf(
-        &[
-            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
-            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
-            (
-                3,
-                b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_vec(),
-            ),
-            (4, stream_obj("/Filter /FlateDecode", &tj_secret)),
-        ],
-        "",
-    );
-    assert_blocked(
-        check_outbound_upload_bytes(Some("kerning.pdf"), &pdf_tj),
-        "kerning split TJ",
-        "query-secret-param",
-    );
-
+fn blocks_uris_metadata_objstm_filespec_embedded_and_incremental_revisions() {
     let uri_hex: String = b"https://example.com?secret=uri_link_secret_987654"
         .iter()
         .map(|b| format!("{b:02X}"))
@@ -391,6 +136,42 @@ fn blocks_real_secrets_in_text_uris_metadata_cmaps_contents_arrays_actualtext_an
         check_outbound_upload_bytes(Some("uri.pdf"), &pdf_uri),
         "hex URI annotation",
         "query-secret-param",
+    );
+
+    let xmp_z = zlib_compress(
+        b"<x:xmpmeta><dc:description>https://x.test?token=xmp_meta_999</dc:description></x:xmpmeta>",
+    );
+    let pdf_xmp = build_pdf(
+        &[
+            (1, b"<< /Type /Catalog /Metadata 2 0 R >>".to_vec()),
+            (
+                2,
+                stream_obj("/Type /Metadata /Subtype /XML /Filter /FlateDecode", &xmp_z),
+            ),
+        ],
+        "",
+    );
+    assert_blocked(
+        check_outbound_upload_bytes(Some("xmp.pdf"), &pdf_xmp),
+        "XMP Metadata stream secret",
+        "query-secret-param",
+    );
+
+    let mut info_hex = String::from("FEFF");
+    for u in "Title token=utf16_info_999".encode_utf16() {
+        info_hex.push_str(&format!("{u:04X}"));
+    }
+    let pdf_info = build_pdf(
+        &[
+            (1, b"<< /Type /Catalog >>".to_vec()),
+            (2, format!("<< /Title <{info_hex}> >>").into_bytes()),
+        ],
+        "/Info 2 0 R",
+    );
+    assert_blocked(
+        check_outbound_upload_bytes(Some("info.pdf"), &pdf_info),
+        "UTF-16BE Info metadata",
+        "secret-assignment",
     );
 
     let objstm_z = zlib_compress(b"9 0 << /S /URI /URI (https://x.test?token=objstm_999) >>");
@@ -413,7 +194,6 @@ fn blocks_real_secrets_in_text_uris_metadata_cmaps_contents_arrays_actualtext_an
         "query-secret-param",
     );
 
-    // 4. Indirect /Filespec << /F 9 0 R >> pointing to `(.env)` AND /EmbeddedFile secret.
     let pdf_indirect_fs = build_pdf(
         &[
             (1, b"<< /Type /Catalog >>".to_vec()),
@@ -466,200 +246,7 @@ fn blocks_real_secrets_in_text_uris_metadata_cmaps_contents_arrays_actualtext_an
 }
 
 #[test]
-fn blocks_role_confusion_marker_only_jpeg_jpx_smuggle_and_codec_attacks() {
-    // 1. Role confusion: valid FlateDecode image ALSO referenced as /Filespec /EF attachment.
-    let mut pixels = vec![0x42u8; 300];
-    let faux = b"?token=smuggled_via_ef_image_role_999";
-    pixels[..faux.len()].copy_from_slice(faux);
-    let flate_img = zlib_stored_block(&pixels);
-    let pdf_ef_role = build_pdf(
-        &[
-            (1, b"<< /Type /Catalog >>".to_vec()),
-            (
-                2,
-                b"<< /Type /Filespec /F (report.txt) /EF << /F 5 0 R >> >>".to_vec(),
-            ),
-            (
-                5,
-                stream_obj(
-                    "/Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode",
-                    &flate_img,
-                ),
-            ),
-        ],
-        "",
-    );
-    assert_blocked(
-        check_outbound_upload_bytes(Some("ef_role.pdf"), &pdf_ef_role),
-        "image referenced by /EF attachment role",
-        "query-secret-param",
-    );
-
-    // 2. Role confusion: valid FlateDecode image ALSO referenced by Page /Contents.
-    let pdf_contents_role = build_pdf(
-        &[
-            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
-            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
-            (
-                3,
-                b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>".to_vec(),
-            ),
-            (
-                5,
-                stream_obj(
-                    "/Subtype /Image /Width 10 /Height 10 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode",
-                    &flate_img,
-                ),
-            ),
-        ],
-        "",
-    );
-    assert_blocked(
-        check_outbound_upload_bytes(Some("contents_role.pdf"), &pdf_contents_role),
-        "image referenced by Page /Contents role",
-        "query-secret-param",
-    );
-
-    // 3. Synthetic marker-only JPEG (missing DQT/DHT) smuggling `?api_key=...` after SOS.
-    let fake_jpeg = build_fake_marker_only_jpeg(8, 8, b"?api_key=marker_only_jpeg_bypass_999");
-    let pdf_fake_jpeg = build_pdf(
-        &[
-            (1, b"<< /Type /Catalog >>".to_vec()),
-            (
-                2,
-                stream_obj(
-                    "/Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode",
-                    &fake_jpeg,
-                ),
-            ),
-        ],
-        "",
-    );
-    assert_blocked(
-        check_outbound_upload_bytes(Some("fake_jpeg.pdf"), &pdf_fake_jpeg),
-        "marker-only JPEG missing DQT/DHT",
-        "query-secret-param",
-    );
-
-    // 4. Real valid JPEG with secrets in COM, spoofed ICC, valid ICC desc, reserved F0, DQT token.
-    let jpeg_com = build_valid_jpeg(8, 8, &[(0xFE, b"?token=jpeg_com_secret_999")]);
-    let jpeg_fake_icc = build_valid_jpeg(
-        8,
-        8,
-        &[(0xE2, b"ICC_PROFILE\0\x01\x01?token=fake_icc_smuggle_999")],
-    );
-    let mut real_icc_app2 = b"ICC_PROFILE\0\x01\x01".to_vec();
-    real_icc_app2.extend_from_slice(&build_valid_icc(b"?token=icc_desc_secret_999"));
-    let jpeg_icc_desc = build_valid_jpeg(8, 8, &[(0xE2, &real_icc_app2)]);
-    let jpeg_reserved = build_valid_jpeg(8, 8, &[(0xF0, b"?token=jpeg_reserved_999")]);
-    let jpeg_dqt_gh = build_valid_jpeg(8, 8, &[(0xDB, b"ghp_1234567890abcdefghijklmnop")]);
-    for (label, jpeg, pat) in [
-        ("jpeg COM", &jpeg_com, "query-secret-param"),
-        ("jpeg fake ICC", &jpeg_fake_icc, "query-secret-param"),
-        ("jpeg ICC desc", &jpeg_icc_desc, "query-secret-param"),
-        ("jpeg reserved F0", &jpeg_reserved, "query-secret-param"),
-        ("jpeg DQT token", &jpeg_dqt_gh, "github-token"),
-    ] {
-        let pdf = build_pdf(
-            &[
-                (1, b"<< /Type /Catalog >>".to_vec()),
-                (
-                    2,
-                    stream_obj(
-                        "/Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode",
-                        jpeg,
-                    ),
-                ),
-            ],
-            "",
-        );
-        assert_blocked(check_outbound_upload_bytes(Some("j.pdf"), &pdf), label, pat);
-    }
-
-    // 5. JPXDecode keeps full AllText scope so fake J2K/JP2 with `?token=...` is ALWAYS blocked.
-    let pdf_jpx_smuggle = build_pdf(
-        &[
-            (1, b"<< /Type /Catalog >>".to_vec()),
-            (
-                2,
-                stream_obj(
-                    "/Subtype /Image /Width 8 /Height 8 /Filter /JPXDecode",
-                    b"\xFF\x4F\xFF\x51?token=jpx_smuggle_secret_999\xFF\xD9",
-                ),
-            ),
-        ],
-        "",
-    );
-    assert_blocked(
-        check_outbound_upload_bytes(Some("jpx_smuggle.pdf"), &pdf_jpx_smuggle),
-        "JPXDecode full AllText scan",
-        "query-secret-param",
-    );
-
-    // 6. Uncompressed /Subtype /Image, mismatched dimensions, trailing zlib slack, and JBIG2.
-    let pdf_uncomp = build_pdf(
-        &[
-            (1, b"<< /Type /Catalog >>".to_vec()),
-            (
-                2,
-                stream_obj(
-                    "/Subtype /Image /Width 10 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8",
-                    b"?token=uncompressed_img_secret_1234",
-                ),
-            ),
-        ],
-        "",
-    );
-    assert_blocked(
-        check_outbound_upload_bytes(Some("uncomp.pdf"), &pdf_uncomp),
-        "uncompressed image",
-        "query-secret-param",
-    );
-
-    let mut with_slack = zlib_compress(&[0x55u8; 12]);
-    with_slack.extend_from_slice(b"?token=trailing_zlib_slack_secret");
-    let pdf_slack = build_pdf(
-        &[
-            (1, b"<< /Type /Catalog >>".to_vec()),
-            (
-                2,
-                stream_obj(
-                    "/Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode",
-                    &with_slack,
-                ),
-            ),
-        ],
-        "",
-    );
-    assert_blocked(
-        check_outbound_upload_bytes(Some("slack.pdf"), &pdf_slack),
-        "trailing zlib slack",
-        "query-secret-param",
-    );
-
-    let pdf_jbig2 = build_pdf(
-        &[
-            (1, b"<< /Type /Catalog >>".to_vec()),
-            (
-                2,
-                stream_obj(
-                    "/Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode",
-                    b"\x00\x01\x02\x03",
-                ),
-            ),
-        ],
-        "",
-    );
-    assert_blocked(
-        check_outbound_upload_bytes(Some("jbig2.pdf"), &pdf_jbig2),
-        "unsupported JBIG2 filter",
-        "unscannable_pdf_stream",
-    );
-}
-
-#[test]
-fn blocks_filter_ambiguity_xref_closure_ccitt_zero_progress_objstm_dups_and_polyglots() {
-    // 1. Unresolved /Filter 99 0 R must fail closed (never treated as uncompressed!).
+fn blocks_filter_ambiguity_duplicate_keys_objstm_dups_polyglots_and_bombs() {
     let pdf_unres = build_pdf(
         &[
             (1, b"<< /Type /Catalog >>".to_vec()),
@@ -673,7 +260,6 @@ fn blocks_filter_ambiguity_xref_closure_ccitt_zero_progress_objstm_dups_and_poly
         "unscannable_pdf_stream",
     );
 
-    // 2. Duplicate/ambiguous /Filter object across revisions must fail closed.
     let mut pdf_ambig = build_pdf(
         &[
             (1, b"<< /Type /Catalog >>".to_vec()),
@@ -689,8 +275,51 @@ fn blocks_filter_ambiguity_xref_closure_ccitt_zero_progress_objstm_dups_and_poly
         "unscannable_pdf_stream",
     );
 
-    // 3. Intermediate filter stage high-confidence secret (`[/ASCIIHexDecode /FlateDecode]`):
-    //    ASCIIHex decodes to a token followed by garbage -> caught on intermediate/raw scan!
+    let pdf_dup_filter = build_pdf(
+        &[
+            (1, b"<< /Type /Catalog >>".to_vec()),
+            (
+                2,
+                stream_obj("/Filter /FlateDecode /Filter /ASCIIHexDecode", b"ok"),
+            ),
+        ],
+        "",
+    );
+    assert_blocked(
+        check_outbound_upload_bytes(Some("dup_filter.pdf"), &pdf_dup_filter),
+        "duplicate /Filter dict key",
+        "unscannable_pdf_stream",
+    );
+
+    let pdf_dup_enc = build_pdf(
+        &[(1, b"<< /Type /Catalog >>".to_vec())],
+        "/Encrypt 9 0 R /Encrypt null",
+    );
+    assert_blocked(
+        check_outbound_upload_bytes(Some("dup_enc.pdf"), &pdf_dup_enc),
+        "duplicate /Encrypt trailer key",
+        "encrypted_pdf",
+    );
+
+    let pdf_ambig_pred = build_pdf(
+        &[
+            (1, b"<< /Type /Catalog >>".to_vec()),
+            (
+                2,
+                stream_obj(
+                    "/Filter /FlateDecode /DecodeParms << /Predictor 99 0 R >>",
+                    &zlib_compress(b"hello"),
+                ),
+            ),
+        ],
+        "",
+    );
+    assert_blocked(
+        check_outbound_upload_bytes(Some("ambig_pred.pdf"), &pdf_ambig_pred),
+        "unresolved indirect /Predictor",
+        "corrupt_pdf_stream",
+    );
+
     let raw_gh_hex: String = b"ghp_1234567890abcdefghijklmnop"
         .iter()
         .map(|b| format!("{b:02X}"))
@@ -714,7 +343,6 @@ fn blocks_filter_ambiguity_xref_closure_ccitt_zero_progress_objstm_dups_and_poly
         "github-token",
     );
 
-    // 4. Duplicate /ObjStm offsets must be rejected as corrupt_pdf_stream (no clone bomb).
     let dup_objstm = zlib_compress(b"10 0 11 0 << /A (ok) >>");
     let pdf_dup_objstm = build_pdf(
         &[
@@ -735,48 +363,6 @@ fn blocks_filter_ambiguity_xref_closure_ccitt_zero_progress_objstm_dups_and_poly
         "corrupt_pdf_stream",
     );
 
-    // 5. CCITT G4 zero-progress horizontal mode (`001` + white 0 `00110101` + black 0 `0000110111`).
-    //    Bits: 001_00110_101_00001_10111_000 -> [0x26, 0xA1, 0xB8]
-    let pdf_ccitt_loop = build_pdf(
-        &[
-            (1, b"<< /Type /Catalog >>".to_vec()),
-            (
-                2,
-                stream_obj(
-                    "/Subtype /Image /Width 16 /Height 1 /ImageMask true /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 16 /Rows 1 >>",
-                    &[0x26, 0xA1, 0xB8],
-                ),
-            ),
-        ],
-        "",
-    );
-    assert_blocked(
-        check_outbound_upload_bytes(Some("ccitt_zero.pdf"), &pdf_ccitt_loop),
-        "CCITT G4 zero-progress horizontal mode",
-        "corrupt_pdf_stream",
-    );
-
-    // 6. Oversized ToUnicode CMap destination (> 64 bytes) fails closed with pdf_limit_exceeded.
-    let big_dst = "0041".repeat(40);
-    let big_cmap = format!("1 beginbfchar\n<01> <{big_dst}>\nendbfchar\n");
-    let pdf_big_cmap = build_pdf(
-        &[
-            (1, b"<< /Type /Catalog >>".to_vec()),
-            (
-                2,
-                stream_obj("/Filter /FlateDecode", &zlib_compress(big_cmap.as_bytes())),
-            ),
-        ],
-        "",
-    );
-    assert_blocked(
-        check_outbound_upload_bytes(Some("big_cmap.pdf"), &pdf_big_cmap),
-        "oversized CMap destination",
-        "pdf_limit_exceeded",
-    );
-
-    // 7. Prefix secret + PDF + 4096-byte trailing padding (bytes & on-disk file), trailing secret,
-    //    stray `(` wrapper, FlateDecode ratio bomb, embedded ZIP in image, and PDF+ZIP polyglot.
     let base_pdf = build_pdf(&[(1, b"<< /Type /Catalog >>".to_vec())], "");
     let mut prefixed = b"prefix ?token=leading_prefix_secret_999\n".to_vec();
     prefixed.extend_from_slice(&base_pdf);
@@ -836,25 +422,44 @@ fn blocks_filter_ambiguity_xref_closure_ccitt_zero_progress_objstm_dups_and_poly
         "pdf_limit_exceeded",
     );
 
-    let mut zip_pixels = b"PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00".to_vec();
-    zip_pixels.resize(48, 0);
-    let pdf_zip_in_img = build_pdf(
+    let mut nested = base_pdf.clone();
+    for _ in 0..6 {
+        let z = zlib_compress(&nested);
+        nested = build_pdf(
+            &[
+                (1, b"<< /Type /Catalog >>".to_vec()),
+                (
+                    2,
+                    stream_obj("/Type /EmbeddedFile /Filter /FlateDecode", &z),
+                ),
+            ],
+            "",
+        );
+    }
+    assert_blocked(
+        check_outbound_upload_bytes(Some("nested.pdf"), &nested),
+        "nested EmbeddedFile PDF depth overflow",
+        "archive_depth_exceeded",
+    );
+
+    let mut boundary_pdf = vec![b' '; 1021];
+    boundary_pdf.extend_from_slice(&build_pdf(
         &[
             (1, b"<< /Type /Catalog >>".to_vec()),
             (
                 2,
                 stream_obj(
-                    "/Subtype /Image /Width 4 /Height 4 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode",
-                    &zlib_compress(&zip_pixels),
+                    "/Filter /FlateDecode",
+                    &zlib_compress(b"BT (https://x.test?token=offset_1021_secret_999) Tj ET"),
                 ),
             ),
         ],
         "",
-    );
+    ));
     assert_blocked(
-        check_outbound_upload_bytes(Some("zip_in_img.pdf"), &pdf_zip_in_img),
-        "embedded ZIP magic inside image pixels",
-        "corrupt_archive",
+        check_outbound_upload_bytes(Some("offset1021.pdf"), &boundary_pdf),
+        "PDF header at offset 1021 boundary",
+        "query-secret-param",
     );
 
     let mut zip_buf = std::io::Cursor::new(Vec::new());

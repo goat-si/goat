@@ -31,6 +31,9 @@ pub(crate) enum Pv {
     Str(Vec<u8>),
     Arr(Vec<Pv>),
     Dict(HashMap<String, Pv>),
+    /// Preserves all values when a dictionary repeats the same key; string/role scans inspect
+    /// every branch while `resolve_strict` rejects ambiguity.
+    Ambiguous(Vec<Pv>),
 }
 
 pub(crate) struct PdfBudget {
@@ -123,9 +126,12 @@ pub(crate) fn rfind_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 pub(crate) fn find_pdf_header_offset(head: &[u8]) -> Option<usize> {
-    let limit = head.len().min(MAX_PDF_HEADER_SEARCH);
+    let limit = head.len().min(MAX_PDF_HEADER_SEARCH + 5);
     let mut from = 0usize;
     while let Some(pos) = find_subslice(&head[..limit], b"%PDF-", from) {
+        if pos >= MAX_PDF_HEADER_SEARCH {
+            break;
+        }
         if pos + 8 <= head.len()
             && head[pos + 5].is_ascii_digit()
             && head[pos + 6] == b'.'
@@ -393,7 +399,7 @@ pub(crate) fn parse_value(
             }
         }
         Tok::DictOpen => {
-            let mut dict = HashMap::new();
+            let mut dict: HashMap<String, Pv> = HashMap::new();
             loop {
                 match lx.next() {
                     Tok::DictClose => return Ok(Some(Pv::Dict(dict))),
@@ -402,7 +408,18 @@ pub(crate) fn parse_value(
                         let Some(v) = parse_value(lx, depth + 1, None, budget, member)? else {
                             return Ok(None);
                         };
-                        dict.insert(k, v);
+                        match dict.remove(&k) {
+                            None => {
+                                dict.insert(k, v);
+                            }
+                            Some(Pv::Ambiguous(mut vals)) => {
+                                vals.push(v);
+                                dict.insert(k, Pv::Ambiguous(vals));
+                            }
+                            Some(prev) => {
+                                dict.insert(k, Pv::Ambiguous(vec![prev, v]));
+                            }
+                        }
                     }
                     _ => return Ok(None),
                 }
@@ -648,7 +665,7 @@ pub(crate) fn scan_pdf_value_strings(
             let decoded = decode_pdf_text_bytes(raw);
             scan_bytes_in_scope(&decoded, SecretMatchScope::AllText, member, 0, true)?;
         }
-        Pv::Arr(items) => {
+        Pv::Arr(items) | Pv::Ambiguous(items) => {
             for item in items {
                 scan_pdf_value_strings(item, member, depth + 1, budget)?;
             }
@@ -683,7 +700,7 @@ pub(crate) fn check_filespec_filenames(
     }
     budget.spend(1, member)?;
     match val {
-        Pv::Arr(items) => {
+        Pv::Arr(items) | Pv::Ambiguous(items) => {
             for item in items {
                 check_filespec_filenames(item, objects, ambiguous, member, depth + 1, budget)?;
             }
@@ -731,6 +748,7 @@ pub(crate) fn resolve_strict<'a>(
     };
     for _ in 0..16 {
         match cur {
+            Pv::Ambiguous(_) => return Err(()),
             Pv::Ref(id) => {
                 if ambiguous.contains(id) {
                     return Err(());
