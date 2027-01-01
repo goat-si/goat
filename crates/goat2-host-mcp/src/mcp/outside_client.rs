@@ -366,7 +366,7 @@ pub(crate) fn check_outside_client_policy(
     Ok(())
 }
 
-/// Captures the `ACTIVE_OUTSIDE_CLIENT`, `ACTIVE_REMOTE_MCP` and `ACTIVE_CALLER_HEADERS` task-locals from the
+/// Captures the `ACTIVE_OUTSIDE_CLIENT`, `ACTIVE_ASIDE_TOKEN`, `ACTIVE_REMOTE_MCP` and `ACTIVE_CALLER_HEADERS` task-locals from the
 /// current task and binds them around a future before it crosses a `tokio::spawn` boundary.
 pub(super) fn scope_spawned_caller_context<F: std::future::Future>(
     fut: F,
@@ -374,6 +374,7 @@ pub(super) fn scope_spawned_caller_context<F: std::future::Future>(
     let outside_client = crate::auth::active_outside_client();
     let remote_mcp = crate::auth::active_remote_mcp();
     let headers = active_caller_headers();
+    let fut = crate::auth::ACTIVE_ASIDE_TOKEN.scope(crate::auth::active_aside_token(), fut);
     crate::auth::ACTIVE_REMOTE_MCP.scope(
         remote_mcp,
         crate::auth::ACTIVE_OUTSIDE_CLIENT

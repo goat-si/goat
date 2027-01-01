@@ -38,6 +38,7 @@ use goat2_contracts::limits::{
     PENDING_ATTACHMENT_MAX_AGE_MS,
 };
 use goat2_contracts::{BlobRef, ChatAttachment, ChatAttachmentType, ThreadId};
+use goat2_engine_api::goat_turn::GoatTurnScan;
 use serde::{Deserialize, Serialize};
 
 use super::{AssetService, GateRefusal, thread_folder, valid_attachment_id};
@@ -298,6 +299,9 @@ pub enum UploadError {
     /// The body is past `sizeBytes` (413); reading stopped there.
     #[error("the body is larger than the upload")]
     TooLarge,
+    /// A file of an agent holds the id of a GOAT turn (400).
+    #[error("the file holds a goatTurn value; remove it first")]
+    TurnId,
     /// Other bytes were uploaded under this attachment already (409).
     #[error("attachment already uploaded")]
     Conflict,
@@ -312,7 +316,7 @@ impl UploadError {
     pub fn status(self) -> u16 {
         match self {
             Self::NotFound => 404,
-            Self::WrongSize => 400,
+            Self::WrongSize | Self::TurnId => 400,
             Self::TooLarge => 413,
             Self::Conflict => 409,
             Self::Busy => 503,

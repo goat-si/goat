@@ -6,19 +6,29 @@ use chrono::{DateTime, Utc};
 use super::client_token_store::{ClientTokensFile, inspect_tokens_file, write_tokens_file_atomic};
 use super::*;
 
+/// A token without scopes of its own.
+fn create(
+    store: &ClientTokenStore,
+    label: &str,
+    mode: Option<ClientTokenMode>,
+    ttl_secs: Option<u64>,
+) -> CreatedClientToken {
+    let label = label.to_owned();
+    let request = CreateClientTokenRequest {
+        label,
+        mode,
+        scopes: None,
+        ttl_secs,
+    };
+    store.create(request).unwrap()
+}
+
 #[test]
 fn create_verify_and_defaults() {
     let dir = tempfile::tempdir().unwrap();
     let store = ClientTokenStore::new(dir.path());
 
-    let created = store
-        .create(CreateClientTokenRequest {
-            label: "  Claude Desktop  ".to_owned(),
-            mode: None,
-            scopes: None,
-            ttl_secs: None,
-        })
-        .unwrap();
+    let created = create(&store, "  Claude Desktop  ", None, None);
 
     assert!(created.token.starts_with(CLIENT_TOKEN_PREFIX));
     assert_eq!(created.token.len(), CLIENT_TOKEN_PREFIX.len() + 43);
@@ -73,14 +83,12 @@ fn list_never_exposes_token_salt_or_hash() {
     let dir = tempfile::tempdir().unwrap();
     let store = ClientTokenStore::new(dir.path());
 
-    let created = store
-        .create(CreateClientTokenRequest {
-            label: "Audit Client".to_owned(),
-            mode: Some(ClientTokenMode::ReadOnly),
-            scopes: None,
-            ttl_secs: Some(3600),
-        })
-        .unwrap();
+    let created = create(
+        &store,
+        "Audit Client",
+        Some(ClientTokenMode::ReadOnly),
+        Some(3600),
+    );
 
     let disk_json = fs::read_to_string(store.tokens_path()).unwrap();
     assert!(!disk_json.contains(&created.token));
@@ -110,14 +118,7 @@ fn revoke_invalidates_token_and_is_idempotent() {
     let dir = tempfile::tempdir().unwrap();
     let store = ClientTokenStore::new(dir.path());
 
-    let created = store
-        .create(CreateClientTokenRequest {
-            label: "Revocable".to_owned(),
-            mode: None,
-            scopes: None,
-            ttl_secs: None,
-        })
-        .unwrap();
+    let created = create(&store, "Revocable", None, None);
 
     assert!(store.verify(&created.token).is_some());
     assert_eq!(store.list().unwrap().len(), 1);
@@ -137,14 +138,7 @@ fn expired_token_fails_verify_and_disappears_from_list() {
     let dir = tempfile::tempdir().unwrap();
     let store = ClientTokenStore::new(dir.path());
 
-    let created = store
-        .create(CreateClientTokenRequest {
-            label: "Expiring".to_owned(),
-            mode: None,
-            scopes: None,
-            ttl_secs: Some(60),
-        })
-        .unwrap();
+    let created = create(&store, "Expiring", None, Some(60));
 
     // Rewrite expiresAt to the past using an atomic replacement so file permissions stay 0600.
     let mut parsed: ClientTokensFile =
@@ -163,22 +157,8 @@ fn restart_persistence_across_new_store_instances() {
     let dir = tempfile::tempdir().unwrap();
     let store1 = ClientTokenStore::new(dir.path());
 
-    let active = store1
-        .create(CreateClientTokenRequest {
-            label: "Keep".to_owned(),
-            mode: Some(ClientTokenMode::Auto),
-            scopes: None,
-            ttl_secs: None,
-        })
-        .unwrap();
-    let revoked = store1
-        .create(CreateClientTokenRequest {
-            label: "Drop".to_owned(),
-            mode: None,
-            scopes: None,
-            ttl_secs: None,
-        })
-        .unwrap();
+    let active = create(&store1, "Keep", Some(ClientTokenMode::Auto), None);
+    let revoked = create(&store1, "Drop", None, None);
     assert!(store1.revoke(&revoked.summary.id).unwrap());
 
     // Fresh store simulates process restart.
@@ -188,6 +168,36 @@ fn restart_persistence_across_new_store_instances() {
     assert_eq!(grant.mode, ClientTokenMode::Auto);
     assert!(store2.verify(&revoked.token).is_none());
     assert_eq!(store2.list().unwrap().len(), 1);
+
+    // Aside's connection is saved as a token that an older GOAT, which does not know its kind, gives nothing.
+    let aside = create(
+        &store2,
+        "Aside",
+        Some(ClientTokenMode::AsideConnection),
+        None,
+    );
+    let grant = store1.verify(&aside.token).unwrap();
+    assert!(grant.is_aside_connection() && grant.scopes.is_empty());
+    let saved = std::fs::read_to_string(store2.tokens_path()).unwrap();
+    let file: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    let last = file["tokens"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        (&last["mode"], &last["scopes"]),
+        (&"read-only".into(), &serde_json::json!([]))
+    );
+    // A kind of a newer GOAT signs in nowhere, can be revoked, and is still there after another token was made.
+    for newer in [r#"{"name":1}"#, "\"made-later\""] {
+        let newer = saved.replace("\"aside-connection\"", newer);
+        fs::write(store2.tokens_path(), newer).unwrap();
+        assert!(store2.verify(&aside.token).is_none() && store2.verify(&active.token).is_some());
+        assert_eq!(store2.list().unwrap()[0].mode, ClientTokenMode::Unknown);
+    }
+    assert!(store2.revoke(&active.summary.id).unwrap());
+    assert!(
+        std::fs::read_to_string(store2.tokens_path())
+            .unwrap()
+            .contains("made-later")
+    );
 }
 
 #[test]
@@ -196,26 +206,12 @@ fn cross_instance_live_reload_without_restart() {
     let store_a = ClientTokenStore::new(dir.path());
     let store_b = ClientTokenStore::new(dir.path());
 
-    let t1 = store_a
-        .create(CreateClientTokenRequest {
-            label: "From A".to_owned(),
-            mode: None,
-            scopes: None,
-            ttl_secs: None,
-        })
-        .unwrap();
+    let t1 = create(&store_a, "From A", None, None);
     assert!(store_a.verify(&t1.token).is_some());
     assert!(store_b.verify(&t1.token).is_some());
 
     // Instance B creates a new token; instance A immediately verifies it without restart.
-    let t2 = store_b
-        .create(CreateClientTokenRequest {
-            label: "From B".to_owned(),
-            mode: Some(ClientTokenMode::ReadOnly),
-            scopes: None,
-            ttl_secs: None,
-        })
-        .unwrap();
+    let t2 = create(&store_b, "From B", Some(ClientTokenMode::ReadOnly), None);
     let grant_b = store_a.verify(&t2.token).expect("live reload sees create");
     assert_eq!(grant_b.token_id, t2.summary.id);
     assert!(grant_b.is_read_only());
@@ -235,14 +231,7 @@ fn unix_permissions_and_symlink_fail_closed() {
     let dir = tempfile::tempdir().unwrap();
     let store = ClientTokenStore::new(dir.path());
 
-    let created = store
-        .create(CreateClientTokenRequest {
-            label: "Perm Check".to_owned(),
-            mode: None,
-            scopes: None,
-            ttl_secs: None,
-        })
-        .unwrap();
+    let created = create(&store, "Perm Check", None, None);
 
     let mode = fs::symlink_metadata(store.tokens_path())
         .unwrap()
@@ -274,14 +263,7 @@ fn mark_used_sets_timestamp_and_throttles_within_interval() {
     let dir = tempfile::tempdir().unwrap();
     let store = ClientTokenStore::new(dir.path());
 
-    let created = store
-        .create(CreateClientTokenRequest {
-            label: "Usage Tracking".to_owned(),
-            mode: None,
-            scopes: None,
-            ttl_secs: None,
-        })
-        .unwrap();
+    let created = create(&store, "Usage Tracking", None, None);
     assert!(store.list().unwrap()[0].last_used_at.is_none());
 
     let t0 = Instant::now();

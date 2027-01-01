@@ -1,3 +1,5 @@
+use goat2_engine_api::goat_turn::new_goat_turn;
+
 use super::*;
 use goat2_contracts::{AgentToolListing, ProviderCodeMode, ThreadId};
 

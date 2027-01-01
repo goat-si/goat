@@ -242,11 +242,9 @@ impl McpSurface {
         // effect before releasing the run fence.
         let host = self.clone();
         let caller = caller.clone();
-        match tokio::spawn(
-            async move { host.screen_run_owned(&caller, args, screen_capable).await },
-        )
-        .await
-        {
+        let run = async move { host.screen_run_owned(&caller, args, screen_capable).await };
+        let token = crate::auth::active_aside_token();
+        match tokio::spawn(crate::auth::ACTIVE_ASIDE_TOKEN.scope(token, run)).await {
             Ok(result) => result,
             Err(_) => err(
                 ErrorCode::Unavailable,

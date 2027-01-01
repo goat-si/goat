@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::{
-    CLIENT_TOKEN_ENTROPY_BYTES, CLIENT_TOKEN_HMAC_DOMAIN, CLIENT_TOKEN_PREFIX,
-    CLIENT_TOKEN_SALT_BYTES, CLIENT_TOKENS_FILE, CLIENT_TOKENS_LOCK_FILE,
+    ASIDE_CONNECTION_KIND, CLIENT_TOKEN_ENTROPY_BYTES, CLIENT_TOKEN_HMAC_DOMAIN,
+    CLIENT_TOKEN_PREFIX, CLIENT_TOKEN_SALT_BYTES, CLIENT_TOKENS_FILE, CLIENT_TOKENS_LOCK_FILE,
     CLIENT_TOKENS_STORE_VERSION, ClientTokenError, ClientTokenGrant, ClientTokenMode,
     ClientTokenSummary, CreateClientTokenRequest, CreatedClientToken,
     DEFAULT_CLIENT_TOKEN_TTL_SECS, MARK_USED_INTERVAL_MS, MAX_CLIENT_TOKEN_TTL_SECS,
@@ -39,6 +39,9 @@ pub(super) struct StoredClientToken {
     pub(super) id: String,
     pub(super) label: String,
     pub(super) mode: ClientTokenMode,
+    /// What the token is for when its mode does not say it. An unknown one is kept as it is, also when it is no text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) kind: Option<serde_json::Value>,
     pub(super) scopes: Vec<String>,
     pub(super) salt: String,
     pub(super) token_hash: String,
@@ -52,12 +55,26 @@ pub(super) struct StoredClientToken {
 }
 
 impl StoredClientToken {
+    fn mode(&self) -> ClientTokenMode {
+        match &self.kind {
+            None => self.mode,
+            Some(kind) if kind == ASIDE_CONNECTION_KIND => ClientTokenMode::AsideConnection,
+            Some(_) => ClientTokenMode::Unknown,
+        }
+    }
+
+    /// The scopes count only for a token without a kind.
+    fn scopes(&self) -> Vec<String> {
+        let own = self.kind.is_none().then(|| self.scopes.clone());
+        own.unwrap_or_default()
+    }
+
     fn to_summary(&self) -> ClientTokenSummary {
         ClientTokenSummary {
             id: self.id.clone(),
             label: self.label.clone(),
-            mode: self.mode,
-            scopes: self.scopes.clone(),
+            mode: self.mode(),
+            scopes: self.scopes(),
             created_at: self.created_at.clone(),
             expires_at: self.expires_at.clone(),
             last_used_at: self.last_used_at.clone(),
@@ -195,10 +212,16 @@ impl ClientTokenStore {
             now + chrono::Duration::seconds(ttl_secs_i64),
         ));
 
+        let is_aside = mode == ClientTokenMode::AsideConnection;
         let record = StoredClientToken {
             id: uuid::Uuid::new_v4().to_string(),
             label,
-            mode,
+            mode: if is_aside {
+                ClientTokenMode::ReadOnly
+            } else {
+                mode
+            },
+            kind: is_aside.then(|| ASIDE_CONNECTION_KIND.into()),
             scopes,
             salt,
             token_hash,
@@ -246,12 +269,13 @@ impl ClientTokenStore {
             let hash_matches = verify_token_hash(&salt_bytes, raw_token, &record.token_hash);
             let active = is_record_active(record, now);
 
-            if salt_ok && hash_matches && active && matched.is_none() {
+            let is_known = record.mode() != ClientTokenMode::Unknown;
+            if salt_ok && hash_matches && active && is_known && matched.is_none() {
                 matched = Some(ClientTokenGrant {
                     token_id: record.id.clone(),
                     label: record.label.clone(),
-                    mode: record.mode,
-                    scopes: record.scopes.clone(),
+                    mode: record.mode(),
+                    scopes: record.scopes(),
                 });
             }
         }
