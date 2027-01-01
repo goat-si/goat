@@ -1596,7 +1596,10 @@ async fn a_slow_update_is_reported_inside_the_apply_limit() {
     let apply = super::entries::execute_runtime_apply_with_timeout(&live, &target, row, limit);
     // When the installer runs, the clock jumps to the limit. What comes before it may take its time on a slow machine.
     let installing = async {
-        until(|| m.log().contains("agy update")).await;
+        assert!(
+            until(|| m.log().contains("agy update")).await,
+            "no installer"
+        );
         tokio::time::pause();
     };
     let (result, ()) = tokio::join!(apply, installing);
