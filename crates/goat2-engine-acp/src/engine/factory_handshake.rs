@@ -138,6 +138,9 @@ impl AcpEngineFactory {
             let session = caps.entry("session").or_insert_with(|| json!({}));
             if let Some(session) = session.as_object_mut() {
                 session.insert("notices".into(), json!({}));
+                if offered_version >= 2 {
+                    session.insert("rewind".into(), json!({}));
+                }
             }
             caps.insert("elicitation".into(), json!({"form": {}, "url": {}}));
             let advertise_terminal_auth = self.probe
@@ -166,6 +169,9 @@ impl AcpEngineFactory {
                         &error.message,
                         error.data.as_ref(),
                     )));
+                }
+                if let Some(failure) = shared.gateway_handshake_failure(&error) {
+                    return Err(failure);
                 }
                 let (tail, exit_status) = exit_diagnostic().await;
                 let auth_required = is_auth_required(&error);
@@ -257,6 +263,9 @@ impl AcpEngineFactory {
                 )
                 .await
             {
+                if let Some(failure) = shared.gateway_handshake_failure(&error) {
+                    return Err(failure);
+                }
                 match flavor.auth_failure(i32::from(error.code), &error.message) {
                     AuthFailure::Default => {
                         let detail = crate::stderr::redact_extra_secrets(
@@ -401,8 +410,8 @@ impl AcpEngineFactory {
             })
             .map(|r| r.id.clone());
         let requested_resume_id = resume_id.clone();
-        let setup_once = |resume_target: Option<String>| {
-            let mcp_servers = mcp_servers.clone();
+        let setup_once_with = |resume_target: Option<String>,
+                               servers: Vec<agent_client_protocol::v1::schema::McpServer>| {
             let additional_directories = additional_directories.clone();
             let system_prompt = system_prompt.clone();
             let meta = meta.clone();
@@ -429,7 +438,7 @@ impl AcpEngineFactory {
                     let params = if method == "session/load" {
                         let mut request = LoadSessionRequest::new(session_id.clone(), cwd)
                             .additional_directories(additional_directories)
-                            .mcp_servers(mcp_servers);
+                            .mcp_servers(servers);
                         if let Some(prompt) = system_prompt {
                             request = request.system_prompt(prompt);
                         }
@@ -440,7 +449,7 @@ impl AcpEngineFactory {
                     } else {
                         let mut request = ResumeSessionRequest::new(session_id.clone(), cwd)
                             .additional_directories(additional_directories)
-                            .mcp_servers(mcp_servers);
+                            .mcp_servers(servers);
                         if let Some(prompt) = system_prompt {
                             request = request.system_prompt(prompt);
                         }
@@ -456,14 +465,22 @@ impl AcpEngineFactory {
                     };
                     let _load_guard = (method == "session/load")
                         .then(|| LoadingSessionGuard::enter(&shared.loading_session));
+                    let track_v2 = method == "session/resume" && init.protocol_version >= 2;
                     let value = shared
-                        .request_gated(method, params, timeout, gate.as_ref())
+                        .request_session_resume(
+                            method,
+                            params,
+                            timeout,
+                            gate.as_ref(),
+                            track_v2,
+                            &session_id,
+                        )
                         .await?;
                     Ok(SessionSetup::from_value(&value, Some(&session_id)).unwrap_or_default())
                 } else {
                     let mut request = NewSessionRequest::new(cwd)
                         .additional_directories(additional_directories)
-                        .mcp_servers(mcp_servers);
+                        .mcp_servers(servers);
                     if let Some(prompt) = system_prompt {
                         request = request.system_prompt(prompt);
                     }
@@ -478,12 +495,29 @@ impl AcpEngineFactory {
                             gate.as_ref(),
                         )
                         .await?;
+                    shared.state().v2_resume.mark_activated();
                     SessionSetup::from_value(&value, None).ok_or_else(|| {
                         agent_client_protocol::Error::new(
                             agent_client_protocol::ErrorCode::INTERNAL_ERROR,
                             "session/new returned no sessionId",
                         )
                     })
+                }
+            }
+        };
+        let setup_once = |resume_target: Option<String>| {
+            let servers = mcp_servers.clone();
+            async move {
+                match setup_once_with(resume_target.clone(), servers.clone()).await {
+                    Ok(setup) => Ok(setup),
+                    Err(err)
+                        if rewind::is_mcp_command_path_refusal(&err)
+                            && let Some(resolved) =
+                                rewind::resolve_bare_mcp_server_commands(&servers) =>
+                    {
+                        setup_once_with(resume_target, resolved).await
+                    }
+                    Err(err) => Err(err),
                 }
             }
         };
@@ -505,6 +539,9 @@ impl AcpEngineFactory {
                 return Err(HandshakeFailure::permanent(EngineError::StartFailed(
                     format!("{AUTH_REQUIRED_PREFIX}: {error}"),
                 )));
+            }
+            Err(error) if let Some(failure) = shared.gateway_handshake_failure(&error) => {
+                return Err(failure);
             }
             Err(error) if is_auth_required(&error) => {
                 // v1 authenticateAfterRequired (AcpSessionRuntime.ts:1505-1555).
@@ -675,6 +712,11 @@ impl AcpEngineFactory {
             return Err(HandshakeFailure::permanent(refused()));
         }
         let _ = shared.session_id.set(session_id.clone());
+        *shared.setup_mcp_servers.lock().expect("setup mcp servers") = mcp_servers.clone();
+        *shared
+            .setup_additional_directories
+            .lock()
+            .expect("setup additional directories") = additional_directories.clone();
         if let Some(owner) = self.disposable.clone().filter(|_| resume_id.is_none()) {
             let (flavor, session) = (Arc::clone(flavor), session_id.clone());
             let _ = tokio::task::spawn_blocking(move || {

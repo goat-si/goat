@@ -10,7 +10,8 @@ use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::http::StatusCode;
-use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
@@ -134,21 +135,36 @@ impl RemoteControlClient {
             confirmed_local,
         } = req;
         // Writes have a task of their own, so a slow peer holds up neither reading nor a cancel. The set
-        // ends the task when this turn is over.
-        let (outgoing, mut to_send) = mpsc::unbounded_channel::<Value>();
+        // ends the task when this turn is over, flushing queued frames and sending an explicit close frame.
+        let (outgoing, mut to_send) = mpsc::unbounded_channel::<Outbound>();
         let mut writer = tokio::task::JoinSet::new();
         writer.spawn(async move {
+            let mut closed = false;
             while let Some(frame) = to_send.recv().await {
-                sink.send(Message::Text(frame.to_string().into())).await?;
+                match frame {
+                    Outbound::Json(value) => {
+                        sink.send(Message::Text(value.to_string().into())).await?;
+                    }
+                    Outbound::Close(close) => {
+                        sink.send(Message::Close(Some(close))).await?;
+                        sink.flush().await?;
+                        let _ = sink.close().await;
+                        closed = true;
+                        break;
+                    }
+                }
+            }
+            if !closed {
+                let _ = sink.flush().await;
             }
             Ok::<_, WsError>(())
         });
         let mut unwritable: Option<(Instant, String)> = None;
-        let _ = outgoing.send(json!({ "op": "open" }));
+        let _ = outgoing.send(Outbound::Json(json!({ "op": "open" })));
 
         let submit_id = uuid::Uuid::new_v4().to_string();
         let ts = crate::state::now_epoch_ms();
-        let _ = outgoing.send(json!({
+        let _ = outgoing.send(Outbound::Json(json!({
             "op": "submit",
             "requestId": submit_id,
             "mode": "prompt",
@@ -157,7 +173,7 @@ impl RemoteControlClient {
                 "content": remote_content(prompt, images),
                 "timestamp": ts
             }
-        }));
+        })));
         let mut sent: Option<SentSteer> = None;
         let mut ack_by: Option<Instant> = None;
         let mut early: Option<EarlyEnd> = None;
@@ -206,6 +222,12 @@ impl RemoteControlClient {
                 && let Some(end) = ended.take()
             {
                 flush_citations(&mut citations, &mut assistant_text, &updates_tx);
+                let (code, reason) = if end.is_ok() {
+                    (CloseCode::Normal, "normal")
+                } else {
+                    (CloseCode::Error, "agent error")
+                };
+                close_ws_gracefully(outgoing, &mut writer, code, reason).await;
                 return end.map(|stop_reason| (assistant_text, stop_reason));
             }
             tokio::select! {
@@ -221,7 +243,7 @@ impl RemoteControlClient {
                 Some(err) = write_error(&unwritable), if !closed => lost = Some(err),
                 Some(steer) = steers.ready.recv(), if sent.is_none() && ended.is_none() && !closed => {
                     let request_id = uuid::Uuid::new_v4().to_string();
-                    let _ = outgoing.send(json!({
+                    let _ = outgoing.send(Outbound::Json(json!({
                         "op": "submit",
                         "requestId": request_id,
                         "mode": "steer",
@@ -231,7 +253,7 @@ impl RemoteControlClient {
                             "timestamp": crate::state::now_epoch_ms(),
                             "metadata": { "steer": true }
                         }
-                    }));
+                    })));
                     sent = Some(SentSteer { request_id, said: steer.summary() });
                 }
                 () = at(ack_by), if sent.is_some() => {
@@ -283,14 +305,11 @@ impl RemoteControlClient {
                     if ended.is_some() && sent.is_none() {
                         continue;
                     }
-                    let _ = outgoing.send(json!({
+                    let _ = outgoing.send(Outbound::Json(json!({
                         "op": "stop",
                         "requestId": uuid::Uuid::new_v4().to_string()
-                    }));
-                    drop(outgoing);
-                    let _ = tokio::time::timeout(WRITE_WAIT, writer.join_next()).await;
-                    // A message still on its way must not reach Aside after the interrupt.
-                    writer.shutdown().await;
+                    })));
+                    close_ws_gracefully(outgoing, &mut writer, CloseCode::Normal, "cancelled").await;
                     self.interrupt_session(host_id, aside_session_id).await?;
                     return Ok((assistant_text, CANCELLED.to_owned()));
                 }
@@ -330,6 +349,7 @@ impl RemoteControlClient {
                             if frame.get("requestId").and_then(Value::as_str) == Some(submit_id.as_str())
                                 && let Some(err) = frame.get("error").and_then(Value::as_str)
                             {
+                                close_ws_gracefully(outgoing, &mut writer, CloseCode::Error, "agent error").await;
                                 return Err(AsideError::classify(err));
                             }
                         }
@@ -374,7 +394,7 @@ impl RemoteControlClient {
                                             &mut media,
                                         );
                                         for name in names {
-                                            let _ = outgoing.send(json!({ "op": "media", "ref": name }));
+                                            let _ = outgoing.send(Outbound::Json(json!({ "op": "media", "ref": name })));
                                         }
                                     }
                                     "park" => {
@@ -580,51 +600,18 @@ impl RemoteControlClient {
                         .await;
                 }
             }
-            "action-confirmation" => {
-                let title = susp
-                    .get("title")
-                    .or_else(|| susp.get("message"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("Confirm Aside action")
-                    .to_owned();
-                let (reply_tx, reply_rx) = oneshot::channel();
-                if suspensions_tx
-                    .send(SuspensionRequest::Permission {
-                        session_id: acp_session_id.to_owned(),
-                        tool_call_id: tool_call_id.clone(),
-                        title,
-                        raw_input: susp.clone(),
-                        reply: reply_tx,
-                    })
-                    .is_err()
-                {
-                    return;
-                }
-                let decision = tokio::select! {
-                    _ = raised(&mut cancel_rx) => None,
-                    res = reply_rx => res.ok().flatten(),
-                };
-                let confirmed = decision
-                    .as_deref()
-                    .is_some_and(|id| id == "allow_once" || id == "allow_always");
-                let _ = self
-                    .resolve_suspension(
-                        host_id,
-                        aside_session_id,
-                        &tool_call_id,
-                        suspension_id.as_deref(),
-                        request_id.as_deref(),
-                        json!({ "verdict": if confirmed { "confirm" } else { "cancel" } }),
-                    )
-                    .await;
-            }
             _ => {
+                let confirm = kind == "action-confirmation";
                 let title = susp
                     .get("title")
-                    .or_else(|| susp.get("toolName"))
+                    .or_else(|| (!confirm).then(|| susp.get("toolName")).flatten())
                     .or_else(|| susp.get("message"))
                     .and_then(Value::as_str)
-                    .unwrap_or("Allow Aside tool action")
+                    .unwrap_or(if confirm {
+                        "Confirm Aside action"
+                    } else {
+                        "Allow Aside tool action"
+                    })
                     .to_owned();
                 let (reply_tx, reply_rx) = oneshot::channel();
                 if suspensions_tx
@@ -642,13 +629,19 @@ impl RemoteControlClient {
                 let decision = tokio::select! {
                     _ = raised(&mut cancel_rx) => None,
                     res = reply_rx => res.ok().flatten(),
-                };
-                let (verdict, always) = match decision.as_deref() {
-                    Some("allow_always") => ("allow", true),
-                    Some("allow_once") => ("allow", false),
-                    _ => ("deny", false),
                 };
                 // Keep `account: false` so native suspensions remain permitted over Remote Control.
+                let payload = if confirm {
+                    let ok = matches!(decision.as_deref(), Some("allow_once" | "allow_always"));
+                    json!({ "verdict": if ok { "confirm" } else { "cancel" } })
+                } else {
+                    let (verdict, always) = match decision.as_deref() {
+                        Some("allow_always") => ("allow", true),
+                        Some("allow_once") => ("allow", false),
+                        _ => ("deny", false),
+                    };
+                    json!({ "verdict": verdict, "always": always, "account": false })
+                };
                 let _ = self
                     .resolve_suspension(
                         host_id,
@@ -656,12 +649,33 @@ impl RemoteControlClient {
                         &tool_call_id,
                         suspension_id.as_deref(),
                         request_id.as_deref(),
-                        json!({ "verdict": verdict, "always": always, "account": false }),
+                        payload,
                     )
                     .await;
             }
         }
     }
+}
+
+enum Outbound {
+    Json(Value),
+    Close(CloseFrame),
+}
+
+async fn close_ws_gracefully(
+    outgoing: mpsc::UnboundedSender<Outbound>,
+    writer: &mut tokio::task::JoinSet<Result<(), WsError>>,
+    code: CloseCode,
+    reason: &'static str,
+) {
+    let _ = outgoing.send(Outbound::Close(CloseFrame {
+        code,
+        reason: reason.into(),
+    }));
+    drop(outgoing);
+    let _ = tokio::time::timeout(WRITE_WAIT, writer.join_next()).await;
+    // A message still on its way must not reach Aside after shutdown/interrupt.
+    writer.shutdown().await;
 }
 
 /// Why no connection was opened. A refused token is a sign-in problem, and Aside is reachable then.
@@ -949,5 +963,29 @@ mod tests {
         assert_eq!(end.expect("cancelled").1, "cancelled");
         assert_eq!(seen.recv().await, Some(true));
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn shutdown_flushes_queued_messages_and_sends_explicit_ws_close_1000_or_1011() {
+        for (status, want_code) in [("completed", CloseCode::Normal), ("failed", CloseCode::Error)] {
+            let sent = Arc::new(std::sync::Mutex::new(Vec::<Message>::new()));
+            let sink = Box::pin(futures_util::sink::unfold(Arc::clone(&sent), |sent, msg: Message| async move {
+                sent.lock().unwrap().push(msg);
+                Ok::<_, WsError>(sent)
+            }));
+            let turn_end = Message::Text(
+                json!({"t": "event", "event": {"kind": "turnEnd", "status": status, "reason": "boom"}})
+                    .to_string()
+                    .into(),
+            );
+            let (_cancel, cancel_rx) = watch::channel(false);
+            let res = client(DEFAULT_ASIDE_API_URL.to_owned())
+                .follow_turn(request(cancel_rx), sink, futures_util::stream::iter(vec![Ok(turn_end)]))
+                .await;
+            assert_eq!(res.is_ok(), status == "completed");
+            let frames = sent.lock().unwrap();
+            assert!(frames.len() >= 3 && matches!(frames[0], Message::Text(_)) && matches!(frames[1], Message::Text(_)));
+            assert!(matches!(frames.last(), Some(Message::Close(Some(c))) if c.code == want_code));
+        }
     }
 }

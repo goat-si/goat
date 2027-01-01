@@ -222,7 +222,10 @@ pub(crate) fn classify_prompt_error_for(
     }
 
     let credits_depleted = is_credits_depleted(&lower);
-    if credits_depleted || is_quota_exhausted(&lower) {
+    if credits_depleted
+        || error.code == crate::usage_limit::ACP_QUOTA_EXCEEDED_CODE
+        || is_quota_exhausted(&lower)
+    {
         let reset_timestamp = error
             .data
             .as_ref()
@@ -345,6 +348,9 @@ pub fn classify_stderr_line(line: &str) -> StderrLine {
 /// `EngineEvent::UsageLimited` without killing the process or bypassing steer rollback.
 pub fn classify_stderr_line_with_secrets(line: &str, extra_secrets: &[String]) -> StderrLine {
     let bounded = bounded_slice(line, MAX_SCAN_BYTES);
+    if crate::engine::quota::is_benign_summary_log_line(bounded) {
+        return StderrLine::Ignore;
+    }
     let safe = sanitize_error_text(bounded, extra_secrets);
     if safe.is_empty() || !is_error_severity_stderr_line(bounded) {
         return StderrLine::Ignore;
