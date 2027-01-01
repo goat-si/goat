@@ -309,7 +309,7 @@ public final class ForgeIssueDetailViewModel {
     }
 
     /// False until the computer has answered, so that an empty list does not pass for an issue without comments.
-    public var hasLoadedComments: Bool { !commentPages.isEmpty }
+    public private(set) var hasLoadedComments = false
     public var oldestLoadedCommentPage: Int? { commentPages.first?.page }
     public var newestLoadedCommentPage: Int? { commentPages.last?.page }
 
@@ -358,12 +358,14 @@ public final class ForgeIssueDetailViewModel {
             case .success(let page):
                 let actual = page.page ?? 1
                 commentPages = [(page: actual, items: page.items)]
+                hasLoadedComments = true
                 rebuildFlattenedComments()
                 currentCommentPage = actual
                 latestCommentPage = actual
                 hasOlderComments = page.hasOlder || actual > 1
                 actionErrorMessage = nil
             case .failure(let commentError):
+                hasLoadedComments = false
                 actionErrorMessage = commentError.localizedDescription
             }
             capabilities = loadedCaps

@@ -433,6 +433,8 @@ public struct MediaStudioMaskCanvasSheet: View {
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
+                            // The upload has the strokes of when Done was tapped.
+                            guard !isExporting else { return }
                             let normalized = CGPoint(
                                 x: value.location.x / safeSize.width,
                                 y: value.location.y / safeSize.height
