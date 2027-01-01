@@ -27,7 +27,7 @@ use crate::mcp::extra_dispatch::test_support::{
 
 mod control_approval;
 mod control_plane;
-mod secret_fetch;
+pub(crate) mod secret_fetch;
 #[cfg(unix)]
 mod vault_fence_sessions;
 
@@ -253,7 +253,7 @@ pub(crate) fn ok_val(result: SurfaceResult) -> Value {
     }
 }
 
-fn err_parts(result: SurfaceResult) -> (ErrorCode, String, String) {
+pub(crate) fn err_parts(result: SurfaceResult) -> (ErrorCode, String, String) {
     match result {
         SurfaceResult::Error { error } => (error.code, error.reason, error.message),
         other => panic!("expected error, got: {other:?}"),
@@ -490,7 +490,7 @@ async fn all_mutations_gate_outside_full_access_and_bypass_inside_full_access() 
 
 /// Raises a live thread to `FullAccess` in the middle of its run (the run keeps its id, so a
 /// Decline already recorded in it still stands).
-async fn raise_to_full_access(host: &Host, thread_id: &ThreadId, key: &str) {
+pub(crate) async fn raise_to_full_access(host: &Host, thread_id: &ThreadId, key: &str) {
     host.command(ClientFrame::ChangeThread {
         machine: None,
         interaction_mode: None,

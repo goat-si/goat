@@ -304,7 +304,7 @@ async fn control_plane_paths_are_discoverable_via_describe() {
         ),
         ("mcp_server", vec!["mcp_server.list", "mcp_server.status"]),
         ("skill", vec!["skill.list", "skill.set_enabled"]),
-        ("secret", vec!["secret.list", "secret.fetch", "secret.locate_peer_vault"]),
+        ("secret", vec!["secret.list", "secret.fetch", "secret.set", "secret.create", "secret.rotate", "secret.delete", "secret.locate_peer_vault"]),
         ("channel", vec!["channel.list", "channel.status"]),
         ("control", goat2_host_ports::mcp::control_plane::PATHS.to_vec()),
     ] {

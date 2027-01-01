@@ -1,5 +1,7 @@
 use std::sync::atomic::{AtomicI64, Ordering};
 
+use goat2_contracts::SecretSourceKind;
+
 use super::*;
 
 pub(super) const CANARY_INITIAL: &str = "canary-super-secret-value-9f8e7d6c";

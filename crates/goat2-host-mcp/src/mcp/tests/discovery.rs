@@ -146,6 +146,10 @@ async fn goat_describe_parity_stop_words_tfidf_multi_tier_nearest_availability_c
     .await;
     assert_eq!(untrusted_screen["value"]["coverage"]["notServed"], 1);
 
+    let save_secret = json!({"query": "save secret vault"});
+    let save_secret = call(&url, "parent", "goat_describe", save_secret).await;
+    assert_eq!(save_secret["value"]["entries"][0]["path"], "secret.set", "{save_secret}");
+
     // 5. Describe aliases, honest remote host refusal, and input validation.
     let alias_resource = call(
         &url,
