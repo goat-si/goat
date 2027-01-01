@@ -115,17 +115,20 @@ export const usePreviewSessionStack = create<State>()((set, get) => ({
     return { pinned: { ...state.pinned, [thread]: nextThread } };
   }),
   syncPinned: (thread, cards) => set((state) => {
-    const current = state.pinned[thread];
-    if (!current) return state;
-    let changed = false;
+    const current = state.pinned[thread] ?? {};
     const nextThread: Record<string, PreviewCard> = { ...current };
+    let expanded = state.expanded[thread] ?? null;
+    let changed = false;
     for (const card of cards) {
-      if (card.id in current && JSON.stringify(current[card.id]) !== JSON.stringify(card)) {
-        nextThread[card.id] = card;
-        changed = true;
-      }
+      const replaced = card.priorId;
+      if (replaced !== undefined && expanded === replaced) { expanded = card.id; changed = true; }
+      if (replaced !== undefined && replaced in nextThread) delete nextThread[replaced];
+      else if (!(card.id in current) || JSON.stringify(current[card.id]) === JSON.stringify(card)) continue;
+      nextThread[card.id] = card;
+      changed = true;
     }
-    return changed ? { pinned: { ...state.pinned, [thread]: nextThread } } : state;
+    if (!changed) return state;
+    return { pinned: { ...state.pinned, [thread]: nextThread }, expanded: { ...state.expanded, [thread]: expanded } };
   }),
   setStage: (thread, open) => set((state) => {
     const stage = withFlag(state.stage, thread, open);

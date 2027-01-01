@@ -13,6 +13,7 @@ export interface HostedBrowserWebviewWrapperStyle {
   readonly zIndex: number;
   readonly pointerEvents: "auto" | "none";
   readonly borderRadius?: number | string;
+  readonly clipPath?: string;
   readonly visibility?: "hidden" | "visible";
   readonly opacity?: number;
 }
@@ -27,12 +28,14 @@ export function resolveHostedBrowserWebviewWrapperStyle(input: {
   readonly keepPaintableWhenInactive?: boolean;
   /** Pixels, or a CSS length that follows the corner setting. */
   readonly cornerRadius?: number | string;
+  readonly clipPath?: string | undefined;
   readonly zIndex?: number;
   readonly rect: BrowserSurfaceRect | null;
   readonly hiddenSize: HostedBrowserWebviewSize;
 }): HostedBrowserWebviewWrapperStyle {
   const {
     active,
+    clipPath,
     cornerRadius = 0,
     hiddenSize,
     keepPaintableWhenInactive = false,
@@ -49,6 +52,7 @@ export function resolveHostedBrowserWebviewWrapperStyle(input: {
       zIndex,
       pointerEvents: "auto",
       ...(cornerRadius !== 0 ? { borderRadius: cornerRadius } : {}),
+      ...(clipPath ? { clipPath } : {}),
     };
   }
 

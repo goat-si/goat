@@ -5,6 +5,7 @@ import type { HostClient } from "../host/client.ts";
 import type { HostState, ThreadView } from "../host/store.ts";
 import { registerIdleReclaimer, type IdleReclaimPass } from "../lib/idleMemoryReclaim.ts";
 import { type AgentBrowserSession, useAgentBrowserSessions } from "./agentBrowserSessions.ts";
+import { extensionTabId } from "./extensionTabs.ts";
 
 export const SCREEN_TOOL = /(?:^|__)goat_screen_run$/i;
 /** Background transcript watches are disabled (P0-1): avoids holding 8x 1,500-line background streams in renderer heap. */
@@ -228,7 +229,9 @@ function createActiveProjectionController(client: HostClient): ActiveProjectionC
   const onCursor: Parameters<HostClient["subscribeAgentCursor"]>[0] = ({ threadId, snapshot: cursor }) => {
     const { targetId, runId } = cursor.identity;
     const kept = cursors.filter((entry) => runOf(entry.threadId) === entry.runId && (entry.threadId !== threadId || entry.targetId !== targetId));
-    if (cursor.phase === "hidden" || cursor.phase === "resting" || runOf(threadId) !== runId) setCursors(kept);
+    // The cursor rests after every call. An extension tab has nothing else to keep its card between two calls.
+    const isOver = cursor.phase === "hidden" || (cursor.phase === "resting" && extensionTabId(targetId) === null);
+    if (isOver || runOf(threadId) !== runId) setCursors(kept);
     else setCursors([...kept, { threadId, targetId, phase: cursor.phase, runId, ...(cursor.label ? { label: cursor.label } : {}), ...(cursor.needsYou ? { needsYou: true } : {}) }]);
   };
   const onCursorReset = (threadId: string | null) => setCursors(threadId === null ? NO_CURSORS : cursors.filter((entry) => entry.threadId !== threadId));

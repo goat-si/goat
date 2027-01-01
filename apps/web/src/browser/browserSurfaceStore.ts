@@ -15,6 +15,8 @@ export interface BrowserSurfacePresentation {
   readonly fittedSourceContent: BrowserSurfaceContentPresentation | null;
   readonly fitSourceContent: boolean;
   readonly cornerRadius: number | string;
+  /** Cuts off the part of `rect` that its scrolling container hides. */
+  readonly clipPath?: string | undefined;
   readonly updatedAt: number;
   readonly owner: symbol | null;
 }
@@ -41,6 +43,7 @@ interface BrowserSurfaceStoreState {
     visible: boolean,
     cornerRadius: number | string,
     zIndex: number,
+    clipPath?: string,
   ) => void;
   readonly presentContent: (tabId: string, content: BrowserSurfaceContentPresentation) => void;
   readonly release: (tabId: string, owner: symbol) => void;
@@ -52,6 +55,7 @@ export interface BrowserSurfaceLease {
     visible: boolean,
     cornerRadius?: number | string,
     zIndex?: number,
+    clipPath?: string,
   ) => boolean;
   readonly release: () => void;
 }
@@ -115,7 +119,7 @@ export const useBrowserSurfaceStore = create<BrowserSurfaceStoreState>()((set) =
         },
       };
     }),
-  present: (tabId, owner, rect, visible, cornerRadius, zIndex) =>
+  present: (tabId, owner, rect, visible, cornerRadius, zIndex, clipPath) =>
     set((state) => {
       const current = state.byTabId[tabId];
       if (current?.owner !== owner) return state;
@@ -124,6 +128,7 @@ export const useBrowserSurfaceStore = create<BrowserSurfaceStoreState>()((set) =
         current.visible === visible &&
         current.cornerRadius === cornerRadius &&
         current.zIndex === zIndex &&
+        current.clipPath === clipPath &&
         rectEquals(current.rect, rect)
       ) {
         return state;
@@ -131,7 +136,7 @@ export const useBrowserSurfaceStore = create<BrowserSurfaceStoreState>()((set) =
       return {
         byTabId: {
           ...state.byTabId,
-          [tabId]: { ...current, rect, visible, cornerRadius, zIndex, updatedAt: Date.now() },
+          [tabId]: { ...current, rect, visible, cornerRadius, zIndex, clipPath, updatedAt: Date.now() },
         },
       };
     }),
@@ -216,10 +221,10 @@ export function acquireBrowserSurface(
   useBrowserSurfaceStore.getState().claim(tabId, owner, fitSourceContent);
 
   return {
-    present: (rect, visible, cornerRadius = 0, zIndex = 30) => {
+    present: (rect, visible, cornerRadius = 0, zIndex = 30, clipPath) => {
       if (released) return false;
       if (useBrowserSurfaceStore.getState().byTabId[tabId]?.owner !== owner) return false;
-      useBrowserSurfaceStore.getState().present(tabId, owner, rect, visible, cornerRadius, zIndex);
+      useBrowserSurfaceStore.getState().present(tabId, owner, rect, visible, cornerRadius, zIndex, clipPath);
       return true;
     },
     release: () => {
