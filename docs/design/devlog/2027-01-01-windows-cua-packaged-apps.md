@@ -30,8 +30,8 @@ File Explorer.
 
 ## Still refused on Windows
 
-- `consent.exe`, `credwiz.exe` and `runas.exe`: driver source 0.73.1-goat.9 refuses them and rejects a manifest naming them.
-  NOT RUN: the same check against the pinned 0.87.0-goat.1.
+- `consent.exe`, `credwiz.exe` and `runas.exe`: the pinned driver 0.87.0-goat.1 answers `hard_denied_app` to a manifest
+  that names one of them and does not start, so admitting one would stop computer use for every app.
 - The lock screen, `mmc.exe`, Control Panel and other admin tools the owner did not name.
 - Any window that runs as administrator: binding it answers `elevated_window_restricted`.
 
@@ -41,6 +41,8 @@ File Explorer.
   `open_file`, `a_disk_image_path_is_refused_before_launch`, `driver_launch_forwards_isolated_sessions_...` and
   `manifest_hot_reload_is_version_gated_...`.
 - Before the privacy split, the existing notification, window stack and recording tests failed on Windows. They pass now.
+- The pinned driver 0.87.0-goat.1 starts with a manifest that grants one `{pid, window_id}`, and with manifests that name
+  `regedit.exe`, `Taskmgr.exe`, `CredentialUIBroker.exe` or `SystemSettings.exe`.
 
 ## NOT RUN
 
