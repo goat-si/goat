@@ -627,6 +627,48 @@ async fn a_click_stops_when_the_last_list_shows_a_private_window() {
     }
 }
 
+/// A new driver knows nothing of the window. The title the host kept refuses its untitled picture, and that refusal
+/// must not count as a read.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refused_picture_from_a_new_driver_is_no_read() {
+    let rig = browser_privacy_rig(AX_PRIVATE_TITLE, "", 2).await;
+    rig.engine
+        .call(bound_ctx(), AppMethod::Screenshot, json!({}))
+        .await
+        .expect_err("listed as private");
+    let inner = rig.engine.inner.lock().await;
+    inner.driver.as_ref().unwrap().forget_windows();
+    drop(inner);
+    rig.engine
+        .call(bound_ctx(), AppMethod::Screenshot, json!({}))
+        .await
+        .expect_err("the host still knows");
+    let inner = rig.engine.inner.lock().await;
+    let driver = inner.driver.as_ref().unwrap();
+    assert!(driver.seen_as_private(42, 7));
+    assert!(!driver.read_as_ordinary(42, 7));
+}
+
+/// A browser without a window opens its first one from the menu, unless it is known to have a private one.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_windowless_browser_opens_its_first_window_from_the_menu() {
+    let rig = browser_privacy_rig("Account", "Account", 2).await;
+    ax_tree_read(&rig, json!({})).await.expect("bound");
+    let key = CuaAppEngine::bound_key(&bound_ctx()).unwrap();
+    let mut inner = rig.engine.inner.lock().await;
+    let bound = inner.bound.get_mut(&key).unwrap();
+    bound.window_id = 0;
+    let bound = bound.clone();
+    let driver = inner.driver.as_ref();
+    let allowed = |tool| CuaAppEngine::refuse_unread_browser(driver, &bound, tool).is_ok();
+    assert!(allowed("invoke_menu"));
+    assert!(!allowed("press_key"));
+    driver.unwrap().mark_private(42, 9);
+    assert!(!allowed("invoke_menu"));
+}
+
 /// A picture without a title is refused by the listed one. Where nothing says private, it counts as a read.
 #[cfg(unix)]
 #[tokio::test]

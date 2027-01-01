@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use super::*;
 use crate::cua::desktop::driver_replies::{driver_error, driver_refusal_code, driver_value};
 use crate::cua::desktop::observe::window_title_of;
-use crate::cua::desktop::windows::check_window_reply_state;
+use crate::cua::desktop::windows::{check_window_reply_state, listing_proves_absent};
 use crate::cua::private_mode::is_private_browsing_title;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,7 +71,8 @@ impl WindowPrivacy {
     /// A list can only take trust away. Its titles may lag behind the windows, and a window it no longer has is gone,
     /// so its id may come back as another window.
     pub(super) fn note_list(&self, args: &Value, envelope: &Value) {
-        let Some(rows) = driver_value(envelope)
+        let value = driver_value(envelope);
+        let Some(rows) = value
             .and_then(|value| value.get("windows"))
             .and_then(Value::as_array)
         else {
@@ -94,6 +95,7 @@ impl WindowPrivacy {
                 *seen == Seen::Private
                     || asked_pid.is_some_and(|pid| pid != window.0)
                     || listed.iter().any(|(row, _)| row == window)
+                    || !listing_proves_absent(value, window.1)
             });
         }
         for (window, _) in listed.into_iter().filter(|(_, private)| *private) {
@@ -110,6 +112,27 @@ impl CuaDriver {
     /// Whether the last read of this window succeeded and did not show a private browser window.
     pub fn read_as_ordinary(&self, pid: u64, window: u64) -> bool {
         self.window_privacy.seen(pid, window) == Some(Seen::Ordinary)
+    }
+
+    /// The host knows this window to be private by a title this driver did not give, such as an earlier driver's.
+    pub fn mark_private(&self, pid: u64, window: u64) {
+        self.window_privacy
+            .windows()
+            .insert((pid, window), Seen::Private);
+    }
+
+    /// As a driver that just started.
+    #[cfg(test)]
+    pub(crate) fn forget_windows(&self) {
+        self.window_privacy.windows().clear();
+    }
+
+    /// Whether any window of this process is known to be private.
+    pub fn has_private_window(&self, pid: u64) -> bool {
+        let windows = self.window_privacy.windows();
+        windows
+            .iter()
+            .any(|(window, seen)| window.0 == pid && *seen == Seen::Private)
     }
 
     /// Whether the driver refused or named this window as private, and no read showed an ordinary title since.
@@ -211,6 +234,14 @@ mod tests {
             let privacy = ordinary();
             privacy.note_list(&args, &list(rows.clone()));
             assert_eq!(privacy.seen(42, 7), seen, "{args} {rows}");
+        }
+        for incomplete in [
+            json!({"windows": [], "enumeration_complete": false}),
+            json!({"windows": [], "authoritative_window_ids": [7]}),
+        ] {
+            let privacy = ordinary();
+            privacy.note_list(&json!({"pid": 42}), &reply(incomplete.clone()));
+            assert_eq!(privacy.seen(42, 7), Some(Seen::Ordinary), "{incomplete}");
         }
         let unread = WindowPrivacy::default();
         unread.note_list(&json!({"pid": 42}), &list(json!([row(7, "Account")])));

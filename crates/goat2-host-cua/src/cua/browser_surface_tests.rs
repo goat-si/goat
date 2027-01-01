@@ -235,7 +235,7 @@ async fn browser_keys_are_never_combined_into_one_call() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn browser_hover_with_an_element_and_coordinates_sends_nothing() {
+async fn browser_hover_element_and_coordinates_are_refused() {
     let (engine, dir, refs) = browser_fixture("com.google.Chrome").await;
     let err = engine
         .call(
@@ -245,6 +245,7 @@ async fn browser_hover_with_an_element_and_coordinates_sends_nothing() {
         )
         .await
         .expect_err("mixed target refused");
+    assert_eq!(err.code(), "invalid_argument");
     assert!(err.nothing_sent());
     let calls = std::fs::read_to_string(dir.path().join("browser-calls.jsonl")).unwrap();
     assert!(

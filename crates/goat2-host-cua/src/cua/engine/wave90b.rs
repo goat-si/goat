@@ -37,7 +37,13 @@ impl CuaAppEngine {
         if !is_private_mode_enabled_from_env()
             || tool == "bring_to_front"
             || !crate::cua::desktop::browser_identity::is_browser(bound)
-            || driver.is_some_and(|driver| driver.read_as_ordinary(bound.pid, bound.window_id))
+            || driver.is_some_and(|driver| {
+                driver.read_as_ordinary(bound.pid, bound.window_id)
+                    // A browser without a window has nothing to read, and its menu opens the first one.
+                    || (tool == "invoke_menu"
+                        && bound.window_id == 0
+                        && !driver.has_private_window(bound.pid))
+            })
         {
             return Ok(());
         }

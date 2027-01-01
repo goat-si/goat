@@ -36,9 +36,9 @@ Baseline `aee688e6c9e`. `cargo test -p goat2-host-cua --lib`: 841 passed, 8 igno
    protection is on, a browser window now takes input and menu commands only after a read that showed an ordinary window.
    The driver client keeps that verdict by process and window (`driver/window_privacy.rs`), because every window read
    and list passes it. Cached pages, other handles and older lists cannot vouch for a window. A failed or incomplete
-   read, a window missing from the list and a new driver end the verdict. A private title or refusal stays until a read
+   read, a list that proves the window gone and a new driver end the verdict. A private title or refusal stays until a read
    shows an ordinary title, and it also keeps the window's pictures, trees and pixel text back. The verdict is checked
-   again right before sending.
+   again right before sending. A browser without a window can still open its first one from the menu.
 
 ## Known limits
 
@@ -51,6 +51,6 @@ Baseline `aee688e6c9e`. `cargo test -p goat2-host-cua --lib`: 841 passed, 8 igno
 ## Verification
 
 - Red first: 7 of the changed tests failed on the baseline code.
-- Linux: `cargo test -p goat2-host-cua` 836 passed, 8 ignored. The skills, contracts, client-core, MCP catalog and
+- Linux: `cargo test -p goat2-host-cua` 838 passed, 8 ignored. The skills, contracts, client-core, MCP catalog and
   engine-sdk suites, clippy, fmt, discipline, ratchets, client parity and the web composer tests pass.
 - NOT RUN: Chrome, Edge or Safari on a real macOS or Windows desktop.
