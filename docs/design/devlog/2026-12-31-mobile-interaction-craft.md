@@ -408,7 +408,7 @@ On `75ecd7e975`, where #8271 and #8298 have landed.
 - **Mask editor, iOS (S7):** Cancel and a link ask before painted strokes are lost, and a swipe does not close it. After Done it takes no more strokes,
   as on Android. They were not in the upload, and a review found that they were lost.
 - **New bot, iOS (S12):** the sheet stays when the active computer changes and it has words or a picture in it, or is being sent. It names its computer.
-  Known limit: it keeps the list of computers from when it opened. If its computer is gone, Create fails and the words stay.
+  Its list of computers did not follow the phone at first. See the next section.
 - **Issue comments (F7):** "No comments yet" shows once the computer has answered. Android said it while comments loaded. Both said it after a failed
   load. iOS shows an issue together with its comments, so the audit was wrong about its loading.
 - **Warning about a key, Android (S10):** Cancel is a button of its own, and "Send anyway" no longer stands in its place. Three copies in English and
@@ -424,3 +424,20 @@ On `75ecd7e975`, where #8271 and #8298 have landed.
 - Tests, iOS: 440 Swift Testing tests passed. Of 3,862 XCTest tests (13 skipped) two failed, `testARequestHasTheFieldsOfTheHelloOrTheCursor` and
   `testAReconnectRaisesTheHeldMachineAgainOnTheNewSocket`. Both fail on `75ecd7e975` without this change, and passed on `99f0429743`.
 - NOT RUN: the tests that need the Rust library, an Android emulator or device, and a test of the Search key.
+
+## One-field dialogs (K12, K13) and the review of #8320
+Stacked on `7c5fc1987cb` (#8320), which has not landed yet.
+
+- **Android:** nine dialogs that ask for one thing share `GoatDialogField`: go to line, new folder, link a pull request (two), name a saved view, save a
+  plan, name a group, rename a thread, and the new task prompt. The cursor is in the field when the dialog opens, after the words that are there. Done
+  on the keyboard does what the confirm button does, and nothing while that button is off.
+- **iOS:** New folder and New memory page open with the cursor in the field. Renaming an artifact does too, its Return key saves, and VoiceOver names the
+  field. The same dialogs that are alerts on iOS already had the cursor.
+- **New bot, iOS:** the list of computers follows the phone while the sheet is open. If the chosen one goes away, the words stay, the sheet says so and
+  Create is off until it is back.
+- **Issue comments, iOS:** a refresh that fails no longer leaves "No comments yet" from before. A page that arrives afterwards counts as an answer.
+- **Mask editor, iOS:** a finger that goes down during an upload draws nothing until it is lifted, also when the upload fails.
+- Left alone: the provider account editor, which has its own Done and several controls, and searches, which have other rules.
+- Tests, Android: 4,589 unit (22 skipped) and 557 Compose, no failures. Tests, iOS: of 3,863 XCTest tests (13 skipped) the same two fail as on
+  `75ecd7e975`. #8317 is about those.
+- NOT RUN: the iOS tests that need the Rust library, an Android emulator or device, and a test of the mask gesture.

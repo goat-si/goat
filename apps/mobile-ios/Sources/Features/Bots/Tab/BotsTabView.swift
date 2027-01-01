@@ -34,6 +34,31 @@ public struct BotsTabView: View {
         (workspace.snapshot?.machines ?? []).filter { $0.status == .online }.map(\.id).sorted()
     }
 
+    private func hubSnapshot() -> BotHubTargetSnapshot? {
+        (workspace.client as? any GoatBotClientCalls)?.goatBotCreationHubTarget(
+            machines: workspace.snapshot?.machines ?? [], primaryMachineID: workspace.snapshot?.activeMachine?.id
+        )
+    }
+
+    private func newBotMachines(_ hub: BotHubTargetSnapshot?) -> [NewBotSheetModel.MachineChoice] {
+        hub?.allowedMachines ?? (workspace.snapshot?.machines ?? []).filter { $0.status.countsAsOnline }.map {
+            NewBotSheetModel.MachineChoice(id: $0.id, name: $0.name)
+        }
+    }
+
+    private var reachableMachineIDs: [String] {
+        (workspace.snapshot?.machines ?? []).filter { $0.status.countsAsOnline }.map(\.id)
+    }
+
+    private func newBotSheet(_ model: NewBotSheetModel) -> some View {
+        NewBotSheet(model: model, onCancel: { sheet = nil }) {
+            Task { await submit(model) }
+        }
+        .environment(\.goatPalette, palette)
+        .onChange(of: reachableMachineIDs) { _, _ in model.updateMachines(newBotMachines(hubSnapshot())) }
+        .onChange(of: model.busy) { _, _ in model.updateMachines(newBotMachines(hubSnapshot())) }
+    }
+
     private func sendKeptBotMessages() {
         guard workspace.client is any GoatBotClientCalls, !(workspace.client is PreviewGoatCoreClient) else { return }
         GoatBotLiveVoiceMachineWatch.shared.follow(client: workspace.client)
@@ -103,12 +128,7 @@ public struct BotsTabView: View {
         .connectAppsSheet(isPresented: $showsConnectApps, model: connectApps, onClosed: { connectAppsClock.markRead(connectAppsReadID) }) {
             routes.openSettingsPage($0)
         }
-        .sheet(item: $sheet) { model in
-            NewBotSheet(model: model, onCancel: { sheet = nil }) {
-                Task { await submit(model) }
-            }
-            .environment(\.goatPalette, palette)
-        }
+        .sheet(item: $sheet) { newBotSheet($0) }
         .alert(
             newBotAlert?.title ?? GoatL10n.string(.botsNew, locale: effectiveLocale),
             isPresented: Binding(
@@ -398,12 +418,10 @@ public struct BotsTabView: View {
     }
 
     private func openNewBot() {
-        let machines = workspace.snapshot?.machines ?? []
         let active = workspace.snapshot?.activeMachine
         let takenNames = (workspace.snapshot?.bots ?? []).map(\.name)
         let look = BotLookService(client: workspace.client)
-        let hubSnapshot: BotHubTargetSnapshot? = (workspace.client as? any GoatBotClientCalls)?
-            .goatBotCreationHubTarget(machines: machines, primaryMachineID: active?.id)
+        let hubSnapshot = hubSnapshot()
 
         // #6860 / #6827: in an Auto-Hub fleet, target the directly paired Fleet Hub (or surface its
         // waiting/offline/unpaired notice in NewBotSheet) instead of targeting a non-Hub secondary.
@@ -457,13 +475,10 @@ public struct BotsTabView: View {
         case .alert(let title, let message):
             newBotAlert = NewBotAlert(title: title, message: message)
         case .present(let machineID):
-            let online = hubSnapshot?.allowedMachines ?? machines.filter { $0.status.countsAsOnline }.map {
-                NewBotSheetModel.MachineChoice(id: $0.id, name: $0.name)
-            }
             sheet = NewBotSheetModel(
                 openedOnMachineID: machineID,
                 machineName: active?.name ?? machineID,
-                onlineMachines: online,
+                onlineMachines: newBotMachines(hubSnapshot),
                 takenNames: takenNames,
                 canCreate: routes.createBot != nil,
                 hubTarget: .standalone,

@@ -195,6 +195,13 @@ public final class NewBotSheetModel: Identifiable {
         colorHex = face.colorHex
     }
 
+    /// Computers come and go while the sheet is open. The chosen one stays chosen, and the sheet says when it is away.
+    func updateMachines(_ online: [MachineChoice]) {
+        guard !busy else { return }
+        onlineMachines = online
+        if online.isEmpty { choosingMachine = false }
+    }
+
     public func selectMachine(_ choice: MachineChoice) {
         if choice.id != machineID { dropPicks() }
         machineID = choice.id

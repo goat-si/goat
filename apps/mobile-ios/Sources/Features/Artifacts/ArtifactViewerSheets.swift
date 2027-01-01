@@ -160,6 +160,7 @@ struct ArtifactExportFile: Transferable {
 
 /// The Share, More and Versions sheets (`ArtifactsBrowser.tsx:755-810`) as native sheets with detents.
 struct ArtifactViewerSheet: View {
+    @FocusState private var renameFocused: Bool
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
@@ -256,6 +257,14 @@ struct ArtifactViewerSheet: View {
         let busy = model.actionBusy
         if model.renameOpen {
             TextField("", text: Binding(get: { model.renameValue }, set: { model.editRename($0) }))
+                .submitLabel(.done)
+                .focused($renameFocused)
+                .onAppear { renameFocused = true }
+                .onSubmit {
+                    guard model.writable, !busy else { return }
+                    Task { await model.performRename() }
+                }
+                .accessibilityLabel(GoatL10n.sourceText("Rename"))
                 .accessibilityIdentifier("artifact-rename-input")
             if model.renameError {
                 Text(GoatL10n.sourceText("Enter a title of 1 to 200 characters without control characters."))

@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs.thread
 
+import si.goat.mobile.designsystem.components.GoatDialogField
 import si.goat.mobile.designsystem.components.copyText
 import si.goat.mobile.features.prs.ui.rememberRetained
 import si.goat.mobile.features.prs.ui.retainedKey
@@ -18,14 +19,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -276,25 +274,11 @@ private fun LinkPullRequestDialog(
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
-                OutlinedTextField(
+                GoatDialogField(
                     value = value,
                     onValueChange = { value = it },
-                    singleLine = true,
-                    placeholder = {
-                        Text(
-                            text = tr("${terminology.singular.capitalizeTerm()} URL or #42"),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.foregroundTertiary,
-                        )
-                    },
-                    shape = RoundedCornerShape(GoatTokens.CardRadius),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.focus,
-                        unfocusedBorderColor = colors.border,
-                        focusedTextColor = colors.foreground,
-                        unfocusedTextColor = colors.foreground,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
+                    onDone = { onConfirm(value) },
+                    placeholder = tr("${terminology.singular.capitalizeTerm()} URL or #42"),
                 )
             }
         },

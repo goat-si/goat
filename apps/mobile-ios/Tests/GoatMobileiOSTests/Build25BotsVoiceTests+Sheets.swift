@@ -79,6 +79,19 @@ extension Build25BotsVoiceTests {
         )
     }
 
+    func testAComputerThatGoesAwayWhileTheSheetIsOpenKeepsTheWords() {
+        let model = newBot(Build25Look())
+        model.notePurpose("Watches the lantern")
+        XCTAssertTrue(model.canSubmit)
+        model.updateMachines([.init(id: "env-2", name: "Mini")])
+        XCTAssertFalse(model.canSubmit)
+        XCTAssertNotNil(model.unavailableReason)
+        XCTAssertEqual(model.machineID, "env-1")
+        XCTAssertEqual(model.purpose, "Watches the lantern")
+        model.updateMachines([.init(id: "env-1", name: "Studio")])
+        XCTAssertTrue(model.canSubmit)
+    }
+
     private func submitted(_ model: NewBotSheetModel) async throws -> NewBotRequest {
         var sent: NewBotRequest?
         _ = await model.submit { request in

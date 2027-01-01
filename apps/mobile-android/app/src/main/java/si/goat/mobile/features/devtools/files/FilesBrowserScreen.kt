@@ -1,5 +1,6 @@
 package si.goat.mobile.features.devtools.files
 
+import si.goat.mobile.designsystem.components.GoatDialogField
 import si.goat.mobile.core.models.HostScopedThreadId
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -44,8 +45,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -545,6 +544,26 @@ fun FilesBrowserScreen(
     }
 
     if (newFolderDialogOpen && effectiveCreateFolder != null) {
+        fun create() {
+            val trimmed = newFolderName.trim()
+            val nameError = WorkspacePathValidator.validateRelativePath(trimmed, allowEmpty = false)
+            if (nameError != null) {
+                newFolderError = nameError
+                return
+            }
+            val fullPath = if (state.currentDirectoryPath.isEmpty()) {
+                trimmed
+            } else {
+                "${state.currentDirectoryPath}/$trimmed"
+            }
+            val validationError = WorkspacePathValidator.validateRelativePath(fullPath, allowEmpty = false)
+            if (validationError != null) {
+                newFolderError = validationError
+            } else {
+                newFolderDialogOpen = false
+                effectiveCreateFolder(fullPath)
+            }
+        }
         AlertDialog(
             onDismissRequest = { newFolderDialogOpen = false },
             containerColor = colors.card,
@@ -558,23 +577,15 @@ fun FilesBrowserScreen(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
+                    GoatDialogField(
                         value = newFolderName,
                         onValueChange = {
                             newFolderName = it
                             newFolderError = null
                         },
-                        singleLine = true,
-                        placeholder = {
-                            Text(stringResource(R.string.b33_l7_folder_name), color = colors.foregroundTertiary)
-                        },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = colors.focus,
-                            unfocusedBorderColor = colors.border,
-                            focusedTextColor = colors.foreground,
-                            unfocusedTextColor = colors.foreground,
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
+                        onDone = ::create,
+                        placeholder = stringResource(R.string.b33_l7_folder_name),
+                        isError = newFolderError != null,
                     )
                     if (newFolderError != null) {
                         Text(
@@ -587,26 +598,7 @@ fun FilesBrowserScreen(
             },
             confirmButton = {
                 TextButton(
-                    onClick = {
-                        val trimmed = newFolderName.trim()
-                        val nameError = WorkspacePathValidator.validateRelativePath(trimmed, allowEmpty = false)
-                        if (nameError != null) {
-                            newFolderError = nameError
-                            return@TextButton
-                        }
-                        val fullPath = if (state.currentDirectoryPath.isEmpty()) {
-                            trimmed
-                        } else {
-                            "${state.currentDirectoryPath}/$trimmed"
-                        }
-                        val validationError = WorkspacePathValidator.validateRelativePath(fullPath, allowEmpty = false)
-                        if (validationError != null) {
-                            newFolderError = validationError
-                        } else {
-                            newFolderDialogOpen = false
-                            effectiveCreateFolder(fullPath)
-                        }
-                    },
+                    onClick = ::create,
                 ) {
                     Text(stringResource(R.string.bot_roster_create), color = colors.foreground)
                 }

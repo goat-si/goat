@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.designsystem.components.GoatDialogField
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.DomainButton
 import si.goat.mobile.designsystem.components.DomainButtonTone
@@ -435,27 +436,22 @@ internal fun GitLinkPullRequestDialog(
     var input by remember { mutableStateOf("") }
     val singular = stringResource(terminology.singularRes)
     val placeholder = stringResource(R.string.a8_git_link_dialog_placeholder, capitalizeTerm(singular))
+    fun link() {
+        if (input.isNotBlank()) onConfirm(input.trim())
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.a8_git_link_cr, singular)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(stringResource(R.string.a8_git_link_dialog_prompt, singular))
-                GitSheetTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    placeholder = placeholder,
-                    accessibilityLabel = placeholder,
-                )
+                GoatDialogField(value = input, onValueChange = { input = it }, onDone = ::link, placeholder = placeholder)
             }
         },
         confirmButton = {
             TextButton(
-                onClick = {
-                    val trimmed = input.trim()
-                    if (trimmed.isNotEmpty()) onConfirm(trimmed)
-                },
-                enabled = input.trim().isNotEmpty(),
+                onClick = ::link,
+                enabled = input.isNotBlank(),
             ) {
                 Text(stringResource(R.string.a8_git_link_button))
             }
