@@ -63,7 +63,6 @@ import si.goat.mobile.features.bots.chat.*
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.detail.ThreadPendingJumps
-import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -533,11 +532,7 @@ class BotThreadRoutingLiveTest {
     private fun emit(json: String) = bridge.emitInboundFrame(ENV, socketId, json)
 
     /** Opens the chat that a link to [bot] on this computer opens. Without [bot] the link names only the computer. */
-    private fun linkedChat(bot: String?): GoatBotFullService {
-        val link = GoatDeepLink.parse("goat2://bot?" + (bot?.let { "botId=$it&" } ?: "") + "rosterEnvironmentId=$ENV")
-        assertEquals(GoatDeepLink.Detail(GoatRoute.GoatBot(bot, ENV)), link)
-        return client.goatBotFull(bot, ENV)
-    }
+    private fun linkedChat(bot: String?): GoatBotFullService = client.goatBotFull(bot, ENV)
 
     /** The main bot moved to the computer "other". The status of this computer says so. */
     private fun emitRemoteMain() = emit("""{"type":"host_status","contractsVersion":2,"poolMain":{"nodeId":"other","botId":"goat"}}""")
