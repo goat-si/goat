@@ -159,12 +159,7 @@ struct ThreadsProjectPickerSheet: View {
                         Text("\(projects.count)").font(.caption).foregroundStyle(palette.foregroundMuted.color)
                     }
                 }
-                ToolbarItem(placement: .cancellationAction) {
-                    Button { dismiss() } label: { Image(systemName: "xmark") }
-                        .accessibilityLabel(
-                            GoatL10n.string(.actionClose, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
-                        )
-                }
+                GoatSheetCloseItem { dismiss() }
             }
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

@@ -95,9 +95,6 @@ public struct ThreadReviewCommentSheet: View {
     public var body: some View {
         VStack(spacing: 0) {
             headerBar
-                .padding(.horizontal, 20)
-                .padding(.top, 12)
-                .padding(.bottom, 8)
 
             if let target {
                 ScrollView(.vertical, showsIndicators: true) {
@@ -126,7 +123,7 @@ public struct ThreadReviewCommentSheet: View {
             selection: $selectedDetent
         )
         .presentationDragIndicator(.visible)
-        .goatKeepsUnsavedText(hasUnsavedText, asksToDiscard: $asksToDiscard, onDiscard: dismissSheet)
+        .goatKeepsUnsavedText(hasUnsavedText || viewModel.isSubmitting, asksToDiscard: $asksToDiscard, onDiscard: { if !viewModel.isSubmitting { dismissSheet() } })
         .onAppear {
             if target != nil {
                 selectedDetent = .large
@@ -157,29 +154,11 @@ public struct ThreadReviewCommentSheet: View {
     private var hasUnsavedText: Bool { !viewModel.commentText.isBlank || !viewModel.attachments.isEmpty }
 
     private var headerBar: some View {
-        HStack {
-            Button { if hasUnsavedText { asksToDiscard = true } else { dismissSheet() } } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 17, weight: .regular))
-                    .foregroundStyle(palette.icon.color)
-                    .frame(width: 44, height: 44)
-                    .background(Circle().fill(palette.card.color.opacity(0.75)))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(GoatPlainChromeButtonStyle())
-            .accessibilityLabel(GoatL10n.sourceText("Close", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
-
-            Spacer()
-
-            Text(GoatL10n.sourceText("Add Comment", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
-                .font(.system(size: 18, weight: .bold))
-                .foregroundStyle(palette.foreground.color)
-
-            Spacer()
-
-            Color.clear
-                .frame(width: 44, height: 44)
-        }
+        GoatSheetHeader(
+            title: GoatL10n.sourceText("Add Comment", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)),
+            onClose: { if hasUnsavedText { asksToDiscard = true } else { dismissSheet() } }
+        )
+        .disabled(viewModel.isSubmitting)
     }
 
     // MARK: - Empty State

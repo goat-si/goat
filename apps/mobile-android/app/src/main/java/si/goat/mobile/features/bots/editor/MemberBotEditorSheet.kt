@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots.editor
 
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.designsystem.components.clearFocusOnOutsideTouch
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,7 +34,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -124,14 +124,7 @@ internal fun MemberBotEditorSheet(snapshot: GoatBotFullSnapshot, onClose: () -> 
     ) {
         GoatFormSheetBack(sheet)
         Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 16.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = sheet.close, enabled = !busy) { Text(text.of("Cancel", "취소"), color = colors.foreground) }
-                Text(
-                    stringResource(R.string.bot_home_edit_bot),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.foreground,
-                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp).semantics { heading() },
-                )
+            GoatSheetHeader(stringResource(R.string.bot_home_edit_bot), onClose = sheet.close, closeEnabled = !busy, parentPadding = 16.dp) {
                 TextButton(onClick = ::save, enabled = canSave) {
                     Text(if (saving) text.of("Saving…", "저장 중…") else text.of("Save", "저장"))
                 }

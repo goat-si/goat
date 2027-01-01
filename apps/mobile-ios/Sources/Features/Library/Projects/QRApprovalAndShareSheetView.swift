@@ -32,7 +32,7 @@ public struct QrApprovalSheetView: View {
                             .lineLimit(1)
                             .accessibilityAddTraits(.isHeader)
                     }
-                    closeItem
+                    GoatSheetCloseItem { closeFromChrome() }
                 }
         }
         .modifier(QRSheetDetents())
@@ -411,26 +411,6 @@ public struct QrApprovalSheetView: View {
             get: { viewModel.displayedVerifyCode },
             set: { viewModel.setVerifyCode($0) }
         )
-    }
-
-    private var closeItem: some ToolbarContent {
-        ToolbarItem(placement: closePlacement) {
-            Button(action: closeFromChrome) {
-                Image(systemName: "xmark")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(palette.foreground.color)
-                    .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-            }
-            .accessibilityLabel(GoatL10n.sourceText("Close"))
-        }
-    }
-
-    private var closePlacement: ToolbarItemPlacement {
-        #if os(iOS)
-        .topBarTrailing
-        #else
-        .cancellationAction
-        #endif
     }
 
     private func approve() {

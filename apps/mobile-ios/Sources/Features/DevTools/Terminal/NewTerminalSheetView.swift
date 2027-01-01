@@ -91,14 +91,7 @@ public struct NewTerminalSheetView: View {
                             .foregroundStyle(palette.foreground.color)
                             .accessibilityAddTraits(.isHeader)
                     }
-                    ToolbarItem(placement: .primaryAction) {
-                        Button(action: closeFromToolbar) {
-                            Image(systemName: "xmark")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(palette.icon.color)
-                        }
-                        .accessibilityLabel(GoatL10n.string(.actionClose))
-                    }
+                    GoatSheetCloseItem(action: closeFromToolbar)
                 }
         }
         .presentationDetents([.large])

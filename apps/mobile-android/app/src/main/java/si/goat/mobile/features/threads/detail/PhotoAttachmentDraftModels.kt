@@ -510,13 +510,13 @@ object ImageScalingHelper {
 }
 
 /** Formats a concise, user-facing summary for one or more [AttachmentRejection]s. */
-internal fun formatAttachmentRejectionSummary(rejections: List<AttachmentRejection>): String? {
+internal fun formatAttachmentRejectionSummary(rejections: List<AttachmentRejection>, tr: (String) -> String = { it }): String? {
     if (rejections.isEmpty()) return null
     val first = rejections.first()
     return if (rejections.size == 1) {
-        "${first.displayName}: ${first.reason.label}"
+        "${first.displayName}: ${tr(first.reason.label)}"
     } else {
-        "${rejections.size} photos skipped (${first.reason.label})"
+        tr("${rejections.size} photos skipped (${first.reason.label})")
     }
 }
 

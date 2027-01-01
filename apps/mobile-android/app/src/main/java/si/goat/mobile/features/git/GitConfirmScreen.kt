@@ -33,6 +33,7 @@ import si.goat.mobile.R
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.designsystem.components.DomainButtonTone
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
@@ -175,7 +176,7 @@ fun GitConfirmDestination(
             .fillMaxWidth()
             .background(colors.card),
     ) {
-        GitModalSheetHeader(
+        GoatSheetHeader(
             title = if (uiState.createsPullRequest) {
                 stringResource(R.string.a8_git_action_create_cr, changeRequestTerminologyFor(uiState.status?.sourceControlProviderKind).shortLabel.resolve())
             } else {

@@ -7,13 +7,15 @@ use goat2_contracts::{ArtifactKind, ArtifactRenderCapabilities};
 
 use super::lockdown::{egress_lockdown_bootstrap, neutralize_declarative_shadow};
 
-/// The bridges one frame gets. The last two are for the frames of apps.
+/// The bridges one frame gets. The last three are for the frames of apps.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FrameBridges {
     pub storage: bool,
     pub ai: bool,
     pub composer: bool,
     pub tools: bool,
+    /// The page says that the person did something in it, and never what.
+    pub input: bool,
 }
 
 impl FrameBridges {
@@ -40,10 +42,15 @@ impl From<ArtifactRenderCapabilities> for FrameBridges {
 /// `{type: "goat.bridge.hello", bridges: ["storage", "ai"]}` with the port; frame -> port
 /// `{type: "goat.storage" | "goat.ai" | "goat.composer", id, op, args}`; port -> frame
 /// `{id, ok, value?, code?}`. Port -> frame without an `id`: `goat.storage.event` for a change of the
-/// storage, `goat.tool.call`, which the frame answers with `goat.tool.result`, and
+/// storage, `goat.tool.call`, which the frame answers with `goat.tool.result` (a page younger than ten seconds first
+/// waits for its app to register the tool, and one that was not drawn first waits for its layout, a second at most), and
 /// `{type: "goat.shell", storage: 2}` from a shell that knows revisions. An older one would drop the revision
 /// of a write and so replace newer text, so without it no call with a revision leaves the page. The
 /// shell takes only the first hello of a frame, before its first load, from that frame's window.
+///
+/// The hello brings a second port, on which the page of an app says when the person pressed it, and that it has the focus.
+/// GOAT gives it the keyboard on that word. The app can reach the first port, as the target of an event that its own code
+/// handles. No event ever comes on the second one.
 pub fn bridge_bootstrap(shell_origin: &str, granted: impl Into<FrameBridges>) -> String {
     let granted = granted.into();
     let origin = serde_json::to_string(shell_origin).unwrap_or_else(|_| "\"\"".into());
@@ -71,14 +78,33 @@ pub fn bridge_bootstrap(shell_origin: &str, granted: impl Into<FrameBridges>) ->
     if granted.tools {
         bridges.push("\"tools\"");
         objects.push_str(
-            "var tools=new Map();listen[\"goat.tool.call\"]=function(m){function reply(r){r.type=\"goat.tool.result\";r.callId=m.callId;port.postMessage(r);}var f=tools.get(m.name);if(!f){reply({ok:false,code:\"app_tool_unavailable\",message:\"No handler registered\"});return;}new Promise(function(resolve){resolve(f(m.args));}).then(function(v){reply({ok:true,value:v===undefined?null:v});}).catch(function(e){reply({ok:false,code:e&&typeof e.code===\"string\"?e.code:\"tool_failed\",message:String(e&&e.message||e)});});};add(\"tools\",Object.freeze({handle:function(name,f){if(typeof f!==\"function\")throw new TypeError(\"handle needs a function\");name=String(name);tools.set(name,f);return function(){if(tools.get(name)===f)tools.delete(name);};}}));",
+            "var tools=new Map(),early=[];function again(m){var at=early.indexOf(m);if(at<0)return;early.splice(at,1);run(m);}var held=[];function laid(){var root=document.documentElement;return !root||root.getClientRects().length>0;}listen[\"goat.tool.call\"]=function(m){if(!held.length&&laid()){run(m);return;}if(held.push(m)>1)return;var end=performance.now()+1e3;(function look(){if(!laid()&&performance.now()<end)setTimeout(look,4);else held.splice(0).forEach(run);})();};function run(m){function reply(r){r.type=\"goat.tool.result\";r.callId=m.callId;port.postMessage(r);}var f=tools.get(m.name),left=1e4-performance.now();if(!f&&left>0&&!m.late){m.late=true;early.push(m);setTimeout(function(){again(m);},left);return;}if(!f){reply({ok:false,code:\"app_tool_unavailable\",message:\"No handler registered\"});return;}new Promise(function(resolve){resolve(f(m.args));}).then(function(v){reply({ok:true,value:v===undefined?null:v});}).catch(function(e){reply({ok:false,code:e&&typeof e.code===\"string\"?e.code:\"tool_failed\",message:String(e&&e.message||e)});});}add(\"tools\",Object.freeze({handle:function(name,f){if(typeof f!==\"function\")throw new TypeError(\"handle needs a function\");name=String(name);tools.set(name,f);early.slice().forEach(function(m){if(m.name===name)again(m);});return function(){if(tools.get(name)===f)tools.delete(name);};}}));",
+        );
+    }
+    if granted.input {
+        bridges.push("\"input\"");
+        // Ahead of the app, with everything it could replace taken first. keepTypingFocus.ts gives the keys back too late for
+        // a syllable, so what moves the focus finds the page inert unless the person is in it. By a style sheet: an attribute
+        // would wake a MutationObserver of the app, which can make the same call again, without end. Only a pointer is a
+        // press: `label.click()` makes a trusted click, and a key can come from somebody whose keyboard the page just took.
+        objects.push_str(
+            "(function(){var of=Object.getOwnPropertyDescriptor,apply=Reflect.apply,target=of(Event.prototype,\"target\").get,stamp=of(Event.prototype,\"timeStamp\").get,still=null,now=performance.now.bind(performance),has=document.hasFocus.bind(document),pressed=-1e4;\
+function may(){return has()||now()-pressed<500;}\
+addEventListener(\"pointerdown\",function(e){if(!e.isTrusted)return;pressed=now();if(tell)tell(now()-apply(stamp,e,[]));},true);\
+addEventListener(\"focus\",function(e){if(e.isTrusted&&tell&&apply(target,e,[])===window)tell(\"focus\");},true);\
+addEventListener(\"blur\",function(e){if(apply(target,e,[])===window)pressed=-1e4;},true);\
+[\"HTMLElement\",\"SVGElement\",\"MathMLElement\"].forEach(function(n){if(!window[n])return;var own=window[n].prototype.focus;window[n].prototype.focus=function(o){if(may())apply(own,this,[o]);};});\
+if(window.CSS&&CSS.supports(\"interactivity\",\"inert\")){still=new CSSStyleSheet();still.replaceSync(\"*{interactivity:inert!important}\");}\
+function quiet(type,names,only){var on=window[type]&&window[type].prototype;names.forEach(function(name){var own=on&&on[name];if(own)on[name]=function(e){if(!still||may()||only&&!(e&&e.type===only))return apply(own,this,arguments);var near=this&&this.getRootNode&&this.getRootNode(),roots=[document];if(near!==document&&near&&near.adoptedStyleSheets)roots.push(near);roots.forEach(function(r){r.adoptedStyleSheets.push(still);});try{return apply(own,this,arguments);}finally{roots.forEach(function(r){var all=r.adoptedStyleSheets,at=all.lastIndexOf(still);if(at>=0)all.splice(at,1);});}};});}\
+quiet(\"HTMLDialogElement\",[\"show\",\"showModal\",\"close\",\"requestClose\"]);quiet(\"HTMLElement\",[\"click\",\"showPopover\",\"hidePopover\",\"togglePopover\"]);quiet(\"HTMLInputElement\",[\"select\",\"reportValidity\"]);quiet(\"HTMLTextAreaElement\",[\"select\",\"reportValidity\"]);quiet(\"HTMLSelectElement\",[\"reportValidity\"]);quiet(\"HTMLButtonElement\",[\"reportValidity\"]);quiet(\"ElementInternals\",[\"reportValidity\"]);quiet(\"HTMLFormElement\",[\"reportValidity\",\"requestSubmit\"]);quiet(\"EventTarget\",[\"dispatchEvent\"],\"click\");\
+window.focus=function(){};var dragged=false;function told(changed){return function(e){if(e.isTrusted&&port)port.postMessage({type:\"goat.page.input\",changed:changed});};}[\"keydown\",\"pointerdown\"].forEach(function(t){addEventListener(t,told(false),true);});[\"input\",\"paste\",\"cut\",\"drop\",\"compositionend\"].forEach(function(t){addEventListener(t,told(true),true);});addEventListener(\"pointerdown\",function(){dragged=false;},true);addEventListener(\"pointermove\",function(e){if(e.buttons&&!dragged){dragged=true;told(true)(e);}},true);})();",
         );
     }
     let bridges = bridges.join(",");
     format!(
-        "<script>(function(){{\"use strict\";var shell={origin};var seq=0,pending=new Map(),port=null,listen=Object.create(null);\
+        "<script>(function(){{\"use strict\";var shell={origin};var seq=0,pending=new Map(),port=null,tell=null,listen=Object.create(null);\
 function settle(m){{var p=pending.get(m.id);if(!p)return;pending.delete(m.id);if(m.ok)p.resolve(m.value);else{{var e=new Error(typeof m.code===\"string\"?m.code:p.failed);if(typeof m.conflictKey===\"string\")e.conflictKey=m.conflictKey;p.reject(e);}}}}\
-try{{var ch=new MessageChannel();port=ch.port1;port.onmessage=function(ev){{var m=ev.data;if(!m)return;if(typeof m.id===\"number\")settle(m);else if(typeof m.type===\"string\"&&listen[m.type])listen[m.type](m);}};window.parent.postMessage({{type:\"goat.bridge.hello\",bridges:[{bridges}]}},shell,[ch.port2]);}}catch(_){{port=null;}}\
+try{{var ch=new MessageChannel(),say=new MessageChannel();port=ch.port1;tell=say.port1.postMessage.bind(say.port1);port.onmessage=function(ev){{var m=ev.data;if(!m)return;if(typeof m.id===\"number\")settle(m);else if(typeof m.type===\"string\"&&listen[m.type])listen[m.type](m);}};window.parent.postMessage({{type:\"goat.bridge.hello\",bridges:[{bridges}]}},shell,[ch.port2,say.port2]);}}catch(_){{port=null;tell=null;}}\
 function call(type,op,args){{var name=type.slice(5);return new Promise(function(resolve,reject){{if(!port){{reject(new Error(name+\"_unavailable\"));return;}}var id=++seq;pending.set(id,{{resolve:resolve,reject:reject,failed:name+\"_failed\"}});port.postMessage({{type:type,id:id,op:op,args:args}});}});}}\
 var goat=window.goat||{{}};function add(name,value){{try{{Object.defineProperty(goat,name,{{value:value,enumerable:true}});}}catch(_){{}}}}\
 {objects}window.goat=goat;}})();</script>"

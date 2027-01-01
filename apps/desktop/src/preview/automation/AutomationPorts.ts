@@ -12,7 +12,8 @@ import { createAgentScopeKeeper, type AgentScopeFields } from "./AutomationAgent
 import { createInspectActions } from "./AutomationInspectActions.ts";
 import { agentProfileRefusal, createLeapfrogActions, rendererProfileId } from "./AutomationLeapfrogActions.ts";
 import { createAutomationCollabGuards } from "./AutomationCollabGuards.ts";
-import { enableLeaseFocusEmulation, focusEmulationClaim, maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, releaseLeaseFocusEmulation, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
+import { enableLeaseFocusEmulation, endLeaseFocusEmulation, focusEmulationClaim, endKeptFocusEmulationOf, keepFocusEmulationOnlyFor } from "./AutomationFocusEmulation.ts";
+import { maskPendingDialogForThread, observeOpenDialogFastPath, raceCdpSendWithDialog, runWithDragIntercept } from "./AutomationLeaseHelpers.ts";
 import { isRendererGone } from "../RendererCrashRecovery.ts";
 import { createHeldAgentInput, createHeldInputTracker, GuestInputRefusedError, mergeHeldInput, NOT_DISPATCHED, releaseHeldAgentInput, type HeldInputSnapshot, type InputFlight } from "./AutomationHeldInput.ts";
 import { createAutomationLiveControl } from "./AutomationLiveControl.ts";
@@ -23,7 +24,7 @@ import { MAX_AGENT_TABS, MAX_AGENT_TABS_PER_THREAD, runtimeTabIdFor, type AgentT
 import { createLogCollectors, LOG_TIMESTAMP_THRESHOLD_MS } from "./AutomationPortLogs.ts";
 import type { AgentTab } from "./AutomationAgentTab.ts";
 import { createAgentTabLookups, refOf, stateEvent } from "./AutomationAgentTabLookups.ts";
-import { createHandBack } from "./AutomationHandBack.ts";
+import { controlRefusal, createHandBack } from "./AutomationHandBack.ts";
 import { createAgentTabSleep } from "./AutomationAgentTabSleep.ts";
 import { createPersonTabs } from "./AutomationPersonTabs.ts";
 import { EffectRefusedError, fenceWithRoutes, maskAgentUrl } from "./AutomationRoutes.ts";
@@ -55,6 +56,7 @@ export function createAutomationPorts(deps: {
     state !== null && (state.navStatus.kind === "Success" || state.navStatus.kind === "LoadFailed");
   const epoch = deps.epoch ?? newAutomationEpoch();
   const now = deps.now ?? Date.now;
+  const needsDnsCheck = deps.egress?.dnsCheck === true || deps.egress?.lookup !== undefined;
   const newTabId = deps.newTabId ?? (() => crypto.randomUUID());
   const ledger = createReceiptLedger(epoch);
   const sessions = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
@@ -87,7 +89,7 @@ export function createAutomationPorts(deps: {
   const emit = (...args: Parameters<typeof stateEvent>) => {
     const [runtimeTabId, tab] = args, event = stateEvent(...args);
     for (const listener of [...listeners]) listener(event, tab.threadKey);
-    emulation.afterState(runtimeTabId, tab); deps.onAgentHoldChange?.(runtimeTabId);
+    emulation.afterState(runtimeTabId, tab); deps.onAgentHoldChange?.(runtimeTabId); keepFocusEmulationOnlyFor(runtimeTabId, tab);
   };
   const finalizeClosedTab = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null, stillOpen = false) => {
     if (tab.closed) return;
@@ -114,8 +116,9 @@ export function createAutomationPorts(deps: {
     const settleCommit = pendingInitialCommits.get(runtimeTabId);
     if (settleCommit) { pendingInitialCommits.delete(runtimeTabId); settleCommit(); }
   };
+  const { reclaim, takeoverChanged } = createHandBack({ agentTabs, tabs: deps.tabs, collabGuards, emit });
   const personTabs = createPersonTabs({
-    tabs: deps.tabs, renderer: deps.renderer, agentTabs, sessions, now, isDestroyed: () => destroyed, refOf, egress: deps.egress,
+    tabs: deps.tabs, renderer: deps.renderer, agentTabs, sessions, now, isDestroyed: () => destroyed, refOf, reclaim, egress: deps.egress,
     opened: (id, tab, state) => { emit(id, tab, state, "opened"); tab.logsStarting = true; void startLogs(id, tab).finally(() => (tab.logsStarting = false)); },
     detach: (id, tab) => finalizeClosedTab(id, tab, deps.tabs.state(id), true),
     clearPage: async (id) => (await emulation.routes.clear(id)) && (await emulation.requestClear(id)),
@@ -150,14 +153,12 @@ export function createAutomationPorts(deps: {
       tab.controller = "human";
     } else if (state.controller === "none" && tab.controller === "human" && tab.remoteHumanTakeover !== true && deps.tabs.isExplicitHumanTakeover?.(runtimeTabId) !== true) {
       if (tab.incidentalHumanGesture === true && deps.tabs.isIncidentalHumanInput?.(runtimeTabId) === true) {
-        tab.incidentalHumanGesture = false;
         tab.controller = "agent";
         tab.surfaceGeneration += 1;
         collabGuards.markNeedsFreshObserve(runtimeTabId);
         reset = "returned";
-      } else {
-        tab.incidentalHumanGesture = false;
       }
+      tab.incidentalHumanGesture = false;
     }
     const wasGone = tab.rendererGone === true, crashed = (tab.rendererGone = isRendererGone(state.navStatus)) && !wasGone; // a dead renderer makes refs, leases and collectors as stale as a new guest does
     if (state.webContentsId !== null && (state.webContentsId !== tab.webContentsId || crashed)) {
@@ -241,9 +242,8 @@ export function createAutomationPorts(deps: {
       if (tab.closed || (state === null && !tab.asleep)) return refusal("tab_closed", `Tab ${ref.tabId} is closed.`);
       if (tab.generation !== ref.generation) return refusal("stale_generation", `Tab ${ref.tabId} is at generation ${tab.generation}, not ${ref.generation}.`);
       if (tab.asleep && !allowAsleep) return refusal("unavailable", `Tab ${ref.tabId} was asleep and its page is not back yet; try again.`);
-      if (tab.controller === "human" || state?.controller === "human") {
-        if (!allowHumanOwner || tab.remoteHumanTakeover !== true) return refusal("user_in_control", "The person has control of this tab.");
-      } else if (tab.controller !== "agent") return refusal("not_in_control", `Tab ${ref.tabId} is not under agent control.`);
+      const blocked = controlRefusal(deps.tabs, ref.tabId, state, tab, allowHumanOwner);
+      if (blocked) return blocked;
       tab.lastTouchAt = now(); deps.onAgentTouch?.(ref.tabId);
       return { tab, state: state ?? (tab.asleep as NonNullable<AgentTab["asleep"]>).state };
     };
@@ -304,7 +304,6 @@ export function createAutomationPorts(deps: {
       if ("kind" in last) return last;
       return liveOriginOf(last.state, last.tab.url) === origin ? cdp : refusal("stale_generation", `The page changed before the ${what}; nothing was sent.`);
     };
-    const needsDnsCheck = deps.egress?.dnsCheck === true || deps.egress?.lookup !== undefined;
     const notYet = (what: string) => refusal("method_not_allowed", `${what} is not available on this desktop build yet.`);
     const liveControl = createAutomationLiveControl({
       onTouch: (id) => { deps.onAgentTouch?.(id); if (agentTabs.get(id)?.remoteHumanTakeover) deps.onRemotePersonActs?.(id); },
@@ -316,6 +315,7 @@ export function createAutomationPorts(deps: {
         return typeof res === "object" && res !== null ? res : null;
       },
       isDisposed: () => disposed || destroyed,
+      reclaim: (id, tab, state) => reclaim(id, tab as AgentTab, state),
       emitState: (runtimeTabId, tab, state) => { emit(runtimeTabId, tab as AgentTab, state); if (tab.remoteHumanTakeover) deps.onRemotePersonActs?.(runtimeTabId); },
       validateNavigationUrl: async (url) => {
         const checkedUrl = checkAgentUrlSync(url, deps.egress);
@@ -594,9 +594,7 @@ export function createAutomationPorts(deps: {
           const releasing = releaseHeld(mergeHeldInput([held.take(), ...heldInput.takeDeferred(ref.tabId)]));
           if (focusEmulated) {
             focusEmulated = false;
-            // Keys released through CDP need the page focused: keep emulation until the release went out.
-            if (releasing) void releasing.then(() => releaseLeaseFocusEmulation(session, focusClaim));
-            else releaseLeaseFocusEmulation(session, focusClaim);
+            endLeaseFocusEmulation(session, focusClaim, releasing, () => !("kind" in live(ref)));
           }
           leases.delete(leaseId);
           closeSharedLease();
@@ -738,7 +736,7 @@ export function createAutomationPorts(deps: {
           const readCookies = deps.tabs.readCookies;
           const alerts = deps.tabs.recentAlerts?.(ref.tabId);
           const fast = await observeOpenDialogFastPath({ ref, threadKey, surfaceGeneration: checked.tab.surfaceGeneration, isPopup: checked.tab.isPopup === true, fallbackUrl: checked.tab.url, state: checked.state, dialog: deps.tabs.observedDialog?.(ref.tabId) ?? null, ...(alerts && alerts.length > 0 ? { recentAlerts: alerts } : {}), ...(readCookies ? { readCookies: () => readCookies(ref.tabId) } : {}), ...(options?.limits ? { requestedLimits: options.limits } : {}), sessions });
-          if (!("kind" in fast)) collabGuards.markObserved(ref.tabId); return fast;
+          if (!("kind" in fast)) collabGuards.markObserved(ref.tabId, undefined, options); return fast;
         }
         let scopeNodeId: number | null | undefined;
         if (options?.scope !== undefined) {
@@ -788,7 +786,7 @@ export function createAutomationPorts(deps: {
         const delivery = sessions.admit(threadKey, observationSlots(finalized));
         if ("kind" in delivery) return delivery;
         const observation = filterObservationByQuery(finalized, options?.query);
-        collabGuards.markObserved(ref.tabId, observation.elements);
+        collabGuards.markObserved(ref.tabId, observation.elements, options);
         return { ...observation, delivery };
       },
       async logs(ref, since) {
@@ -906,7 +904,7 @@ export function createAutomationPorts(deps: {
         offState();
         liveControls.delete(liveControl);
         void liveControl.disposeAll();
-        emulation.disposeThread(threadKey);
+        emulation.disposeThread(threadKey); endKeptFocusEmulationOf(agentTabs, threadKey);
         personTabs.releaseThread(threadKey);
         for (const end of [...ends]) end();
       },
@@ -917,7 +915,7 @@ export function createAutomationPorts(deps: {
   return {
     epoch,
     portFor,
-    ...createAgentTabLookups(agentTabs), isPrivatePopup: personTabs.isPrivatePopup, ...createHandBack({ agentTabs, state: deps.tabs.state, collabGuards, emit }),
+    ...createAgentTabLookups(agentTabs), isPrivatePopup: personTabs.isPrivatePopup, takeoverChanged,
     openAgentTabs: () => [...agentTabs].filter(([, t]) => t.seen && !t.closed).map(([id, t]) => ({ threadKey: t.threadKey, event: stateEvent(id, t, deps.tabs.state(id) ?? t.asleep?.state ?? null) })),
     keepAgentTabAwake: sleep.keepAwake, noteAgentTabSleeping: sleep.noteSleeping,
     tabClosed: (runtimeTabId: string): void => { const t = agentTabs.get(runtimeTabId); if (t?.asleep && !t.closed) finalizeClosedTab(runtimeTabId, t, t.asleep.state); },
@@ -928,7 +926,7 @@ export function createAutomationPorts(deps: {
     destroy(): void {
       destroyed = true;
       fence.clear(); sleep.dispose();
-      collabGuards.clearAll();
+      collabGuards.clearAll(); endKeptFocusEmulationOf(agentTabs);
       for (const endLease of [...allLeases]) endLease("disconnected");
       activity.clearAll();
       for (const lc of [...liveControls]) { liveControls.delete(lc); void lc.disposeAll(); }

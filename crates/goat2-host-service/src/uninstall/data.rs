@@ -10,6 +10,9 @@ use crate::keepalive::same_folder;
 
 /// Files every host start leaves in its data folder; a folder without them is not one of GOAT's.
 const MARKERS: [&str; 2] = [STORE_LOCK, "generation"];
+/// What a person loses with the data folder, as the uninstall tells them.
+const CONTENTS: &str =
+    "conversations, settings, sign-ins, and the apps installed in GOAT with their data";
 /// The folders GOAT's channels use. They are GOAT's alone.
 const CHANNEL_FOLDERS: [&str; 3] = [".goat2", ".goat2-release", ".goat2-dev"];
 /// Folders in `~/.goat2` that every data folder of this user shares: the workspace leases that keep two hosts out of
@@ -477,7 +480,7 @@ pub(super) fn plan(request: &Request, used_by: &[String], plan: &mut Plan) {
         plan.kept.push(Entry::new(
             Kind::Data,
             dir.clone(),
-            "conversations, settings and sign-ins (--purge-data deletes them)",
+            format!("{CONTENTS} (--purge-data deletes them)"),
         ));
         return;
     }
@@ -493,7 +496,7 @@ pub(super) fn plan(request: &Request, used_by: &[String], plan: &mut Plan) {
         plan.blockers.push(why);
         return;
     }
-    let mut detail = "all conversations, settings and sign-ins".to_owned();
+    let mut detail = format!("all {CONTENTS}");
     let count = worktrees(dir);
     if count > 0 {
         detail.push_str(&format!(
@@ -520,11 +523,7 @@ pub(super) fn apply(request: &Request, used_by: &[String], report: &mut Report) 
     if !request.purge_data || std::fs::symlink_metadata(dir).is_err() {
         return;
     }
-    let entry = Entry::new(
-        Kind::Data,
-        dir.clone(),
-        "all conversations, settings and sign-ins",
-    );
+    let entry = Entry::new(Kind::Data, dir.clone(), format!("all {CONTENTS}"));
     if let Some(why) = refusal(request, used_by) {
         report.failed.push(Entry {
             detail: why,

@@ -1,5 +1,5 @@
 //! Host-only `FillSecret` and `FillLogin` use `SecretRequests` and the driver's `type_secret`
-//! RPC. Reject excluded apps and browser web areas before resolving refs. Web sign-ins use
+//! RPC. Reject excluded apps, browsers and unknown programs before resolving refs. Web sign-ins use
 //! `screen.tab()`. Never read back `AXValue` or expose plaintext in errors, logs, audits or cell
 //! replies. Refund only on proof that typing never began, including unsupported tools on older
 //! drivers. Partial typing, timeout and connection loss spend the ref.
@@ -155,7 +155,6 @@ fn resolve_target_spec(
     target_val: Option<&Value>,
     fallback_args: &Map<String, Value>,
 ) -> Result<ResolvedSecretTarget, Box<AppError>> {
-    let mut guard_map = Map::new();
     let mut resolved = ResolvedSecretTarget::Focused;
 
     let raw_target = target_val.or_else(|| fallback_args.get("elementRef"));
@@ -182,7 +181,6 @@ fn resolve_target_spec(
             )));
         }
         if let Some(el) = element_obj {
-            guard_map.insert("elementRef".into(), Value::Object(el.clone()));
             let token = resolve_element_token(el, bound, obs).ok_or_else(|| {
                 Box::new(not_sent(
                     "stale_reference",
@@ -197,8 +195,6 @@ fn resolve_target_spec(
             match (x, y) {
                 (Some(x), Some(y)) if x.is_finite() && y.is_finite() => {
                     let (x, y) = capture_point(bound, region_of(obj), (x, y)).map_err(boxed_app)?;
-                    guard_map.insert("x".into(), json!(x));
-                    guard_map.insert("y".into(), json!(y));
                     resolved = ResolvedSecretTarget::Point { x, y };
                 }
                 _ => {
@@ -223,8 +219,6 @@ fn resolve_target_spec(
             (Some(x), Some(y)) if x.is_finite() && y.is_finite() => {
                 let (x, y) =
                     capture_point(bound, region_of(fallback_args), (x, y)).map_err(boxed_app)?;
-                guard_map.insert("x".into(), json!(x));
-                guard_map.insert("y".into(), json!(y));
                 resolved = ResolvedSecretTarget::Point { x, y };
             }
             _ => {
@@ -236,11 +230,6 @@ fn resolve_target_spec(
             }
         }
     }
-
-    // Fail closed on browser web areas / address bars so web credentials stay on screen.tab().
-    let resolve_cb = |el: &Map<String, Value>, b: &BoundWindow| resolve_element_token(el, b, obs);
-    crate::cua::desktop::browser_surface::guard(bound, "type_secret", &guard_map, &resolve_cb)
-        .map_err(Box::new)?;
 
     Ok(resolved)
 }
@@ -455,6 +444,22 @@ impl CuaAppEngine {
         let bound = Self::bound_key(ctx)
             .and_then(|key| inner.bound.get(&key))
             .ok_or_else(super::errors_redaction::not_bound)?;
+        // Only a tab knows which site it shows, and only its fill can check that site against the secret's.
+        if crate::cua::desktop::browser_identity::is_browser(bound) {
+            return Err(not_sent(
+                "unsupported",
+                "GOAT does not type a saved secret into a browser window, because it cannot check the site there.",
+                "Open the site with screen.openTab({ url }) and use tab.fillSecret or tab.fillLogin, or ask the person to enter it.",
+            ));
+        }
+        // Without a bundle id or program path the app is known only by a name or a pid, which proves nothing.
+        if bundle_id.is_none() {
+            return Err(not_sent(
+                "unsupported",
+                "GOAT can't tell which program owns this window, so it does not type a saved secret there.",
+                "Ask the person to enter it.",
+            ));
+        }
         inner
             .foreign
             .check(&ctx.thread, bound, "type_secret", args_map)?;
@@ -469,8 +474,7 @@ impl CuaAppEngine {
         {
             let run_key = (ctx.thread.clone(), ctx.run_id.clone());
             let ended = inner.foreground_ended.contains(&run_key);
-            self.secret_foreground_approved(ctx, &app_key_str, ended)
-                .await?;
+            self.secret_foreground_approved(ctx, ended).await?;
         }
         inner
             .foreign
@@ -488,11 +492,11 @@ impl CuaAppEngine {
     }
 
     /// A saved secret typed in the foreground, or into a window raised without a person, needs a
-    /// person's full-access run or the person's approval in this run.
+    /// full-access run, whoever started or steered it (owner 2027-01-01), or the person's approval in
+    /// this run. A Decline refuses it, and after endForeground only a person's own run gets it back.
     async fn secret_foreground_approved(
         &self,
         ctx: &AppCallCtx,
-        app: &str,
         ended: bool,
     ) -> Result<(), AppError> {
         let (thread, run) = (&ctx.thread, &ctx.run_id);
@@ -501,7 +505,10 @@ impl CuaAppEngine {
             return Ok(());
         }
         let denied = self.desk.foreground_denied(thread, run).await;
-        if !denied && self.desk.full_access_run(thread, run).await {
+        if !denied
+            && (self.desk.full_access_run(thread, run).await
+                || !ended && self.desk.full_access_foreground_run(thread, run).await)
+        {
             return Ok(());
         }
         if approved || (ended && !denied) {
@@ -509,21 +516,6 @@ impl CuaAppEngine {
                 "foreground_not_approved",
                 "This run gave up foreground control with endForeground.",
                 "It does not come back in this run. Ask the person to enter the secret.",
-            ));
-        }
-        // `computer_use.request` grants a full-access run the foreground without a card, so the card
-        // for the secret is opened here.
-        if !denied && self.desk.full_access_foreground_run(thread, run).await {
-            let why = format!("Type a saved secret into {app} in the foreground");
-            let asked = self.desk.ask_foreground(thread, run, &why).await;
-            return Err(not_sent(
-                "foreground_not_approved",
-                "Typing a saved secret in the foreground needs the person's approval in this run.",
-                if asked.is_ok() {
-                    "GOAT opened the approval card. Retry once the person approved it."
-                } else {
-                    "No approval card could be opened. Ask the person to enter the secret."
-                },
             ));
         }
         Err(not_sent(

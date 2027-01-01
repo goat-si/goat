@@ -8,11 +8,24 @@ const ASIDE_FAMILY: &str = "aside";
 
 const NEXT_START_HOST: &str =
     "Start GOAT host with Chrome bridge enabled and run `goat2-host chrome-bridge install`.";
-const NEXT_INSTALL: &str = "Run `goat2-host chrome-bridge install --extension-id <id>` with the id of the installed GOAT Browser Bridge extension, then restart that browser.";
+const NEXT_INSTALL: &str = "Run `goat2-host chrome-bridge install` (add `--extension-id <id>` for an extension loaded from a folder), then restart that browser.";
 const NEXT_CONNECT: &str =
     "Open Chrome or Aside with the GOAT Browser Bridge extension enabled so it connects to GOAT.";
 
 impl ChromeExtensionEngine {
+    pub(in crate::screen) fn connection_step(
+        requested: &BrowserEngine,
+        connected: &[ConnectedProfileInfo],
+    ) -> &'static str {
+        if connected.is_empty() {
+            "No Chrome or Aside profile is connected to GOAT. Open the requested browser with the GOAT Browser Bridge extension enabled. Run `goat2-host chrome-bridge doctor` to check the bridge setup."
+        } else if *requested == BrowserEngine::Chrome && connected.iter().all(is_aside) {
+            r#"No Chrome profile is connected. Aside is connected. Use engine: "aside" to work in Aside, or connect Chrome with the GOAT Browser Bridge extension enabled."#
+        } else {
+            "The requested browser profile is not connected. Open that profile with the GOAT Browser Bridge extension enabled."
+        }
+    }
+
     /// Diagnoses Chrome extension readiness, optionally narrowed to a requested `profile` label/key.
     pub async fn diagnose_for_profile(&self, profile: Option<&str>) -> EngineDiagnosis {
         let checked_at = Utc::now().to_rfc3339();

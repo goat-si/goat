@@ -1,9 +1,10 @@
+import { EnvironmentId, ProjectId } from "@goat2/contracts";
 import { describe, expect, it, vi } from "vitest";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { defaultSelection, startableSelection } from "../providers/ModelChip.tsx";
 import { knownRemoteThread, selectionForMachine, waitForRemoteThread } from "./newThreadRemote.ts";
-import { __resetNewThreadDraftForTests, beginNewThreadDraft, resetNewThreadWorkspace } from "../newThreadDraft.ts";
+import { __resetNewThreadDraftForTests, applyNewThreadDefault, beginNewThreadDraft, readNewThreadDraft, resetNewThreadWorkspace, setNewThreadWorkspace, targetNewThread, targetNewThreadMachine } from "../newThreadDraft.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 
 describe("remote new-thread selection", () => {
@@ -59,6 +60,22 @@ describe("remote new-thread selection", () => {
       await vi.advanceTimersByTimeAsync(250);
       await expect(pending).resolves.toBeNull();
       expect(onReady).not.toHaveBeenCalled();
+      for (const choose of [
+        () => targetNewThread({ environmentId: EnvironmentId.make(machine.nodeId), projectId: ProjectId.make("other") }),
+        () => setNewThreadWorkspace({ branch: "other" }),
+        () => { targetNewThreadMachine(null); targetNewThreadMachine(machine); },
+        null,
+      ]) {
+        resetNewThreadWorkspace();
+        const timedOut = vi.fn();
+        const result = waitForRemoteThread(() => ({}), "thread", machine, () => true, undefined, timedOut);
+        applyNewThreadDefault(readNewThreadDraft().generation, { kind: "remote", source: "hub", ...machine });
+        setNewThreadWorkspace({ branch: "default" }, "auto");
+        choose?.();
+        await vi.advanceTimersByTimeAsync(8000);
+        await expect(result).resolves.toBeNull();
+        expect(timedOut).toHaveBeenCalledTimes(choose ? 0 : 1);
+      }
     } finally {
       vi.useRealTimers();
       __resetNewThreadDraftForTests();
@@ -76,15 +93,18 @@ describe("remote new-thread selection", () => {
       await vi.advanceTimersByTimeAsync(250);
       await expect(pending).resolves.toBe(threadKey("thread", remote));
 
-      const missing = waitForRemoteThread(() => ({}), "thread", remote, () => true);
+      const onTimeout = vi.fn();
+      const missing = waitForRemoteThread(() => ({}), "thread", remote, () => true, undefined, onTimeout);
       await vi.advanceTimersByTimeAsync(8000);
       await expect(missing).resolves.toBeNull();
+      expect(onTimeout).toHaveBeenCalledOnce();
 
       let mounted = true;
-      const cancelled = waitForRemoteThread(() => ({}), "thread", remote, () => mounted);
+      const cancelled = waitForRemoteThread(() => ({}), "thread", remote, () => mounted, undefined, onTimeout);
       mounted = false;
       await vi.advanceTimersByTimeAsync(250);
       await expect(cancelled).resolves.toBeNull();
+      expect(onTimeout).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();
     }

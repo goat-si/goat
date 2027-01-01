@@ -3,6 +3,8 @@ import SwiftUI
 /// apps/mobile/src/features/settings/SettingsMemoryRouteScreen.tsx:198-475 and MemoryV2Screen.tsx:260-262,943-1615.
 public struct SettingsMemoryRouteView: View {
     @Environment(\.goatPalette) private var palette
+    @State private var showsNewPage = false
+    @State private var pendingPage: SettingsMemoryNewPageSheet.Request?
     @Bindable var model: SettingsMemoryRouteViewModel
     let canOpen: @MainActor (SettingsRouteName) -> Bool
     let onOpen: @MainActor (SettingsRouteRequest) -> Void
@@ -108,6 +110,16 @@ public struct SettingsMemoryRouteView: View {
         } message: { name in
             Text(GoatL10n.sourceText("Wipes \(name)'s MEMORY.md, bot-scoped episodic and semantic memory records, search index entries, and live injected memory.\n\nKeeps bot configuration, instructions, routines, shared global memory, other bots' memory, and your chat transcript."))
         }
+        // The editor is a sheet too, so it opens once this one is gone.
+        .sheet(isPresented: $showsNewPage, onDismiss: openPendingPage) {
+            SettingsMemoryNewPageSheet(exists: model.v2.hasFile) { pendingPage = $0 }
+        }
+    }
+
+    private func openPendingPage() {
+        guard let page = pendingPage else { return }
+        pendingPage = nil
+        model.v2.beginCreatingPage(folder: page.folder, name: page.name)
     }
 
     private var chooserContent: some View {
@@ -278,7 +290,7 @@ public struct SettingsMemoryRouteView: View {
 
             switch model.selectedTab {
             case .overview:
-                SettingsMemoryOverviewTab(model: model.v2)
+                SettingsMemoryOverviewTab(model: model.v2) { showsNewPage = true }
             case .history:
                 SettingsMemoryHistoryTab(model: model.v2)
             case .configure:

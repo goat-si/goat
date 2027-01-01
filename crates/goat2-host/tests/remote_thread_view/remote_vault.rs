@@ -344,19 +344,15 @@ async fn only_a_person_at_the_vault_can_approve() {
     }]});
     std::fs::create_dir_all(two.a._dir.path().join("mesh")).unwrap();
     std::fs::write(two.a._dir.path().join("mesh/phones.json"), list.to_string()).unwrap();
-    let phones = two
-        .a
-        .host
-        .phones_or_init(|| Arc::new(Phones::load(two.a._dir.path())));
-    assert!(
-        phones
-            .session_grant(PHONE, &URL_SAFE_NO_PAD.encode(identity(20).noise_pub()))
-            .is_some()
-    );
+    let load = || Arc::new(Phones::load(two.a._dir.path()));
+    let phones = two.a.host.phones_or_init(load);
+    let key = URL_SAFE_NO_PAD.encode(identity(20).noise_pub());
+    assert!(phones.session_grant(PHONE, &key).is_some());
 
     for sender in [
         SealedSender::WebSession,
         SealedSender::Browser,
+        SealedSender::AccountBrowser,
         phone(PHONE, 21),
         phone(READER, 22),
         phone("dddddddddddddddddddddddddd", 20),
@@ -502,11 +498,8 @@ async fn a_thread_without_personal_vaults_is_offered_nothing_and_gets_nothing() 
     updated.unwrap();
     // The same request in the bot's thread, as an outside program could have left it there.
     let events = vec![goat2_contracts::LogEvent::RequestOpened(opened)];
-    two.b
-        .host
-        .store()
-        .append(&bot.session_thread_id, events)
-        .unwrap();
+    let store = two.b.host.store();
+    store.append(&bot.session_thread_id, events).unwrap();
     two.thread = bot.session_thread_id;
 
     for (on, action) in [
@@ -515,9 +508,8 @@ async fn a_thread_without_personal_vaults_is_offered_nothing_and_gets_nothing() 
         (&two.a, json!({"type": "locate"})),
         (&two.a, send_once(&item, SITE)),
     ] {
-        let refused = two
-            .command(on, SealedSender::LocalWindow, &request, action.clone())
-            .await;
+        let window = SealedSender::LocalWindow;
+        let refused = two.command(on, window, &request, action.clone()).await;
         assert_eq!(reason(refused), "not_allowed", "{action}");
     }
     assert!(two.is_open(&request));
@@ -525,14 +517,15 @@ async fn a_thread_without_personal_vaults_is_offered_nothing_and_gets_nothing() 
     two.close().await;
 }
 
-/// Behind a proxy or in a temporary web session the host cannot tell who looks.
+/// Behind a proxy or in a temporary web session the host cannot tell who looks, and an account is no paired phone.
 #[tokio::test]
 async fn only_the_persons_own_devices_see_items_of_other_machines() {
     let two = Two::new().await;
     let item = two.save("DEPLOY_NAME_5520", "deploy.example");
     let request = two.ask(SecretRequestKindKnown::Secret, "one").await;
+    use SealedSender::{AccountBrowser, Browser, LocalWindow, WebSession};
     for on in [&two.a, &two.b] {
-        for sender in [SealedSender::WebSession, SealedSender::Browser] {
+        for sender in [WebSession, Browser, AccountBrowser] {
             for action in [json!({"type": "locate"}), run_there(&item)] {
                 let refused = two.command(on, sender.clone(), &request, action).await;
                 assert_eq!(reason(refused), "not_allowed", "{sender:?}");
@@ -540,9 +533,7 @@ async fn only_the_persons_own_devices_see_items_of_other_machines() {
         }
         // No machine is listed as linked in this test, so only the permission is checked here.
         let locate = json!({"type": "locate"});
-        let shown = two
-            .command(on, SealedSender::LocalWindow, &request, locate)
-            .await;
+        let shown = two.command(on, LocalWindow, &request, locate).await;
         assert!(shown.unwrap().remote_vault.is_some());
     }
     assert!(two.is_open(&request));

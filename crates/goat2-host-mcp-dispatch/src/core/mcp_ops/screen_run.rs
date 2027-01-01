@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::mcp::refusal;
+use crate::screen::handoff_lease::{self, ReleaseUnopened};
 
 /// Availability entry for a screen surface turned off by its built-in skill.
 fn skill_disabled_availability(kind: &str, skill: &str) -> serde_json::Value {
@@ -210,7 +211,9 @@ impl McpSurface {
                 ),
             ),
         );
-        let outcome = crate::screen::handoff_lease::scope(router, &caller.thread_id, run).await;
+        let cell = (caller.run_id.as_str(), cell_id.as_str());
+        let _unopened = ReleaseUnopened(router.clone(), cell_id.clone());
+        let outcome = handoff_lease::scope(router, &caller.thread_id, cell, run).await;
         let engine_choice =
             router
                 .choice_since(&caller.thread_id, engine_mark)

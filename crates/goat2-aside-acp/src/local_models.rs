@@ -586,7 +586,7 @@ fn home_in_use(config: &AsideAcpConfig) -> Option<&Path> {
 /// That folder, and the name of the folder of the account in it.
 pub(crate) fn account_in_use(config: &AsideAcpConfig) -> Option<(&Path, String)> {
     let home = home_in_use(config)?;
-    Some((home, account_folder(home, config.account.as_deref())?))
+    Some((home, account_folder(home, config.account_selector())?))
 }
 
 /// The local models of the account the CLI uses. Empty when the CLI uses no account of this machine, or

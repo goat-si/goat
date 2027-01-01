@@ -2,8 +2,6 @@ package si.goat.mobile.designsystem.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -15,7 +13,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -59,17 +56,4 @@ fun GoatLibraryChip(label: String, modifier: Modifier = Modifier, onClick: (() -
 @Composable
 fun GoatLibrarySectionHeader(label: String) {
     Text(label, style = MaterialTheme.typography.labelMedium, color = GoatTheme.colors.foregroundMuted)
-}
-
-/** RN features/artifacts/ArtifactsBrowser.tsx:756-807. */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-@Composable
-fun GoatLibrarySheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    androidx.compose.material3.ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(topStart = GoatTokens.ExpandedCardRadius, topEnd = GoatTokens.ExpandedCardRadius),
-        containerColor = GoatTheme.colors.card,
-        contentColor = GoatTheme.colors.foreground,
-        content = content,
-    )
 }

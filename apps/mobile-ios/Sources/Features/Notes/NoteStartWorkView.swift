@@ -3,6 +3,7 @@ import SwiftUI
 /// Native SwiftUI port of RN `NoteStartWorkRouteScreen` (`apps/mobile/src/features/notes/NoteStartWorkRouteScreen.tsx`):
 /// selects Node, Project, and optional Model, then starts a live thread from the note.
 public struct NoteStartWorkView: View {
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     @Bindable var viewModel: NoteStartWorkViewModel
@@ -95,6 +96,8 @@ public struct NoteStartWorkView: View {
         #endif
         .background(palette.sheet.color.ignoresSafeArea())
         .navigationTitle(NotesL10n.startWork(locale: effectiveLocale))
+        .toolbar { GoatSheetCloseItem(isEnabled: !viewModel.isLaunching) { dismiss() } }
+        .interactiveDismissDisabled(viewModel.isLaunching)
         .modifier(AIDataConsentPrompt(scope: viewModel.aiDataScope))
         .onAppear { viewModel.isOnScreen = true }
         .onDisappear { viewModel.isOnScreen = false }

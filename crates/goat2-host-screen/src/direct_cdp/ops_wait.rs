@@ -283,8 +283,16 @@ async fn value_met(
         return false;
     };
     let field = &element["field"];
-    if (field.is_null() || field["kind"] == "contenteditable") && !sees_all_dots(handle).await {
-        return element["text"] == wanted.as_str() || field["value"] == wanted.as_str();
+    let is_chosen = || {
+        let chosen = field["selected"].as_array();
+        chosen.is_some_and(|all| all.iter().any(|label| label == wanted.as_str()))
+    };
+    let holds_page_text =
+        field.is_null() || field["kind"] == "contenteditable" || field["kind"] == "select";
+    if holds_page_text && !sees_all_dots(handle).await {
+        return element["text"] == wanted.as_str()
+            || field["value"] == wanted.as_str()
+            || is_chosen();
     }
     let answer = handle
         .call_world(
@@ -295,12 +303,7 @@ async fn value_met(
     match answer.as_ref().ok().and_then(Value::as_str) {
         Some("match") => true,
         // An element of another process or a closed shadow tree: only what observe() read of it is known.
-        Some("not_found") => {
-            element["field"]["selected"]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|v| v == wanted.as_str()))
-                || (element["field"].is_null() && element["text"] == wanted.as_str())
-        }
+        Some("not_found") => is_chosen() || field.is_null() && element["text"] == wanted.as_str(),
         _ => false,
     }
 }

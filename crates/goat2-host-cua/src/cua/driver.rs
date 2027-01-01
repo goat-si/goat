@@ -43,6 +43,7 @@ mod tree_diff;
 #[cfg(unix)]
 pub(crate) mod unix_socket_guard;
 pub(crate) mod win_token_guard;
+pub(in crate::cua) mod window_privacy;
 mod window_reads;
 
 pub(crate) use self::capabilities::TreeReadOcr;
@@ -654,6 +655,7 @@ pub struct CuaDriver {
     _active_helper: Option<ActiveHelperGuard>,
     shared_session: Option<super::helper::SharedHelperSessionLease>,
     mcp_flags: std::sync::atomic::AtomicU8,
+    window_privacy: std::sync::Arc<window_privacy::WindowPrivacy>,
     #[cfg(test)]
     in_memory_test_driver: bool,
 }
@@ -766,6 +768,14 @@ impl CuaDriver {
             Some(_) => ToolParamSupport::Unsupported,
             None => ToolParamSupport::Unverifiable,
         }
+    }
+
+    /// Stands in for a driver whose tool takes only these parameters.
+    #[cfg(all(test, unix))]
+    pub(crate) fn advertise_only(&mut self, tool: &str, params: &[&str]) {
+        let params = params.iter().map(|param| (*param).to_owned()).collect();
+        self.advertised_tool_params =
+            tokio::sync::OnceCell::new_with(Some([(tool.to_owned(), params)].into()));
     }
 
     async fn fetch_advertised_tool_params(
@@ -884,6 +894,7 @@ impl CuaDriver {
             _active_helper: None,
             shared_session: None,
             mcp_flags: std::sync::atomic::AtomicU8::new(0),
+            window_privacy: Default::default(),
             in_memory_test_driver: true,
         }
     }

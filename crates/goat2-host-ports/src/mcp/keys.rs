@@ -35,6 +35,16 @@ const AUTO_VACUUM_MIGRATION_MAX_BYTES: i64 = 256 * 1024 * 1024;
 /// goat2_contracts::limits::BLOB_THRESHOLD_BYTES); a larger outcome replays as unknown.
 pub const MAX_RESULT_BYTES: usize = goat2_contracts::limits::BLOB_THRESHOLD_BYTES;
 
+/// sha256(salt, bytes) in hex.
+pub fn hex_digest(salt: &[u8], bytes: &[u8]) -> String {
+    use sha2::Digest;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(salt);
+    hasher.update(bytes);
+    let hash = hasher.finalize();
+    hash.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// (thread id, path, clientRequestId): keys are per calling thread, as the memory map was.
 pub type Key = (String, String, String);
 
@@ -416,15 +426,7 @@ impl KeyStore {
 
     /// sha256(this file's salt, canonical JSON): how a domain keeps a payload it only compares.
     pub fn digest(&self, args: &Value) -> String {
-        use sha2::Digest;
-        let mut hasher = sha2::Sha256::new();
-        hasher.update(&self.salt);
-        hasher.update(canonical(args).to_string().as_bytes());
-        hasher
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
+        hex_digest(&self.salt, canonical(args).to_string().as_bytes())
     }
 
     /// Look the key up and reserve it when it is free. Expired rows go first (v1 deletes

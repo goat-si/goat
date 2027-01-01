@@ -205,10 +205,20 @@ export interface ArtifactBridgeOptions {
   readonly onStorageWrite?: ((ev: KvChangedEvent) => void) | undefined;
   /** Registers the live MessagePort for M0 Contract 2.3 tool relay (`app_tool_call` -> `goat.tool.call`). */
   readonly registerToolPort?: ((port: MessagePort) => () => void) | undefined;
+  /** The person did something in the page. `changed`: more than a press of a button. */
+  readonly onInput?: ((changed: boolean) => void) | undefined;
+  /** What the page says of the keyboard, where its app cannot say it: the milliseconds since the person pressed it, or that it
+   * has the focus now. Null: its host is an older one, whose pages never say it. */
+  readonly onKeyboard?: ((said: KeyboardReport) => void) | undefined;
+  /** The frame went to another document, which gets no bridge. */
+  readonly onLeft?: (() => void) | undefined;
+  /** The host of this page is an older one, whose pages do not say so. */
+  readonly onInputUnknown?: (() => void) | undefined;
   /** Receives `goat.tool.result` replies sent from the sandboxed app frame. */
   readonly onToolResult?: ((result: ToolResultMessage) => void) | undefined;
 }
 
+export type KeyboardReport = number | "focus" | null;
 type PortReply = (message: Record<string, unknown>) => void;
 
 /** What a frame's first hello is granted; null when the render carries no capability to serve. */
@@ -217,7 +227,7 @@ function bridgeGrants(render: ArtifactRender, ai: ArtifactAiSession | null, opti
   const composerChip = options?.composerChipAllowed ?? options?.onComposerChip !== undefined;
   const tools = options?.registerToolPort !== undefined || options?.onToolResult !== undefined;
   if (!render.bridgeHandle && !composerChip && !tools) return null;
-  if (!storage && ai === null && !composerChip && !tools) return null;
+  if (!storage && ai === null && !composerChip && !tools && !options?.onInput) return null;
   return { storage, composerChip };
 }
 
@@ -278,6 +288,7 @@ export function attachArtifactBridge(
   options?: ArtifactBridgeOptions,
 ): () => void {
   let port: MessagePort | null = null;
+  let keyboard: MessagePort | undefined;
   let unsubscribeKv: (() => void) | null = null;
   let unregisterToolPort: (() => void) | null = null;
   let loads = 0;
@@ -290,19 +301,24 @@ export function attachArtifactBridge(
     unregisterToolPort = null;
     port?.close();
     port = null;
+    keyboard?.close();
   };
   const onLoad = () => {
     loads += 1;
     // The frame's own document is its first load (the route), or its second on the hosted web (the frame page, then
     // the document it wrote); any later load is a navigation and ends the bridge.
-    if (loads > documentLoads) close();
+    if (loads > documentLoads) { close(); options?.onLeft?.(); }
   };
   const onMessage = (event: MessageEvent) => {
     if (decided) return;
     if (event.source !== iframe.contentWindow || event.origin !== "null") return;
-    const data = event.data as { readonly type?: unknown } | null;
+    const data = event.data as { readonly type?: unknown; readonly bridges?: unknown } | null;
     if (!data || data.type !== "goat.bridge.hello") return;
     decided = true;
+    if (!Array.isArray(data.bridges) || !data.bridges.includes("input")) options?.onInputUnknown?.();
+    keyboard = event.ports[1];
+    if (keyboard) keyboard.onmessage = ({ data }) => options?.onKeyboard?.(data as KeyboardReport);
+    else options?.onKeyboard?.(null);
     const own = event.ports[0];
     // The first hello decides: one without a port, or for a render without the capability, gets nothing.
     const grants = bridgeGrants(render, ai, options);
@@ -325,6 +341,7 @@ export function attachArtifactBridge(
       });
     }
     own.onmessage = ({ data }) => {
+      if (data?.type === "goat.page.input") return options?.onInput?.(data.changed === true);
       if (takeToolResult(data, options) || takeAiCall(data, ai, reply)) return;
       if (grants.composerChip && takeComposerCall(data, options, reply)) return;
       const message = grants.storage ? readBridgeMessage(data) : null;

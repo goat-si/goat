@@ -1,13 +1,17 @@
-// Real Enter and Tab events are opt-in because they can submit a form or move focus.
+// Real Enter and Tab events are opt-in because they can submit a form or move focus. A canvas has no field to insert text
+// into, so it gets a key per character, as from a keyboard. A composed character such as Hangul is the key's value.
 import type { AutomationReceipt } from "../preview/automation/AutomationPort.ts";
+import { keyDescriptor } from "./ScreenTabInput.ts";
 
 export type RichTextStep =
   | { readonly kind: "text"; readonly text: string }
-  | { readonly kind: "key"; readonly key: "Enter" | "Tab" };
+  | { readonly kind: "key"; readonly key: "Enter" | "Tab" }
+  | { readonly kind: "char"; readonly char: string };
 
 export interface RichTextSplitOptions {
   readonly translateEnter?: boolean;
   readonly translateTab?: boolean;
+  readonly keyPerCharacter?: boolean;
 }
 
 /** Normalizes input text to Unicode NFC so decomposed CJK/Hangul (NFD) never splits across input events. */
@@ -19,6 +23,10 @@ export function splitRichTextRuns(raw: string, opts?: RichTextSplitOptions): Rea
   const translateEnter = opts?.translateEnter === true;
   const translateTab = opts?.translateTab === true;
   const normalized = normalizeInputText(raw).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  if (opts?.keyPerCharacter === true) {
+    return Array.from(new Intl.Segmenter().segment(normalized), ({ segment }): RichTextStep =>
+      segment === "\n" ? { kind: "key", key: "Enter" } : segment === "\t" ? { kind: "key", key: "Tab" } : { kind: "char", char: segment });
+  }
   if (!translateEnter && !translateTab) {
     return normalized.length > 0 ? [{ kind: "text", text: normalized }] : [];
   }
@@ -60,12 +68,20 @@ const RICH_TEXT_KEY_EVENTS: Readonly<Record<RichTextKey, { readonly down: Record
   },
 };
 
+function charKeyEvents(char: string): { readonly down: Record<string, unknown>; readonly up: Record<string, unknown> } {
+  const { key, code, vk } = keyDescriptor(char, 0);
+  // Only a key with a place on the keyboard has a code: "." is 46 as a character and Delete as a key.
+  const named = { key, ...(code !== undefined && vk !== undefined ? { code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk } : {}) };
+  return { down: { type: "keyDown", ...named, text: char, unmodifiedText: char }, up: { type: "keyUp", ...named } };
+}
+
 export async function dispatchRichTextSteps<TOutcome extends { readonly kind: string }>(input: {
   readonly text: string;
   readonly primaryId: string;
   readonly stepId: (suffix: string) => string;
   readonly translateEnter?: boolean;
   readonly translateTab?: boolean;
+  readonly keyPerCharacter?: boolean;
   readonly sendStep: (
     method: string,
     params: Record<string, unknown>,
@@ -76,6 +92,7 @@ export async function dispatchRichTextSteps<TOutcome extends { readonly kind: st
   const runs = splitRichTextRuns(input.text, {
     ...(input.translateEnter !== undefined ? { translateEnter: input.translateEnter } : {}),
     ...(input.translateTab !== undefined ? { translateTab: input.translateTab } : {}),
+    ...(input.keyPerCharacter !== undefined ? { keyPerCharacter: input.keyPerCharacter } : {}),
   });
   if (runs.length === 0) {
     const empty = await input.sendStep("Input.insertText", { text: "" }, input.primaryId);
@@ -91,7 +108,7 @@ export async function dispatchRichTextSteps<TOutcome extends { readonly kind: st
       if ("kind" in inserted) return inserted;
       if (idx === 0) primaryReceipt = inserted.receipt;
     } else {
-      const events = RICH_TEXT_KEY_EVENTS[run.key];
+      const events = run.kind === "char" ? charKeyEvents(run.char) : RICH_TEXT_KEY_EVENTS[run.key];
       const down = await input.sendStep("Input.dispatchKeyEvent", { ...events.down }, reqId);
       if ("kind" in down) return down;
       if (idx === 0) primaryReceipt = down.receipt;

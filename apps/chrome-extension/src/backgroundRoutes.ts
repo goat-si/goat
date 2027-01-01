@@ -18,6 +18,7 @@ import {
   type LifecycleReqFrame,
   type UiMessage,
 } from "./protocol.ts";
+import { controlScriptParams } from "./sensitiveSurface.ts";
 import type { TabLifecycleManager } from "./tabLifecycle.ts";
 import type { AppModePopupFallbackManager } from "./uiPanelFallback.ts";
 import type { UrlGuard } from "./urlGuard.ts";
@@ -92,7 +93,7 @@ function readRequiredNumber(
 export function withCatalogScript(catalog: ScriptCatalog, req: CdpCallFrame): Record<string, unknown> | undefined {
   if (req.scriptId === undefined) return req.params;
   const functionDeclaration = findScript(catalog, req.scriptId, req.scriptSha256);
-  if (functionDeclaration !== null && req.method === "Runtime.callFunctionOn") return { ...req.params, functionDeclaration };
+  if (functionDeclaration !== null && req.method === "Runtime.callFunctionOn") return controlScriptParams(req.scriptId, functionDeclaration, req.params);
   throw new BridgeOperationError({
     code: "NO_SCRIPT",
     message: "This extension has no such copy of the page script. Send its text.",

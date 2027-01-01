@@ -2,6 +2,10 @@
 //! provider/settings control handlers, fleet HTTP, REPL), moved up out of `goat2-host-core`
 //! (P16-1 Wave C2.1).
 
+// Linked so its isolation runs before the tests.
+#[cfg(test)]
+use goat2_host_testkit as _;
+
 use async_trait::async_trait;
 use goat2_host_core::api::SurfaceResult;
 use goat2_host_core::control::ControlRuntimePort;

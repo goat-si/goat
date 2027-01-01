@@ -1,3 +1,5 @@
+use goat2_contracts::BotTools;
+
 use super::*;
 
 /// A provider command starts at byte zero and ends at the composer's ASCII whitespace boundary.
@@ -38,6 +40,34 @@ pub fn codex_goal_command(text: &str) -> Option<CodexGoalCommand<'_>> {
         "resume" => CodexGoalCommand::Resume,
         _ => CodexGoalCommand::Set(arg),
     })
+}
+
+#[cfg(test)]
+mod skill_scope_tests {
+    use super::{BotTools, SkillScope};
+    use serde_json::json;
+
+    #[test]
+    fn a_change_of_skills_says_whether_one_was_taken_away() {
+        let tools = |skills: serde_json::Value| -> BotTools {
+            serde_json::from_value(json!({ "mcpServers": "all", "skills": skills })).unwrap()
+        };
+        for (before, now, expected) in [
+            (json!("all"), json!({ "except": [] }), None),
+            (json!(["a", "b"]), json!(["b", "a"]), None),
+            (json!(["a"]), json!(["a", "b"]), Some(false)),
+            (json!(["a"]), json!({ "except": ["b"] }), Some(false)),
+            (json!({ "except": ["a"] }), json!("all"), Some(false)),
+            (json!(["a", "b"]), json!(["a"]), Some(true)),
+            (json!("all"), json!({ "except": ["a"] }), Some(true)),
+        ] {
+            let (before, now) = (tools(before), tools(now));
+            let changed = SkillScope::changed(Some(&before), Some(&now));
+            assert_eq!(changed, expected, "{before:?} to {now:?}");
+        }
+        // A bot without a list has every skill.
+        assert_eq!(SkillScope::changed(None, Some(&tools(json!("all")))), None);
+    }
 }
 
 #[cfg(test)]
@@ -274,7 +304,11 @@ pub const ALLOWED_SKILL_ENV_KEYS: &[&str] = &[
     "GOAT_CODE_MODE_SKILL",
     "GOAT_CODE_MODE_SKILL_PATH",
     "GOAT_ARTIFACTS_SKILL_PATH",
+    HOST_MCP_URL_ENV,
 ];
+
+/// The address of the host's MCP server that programs outside GOAT use. Agents get another one ([McpEndpoint]).
+pub const HOST_MCP_URL_ENV: &str = "GOAT_HOST_MCP_URL";
 
 /// Returns `true` when `key` is a safe, non-secret GOAT skill/capability env var allowed in
 /// [SessionSkills::runtime_env].
@@ -363,11 +397,18 @@ impl SkillScope {
     /// A bot's `tools.skills` as a scope (none: all).
     pub fn from_bot_skills(list: Option<&goat2_contracts::BotToolAllowlist>) -> Self {
         use goat2_contracts::BotToolAllowlist as List;
-        match list {
+        match list.filter(|list| !list.is_all()) {
             None | Some(List::All(_)) => Self::All,
             Some(List::Only(names)) => Self::Only(names.iter().cloned().collect()),
             Some(List::Except(deny)) => Self::Except(deny.except.iter().cloned().collect()),
         }
+    }
+
+    /// Whether the skills in a bot's tools changed from `before` to `now`, and then whether one was taken away. A driver
+    /// keeps a session to the skills it started with (B-14).
+    pub fn changed(before: Option<&BotTools>, now: Option<&BotTools>) -> Option<bool> {
+        let scope = |tools: Option<&BotTools>| Self::from_bot_skills(tools.map(|t| &t.skills));
+        (scope(before) != scope(now)).then(|| BotTools::narrowed(before, now))
     }
 }
 

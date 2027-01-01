@@ -55,6 +55,7 @@ import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.designsystem.theme.GoatTheme
 
 data class GitOverviewUiState(
@@ -367,7 +368,7 @@ fun GitOverviewDestination(
             .fillMaxWidth()
             .background(colors.card),
     ) {
-        GitModalSheetHeader(
+        GoatSheetHeader(
             title = currentBranchLabel,
             subtitle = currentStatusSummary,
             onClose = { navigator.goBack() },

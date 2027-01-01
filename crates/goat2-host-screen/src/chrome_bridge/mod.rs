@@ -15,6 +15,7 @@
 pub mod auth;
 pub mod broker;
 pub mod event_bus;
+pub mod extension_package;
 pub mod framing;
 pub mod installer;
 pub mod ipc;

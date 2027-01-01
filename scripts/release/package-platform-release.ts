@@ -22,6 +22,7 @@ import { desktopChannelIdentity } from "../../apps/desktop/src/app/desktopChanne
 import { stampWindowsExeIdentity, windowsExeIdentityIssues } from "../../apps/desktop/scripts/windows-exe-identity.ts";
 import { readHostCrateVersion, resolveHostVersion, serializeBuildInfo } from "../../apps/desktop/scripts/write-build-info.ts";
 import * as rt from "./release-types.ts";
+import { assertRegularFile, copySharedResources, copyThirdPartyNotices } from "./packaged-files.ts";
 import { assertUpdateHelperKnowsPrograms } from "./windows-update-programs.ts";
 import type { CommandRunner, CrossArch, CrossPlatform, ReleaseChannel, RuntimeManifest } from "./release-types.ts";
 import { LINUX_TAR_OWNER_ARGS } from "./linux-tar-owner.ts";
@@ -94,18 +95,6 @@ export function expectedBinariesForPlatform(platform: CrossPlatform): readonly s
   return platform === "windows" ? rt.GOAT2_CLI_BINARIES.map((name) => `${name}.exe`) : [...rt.GOAT2_CLI_BINARIES];
 }
 
-async function assertRegularFile(filePath: string, label: string): Promise<void> {
-  let info;
-  try {
-    info = await lstat(filePath);
-  } catch {
-    throw new Error(`Missing required file for ${label}: ${filePath}`);
-  }
-  if (info.isSymbolicLink() || !info.isFile()) {
-    throw new Error(`Expected regular file (not symlink) for ${label}: ${filePath}`);
-  }
-}
-
 async function assertPlatformBinaryArch(
   filePath: string,
   platform: CrossPlatform,
@@ -125,13 +114,6 @@ async function assertPlatformBinaryArch(
   if (res.machine !== arch) {
     throw new Error(`PE architecture mismatch for ${label}: expected ${arch}, got ${res.machine}`);
   }
-}
-
-/** scripts/release/third-party-notices.ts writes the file before packaging. */
-async function copyThirdPartyNotices(repoRoot: string, destDir: string): Promise<void> {
-  const source = join(repoRoot, "build", rt.THIRD_PARTY_NOTICES_FILE);
-  await assertRegularFile(source, rt.THIRD_PARTY_NOTICES_FILE + " (run node scripts/release/third-party-notices.ts)");
-  await copyFile(source, join(destDir, rt.THIRD_PARTY_NOTICES_FILE));
 }
 
 async function pathExists(targetPath: string): Promise<boolean> {
@@ -632,7 +614,7 @@ export async function packagePlatformRelease(
     const resourcesDir = join(appDir, "resources");
     await mkdir(resourcesDir, { recursive: true });
     await rm(join(resourcesDir, "default_app.asar"), { force: true });
-    await copyThirdPartyNotices(repoRoot, resourcesDir);
+    await copySharedResources(repoRoot, resourcesDir);
 
     // Stage app.asar contents matching apps/desktop layout.
     const asarStage = join(workDir, "app-stage");

@@ -112,6 +112,7 @@ internal fun QuoteOriginalSheet(originals: QuoteOriginals) {
         onDismissRequest = originals::closeSheet,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         title = stringResource(R.string.quote_title),
+        onClose = originals::closeSheet,
     ) {
         QuoteOriginalContent(quote)
     }

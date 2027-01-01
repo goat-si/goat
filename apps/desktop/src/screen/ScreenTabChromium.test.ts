@@ -129,6 +129,7 @@ describe("Desktop browser path on real Chrome: in-page waitFor and single-hop ve
         ...(runner ? { runInPage: runner.runInPage } : {}),
         probeElementState: dom.probeElementState,
         probeClickTarget: dom.probeClickTarget,
+        fieldStep: dom.fieldStep,
         hasOpenDialog: () => false,
         readCookies: async () => [{ name: "session", value: "tok3n-abcdef123456" }],
       },

@@ -1,0 +1,141 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="l10n_files_source" translatable="false">
+        <item>Workspace</item>
+        <item>Searching files</item>
+        <item>Querying \"{0}\".</item>
+        <item>Try a different search.</item>
+        <item>Loading workspace tree</item>
+        <item>Reading directory listing.</item>
+        <item>Files unavailable</item>
+        <item>Loading file preview</item>
+        <item>Preview failed</item>
+        <item>{0#} lines</item>
+        <item>Binary file preview blocked</item>
+        <item>Binary content ({0}) is withheld fail-closed to keep the viewer safe and responsive.</item>
+        <item>File exceeds mobile preview limit</item>
+        <item>This file is {0}, exceeding the {1} safety cap. Inspect it in Terminal or on the host.</item>
+        <item>File ({0}) exceeds the {1} inline mobile preview cap.</item>
+        <item>Creating folders requires a connected GOAT host.</item>
+        <item>Host is not connected.</item>
+        <item>Path cannot be empty.</item>
+        <item>Invalid workspace path \'{0}\': traversal rejected.</item>
+        <item>Invalid path \'{0}\': traversal rejected.</item>
+        <item>Host returned an invalid workspace asset URL.</item>
+        <item>Names</item>
+        <item>Contents</item>
+        <item>Searching file contents</item>
+        <item>Looking for \"{0}\".</item>
+        <item>Search failed</item>
+        <item>No matches found</item>
+        <item>The search stopped before it read every file. Try a longer text.</item>
+        <item>No file contains \"{0}\".</item>
+        <item>Save</item>
+        <item>Share</item>
+        <item>Could not share this file.</item>
+        <item>Could not save this file.</item>
+        <item>Loading rich preview...</item>
+        <item>Rich preview unavailable</item>
+        <item>Retry</item>
+        <item>Add photo</item>
+        <item>Photo library</item>
+        <item>Attachment limit reached ({0#} max)</item>
+        <item>Choose 1 remaining photo</item>
+        <item>Choose up to {0#} photos</item>
+        <item>Photo library picker is unavailable on this device.</item>
+        <item>Take photo</item>
+        <item>Capture a full-resolution photo with the camera</item>
+        <item>Remove an attachment before capturing another photo</item>
+        <item>Camera capture output is unavailable on this device.</item>
+        <item>No camera app is available on this device.</item>
+        <item>Unable to decode the selected image.</item>
+        <item>Unable to read the captured photo.</item>
+        <item>Unable to save the captured photo.</item>
+        <item>Voice provider keys</item>
+        <item>Key stored in Keystore ({0}) and paired host vault. Consumer OAuth proxying is disabled.</item>
+        <item>Key stored in Keystore and paired host vault. Consumer OAuth proxying is disabled.</item>
+        <item>Key stored in Keystore ({0}). Consumer OAuth proxying is disabled.</item>
+        <item>Key stored in Keystore. Consumer OAuth proxying is disabled.</item>
+        <item>Key stored in paired host vault. Consumer OAuth proxying is disabled.</item>
+        <item>Enter an explicit {0} API key (never OAuth tokens).</item>
+        <item>Remove key</item>
+        <item>Save key</item>
+        <item>Image file is empty or unreadable.</item>
+        <item>Image exceeds the per-file size limit.</item>
+        <item>Adding this image would exceed the total attachment size limit.</item>
+        <item>Maximum number of attachments reached.</item>
+        <item>This image is already attached.</item>
+        <item>Only standard image formats (JPEG, PNG, WebP, HEIC, GIF) are supported.</item>
+        <item>{0#} photos skipped ({1*})</item>
+        <item>Selected image could not be attached.</item>
+    </string-array>
+    <string-array name="l10n_files_text">
+        <item>Workspace</item>
+        <item>Searching files</item>
+        <item>Querying \"{0}\".</item>
+        <item>Try a different search.</item>
+        <item>Loading workspace tree</item>
+        <item>Reading directory listing.</item>
+        <item>Files unavailable</item>
+        <item>Loading file preview</item>
+        <item>Preview failed</item>
+        <item>{0} lines</item>
+        <item>Binary file preview blocked</item>
+        <item>Binary content ({0}) is withheld fail-closed to keep the viewer safe and responsive.</item>
+        <item>File exceeds mobile preview limit</item>
+        <item>This file is {0}, exceeding the {1} safety cap. Inspect it in Terminal or on the host.</item>
+        <item>File ({0}) exceeds the {1} inline mobile preview cap.</item>
+        <item>Creating folders requires a connected GOAT host.</item>
+        <item>Host is not connected.</item>
+        <item>Path cannot be empty.</item>
+        <item>Invalid workspace path \'{0}\': traversal rejected.</item>
+        <item>Invalid path \'{0}\': traversal rejected.</item>
+        <item>Host returned an invalid workspace asset URL.</item>
+        <item>Names</item>
+        <item>Contents</item>
+        <item>Searching file contents</item>
+        <item>Looking for \"{0}\".</item>
+        <item>Search failed</item>
+        <item>No matches found</item>
+        <item>The search stopped before it read every file. Try a longer text.</item>
+        <item>No file contains \"{0}\".</item>
+        <item>Save</item>
+        <item>Share</item>
+        <item>Could not share this file.</item>
+        <item>Could not save this file.</item>
+        <item>Loading rich preview...</item>
+        <item>Rich preview unavailable</item>
+        <item>Retry</item>
+        <item>Add photo</item>
+        <item>Photo library</item>
+        <item>Attachment limit reached ({0} max)</item>
+        <item>Choose 1 remaining photo</item>
+        <item>Choose up to {0} photos</item>
+        <item>Photo library picker is unavailable on this device.</item>
+        <item>Take photo</item>
+        <item>Capture a full-resolution photo with the camera</item>
+        <item>Remove an attachment before capturing another photo</item>
+        <item>Camera capture output is unavailable on this device.</item>
+        <item>No camera app is available on this device.</item>
+        <item>Unable to decode the selected image.</item>
+        <item>Unable to read the captured photo.</item>
+        <item>Unable to save the captured photo.</item>
+        <item>Voice provider keys</item>
+        <item>Key stored in Keystore ({0}) and paired host vault. Consumer OAuth proxying is disabled.</item>
+        <item>Key stored in Keystore and paired host vault. Consumer OAuth proxying is disabled.</item>
+        <item>Key stored in Keystore ({0}). Consumer OAuth proxying is disabled.</item>
+        <item>Key stored in Keystore. Consumer OAuth proxying is disabled.</item>
+        <item>Key stored in paired host vault. Consumer OAuth proxying is disabled.</item>
+        <item>Enter an explicit {0} API key (never OAuth tokens).</item>
+        <item>Remove key</item>
+        <item>Save key</item>
+        <item>Image file is empty or unreadable.</item>
+        <item>Image exceeds the per-file size limit.</item>
+        <item>Adding this image would exceed the total attachment size limit.</item>
+        <item>Maximum number of attachments reached.</item>
+        <item>This image is already attached.</item>
+        <item>Only standard image formats (JPEG, PNG, WebP, HEIC, GIF) are supported.</item>
+        <item>{0} photos skipped ({1})</item>
+        <item>Selected image could not be attached.</item>
+    </string-array>
+</resources>

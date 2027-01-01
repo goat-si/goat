@@ -51,7 +51,8 @@ export async function openHeadlessPage(): Promise<HeadlessPage> {
   const dir = await mkdtemp(join(tmpdir(), "goat2-headless-chrome-"));
   const child = spawn(
     TEST_CHROME,
-    ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${dir}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--disable-extensions", "--site-per-process", "--window-size=900,900", "about:blank"],
+    // Without a basic password store the first request on Linux waits for the desktop's keyring, which may never answer.
+    ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${dir}`, "--no-first-run", "--no-default-browser-check", "--password-store=basic", "--disable-gpu", "--disable-extensions", "--site-per-process", "--window-size=900,900", "about:blank"],
     { stdio: ["ignore", "ignore", "pipe"], env: cleanHostTestEnv() },
   );
   const stop = async (): Promise<void> => {

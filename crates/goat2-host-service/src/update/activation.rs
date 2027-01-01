@@ -254,6 +254,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 #[derive(Debug)]
 pub struct Activation {
     prefix: PathBuf,
+    home: Option<PathBuf>,
     journal: Journal,
 }
 
@@ -268,10 +269,11 @@ impl Activation {
     }
 
     /// Records the launchers, writes the journal, then runs `switch`. A switch that fails part way
-    /// restores every launcher it already changed.
+    /// restores every launcher it already changed. The hosts in `home` end their fenced sessions first.
     pub fn switch(
         prefix: &Path,
         bin: &Path,
+        home: Option<&Path>,
         target: &Path,
         on_crash: OnCrash,
         switch: impl FnOnce() -> Result<(), String>,
@@ -283,11 +285,12 @@ impl Activation {
             previous: snapshot_launchers(bin)?,
             on_crash,
         };
-        let _ended = super::end_sessions::end_fenced_sessions()?;
+        let _ended = super::end_sessions::end_fenced_sessions(home)?;
         let bytes = serde_json::to_vec_pretty(&journal).map_err(|e| e.to_string())?;
         write_atomic(&journal_path(prefix), &bytes)?;
         let activation = Self {
             prefix: prefix.to_path_buf(),
+            home: home.map(Path::to_path_buf),
             journal,
         };
         if let Err(e) = switch() {
@@ -329,7 +332,7 @@ impl Activation {
         if !self.owns_journal() {
             return Err("activation journal belongs to another update".into());
         }
-        let _ended = end_or_warn();
+        let _ended = end_or_warn(self.home.as_deref());
         restore_launchers(&self.journal.previous)?;
         let _ = fs::remove_file(journal_path(&self.prefix));
         Ok(())
@@ -337,8 +340,8 @@ impl Activation {
 }
 
 /// For a way back. A broken version must not stay linked, so it does not wait for sessions that do not end.
-pub(crate) fn end_or_warn() -> Option<super::end_sessions::FencedSessionsEnded> {
-    super::end_sessions::end_fenced_sessions()
+pub(crate) fn end_or_warn(home: Option<&Path>) -> Option<super::end_sessions::FencedSessionsEnded> {
+    super::end_sessions::end_fenced_sessions(home)
         .inspect_err(
             |error| tracing::warn!(%error, "the links change with fenced sessions running"),
         )
@@ -353,27 +356,30 @@ use goat2_host_kit::primitives::now_ms;
 /// through `complete(target)`). Answers what it did; None when there was nothing to settle.
 pub fn recover(
     prefix: &Path,
+    home: Option<&Path>,
     now_ms: u64,
     alive: impl Fn(u32) -> bool,
     complete: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<Option<String>, String> {
-    recover_inner(prefix, None, now_ms, alive, complete)
+    recover_inner(prefix, None, home, now_ms, alive, complete)
 }
 
 /// Settle only a journal for the launcher directory whose lock the caller holds.
 pub fn recover_for_bin(
     prefix: &Path,
     bin: &Path,
+    home: Option<&Path>,
     now_ms: u64,
     alive: impl Fn(u32) -> bool,
     complete: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<Option<String>, String> {
-    recover_inner(prefix, Some(bin), now_ms, alive, complete)
+    recover_inner(prefix, Some(bin), home, now_ms, alive, complete)
 }
 
 fn recover_inner(
     prefix: &Path,
     bin: Option<&Path>,
+    home: Option<&Path>,
     now_ms: u64,
     alive: impl Fn(u32) -> bool,
     complete: impl FnOnce(&Path) -> Result<(), String>,
@@ -405,7 +411,7 @@ fn recover_inner(
     if journal.pid != std::process::id() && young && alive(journal.pid) {
         return Err("another update is switching launchers now; try again when it ends".into());
     }
-    let _ended = end_or_warn();
+    let _ended = end_or_warn(home);
     let done = match journal.on_crash {
         OnCrash::Complete if journal.target.is_dir() => complete(&journal.target).map(|()| {
             format!(

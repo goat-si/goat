@@ -4,13 +4,9 @@ import type { HostClient } from "../host/client.ts";
 import { toastManager } from "../components/ui/toast";
 import { useWebT } from "../i18n/index.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { requestWorkspaceFocus } from "../lib/workspaceFocus.ts";
 import { deriveThread } from "../host/store.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
-import {
-  clearDesktopExplicitHumanTakeover,
-  explicitTakeoverTabIdsForThread,
-  noteExplicitBrowserTakeover,
-} from "../browser/personHold.ts";
 import {
   deviceAndroidResume,
   devicePause,
@@ -20,7 +16,6 @@ import {
 } from "../state/device.ts";
 import {
   commandFailureMessage,
-  isRealRuntimeTabId,
   resumeBrowserCard,
   resumeDeviceTarget,
   stopBrowserCard,
@@ -105,6 +100,7 @@ export function usePreviewCardControls({
             useRightPanelStore.getState().openBrowser(cardRef, null);
           }
         }
+        requestWorkspaceFocus({ area: "panel" });
       }
       return;
     }
@@ -207,14 +203,6 @@ export function usePreviewCardControls({
       releaseDesktopThread(targetThreadId, client, reportResumeError, card.machine);
       // A remote hold never resumes the local host; a local emergency stop on top of the hold still resumes below.
       if (card.machine || !stopped) return;
-    }
-    if (targetThreadId) {
-      for (const tabId of explicitTakeoverTabIdsForThread(targetThreadId)) {
-        noteExplicitBrowserTakeover(targetThreadId, tabId, false);
-        if (isRealRuntimeTabId(tabId)) {
-          void clearDesktopExplicitHumanTakeover(tabId, reportResumeError);
-        }
-      }
     }
     if (!client) return;
     if (card?.machine && typeof client.command === "function") {

@@ -315,9 +315,7 @@ public struct ThreadWorktreeSetupSheetView: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(GoatL10n.sourceText("Done", locale: effectiveLocale), action: onClose)
-                }
+                GoatSheetCloseItem(action: onClose)
             }
         }
         .presentationDetents([.medium, .large])

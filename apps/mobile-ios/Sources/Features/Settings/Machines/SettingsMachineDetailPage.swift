@@ -201,6 +201,7 @@ public struct SettingsMachineDetailPage: View {
         }
         .sheet(item: $worktrees) { WorktreeInventorySheetView(viewModel: $0) }
         .sheet(item: $cloudAgents) { CloudAgentsSheet(model: $0) }
+        .settingsSkillDetailSheet(model.skillsModel)
         .onReceive(NotificationCenter.default.publisher(for: .goatCloudAgentsDidChange)) { change in
             guard change.object as? String == model.environmentID else { return }
             Task {

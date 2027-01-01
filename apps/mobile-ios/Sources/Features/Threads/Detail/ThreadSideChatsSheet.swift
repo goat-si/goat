@@ -146,14 +146,7 @@ struct ThreadSideChatsSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button { dismiss() } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.body.weight(.semibold))
-                    }
-                    .tint(palette.foreground.color)
-                    .accessibilityLabel(copy.collapseSheet)
-                }
+                GoatSheetCloseItem { dismiss() }
             }
         }
         .presentationDetents([.medium, .large])

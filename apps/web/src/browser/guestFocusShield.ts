@@ -19,7 +19,11 @@ export function createGuestFocusShield(webview: HTMLElement, initiallyShielded: 
   let before: HTMLElement | null = null;
   let settle: ReturnType<typeof setTimeout> | undefined;
   const isShielded = () => shieldedWebviews.has(webview);
-  const setMember = (shielded: boolean) => void (shielded ? shieldedWebviews.add(webview) : shieldedWebviews.delete(webview));
+  const setMember = (shielded: boolean) => {
+    if (shielded) shieldedWebviews.add(webview);
+    else shieldedWebviews.delete(webview);
+    webview.toggleAttribute("data-keyboard-shielded", shielded);
+  };
 
   const giveBack = (): void => {
     if (!isShielded() || doc.activeElement !== webview) return;

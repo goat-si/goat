@@ -99,8 +99,8 @@ async fn next_run(peer: &PeerNodeHarness, thread: &ThreadId, after: &Caller) -> 
     }
 }
 
-/// Whether `run` uses Finder without the card, and whether it counts as a person's run (foreground
-/// control and the control gates).
+/// Whether `run` uses Finder without the card, and whether it counts as a person's run (the control
+/// gates).
 async fn judged(peer: &PeerNodeHarness, run: &Caller) -> (bool, bool) {
     let app = Some("com.apple.finder");
     (
@@ -138,7 +138,8 @@ async fn a_bots_full_access_work_on_another_machine_needs_no_app_card() {
     let sent = next_run(&peer_b, &launched, &run).await;
     assert_eq!(judged(&peer_b, &sent).await, (true, false), "thread.send");
 
-    // Someone else's bot in full access: its machine does not vouch.
+    // Someone else's bot in full access: its machine does not vouch. The full-access thread here uses
+    // apps all the same (owner 2027-01-01).
     let bot_id = card.bot_id.clone().unwrap();
     goat2_host::bot::registry::update_bot(&peer_a.host, &bot_id, |b| {
         b.trust_origin = goat2_contracts::BotTrustOrigin::InstalledTemplate;
@@ -149,7 +150,7 @@ async fn a_bots_full_access_work_on_another_machine_needs_no_app_card() {
     assert_eq!(there.engine.runtime_mode, RuntimeMode::FullAccess);
     assert_eq!(
         admitted(&peer_b, &task).await,
-        (false, false),
+        (true, false),
         "untrusted bot"
     );
     // It cannot write to a thread there at all: that guard comes first and is older than the vouch.
@@ -160,8 +161,7 @@ async fn a_bots_full_access_work_on_another_machine_needs_no_app_card() {
     })
     .unwrap();
 
-    // A lower mode stays lower on the other machine and asks there. Raised there by hand later, it
-    // still has no vouch.
+    // A lower mode stays lower on the other machine and asks there, until it is raised there by hand.
     let mode = |thread: &ThreadId, mode: &str| {
         serde_json::from_value::<ClientFrame>(serde_json::json!({
             "type": "change_thread",
@@ -188,7 +188,7 @@ async fn a_bots_full_access_work_on_another_machine_needs_no_app_card() {
         .unwrap();
     assert_eq!(
         admitted(&peer_b, &task).await,
-        (false, false),
+        (true, false),
         "raised later"
     );
 

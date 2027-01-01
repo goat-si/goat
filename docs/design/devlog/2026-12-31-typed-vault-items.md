@@ -16,6 +16,8 @@ site, the kind and the owner's rule together with the value.
   does one this build does not know. Outside full access a person approves each request.
 - **A picked item answers like typed text.** A saved login or card becomes the same answer the person would have typed, so one set
   of checks covers both. The person types the security code of a card, because the Vault has no field for it.
+- **Only the window of this computer and a paired phone may pick a saved item.** A browser that is only signed in to the account
+  can type an answer, and sees no saved items.
 - **A use is written down before the value leaves.** If the line in `vault-audit.jsonl` cannot be written, the value stays. The
   lines are a hash chain: a changed or missing line shows, but somebody who can write the file can make the whole chain again.
 

@@ -125,15 +125,18 @@ impl Actor {
                     bot_reset_fence::is_in_progress(data_dir, bot_id)
                         || bot_reset_fence::invalidates_ref(data_dir, bot_id, &handle.engine_ref.id)
                 };
+                let bot = self.card().and_then(|c| resolve_owning_bot(&self.host, &c));
                 let bot_reset_fenced = capabilities.bot_reset_epoch.as_ref().is_some_and(
                     |(bot_id, captured_epoch)| {
                         bot_reset_fence::current_epoch(data_dir, bot_id) != *captured_epoch
                             || reset_blocks(bot_id)
                     },
-                ) || self
-                    .card()
-                    .and_then(|c| resolve_owning_bot(&self.host, &c))
+                ) || (bot.as_ref())
                     .is_some_and(|bot| reset_blocks(bot.bot_id.as_str()));
+                let skills_changed = bot.and_then(|bot| {
+                    let before = capabilities.bot_tools.as_ref();
+                    crate::engine::SkillScope::changed(before, bot.tools.as_ref())
+                });
                 // So can the access mode, which an engine that fixes it at launch cannot follow.
                 let instance = &capabilities.provider_instance_id;
                 let mode_changed = !self.switches_of(handle.session.as_ref(), instance).1
@@ -141,6 +144,7 @@ impl Actor {
                 if self.memory_reset_pending
                     || bot_reset_fenced
                     || mode_changed
+                    || skills_changed.is_some()
                     || !capability_policy_current(&self.host, &self.id, capabilities.policy)
                 {
                     self.memory_reset_pending = false;
@@ -234,6 +238,7 @@ impl Actor {
                         mcp_servers_epoch: capabilities.mcp_servers_epoch,
                         mcp_servers_fingerprint: capabilities.mcp_servers_fingerprint,
                         injected_caps: capabilities.initial_caps,
+                        bot_tools: capabilities.bot_tools,
                         _secret_guards: approval_guards,
                         capability_policy: capabilities.policy,
                         memory_policy: memory_policy.filter(|_| frozen_l1.is_some()),

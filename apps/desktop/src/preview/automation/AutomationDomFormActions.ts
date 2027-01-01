@@ -15,7 +15,7 @@ import type { ActionContext } from "./AutomationActions.ts";
 import type { LiveSession } from "./AutomationDomHelpers.ts";
 import type { FieldStep } from "./AutomationPortsContract.ts";
 import { isolatedWorld, readFrameTree, resolveInWorld, type FrameTree } from "./AutomationPortShared.ts";
-import type { FileUploadStatus } from "./FileChooserAndInputs.ts";
+import type { EditableInputKind, FileUploadStatus } from "./FileChooserAndInputs.ts";
 import { checkUploadDirectory } from "./UploadDirectoryGuard.ts";
 
 const FIELD_WORLD_NAME = "goat2-field-writes";
@@ -26,9 +26,12 @@ const fieldScript = (source: string) => `function(args, node) {${SENSITIVE_FIELD
 ${FIELD_TARGET_SOURCE}
   return (${source})(args, node);
 }`;
+const REPLACE_SCRIPT = fieldScript(readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/replace_field.js", import.meta.url), "utf8"));
 const FIELD_SCRIPTS = {
-  replace: fieldScript(readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/replace_field.js", import.meta.url), "utf8")),
+  replace: REPLACE_SCRIPT,
+  set: REPLACE_SCRIPT,
   paste: fieldScript(readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/paste_virtual.js", import.meta.url), "utf8")),
+  canvas: fieldScript(readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/canvas_focus.js", import.meta.url), "utf8")),
 };
 const SELECT_OPTION_SCRIPT = readFileSync(new URL("../../../../../packages/browser-core/src/page-scripts/select_option_by_id.js", import.meta.url), "utf8");
 /** The document a call ran in is gone: the page went elsewhere. */
@@ -122,10 +125,14 @@ export function createFieldWrites(sessionFor: SessionFor) {
       const found = await sessionFor(tabId, frameId);
       if (found === null || typeof found === "string") return found;
       const node: { readonly world: number; readonly objectId?: string } | null = backendNodeId === undefined ? await pageWorld(found) : await resolveInOwnWorld(found, backendNodeId, frameId);
-      if (node === null) return null;
+      // The page left with the text, as a one-time code that submits itself does.
+      if (node === null) return op === "set" && args.phase === "took" ? "gone" : null;
       try {
-        const said = await fieldStep(found, node, FIELD_SCRIPTS[op], { ...args, focused: backendNodeId === undefined });
+        const said = await fieldStep(found, node, FIELD_SCRIPTS[op], { ...args, focused: backendNodeId === undefined, set: op === "set" });
         return typeof said === "string" ? said : null;
+      } catch (error) {
+        if (args.phase === "took" && !found.isDestroyed() && DOCUMENT_GONE.test(error instanceof Error ? error.message : String(error))) return "gone";
+        throw error;
       } finally {
         await RELEASE_OBJECT(found, node.objectId ?? null);
       }
@@ -159,8 +166,12 @@ export function mapDomActionStatus(
 async function classifyForValue(tabs: ActionContext["tabs"], tabId: string, backendNodeId: number, value: string, frameId: string | undefined) {
   const kind = (await tabs.classifyEditableInput?.(tabId, backendNodeId, frameId)) ?? null;
   const unreadable = kind === "native_input" && (await tabs.setSpecializedInputValue?.(tabId, backendNodeId, value, frameId)) === "field_mismatch";
-  return unreadable ? "field_mismatch" : kind;
+  // Setting the value of a canvas stays what it was: the keys of any other element.
+  return unreadable ? "field_mismatch" : kind === "canvas" ? "native_input" : kind;
 }
+
+const EDITABLE_KINDS: ReadonlySet<unknown> = new Set<EditableInputKind>(["specialized", "rich_editor", "native_textarea", "native_input", "canvas"]);
+const isEditableKind = (kind: unknown): kind is EditableInputKind => EDITABLE_KINDS.has(kind);
 
 type ChoiceOptions = Parameters<AutomationPort["selectOption"]>[3];
 
@@ -195,8 +206,9 @@ async function stepUntilDialog(ctx: ActionContext, ref: AgentTabRef, backendNode
     said = await (opening ? Promise.race([running, opening.promise.then(() => null)]) : running);
     opening?.cancel();
   }
-  // From the click on, a step without a clear answer leaves the field unknown until it is observed again.
-  if (step.phase !== "looks" && (said === null || !/^(?:ok|differs|handled|focus_mismatch|insert\n[^]*)$/.test(said))) {
+  // Reading the focus at a canvas changes nothing. From the click on, a step without a clear answer leaves the field unknown until it is observed again.
+  const clear = said !== null && (/^(?:ok|differs|handled|focus_mismatch|insert\n[^]*)$/.test(said) || (step.op === "set" && step.phase === "took" && said === "gone"));
+  if (step.phase !== "looks" && step.op !== "canvas" && !clear) {
     ctx.collabGuards?.latchUnknownEffect(ref.tabId, step.key, step.op, ctx.now());
   }
   return blocked ?? { said };
@@ -339,7 +351,7 @@ export function createDomFormActions(
       if (!ctx.tabs.classifyEditableInput) return { kind: "native_input" as const };
       try {
         const res = await ctx.tabs.classifyEditableInput(ref.tabId, backendNodeId, options?.frameId);
-        if (res === "specialized" || res === "rich_editor" || res === "native_textarea" || res === "native_input") {
+        if (isEditableKind(res)) {
           return { kind: res };
         }
         return mapDomActionStatus(res, ref.tabId) ?? { kind: "native_input" as const };

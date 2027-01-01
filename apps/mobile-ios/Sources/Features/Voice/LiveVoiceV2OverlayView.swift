@@ -243,10 +243,7 @@ public struct LiveVoiceV2OverlayView: View {
             NavigationStack {
                 LiveVoiceByokSettingsView(viewModel: byokViewModel)
                     .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button(t("Done")) { showByokSettings = false }
-                                .font(GoatTokens.Typography.pill)
-                        }
+                        GoatSheetCloseItem { showByokSettings = false }
                     }
             }
         }

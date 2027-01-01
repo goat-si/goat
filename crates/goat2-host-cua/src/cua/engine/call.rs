@@ -53,7 +53,6 @@ impl CuaAppEngine {
             let index = b.get("index").and_then(Value::as_u64).unwrap_or(0);
             Some((index, size))
         });
-        let grouped = batch_info.is_some_and(|(_, size)| size > 1);
         let batch_step = batch_info
             .filter(|_| crate::screen::app_port::is_step_batch(&args))
             .map(|(index, _)| index);
@@ -273,48 +272,6 @@ impl CuaAppEngine {
             Some(anchored) => anchored,
             None => args,
         };
-        if grouped {
-            let group_tool = match method {
-                AppMethod::InvokeMenu => Some("invoke_menu"),
-                AppMethod::SelectText => Some("select_text"),
-                AppMethod::SelectOption => Some("select_option"),
-                AppMethod::Hover => Some("move_cursor"),
-                other => input_tool(other),
-            };
-            let preflighted = inner.preflighted_browser_groups.remove(&(
-                ctx.thread.clone(),
-                ctx.cell_id.clone(),
-                ctx.call_id,
-            ));
-            if !preflighted
-                && let Some(tool_name) = group_tool
-                && let Ok(_) = Self::bound_window(inner, &ctx)
-                && let Some(key) = Self::bound_key(&ctx)
-                && let Some(bound) = inner.bound.get(&key)
-            {
-                let empty = Map::new();
-                let args_map = args.as_object().unwrap_or(&empty);
-                let obs = inner.observations.get(&ctx.thread);
-                let resolve = |el: &Map<String, Value>, b: &BoundWindow| -> Option<String> {
-                    let text = |k: &str| el.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
-                    let element = crate::cua::desktop::observations::ElementRef {
-                        id: text("id"),
-                        target_id: text("targetId"),
-                        observation_id: text("observationId"),
-                        surface_generation: el.get("surfaceGeneration").and_then(Value::as_u64)?,
-                    };
-                    if element.target_id != b.target_id || element.surface_generation != b.epoch {
-                        return None;
-                    }
-                    obs?.index.resolve_element(&element).map(str::to_owned)
-                };
-                if let Some(error) = crate::cua::desktop::browser_surface::group_refusal_for(
-                    bound, tool_name, args_map, &resolve,
-                ) {
-                    return Err(error);
-                }
-            }
-        }
         let _in_flight = InFlightGuard::enter(
             &self.in_flight_calls,
             &self.in_flight_threads,
@@ -341,21 +298,12 @@ impl CuaAppEngine {
             inner
                 .foreground_window_leases
                 .retain(|(t, _, _)| t != &ctx.thread);
-            // A run that has the foreground from full access alone gives up no approval: it may still
-            // get one, for a saved secret.
-            if self.desk.foreground_allowed(&ctx.thread, &ctx.run_id).await
-                || !self
-                    .desk
-                    .full_access_foreground_run(&ctx.thread, &ctx.run_id)
-                    .await
-            {
-                if inner.foreground_ended.len() >= 4096 {
-                    inner.foreground_ended.clear();
-                }
-                inner
-                    .foreground_ended
-                    .insert((ctx.thread.clone(), ctx.run_id.clone()));
+            if inner.foreground_ended.len() >= 4096 {
+                inner.foreground_ended.clear();
             }
+            inner
+                .foreground_ended
+                .insert((ctx.thread.clone(), ctx.run_id.clone()));
             if let Some(target) = cursor_target.as_ref() {
                 self.hide_cursor_target(target, CursorHideReason::Ended);
             }

@@ -53,6 +53,7 @@
   "previewSessions.stopAllSessionsHint": "停止活动的桌面和浏览器会话",
   "previewSessions.stopEsc": "停止 · Esc",
   "previewSessions.stopped": "已停止",
+  "previewSessions.tabNumber": "标签页 {number}",
   "previewSessions.title": "屏幕上的智能体",
   "previewSessions.unpin": "取消置顶",
   "previewSessions.unresolvedTarget": "屏幕活动",

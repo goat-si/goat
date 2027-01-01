@@ -1958,7 +1958,12 @@ const [readRes, searchRes] = await goat.parallel([
   { path: "memory.search", args: { query: "Authorization: Bearer abcdefgh12345678" } }
 ]);
 const taskRes = await goat.task({ task: "Check Authorization: Bearer abcdefgh12345678" });
+const id = "goat-turn-0123456789abcdef0123456789abcdef", built = ["goat", "turn", "a".repeat(32)].join("-");
+console.log(id, built);
+await goat.call("thread.list", { cursor: built });
 return {
+  id,
+  built,
   described: Boolean(desc),
   listed: list.threads.length,
   readTitle: readRes.title,
@@ -1983,7 +1988,10 @@ return {
     };
     assert_eq!(value["status"], "completed", "{value}");
     assert_eq!(value["title"], "Inspect workspace", "{value}");
-    assert_eq!(value["innerCallsTotal"], 5, "{value}");
+    assert_eq!(value["innerCallsTotal"], 6, "{value}");
+    assert!(value["value"]["id"].to_string().contains("turnref-"));
+    assert_eq!(value["value"]["built"], "[goatTurn]", "{value}");
+    assert!(!value.to_string().contains("goat-turn-"), "{value}");
     // Model-facing MCP result intentionally omits the full `innerCalls` array to protect the
     // Antigravity 8 KiB outbound cap; the UI receives full `innerCalls` via Host progress/CellRecovery.
     assert!(
@@ -2021,8 +2029,9 @@ return {
     let finished = host.finished_progress.lock().unwrap();
     assert_eq!(finished.len(), 1);
     assert_eq!(finished[0].0.as_deref(), Some("Inspect workspace"));
-    assert_eq!(finished[0].1.len(), 5);
-    assert_eq!(finished[0].2, 5);
+    assert_eq!(finished[0].1.len(), 6);
+    assert_eq!(finished[0].2, 6);
+    assert!(!format!("{finished:?}").contains("goat-turn-"));
 
     let calls = &finished[0].1;
     let paths: Vec<&str> = calls.iter().map(|c| c.path.as_str()).collect();
@@ -2038,18 +2047,8 @@ return {
         if matches!(call.path.as_str(), "thread.read" | "memory.search") {
             assert_eq!(call.parallel, Some(true), "parallel flag missing: {call:?}");
         }
-        if let Some(args_sum) = call.args_summary.as_deref() {
-            assert!(
-                !args_sum.contains("abcdefgh12345678"),
-                "secret leaked in argsSummary: {args_sum}"
-            );
-        }
-        if let Some(sum) = call.summary.as_deref() {
-            assert!(
-                !sum.contains("abcdefgh12345678"),
-                "secret leaked in summary: {sum}"
-            );
-        }
+        let told = format!("{call:?}");
+        assert!(!told.contains("abcdefgh12345678"), "leaked: {told}");
     }
 }
 

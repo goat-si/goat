@@ -7,6 +7,7 @@ use goat2_contracts::goat_app::{
     GoatAppBridge, GoatAppNetwork, GoatAppRemoteMcp, GoatAppSlot, GoatAppSource,
     GoatAppWebhookTarget,
 };
+use goat2_host_assets::artifact_render::PageWait;
 use goat2_host_store::apps::{AppRecord, AppStoreError, PinSlot, Remix};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
@@ -280,6 +281,9 @@ pub(super) struct Open {
     pub shell: ArtifactRenderShell,
     #[serde(default)]
     pub slot: Option<GoatAppSlot>,
+    /// The thread of this host that the page belongs to.
+    #[serde(default)]
+    pub thread_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -289,13 +293,37 @@ pub(super) struct Close {
     pub frame_generation: u64,
 }
 
-/// An agent asks for the window of an app.
+/// An agent asks for the page of an app. It is always the one of its own thread, so `slot` changes nothing any more.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct AskWindow {
     pub app_id: String,
     #[serde(default)]
     pub slot: Option<GoatAppSlot>,
+}
+
+/// Why a window leaves a page as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum PageRefusal {
+    UnsavedInput,
+    OutdatedPage,
+}
+
+/// A window answers a request for a page.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct AnswerPage {
+    pub request: String,
+    #[serde(default)]
+    pub refused: Option<PageRefusal>,
+}
+
+/// A window waits for news of all its pages.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct AppEvents {
+    pub pages: Vec<PageWait>,
 }
 
 #[derive(Deserialize)]

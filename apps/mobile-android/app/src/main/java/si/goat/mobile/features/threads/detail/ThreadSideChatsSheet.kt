@@ -46,7 +46,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,9 +55,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatConfirmDialog
-import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
 import si.goat.mobile.designsystem.components.GoatMenu
 import si.goat.mobile.designsystem.components.GoatMenuAction
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -162,19 +161,7 @@ internal fun ThreadSideChatsList(
             .padding(bottom = 16.dp)
             .navigationBarsPadding(),
     ) {
-        Row(Modifier.padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                stringResource(R.string.side_chats_title),
-                style = PendingBodyStyle.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.foreground,
-                modifier = Modifier.weight(1f).semantics { heading() },
-            )
-            GoatHeaderCircleButton(
-                icon = Icons.Rounded.KeyboardArrowDown,
-                contentDescription = stringResource(R.string.secondary_ux_collapse_view),
-                onClick = onClose,
-            )
-        }
+        GoatSheetHeader(stringResource(R.string.side_chats_title), Modifier.padding(bottom = 8.dp), onClose = onClose, parentPadding = 16.dp)
 
         actionError?.let { error ->
             Text(

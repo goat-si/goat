@@ -297,7 +297,13 @@ async fn note_script(handle: &TabHandle, thread: &str) {
             .collect()
     };
     for tab in tabs {
-        let doc = document_of(handle, &tab).await.unwrap_or_default();
+        // Attached tabs never accept secret fills. Conservatively fence every reachable document
+        // without queuing history reads behind a script paused on a modal.
+        let doc = if handle.external_tab_id.is_some() {
+            DocIdentity::default()
+        } else {
+            document_of(handle, &tab).await.unwrap_or_default()
+        };
         handle.browser.fills.with(thread, |fills| {
             let origins = fills.scripted.entry(tab).or_default();
             let documents = origins.entry(origin.clone().unwrap_or_default());

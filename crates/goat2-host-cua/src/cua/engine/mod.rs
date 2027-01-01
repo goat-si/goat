@@ -248,19 +248,13 @@ pub trait ApprovalDesk: Send + Sync {
     async fn always_allowed(&self, _thread: &ThreadId, _app: &str) -> bool {
         false
     }
-    /// Whether a person started `thread`'s `run` (cua::desk::person_started_in): only such runs
-    /// inherit Always allow (owner 2026-12-01). Default: not, so nothing is inherited.
-    async fn person_started(&self, _thread: &ThreadId, _run: &RunId) -> bool {
-        false
-    }
     /// Whether `thread`'s `run` qualifies for `FullAccess` CUA auto-admission: either a
     /// person-started run on a `FullAccess` person-facing thread, or a run on a dispatched
     /// `FullAccess` child/launched thread whose entire ancestry chain stays `FullAccess`
     /// (non-Plan, non-external, non-scheduled) and whose inputs (and ancestor spawning/sending
-    /// runs) trace back to authorized provenance. Default requires both [Self::full_access] and
-    /// [Self::person_started].
-    async fn full_access_run(&self, thread: &ThreadId, run: &RunId) -> bool {
-        self.full_access(thread).await && self.person_started(thread, run).await
+    /// runs) trace back to authorized provenance. Default: [Self::full_access].
+    async fn full_access_run(&self, thread: &ThreadId, _run: &RunId) -> bool {
+        self.full_access(thread).await
     }
     /// Whether `thread`'s `run` may use `app` without the per-app card (owner 2026-12-26: always in full
     /// access, whoever started the run). Only the per-app card asks this.
@@ -268,15 +262,9 @@ pub trait ApprovalDesk: Send + Sync {
         self.full_access_run(thread, run).await
     }
     /// Whether `thread`'s `run` may control the foreground without the card (owner 2026-12-26: always
-    /// in full access, whoever started the run). Typing a saved secret in the foreground does not ask
-    /// this: it stays with [Self::full_access_run].
+    /// in full access, whoever started the run), also to type a saved secret there (owner 2027-01-01).
     async fn full_access_foreground_run(&self, thread: &ThreadId, run: &RunId) -> bool {
         self.full_access_run(thread, run).await
-    }
-    /// Open the foreground card for `thread`'s `run`, once. For a run that needs the person's answer
-    /// although `computer_use.request` grants it the foreground (a saved secret).
-    async fn ask_foreground(&self, _: &ThreadId, _: &RunId, _purpose: &str) -> Result<(), ()> {
-        Err(())
     }
     /// Live [Self::full_access_app_run] for `thread`'s currently active run and the app a live preview
     /// or live control shows. `None` as in [Self::active_run_full_access].
@@ -472,8 +460,6 @@ struct Inner {
     /// lift `unconfirmed_stop_fence` or clear `capture_cancel_dirty` while any handle is alive.
     unconfirmed_stops: Vec<DriverKillHandle>,
     approvals: AppApprovals,
-    /// Whether a person started each run seen (asked once per run; fails closed).
-    person_runs: HashMap<(ThreadId, RunId), bool>,
     leases: AppLeases,
     /// The human-input monitor, started with the first admitted input.
     monitor: Option<super::human_input::InputMonitor>,
@@ -486,12 +472,12 @@ struct Inner {
     implicit_window_bindings: HashSet<(ThreadId, u64, u64)>,
     /// Bound windows by (thread, targetRef id).
     bound: HashMap<(ThreadId, String), BoundWindow>,
-    /// Runs that explicitly called `end_foreground` to relinquish an explicit (non-full-access)
-    /// foreground approval.
+    /// Runs that called `end_foreground`. Each gave up its foreground approval and typing a saved
+    /// secret in the foreground. Full access still lets it raise a window again.
     foreground_ended: HashSet<(ThreadId, RunId)>,
     /// Processes whose windows a run raised, or tried to, with nobody's approval but full access. The
-    /// window may stay in front after the lease, so a saved secret typed there needs the person
-    /// whatever delivery the fill names, in every run.
+    /// window may stay in front after the lease, so a saved secret typed there is checked like
+    /// one typed in the foreground, whatever delivery the fill names, in every run.
     raised_unattended: HashSet<u64>,
     /// Successful `bring_to_front` leases end on `end_foreground`, turn end, stop, pause,
     /// revocation or target drop.
@@ -516,8 +502,8 @@ struct Inner {
     bound_windows_cache: HashMap<(ThreadId, u64), (String, Vec<WindowEntry>)>,
     /// Cached `list_apps` rows keyed by driver generation and fetch time.
     last_apps_list: Option<(u64, std::time::Instant, Vec<Value>)>,
-    /// Batch keys whose members all passed native browser surface checks.
-    preflighted_browser_groups: HashSet<(ThreadId, String, u64)>,
+    /// Which windows are private, kept from driver to driver.
+    window_privacy: Arc<crate::cua::driver::window_privacy::WindowPrivacy>,
     /// What the next driver dispatch checks on the clipboard counter; `send_input_raw` takes it.
     clipboard_intent: Option<crate::cua::desktop::clipboard_owner::ClipboardIntent>,
     /// The counter read right before a copy was sent (`Some(None)` when it could not be read).
@@ -814,8 +800,8 @@ pub struct CuaAppEngine {
     live_approved: Arc<std::sync::Mutex<HashMap<ThreadId, BTreeSet<String>>>>,
     /// Lock-free per-thread mirror of explicitly denied app keys for the active run.
     live_denied: Arc<std::sync::Mutex<HashMap<ThreadId, BTreeSet<String>>>>,
-    /// Lock-free per-thread mirror of whether the active run is person-started (required for FullAccess).
-    live_person_runs: Arc<std::sync::Mutex<HashMap<ThreadId, bool>>>,
+    /// Lock-free per-thread mirror of whether the active run uses its last app by full access.
+    live_full_access_runs: Arc<std::sync::Mutex<HashMap<ThreadId, bool>>>,
     /// Synchronous gate-generation signal bumped whenever bound windows, pause, stop, lock,
     /// activity, mode, or approvals change.
     live_frames_signal: Arc<super::live_frames::LiveStateSignal>,

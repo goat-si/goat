@@ -138,7 +138,7 @@ struct ArrangeThreadsSheetView: View {
         let showsMachine = Set(threads.map(\.machineID)).count > 1
         let others = model.lifecycle == nil ? [] : ArrangeThreadsModel.unpinned(threads: threads, lifecycle: lifecycle, now: viewModel.now())
         VStack(spacing: 0) {
-            ThreadOrganizeSheetHeader(
+            GoatSheetHeader(
                 title: ThreadOrganizeCopy.text("Arrange threads", "스레드 정렬", language),
                 subtitle: ThreadOrganizeCopy.text("Drag pinned threads into order", "고정된 스레드를 끌어 순서를 바꾸세요", language),
                 closeLabel: ThreadOrganizeCopy.text("Close arrange threads", "스레드 정렬 닫기", language), onClose: onClose
@@ -150,7 +150,7 @@ struct ArrangeThreadsSheetView: View {
                             .font(.subheadline)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                            .listRowInsets(ThreadOrganizeSheetHeader.rowInsets)
+                            .listRowInsets(GoatSheetHeader.rowInsets)
                             .listRowBackground(Color.clear)
                     }
                     ForEach(pinned) { thread in
@@ -250,7 +250,7 @@ struct ArrangeThreadsSheetView: View {
                 : ThreadOrganizeCopy.text("Pin \(GoatThreadTitle.display(thread.title))", "\(GoatThreadTitle.display(thread.title)) 고정", language))
         }
         .padding(.vertical, 4)
-        .listRowInsets(ThreadOrganizeSheetHeader.rowInsets)
+        .listRowInsets(GoatSheetHeader.rowInsets)
         .listRowBackground(Color.clear)
     }
 }

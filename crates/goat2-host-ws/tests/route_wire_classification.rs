@@ -99,8 +99,10 @@ const ROUTES: &[(&str, Wire)] = &[
     ("/api/artifacts/shared/open", Wire::NoStore),
     ("/api/artifacts/shared/view/{ticket}", Wire::NoStore),
     ("/api/browser/chrome-bridge/status", Wire::NoStore),
+    ("/api/browser/chrome-bridge/extension.zip", Wire::NoStore),
     ("/api/browser/chrome-bridge/ws", Wire::NoStore),
     ("/api/providers/aside/diagnostics", Wire::NoStore),
+    ("/api/providers/aside/goat-tools", Wire::NoStore),
     ("/api/connectors/snapshot", Wire::NoStore),
     ("/api/gateway/outbound-webhooks", Wire::NoStore),
     (
@@ -221,9 +223,7 @@ const ROUTES: &[(&str, Wire)] = &[
     ),
     (
         "/api/speech/status",
-        Wire::Exempt(
-            "speech capability status for the voice UI, small JSON; not behind http_wire yet",
-        ),
+        Wire::Exempt("speech status for the voice UI, small JSON; not behind http_wire yet"),
     ),
     (
         "/api/speech/models",
@@ -1064,12 +1064,8 @@ fn every_get_route_is_wire_classified() {
         read,
     ));
     problems.extend(immutable_problems(&found, &files));
-    assert!(
-        problems.is_empty(),
-        "{} problem(s):\n{}",
-        problems.len(),
-        problems.join("\n")
-    );
+    let (count, list) = (problems.len(), problems.join("\n"));
+    assert!(problems.is_empty(), "{count} problem(s):\n{list}");
 }
 
 /// Routes that only take writes, in files that never set no-store, with the reason why neither side carries a secret.

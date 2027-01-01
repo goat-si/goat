@@ -31,6 +31,9 @@ use crate::screen::engines::port::{ExternalTabEngine, RoutingTabPort};
 use crate::screen::engines::routing::EngineSelection;
 use crate::screen::relay::{TabPort, TabSend};
 
+#[path = "chrome_reconnect_tests.rs"]
+mod reconnect;
+
 const INSTANCE_WORK: &str = "11111111111111111111111111111111";
 const INSTANCE_PERSONAL: &str = "22222222222222222222222222222222";
 
@@ -43,7 +46,8 @@ fn extension_tab(id: i64, url: &str, agent_owned: bool) -> Value {
     })
 }
 
-/// Plays the extension: answers every lifecycle request with a result or an error code, until it is aborted.
+/// Plays the extension: answers every lifecycle request (op and payload) and CDP call (method and frame) with a
+/// result or an error code, until it is aborted.
 fn serve_extension(
     mut stream: IpcStream,
     mut answer: impl FnMut(&str, &Value) -> Result<Value, &'static str> + Send + 'static,
@@ -51,12 +55,19 @@ fn serve_extension(
     tokio::spawn(async move {
         while let Ok(bytes) = read_frame_async(&mut stream, MAX_HOST_FRAME_BYTES).await {
             let msg: Value = serde_json::from_slice(&bytes).expect("json");
-            if msg["t"] != "lifecycle.req" {
-                continue;
-            }
-            let answered = answer(msg["op"].as_str().expect("op"), &msg["payload"]);
+            let (kind, answered) = match msg["t"].as_str() {
+                Some("lifecycle.req") => (
+                    "lifecycle.res",
+                    answer(msg["op"].as_str().expect("op"), &msg["payload"]),
+                ),
+                Some("cdp.call") => (
+                    "cdp.res",
+                    answer(msg["method"].as_str().expect("method"), &msg),
+                ),
+                _ => continue,
+            };
             let mut frame = json!({
-                "v": PROTOCOL_VERSION, "t": "lifecycle.res", "reqId": msg["reqId"], "ok": answered.is_ok()
+                "v": PROTOCOL_VERSION, "t": kind, "reqId": msg["reqId"], "ok": answered.is_ok()
             });
             match answered {
                 Ok(result) => frame["result"] = result,

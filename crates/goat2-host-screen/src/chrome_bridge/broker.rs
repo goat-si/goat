@@ -974,10 +974,7 @@ async fn handle_inbound_message(
                         .get("discarded")
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
-                    minimized: msg
-                        .get("minimized")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
+                    minimized: msg.get("minimized").and_then(Value::as_bool),
                 });
             }
         }

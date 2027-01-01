@@ -3,9 +3,14 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::{DynamicSecretRedactor, clean, column_of, is_apart, share};
+use crate::direct_cdp::sensitive_redaction::normalize_for_secret_match;
+
+use super::{
+    DynamicSecretRedactor, DynamicSecrets, ObserveLimits, ROLES, clamp, clean, column_of,
+    field_kind, is_apart, one_spaced, share,
+};
 
 /// The places [clean] hides in a text. What it kept is found again in order, and where that is not certain, more counts
 /// as hidden.
@@ -404,4 +409,234 @@ pub(super) fn masked_texts(
         (at, text)
     };
     (read.map(masked).collect(), left == 0)
+}
+
+/// Whether letters and digits look like a piece of a token: "Tr4", "xKq".
+fn is_code_like(word: &str) -> bool {
+    let has = |is: fn(&char) -> bool| word.chars().any(|c| is(&c));
+    let inner_capital = word.chars().skip(1).any(char::is_uppercase) && has(|c| c.is_lowercase());
+    word.chars().count() > 2
+        && (inner_capital || has(char::is_ascii_digit) && has(|c| c.is_alphabetic()))
+}
+
+/// Whether a text from an attribute can be a part of a short secret. "in" is in too many of them to count.
+fn can_be_part(text: &str, secret: &str) -> bool {
+    let is_word = |text: &str| text.bytes().all(|b| b.is_ascii_lowercase());
+    let is_number = |text: &str| text.bytes().all(|b| b.is_ascii_digit());
+    let is_code = secret.len() <= 16;
+    let counts = |part: &str| {
+        let size = part.chars().count();
+        size > 3
+            || is_code_like(part)
+            || is_code && (size > 2 || is_number(part) || size > 1 && !is_word(part))
+    };
+    let edges = secret.char_indices().skip(1);
+    let mut edges = edges.map(|(at, _)| secret.split_at(at));
+    let mut words = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty());
+    is_code && secret.contains(text)
+        || words.any(|word| counts(word) && secret.contains(word))
+        || edges.any(|(start, end)| {
+            counts(start) && text.ends_with(start) || counts(end) && text.starts_with(end)
+        })
+}
+
+/// Whether texts from attributes can have a part of a secret. said is what the page says besides. What takes too long to
+/// tell can.
+fn can_have_part(texts: &[String], said: &[String], secrets: &[String]) -> bool {
+    const LONG: usize = 64;
+    if texts.is_empty() {
+        return false;
+    }
+    let (long, short): (Vec<&String>, Vec<&String>) =
+        secrets.iter().partition(|secret| secret.len() > LONG);
+    // A word of a few letters is in any long token.
+    let starts = long.iter().flat_map(|secret| secret.as_bytes().windows(3));
+    let starts: HashSet<&[u8]> = starts.collect();
+    let in_long = |word: &str| {
+        let begins = word.as_bytes().get(..3).is_some_and(|b| starts.contains(b));
+        let counts = is_code_like(word) || word.chars().count() > 4;
+        begins && counts && long.iter().any(|secret| secret.contains(word))
+    };
+    let whole: HashSet<&str> = texts.iter().chain(said).map(String::as_str).collect();
+    let sizes: BTreeSet<usize> = whole.iter().map(|text| text.len()).collect();
+    let mut left = 3_000_000_usize;
+    let is_built = |secret: &String| {
+        let mut reached = BTreeSet::from([0]);
+        while let Some(at) = reached.pop_first() {
+            let rest = secret[at..].trim_start();
+            if rest.is_empty() || left < sizes.len() {
+                return true;
+            }
+            left -= sizes.len();
+            let ends = sizes.iter().take_while(|size| **size <= rest.len());
+            let ends =
+                ends.filter(|end| rest.get(..**end).is_some_and(|part| whole.contains(part)));
+            reached.extend(ends.map(|end| secret.len() - rest.len() + end));
+        }
+        false
+    };
+    texts.iter().any(|text| {
+        text.split(|c: char| !c.is_alphanumeric()).any(in_long)
+            || short.iter().any(|secret| can_be_part(text, secret))
+    }) || secrets.iter().any(is_built)
+}
+
+/// Takes the rows out that only names were added for. A read has none.
+pub(super) fn without_added(raw: &mut Value) {
+    let Some(elements) = raw["elements"].as_array_mut() else {
+        return;
+    };
+    let added = elements.iter().filter(|e| e["added"] == true);
+    let id = |e: &Value, key: &str| e[key].as_u64();
+    let added: HashMap<u64, Option<u64>> = added
+        .filter_map(|e| Some((id(e, "backendNodeId")?, id(e, "parentBackendNodeId"))))
+        .collect();
+    elements.retain(|e| e["added"] != true);
+    for element in elements {
+        while let Some(up) = id(element, "parentBackendNodeId").and_then(|up| added.get(&up)) {
+            element["parentBackendNodeId"] = json!(up);
+        }
+    }
+}
+
+/// Says what can be used in the rows of controls whose own texts do not. Runs on rows that are masked already. A name made
+/// of the words of the page has each from the row that says it, so it tells nothing that is not delivered. A text from an
+/// attribute is delivered by nothing else. None is used once a field of the tab held a secret, or when they can have a part
+/// of a cookie: a single one missing would tell which.
+pub(super) fn add_names(
+    observation: &mut Value,
+    raw: &Value,
+    secrets: &DynamicSecrets,
+    limits: &ObserveLimits,
+    held: bool,
+) {
+    let redactor = DynamicSecretRedactor::strict(secrets);
+    let items = raw["elements"].as_array().into_iter().flatten();
+    let better = items.filter(|e| e["better"].is_object());
+    let better: HashMap<u64, &Value> = better
+        .filter_map(|e| Some((e["backendNodeId"].as_u64()?, &e["better"])))
+        .collect();
+    let same = |text: &str| normalize_for_secret_match(text).trim().to_owned();
+    let Some(elements) = observation["elements"].as_array_mut() else {
+        return;
+    };
+    let values = secrets.secret_values();
+    let values = values.iter().map(|value| same(value));
+    let values: Vec<String> = values.filter(|value| value.chars().count() > 3).collect();
+    let given = better
+        .values()
+        .filter_map(|better| better["given"].as_str());
+    let given: Vec<String> = given.map(same).filter(|text| !text.is_empty()).collect();
+    let held = held
+        || secrets
+            .sensitive_values
+            .iter()
+            .any(|value| !value.trim().is_empty());
+    let texts = elements.iter().flat_map(|e| [&e["text"], &e["name"]]);
+    let texts: Vec<String> = texts.filter_map(|text| text.as_str().map(same)).collect();
+    let texts: Vec<String> = texts.into_iter().filter(|text| !text.is_empty()).collect();
+    let is_risky = held || can_have_part(&given, &texts, &values);
+    let said = |e: &Value| {
+        // The letters of a mask say nothing.
+        let text = |text: &Value| text.as_str().unwrap_or("").replace("[REDACTED]", "\u{0}");
+        let texts = [&e["text"], &e["name"]].map(|said| one_spaced(&text(said)));
+        Some((e["backendNodeId"].as_u64()?, texts))
+    };
+    let rows: HashMap<u64, [String; 2]> = elements.iter().filter_map(said).collect();
+    let mut named = HashMap::new();
+    let mut icons = HashSet::new();
+    for element in elements.iter_mut() {
+        let id = element["backendNodeId"].as_u64();
+        let Some(better) = id.and_then(|id| better.get(&id)) else {
+            continue;
+        };
+        if element["omitted"].is_string() {
+            continue;
+        }
+        if let Some(role) = better["role"].as_str().filter(|role| ROLES.contains(role)) {
+            element["role"] = json!(role);
+        }
+        if better["role"] == "img" {
+            icons.extend(id);
+        }
+        if let Some(field) = better["field"].as_object() {
+            let kind =
+                json!({"kind": field_kind(&field["kind"]), "filled": field["filled"] == true});
+            element["field"] = kind;
+            if let Some(checked) = field.get("checked").and_then(Value::as_bool) {
+                element["field"]["checked"] = json!(checked);
+            }
+            let states = element["states"].as_array().cloned().unwrap_or_default();
+            let more = better["states"].as_array().cloned().unwrap_or_default();
+            let more = more
+                .into_iter()
+                .filter(|state| state == "checked" || state == "disabled");
+            let states: Vec<Value> = more.chain(states).collect();
+            if !states.is_empty() {
+                element["states"] = json!(states);
+            }
+        }
+        // The ids in a frame of another site are moved by the same number as that of this row.
+        let moved = id.zip(better["id"].as_u64());
+        let is_said = |word: &Value| {
+            let text = one_spaced(word[0].as_str().unwrap_or(""));
+            let row = moved.zip(word[1].as_u64());
+            let row = row.and_then(|((id, local), at)| rows.get(&(id.checked_sub(local)? + at)));
+            text.is_empty() || row.is_some_and(|said| said.iter().any(|said| said.contains(&text)))
+        };
+        // None of the page's own words is risky, unless an attribute points at them.
+        if is_risky && better["given"].is_string() {
+            continue;
+        }
+        let name = match better["words"].as_array() {
+            Some(words) if words.iter().all(is_said) => {
+                words.iter().filter_map(|word| word[0].as_str()).collect()
+            }
+            Some(_) => continue,
+            None => better["given"].as_str().unwrap_or("").to_owned(),
+        };
+        let name = one_spaced(&name);
+        let (mut room, mut cut) = (limits.max_name_chars, false);
+        if !name.is_empty() && clean(&name, redactor.as_ref(), false) == name {
+            element["name"] = json!(clamp(name, limits.max_name_chars, &mut room, &mut cut));
+            named.extend(id.zip(element["name"].as_str().map(str::to_owned)));
+            if element["text"] == element["name"]
+                && let Some(element) = element.as_object_mut()
+            {
+                element.remove("text");
+            }
+        }
+    }
+    drop_repeated(elements, &named, &icons);
+}
+
+/// Takes the rows out whose one text is the name their parent just got, and pictures with a title that is not said.
+fn drop_repeated(elements: &mut Vec<Value>, named: &HashMap<u64, String>, icons: &HashSet<u64>) {
+    let parents = elements
+        .iter()
+        .filter_map(|e| e["parentBackendNodeId"].as_u64());
+    let parents: HashSet<u64> = parents.collect();
+    elements.retain(|e| {
+        let id = e["backendNodeId"].as_u64();
+        let name = e["parentBackendNodeId"]
+            .as_u64()
+            .and_then(|up| named.get(&up));
+        let is_plain = matches!(e["role"].as_str(), Some("text" | "generic" | "img"))
+            && e["field"].is_null()
+            && e["omitted"].is_null()
+            && e["states"]
+                .as_array()
+                .is_none_or(|all| all.iter().all(|state| state == "offscreen"));
+        let mut said = [&e["text"], &e["name"]]
+            .into_iter()
+            .filter_map(Value::as_str);
+        let first = said.next();
+        let is_blank = first.is_none() && id.is_some_and(|id| icons.contains(&id));
+        let repeats = name.is_some_and(|name| {
+            first.is_some_and(|text| text == name) && said.all(|text| text == name)
+        });
+        !(is_plain && (repeats || is_blank) && id.is_none_or(|id| !parents.contains(&id)))
+    });
 }

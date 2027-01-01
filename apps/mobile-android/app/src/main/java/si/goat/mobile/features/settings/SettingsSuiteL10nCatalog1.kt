@@ -437,7 +437,7 @@ internal val SETTINGS_TEXT_CATALOG_1: Map<String, Int> = hashMapOf(
     "Follow the provider's docs to finish setup." to R.string.b23_prov_follow_docs,
     "Uses your Aside CLI sign-in (aside login) or a Remote Control API token in desktop Settings." to R.string.b23_prov_aside_uses_cli_or_token,
     "Share active GOAT thread" to R.string.b23_prov_aside_share_thread,
-    "While an Aside turn runs, its goat2 MCP server acts as that GOAT thread. Each turn has its own ID, so other conversations and programs cannot act as the thread." to R.string.b23_prov_aside_share_thread_hint,
+    "While an Aside turn runs, its GOAT tools act as that GOAT thread. Each turn has its own ID." to R.string.b23_prov_aside_share_thread_hint,
     "Change this in GOAT desktop Settings." to R.string.b23_prov_aside_desktop_managed,
     "Hide account email" to R.string.b23_prov_hide_email,
     "Reveal account email" to R.string.b23_prov_reveal_email,

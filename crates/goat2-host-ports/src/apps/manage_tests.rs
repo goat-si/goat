@@ -1,8 +1,10 @@
 //! The rig of the tests of apps, and what a person does with the code of one.
 
 use async_trait::async_trait;
+use base64::Engine as _;
 use goat2_contracts::goat_app::GoatAppCaller::{self, LocalAgent};
 use goat2_contracts::goat_app::GoatAppSource;
+use goat2_engine_api::goat_turn::{RunningGoatTurn, new_goat_turn};
 use goat2_host_assets::app_bundle::archive::{names_and_text, repository_zip};
 use goat2_host_kit::settings::SettingsStore;
 use goat2_host_secrets::{CreateManagedSecretInput, ManagedSecretsVault, system_clock};
@@ -183,14 +185,17 @@ impl Rig {
         who: GoatAppCaller,
         path: &str,
     ) -> Result<Value, String> {
-        let done = self.hub.dispatch(who, path, json!({})).await;
-        done.map(|v| v["result"].clone()).map_err(|e| e.reason)
+        let (thread, args) = (Some("thr_1"), json!({}));
+        let ready = self.hub.prepare(who, thread, path, &args).await;
+        ready.map_err(|e| e.reason)?;
+        let done = self.hub.dispatch(who, thread, path, args).await;
+        done.map(|(v, _)| v["result"].clone()).map_err(|e| e.reason)
     }
 
     pub(in crate::apps) async fn seen(&self, who: GoatAppCaller, query: &str) -> Value {
         let args = json!({ "query": query });
-        let found = self.hub.dispatch(who, "goat_apps.discover", args);
-        found.await.unwrap()["apps"].clone()
+        let found = (self.hub).dispatch(who, Some("thr_1"), "goat_apps.discover", args);
+        found.await.unwrap().0["apps"].clone()
     }
 
     pub(in crate::apps) fn programs(&self) -> Vec<String> {
@@ -292,7 +297,12 @@ async fn a_folder_installs_what_was_previewed_and_updates_itself() {
     let r = rig(&[]);
     let mut events = r.hub.window_events();
     let at = r.dir.path().join("project");
-    let path = folder(&at, &program_app(), "v1");
+    let turn = RunningGoatTurn::begin();
+    let path = folder(&at, &program_app(), turn.id());
+    let held = Err("app_holds_goat_turn".to_owned());
+    assert_eq!(r.rpc("preview_local", json!({"path": path})).await, held);
+    assert_eq!(r.rpc("install_local", json!({"path": path})).await, held);
+    folder(&at, &program_app(), "v1");
     let preview = r.rpc("preview_local", json!({"path": path})).await.unwrap();
     assert_eq!(preview["path"], path);
     assert_eq!(preview["bundleBytes"], 2);
@@ -326,7 +336,8 @@ async fn a_folder_installs_what_was_previewed_and_updates_itself() {
         r.rpc("update_sha", by_commit).await,
         Err("invalid_request".into())
     );
-    let elsewhere = folder(&r.dir.path().join("copy"), &program_app(), "v3");
+    let same_form = new_goat_turn();
+    let elsewhere = folder(&r.dir.path().join("copy"), &program_app(), &same_form);
     let taken = r.rpc("install_local", json!({"path": elsewhere})).await;
     assert_eq!(taken, Err("already_installed".into()));
 
@@ -339,6 +350,10 @@ async fn a_folder_installs_what_was_previewed_and_updates_itself() {
         (&json!(true), &json!([]))
     );
     r.rpc("install_local", json!({"path": path})).await.unwrap();
+    let data = base64::engine::general_purpose::STANDARD.encode(turn.id());
+    let files = json!([{"path": "server.js", "contentBase64": data}]);
+    let with_id = json!({"appId": "sheets", "files": files});
+    assert_eq!(remix(with_id).await, held);
     let files = json!([{"path": "server.js", "text": "mine"}]);
     let own = json!({"appId": "sheets", "files": files});
     let own = remix(own).await.unwrap();
@@ -346,6 +361,8 @@ async fn a_folder_installs_what_was_previewed_and_updates_itself() {
     assert_eq!(own["remix"]["modifiedFiles"], json!(["server.js"]));
     let again = r.rpc("install_local", json!({"path": path})).await;
     assert_eq!(again, Err("remix_active".into()));
+    let away = json!({"appId": "sheets", "files": [{"path": format!("{}.js", turn.id())}]});
+    assert_ne!(remix(away).await, held);
     let reset = remix(json!({"appId": "sheets", "action": "reset"})).await;
     assert_eq!(reset.unwrap()["app"].get("remix"), None);
 }

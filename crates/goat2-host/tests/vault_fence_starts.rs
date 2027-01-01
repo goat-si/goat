@@ -49,6 +49,7 @@ const STARTS: &[(&str, usize, Why)] = &[
             "aside-acp, an ACP agent, which goat2-engine-acp/src/process.rs does not start while the fence is on",
         ),
     ),
+    ("goat2-aside-acp/src/goat_tools.rs", 1, System),
     (
         "goat2-aside-acp/src/remote_locality.rs",
         1,

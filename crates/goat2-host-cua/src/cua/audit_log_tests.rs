@@ -858,7 +858,6 @@ fn refusals_use_closed_reasons_keep_resolved_target_and_never_leak_free_form_tex
         ("screen_paused", "screen_paused"),
         ("app_excluded", "app_excluded"),
         ("driver_refused", "driver_refused"),
-        ("browser_surface_required", "browser_surface_required"),
         ("SECRET-CANARY", "other_refusal"),
     ] {
         let mut record = Record::new(
@@ -960,22 +959,18 @@ fn confirmed_writes_recoverable_refusals_resolve_ms_and_unknown_privacy() {
 }
 
 #[test]
-fn destructive_and_webapp_refusal_details_are_audited() {
+fn destructive_shortcut_refusal_detail_is_audited() {
     use crate::screen::app_port::{AppError, SafeRefusalCode};
-    for (code, detail) in [
-        ("permission_denied", "destructive_shortcut_requires_flag"),
-        ("unsupported", "webapp_shim_unsupported"),
-    ] {
-        let error = AppError::new(code, "refused", Effect::NotSent)
-            .with_detail(SafeRefusalCode::parse(detail).unwrap());
-        let mut record = Record::new(
-            &context(),
-            AppMethod::PressKey,
-            Some(Effect::NotSent),
-            false,
-            None,
-        );
-        record.classify(Some(&error));
-        assert_eq!(serde_json::to_value(record).unwrap()["refusal"], detail);
-    }
+    let detail = "destructive_shortcut_requires_flag";
+    let error = AppError::new("permission_denied", "refused", Effect::NotSent)
+        .with_detail(SafeRefusalCode::parse(detail).unwrap());
+    let mut record = Record::new(
+        &context(),
+        AppMethod::PressKey,
+        Some(Effect::NotSent),
+        false,
+        None,
+    );
+    record.classify(Some(&error));
+    assert_eq!(serde_json::to_value(record).unwrap()["refusal"], detail);
 }

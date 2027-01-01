@@ -24,6 +24,9 @@ test("localStorage import and virtual paste run no script before unknown-effect 
   await expectRefused("unavailable");
   h.setNavigateFails(false);
   h.setSources(echoPage("Zq8Wn4Tr6"));
+  // A look that GOAT takes for itself shows the agent nothing.
+  assert.ok(!("kind" in (await port.observe(ref, { unseen: true }))));
+  await expectRefused("unavailable");
   assert.ok(!("kind" in (await port.observe(ref))));
 
   h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), controller: "human" });

@@ -216,12 +216,13 @@ pub fn run(dir: &Path, version: &str) -> Result<Value, (i32, String)> {
             .transpose()
             .map_err(|error| (1, error))?;
         let report = super::dispatch(ServiceCommand::Status, dir)?;
-        let bin = super::home().map(|home| home.join(".local/bin"));
+        let home = super::home();
+        let bin = home.as_ref().map(|home| home.join(".local/bin"));
         let restored = |prefix: &Path, old: &str| -> String {
             let Some(bin) = &bin else {
                 return String::new();
             };
-            let _ended = crate::update::activation::end_or_warn();
+            let _ended = crate::update::activation::end_or_warn(home.as_deref());
             let notes = restore_launchers(bin, prefix, version, old);
             if notes.is_empty() {
                 format!("; launchers that named {version} name {old} again")

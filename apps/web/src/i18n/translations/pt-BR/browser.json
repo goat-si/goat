@@ -1,4 +1,5 @@
 {
+  "browser.addressRefused": "Digite um endereço da web ou uma busca. Arquivos, scripts e endereços com senha não são abertos nem pesquisados.",
   "browser.annotationAttached": "Anotação anexada ao campo de mensagem",
   "browser.annotationOne": "{count} anotação",
   "browser.annotationOther": "{count} anotações",

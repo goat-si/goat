@@ -251,7 +251,9 @@ pub(super) async fn finish_and_send_started(
     // other skills off), and GOAT's own built-ins obey them too.
     let mut session_skills = session_skills;
     if let Some(card) = host.inner.store.card(&spec.thread_id) {
-        session_skills.skill_scope = crate::bot::tools::skill_scope(&host, &card);
+        started_caps.bot_tools = crate::bot::tools::owner(&host, &card).and_then(|b| b.tools);
+        let skills = started_caps.bot_tools.as_ref().map(|t| &t.skills);
+        session_skills.skill_scope = crate::engine::SkillScope::from_bot_skills(skills);
         session_skills.keep_to_scope();
     }
     // P0-01.8: the memory policy this session's memory is gathered under; checked
@@ -378,6 +380,7 @@ pub(super) async fn finish_and_send_started(
     };
     spec.instructions = Some(compose_instructions(&instr_ctx));
     spec.skills = session_skills;
+    name_mcp_server(&host, &driver, &mut spec);
     // Only this admitted first input may warm its own process. No host-start,
     // focus, resume or background refill. All final admission checks still run.
     let factory = if new_user_thread
@@ -511,6 +514,7 @@ pub(super) async fn finish_and_send_started(
                             skill_scope: spec.skills.skill_scope.clone(),
                             ..Default::default()
                         };
+                        name_mcp_server(&host, &driver, &mut spec);
                     }
                     let mut servers = Ok(None);
                     if caps.personal_vaults {
@@ -605,4 +609,12 @@ pub(super) async fn finish_and_send_started(
         memory_policy,
         memory_free_instructions,
     });
+}
+
+/// Aside knows GOAT's MCP server only from its own settings, which name the address for programs outside GOAT. Its
+/// bridge looks whether it is there.
+fn name_mcp_server(host: &Host, driver: &str, spec: &mut SessionSpec) {
+    if let ("aside", Some(url)) = (driver, host.inner.mcp.mcp_url().get()) {
+        (spec.skills).set_safe_env(goat2_engine_api::HOST_MCP_URL_ENV, url);
+    }
 }

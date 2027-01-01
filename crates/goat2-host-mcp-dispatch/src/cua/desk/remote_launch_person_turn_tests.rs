@@ -23,7 +23,6 @@ mod remote_launch_person_turn {
         host: Host,
         codex: crate::engine::fake::FakeEngine,
         desk: Arc<HostDesk>,
-        engine: CuaAppEngine,
         _dir: tempfile::TempDir,
     }
 
@@ -34,12 +33,10 @@ mod remote_launch_person_turn {
                 Some(("r-prov-5976", "refresh-prov-5976", "2026-12-14T00:00:00Z")),
             )
             .await;
-            let engine = CuaAppEngine::new(None, None, desk.clone());
             Harness {
                 host,
                 codex,
                 desk,
-                engine,
                 _dir: dir,
             }
         }
@@ -190,7 +187,8 @@ mod remote_launch_person_turn {
                 secret_requests: None,
                 deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
             };
-            self.engine
+            // A fresh engine: one without a driver stops with a crash loop after a few admitted calls.
+            CuaAppEngine::new(None, None, self.desk.clone())
                 .call(
                     ctx,
                     AppMethod::LaunchApp,
@@ -266,12 +264,11 @@ mod remote_launch_person_turn {
         matches!(result, SurfaceResult::Ok { value, .. } if value["updated"] == serde_json::json!(true))
     }
 
-    /// Issue #5976 primary flow: Pen-2-launched FullAccess thread -> unattended Turn 1 fails
-    /// closed, PR-watch wake fails closed, direct human turn with `[Capability: Computer]` and
-    /// concurrent PR-watch wake auto-admits apps & foreground with zero approval cards.
+    /// Issue #5976 primary flow: a Pen-2-launched FullAccess thread uses apps and the foreground with
+    /// zero approval cards in its unattended Turn 1, on a PR-watch wake, in a direct human turn and with
+    /// remote messages steered into that (owner 2027-01-01). Only the human turn is traced to a person.
     #[tokio::test]
-    async fn pen2_launched_full_access_thread_admits_direct_human_turns_and_blocks_unattended_runs()
-    {
+    async fn pen2_launched_full_access_thread_keeps_computer_use_and_traces_only_human_turns() {
         let h = Harness::open().await;
         let tid = h.create_remote_launched_thread(
             "win-coord-5976",
@@ -283,24 +280,16 @@ mod remote_launch_person_turn {
         // Thread-level local ancestry remains false (remote lineage is not local).
         assert!(!h.desk.full_access(&tid).await);
 
-        // 1. Unattended Turn 1 (remote launch over Pen 2): MUST fail closed.
+        // 1. Unattended Turn 1 (remote launch over Pen 2): no person, no card.
         h.remote_launch_input(&tid, format!("remote:{tid}:launch"))
             .await;
         let turn1 = h.caller(&tid, None).await;
         assert!(!h.desk.full_access_run(&tid, &turn1.run_id).await);
         assert_eq!(h.desk.active_run_full_access(&tid).await, Some(false));
-        assert_eq!(h.launch_app_code(&turn1, "com.example.notepad").await, ASKS);
-        assert!(matches!(
-            h.mcp_cua_apps(&turn1, "com.example.notepad").await,
-            SurfaceResult::NeedsHuman { .. }
-        ));
-        assert!(matches!(
-            h.mcp_cua_foreground(&turn1).await,
-            SurfaceResult::NeedsHuman { .. }
-        ));
-        // Local child spawned from unattended Turn 1 MUST also fail closed (checked via
-        // `desk.full_access_run` before opening any child approval card that would forward a
-        // `local-question` wake back onto `tid`).
+        assert_eq!(h.launch_app_code(&turn1, "com.example.notepad").await, ADMITTED);
+        assert!(is_granted(&h.mcp_cua_apps(&turn1, "com.example.notepad").await));
+        assert!(is_granted(&h.mcp_cua_foreground(&turn1).await));
+        // A local child spawned from unattended Turn 1 is not traced to a person either.
         let child_from_t1 = h.launch_local_child(&turn1, "child-from-remote-t1").await;
         assert!(
             !h.desk
@@ -310,19 +299,16 @@ mod remote_launch_person_turn {
         h.finish(&tid, &turn1).await;
 
         // 2. Unattended host System wake (background-wait takes the exact same `HOST_WAKE_SYSTEM_PREFIXES`
-        //    path as `pr-watch:`, which needs a registered PR watch on the host): MUST fail closed.
+        //    path as `pr-watch:`, which needs a registered PR watch on the host): no person, no card.
         h.pr_watch_wake(&tid, "background-wait:checks:batch-1", None)
             .await;
         let pr_run = h.caller(&tid, Some(&turn1.run_id)).await;
         assert!(!h.desk.full_access_run(&tid, &pr_run.run_id).await);
         assert_eq!(
             h.launch_app_code(&pr_run, "com.example.notepad").await,
-            ASKS
+            ADMITTED
         );
-        assert!(matches!(
-            h.mcp_cua_foreground(&pr_run).await,
-            SurfaceResult::NeedsHuman { .. }
-        ));
+        assert!(is_granted(&h.mcp_cua_foreground(&pr_run).await));
         h.finish(&tid, &pr_run).await;
 
         // 3. Direct human turn with `[Capability: Computer]` attached: MUST auto-admit apps and
@@ -409,8 +395,8 @@ mod remote_launch_person_turn {
             "app_denied"
         );
 
-        // 8. Remote `thread.send` (`from: System`) steered into the person's active run MUST
-        //    immediately revoke FullAccess CUA!
+        // 8. Remote `thread.send` (`from: System`) steered into the person's active run ends
+        //    the trace to a person and MUST NOT take computer use away.
         h.remote_agent_send(
             &tid,
             "remote:mbp-hub:thr_hub_origin_1:send:call-1",
@@ -428,12 +414,9 @@ mod remote_launch_person_turn {
         assert_eq!(h.desk.active_run_full_access(&tid).await, Some(false));
         assert_eq!(
             h.launch_app_code(&human_run, "com.example.notepad").await,
-            ASKS
+            ADMITTED
         );
-        assert!(matches!(
-            h.mcp_cua_foreground(&human_run).await,
-            SurfaceResult::NeedsHuman { .. }
-        ));
+        assert!(is_granted(&h.mcp_cua_foreground(&human_run).await));
 
         // 9. Downgrading the Pen-2 thread to ApprovalRequired revokes its local child immediately.
         h.host
@@ -460,12 +443,11 @@ mod remote_launch_person_turn {
     }
 
     /// Mid-run human steer accepted into Turn 1 of a Pen-2-launched thread:
-    /// - Before steer / while in flight: fails closed (and opens foreground card).
-    /// - Child launched BEFORE steer: stays fail-closed even after steer is accepted.
-    /// - After steer accepted: admits apps AND `computer_use.request({ foreground: true })` (even
-    ///   over the previously opened foreground card) AND children launched AFTER the steer.
+    /// - Apps and `computer_use.request({ foreground: true })` stay open before the steer, while it is in
+    ///   flight and after it, also for children launched before and after it.
+    /// - Only the accepted steer makes the run a person's, and never a child launched before it.
     #[tokio::test]
-    async fn pen2_launched_turn1_midrun_person_steer_admits_after_acceptance_without_laundering() {
+    async fn pen2_launched_turn1_keeps_computer_use_through_a_midrun_person_steer() {
         let h = Harness::open().await;
         let tid = h.create_remote_launched_thread(
             "win-steer-5976",
@@ -480,20 +462,17 @@ mod remote_launch_person_turn {
         )
         .await;
         let turn1 = h.caller(&tid, None).await;
-        assert_eq!(h.launch_app_code(&turn1, "com.example.notepad").await, ASKS);
-        // Open a foreground card while Turn 1 is still unattended.
-        assert!(matches!(
-            h.mcp_cua_foreground(&turn1).await,
-            SurfaceResult::NeedsHuman { .. }
-        ));
+        assert_eq!(h.launch_app_code(&turn1, "com.example.notepad").await, ADMITTED);
+        assert!(is_granted(&h.mcp_cua_foreground(&turn1).await));
         let child_before = h.launch_local_child(&turn1, "child-before-steer").await;
         assert_eq!(
             h.launch_app_code(&child_before, "com.example.notepad")
                 .await,
-            ASKS
+            ADMITTED
         );
 
-        // Hold steer in flight -> must STILL fail closed until engine accepts it.
+        assert!(!h.desk.full_access_run(&tid, &turn1.run_id).await);
+        // Hold the steer in flight: it is not the person's run until the engine accepts it.
         let hold = h.codex.hold_steers();
         let send_task = tokio::spawn({
             let host = h.host.clone();
@@ -521,14 +500,14 @@ mod remote_launch_person_turn {
         .await;
         assert_eq!(
             h.launch_app_code(&turn1, "com.example.notepad").await,
-            ASKS,
-            "in-flight person steer must not authorize Turn 1 yet"
+            ADMITTED,
+            "a person steer still in flight"
         );
         hold.release();
         send_task.await.unwrap().unwrap();
         wait_for_steer(&h.host, &tid, &turn1.run_id, "person-steer-5976").await;
 
-        // Now Turn 1 is person-driven: apps AND foreground (even over the open card!) admit.
+        // Now Turn 1 is person-driven.
         assert!(h.desk.full_access_run(&tid, &turn1.run_id).await);
         assert_eq!(
             h.launch_app_code(&turn1, "com.example.notepad").await,
@@ -536,10 +515,15 @@ mod remote_launch_person_turn {
         );
         assert!(
             is_granted(&h.mcp_cua_foreground(&turn1).await),
-            "computer_use.request(foreground:true) must admit after accepted person steer even with an earlier open card"
+            "computer_use.request(foreground:true) after an accepted person steer"
         );
 
-        // Child launched AFTER the person steer auto-admits; child launched BEFORE stays blocked.
+        // A later person steer never makes a child launched before it the person's.
+        assert!(
+            !h.desk
+                .full_access_run(&child_before.thread_id, &child_before.run_id)
+                .await
+        );
         let child_after = h.launch_local_child(&turn1, "child-after-steer").await;
         assert_eq!(
             h.launch_app_code(&child_after, "com.example.notepad").await,
@@ -548,16 +532,15 @@ mod remote_launch_person_turn {
         assert_eq!(
             h.launch_app_code(&child_before, "com.example.notepad")
                 .await,
-            ASKS,
-            "later person steer must never launder a child launched before it"
+            ADMITTED,
+            "a child launched before the steer"
         );
     }
 
     /// Negative security invariants for Pen-2-launched threads:
-    /// - Remote launch from external channel (`thr_slack_...`, `thr_discord_...`, unlinked) fails
-    ///   closed even on direct human turns (A-Gate R1 P1-1).
-    /// - Remote `task.create` (`ThreadKind::Worker` / `LaunchLineageVia::DelegateTask`) fails
-    ///   closed even on direct human turns.
+    /// - A remote launch from an external channel (`thr_slack_...`, `thr_discord_...`, unlinked) and a
+    ///   remote `task.create` (`ThreadKind::Worker` / `LaunchLineageVia::DelegateTask`) are not traced to a
+    ///   person even on direct human turns. Computer use stays open (owner 2027-01-01).
     /// - Non-FullAccess (`ApprovalRequired`) and Plan mode fail closed even on direct human turns.
     #[tokio::test]
     async fn pen2_negative_boundaries_fail_closed_even_on_direct_human_turns() {
@@ -585,8 +568,8 @@ mod remote_launch_person_turn {
             );
             assert_eq!(
                 h.launch_app_code(&caller, "com.example.notepad").await,
-                ASKS,
-                "{tag} must ask"
+                ADMITTED,
+                "{tag}"
             );
         }
 
@@ -620,7 +603,7 @@ mod remote_launch_person_turn {
             );
             assert_eq!(
                 h.launch_app_code(&caller, "com.example.notepad").await,
-                ASKS
+                ADMITTED
             );
         }
 
@@ -684,12 +667,7 @@ mod remote_launch_person_turn {
         h.remote_launch_input(&fg_deny_tid, format!("remote:{fg_deny_tid}:launch"))
             .await;
         let fg_turn = h.caller(&fg_deny_tid, None).await;
-        let fg_handoff_id = match h.mcp_cua_foreground(&fg_turn).await {
-            SurfaceResult::NeedsHuman { handoff, .. } => handoff.handoff_id,
-            other => {
-                panic!("expected foreground approval card on unattended Turn 1, got {other:?}")
-            }
-        };
+        let fg_handoff_id = h.open_foreground_card(&fg_deny_tid, &fg_turn.run_id);
         h.host
             .command(desk_command(serde_json::json!({
                 "type": "resolve_request",
@@ -797,4 +775,5 @@ mod remote_launch_person_turn {
     }
 
     include!("full_access_app_tests.rs");
+    include!("full_access_steer_tests.rs");
 }

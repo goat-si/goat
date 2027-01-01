@@ -2,9 +2,9 @@
 // GOAT never switches by itself. Another Aside account is another browser, with its own sign-ins.
 import "../i18n/groups/providers.ts";
 import { useWebT } from "../i18n/index.ts";
-import { useSettingsMachineScope } from "../settings/settingsScope.tsx";
 import { invalidateAsideDiagnostics, useAsideDiagnostics } from "./asideDiagnosticsStore.ts";
-import { useAction, useProviderCall, useProvidersMachine } from "./context.tsx";
+import { useAsideMachineId } from "./AsideDiagnosticsPanel.tsx";
+import { useAction, useProviderCall } from "./context.tsx";
 import { wireInstance } from "./providerInstance.ts";
 import { Button, ErrorLine, MUTED, text } from "./ui.tsx";
 import { warningNote } from "./view.ts";
@@ -28,9 +28,7 @@ function AsideAccountSwitch({ e }: { e: ServerProviderEntry }) {
   const tr = useWebT();
   const call = useProviderCall();
   const act = useAction();
-  const scope = useSettingsMachineScope()?.scope;
-  const ownMachine = useProvidersMachine()?.nodeId ?? null;
-  const machine = scope?.kind === "environment" && !scope.isLocal ? (scope.remoteMachine?.nodeId ?? null) : ownMachine;
+  const machine = useAsideMachineId();
   const signedOut = e.driver === "aside"
     ? /^This Aside account is signed out(?: \((u\d+)\))?, but another/.exec(e.probe.message ?? "") : null;
   // Each check asks again: the accounts of an earlier one may have signed in or out since.

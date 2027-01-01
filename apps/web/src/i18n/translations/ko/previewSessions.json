@@ -53,6 +53,7 @@
   "previewSessions.stopAllSessionsHint": "활성 데스크톱 및 브라우저 세션을 모두 중지해요",
   "previewSessions.stopEsc": "중지 · Esc",
   "previewSessions.stopped": "중지됨",
+  "previewSessions.tabNumber": "탭 {number}",
   "previewSessions.title": "화면의 에이전트",
   "previewSessions.unpin": "고정 해제",
   "previewSessions.unresolvedTarget": "화면 활동",

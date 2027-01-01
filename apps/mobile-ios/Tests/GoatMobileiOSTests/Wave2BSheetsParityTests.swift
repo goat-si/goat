@@ -163,7 +163,7 @@ final class Wave2BSheetsParityTests: XCTestCase {
         // Headless render of left-aligned top bar, header chips, All list, Needs you list, and Offline empty state
         try assertRenders("machines-sheet-all", minHeight: 350) { palette, _ in
             VStack(spacing: 0) {
-                FleetSwitcherTopBar(counts: counts, onClose: {})
+                GoatSheetHeader(title: "Machines", subtitle: "1/1", onClose: {})
                 FleetSwitcherHeaderSection(
                     hubPrompt: nil,
                     counts: counts,
@@ -185,7 +185,7 @@ final class Wave2BSheetsParityTests: XCTestCase {
 
         try assertRenders("machines-sheet-needs-you", minHeight: 260) { palette, _ in
             VStack(spacing: 0) {
-                FleetSwitcherTopBar(counts: counts, onClose: {})
+                GoatSheetHeader(title: "Machines", subtitle: "1/1", onClose: {})
                 FleetSwitcherHeaderSection(
                     hubPrompt: nil,
                     counts: counts,
@@ -207,7 +207,7 @@ final class Wave2BSheetsParityTests: XCTestCase {
 
         try assertRenders("machines-sheet-offline-empty", minHeight: 240) { palette, _ in
             VStack(spacing: 0) {
-                FleetSwitcherTopBar(counts: counts, onClose: {})
+                GoatSheetHeader(title: "Machines", subtitle: "1/1", onClose: {})
                 FleetSwitcherEmptyState(hasMachines: true)
                     .padding(.vertical, 48)
                 FleetSwitcherFooter(onPair: {})

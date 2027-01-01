@@ -755,7 +755,7 @@ macro_rules! client_frame_thread_lifecycle {
             /// R-D slice 4 allow list must deny it unless the owner widens it. Revoking an absent grant
             /// succeeds. Answer computerUseApps contains the list after revoke. An unknown thread returns
             /// not_found / thread_not_found; malformed or out-of-bounds frames are bad_frame without echoing input.
-            /// Always allow has no expiry and only person-started runs inherit it. P3-U records an engine-origin
+            /// Always allow has no expiry and holds in every run of the thread. P3-U records an engine-origin
             /// approval opened and resolved Withdrawn in one append, audit row "Always allow revoked: <app>".
             /// Both approval and revoke request.opened records carry the exact card name in computerUseApp.app;
             /// scans use that structured identity, never the clamped summary, and a Withdrawn revoke supersedes

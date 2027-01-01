@@ -68,29 +68,28 @@ impl Goat2PhoneEngine {
         let hold = super::handlers::tap_hold(args)?.unwrap_or_default();
         let needed = self.input_budget(&binding.device_id) + hold;
         require_time_left(ctx, needed)?;
-        scoped(ctx, needed, self.handle_tap(binding, args)).await
+        scoped(ctx, needed, || self.handle_tap(binding, args)).await
     }
 
     /// Scopes the active cell input budget around an adapter write so the adapter re-checks the
     /// remaining deadline margin immediately before sending on the wire (after any slow
-    /// accessibility/foreground probes). Heap-boxed to keep `call_inner`'s async state machine
-    /// bounded well below debug thread stack limits.
+    /// accessibility/foreground probes).
     pub(super) fn with_input_budget<'a, F: std::future::Future + Send + 'a>(
         &self,
         ctx: &PhoneCallCtx,
-        device_id: &str,
-        fut: F,
+        binding: &PhoneBinding,
+        call: impl FnOnce() -> F,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = F::Output> + Send + 'a>> {
-        scoped(ctx, self.input_budget(device_id), fut)
+        scoped(ctx, self.input_budget(&binding.device_id), call)
     }
 }
 
 /// Tells a read when the cell ends, so it reads again only while there is time for the answer.
 pub(super) fn with_read_budget<'a, F: std::future::Future + Send + 'a>(
     ctx: &PhoneCallCtx,
-    fut: F,
+    call: impl FnOnce() -> F,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = F::Output> + Send + 'a>> {
-    scoped(ctx, Duration::ZERO, fut)
+    scoped(ctx, Duration::ZERO, call)
 }
 
 fn require_time_left(ctx: &PhoneCallCtx, needed: Duration) -> Result<(), PhoneError> {
@@ -106,13 +105,21 @@ fn require_time_left(ctx: &PhoneCallCtx, needed: Duration) -> Result<(), PhoneEr
 fn scoped<'a, F: std::future::Future + Send + 'a>(
     ctx: &PhoneCallCtx,
     min_remaining: Duration,
-    fut: F,
+    call: impl FnOnce() -> F,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = F::Output> + Send + 'a>> {
     let budget = goat2_phone::InputBudget {
         deadline: ctx.deadline,
         min_remaining,
     };
-    Box::pin(goat2_phone::scope_input_budget(budget, fut))
+    on_heap(|| goat2_phone::scope_input_budget(budget, call()))
+}
+
+/// Makes the future of a call on the heap. Made in the caller, debug builds keep room for it in the caller's stack frame
+/// while it runs, once for every call the caller could make, and a worker thread has 2 MiB.
+pub(super) fn on_heap<'a, F: std::future::Future + Send + 'a>(
+    call: impl FnOnce() -> F,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = F::Output> + Send + 'a>> {
+    Box::pin(call())
 }
 
 /// Whether the call, or the batch step that ended it, was refused as `tainted_session`.

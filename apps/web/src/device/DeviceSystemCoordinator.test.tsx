@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Goat2DesktopBridge } from "../desktop/useDesktopBridges.ts";
 import { DeviceSystemCoordinator } from "./DeviceSystemCoordinator.tsx";
+
+beforeAll(() => DeviceSystemCoordinator.preload());
 
 const deviceMocks = vi.hoisted(() => ({
   state: { hostStatus: "disabled", hosts: [] as Array<{ id: string; kind: string }>, devices: [] as Array<{ hostId: string; id: string; physical: boolean }>, sessions: [] as Array<{ hostId: string; deviceId: string }> },

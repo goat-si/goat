@@ -27,9 +27,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -46,7 +44,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -59,6 +56,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.R
 import si.goat.mobile.core.transport.FleetStatus
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.designsystem.components.GoatWorkspaceSearchField
 import si.goat.mobile.designsystem.components.fleet.FleetSwitcherSheet
 import si.goat.mobile.designsystem.components.goatFloatingSurface
@@ -114,17 +112,17 @@ internal fun ConnectAppsScreen(controller: ConnectAppsController, onClose: () ->
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
         when {
             setup != null -> {
-                ConnectAppsTopBar(setup.name, back = true, onBack = { controller.back() })
+                GoatSheetHeader(setup.name, onClose = controller::back, closeIsBack = true, closeContentDescription = stringResource(R.string.connect_apps_back))
                 ConnectAppsNoticeLine(state.notice)
                 OwnClientSetup(setup, state.machine?.label.orEmpty(), state.busyAppId != null, controller, Modifier.weight(1f))
             }
             open != null -> {
-                ConnectAppsTopBar(open.name, back = true, onBack = { controller.back() })
+                GoatSheetHeader(open.name, onClose = controller::back, closeIsBack = true, closeContentDescription = stringResource(R.string.connect_apps_back))
                 ConnectAppsNoticeLine(state.notice)
                 ConnectAppPage(open, state, controller, onOpenSettings, Modifier.weight(1f))
             }
             else -> {
-                ConnectAppsTopBar(stringResource(R.string.connect_apps_title), back = false, onBack = onClose) {
+                GoatSheetHeader(stringResource(R.string.connect_apps_title), onClose = onClose, closeContentDescription = stringResource(R.string.connect_apps_close)) {
                     if (state.phase == ConnectAppsPhase.READY) ConnectedCount(state.view.connectedCount, state.filter.connectedOnly) { controller.setConnectedOnly(!state.filter.connectedOnly) }
                 }
                 ConnectAppsNarrowing(state, onPickComputer = { pickingComputer = true }, onTopic = controller::setTopic)
@@ -167,29 +165,6 @@ internal fun ConnectAppsScreen(controller: ConnectAppsController, onClose: () ->
 }
 
 private val SearchBarClearance = 64.dp
-
-@Composable
-private fun ConnectAppsTopBar(title: String, back: Boolean, onBack: () -> Unit, trailing: @Composable () -> Unit = {}) {
-    val colors = GoatTheme.colors
-    val label = stringResource(if (back) R.string.connect_apps_back else R.string.connect_apps_close)
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = GoatLayout.HeaderHeight).padding(start = 4.dp, end = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Box(
-            Modifier.size(GoatLayout.MinTouchTarget).clip(CircleShape).semantics { contentDescription = label }.clickable(role = Role.Button, onClick = onBack),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(if (back) Icons.AutoMirrored.Rounded.ArrowBack else Icons.Rounded.Close, null, Modifier.size(22.dp), tint = colors.foreground)
-        }
-        Text(
-            title, Modifier.weight(1f).semantics { heading() }, style = GoatType.HeaderTitle, color = colors.foreground,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
-        trailing()
-    }
-}
 
 /** How many apps work, and the way to see only those. */
 @Composable

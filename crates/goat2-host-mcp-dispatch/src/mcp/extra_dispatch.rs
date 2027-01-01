@@ -30,7 +30,7 @@ use crate::api::{
 use crate::core::Host;
 use crate::cua::approvals::{AppAnswer, is_excluded};
 use crate::cua::desk::{
-    always_allowed_apps_in, answer_of, person_started_in, request_id as cua_app_request_id,
+    always_allowed_apps_in, answer_of, request_id as cua_app_request_id,
     revoke_request_base as cua_revoke_request_base,
 };
 use crate::cua::engine::ApprovalDesk;

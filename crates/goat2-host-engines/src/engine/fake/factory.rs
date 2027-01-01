@@ -462,6 +462,9 @@ impl EngineFactory for FakeEngine {
                 spec.engine.cwd.clone(),
                 spec.resume.as_ref().map(|r| r.id.clone()),
             ));
+            if let Some(url) = (spec.skills.runtime_env).get(goat2_engine_api::HOST_MCP_URL_ENV) {
+                (shared.host_mcp_urls).insert(spec.thread_id.clone(), url.clone());
+            }
             shared.calls.push(FakeCall::Start {
                 thread_id: spec.thread_id.clone(),
                 resume: spec.resume.as_ref().map(|r| r.id.clone()),

@@ -52,6 +52,8 @@ use crate::screen::relay::TabSend;
 pub(super) mod family;
 #[path = "chrome_handoff.rs"]
 mod handoff;
+#[path = "chrome_live.rs"]
+mod live;
 
 const MAX_TABS_PER_THREAD: usize = 8;
 const MAX_TABS_TOTAL: usize = 32;
@@ -79,6 +81,7 @@ pub struct ChromeExtensionEngine {
     runtimes: AsyncMutex<HashMap<String, Arc<ProfileRuntime>>>,
     /// Maps minted `tab_id` -> `profile_key` so subsequent ops route directly to the right profile.
     tab_profiles: StdMutex<HashMap<String, String>>,
+    live: live::LiveTabs,
 }
 
 impl std::fmt::Debug for ChromeExtensionEngine {
@@ -108,6 +111,7 @@ impl ChromeExtensionEngine {
             })),
             runtimes: AsyncMutex::new(HashMap::new()),
             tab_profiles: StdMutex::new(HashMap::new()),
+            live: live::LiveTabs::default(),
         }
     }
 
@@ -181,6 +185,7 @@ impl ChromeExtensionEngine {
             port,
             event_bridge,
         });
+        self.live.connected(&profile_key, &runtime.browser);
         guard.insert(profile_key, runtime.clone());
         drop(guard);
         let blocked_hosts = self
@@ -325,17 +330,20 @@ impl ChromeExtensionEngine {
                     .ok()
                     .map(|u| u.origin().ascii_serialization())
                     .unwrap_or_default();
-                json!({
+                let mut tab = json!({
                     "tabId": format_tab_id(&info.profile_key, t.external_tab_id),
                     "externalTabId": t.external_tab_id,
                     "origin": origin,
                     "isActive": t.active,
                     "pinned": t.pinned,
-                    "windowMinimized": t.window_minimized,
                     "agentOwned": t.agent_owned,
                     "engine": "chrome",
                     "profile": info.profile_label,
-                })
+                });
+                if let Some(minimized) = t.window_minimized {
+                    tab["windowMinimized"] = json!(minimized);
+                }
+                tab
             })
             .collect();
         let value = ScreenRelayValue::new(json!({ "tabs": items }));
@@ -597,10 +605,17 @@ impl ExternalTabEngine for ChromeExtensionEngine {
                 .await
             }
             _ => {
-                let Some(tab_ref) = request_tab_owned(&request) else {
+                // Selecting finds the tab again among those the profile's port tracks for this thread. It never
+                // activates the tab or its window.
+                let named = match &request {
+                    ScreenTabRequest::SelectTab { tab_id, .. } => tab_id.clone(),
+                    _ => request_tab_owned(&request).map(|tab| tab.tab_id),
+                };
+                let Some(tab_id) = named.map(|id| id.as_str().to_owned()) else {
                     return refused_reason(ScreenTabRefusalReason::UnsupportedOp);
                 };
-                let tab_id = tab_ref.tab_id.as_str().to_owned();
+                let selects_by_url =
+                    matches!(request, ScreenTabRequest::SelectTab { url: Some(_), .. });
                 let is_close = matches!(request, ScreenTabRequest::Close { .. });
                 let effecting = is_effecting_request(&request);
                 let Some(runtime) = self.runtime_for_tab(&tab_id).await else {
@@ -632,6 +647,24 @@ impl ExternalTabEngine for ChromeExtensionEngine {
                     && let Ok(mut guard) = self.tab_profiles.lock()
                 {
                     guard.remove(&tab_id);
+                }
+                // The port says "closed" for a tab at another address too, which would make the router forget
+                // a tab that is still open.
+                let is_closed = matches!(
+                    sent,
+                    TabSend::Answered(ScreenTabOutcome::Refused {
+                        reason: ScreenTabRefusalReason::TabClosed,
+                        ..
+                    })
+                );
+                if selects_by_url
+                    && is_closed
+                    && runtime
+                        .browser
+                        .with_tab(&tab_id, |t| t.thread_key == thread_key.as_str())
+                        .unwrap_or_default()
+                {
+                    return refused_reason(ScreenTabRefusalReason::StaleTabMention);
                 }
                 sent
             }
@@ -675,6 +708,7 @@ impl ExternalTabEngine for ChromeExtensionEngine {
     }
 
     async fn notify_turn_ended(&self, thread_key: &ScreenRelayThreadKey) {
+        self.live.turn_ended(thread_key.as_str());
         let runtimes: Vec<Arc<ProfileRuntime>> = {
             let guard = self.runtimes.lock().await;
             guard.values().cloned().collect()

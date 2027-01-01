@@ -600,9 +600,6 @@ fn executable_basename(lower: &str) -> &str {
 
 fn excluded(app: &ListedApp, id: &str, host: &HashSet<String>, protected: bool) -> bool {
     let lower = id.trim().to_lowercase();
-    if crate::cua::desktop::webapp_shim::is_shim(&lower) {
-        return true;
-    }
     let basename = executable_basename(&lower);
     if host.contains(&app_key(id))
         || GOAT_EXCLUDED_BUNDLE_IDS.contains(&lower.as_str())

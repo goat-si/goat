@@ -340,7 +340,6 @@
     <string name="b26_terminal_close_exited_body">O histórico deles é apagado.</string>
     <string name="b26_terminal_close_exited_body_machines">O histórico deles em %1$s é apagado.</string>
     <string name="b26_terminal_close_not_allowed">Este telefone só pode ver os terminais de %1$s. Permita lá o controle de terminais para fechá-los.</string>
-    <string name="b26_terminal_close_not_allowed_here">Este telefone só pode ver os terminais deste computador. Permita lá o controle de terminais para fechá-los.</string>
     <string name="b26_terminal_close_failed">Não foi possível fechar %1$s. %2$s</string>
     <string name="b26_terminal_close_some_failed">Terminais que não puderam ser fechados: %1$d</string>
     <string name="b26_terminal_link_refused">O GOAT não abre links de pareamento ou de aprovação a partir de um terminal.</string>

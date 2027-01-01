@@ -5,6 +5,7 @@
 //! refused before anything is sent. Only a refusal says nothing was sent; a request the desktop
 //! did not answer may have landed and is never replayed.
 use super::app_port::AppImage;
+use super::lanes::TabLane;
 use super::relay::{TabPort, TabSend};
 use crate::cursor::{
     CallKey, CursorHideReason, ScreenCursorPhases, ScreenTargetKind, ScreenTargetRef,
@@ -30,6 +31,7 @@ mod annotate;
 mod args;
 pub mod auth_diagnostics;
 mod auth_wall;
+pub(crate) use auth_wall::dialog_page_refusal;
 mod batch;
 pub(crate) use batch::preflight_batch_budget_info;
 mod binding;
@@ -57,6 +59,7 @@ mod shot_map;
 mod site_note_call;
 mod types;
 use self::args::*;
+pub(in crate::screen) use self::binding::named_tab;
 #[cfg(test)]
 pub(super) use self::binding::seed_tab_for_child_test;
 use self::binding::*;

@@ -490,11 +490,10 @@ private fun ThreadHeaderIcon.rnPillSortOrder(): Int = when (this) {
 fun orderThreadHeaderPillActions(actions: List<ThreadHeaderAction>): List<ThreadHeaderAction> =
     actions.sortedBy { it.icon.rnPillSortOrder() }
 
-/**
- * Splits direct actions for the unified trailing pill so phone widths (e.g. 411dp) display
- * `[actions, terminal, folder, branch]` together inside one capsule while narrow widths or
- * enlarged font scales overflow cleanly into the `...` menu.
- */
+/** A header shows at most two trailing controls, the `...` menu included (MOB-CRAFT-07). */
+private const val HEADER_MAX_TRAILING = 2
+
+/** Splits the actions of the trailing pill. What does not fit the budget or the width goes into the `...` menu. */
 fun splitThreadHeaderPillActions(
     actions: List<ThreadHeaderAction>,
     widthDp: Float,
@@ -520,7 +519,7 @@ fun splitThreadHeaderPillActions(
         0f
     }
     val availableForPill = max(0f, widthDp - leadingWidth - rowChromePadding - minTitleWidth - pillHorizontalChrome - labeledFinishExtraDp)
-    val maxSlots = max(0, floor(availableForPill / pillSlotWidthDp).toInt())
+    val maxSlots = floor(availableForPill / pillSlotWidthDp).toInt().coerceIn(0, HEADER_MAX_TRAILING)
 
     val directCount = when {
         inline.isEmpty() -> 0

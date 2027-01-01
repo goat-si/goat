@@ -59,6 +59,9 @@ function bareBrowserApi(id: string, manifest: Record<string, unknown> = {}): Chr
         incognito: false,
       }),
       query: async () => [],
+      update: async (id, { active }) => ({ id, windowId: 1, active, pinned: false, incognito: false }),
+      onCreated: { addListener: vi.fn(), removeListener: vi.fn() },
+      onActivated: { addListener: vi.fn(), removeListener: vi.fn() },
       create: async () => ({
         id: 1,
         windowId: 1,
@@ -73,6 +76,8 @@ function bareBrowserApi(id: string, manifest: Record<string, unknown> = {}): Chr
       onRemoved: { addListener: vi.fn(), removeListener: vi.fn() },
     },
     windows: {
+      onFocusChanged: { addListener: vi.fn(), removeListener: vi.fn() },
+      getLastFocused: async () => ({ id: 1, focused: true, incognito: false }),
       get: async () => ({ id: 1, focused: true, incognito: false, state: "normal" }),
     },
     storage: {
@@ -270,6 +275,28 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
     await expect(send(part)).rejects.toMatchObject({ code: "unsupported_op", nothingSent: true });
     for (const wrong of [{ seq: 132 }, { seq: -1 }, { total: 133 }, { chunkBase64: "A".repeat(360_001) }, { fileName: 1 }]) {
       await expect(send({ ...part, ...wrong })).rejects.toMatchObject({ code: "invalid_params" });
+    }
+  });
+
+  it("sends the host the window state of a tracked tab when the browser says a window changed", async () => {
+    const api = bareBrowserApi("b".repeat(32));
+    const events = [vi.fn(), vi.fn()] as const;
+    const [onBoundsChanged, onFocusChanged] = events.map((addListener) => ({ addListener, removeListener: vi.fn() }));
+    let state: chrome.windows.WindowState = "minimized";
+    const controller = new BridgeController({
+      ...api,
+      windows: { get: async () => ({ id: 1, focused: false, incognito: false, state }), onBoundsChanged, onFocusChanged },
+    } as unknown as ChromeGlobalApi);
+    // The first frame is lost, so the same state is sent again.
+    const sendFrame = vi.spyOn(controller.nativePort, "sendFrame").mockReturnValueOnce(false).mockReturnValue(true);
+    await controller.start();
+    await controller.tabLifecycle.claimUserTab({ threadKey: "thread-a", externalTabId: 1 });
+    const [bounds, focus] = events.map((addListener) => addListener.mock.calls[0]?.[0] as () => void);
+    for (const [at, [change, next]] of ([[bounds, "minimized"], [focus, "minimized"], [bounds, "normal"]] as const).entries()) {
+      state = next;
+      change?.();
+      await vi.waitFor(() => expect(sendFrame).toHaveBeenCalledTimes(at + 1));
+      expect(sendFrame).toHaveBeenLastCalledWith(expect.objectContaining({ t: "tab.updated", tabId: 1, minimized: next === "minimized" }));
     }
   });
 

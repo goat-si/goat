@@ -116,11 +116,11 @@ final class PairingLinkPass12Tests: XCTestCase {
     }
 
     /// P12O2-05, RN `usePairingLifecycleGuards.ts:297-306`: leaving any pairing route mid-attempt asks "Cancel
-    /// pairing?". The sheet cannot be swiped away then, so it gets a close control that asks the same.
+    /// pairing?". The sheet always has its close control.
     func testTheSheetHasALeaveControlWhilePairing() {
         XCTAssertEqual(AddEnvironmentView.leaveControl(presentation: .card, penPairingActive: true), .back)
         XCTAssertEqual(AddEnvironmentView.leaveControl(presentation: .formSheet, penPairingActive: true), .close)
         XCTAssertNil(AddEnvironmentView.leaveControl(presentation: .card, penPairingActive: false))
-        XCTAssertNil(AddEnvironmentView.leaveControl(presentation: .formSheet, penPairingActive: false))
+        XCTAssertEqual(AddEnvironmentView.leaveControl(presentation: .formSheet, penPairingActive: false), .close)
     }
 }

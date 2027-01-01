@@ -1634,6 +1634,10 @@ jobs:
             pnpm --filter @goat2/web build --base=./
           fi
           pnpm --filter @goat2/desktop build
+          # The browser extension for the desktop bundle and the release page. An older commit cannot package it.
+          if [ -f apps/chrome-extension/scripts/package-cws.mjs ]; then
+            pnpm --filter @goat2/chrome-extension package:cws
+          fi
           # Hoisted (link-free) on every platform: the server core archive ships these trees and
           # install-goat2-server.sh refuses links.
           if [[ "$PLATFORM" != windows || "$ARCH" != arm64 ]]; then
@@ -1985,6 +1989,16 @@ jobs:
           path: ${{ runner.temp }}/goat2-web-dist-*.tar.gz
           retention-days: 3
           if-no-files-found: error
+
+      # Only an older commit has none. assemble refuses a newer release without it.
+      - name: Upload the browser extension
+        if: matrix.key == 'linux-x64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-extension
+          path: apps/chrome-extension/dist-cws/goat-browser-bridge.zip
+          retention-days: 3
+          if-no-files-found: warn
 
   # With SignPath on (prepare's windows_route), the Windows legs are built and signed by goat2-windows-release.yml in a
   # workflow run of their own: SignPath Foundation signs only when every job of the run that submits the request ran on
@@ -2523,6 +2537,14 @@ jobs:
           archive="channel-safe-web-dist/$WEB_DIST_ASSET"
           [ -f "$archive" ] || { echo "::error::channel-safe web dist artifact $WEB_DIST_ASSET is missing"; exit 1; }
           cp "$archive" release/
+
+      # A pattern matches nothing without failing when an older commit has no extension.
+      - name: Download the browser extension
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: browser-extension
+          merge-multiple: true
+          path: release
 
       # Verified files of the newest earlier releases of this channel, to build delta patches from
       # (scripts/release/release-deltas.ts). This step has no signing key. The repository variable DELTA_PRIOR_RELEASES sets

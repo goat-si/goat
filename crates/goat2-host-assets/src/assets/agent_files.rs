@@ -23,6 +23,7 @@ use std::path::{Component, Path, PathBuf, Prefix, PrefixComponent};
 use goat2_contracts::ChatAttachmentTypeKnown;
 use goat2_contracts::attachment_upload::{AttachmentImageMimeType, AttachmentUploadRequest};
 use goat2_contracts::limits::{ATTACHMENT_FILE_MAX_BYTES, ATTACHMENT_IMAGE_MAX_BYTES};
+use goat2_engine_api::goat_turn::GoatTurnScan;
 use goat2_host_kit::data_folders::FolderRefusal;
 use goat2_host_kit::fenced_files::{FenceRule, FencedFiles, FencedFolder, VAULT_FENCE_REASON};
 use sha2::{Digest, Sha256};
@@ -151,6 +152,8 @@ pub enum AdmitError {
     },
     /// The file could not be read, or changed while it was read.
     Unreadable,
+    /// The file holds the id of a GOAT turn.
+    TurnId,
     /// The sender runs behind the Vault fence, which hides the file.
     Fence(FenceRule),
 }
@@ -169,6 +172,7 @@ impl AdmitError {
             Self::Empty => "empty_file",
             Self::TooLarge { .. } => "payload_too_large",
             Self::Unreadable => "attachment_unreadable",
+            Self::TurnId => "attachment_holds_goat_turn",
             Self::Fence(_) => VAULT_FENCE_REASON,
         }
     }
@@ -199,6 +203,9 @@ impl AdmitError {
             }
             Self::Unreadable => {
                 format!("'{name}' could not be read (or changed while it was read)")
+            }
+            Self::TurnId => {
+                format!("'{name}' holds a goatTurn value and is not sent; remove the value first")
             }
             Self::Fence(rule) => format!("'{name}' is not sent: {rule}"),
         }
@@ -663,6 +670,7 @@ pub fn admit(raw: &str, roots: &Roots, max_bytes: Option<u64>) -> Result<Admitte
     file.seek(SeekFrom::Start(0))
         .map_err(|_| AdmitError::Unreadable)?;
     let mut hasher = Sha256::new();
+    let mut turn_ids = GoatTurnScan::default();
     let mut buf = vec![0u8; 256 * 1024];
     let mut total = 0u64;
     loop {
@@ -675,9 +683,13 @@ pub fn admit(raw: &str, roots: &Roots, max_bytes: Option<u64>) -> Result<Admitte
             return Err(AdmitError::Unreadable);
         }
         hasher.update(&buf[..n]);
+        turn_ids.read(&buf[..n]);
     }
     if total != size {
         return Err(AdmitError::Unreadable);
+    }
+    if turn_ids.found() {
+        return Err(AdmitError::TurnId);
     }
     file.seek(SeekFrom::Start(0))
         .map_err(|_| AdmitError::Unreadable)?;
