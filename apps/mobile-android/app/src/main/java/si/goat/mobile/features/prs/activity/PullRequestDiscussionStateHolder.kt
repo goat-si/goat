@@ -182,9 +182,9 @@ class PullRequestDiscussionStateHolder(
         val thread = state.thread ?: return
         if (!state.permissions.canReply || reply.text.isBlank() || reply.isSending) return
         runOperation {
-            lateinit var result: CoreValueResult<*>
-            reply.send { text -> coreClient.replyToPullRequestThread(target.ref, thread.id, text).also { result = it } is CoreValueResult.Success }
-            if (result is CoreValueResult.Success) {
+            var result: CoreValueResult<*> = CoreValueResult.Success(Unit)
+            val isPosted = reply.send { text -> coreClient.replyToPullRequestThread(target.ref, thread.id, text).also { result = it } is CoreValueResult.Success }
+            if (isPosted) {
                 _uiState.update { it.copy(notice = "Reply posted.") }
                 PullRequestRefreshSignals.changed(target)
                 refreshActivityInternal()

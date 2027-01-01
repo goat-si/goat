@@ -193,6 +193,7 @@ class PullRequestActivityStateHoldersTest {
         val sending = launch { box.send { awaitCancellation() } }
         runCurrent()
         with(UnsentText.saver("box")) { assertEquals("", scope.save(box)) }
+        assertFalse("one send at a time", box.send { error("sent twice") })
         sending.cancel()
         runCurrent()
         assertEquals("nobody knows whether it arrived", "", box.text)

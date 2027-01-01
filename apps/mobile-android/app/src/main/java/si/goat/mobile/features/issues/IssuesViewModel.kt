@@ -259,19 +259,23 @@ class IssuesViewModel(
         if (comment.text.isBlank() || comment.isSending || _uiState.value.isSubmittingWrite) return
         _uiState.update { it.copy(isSubmittingWrite = true, bannerMessage = null) }
         activeScope.launch {
-            val isPosted = comment.send { text ->
-                val account = when (val capabilities = ensureCapabilities(detail.ref)) {
-                    is CoreValueResult.Failure -> capabilities
-                    is CoreValueResult.Success -> capabilities.value.accountId.takeIf { it.isNotBlank() }?.let { CoreValueResult.Success(it) }
-                        ?: CoreValueResult.Failure(IssuesStrings.writeAccountUnavailable())
+            val isPosted = try {
+                comment.send { text ->
+                    val account = when (val capabilities = ensureCapabilities(detail.ref)) {
+                        is CoreValueResult.Failure -> capabilities
+                        is CoreValueResult.Success -> capabilities.value.accountId.takeIf { it.isNotBlank() }?.let { CoreValueResult.Success(it) }
+                            ?: CoreValueResult.Failure(IssuesStrings.writeAccountUnavailable())
+                    }
+                    val result = when (account) {
+                        is CoreValueResult.Failure -> account
+                        is CoreValueResult.Success ->
+                            hostCalls.writeIssue(environmentId, cwd, detail.ref, IssueWriteInput.Comment(text.trim()), account.value, threadId)
+                    }
+                    _uiState.update { it.copy(bannerMessage = (result as? CoreValueResult.Failure)?.message) }
+                    result is CoreValueResult.Success
                 }
-                val result = when (account) {
-                    is CoreValueResult.Failure -> account
-                    is CoreValueResult.Success ->
-                        hostCalls.writeIssue(environmentId, cwd, detail.ref, IssueWriteInput.Comment(text.trim()), account.value, threadId)
-                }
-                _uiState.update { it.copy(isSubmittingWrite = false, bannerMessage = (result as? CoreValueResult.Failure)?.message) }
-                result is CoreValueResult.Success
+            } finally {
+                _uiState.update { it.copy(isSubmittingWrite = false) }
             }
             if (isPosted) {
                 IssuesRefreshSignals.bump()

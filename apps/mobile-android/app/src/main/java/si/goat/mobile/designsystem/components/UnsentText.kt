@@ -20,8 +20,12 @@ internal class UnsentText private constructor(text: String) {
     var isSending by mutableStateOf(false)
         private set
 
-    /** [post] says whether the words arrived. They stay when they did not. Nobody knows when it was cancelled, so then they go. */
+    /**
+     * [post] says whether the words arrived. They stay when they did not. Nobody knows when it was cancelled, so then they go.
+     * False without a call while another page sends.
+     */
     suspend fun send(post: suspend (String) -> Boolean): Boolean {
+        if (isSending) return false
         isSending = true
         try {
             val isPosted = post(text)
