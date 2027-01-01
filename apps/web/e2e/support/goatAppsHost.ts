@@ -9,7 +9,7 @@ import { createServer, type Server } from "node:http";
 import { createRequire } from "node:module";
 import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import { homedir } from "node:os";
-import { dirname, extname, join, normalize, resolve, sep } from "node:path";
+import { basename, dirname, extname, join, normalize, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { _electron, expect, type ElectronApplication } from "@playwright/test";
 import { HostSocket } from "../../../../scripts/lib/mobile-e2e/host-client.ts";
@@ -17,6 +17,7 @@ import { assertIsolatedDataDir, hostEnv, replayProviderInstance, scratchProvider
 
 const root = resolve(import.meta.dirname, "../../../..");
 const hostBin = process.env.GOAT2_REAL_HOST_BIN ?? join(root, "target/debug/goat2-host");
+const ENDS = [basename(hostBin), "goat2-dev-pen-rust", "goat2-pen-rust"];
 const scratch = join(homedir(), ".cache/goat2/scratch");
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".json": "application/json",
@@ -72,18 +73,26 @@ export class AppsRig {
   private readonly endStarted = () => {
     this.noteStarted();
     // A number can belong to another program by now.
-    for (const pid of this.started) if (programOf(pid).startsWith(dirname(hostBin) + sep)) try { process.kill(pid, "SIGKILL"); } catch { /* it ended by itself */ }
+    for (const pid of this.started) {
+      const program = programOf(pid);
+      if (dirname(program) === dirname(hostBin) && ENDS.includes(basename(program))) try { process.kill(pid, "SIGKILL"); } catch { /* it ended by itself */ }
+    }
     this.started.clear();
   };
+  /** Names the worker that uses this folder. Two at once would each end the host of the other. */
+  private readonly owner: string;
+  private ownerPid() { return existsSync(this.owner) ? Number(readFileSync(this.owner, "utf8")) : 0; }
 
   constructor(name: string) {
     this.dir = join(scratch, "goat-apps-e2e", name);
     this.dataDir = assertIsolatedDataDir(join(this.dir, ".goat2-dev"), { home: homedir(), scratchRoots: [scratch] });
     this.log = join(this.dir, "host.log");
+    this.owner = this.dir + ".worker";
     atExit.push(this.endStarted);
   }
 
   private noteStarted() {
+    if (this.ownerPid() !== process.pid) return;
     for (const file of ["host.json", "pen/daemon.json"]) {
       const path = join(this.dataDir, file);
       // A host that was killed while it wrote can leave half a record.
@@ -94,6 +103,10 @@ export class AppsRig {
 
   /** An empty data folder with the agent of this suite. */
   async prepare() {
+    const other = this.ownerPid();
+    if (other > 0 && other !== process.pid && basename(programOf(other)) === "node") throw new Error("Another run uses " + this.dir + ". Its worker is process " + other + ".");
+    mkdirSync(dirname(this.owner), { recursive: true });
+    writeFileSync(this.owner, String(process.pid));
     // A run that was killed with its worker could end nothing.
     this.endStarted();
     rmSync(this.dir, { recursive: true, force: true });
@@ -189,6 +202,7 @@ export class AppsRig {
       await this.stopHost();
     } finally {
       this.endStarted();
+      rmSync(this.owner, { force: true });
       this.web?.closeAllConnections();
       await new Promise<void>(done => this.web ? this.web.close(() => done()) : done());
     }
