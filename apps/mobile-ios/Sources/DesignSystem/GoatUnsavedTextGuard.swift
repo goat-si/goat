@@ -4,20 +4,31 @@ extension String {
     var isBlank: Bool { allSatisfy(\.isWhitespace) }
 }
 
-/// Words typed into a comment box and not sent. Back or a link can close the page, so they wait here for its next visit, until the app
-/// ends. Sending takes them out, and only a failed send gives them back, so a posted comment is never offered again.
+/// The comment box of one issue or discussion. Every page that shows it has this same box, so its words outlive Back and a link, until
+/// the app ends, and a comment that one page posted is gone from all of them.
 @MainActor
-enum UnsentText {
-    private static var texts: [String: String] = [:]
+@Observable
+final class UnsentText {
+    var text = ""
+    /// The box is locked meanwhile, on every page.
+    private(set) var isSending = false
 
-    static subscript(key: String) -> String {
-        get { texts[key] ?? "" }
-        set { texts[key] = newValue.isBlank ? nil : newValue }
+    private static var boxes: [String: UnsentText] = [:]
+
+    static func box(_ key: String) -> UnsentText {
+        if let box = boxes[key] { return box }
+        let box = UnsentText()
+        boxes[key] = box
+        return box
     }
 
-    /// The send failed. Words typed on a newer visit stay.
-    static func giveBack(_ text: String, to key: String) {
-        if texts[key] == nil { self[key] = text }
+    /// The words stay when `post` throws.
+    func send<Result>(_ post: @MainActor (String) async throws -> Result) async throws -> Result {
+        isSending = true
+        defer { isSending = false }
+        let result = try await post(text)
+        text = ""
+        return result
     }
 }
 

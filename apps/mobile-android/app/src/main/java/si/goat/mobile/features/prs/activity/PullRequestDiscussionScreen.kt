@@ -1,5 +1,6 @@
 package si.goat.mobile.features.prs.activity
 
+import si.goat.mobile.designsystem.components.UnsentText
 import si.goat.mobile.features.prs.ui.pullRequestTranslator
 import si.goat.mobile.features.prs.data.PullRequestRefreshSignals
 import androidx.compose.foundation.BorderStroke
@@ -128,6 +129,7 @@ internal fun PullRequestDiscussionRoute(
         onBack = { navigator.goBack() },
         onToggleResolved = holder::toggleResolved,
         onLoadMore = holder::loadMoreReplies,
+        reply = holder.reply,
         onReplyBodyChange = holder::updateReplyBody,
         onPostReply = holder::postReply,
         displayedReactions = holder::displayedReactions,
@@ -145,6 +147,7 @@ internal fun PullRequestDiscussionScreenContent(
     onBack: () -> Unit,
     onToggleResolved: () -> Unit,
     onLoadMore: () -> Unit,
+    reply: UnsentText,
     onReplyBodyChange: (String) -> Unit,
     onPostReply: () -> Unit,
     displayedReactions: (String, List<PullRequestReaction>) -> List<PullRequestReaction>,
@@ -332,8 +335,8 @@ internal fun PullRequestDiscussionScreenContent(
 
         if (state.canReply) {
             DiscussionReplyComposer(
-                body = state.replyBody,
-                busy = state.busy,
+                body = reply.text,
+                busy = state.busy || reply.isSending,
                 onBodyChange = onReplyBodyChange,
                 onPost = onPostReply,
             )

@@ -1,26 +1,46 @@
 package si.goat.mobile.designsystem.components
 
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.setValue
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 
 /**
- * Words typed into a comment box and not sent. Back or a link can close the page, so they wait here for its next visit, until the app
- * ends. Sending takes them out, and only a failed send gives them back, so a posted comment is never offered again.
+ * The comment box of one issue or discussion. Every page that shows it has this same box, so its words outlive Back and a link, until
+ * the app ends, and a comment that one page posted is gone from all of them.
  */
-internal object UnsentText {
-    /** A key stays once it was used. Its empty text means that the words were sent or deleted. */
-    private val texts = ConcurrentHashMap<String, String>()
+@Stable
+internal class UnsentText private constructor(text: String) {
+    var text by mutableStateOf(text)
 
-    operator fun get(key: String): String = texts[key].orEmpty()
+    /** The box is locked meanwhile, on every page. */
+    var isSending by mutableStateOf(false)
+        private set
 
-    operator fun set(key: String, text: String) {
-        texts[key] = text
+    /** [post] says whether the words arrived. They stay when they did not. Nobody knows when it was cancelled, so then they go. */
+    suspend fun send(post: suspend (String) -> Boolean): Boolean {
+        isSending = true
+        try {
+            val isPosted = post(text)
+            if (isPosted) text = ""
+            return isPosted
+        } catch (cancelled: CancellationException) {
+            text = ""
+            throw cancelled
+        } finally {
+            isSending = false
+        }
     }
 
-    /** The send failed. Words typed on a newer visit stay. */
-    fun giveBack(key: String, text: String) {
-        texts.merge(key, text) { newer, older -> newer.ifBlank { older } }
-    }
+    companion object {
+        private val boxes = ConcurrentHashMap<String, UnsentText>()
 
-    /** What to show when Android restores a page with [saved] words. They only count after the app was ended, when nothing is known here. */
-    fun restore(key: String, saved: String): String = texts.putIfAbsent(key, saved) ?: saved
+        /** [saved] only counts for a box this process has not shown yet, which is after the system ended the app. */
+        fun box(key: String, saved: String = ""): UnsentText = boxes.getOrPut(key) { UnsentText(saved) }
+
+        fun saver(key: String) = Saver<UnsentText, String>(save = { if (it.isSending) "" else it.text }, restore = { box(key, it) })
+    }
 }

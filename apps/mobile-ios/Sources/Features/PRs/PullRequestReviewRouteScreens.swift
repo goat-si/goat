@@ -531,7 +531,7 @@ public struct PullRequestDiscussionRouteScreenView: View {
 
     @State private var detail: PullRequestDetailRecord?; @State private var threadRecord: PullRequestActivityThread?
     @State private var extraComments: [ReviewThreadComment] = []; @State private var extraMeta: [String: PullRequestThreadCommentMeta] = [:]
-    @State private var nextCursor: String?; @State private var replyBody = ""
+    @State private var nextCursor: String?
     @State private var isLoading = false; @State private var isBusy = false
     @State private var errorMessage: String?; @State private var noticeMessage: String?
     @State private var completions = PullRequestCompletionState()
@@ -584,24 +584,22 @@ public struct PullRequestDiscussionRouteScreenView: View {
             }
         }
         .task { await loadDiscussion() }
-        .onAppear { if replyBody.isEmpty { replyBody = UnsentText[replyKey] } }
-        .onChange(of: replyBody) { _, next in if !isBusy { UnsentText[replyKey] = next } }
         .onChange(of: coordinator.refreshNonce(for: params.target)) { _, _ in Task { await loadDiscussion() } }
     }
 
-    private var replyKey: String { "pull-request:\(params.target.storageKey):\(params.discussionId)" }
+    private var reply: UnsentText { .box("pull-request:\(params.target.storageKey):\(params.discussionId)") }
 
     private var replyBar: some View {
         VStack(alignment: .leading, spacing: 8) {
-            PRCompletionTray(state: completions) { replyBody = completions.apply($0, to: replyBody) }.disabled(isBusy)
+            PRCompletionTray(state: completions) { reply.text = completions.apply($0, to: reply.text) }.disabled(isBusy || reply.isSending)
             HStack(alignment: .bottom, spacing: 8) {
-                TextField(ReviewDiscussionRules.replyPlaceholder, text: $replyBody, axis: .vertical)
+                TextField(ReviewDiscussionRules.replyPlaceholder, text: Binding(get: { reply.text }, set: { reply.text = $0 }), axis: .vertical)
                     .lineLimit(1...5).font(GoatTokens.Typography.body).foregroundStyle(palette.foreground.color)
-                    .textFieldStyle(.plain).disabled(isBusy)
+                    .textFieldStyle(.plain).disabled(isBusy || reply.isSending)
                     .padding(.horizontal, 12).padding(.vertical, 10).frame(minHeight: GoatTokens.Layout.minTouchTarget)
                     .background(palette.groupedCard.color).clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
-                    .onChange(of: replyBody) { _, next in completions.update(text: next, target: params.target, capabilities: detail?.capabilities, client: coordinator.client) }
-                GoatPrimaryButton(ReviewDiscussionRules.replyTitle(isBusy: isBusy), isDisabled: isBusy || replyBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                    .onChange(of: reply.text) { _, next in completions.update(text: next, target: params.target, capabilities: detail?.capabilities, client: coordinator.client) }
+                GoatPrimaryButton(ReviewDiscussionRules.replyTitle(isBusy: isBusy), isDisabled: isBusy || reply.isSending || reply.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
                     Task { await postReply() }
                 }
             }
@@ -635,15 +633,13 @@ public struct PullRequestDiscussionRouteScreenView: View {
 
     private func postReply() async {
         guard !isBusy, let thread = threadRecord?.thread else { return }
-        let submitted = replyBody; guard !submitted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard !reply.isSending, !reply.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         isBusy = true; errorMessage = nil; noticeMessage = nil; defer { isBusy = false }
-        UnsentText[replyKey] = ""
         do {
-            extraComments.append(try await coordinator.client.replyToPullRequestThread(target: params.target, threadID: thread.id, body: submitted))
-            if replyBody == submitted { replyBody = ""; completions.clear() }
+            let posted = try await reply.send { try await coordinator.client.replyToPullRequestThread(target: params.target, threadID: thread.id, body: $0) }
+            extraComments.append(posted); completions.clear()
             noticeMessage = ReviewDiscussionRules.replyPosted; coordinator.bumpRefresh(for: params.target)
         } catch {
-            UnsentText.giveBack(submitted, to: replyKey)
             errorMessage = ReviewAndDecisionsFormatting.actionErrorMessage(error, fallback: ReviewDiscussionRules.actionFailureFallback)
         }
     }

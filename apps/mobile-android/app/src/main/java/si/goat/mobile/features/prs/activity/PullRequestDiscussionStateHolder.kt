@@ -32,7 +32,6 @@ data class PullRequestDiscussionUiState(
     val thread: PullRequestReviewThread? = null,
     val comments: List<PullRequestThreadComment> = emptyList(),
     val nextCursor: String? = null,
-    val replyBody: String = "",
     val busy: Boolean = false,
     val error: String? = null,
     val activityError: String? = null,
@@ -65,8 +64,8 @@ class PullRequestDiscussionStateHolder(
     private val scope: CoroutineScope,
     private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
 ) {
-    private val replyKey = "pull-request:${target.environmentId}:${target.projectId}:${target.host}/${target.repository}#${target.number}:$discussionId"
-    private val _uiState = MutableStateFlow(PullRequestDiscussionUiState(replyBody = UnsentText[replyKey]))
+    internal val reply = UnsentText.box("pull-request:${target.environmentId}:${target.projectId}:${target.host}/${target.repository}#${target.number}:$discussionId")
+    private val _uiState = MutableStateFlow(PullRequestDiscussionUiState())
     val uiState: StateFlow<PullRequestDiscussionUiState> = _uiState.asStateFlow()
 
     private var extraComments: List<PullRequestThreadComment> = emptyList()
@@ -158,8 +157,7 @@ class PullRequestDiscussionStateHolder(
     }
 
     fun updateReplyBody(text: String) {
-        _uiState.update { it.copy(replyBody = text.take(65536)) }
-        UnsentText[replyKey] = _uiState.value.replyBody
+        reply.text = text.take(65536)
     }
 
     fun markExtraEditedIfNeeded(commentId: String) {
@@ -182,22 +180,15 @@ class PullRequestDiscussionStateHolder(
     fun postReply() {
         val state = _uiState.value
         val thread = state.thread ?: return
-        val submitted = state.replyBody
-        if (!state.permissions.canReply || submitted.isBlank()) return
+        if (!state.permissions.canReply || reply.text.isBlank() || reply.isSending) return
         runOperation {
-            UnsentText[replyKey] = ""
-            val result = coreClient.replyToPullRequestThread(target.ref, thread.id, submitted)
+            lateinit var result: CoreValueResult<*>
+            reply.send { text -> coreClient.replyToPullRequestThread(target.ref, thread.id, text).also { result = it } is CoreValueResult.Success }
             if (result is CoreValueResult.Success) {
-                _uiState.update { current ->
-                    current.copy(
-                        replyBody = if (current.replyBody == submitted) "" else current.replyBody,
-                        notice = "Reply posted.",
-                    )
-                }
+                _uiState.update { it.copy(notice = "Reply posted.") }
                 PullRequestRefreshSignals.changed(target)
                 refreshActivityInternal()
             }
-            if (result is CoreValueResult.Failure) UnsentText.giveBack(replyKey, submitted)
             result
         }
     }

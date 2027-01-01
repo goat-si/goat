@@ -296,12 +296,20 @@ final class Build21NotesPrsIssuesTests: XCTestCase {
         }
         XCTAssertEqual(nextVisit(900).draftComment, "On it")
         XCTAssertEqual(nextVisit(902).draftComment, "")
+        let otherPage = nextVisit(900)
         let posted = await detailVM.postComment()
         XCTAssertTrue(posted)
-        XCTAssertEqual(nextVisit(900).draftComment, "")
-        UnsentText.giveBack("Failed", to: "box")
-        UnsentText.giveBack("Older", to: "box")
-        XCTAssertEqual(UnsentText["box"], "Failed", "a failed send does not replace newer words")
+        XCTAssertEqual(otherPage.draftComment, "", "a posted comment is gone from every page")
+        let box = UnsentText.box("box")
+        box.text = "On it"
+        do {
+            try await box.send { _ in
+                XCTAssertTrue(UnsentText.box("box").isSending, "locked on every page")
+                throw CancellationError()
+            }
+        } catch {}
+        XCTAssertEqual(box.text, "On it", "a failed send keeps the words")
+        XCTAssertFalse(box.isSending)
 
         // Updating title while passing a body must strip `body` so truncated content is NEVER destroyed.
         let updated = await detailVM.update(title: "Renamed long issue", body: "Truncated prefix...")

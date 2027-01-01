@@ -57,7 +57,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -374,10 +373,7 @@ internal fun IssueDetailScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val locale = currentIssuesLocale()
     val colors = GoatTheme.colors
-    // Saves what is unsent, which is nothing while the comment is on its way.
-    var commentDraft by rememberSaveable(
-        saver = Saver(save = { UnsentText[commentKey] }, restore = { mutableStateOf(UnsentText.restore(commentKey, it)) }),
-    ) { mutableStateOf(UnsentText[commentKey]) }
+    val comment = rememberSaveable(saver = UnsentText.saver(commentKey)) { UnsentText.box(commentKey) }
     val detail = state.selectedDetail
 
     state.editor?.let { IssueEditSheet(it, state.isSubmittingWrite, locale, viewModel) }
@@ -544,23 +540,16 @@ internal fun IssueDetailScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     OutlinedTextField(
-                        value = commentDraft,
-                        onValueChange = {
-                            commentDraft = it
-                            UnsentText[commentKey] = it
-                        },
-                        enabled = !state.isSubmittingWrite,
+                        value = comment.text,
+                        onValueChange = { comment.text = it },
+                        enabled = !comment.isSending,
                         placeholder = { Text(IssuesStrings.commentPlaceholder(locale)) },
                         modifier = Modifier.weight(1f),
                         maxLines = 4,
                     )
                     Button(
-                        onClick = {
-                            val sent = commentDraft
-                            UnsentText[commentKey] = ""
-                            viewModel.postComment(sent, onFailure = { UnsentText.giveBack(commentKey, sent) }) { commentDraft = "" }
-                        },
-                        enabled = commentDraft.isNotBlank() && !state.isSubmittingWrite && state.capabilities?.comment != false,
+                        onClick = { viewModel.postComment(comment) },
+                        enabled = comment.text.isNotBlank() && !comment.isSending && !state.isSubmittingWrite && state.capabilities?.comment != false,
                     ) {
                         Text(IssuesStrings.postComment(locale))
                     }

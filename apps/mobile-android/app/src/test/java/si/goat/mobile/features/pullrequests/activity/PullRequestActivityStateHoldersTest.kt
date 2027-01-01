@@ -1,5 +1,8 @@
 package si.goat.mobile.features.pullrequests.activity
 
+import androidx.compose.runtime.saveable.SaverScope
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import si.goat.mobile.designsystem.components.UnsentText
 import si.goat.mobile.features.pullrequests.previewClientWithOfflineMachine
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -159,37 +162,41 @@ class PullRequestActivityStateHoldersTest {
         assertEquals("cursor-1", holder.uiState.value.nextCursor)
 
         fun nextVisit(target: PullRequestTarget = target6537) = PullRequestDiscussionStateHolder(target, "thread-6537-1", client, backgroundScope, dispatcher)
-        fun replyOnNextVisit() = nextVisit().uiState.value.replyBody
+        val otherPage = nextVisit()
         holder.updateReplyBody("Looks good now!")
-        assertEquals("Looks good now!", replyOnNextVisit())
-        assertEquals("another project", "", nextVisit(target6537.copy(projectId = "other")).uiState.value.replyBody)
-        onReply = { false }
+        assertEquals("Looks good now!", nextVisit().reply.text)
+        assertEquals("another project", "", nextVisit(target6537.copy(projectId = "other")).reply.text)
+        onReply = { assertTrue("locked on every page", otherPage.reply.isSending); false }
         holder.postReply()
         runCurrent()
-        assertEquals("a failed reply waits", "Looks good now!", replyOnNextVisit())
-        onReply = { assertEquals("a reply on its way is not offered", "", replyOnNextVisit()); true }
+        assertEquals("a failed reply waits", "Looks good now!", nextVisit().reply.text)
+        onReply = { true }
         holder.postReply()
         runCurrent()
-        assertEquals("", holder.uiState.value.replyBody)
-        assertEquals("", replyOnNextVisit())
+        assertEquals("a posted reply is gone from every page", "", otherPage.reply.text)
+        assertFalse(otherPage.reply.isSending)
         assertEquals("Reply posted.", holder.uiState.value.notice)
         assertEquals(3, holder.uiState.value.comments.size)
 
         holder.toggleResolved()
         runCurrent()
         assertTrue(holder.uiState.value.thread?.isResolved == true)
+    }
 
-        for (isPosted in listOf(true, false)) {
-            holder.updateReplyBody("First")
-            onReply = { nextVisit().updateReplyBody("Newer"); isPosted }
-            holder.postReply()
-            runCurrent()
-            assertEquals("Newer", replyOnNextVisit())
-        }
-        holder.updateReplyBody("")
-        UnsentText["sent"] = ""
-        assertEquals("saved before the words were sent", "", UnsentText.restore("sent", "Sent before"))
-        assertEquals("after the app was ended", "Saved", UnsentText.restore("new process", "Saved"))
+    @Test
+    fun aCommentBoxSavesNothingWhileItSendsAndForgetsACancelledSend() = runTest {
+        val scope = SaverScope { true }
+        val box = UnsentText.box("box", saved = "After the app was ended")
+        assertEquals("After the app was ended", box.text)
+        assertEquals("a known box keeps its words", "After the app was ended", UnsentText.saver("box").restore("Older")?.text)
+        with(UnsentText.saver("box")) { assertEquals("After the app was ended", scope.save(box)) }
+        val sending = launch { box.send { awaitCancellation() } }
+        runCurrent()
+        with(UnsentText.saver("box")) { assertEquals("", scope.save(box)) }
+        sending.cancel()
+        runCurrent()
+        assertEquals("nobody knows whether it arrived", "", box.text)
+        assertFalse(box.isSending)
     }
 
     @Test

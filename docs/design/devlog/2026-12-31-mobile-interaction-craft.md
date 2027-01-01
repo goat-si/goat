@@ -319,18 +319,18 @@ Stacked on `34e1b2bd8fa`. Android only.
 - NOT RUN: TalkBack, an Android emulator or device. The key panel of Live Voice was not rendered in Korean.
 ## Comments that were lost on Back (K7), and audit follow-ups
 Stacked on `b65223be92f`. The expanded audit listed this P0 and no pull request had fixed it.
-- **Comment boxes, iOS and Android:** the comment on an issue and the reply in a pull request discussion were gone after Back. They wait now in memory
-  (`UnsentText`) for the next visit of the same issue or discussion, until the app ends. No question is asked. It also covers a link that replaces the
-  page. Sending takes the words out, and only a failed send gives them back, unless newer ones were typed meanwhile. The box is locked while it sends.
-  When the page is left during a send that fails, iOS gives the words back. Android ends the request with the page and cannot know, so it does not.
-- Android also saves the issue comment with the page, as before, so it survives when the system ends the app. What is saved is the unsent text, which is
-  nothing during a send.
-- Review of `89683e8408` by another model, three P1, all fixed: text typed during a send could bring a posted comment back on iOS, a restored Android
-  page could do the same, and the Android reply was not kept apart by project. Two P2 about overlapping visits are fixed too. Declined: the words are
-  not cleared when a computer is removed. Unsent thread messages are not either, and both are the person's own words on their own phone.
+- **Comment boxes, iOS and Android:** the comment on an issue and the reply in a pull request discussion were gone after Back. Each issue and discussion
+  has one box now (`UnsentText`), and every page that shows it uses that box, so the words are there on the next visit, until the app ends. No question
+  is asked. It also covers a link that replaces the page. The box is locked on every page while it sends. A posted comment is gone from all of them, and
+  a failed one stays.
+- Android ends a request with its page. Nobody knows then whether the comment arrived, so the words go. iOS lets the request finish.
+- Android also saves the issue comment with the page, as before, for when the system ends the app. It saves nothing during a send.
+- Two reviews by another model blocked earlier versions (`89683e8408`, `b589fc32065`). Each page had its own copy of the words, so a comment posted
+  from one page could come back on another. One shared box replaced the copies. Declined: the words are not cleared when a computer is removed. Unsent
+  thread messages are not either, and both are the person's own words on their own phone.
 - **Android:** the error in the New folder dialog is translated (design audit P2 on `b65223be92f`).
 - **Android:** the audit's other P2 was in `PhotoAttachmentDraftStrip`. Nothing called it, so it is deleted with its tile and two strings.
-- Three tests cover the comment boxes, on both platforms. They fail when nothing is kept. On iOS the failed send is only tested on `UnsentText`, and the
-  reply box has no test, because its text lives in the view.
+- Tests on both platforms cover two open pages, a failed send and the lock. Android also covers leaving during a send and the saved page. NOT RUN: a
+  simulator, an emulator or a device, rotation, and a Korean syllable in progress when the box locks.
 - Open, P0: an app link that opens over a form still closes it without a question (N2). It changes the navigator of both apps and gets its own
   pull request.
