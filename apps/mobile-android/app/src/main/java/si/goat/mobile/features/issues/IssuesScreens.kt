@@ -573,7 +573,7 @@ internal fun IssueCreateScreen(
     var body by rememberSaveable { mutableStateOf("") }
     LaunchedEffect(viewModel) { viewModel.prepareNewIssue() }
     val hasText = title.isNotBlank() || body.isNotBlank()
-    val discard = rememberDiscardGuard(isDirty = hasText, onClose = onNavigateBack)
+    val discard = rememberDiscardGuard(isDirty = hasText, isBusy = state.isSubmittingWrite, onClose = onNavigateBack)
     BackHandler(enabled = hasText, onBack = discard::close)
     GoatDiscardDialog(discard)
     Column(modifier = Modifier.fillMaxSize().background(GoatTheme.colors.screen).navigationBarsPadding().imePadding()) {

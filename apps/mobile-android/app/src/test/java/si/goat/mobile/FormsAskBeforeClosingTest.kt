@@ -9,6 +9,7 @@ import androidx.activity.OnBackPressedDispatcherOwner
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.lifecycle.ViewModelProvider
@@ -36,6 +37,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
 import si.goat.mobile.designsystem.components.GoatDiscardGuard
+import si.goat.mobile.designsystem.components.rememberGoatFormSheet
 import si.goat.mobile.features.bots.tab.BotsNewBotSheet
 import si.goat.mobile.features.devtools.diff.ReviewAddCommentModalSheet
 import si.goat.mobile.features.devtools.terminal.TerminalComposeSheet
@@ -182,6 +184,31 @@ class FormsAskBeforeClosingTest {
     }
 
     @Test
+    fun aFormThatIsSavingStaysWhenALinkOpens() {
+        val (isDirty, isBusy) = mutableStateOf(true) to mutableStateOf(true)
+        val ui = page { rememberGoatFormSheet(isDirty.value, isBusy.value) { closed += 1 } }
+        fun openAndDiscard() {
+            assertTrue(navigator.open(GoatDeepLink.Tab(WorkspaceTab.INBOX)))
+            repeat(4) { ui.settle() }
+            assertTrue("the link waits: ${ui.texts()}", ui.has(question))
+            ui.click("Discard")
+        }
+        for (dirty in listOf(true, false)) {
+            isDirty.value = dirty
+            repeat(4) { ui.settle() }
+            openAndDiscard()
+            assertEquals("the form stays, dirty $dirty", 0, closed)
+            assertNotEquals("the link is dropped", WorkspaceTab.INBOX, navigator.state.selectedTab)
+        }
+        isDirty.value = true
+        isBusy.value = false
+        repeat(4) { ui.settle() }
+        openAndDiscard()
+        assertEquals(1, closed)
+        assertEquals(WorkspaceTab.INBOX, navigator.state.selectedTab)
+    }
+
+    @Test
     fun aShareWaitsForTheWordsInAForm() {
         val (client, state) = PreviewGoatCoreClient() to GoatNavigationState()
         lateinit var shell: GoatNavigator
@@ -189,7 +216,7 @@ class FormsAskBeforeClosingTest {
             shell = ViewModelProvider(LocalViewModelStoreOwner.current!!)[WorkspaceTabViewModelsHolder::class.java].navigator(state, client, true)
             GoatWorkspaceApp(coreClient = client, isPreviewDemoActive = true, navigation = state)
         }.also { openUi = it }
-        val form = GoatDiscardGuard({ true }, {})
+        val form = GoatDiscardGuard({ true }) {}
         shell.unsavedForms += form
         val share = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "From the browser")
         IncomingShareIntentInbox.ingestIntent(RuntimeEnvironment.getApplication(), share)

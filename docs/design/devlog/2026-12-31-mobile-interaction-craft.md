@@ -356,12 +356,17 @@ On `goat2` at `bccea66027f`. This was the last P0 of the expanded audit.
   without protection. All five forms that can be busy pass `isBusy` now. The other callers always close.
 - Review of `f3aac416bc` approved. One P2 was worse than that and is fixed: on iOS a share that waited for a form was marked as dismissed when the form
   closed, and never opened. The inbox remembers it now, and asks once. Open, as before: with two iPad windows a share can open in both.
+- The design audit of `550b1136e7` found that only iOS kept a busy form. On Android a link closed a form in the middle of a save, or left it while it was
+  sending without changes. `GoatDiscardGuard` knows `isBusy` now: the form stays, and "Discard" drops the link. All Android forms that save or send pass
+  it, and so do five more iOS forms, whose Cancel waits for the save as well. A test covers it and fails without the change.
+- On Android the memory page counted as a form even with no file open, so shared content waited until the person left the page. Fixed.
+- A difference that stays: when a form finishes its save while the question is open, iOS then opens the link. Android drops it. Shared content opens on both.
 - Forms that use neither of the two are not covered.
 - Audit notes on `793a1d1e9ce`: the saved issue comment on Android has its issue as a key, `UnsentText.send` on iOS refuses a second send by itself, and
   the reply button on iOS shows that a reply is being sent from another page.
 - Observed on the iOS simulator, paired to a seeded Dev host, with a thread link over the New bot form: the question appears and the name stays, Keep
   editing drops the link, a link over the photo picker of the form closes the picker and asks, Discard opens the thread once, and an untouched form does
   not ask.
-- Tests: Android 4,572 unit (22 skipped) and 557 Compose, iOS 3,851 XCTest (13 skipped) and 440 Swift Testing, no failures. The four Compose tests that
+- Tests: Android 4,573 unit (22 skipped) and 557 Compose, iOS 3,851 XCTest (13 skipped) and 440 Swift Testing, no failures. The four Compose tests that
   failed before pass since Batch #23.
 - NOT RUN: an Android emulator or device (this Mac has no NDK for the Rust library), a real share from another app and a live call on iOS.
