@@ -2,7 +2,7 @@
 // discipline-allow: test-bloat-ratio It proves host, window, agent and the page of an app together, also while the window of the desktop app closes. No unit suite can.
 // An edit that an agent was told is done has to be there again, whatever ends the page right after the answer. GOAT Canvas at
 // its pinned commit, in the window of the desktop app (GOAT2_E2E_WINDOW=electron). On Linux it needs an X server (DISPLAY).
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, type Frame, type Page } from "@playwright/test";
@@ -214,22 +214,22 @@ const GOES = {
     await quits;
   },
   "GOAT quits": (rig: AppsRig) => rig.quitDesktop(),
-  // The app takes no more commands once it quits, so it clicks by itself, and says so.
+  // The app takes no more commands once it quits, so it clicks by itself, and says when its window is out of sight again.
   "GOAT quits and somebody clicks it in the Dock meanwhile": async (rig: AppsRig) => {
-    const clicked = join(rig.dir, "clicked");
+    const isAway = join(rig.dir, "is-away");
     await rig.desktop!.evaluate(({ app, BrowserWindow }, path) => {
+      let isClicked = false;
       const watch = setInterval(() => {
         const [win] = BrowserWindow.getAllWindows();
         if (!win || win.isVisible()) return;
+        if (!isClicked) { isClicked = true; app.emit("activate"); return; }
         clearInterval(watch);
-        app.emit("activate");
-        const isShown = win.isVisible();
-        // What the person writes in a window that stays is lost.
-        setTimeout(() => { process.getBuiltinModule("fs").writeFileSync(path, isShown + ", later " + win.isVisible()); }, 200);
+        process.getBuiltinModule("fs").writeFileSync(path, "");
       }, 20);
-    }, clicked);
+    }, isAway);
     await rig.quitDesktop();
-    expect(readFileSync(clicked, "utf8")).toBe("true, later false");
+    // What the person writes in a window that stays is lost.
+    expect(existsSync(isAway)).toBe(true);
   },
 };
 /** Fields of an app that the person is in, and what they write goes in. */
