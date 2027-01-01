@@ -499,7 +499,7 @@ Full motion choreography lives in [docs/MOTION.md](docs/MOTION.md). Binding rule
   - **Tables:** columns size to their content (cells cap at `22rem` and wrap past it), the table is never narrower than the column, and only a table wider than the column scrolls horizontally inside its frame. In a thread timeline that frame may reach into the right gutter by at most half the pane's spare width (capped by `--chat-rich-max-width`); short tables never grow past the column. Bot replies, `full` chat width, narrow panes (`<= 56rem`) and docked/sheet right panels (`[data-right-panel-surface-content]`) keep the frame at the column. GOAT 1 (v1 `index.css`) sized every table to `width: 100%` and wrapped cells to their floor before scrolling.
 - **Markdown Prose:**
   - Headings: `h1 20px`, `h2 17.5px`, `h3 15.5px`, `h4–h6 14px` (`600`, `text-wrap: balance`, scaled cleanly above `15px` prose).
-  - Assistant prose preserves single line breaks and keeps single tildes literal (`singleTilde: false`; `~~double~~` still strikes).
+  - Assistant prose in the thread view preserves single line breaks (the bot chat only in `★ Insight` blocks) and keeps single tildes literal (`singleTilde: false`; `~~double~~` still strikes).
   - Tables: `12.5–13px`, `1px solid var(--border-subtle)`, `3.5%` neutral header tint with `600` weight.
   - Blockquotes & Alerts: full `1px solid var(--border-subtle)` border + subtle `4–6%` flat surface + leading icon/label — **zero `border-s-2` side stripes** (`FE-SIDE-ACCENT-01`).
   - Links: `--fg-link` with persistent subtle underline (`42%` opacity -> `100%` on `:hover`).

@@ -162,6 +162,7 @@ Newest at the bottom.
   soft breaks as spaces except in "★ Insight" blocks (`packages/shared/src/markdownPipeline.ts:770`); GOAT 2 passes
   `lineBreaks` for every assistant answer, so "one item per line" output shows one item per line. Code blocks, tables and
   lists are unchanged.
+  **Superseded in part (2027-01-02):** the bot chat keeps them only in "★ Insight" blocks, see "Docs follow the code".
 - **Assistant answers keep single tildes literal** (owner, 2026-11-30): deliberate GOAT 2 difference from v1, whose
   assistant markdown uses remark-gfm defaults (`packages/shared/src/markdownPipeline.ts:273/:289`), so '1만~2만 줄' struck
   the text between two tildes. GOAT 2's assistant lists set `singleTilde: false` like v1's user list; `~~double~~` still
@@ -366,3 +367,14 @@ Newest at the bottom.
   - The run that makes an invite or a client token gets it once, in the answer of `control.run`. GOAT writes it to no
     receipt.
   - A secret for another machine still travels sealed or not at all, so a step that carries one takes no host.
+
+## 2027-01-02
+
+- **Docs follow the code where the two disagreed** (owner, 2027-01-02).
+  - **Pen 2 limits:** `pen/protocol/CONTRACT.md` takes the values of the shipped node and relay, for example 512 active
+    sessions per node and 1024 sockets per source on the relay.
+  - **Single line breaks:** the thread view keeps them in every assistant answer. Answers in the bot chat and the worker
+    panel (`apps/web/src/BotMarkdown.tsx`) keep them only in a "★ Insight" block, as GOAT 1 does. See
+    docs/parity/answer-line-breaks.md.
+  - **GOAT Apps:** installing an app turns on its access for the owner's agents and bots together, as one switch. Network
+    and access from outside GOAT stay off until the person turns them on (`GoatAppPermissions::granted_at_install`).
