@@ -1,7 +1,7 @@
 // Adapted from GOAT 1 PreviewSessionStackSurface.tsx @916b5ccc1b2: position the floating stack under its header control.
-import { createContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, type CSSProperties, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { observeResize } from "../lib/observeResize.ts";
-import { agentCardFits, layoutAgentScreen } from "./agentCardsPlacement.ts";
+import { AGENT_CARD_WIDTH_PX, AGENT_STACK_HEIGHT_VAR, agentCardFits, placeAgentColumn } from "./agentCardsPlacement.ts";
 import { usePreviewSessionStack } from "./previewSessionStackStore.ts";
 
 /** Remeasure the webview over its card even when moving the stack changes no dimensions. */
@@ -34,11 +34,14 @@ export function PreviewSessionStackSurface({
   anchorKey,
   dockedHidden = false,
   allowNarrow = false,
+  columnWidth = AGENT_CARD_WIDTH_PX,
 }: {
   readonly children: ReactNode;
   readonly anchorKey?: string | undefined;
   readonly dockedHidden?: boolean;
   readonly allowNarrow?: boolean;
+  /** The widest card the stack may hold now. */
+  readonly columnWidth?: number;
 }) {
   const probe = useRef<HTMLSpanElement | null>(null);
   const [position, setPosition] = useState<{ top: number; right: number; maxHeight: number } | null>(null);
@@ -76,7 +79,18 @@ export function PreviewSessionStackSurface({
       const nextNarrow = paneWidth > 0 && !agentCardFits(paneWidth, contentWidth);
       applyNarrow(nextNarrow);
       const obstacles = [...document.querySelectorAll<HTMLElement>("[data-thread-details-card]")].map((element) => element.getBoundingClientRect()).filter((box) => box.width > 0 && box.height > 0);
-      const next = layoutAgentScreen({ pane: { left: rect.left, right: rect.right, top: rect.bottom, bottom: window.innerHeight }, viewport: { width: window.innerWidth, height: window.innerHeight }, obstacles, browser: true }).card;
+      const area = column.querySelector<HTMLElement>("[data-chat-composer-area]");
+      const lane = area?.querySelector<HTMLElement>("[data-chat-composer-stack]")?.getBoundingClientRect();
+      const areaBox = area?.getBoundingClientRect();
+      const composer = areaBox && areaBox.height > 0 ? { left: (lane ?? areaBox).left, right: (lane ?? areaBox).right, top: areaBox.top, bottom: areaBox.bottom } : null;
+      const columnBox = column.getBoundingClientRect();
+      const next = placeAgentColumn({
+        pane: { left: rect.left, right: rect.right, top: rect.bottom, bottom: columnBox.height > 0 ? columnBox.bottom : window.innerHeight },
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+        width: columnWidth,
+        obstacles,
+        composer,
+      });
       setPosition((old) => old?.top === next.top && old.right === next.right && old.maxHeight === next.maxHeight ? old : next);
     };
     let stopObserving = () => {};
@@ -85,6 +99,12 @@ export function PreviewSessionStackSurface({
     const refresh = () => {
       const obstacles = [...document.querySelectorAll("[data-thread-details-card]")];
       const targetSet = new Set<Element>([column, ...column.querySelectorAll("[data-chat-header]")]);
+      const composerArea = column.querySelector("[data-chat-composer-area]");
+      if (composerArea) {
+        targetSet.add(composerArea);
+        // The timeline above gives up height whenever the composer moves, also when the composer keeps its size.
+        if (composerArea.previousElementSibling) targetSet.add(composerArea.previousElementSibling);
+      }
       for (const obstacle of obstacles) {
         targetSet.add(obstacle);
         const panel = obstacle.closest("[data-thread-details-panel]");
@@ -113,9 +133,14 @@ export function PreviewSessionStackSurface({
       window.removeEventListener("scroll", measure, true);
       usePreviewSessionStack.getState().setNarrow(false);
     };
-  }, [anchorKey]);
+  }, [anchorKey, columnWidth]);
   const hiddenByNarrow = narrow && !allowNarrow;
   const effectiveHidden = !position || dockedHidden || hiddenByNarrow;
   const layoutVersion = !effectiveHidden ? `${position.top}|${position.right}|${position.maxHeight}` : "hidden";
-  return <><span ref={probe} style={{ display: "contents" }} /><div data-agent-screen-stack-position="" data-agent-screen-stack-narrow={narrow ? "true" : undefined} hidden={effectiveHidden} style={{ position: "fixed", top: position?.top, right: position?.right, maxHeight: position?.maxHeight, display: !effectiveHidden ? "flex" : "none", flexDirection: "column", minHeight: 0, pointerEvents: "none", zIndex: 40 }}><AgentStackLayoutContext value={layoutVersion}>{children}</AgentStackLayoutContext></div></>;
+  const stackStyle: CSSProperties & { [AGENT_STACK_HEIGHT_VAR]?: string } = {
+    position: "fixed", top: position?.top, right: position?.right, maxHeight: position?.maxHeight,
+    ...(position ? { [AGENT_STACK_HEIGHT_VAR]: `${position.maxHeight}px` } : {}),
+    display: !effectiveHidden ? "flex" : "none", flexDirection: "column", minHeight: 0, pointerEvents: "none", zIndex: 40,
+  };
+  return <><span ref={probe} style={{ display: "contents" }} /><div data-agent-screen-stack-position="" data-agent-screen-stack-narrow={narrow ? "true" : undefined} hidden={effectiveHidden} style={stackStyle}><AgentStackLayoutContext value={layoutVersion}>{children}</AgentStackLayoutContext></div></>;
 }

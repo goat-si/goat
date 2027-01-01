@@ -168,3 +168,27 @@ fn child_session_churn_never_evicts_a_tabs_control_state() {
     let states = ledger.changed_between(PROFILE, 0, ledger.sent);
     assert_eq!(states.first().map(name).as_deref(), Some("yield@1"));
 }
+
+#[test]
+fn a_replayed_update_keeps_the_window_state_that_a_later_one_leaves_out() {
+    let mut ledger = Ledger::default();
+    for minimized in [Some(true), None] {
+        ledger.record(&ChromeBridgeEvent::TabUpdated {
+            profile_key: PROFILE.to_owned(),
+            tab_id: 1,
+            url: None,
+            title: None,
+            status: None,
+            discarded: false,
+            minimized,
+        });
+    }
+    let states = ledger.changed_between(PROFILE, 0, ledger.sent);
+    assert!(matches!(
+        states[..],
+        [ChromeBridgeEvent::TabUpdated {
+            minimized: Some(true),
+            ..
+        }]
+    ));
+}

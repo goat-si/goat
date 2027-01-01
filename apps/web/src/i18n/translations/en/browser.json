@@ -1,4 +1,5 @@
 {
+  "browser.addressRefused": "Enter a web address or a search. Files, scripts and addresses with a password are not opened or searched.",
   "browser.annotationAttached": "Annotation attached to composer",
   "browser.annotationOne": "{count} annotation",
   "browser.annotationOther": "{count} annotations",

@@ -1,0 +1,116 @@
+// discipline-allow: test-bloat-ratio What the two suites of GOAT Apps on a real host share. It drives crates/goat2-host and apps/web together.
+// The public apps at their pinned commits, a window with GOAT in it, and the pages of apps in that window.
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test as base, type Browser, type BrowserContextOptions, type Frame, type Page } from "@playwright/test";
+import { AppsRig, type AgentAnswer } from "./goatAppsHost.ts";
+
+export type App = { readonly id: string; readonly name: string; readonly repoUrl: string; readonly commitSha: string };
+export const CANVAS: App = { id: "goat-canvas", name: "GOAT Canvas", repoUrl: "https://github.com/goat-si/goat-canvas", commitSha: "9559ecbf28202a21d410ec4f3f15d07d703df015" };
+export const NOVEL: App = { id: "goat-novel", name: "GOAT Novel", repoUrl: "https://github.com/goat-si/goat-novel", commitSha: "f6771f11af89dc5630ec8436922c156a30ba5992" };
+const SHOTS = join(import.meta.dirname, "../.results/goat-apps-shots");
+
+export const test = base.extend<{ rig: AppsRig }>({
+  rig: async ({}, use) => {
+    const rig = new AppsRig(process.env.GOAT2_E2E_BESIDE ? "beside" : "run");
+    await rig.start();
+    await use(rig);
+    await rig.stop();
+  },
+});
+
+export async function install(rig: AppsRig, ...apps: readonly App[]) {
+  for (const { repoUrl, commitSha } of apps) {
+    expect((await rig.rpc("install_github", { repoUrl, commitSha })).json).toMatchObject({ app: { source: { commitSha } } });
+  }
+}
+
+interface AppStorage {
+  getWithRev(key: string): Promise<{ value: string; rev: number } | null>;
+  set(key: string, value: string, options: object): Promise<{ rev: number }>;
+  keys(prefix: string): Promise<string[]>;
+}
+declare global {
+  interface Window { goat: { storage: AppStorage } }
+}
+
+export async function goat(page: Page, rig: AppsRig) {
+  await page.addInitScript((config) => { if (window === window.top) Object.assign(window, { goat2Host: config }); }, rig.windowConfig);
+  await page.goto(rig.webUrl);
+  await page.getByRole("button", { name: /Continue without signing in|로그인 없이/ }).click();
+  await page.locator("[data-rail-apps]").waitFor();
+}
+export async function newWindow(browser: Browser, rig: AppsRig, options: BrowserContextOptions = {}) {
+  const page = await (await browser.newContext({ viewport: { width: 1440, height: 900 }, ...options })).newPage();
+  await goat(page, rig);
+  return page;
+}
+export const hub = (page: Page) => page.locator("[data-rail-apps]").click();
+/** The page of the app on screen. GOAT keeps those of other threads, where nobody reaches them. */
+export const frameSelector = (app: App) => 'iframe[data-goat-app-frame="' + app.id + '"]:not([inert] *)';
+/** The page of the app itself, which a host may wrap in a page of its own. */
+export const frameOf = (page: Page, app: App) => pageIn(page, frameSelector(app) + '[data-shown="true"]');
+export async function pageIn(page: Page, selector: string, state: "visible" | "attached" = "visible"): Promise<Frame> {
+  await page.locator(selector).first().waitFor({ state });
+  const outer = await (await page.locator(selector).first().elementHandle())?.contentFrame();
+  if (!outer) throw new Error("the app has no frame");
+  let found: Frame | undefined;
+  await expect.poll(async () => {
+    for (const frame of [outer, ...outer.childFrames()]) if (await frame.evaluate(() => "goat" in window)) found = frame;
+    return found !== undefined;
+  }).toBe(true);
+  if (!found) throw new Error("the app has no page of its own");
+  return found;
+}
+export async function openTab(page: Page, app: App): Promise<Frame> {
+  await hub(page);
+  await page.locator('[data-sidebar-app="' + app.id + '"]').click();
+  return ready(await frameOf(page, app), app);
+}
+/** Chooses a thread in the list, where those without news are in a section that starts folded. */
+export async function show(page: Page, title: string) {
+  const list = page.getByRole("region", { name: "Threads", exact: true });
+  const row = list.getByText(title, { exact: true }).first(), folded = list.getByRole("button", { name: /^Threads \d+$/, expanded: false });
+  await row.or(folded).first().waitFor();
+  if (!await row.isVisible()) await folded.click();
+  await row.click();
+}
+export async function ready(frame: Frame, app: App) {
+  await frame.locator(app.id === CANVAS.id ? '[data-layer-id="demo-hero"]' : ".app").first().waitFor();
+  return frame;
+}
+export async function shot(page: Page, name: string) {
+  mkdirSync(SHOTS, { recursive: true });
+  await page.screenshot({ path: join(SHOTS, name + ".png"), animations: "disabled" });
+}
+export const canvasSaved = (frame: Frame) => expect(frame.getByTestId("save-status")).toHaveText("Saved");
+
+export const stored = (frame: Frame, key: string) => frame.evaluate((name) => window.goat.storage.getWithRev(name), key);
+export const storedKeys = (frame: Frame, prefix = "") => frame.evaluate((start) => window.goat.storage.keys(start), prefix);
+export const said = (answer: AgentAnswer | undefined) => (answer ? answer.path + " " + answer.text : "no answer");
+
+/** Changes the text of a layer the way a person does. */
+export async function retype(frame: Frame, old: string | RegExp, text: string) {
+  const layer = frame.locator("[data-layer-id]", { hasText: old }).last();
+  await layer.dblclick({ force: true });
+  await frame.page().keyboard.press("ControlOrMeta+a");
+  await frame.page().keyboard.insertText(text);
+  await frame.page().keyboard.press("Enter");
+}
+
+/** A small app in a folder of its own, for what the public apps do not do. */
+export function localApp(rig: AppsRig, id: string, change: (manifest: Record<string, any>) => void = () => {}) {
+  const path = join(rig.dir, "apps", id);
+  mkdirSync(join(path, "dist"), { recursive: true });
+  const manifest: Record<string, any> = {
+    schemaVersion: 1, id, slug: id.replaceAll("-", "_"), name: "Notes " + id, description: "Notes of this test.", version: "0.1.0", minGoatVersion: "0.1.5", level: 1,
+    runtime: { entry: "dist/index.html", bundleMaxBytes: 1_000_000, wasm: false },
+    ui: { slots: ["rail", "sidebar", "right_dock", "tab"], defaultSlot: "right_dock", icon: "apps" },
+    permissions: { storage: true, composerChip: true, network: false, localAgent: true, bots: false, externalAcp: false },
+    mcp: { namespace: "app." + id.replaceAll("-", "_"), tools: [{ name: "echo", description: "Says it back.", readOnly: true, inputSchema: { type: "object", properties: { text: { type: "string" } }, additionalProperties: false } }] },
+  };
+  change(manifest);
+  writeFileSync(join(path, "goat-app.json"), JSON.stringify(manifest));
+  writeFileSync(join(path, "dist/index.html"), "<!doctype html><title>Notes</title><main class='app'>Notes</main><script>goat.tools.handle('echo', args => ({ said: args.text }))</script>");
+  return { path, edit: (file: string, next: (text: string) => string) => writeFileSync(join(path, file), next(readFileSync(join(path, file), "utf8"))) };
+}

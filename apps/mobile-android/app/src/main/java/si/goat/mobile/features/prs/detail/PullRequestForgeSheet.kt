@@ -50,6 +50,7 @@ import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatFeedbackBanner
 import si.goat.mobile.designsystem.components.GoatSearchField
 import si.goat.mobile.designsystem.components.GoatSelectionContainer
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.git.GitInitPatchStrings
@@ -57,7 +58,6 @@ import si.goat.mobile.features.prs.data.PullRequestDetail
 import si.goat.mobile.features.prs.data.PullRequestForgeActionKind
 import si.goat.mobile.features.prs.data.PullRequestState
 import si.goat.mobile.features.prs.data.PullRequestStatus
-import si.goat.mobile.features.prs.ui.PullRequestSheetHeader
 
 /** EN/KO copy for the Manage sheet. */
 internal object PullRequestForgeStrings {
@@ -141,7 +141,7 @@ internal fun PullRequestForgeSheet(
         containerColor = colors.card,
     ) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
-            PullRequestSheetHeader(
+            GoatSheetHeader(
                 title = PullRequestForgeStrings.title(page, locale),
                 subtitle = when (page) {
                     PullRequestForgePage.CHECK_LOG -> state.check?.name

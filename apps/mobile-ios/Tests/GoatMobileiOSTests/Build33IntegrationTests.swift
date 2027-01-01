@@ -57,6 +57,33 @@ final class Build33IntegrationTests: XCTestCase {
         XCTAssertNotNil(again, "Asked once")
     }
 
+    /// Starts the work only when the test says so.
+    private final class HeldStart: GoatCoreClientForwarding, @unchecked Sendable {
+        let readyForwardingTarget: (any GoatCoreClientProtocol)? = PreviewGoatCoreClient()
+        var onStart: @MainActor @Sendable () -> Void = {}
+        func forwardingTarget(operation: String) async throws -> any GoatCoreClientProtocol { readyForwardingTarget! }
+
+        func startWorkFromNote(
+            environmentID: String, path: String, targetEnvironmentID: String, projectID: String, modelID: String?, clientRequestID: String
+        ) async throws -> GoatThreadRef {
+            await onStart()
+            return GoatThreadRef(environmentId: targetEnvironmentID, threadId: "thr-new")
+        }
+    }
+
+    func testWorkThatStartsAfterItsSheetHasClosedOpensNothing() async {
+        gate.isRequired = false
+        let client = HeldStart()
+        let model = NoteStartWorkViewModel(environmentID: "mac", path: "ideas/standup.md", client: client)
+        await model.load()
+        let opened = await model.launch()
+        XCTAssertEqual(opened?.threadId, "thr-new")
+        client.onStart = { model.isOnScreen = false }
+        let late = await model.launch()
+        XCTAssertNil(late)
+        XCTAssertFalse(model.isLaunching)
+    }
+
     func testAnInterruptedDemoLeavesNoNoteText() {
         XCTAssertTrue(DemoModeStorageGuard.guardedPaths.contains("goat-note-typing"))
     }

@@ -90,12 +90,9 @@ public struct SettingsLegalPage: View {
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .cancellationAction) {
-            Button { model.close() } label: { Image(systemName: "xmark") }
-                .accessibilityLabel(model.closeAccessibilityLabel)
-        }
+        GoatSheetCloseItem(label: model.closeAccessibilityLabel) { model.close() }
         ToolbarItem(placement: .primaryAction) {
-            Button { model.openExternalFromHeader() } label: { Image(systemName: "safari") }
+            Button { model.openExternalFromHeader() } label: { Image(systemName: "safari").foregroundStyle(palette.icon.color) }
                 .accessibilityLabel(model.externalAccessibilityLabel)
         }
     }

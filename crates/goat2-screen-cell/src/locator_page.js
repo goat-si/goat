@@ -8,7 +8,19 @@
     const nfc = typeof raw.normalize === 'function' ? raw.normalize('NFC') : raw;
     return nfc.replace(/\s+/g, ' ').trim();
   };
-  const textOf = (el) => norm(el.innerText ?? el.textContent ?? '');
+  const rawText = (el) => String(el.innerText ?? el.textContent ?? '');
+  const textOf = (el) => norm(rawText(el));
+  // What leaves the page goes as the page has it and once more on one line: the host finds some secrets only in one of the two.
+  // The break after each keeps Desktop from reading one into the other, or into the next answer. The host refuses a reply
+  // over 64 KB.
+  const formsOf = (text) => {
+    const own = text.toWellFormed();
+    const fits = (forms) => new TextEncoder().encode(JSON.stringify(forms)).length <= 60000;
+    const both = [own, '\n', norm(own), '\n'];
+    if (own !== both[2] && fits(both)) return both;
+    // The lines still tell a header. Only the indentation goes, which a long text can be full of.
+    return [fits([own]) ? own : own.replace(/([\r\n])\s+/g, '$1'), '\n'];
+  };
   const isRegex = (v) => v !== null && typeof v === 'object' && v.__goatRegex === true && typeof v.source === 'string';
   const regexCache = new Map();
   const matchVal = (candidate, wanted, exact) => {
@@ -282,13 +294,20 @@
     const boxes = '[role="textbox"], [role="searchbox"]';
     const nameOf = (el) => {
       const name = el.isContentEditable || el.matches(boxes) || el.querySelector('input, textarea, [contenteditable], ' + boxes) ? '' : accessibleName(el);
-      return name.length > 80 ? '' : name;
+      if (name === '' || name.length > 80) return [];
+      const joined = (els) => Array.from(els || []).filter(Boolean).map(rawText).join('\n');
+      const named = (key) => joined((el.getAttribute(key) || '').trim().split(/\s+/).map((id) => lookupById(el, id)));
+      const sources = [rawText(el), joined(el.labels), named('aria-labelledby'), named('aria-describedby'),
+        joined(el.querySelectorAll(':scope > legend, :scope > caption, :scope > figcaption, :scope > title')),
+        ...['aria-label', 'alt', 'title', 'placeholder', 'value'].map((key) => el.getAttribute(key) || '')];
+      const own = sources.find((source) => norm(source) === name);
+      return own === undefined ? [] : formsOf(own);
     };
     const candidates = nodes.slice(0, 5).map((el) => ({ role: implicitRole(el) || el.tagName.toLowerCase(), name: nameOf(el) }));
     return { status: 'ambiguous', count: nodes.length, candidates };
   }
   const [only] = nodes;
-  if (spec.mode === 'text') return { status: 'ok', text: textOf(only) };
+  if (spec.mode === 'text') return { status: 'ok', text: formsOf(rawText(only)) };
   const sel = uniqueSelector(only);
   return sel ? { status: 'ok', selector: sel } : { status: 'unreachable' };
 })

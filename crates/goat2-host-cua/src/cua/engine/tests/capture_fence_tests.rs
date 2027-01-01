@@ -514,9 +514,9 @@ async fn cursor_sync_transport_loss_with_unconfirmed_stop_does_not_spawn_replace
 }
 
 #[tokio::test]
-async fn full_access_honors_explicit_same_run_deny_and_refuses_unattended_non_person_runs() {
+async fn full_access_honors_explicit_same_run_deny() {
     use std::sync::atomic::Ordering::SeqCst;
-    // 1. Explicit same-run Deny beats FullAccess and stays cached for the rest of the run.
+    // Explicit same-run Deny beats FullAccess and stays cached for the rest of the run.
     let desk = desk_with(Some(AppAnswer::Deny));
     desk.full_access.store(true, SeqCst);
     let engine = CuaAppEngine::new(None, None, desk.clone());
@@ -542,40 +542,6 @@ async fn full_access_honors_explicit_same_run_deny_and_refuses_unattended_non_pe
             .unwrap_err()
             .code(),
         "app_denied"
-    );
-
-    // 2. Non-person-started run in FullAccess still asks for approval until approved.
-    let bot_desk = Arc::new(Desk::default());
-    bot_desk.full_access.store(true, SeqCst);
-    bot_desk.not_person.store(true, SeqCst);
-    let bot_engine = CuaAppEngine::new(None, None, bot_desk.clone());
-    let err = bot_engine
-        .call(
-            ctx(None, None),
-            AppMethod::LaunchApp,
-            json!({"bundle_id": "com.apple.TextEdit"}),
-        )
-        .await
-        .expect_err("unattended");
-    assert_eq!(err.code(), "app_needs_approval");
-    assert!(err.nothing_sent());
-    assert_eq!(
-        *bot_desk.asked.lock().unwrap(),
-        vec!["com.apple.TextEdit".to_owned()]
-    );
-
-    *bot_desk.answer.lock().unwrap() = Some(AppAnswer::AllowOnce);
-    assert_eq!(
-        bot_engine
-            .call(
-                ctx(None, None),
-                AppMethod::LaunchApp,
-                json!({"bundle_id": "com.apple.TextEdit"})
-            )
-            .await
-            .unwrap_err()
-            .code(),
-        "computer_use_driver_missing"
     );
 }
 

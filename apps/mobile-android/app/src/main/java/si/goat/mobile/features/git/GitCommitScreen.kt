@@ -55,6 +55,7 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.designsystem.components.DomainButton
 import si.goat.mobile.designsystem.components.DomainButtonTone
 import si.goat.mobile.designsystem.components.GoatDiscardDialog
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.designsystem.components.rememberDiscardGuard
 import si.goat.mobile.navigation.GoatBeforeRemove
 import si.goat.mobile.navigation.GoatRoute
@@ -224,11 +225,11 @@ fun GitCommitDestination(
             .fillMaxWidth()
             .background(colors.card),
     ) {
-        GitModalSheetHeader(
+        GoatSheetHeader(
             title = commitTitle,
             subtitle = subtitle,
             onClose = discard::close,
-            closeLabel = stringResource(R.string.a8_git_cancel_commit),
+            closeContentDescription = stringResource(R.string.a8_git_cancel_commit),
         )
 
         Column(

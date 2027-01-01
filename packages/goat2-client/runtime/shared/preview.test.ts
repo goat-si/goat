@@ -103,6 +103,40 @@ describe("resolveAddressBarInput", () => {
     expect(resolveAddressBarInput("devbox:8080")).toBe("https://devbox:8080/");
   });
 
+  it("keeps passwords, files, scripts and page content from a search engine", () => {
+    for (const input of [
+      "user:pa ss@example.com", "user:p@ss word@example.com/a b", "https:user:pa ss@example.com", "user:pa ss@example.com please",
+      "user:pass@intranet please", "user:pa ss@[::1]", "user:pa ss@devbox:8080", "alice@corp.com:pa ss@host.com", "//user:pass@example.com", "open https://user:pass@example.com",
+      "file:/etc/my file.txt", "file: /etc/passwd", "C:\\Users\\me\\tax return.pdf", "\"C:\\Users\\me\\tax return.pdf\"", "\\\\server\\share\\tax return.pdf",
+      "javascript:alert('a b')", "JavaScript: alert(1)", "\u200bjavascript:alert(1)",
+      "data:text/html,<b>a b</b>", "view-source:https://example.com/a b", "mailto:alice@example.com hello",
+    ]) expect(() => resolveAddressBarInput(input), input).toThrow(PreviewUrlNormalizationError);
+  });
+
+  it("still searches for text that only resembles them", () => {
+    for (const input of [
+      "data: science", "JavaScript: The Good Parts", "file: naming conventions", "c: programming", "http: explained",
+      "note: mail bob@example.com", "alice@intranet", "12:30 meeting bob@example.com", "東京:天気 @nhk",
+      "site:example.com bob@example.com", "-site:example.com bob@example.com", "from:bob@example.com invoices", "ext:pdf bob@example.com", "author:bob@example.com commits",
+      "node:fs types @types/node", "Route::get @csrf", "what is https://medium.com/@user",
+    ]) expect(resolveAddressBarInput(input), input).toBe("https://duckduckgo.com/?q=" + encodeURIComponent(input));
+  });
+
+  it("opens web addresses with too few slashes, and drops user names and passwords", () => {
+    for (const input of ["https:/user:pass@example.com/x", "https:example.com/x", "https://user:pa ss@example.com/x", "alice@example.com/x"]) {
+      expect(resolveAddressBarInput(input), input).toBe("https://example.com/x");
+    }
+    expect(resolveAddressBarInput("http:/example.com")).toBe("http://example.com/");
+    for (const input of ["https:", "https:/", "https://"]) expect(() => resolveAddressBarInput(input), input).toThrow(PreviewUrlNormalizationError);
+  });
+
+  // With a pattern that goes back and forth this takes far longer than a test may.
+  it("gets through long pasted text", () => {
+    for (const text of ["a:b @" + "a.".repeat(75_000) + "@ x", "a:b" + " @a".repeat(50_000) + " x", "a:b" + " @a:".repeat(50_000) + "@ x"]) {
+      expect(resolveAddressBarInput(text)).toContain("duckduckgo.com");
+    }
+  });
+
   it("searches with the given template and still opens addresses directly", () => {
     const google = resolveSearchUrlTemplate({
       browserSearchEngine: "google",

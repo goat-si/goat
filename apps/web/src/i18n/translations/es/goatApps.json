@@ -34,6 +34,8 @@
   "goatApps.dock.notInstalled": "Instala esta app para montarla en el panel derecho.",
   "goatApps.frame.changed": "{name} se ha cambiado en otro lugar y esta página ya no puede guardar. Copia lo que necesites y vuelve a cargarla.",
   "goatApps.frame.chipAttached": "Chip: {label}",
+  "goatApps.frame.ended": "GOAT cerró {name} aquí porque llevaba un tiempo sin usarse o quedaba poca memoria. Todo lo guardado sigue ahí.",
+  "goatApps.frame.endedUnsaved": "GOAT cerró {name} aquí. Algo de lo último que escribiste todavía no se había guardado.",
   "goatApps.headless": "Sin interfaz",
   "goatApps.hub.subtitle": "Importa aplicaciones desde GitHub o una carpeta local y gestiona permisos y herramientas.",
   "goatApps.hub.title": "GOAT Apps",

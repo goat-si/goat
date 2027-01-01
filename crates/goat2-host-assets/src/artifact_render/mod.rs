@@ -30,7 +30,8 @@ mod tests;
 pub use apps::AppRender;
 use bootstrap::with_bootstrap;
 pub use bootstrap::{FrameBridges, bridge_bootstrap, guest_document};
-pub use relay::{RelayError, ToolAnswer};
+pub use events::{PageNews, PageWait};
+pub use relay::{AppPlace, RelayError, ToolAnswer};
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};

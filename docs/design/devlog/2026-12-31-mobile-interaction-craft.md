@@ -178,7 +178,6 @@ waits for the owner.
 - PR 2, review P2 (Android), open: a chat that is already on screen beside the dock, as on a tablet, does not take a new message by itself.
   The words stay in the dock. A chat whose draft key changes during an edit ends the handover too, and the words stay there as well.
 - PR 2, review P2: a new thread whose stored draft is missing leaves the words in the dock and does not ask again while it is open.
-- For PR 3: the bot chat shows two controls that close Find, one in the header and one in the find bar.
 - Design audit P2, for a later PR: in Android Add project, switching GitHub publishing on while an ordinary add runs can start a second one
   (`NewTaskDestinations.kt`). Lock the switch meanwhile and share one guard between both ways to submit.
 
@@ -193,3 +192,148 @@ waits for the owner.
 - From the design audit of PR 4: in a window 280dp high, Done in the Android webhook secret sheet was 9dp high, and it is the only way out. The sheet
   scrolls now. iOS also has Done in its header.
 - Open: a second tap on Close can close the page below (N6), and two quick taps on New session on Android (F5). Both need a device.
+
+## PR 3, one sheet header and two header controls (items 6, 7, 10)
+- One header for each platform. iOS `GoatSheetHeader` serves the sheets without a navigation bar, and `GoatSheetCloseItem` puts the same close button
+  in the ones with a bar. Android `GoatSheetHeader` serves all of them. The title is centered, close is on the leading side and one action may be on the
+  trailing side. The older headers are deleted: four on iOS, and on Android the picker, Git, pull request and Connect apps ones.
+- "Done" stays where it applies something, such as the mask of Media Studio. A sheet that only closes has the X.
+- Bot Chat has one menu with New chat, Find and the closed chats. This also removes the second control that closed Find.
+- Threads and new threads keep Terminal beside the menu, on phones and tablets. Files and Git are the first rows of the menu.
+- Bots has the menu with Search and Connect apps, and New bot. When only one of the two is offered it stays a button. The mark for a needed sign-in
+  is on the menu.
+- Found by a scan of every header: the terminal had a third button for Close terminal, which its menu already had, and a file in an archive on
+  Android had a third one for the source, which is now the same switch as in other files.
+- Cost: Files, Git, Search and Connect apps need one tap more than before.
+- Review of `91d88ba5d28`: approved, with two P2. The Android photo sheet and the sheet for secrets had no close button, and now have one. Android
+  `GoatSheetHeader` has no default for close any more, so no sheet can leave it out by accident. In a very narrow split view a side chat could lose
+  Finish, and now always keeps it.
+- The Android menu in Bots says aloud that an app needs a sign-in, as on iOS.
+- A live pass on the iOS Simulator with a paired scratch host found four sheets without a close button, which no scan of the code had shown: pairing (it
+  had one only during an attempt), adding a private key, submitting a review and a new project folder. All have it now. Sheets that ask a question, such
+  as consent, keep only their answers.
+- The same pass fixed the blue icons in the thread menu and the oval button in Bot Chat.
+- The first version of this entry said that the one header served all Android sheets. It did not. A later scan found twelve sheets on Android and six on
+  iOS with a header of their own or none, and some titled sheets without a close button. All use the shared one now. Two forms on Android had Cancel, and
+  now have the X. They still ask before typed words are thrown away.
+- Kept as they are: the model picker, which is the same on both platforms and has its own first page, and the Android sheet that approves a pairing.
+- A second live pass, after the merge of Batch #20, showed a blue X on the iOS pairing sheet. A search then found more sheets with a close button of their
+  own. Agents, Background work and QR approval had it on the trailing side. They use the shared one now, and so do the project filter, the artifact sheets
+  and the legal page. The pairing sheet keeps its own button, because it can also be Back, in the neutral color.
+- Review of `c9b7a787bee`: approved. Three P3 for the next PR, all with the X on the leading side already: linked pull requests
+  (`ThreadPullRequestsSheetView.swift`), the pull request filter search (`PullRequestFilterSearchView.swift`) and custom snooze
+  (`ThreadsCustomSnoozeSheet.swift`) still draw their own header or X.
+- Tests on `c9b7a787bee`, iOS: 3,849 XCTest (13 skipped), 440 Swift Testing and 820 that need the Rust library, no failures. Android on `1d1be92b0d6`, after
+  which no Android file changed: 4,557 unit (22 skipped) and 745 that need the Rust library, no failures, and 557 Compose with 4 failures. Those four
+  (`Beta22BotsAndNotesTest` three times, `LiveTF3AndroidGoatBotParityTest` once) fail on `goat2` at `24641117d78` too, since #8129.
+- NOT RUN: `Build26NewTaskListInboxTests`, which hangs on this Mac on the base too, an Android emulator or device, and an iPad.
+- Design audit of `2263599aac0`, one P1 (iOS): the X that this PR added to the new project folder sheet closed it while the computer still made the
+  folder. The late answer then replaced the folder chosen since, for a clone target too. A swipe could do the same before this PR. Close and swipe are
+  off now while the folder is made, and a late answer no longer moves the path. The new test in `Wave12CFolderBrowserViewModelTests` failed before the
+  fix for both. The sheet that submits a review also turns Close off while it submits.
+- Review of `55d03289834` by a Gemini model (the earlier reviewer hit its rate limit), one P1 (iOS): the X that this PR added to Start work of a note
+  closed it while the work started. The late answer then closed the sheet open by then and went to the new thread. Android already blocked this. Close
+  and swipe are off now while it starts, and a late answer opens nothing. A search of all sheets with a close button from this PR found no third one.
+  From the same review, the new folder sheet now stays until the new path is ready, and a diff comment cannot be closed while it is sent. A disabled X
+  looks disabled on iOS and in the Android pull request forms. The tests in `Build33IntegrationTests` and `Wave12CFolderBrowserViewModelTests` failed
+  before the fix.
+
+## PR 3 follow-up: sheets
+Stacked on `b9a1be582fe`.
+- **New folder (iOS):** the sheet closed itself on the first try after a path was typed, and stayed on the second. Reproduced on `b9a1be582fe` with a
+  paired scratch host. The sheet was attached to the `Section`, so it belonged to rows that move when the keyboard closes. It is on the form now, for
+  Local folder and Clone destination, and stayed open in three out of three tries.
+- **Skills (iOS):** a search for the same shape found `SettingsSkillsSection`. Filtering and then tapping a skill closed its sheet in the same way,
+  reproduced too. It is on the page now, for Agent behavior and for a computer's page. MOB-CRAFT-06 says where a sheet goes.
+- Six sections carry an alert or a confirmation instead. None was reproduced, and none sits under a search field, so they are unchanged.
+- **Diff comment (iOS):** swipe stays off while a comment is sent, also after its text is cleared (design audit P2 on `b9a1be582fe`).
+- **Headers (iOS):** linked pull requests, pull request filter search and custom snooze use the shared close button or header. The header's action can be
+  filled, for the check mark of custom snooze.
+- **Add project (Android):** GitHub publishing cannot be switched on, or started, while an ordinary add runs (design audit P2 on PR 5). The new test in
+  `Beta25NewTaskTest` failed before the fix.
+- The sheet fixes have no automated test: the fault needs a real keyboard and presentation. The live runs are the proof.
+- Review of `0cda3760a3` by a Gemini model, one P1 (iOS): the folder list has a third page, Project overview in Settings, which the first fix had missed.
+  New folder did nothing there. It has the sheet now, and a live run on that page opened it over the keyboard. From the same review, two sheets on a
+  single row below a text field moved to their page: New page in Memory, which stayed open live, and Choose photo in Edit profile. Neither was
+  reproduced on the old code.
+- Open, P2: the bot page in Settings keeps the sheets of Edit profile and of each tool list on their rows. Its text fields are further down, and the
+  fault was not seen there. Also open, from the review: when the computer changes while New folder is open, its name is lost and a late answer goes
+  to the computer chosen since, as before this work. New page in Memory still has Cancel and Create as text.
+- Tests after the review: iOS 3,851 XCTest (13 skipped) and 440 Swift Testing, no failures. Android 4,558 unit (22 skipped), no failures, and 557
+  Compose with the four failures that `goat2` has since #8129. Live on the iOS Simulator with a paired scratch host: New folder in Add project (a folder
+  was made, and the path moved to it) and in Project overview, the skill sheet and New page. Custom snooze was only rendered headless.
+- NOT RUN: the iOS tests that need the Rust library (no macOS build of it here, and no change near them), `Build26NewTaskListInboxTests`, an Android
+  emulator, and a live look at linked pull requests, the filter search, the diff comment sheet and Choose photo.
+
+## Touch targets on iOS: measured, no change
+The expanded audit listed small touch targets on iOS as P1 (T1, T2, T3, T7, T9, T10). It had read the code and nothing was run. A temporary probe page on
+the iOS Simulator (iOS 27.3), driven with real taps on `dc142678a6d`, does not support it:
+- A 20pt high text button with no frame takes taps up to 26pt above and below its center, and misses at 30pt. So does one with a 44pt frame inside or
+  outside. iOS adds this margin itself, so T1, T2, T3 and most of T7 already have more than 44pt.
+- The margin is lost where something else takes the tap. A 22pt button on a tappable card misses at 16pt, and the card opens. With its content shape
+  grown by 11pt it takes that tap.
+- The places where that can happen were read one by one. The badges in a thread row, Retry on a pending draft and the clear buttons of search fields
+  already have a larger shape or frame.
+- The X on an attachment (T10) is small on purpose on both platforms. A 44pt one covered the center of the tile and removed a photo on a real device.
+- A click test on macOS gave the opposite result for the same views. Hit testing for iOS has to be checked on iOS.
+- Not checked: a finger on a real device, and the frames that VoiceOver and Voice Control use, which stay small for the plain text buttons.
+
+## Android text that stayed English (T4, T5)
+Stacked on `dc142678a6d`. Android only. The same words on iOS were not checked in this change.
+- **Screen reader labels:** about 45 labels and states, such as "Expanded", "Sent at" and "Copy prompt", were English in every language. They are string
+  resources in nine languages now. `Modifier.describedAs` takes the finished text, because a semantics block cannot read a resource.
+- **Diff review:** a Korean render of the page showed English that the search for literals had missed: "Working tree", "Changed files (0/1 reviewed)",
+  "LINE 2". The logic builds these sentences, so they use a `CopyTranslator` table (`l10n_diff_source`, 80 sentences), like pull requests. It covers
+  the page, both menus, the comment sheet and its messages. What the agent reads in the draft stays English, and the new test in
+  `Beta21DiffReviewP0AndFilesTest` checks both.
+- "2줄" says "two lines". A line number is "2번째 줄", as on the pull request page. Japanese had the same fault in the comment button.
+- Tests: 4,559 unit (22 skipped), no failures. 557 Compose with the four failures that `goat2` has since #8129. Both ran on the code after the
+  review.
+- Review of `b69acc7f3b` by another model, no P0/P1. Fixed from it: a work log row that cannot open had started to say "Collapsed" (P2, now checked in
+  `Wave3BThreadFeedParityTest`, which fails without the fix). The banner of the diff page no longer matches short patterns against errors from the
+  computer (P2). The summary of a work log row and the automation label were still English (P3). The zoom state of the image viewer was too.
+- Round 2 on `8719b51147` approved. Two P3 fixed after it: the image viewer said "Hide controls" in English, and the Russian zoom label had one plural for
+  every number.
+- Deleted: `DiffScopeSegmentedBar` and `DiffReviewFilterDropdown`. Nothing called them.
+- After an edit, a running Gradle daemon sometimes tested the old classes. `--no-watch-fs` avoids it.
+- Two tests of `Beta21DiffReviewP0AndFilesTest` (`p1_22_…`, links in Markdown) fail when the class runs alone, on `dc142678a6d` too. They pass in the
+  full suite.
+- Open: the file browser, the photo picker, the key buttons of Live Voice and possibly the thread menu still have English. That is the next change.
+- The translations were written by a model. No native speaker has read them.
+- NOT RUN: TalkBack, an Android emulator or device.
+## Android text that stayed English, part 2
+Stacked on `34e1b2bd8fa`. Android only.
+- The file browser, its search and previews, the photo picker and the key panel of Live Voice used English in every language. They share one
+  `CopyTranslator` table now (`l10n_files_source`, 67 phrases, nine languages).
+- Errors go through `message`, so only whole sentences of the app, and text that equals an entry of the table, are
+  translated. Any other text of a computer stays as it came. "Workspace" is translated
+  only for the root of the path, because a folder can have that name.
+- A comment in the draft was signed "You" in every language (design audit P2 on `34e1b2bd8fa`). The name of a real reviewer is shown as it is.
+- Review of `ad6ab78cf6` by another model, no P0/P1. Fixed from it: `CopyTranslator` turned a curly apostrophe in a search text or a name into a straight
+  one, in every table. The reasons why a photo was not added and two buttons of the file preview were still English.
+- The thread menu was on the open list by mistake. `ThreadHeaderText` already translates it.
+- In Korean the connection already replaces an error of the computer with a general sentence, before this page gets it. That is unchanged.
+- A Korean test searches file contents. A render of the file list, a file and the photo picker in Korean showed no English from the app.
+- Tests: 4,560 unit (22 skipped), no failures. 557 Compose with the four known failures. Both ran after the fixes from the review.
+- The translations were written by a model. No native speaker has read them.
+- NOT RUN: TalkBack, an Android emulator or device. The key panel of Live Voice was not rendered in Korean.
+## Comments that were lost on Back (K7), and audit follow-ups
+Stacked on `b65223be92f`. The expanded audit listed this P0 and no pull request had fixed it.
+- **Comment boxes, iOS and Android:** the comment on an issue and the reply in a pull request discussion were gone after Back. Each issue and discussion
+  has one box now (`UnsentText`), and every page that shows it uses that box, so the words are there on the next visit, until the app ends. No question
+  is asked. It also covers a link that replaces the page. The box is locked on every page while it sends. A posted comment is gone from all of them, and
+  a failed one stays.
+- Android ends a request with its page. Nobody knows then whether the comment arrived, so the words go. iOS lets the request finish.
+- Android also saves the issue comment with the page, as before, for when the system ends the app. It saves nothing during a send. Open, as before
+  this change: when the app crashes after a comment was posted, Android can restore a page it saved before, with those words in the box.
+- Two reviews by another model blocked earlier versions (`89683e8408`, `b589fc32065`). Each page had its own copy of the words, so a comment posted
+  from one page could come back on another. One shared box replaced the copies. The third
+  (`c150d82c1b4`) found no P0 or P1. Two of its P2 are fixed: the issue page could stay busy after an error, and the box itself now refuses a second send. Declined: the words are not cleared when a computer is removed. Unsent
+  thread messages are not either, and both are the person's own words on their own phone.
+- **Android:** the error in the New folder dialog is translated (design audit P2 on `b65223be92f`).
+- **Android:** the audit's other P2 was in `PhotoAttachmentDraftStrip`. Nothing called it, so it is deleted with its tile and two strings.
+- Tests on both platforms cover two open pages, a failed send and the lock. Android also covers a cancelled send, a second
+  send at the same time and what is saved, on the box and without a real page. NOT RUN: a
+  simulator, an emulator or a device, rotation, and a Korean syllable in progress when the box locks.
+- Open, P0: an app link that opens over a form still closes it without a question (N2). It changes the navigator of both apps and gets its own
+  pull request.

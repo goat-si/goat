@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="l10n_files_text">
+        <item>Espace de travail</item>
+        <item>Recherche de fichiers</item>
+        <item>Recherche de « {0} »</item>
+        <item>Essayez une autre recherche.</item>
+        <item>Chargement des fichiers de l’espace de travail</item>
+        <item>Lecture du contenu du dossier.</item>
+        <item>Fichiers indisponibles</item>
+        <item>Chargement de l’aperçu du fichier</item>
+        <item>Échec de l’aperçu</item>
+        <item>{0} lignes</item>
+        <item>Pas d’aperçu pour les fichiers binaires</item>
+        <item>Le fichier binaire ({0}) n’est pas affiché ici par sécurité.</item>
+        <item>Le fichier dépasse la limite d’aperçu</item>
+        <item>Ce fichier fait {0} et dépasse la limite de {1}. Consultez-le dans le terminal ou sur l’ordinateur.</item>
+        <item>Le fichier ({0}) dépasse la limite d’aperçu de {1}.</item>
+        <item>Un ordinateur GOAT doit être connecté pour créer des dossiers.</item>
+        <item>L’ordinateur n’est pas connecté.</item>
+        <item>Le chemin ne peut pas être vide.</item>
+        <item>Le chemin « {0} » de l’espace de travail n’est pas valide. Il ne peut pas sortir de l’espace de travail.</item>
+        <item>Le chemin « {0} » n’est pas valide. Il ne peut pas sortir de l’espace de travail.</item>
+        <item>L’ordinateur a renvoyé une adresse de fichier non valide.</item>
+        <item>Noms</item>
+        <item>Contenu</item>
+        <item>Recherche dans le contenu des fichiers</item>
+        <item>Recherche de « {0} »</item>
+        <item>Échec de la recherche</item>
+        <item>Aucun résultat</item>
+        <item>La recherche s’est arrêtée avant d’avoir lu tous les fichiers. Saisissez un texte plus long.</item>
+        <item>Aucun fichier ne contient « {0} ».</item>
+        <item>Enregistrer</item>
+        <item>Partager</item>
+        <item>Impossible de partager ce fichier.</item>
+        <item>Impossible d’enregistrer ce fichier.</item>
+        <item>Chargement de l’aperçu...</item>
+        <item>Aperçu indisponible</item>
+        <item>Réessayer</item>
+        <item>Ajouter une photo</item>
+        <item>Photothèque</item>
+        <item>Limite de pièces jointes atteinte ({0} au maximum)</item>
+        <item>Encore 1 photo à choisir</item>
+        <item>Choisir jusqu’à {0} photos</item>
+        <item>Le sélecteur de photos n’est pas disponible sur cet appareil.</item>
+        <item>Prendre une photo</item>
+        <item>Prendre une photo en pleine résolution</item>
+        <item>Retirez une pièce jointe pour prendre une autre photo</item>
+        <item>L’emplacement des photos prises n’est pas disponible sur cet appareil.</item>
+        <item>Aucune application d’appareil photo sur cet appareil.</item>
+        <item>Impossible d’ouvrir l’image choisie.</item>
+        <item>Impossible de lire la photo prise.</item>
+        <item>Impossible d’enregistrer la photo prise.</item>
+        <item>Clés des fournisseurs vocaux</item>
+        <item>La clé est enregistrée dans Keystore ({0}) et dans le coffre de l’ordinateur associé. L’OAuth des comptes personnels n’est pas utilisé.</item>
+        <item>La clé est enregistrée dans Keystore et dans le coffre de l’ordinateur associé. L’OAuth des comptes personnels n’est pas utilisé.</item>
+        <item>La clé est enregistrée dans Keystore ({0}). L’OAuth des comptes personnels n’est pas utilisé.</item>
+        <item>La clé est enregistrée dans Keystore. L’OAuth des comptes personnels n’est pas utilisé.</item>
+        <item>La clé est enregistrée dans le coffre de l’ordinateur associé. L’OAuth des comptes personnels n’est pas utilisé.</item>
+        <item>Saisissez une clé API {0} (pas de jeton OAuth).</item>
+        <item>Supprimer la clé</item>
+        <item>Enregistrer la clé</item>
+        <item>Le fichier image est vide ou illisible.</item>
+        <item>L’image dépasse la limite de taille par fichier.</item>
+        <item>Ajouter cette image dépasserait la taille totale autorisée des pièces jointes.</item>
+        <item>Le nombre maximal de pièces jointes est atteint.</item>
+        <item>Cette image est déjà jointe.</item>
+        <item>Seuls les formats d’image courants (JPEG, PNG, WebP, HEIC, GIF) sont pris en charge.</item>
+        <item>{0} photos ignorées ({1})</item>
+        <item>Impossible de joindre l’image choisie.</item>
+    </string-array>
+</resources>

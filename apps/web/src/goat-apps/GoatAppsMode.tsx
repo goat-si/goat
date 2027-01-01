@@ -5,6 +5,7 @@ import * as P from "../paper/parts.tsx";
 import { confirmWithDialogFallback } from "../confirmDialog.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { AppPermissionsPanel } from "./AppPermissionsPanel.tsx";
+import { APPS_PAGE } from "./appPages.ts";
 import { AppsCatalog } from "./AppsCatalog.tsx";
 import { GitHubImportModal } from "./GitHubImportModal.tsx";
 import { GoatAppFrame } from "./GoatAppFrame.tsx";
@@ -91,7 +92,9 @@ export function GoatAppsMode(props: GoatAppsModeProps) {
           <GoatAppFrame
             key={activeTabApp.manifest.id}
             app={activeTabApp}
+            place={APPS_PAGE}
             slot="tab"
+            visible
             noPage={(
               <div className="goat-app-dock-empty">
                 <p className="goat-app-dock-empty-title">{activeTabApp.manifest.name}</p>

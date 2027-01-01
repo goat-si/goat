@@ -13,6 +13,8 @@ import {
   type SessionState,
 } from "./activeProjectionController.ts";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
+import { extensionTabId, extensionTabsOf, isTabCursor, noteExtensionSites, placeExtensionTabCards, withExtensionTab } from "./extensionTabs.ts";
+import { browserTabCardId, setCardPreservingOrder, withTabIdentity } from "./previewCardIdentity.ts";
 import { UNNAMED_BROWSER_TARGET } from "./shownCardTarget.ts";
 import {
   type AgentBrowserSession,
@@ -73,28 +75,6 @@ const readEmptySnapshot = () => EMPTY_SNAPSHOT;
 const readNoActive = () => NO_ACTIVE;
 const readNoCursors = () => NO_CURSORS;
 
-/** Replaces `replacedKey` with `nextKey` at its existing Map slot so card upgrades never flip PiP order (UI-BR-2). */
-function setCardPreservingOrder(
-  map: Map<string, PreviewCard>,
-  replacedKey: string | undefined,
-  nextKey: string,
-  value: PreviewCard,
-): void {
-  if (replacedKey !== undefined && replacedKey !== nextKey && map.has(replacedKey) && !map.has(nextKey)) {
-    const entries = [...map.entries()];
-    map.clear();
-    for (const [k, v] of entries) {
-      if (k === replacedKey) map.set(nextKey, value);
-      else map.set(k, v);
-    }
-    return;
-  }
-  if (replacedKey !== undefined && replacedKey !== nextKey) {
-    map.delete(replacedKey);
-  }
-  map.set(nextKey, value);
-}
-
 function stableCardOrderKey(card: PreviewCard): string {
   if (card.kind === "browser") {
     if (card.tabId) return `browser-tab:${card.threadId ?? ""}:${card.tabId}`;
@@ -151,6 +131,18 @@ function buildFirstSeenLineIndices(state: SessionState): Map<string, number> {
   return firstSeen;
 }
 
+/** DF-501: at most one placeholder for a running call with no known target, and none once the thread's run has a desktop or browser card. */
+function placeUnresolvedCard(
+  cards: Map<string, PreviewCard>,
+  callId: string | undefined,
+  card: Pick<PreviewCard, "thread" | "handoffReason"> & { readonly threadId: string; readonly runId: string },
+  isWaiting: boolean,
+): void {
+  if (callId === undefined || [...cards.values()].some((entry) => entry.threadId === card.threadId && entry.runId === card.runId && entry.kind !== "unresolved")) return;
+  const id = JSON.stringify([card.threadId, card.runId, "unresolved", callId]);
+  cards.set(id, { ...card, id, target: "", status: isWaiting ? "waiting" : "working", kind: "unresolved" });
+}
+
 /** A running call remains visible even before target metadata is available. */
 export function collectComputerUseSessions(state: SessionState, cursors: readonly Cursor[], now: number): PreviewCard[] {
   const result = new Map<string, PreviewCard>();
@@ -165,6 +157,8 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
     const images = screenCellImagesByToolItem(view.lines);
     const engines = browserEnginesByToolItem(view.lines);
     const latestImages = new Map<string, ScreenCellImageRef>();
+    const extensionTabs = machine ? NO_CURSORS : extensionTabsOf(cursors, key, runId);
+    const extensionSites = new Map<string, string>();
     const openHandoff = deriveThreadCached(view).openRequests.find((req) => req.kind === "handoff");
     const handoffReason = openHandoff
       ? (openHandoff.handoff?.title.trim() || openHandoff.summary.trim() || undefined)
@@ -243,8 +237,8 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
       }
       const id =
         target.kind === "tab" && resolvedTabId
-          ? JSON.stringify([key, card.activeRunId, "tab", resolvedTabId])
-          : JSON.stringify([key, card.activeRunId, target.kind, resolvedBundleId ?? target.label, resolvedTabId ?? ""]);
+          ? browserTabCardId(key, resolvedTabId)
+          : JSON.stringify([key, card.activeRunId, target.kind, resolvedBundleId ?? target.label, ""]);
       const previous = result.get(id) ?? mergedPrevious;
       const fallbackImage =
         image ??
@@ -291,7 +285,10 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
       const item = line.item;
       if (item.type !== "dynamic_tool" || !item.toolName || !SCREEN_TOOL.test(item.toolName)) continue;
       const age = now - Date.parse(item.completedAt ?? line.at);
-      const targetList = item.outputMeta?.screenRun?.targets ?? [];
+      const engine = engines.get(item.id);
+      const named = item.outputMeta?.screenRun?.targets ?? [];
+      const targetList = named.flatMap((target) => withExtensionTab(target, extensionTabs, line.seq, engine?.engine) ?? []);
+      noteExtensionSites(extensionSites, targetList);
       const cellImages = images.get(item.id)?.images ?? [];
       const normalizedTabIds = targetList.map((t) =>
         t.kind === "tab" && t.tabId ? (extractRuntimeTabId(t.tabId) ?? t.tabId) : undefined,
@@ -320,7 +317,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
         if (!target) continue;
         let image: ScreenCellImageRef | undefined;
         if (cellImages.length > 0) {
-          if (targetList.length === 1) {
+          if (named.length === 1) {
             image = cellImages.at(-1);
           } else if (isOpenerAndSinglePopupCell && idx === singlePopupIndex) {
             image = cellImages.at(-1);
@@ -337,7 +334,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
         // Completed cells retain a dimmed post-step preview ("stopped" unless waiting on handoff)
         // rather than falsely claiming the agent is still "working" on that surface.
         if (Number.isFinite(age) && age >= 0 && age <= RECENT_MS) {
-          add(target, image, target.tabId, "stopped", age <= CELL_END_LINGER_MS, engines.get(item.id));
+          add(target, image, target.tabId, "stopped", age <= CELL_END_LINGER_MS, engine);
         }
       }
     }
@@ -346,7 +343,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
       if (!isKnownTurnItem(item) || item.type !== "dynamic_tool" || !item.toolName || !SCREEN_TOOL.test(item.toolName)) continue;
       const running = item.outputMeta?.screenRun?.targets ?? [];
       const identified = running.filter((target) => (target.kind === "app" || target.kind === "tab") && target.label);
-      for (const target of identified) {
+      for (const target of identified.flatMap((each) => withExtensionTab(each, extensionTabs, Infinity, undefined) ?? [])) {
         add(
           target,
           (target.kind === "tab" && target.tabId
@@ -360,33 +357,11 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
       }
       if (!identified.length) unresolvedRunningIds.push(item.id);
     }
-    // DF-501: suppress "unresolved" fallback card whenever this thread & run already has a resolved
-    // desktop or browser card, and emit at most one unresolved placeholder when no target is known yet.
-    const hasResolvedForRun = [...result.values()].some(
-      (entry) =>
-        entry.threadId === key &&
-        entry.runId === runId &&
-        (entry.kind === "desktop" || entry.kind === "browser"),
-    );
-    const firstUnresolvedId = unresolvedRunningIds[0];
-    if (!hasResolvedForRun && firstUnresolvedId !== undefined && !machine) {
-      const id = JSON.stringify([key, card.activeRunId, "unresolved", firstUnresolvedId]);
-      result.set(id, {
-        id,
-        threadId: key,
-        target: "",
-        thread: card.title,
-        status: openHandoff ? "waiting" : "working",
-        kind: "unresolved",
-        runId,
-        ...(handoffReason ? { handoffReason } : {}),
-      });
-    }
     // Cursor target IDs do not carry an authoritative kind or call identity. Only
     // enrich an already identified browser card or update live status; never resolve a running call from it.
     for (const cursor of cursors) {
       if (cursor.threadId !== key || cursor.runId !== card.activeRunId || cursor.phase === "hidden" || cursor.phase === "resting") continue;
-      if (isPhoneCursorTargetId(cursor.targetId)) continue;
+      if (isPhoneCursorTargetId(cursor.targetId) || extensionTabId(cursor.targetId) !== null) continue;
       if (!isBrowserTabCursorTargetId(cursor.targetId)) {
         const nextStatus: PreviewCard["status"] =
           openHandoff || cursor.needsYou ? "waiting" : "working";
@@ -428,6 +403,9 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
         });
       }
     }
+    const shared = { threadId: key, runId, thread: card.title, ...(handoffReason ? { handoffReason } : {}) };
+    placeExtensionTabCards(result, extensionTabs, shared, openHandoff !== undefined, extensionSites, latestImages);
+    if (!machine) placeUnresolvedCard(result, unresolvedRunningIds[0], shared, openHandoff !== undefined);
   }
   return [...result.values()];
 }
@@ -454,7 +432,7 @@ function hasActiveScreenControl(state: SessionState, cursors: readonly Cursor[],
       !card.machine &&
       !cursor.needsYou &&
       !isPhoneCursorTargetId(cursor.targetId) &&
-      isBrowserTabCursorTargetId(cursor.targetId) === (kind === "tab") &&
+      isTabCursor(cursor.targetId) === (kind === "tab") &&
       (cursor.phase === "moving" || cursor.phase === "acting" || cursor.phase === "thinking")
     ) {
       return true;
@@ -586,26 +564,24 @@ export function useComputerUseSessions({ trackPreviewExpiry = true }: { readonly
             )
           : undefined;
       const existing = existingByTabId ?? existingByUniqueDomain;
+      const id = browserTabCardId(session.threadId, normalizedSessionTabId);
+      const live = { id, tabId: normalizedSessionTabId, runtimeTabId: session.runtimeTabId, pageTitle: session.title, pageUrl: session.url };
       if (existing) {
         const index = cards.indexOf(existing);
         cards[index] = {
-          ...existing,
+          ...withTabIdentity(existing, live),
           target: session.url ? target : existing.target,
-          tabId: normalizedSessionTabId,
-          runtimeTabId: session.runtimeTabId,
           status: existing.status === "waiting" ? "waiting" : "working",
           keepLive: true,
         };
       } else {
         cards.push({
-          id: JSON.stringify([session.threadId, "tab", session.runtimeTabId]),
+          ...live,
           threadId: session.threadId,
           target,
           thread: thread.title,
           status: "working",
           kind: "browser",
-          tabId: normalizedSessionTabId,
-          runtimeTabId: session.runtimeTabId,
         });
       }
       // Suppress redundant domain-only screen_run browser cards matching an unambiguous live tab,

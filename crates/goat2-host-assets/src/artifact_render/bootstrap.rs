@@ -7,13 +7,15 @@ use goat2_contracts::{ArtifactKind, ArtifactRenderCapabilities};
 
 use super::lockdown::{egress_lockdown_bootstrap, neutralize_declarative_shadow};
 
-/// The bridges one frame gets. The last two are for the frames of apps.
+/// The bridges one frame gets. The last three are for the frames of apps.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FrameBridges {
     pub storage: bool,
     pub ai: bool,
     pub composer: bool,
     pub tools: bool,
+    /// The page says that the person did something in it, and never what.
+    pub input: bool,
 }
 
 impl FrameBridges {
@@ -40,7 +42,8 @@ impl From<ArtifactRenderCapabilities> for FrameBridges {
 /// `{type: "goat.bridge.hello", bridges: ["storage", "ai"]}` with the port; frame -> port
 /// `{type: "goat.storage" | "goat.ai" | "goat.composer", id, op, args}`; port -> frame
 /// `{id, ok, value?, code?}`. Port -> frame without an `id`: `goat.storage.event` for a change of the
-/// storage, `goat.tool.call`, which the frame answers with `goat.tool.result`, and
+/// storage, `goat.tool.call`, which the frame answers with `goat.tool.result` (a page younger than ten seconds first
+/// waits for its app to register the tool), and
 /// `{type: "goat.shell", storage: 2}` from a shell that knows revisions. An older one would drop the revision
 /// of a write and so replace newer text, so without it no call with a revision leaves the page. The
 /// shell takes only the first hello of a frame, before its first load, from that frame's window.
@@ -71,7 +74,16 @@ pub fn bridge_bootstrap(shell_origin: &str, granted: impl Into<FrameBridges>) ->
     if granted.tools {
         bridges.push("\"tools\"");
         objects.push_str(
-            "var tools=new Map();listen[\"goat.tool.call\"]=function(m){function reply(r){r.type=\"goat.tool.result\";r.callId=m.callId;port.postMessage(r);}var f=tools.get(m.name);if(!f){reply({ok:false,code:\"app_tool_unavailable\",message:\"No handler registered\"});return;}new Promise(function(resolve){resolve(f(m.args));}).then(function(v){reply({ok:true,value:v===undefined?null:v});}).catch(function(e){reply({ok:false,code:e&&typeof e.code===\"string\"?e.code:\"tool_failed\",message:String(e&&e.message||e)});});};add(\"tools\",Object.freeze({handle:function(name,f){if(typeof f!==\"function\")throw new TypeError(\"handle needs a function\");name=String(name);tools.set(name,f);return function(){if(tools.get(name)===f)tools.delete(name);};}}));",
+            "var tools=new Map(),early=[];function again(m){var at=early.indexOf(m);if(at<0)return;early.splice(at,1);listen[\"goat.tool.call\"](m);}listen[\"goat.tool.call\"]=function(m){function reply(r){r.type=\"goat.tool.result\";r.callId=m.callId;port.postMessage(r);}var f=tools.get(m.name),left=1e4-performance.now();if(!f&&left>0&&!m.late){m.late=true;early.push(m);setTimeout(function(){again(m);},left);return;}if(!f){reply({ok:false,code:\"app_tool_unavailable\",message:\"No handler registered\"});return;}new Promise(function(resolve){resolve(f(m.args));}).then(function(v){reply({ok:true,value:v===undefined?null:v});}).catch(function(e){reply({ok:false,code:e&&typeof e.code===\"string\"?e.code:\"tool_failed\",message:String(e&&e.message||e)});});};add(\"tools\",Object.freeze({handle:function(name,f){if(typeof f!==\"function\")throw new TypeError(\"handle needs a function\");name=String(name);tools.set(name,f);early.slice().forEach(function(m){if(m.name===name)again(m);});return function(){if(tools.get(name)===f)tools.delete(name);};}}));",
+        );
+    }
+    if granted.input {
+        bridges.push("\"input\"");
+        // Ahead of every listener of the app, so that none can keep an event back. And the page focuses itself only while
+        // the person is in it or has just pressed it. For five seconds after a press Chromium would let it take the keys of
+        // somebody who types elsewhere in GOAT by now (keepTypingFocus.ts).
+        objects.push_str(
+            "(function(){var pressed=-1e4;addEventListener(\"pointerdown\",function(e){if(e.isTrusted)pressed=performance.now();},true);[\"HTMLElement\",\"SVGElement\"].forEach(function(n){var own=window[n].prototype.focus;window[n].prototype.focus=function(o){if(document.hasFocus()||performance.now()-pressed<500)own.call(this,o);};});window.focus=function(){};var dragged=false;function told(changed){return function(e){if(e.isTrusted&&port)port.postMessage({type:\"goat.page.input\",changed:changed});};}[\"keydown\",\"pointerdown\"].forEach(function(t){addEventListener(t,told(false),true);});[\"input\",\"paste\",\"cut\",\"drop\",\"compositionend\"].forEach(function(t){addEventListener(t,told(true),true);});addEventListener(\"pointerdown\",function(){dragged=false;},true);addEventListener(\"pointermove\",function(e){if(e.buttons&&!dragged){dragged=true;told(true)(e);}},true);})();",
         );
     }
     let bridges = bridges.join(",");

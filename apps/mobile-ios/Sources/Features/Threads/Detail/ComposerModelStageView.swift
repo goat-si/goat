@@ -40,14 +40,18 @@ struct ComposerModelStageView: View {
             if let onCollapse {
                 iconButton("chevron.down", label: ComposerPickerL10n.backToReasoning(copyLocale), action: onCollapse)
             } else {
-                Color.clear.frame(width: ComposerPickerLayout.cornerSlot, height: ComposerPickerLayout.cornerSlot)
+                iconButton("xmark", label: ComposerPickerL10n.close(copyLocale), action: onClose)
             }
             Text(ComposerPickerL10n.title(copyLocale))
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(palette.foreground.color)
                 .frame(maxWidth: .infinity)
                 .accessibilityAddTraits(.isHeader)
-            iconButton("xmark", label: ComposerPickerL10n.close(copyLocale), action: onClose)
+            if onCollapse != nil {
+                iconButton("xmark", label: ComposerPickerL10n.close(copyLocale), action: onClose)
+            } else {
+                Color.clear.frame(width: ComposerPickerLayout.cornerSlot, height: ComposerPickerLayout.cornerSlot)
+            }
         }
         .padding(.horizontal, 8)
         .padding(.top, 14)

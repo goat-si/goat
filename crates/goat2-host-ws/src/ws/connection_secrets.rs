@@ -86,6 +86,7 @@ mod tests {
             (SealedSender::Phone { id, noise_pub }, "refused", "vault"),
             (SealedSender::WebSession, "refused", "refused"),
             (SealedSender::Browser, "refused", "refused"),
+            (SealedSender::AccountBrowser, "refused", "refused"),
         ] {
             assert_eq!(sent("reveal_secret_field", &sender), reveal, "{sender:?}");
             assert_eq!(sent("unlock_vault", &sender), reveal, "{sender:?}");

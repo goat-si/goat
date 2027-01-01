@@ -135,23 +135,12 @@ public struct PullRequestEditView: View {
     }
 
     private var headerBar: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(headerTitle)
-                    .font(GoatTokens.Typography.headerTitle)
-                    .foregroundStyle(palette.foreground.color)
-                Text(PullRequestNumberFormatting.targetSubtitle(number: params.target.number, repository: params.target.repository))
-                    .font(GoatTokens.Typography.caption)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            Button(locale.sourceText("Cancel")) { if isUnchanged { closeSheet() } else { asksToDiscard = true } }
-                .font(GoatTokens.Typography.pill)
-                .foregroundStyle(palette.foreground.color)
-        }
-        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-        .padding(.vertical, 12)
+        GoatSheetHeader(
+            title: headerTitle,
+            subtitle: PullRequestNumberFormatting.targetSubtitle(number: params.target.number, repository: params.target.repository),
+            onClose: { if isUnchanged { closeSheet() } else { asksToDiscard = true } }
+        )
+        .disabled(isSaving)
     }
 
     @ViewBuilder
@@ -324,60 +313,5 @@ public struct PullRequestEditView: View {
 
     private static func formatError(_ error: any Error, fallback: String) -> String {
         PullRequestErrorText.message(error, fallback: fallback)
-    }
-}
-
-/// Non-ScrollView edit sheet content for `ImageRenderer` headless snapshots.
-public struct PullRequestEditContentView: View {
-    @Environment(\.locale) private var locale
-    @Environment(\.goatPalette) private var palette
-    public let field: GoatPullRequestEditParams.Field
-    public let number: Int
-    public let repository: String
-    public let draftText: String
-    public let canSave: Bool
-
-    public init(
-        field: GoatPullRequestEditParams.Field,
-        number: Int,
-        repository: String,
-        draftText: String,
-        canSave: Bool = true
-    ) {
-        self.field = field
-        self.number = number
-        self.repository = repository
-        self.draftText = draftText
-        self.canSave = canSave
-    }
-
-    private var headerTitle: String {
-        switch field {
-        case .title: return locale.sourceText("Edit title")
-        case .body: return locale.sourceText("Edit description")
-        case .comment: return locale.sourceText("Edit comment")
-        }
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(headerTitle).font(GoatTokens.Typography.headerTitle).foregroundStyle(palette.foreground.color)
-                    Text(PullRequestNumberFormatting.targetSubtitle(number: number, repository: repository)).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                Text(locale.sourceText("Cancel")).font(GoatTokens.Typography.pill).foregroundStyle(palette.foreground.color)
-            }
-            Rectangle().fill(palette.hairlineColor).frame(height: GoatTokens.Layout.hairlineWidth)
-            Text(draftText.isEmpty ? (field == .title ? locale.sourceText("Title") : locale.sourceText("Write in Markdown…")) : draftText)
-                .font(GoatTokens.Typography.body)
-                .foregroundStyle(draftText.isEmpty ? palette.foregroundMuted.color : palette.foreground.color)
-                .frame(maxWidth: .infinity, minHeight: field == .title ? 44 : 180, alignment: .topLeading)
-                .padding(12)
-                .goatCardStyle(palette)
-            GoatPrimaryButton(locale.sourceText("Save"), isFullWidth: true, isDisabled: !canSave) {}
-        }
-        .padding(GoatTokens.Layout.screenHorizontalPadding).frame(maxWidth: .infinity, alignment: .leading).background(palette.sheet.color)
     }
 }

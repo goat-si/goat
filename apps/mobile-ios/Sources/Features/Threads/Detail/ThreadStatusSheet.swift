@@ -94,11 +94,7 @@ struct ThreadStatusSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button { dismiss() } label: { Image(systemName: "chevron.down").font(.body.weight(.semibold)) }
-                        .tint(palette.foreground.color)
-                        .accessibilityLabel(copy.close)
-                }
+                GoatSheetCloseItem(label: copy.close) { dismiss() }
             }
         }
         .presentationDetents([.medium, .large])

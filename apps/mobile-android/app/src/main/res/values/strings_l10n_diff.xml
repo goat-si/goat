@@ -1,0 +1,167 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="l10n_diff_source" translatable="false">
+        <item>Working tree</item>
+        <item>Staged</item>
+        <item>Branch base</item>
+        <item>Turn</item>
+        <item>Commit</item>
+        <item>Review</item>
+        <item>Clean</item>
+        <item>Not a repo</item>
+        <item>{0#} changed</item>
+        <item>{0#} ahead</item>
+        <item>{0#} behind</item>
+        <item>Git unavailable</item>
+        <item>This workspace is not a git repository.</item>
+        <item>Pull</item>
+        <item>Push</item>
+        <item>This connection cannot change source control.</item>
+        <item>Add an \"origin\" remote before pushing or creating a PR.</item>
+        <item>Everything is up to date.</item>
+        <item>Turn diffs and worktree changes</item>
+        <item>Commit, files, branches</item>
+        <item>Turns</item>
+        <item>Turn {0#}</item>
+        <item>Commits</item>
+        <item>All</item>
+        <item>Unreviewed</item>
+        <item>Reviewed</item>
+        <item>Hide test files</item>
+        <item>Wrap lines</item>
+        <item>Hide file search</item>
+        <item>Staged, unstaged, and untracked files</item>
+        <item>No staged changes ready to commit</item>
+        <item>No changes relative to branch base</item>
+        <item>No file changes recorded for this turn</item>
+        <item>No file changes recorded for this commit</item>
+        <item>{0#} comment</item>
+        <item>{0#} comments</item>
+        <item>Filter changed files</item>
+        <item>Loading unified diff</item>
+        <item>Reading changed files for {0*}.</item>
+        <item>Review unavailable</item>
+        <item>No files match filter</item>
+        <item>Reset search or review filters to show all {0#} files.</item>
+        <item>Reset filters</item>
+        <item>Loading file hunks</item>
+        <item>Could not load file diff</item>
+        <item>Binary file diff unavailable</item>
+        <item>Binary files cannot be rendered safely as unified text hunks.</item>
+        <item>Diff output was truncated to protect mobile responsiveness.</item>
+        <item>file diff exceeded byte budget ({0#} bytes)</item>
+        <item>file diff exceeded line budget ({0#} lines)</item>
+        <item>Comment on {0} to {1}</item>
+        <item>Comment on {0#} lines</item>
+        <item>Comment on file</item>
+        <item>Comment on {0}</item>
+        <item>Select range end</item>
+        <item>Changed files ({0#}/{1#} reviewed)</item>
+        <item>1 test hidden</item>
+        <item>{0#} tests hidden</item>
+        <item>LINE {0#}</item>
+        <item>LINES {0#}-{1#}</item>
+        <item>{0#} LINES SELECTED</item>
+        <item>FILE COMMENT</item>
+        <item>REVIEW COMMENT</item>
+        <item>In draft</item>
+        <item>Open this review from a thread to add a comment.</item>
+        <item>No image on clipboard.</item>
+        <item>You can attach up to {0#} files per comment.</item>
+        <item>Could not save the image.</item>
+        <item>Unsupported image format.</item>
+        <item>Could not paste image.</item>
+        <item>Could not read {0#} of the picked images.</item>
+        <item>Marked {0} as reviewed.</item>
+        <item>Marked {0} as unreviewed.</item>
+        <item>Copied diff for {0}.</item>
+        <item>Copied the hunk {0}→{1}.</item>
+        <item>Added to the message draft.</item>
+        <item>1 comment attachment was not added. Messages can contain at most {0#} attachments.</item>
+        <item>{0#} comment attachments were not added. Messages can contain at most {1#} attachments.</item>
+        <item>Diff commit range is unavailable for this scope.</item>
+        <item>No commits available to inspect.</item>
+    </string-array>
+    <string-array name="l10n_diff_text">
+        <item>Working tree</item>
+        <item>Staged</item>
+        <item>Branch base</item>
+        <item>Turn</item>
+        <item>Commit</item>
+        <item>Review</item>
+        <item>Clean</item>
+        <item>Not a repo</item>
+        <item>{0} changed</item>
+        <item>{0} ahead</item>
+        <item>{0} behind</item>
+        <item>Git unavailable</item>
+        <item>This workspace is not a git repository.</item>
+        <item>Pull</item>
+        <item>Push</item>
+        <item>This connection cannot change source control.</item>
+        <item>Add an \"origin\" remote before pushing or creating a PR.</item>
+        <item>Everything is up to date.</item>
+        <item>Turn diffs and worktree changes</item>
+        <item>Commit, files, branches</item>
+        <item>Turns</item>
+        <item>Turn {0}</item>
+        <item>Commits</item>
+        <item>All</item>
+        <item>Unreviewed</item>
+        <item>Reviewed</item>
+        <item>Hide test files</item>
+        <item>Wrap lines</item>
+        <item>Hide file search</item>
+        <item>Staged, unstaged, and untracked files</item>
+        <item>No staged changes ready to commit</item>
+        <item>No changes relative to branch base</item>
+        <item>No file changes recorded for this turn</item>
+        <item>No file changes recorded for this commit</item>
+        <item>{0} comment</item>
+        <item>{0} comments</item>
+        <item>Filter changed files</item>
+        <item>Loading unified diff</item>
+        <item>Reading changed files for {0}.</item>
+        <item>Review unavailable</item>
+        <item>No files match filter</item>
+        <item>Reset search or review filters to show all {0} files.</item>
+        <item>Reset filters</item>
+        <item>Loading file hunks</item>
+        <item>Could not load file diff</item>
+        <item>Binary file diff unavailable</item>
+        <item>Binary files cannot be rendered safely as unified text hunks.</item>
+        <item>Diff output was truncated to protect mobile responsiveness.</item>
+        <item>file diff exceeded byte budget ({0} bytes)</item>
+        <item>file diff exceeded line budget ({0} lines)</item>
+        <item>Comment on {0} to {1}</item>
+        <item>Comment on {0} lines</item>
+        <item>Comment on file</item>
+        <item>Comment on {0}</item>
+        <item>Select range end</item>
+        <item>Changed files ({0}/{1} reviewed)</item>
+        <item>1 test hidden</item>
+        <item>{0} tests hidden</item>
+        <item>LINE {0}</item>
+        <item>LINES {0}-{1}</item>
+        <item>{0} LINES SELECTED</item>
+        <item>FILE COMMENT</item>
+        <item>REVIEW COMMENT</item>
+        <item>In draft</item>
+        <item>Open this review from a thread to add a comment.</item>
+        <item>No image on clipboard.</item>
+        <item>You can attach up to {0} files per comment.</item>
+        <item>Could not save the image.</item>
+        <item>Unsupported image format.</item>
+        <item>Could not paste image.</item>
+        <item>Could not read {0} of the picked images.</item>
+        <item>Marked {0} as reviewed.</item>
+        <item>Marked {0} as unreviewed.</item>
+        <item>Copied diff for {0}.</item>
+        <item>Copied the hunk {0}→{1}.</item>
+        <item>Added to the message draft.</item>
+        <item>1 comment attachment was not added. Messages can contain at most {0} attachments.</item>
+        <item>{0} comment attachments were not added. Messages can contain at most {1} attachments.</item>
+        <item>Diff commit range is unavailable for this scope.</item>
+        <item>No commits available to inspect.</item>
+    </string-array>
+</resources>

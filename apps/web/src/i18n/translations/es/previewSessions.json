@@ -53,6 +53,7 @@
   "previewSessions.stopAllSessionsHint": "Detiene las sesiones activas de escritorio y navegador",
   "previewSessions.stopEsc": "Detener · Esc",
   "previewSessions.stopped": "Detenido",
+  "previewSessions.tabNumber": "Pestaña {number}",
   "previewSessions.title": "Agentes en pantalla",
   "previewSessions.unpin": "Desfijar",
   "previewSessions.unresolvedTarget": "Actividad en pantalla",

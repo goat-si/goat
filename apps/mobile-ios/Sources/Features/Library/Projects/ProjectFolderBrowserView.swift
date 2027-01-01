@@ -52,11 +52,6 @@ struct ProjectFolderBrowserSection: View {
         .onChange(of: path) { _, _ in
             viewModel.invalidateNavigation()
         }
-        .sheet(item: Binding(get: { viewModel.newFolderDraft }, set: { if $0 == nil { viewModel.closeNewFolder() } })) { draft in
-            ProjectNewFolderSheet(viewModel: viewModel, draft: draft) { next in
-                path = next
-            }
-        }
     }
 
     private func folderRow(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
@@ -84,6 +79,17 @@ struct ProjectFolderBrowserSection: View {
         Task {
             if let next = await viewModel.navigate(browseDirectoryPath: browseDirectoryPath, selectedDirectoryName: selected) {
                 path = next
+            }
+        }
+    }
+}
+
+extension View {
+    /// Goes on the form. A sheet on a section belongs to its rows, and closes when the keyboard moves them.
+    func projectNewFolderSheet(_ viewModel: ProjectFolderBrowserViewModel?, path: Binding<String>) -> some View {
+        sheet(item: Binding(get: { viewModel?.newFolderDraft }, set: { if $0 == nil { viewModel?.closeNewFolder() } })) { draft in
+            if let viewModel {
+                ProjectNewFolderSheet(viewModel: viewModel, draft: draft) { path.wrappedValue = $0 }
             }
         }
     }
@@ -137,7 +143,9 @@ private struct ProjectNewFolderSheet: View {
                 }
             }
             .addProjectScreen(ProjectFolderCopy.newFolder, palette: palette)
+            .toolbar { GoatSheetCloseItem(isEnabled: !viewModel.isCreatingFolder) { viewModel.closeNewFolder() } }
         }
+        .interactiveDismissDisabled(viewModel.isCreatingFolder)
         .projectFolderSheetDetents()
     }
 

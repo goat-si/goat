@@ -340,7 +340,6 @@
     <string name="b26_terminal_close_exited_body">Se borra su historial.</string>
     <string name="b26_terminal_close_exited_body_machines">Se borra su historial en %1$s.</string>
     <string name="b26_terminal_close_not_allowed">Este teléfono solo puede ver los terminales de %1$s. Permite allí el control de terminales para cerrarlos.</string>
-    <string name="b26_terminal_close_not_allowed_here">Este teléfono solo puede ver los terminales de este ordenador. Permite allí el control de terminales para cerrarlos.</string>
     <string name="b26_terminal_close_failed">No se pudo cerrar %1$s. %2$s</string>
     <string name="b26_terminal_close_some_failed">Terminales que no se pudieron cerrar: %1$d</string>
     <string name="b26_terminal_link_refused">GOAT no abre enlaces de vinculación ni de aprobación desde un terminal.</string>

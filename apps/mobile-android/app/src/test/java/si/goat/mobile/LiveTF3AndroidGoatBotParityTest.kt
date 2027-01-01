@@ -1,15 +1,22 @@
 package si.goat.mobile
 
 import android.graphics.Bitmap
+import androidx.lifecycle.viewModelScope
 import java.io.ByteArrayOutputStream
 import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
@@ -36,6 +43,7 @@ import si.goat.mobile.features.bots.GoatBotStreamingTailSource
 import si.goat.mobile.features.bots.chat.GoatBotDelivery
 import si.goat.mobile.features.bots.chat.GoatBotDraftAttachment
 import si.goat.mobile.features.bots.chat.GoatBotEntry
+import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.threads.detail.ModelPickerState
 import si.goat.mobile.app.CutoverMigrationState
@@ -244,6 +252,21 @@ class LiveTF3AndroidGoatBotParityTest {
         )
     }
 
+    private val poolRoster = JSONObject().put("bots", JSONArray().put(
+        JSONObject().put("botId", "goat").put("role", "main").put("name", "Pool GOAT")
+            .put("purpose", "Pooled main bot").put("sessionThreadId", "thr-pool-main")
+            .put("face", JSONObject().put("shape", "goat").put("color", "#64748B").put("goat", true))
+            .put("defaultModelSelection", JSONObject().put("instanceId", "claude").put("model", "claude-opus-4")),
+    )).toString()
+
+    private fun poolStatus(generation: String = "4"): String {
+        val owner = JSONObject().put("v", 1).put("clusterId", "cls-pool-1").put("generation", generation)
+            .put("rosterRevision", "9").put("nodeId", "hub-mac-studio").put("phase", "ready")
+            .put("roster", JSONObject().put("hub-mac-studio/goat", "goat"))
+        return JSONObject().put("type", "host_status").put("contractsVersion", 2).put("poolOwner", owner)
+            .put("poolMain", JSONObject().put("botId", "goat").put("nodeId", "hub-mac-studio")).toString()
+    }
+
     @Test
     fun fix2_directAndRemotePoolHubBotSendReconcilesOptimisticallyWithoutFalseNotDelivered() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
@@ -335,19 +358,7 @@ class LiveTF3AndroidGoatBotParityTest {
         val secBridge = FakeNativeClientBridge()
         secBridge.rpcResponder = { rpc ->
             when (rpc.method) {
-                "list_bots" -> true to JSONObject().put(
-                    "bots",
-                    JSONArray().put(
-                        JSONObject()
-                            .put("botId", "goat")
-                            .put("role", "main")
-                            .put("name", "Pool GOAT")
-                            .put("purpose", "Pooled main bot")
-                            .put("sessionThreadId", "thr-pool-main")
-                            .put("face", JSONObject().put("shape", "goat").put("color", "#64748B").put("goat", true))
-                            .put("defaultModelSelection", JSONObject().put("instanceId", "claude").put("model", "claude-opus-4")),
-                    ),
-                ).toString()
+                "list_bots" -> true to poolRoster
                 "read_page" -> true to JSONObject().put("lines", JSONArray()).toString()
                 "list_bot_notes" -> true to JSONObject().put("notes", JSONArray()).toString()
                 "list_bot_work" -> true to JSONObject().put("tasks", JSONArray()).toString()
@@ -368,26 +379,7 @@ class LiveTF3AndroidGoatBotParityTest {
             }
         }
         val secClient = attachLiveHub(secBridge, dispatcher, envId = "env-sec", label = "MacBook Air")
-        secBridge.emitInboundFrame(
-            "env-sec",
-            "pen-env-sec-1",
-            JSONObject()
-                .put("type", "host_status")
-                .put("contractsVersion", 2)
-                .put(
-                    "poolOwner",
-                    JSONObject()
-                        .put("v", 1)
-                        .put("clusterId", "cls-pool-1")
-                        .put("generation", "4")
-                        .put("rosterRevision", "9")
-                        .put("nodeId", "hub-mac-studio")
-                        .put("phase", "ready")
-                        .put("roster", JSONObject().put("hub-mac-studio/goat", "goat")),
-                )
-                .put("poolMain", JSONObject().put("botId", "goat").put("nodeId", "hub-mac-studio"))
-                .toString(),
-        )
+        secBridge.emitInboundFrame("env-sec", "pen-env-sec-1", poolStatus())
         runCurrent()
 
         val remoteSvc = secClient.goatBotFull(botId = null, rosterEnvironmentId = "hub-mac-studio")
@@ -710,48 +702,18 @@ class LiveTF3AndroidGoatBotParityTest {
 
     @Test
     fun r1_remotePoolHubRoutesLiveThreadEventsStreamingDeltasReconnectAndAvoidsForbiddenMachineOnClosedRpcs() = runTest {
-        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val lines = JSONArray()
         val bridge = FakeNativeClientBridge()
         bridge.rpcResponder = { rpc ->
             when (rpc.method) {
-                "list_bots" -> true to JSONObject().put(
-                    "bots",
-                    JSONArray().put(
-                        JSONObject()
-                            .put("botId", "goat")
-                            .put("role", "main")
-                            .put("name", "Pool GOAT")
-                            .put("purpose", "Pooled main bot")
-                            .put("sessionThreadId", "thr-pool-main")
-                            .put("face", JSONObject().put("shape", "goat").put("color", "#64748B").put("goat", true))
-                            .put("defaultModelSelection", JSONObject().put("instanceId", "claude").put("model", "claude-opus-4")),
-                    ),
-                ).toString()
-                "read_page" -> true to JSONObject().put("lines", JSONArray()).toString()
+                "list_bots" -> true to poolRoster
+                "read_page" -> true to JSONObject().put("lines", lines).toString()
                 else -> true to JSONObject().put("ok", true).toString()
             }
         }
         val secClient = attachLiveHub(bridge, dispatcher, envId = "env-sec", label = "MacBook Air")
-        bridge.emitInboundFrame(
-            "env-sec",
-            "pen-env-sec-1",
-            JSONObject()
-                .put("type", "host_status")
-                .put("contractsVersion", 2)
-                .put(
-                    "poolOwner",
-                    JSONObject()
-                        .put("v", 1)
-                        .put("clusterId", "cls-pool-1")
-                        .put("generation", "4")
-                        .put("rosterRevision", "9")
-                        .put("nodeId", "hub-mac-studio")
-                        .put("phase", "ready")
-                        .put("roster", JSONObject().put("hub-mac-studio/goat", "goat")),
-                )
-                .put("poolMain", JSONObject().put("botId", "goat").put("nodeId", "hub-mac-studio"))
-                .toString(),
-        )
+        bridge.emitInboundFrame("env-sec", "pen-env-sec-1", poolStatus())
         runCurrent()
 
         val remoteSvc = secClient.goatBotFull(botId = null, rosterEnvironmentId = "hub-mac-studio")
@@ -821,26 +783,49 @@ class LiveTF3AndroidGoatBotParityTest {
         assertTrue("observeUpdates() must emit on lazily-created streamingDeltaFlows", observedUpdates > beforeDeltaUpdates)
         assertEquals("Streaming chunk...", (remoteSvc as GoatBotStreamingTailSource).observeStreamingEntry().first()?.text)
 
-        // 3. Reconnect with a new socketId must re-subscribe subscribe_thread and re-fetch read_page.
-        val subsBeforeReconnect = bridge.sentSubscriptions.count { it.topic == "subscribe_thread" }
-        val pagesBeforeReconnect = bridge.sentRpcs.count { it.method == "read_page" }
-        bridge.emitChange(
-            NativeClientChange(
-                revision = 3L,
-                kind = NativeChangeKind.SOCKET_STATE_CHANGED,
-                environmentId = "env-sec",
-                socketId = "pen-env-sec-2",
-                attachmentEpoch = 2L,
-                connected = true,
-            ),
-        )
-        runCurrent()
-        remoteSvc.loadSnapshot()
-        runCurrent()
-        assertTrue("Reconnect must re-subscribe remote subscribe_thread", bridge.sentSubscriptions.count { it.topic == "subscribe_thread" } > subsBeforeReconnect)
-        assertTrue("Reconnect must re-fetch remote read_page", bridge.sentRpcs.count { it.method == "read_page" } > pagesBeforeReconnect)
-
         collector.cancel()
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        val chat = GoatBotFullViewModel(remoteSvc)
+        try {
+            chat.load()
+            runCurrent()
+            assertTrue(chat.uiState.value.snapshot!!.isOnline)
+            val pages = bridge.sentRpcs.count { it.method == "read_page" }
+            val next = "pen-env-sec-2"
+            bridge.emitChange(NativeClientChange(
+                revision = 3L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = "env-sec",
+                socketId = next, attachmentEpoch = 2L, connected = true,
+            ))
+            // The fresh status can arrive before the screen has rendered a disconnected state.
+            launch(dispatcher) {
+                bridge.emitInboundFrame("env-sec", next, """{"type":"phone_hello","environmentId":"env-sec"}""")
+                assertTrue(bridge.sentSubscriptions.any { it.socketId == next && it.topic == "subscribe_host_status" })
+                assertTrue(remoteSvc.sendMessage("Too soon") is M4CResult.Failure)
+                assertTrue(bridge.outbox.isEmpty() && bridge.sentRpcs.none { it.method == "send_input" })
+                assertEquals(pages, bridge.sentRpcs.count { it.method == "read_page" })
+                lines.put(JSONObject("""{"seq":41,"type":"item.completed","item":{"id":"missed","type":"assistant_message","text":"While away"}}"""))
+                bridge.emitInboundFrame("env-sec", next, poolStatus("5"))
+            }
+            advanceTimeBy(250)
+            runCurrent()
+            assertTrue(bridge.sentSubscriptions.any {
+                it.topic == "subscribe_thread" && it.socketId == next && JSONObject(it.paramsJson!!).getString("threadId") == "thr-pool-main"
+            })
+            val fetched = bridge.sentRpcs.filter { it.method == "read_page" }.drop(pages)
+            assertTrue("The open chat must fetch its missing page without a manual reload", fetched.isNotEmpty())
+            val page = JSONObject(fetched.first().paramsJson)
+            assertEquals("thr-pool-main", page.getString("threadId"))
+            assertEquals("hub-mac-studio", page.getJSONObject("machine").getString("nodeId"))
+            assertTrue(chat.uiState.value.snapshot!!.entries.any { it is GoatBotEntry.Bot && it.text == "While away" })
+            assertTrue(remoteSvc.sendMessage("Back online") is M4CResult.Success)
+            val sent = JSONObject(bridge.sentRpcs.single { it.method == "send_input" }.paramsJson)
+            assertEquals("thr-pool-main", sent.getString("threadId"))
+            assertEquals("hub-mac-studio", sent.getJSONObject("machine").getString("nodeId"))
+            assertEquals("5", sent.getJSONObject("expectedPoolOwner").getString("generation"))
+        } finally {
+            chat.viewModelScope.cancel()
+            Dispatchers.resetMain()
+        }
     }
 
     @Test

@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.designsystem.components.GoatSheetHeader
 import si.goat.mobile.designsystem.components.GoatSearchClearButton
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.setValue
@@ -27,7 +28,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AudioFile
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Image
@@ -37,7 +37,6 @@ import androidx.compose.material.icons.outlined.VideoFile
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -522,42 +521,22 @@ internal fun GoatBotFilePreviewSheet(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = state.file.fileName,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (onOpenArtifact != null) {
-                    TextButton(
-                        onClick = onOpenArtifact,
-                        modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-                    ) {
-                        Text(
-                            text = if (isKo) "아티팩트 열기" else "Open Artifact",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = colors.foreground,
-                        )
+            GoatSheetHeader(
+                title = state.file.fileName,
+                onClose = onDismiss,
+                parentPadding = 16.dp,
+                trailing = onOpenArtifact?.let { open ->
+                    {
+                        TextButton(onClick = open, modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget)) {
+                            Text(
+                                text = if (isKo) "아티팩트 열기" else "Open Artifact",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.foreground,
+                            )
+                        }
                     }
-                }
-                TextButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-                ) {
-                    Text(
-                        text = if (isKo) "닫기" else "Close",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.foreground,
-                    )
-                }
-            }
+                },
+            )
             val meta = listOf(state.file.fileKind.label(locale), state.file.sizeLabel)
                 .filter { it.isNotBlank() }
                 .joinToString(" · ")

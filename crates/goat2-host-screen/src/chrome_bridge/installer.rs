@@ -24,9 +24,31 @@ mod targets;
 pub use cli::run_cli;
 pub use targets::{BrowserTarget, InstallEnv, TargetOs};
 
-/// Default published Chrome extension ID placeholder for local dev/unpacked overrides when the
-/// user supplies `--extension-id`; `install` requires a valid 32-char `[a-p]` ID (or `GOAT2_CHROME_EXTENSION_ID`).
+/// The ID the Chrome Web Store gave GOAT Browser Bridge.
+pub const PUBLISHED_EXTENSION_ID: &str = "fodmohimalfkpfejpkcfcjmibgjncleo";
+/// Its store page.
+pub const CHROME_WEB_STORE_URL: &str =
+    "https://chromewebstore.google.com/detail/goat-browser-bridge/fodmohimalfkpfejpkcfcjmibgjncleo";
+/// Replaces [PUBLISHED_EXTENSION_ID] for a development build of the extension.
 pub const DEV_EXTENSION_ID_ENV: &str = "GOAT2_CHROME_EXTENSION_ID";
+
+/// The extension an install allows when nobody names one.
+pub fn configured_extension_id() -> String {
+    extension_id_or_published(std::env::var(DEV_EXTENSION_ID_ENV).ok().as_deref())
+}
+
+fn extension_id_or_published(configured: Option<&str>) -> String {
+    configured
+        .map(str::trim)
+        .filter(|id| validate_extension_id(id))
+        .unwrap_or(PUBLISHED_EXTENSION_ID)
+        .to_owned()
+}
+
+/// The store page of `extension_id`, None for an extension that is not in the store.
+pub fn store_url_for(extension_id: &str) -> Option<&'static str> {
+    (extension_id == PUBLISHED_EXTENSION_ID).then_some(CHROME_WEB_STORE_URL)
+}
 
 /// Native Messaging host registration channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -436,9 +458,7 @@ pub fn doctor(env: &InstallEnv, channel: BridgeChannel) -> BridgeCliReport {
             name: "native_host_wrapper".to_owned(),
             status: "error".to_owned(),
             detail: format!("wrapper missing at {}", wrapper_path.display()),
-            next_step: Some(
-                "Run `goat2-host chrome-bridge install --extension-id <32-char-id>`.".to_owned(),
-            ),
+            next_step: Some("Run `goat2-host chrome-bridge install`.".to_owned()),
         });
     }
 
@@ -454,9 +474,7 @@ pub fn doctor(env: &InstallEnv, channel: BridgeChannel) -> BridgeCliReport {
             name: "native_messaging_manifests".to_owned(),
             status: "error".to_owned(),
             detail: "no Native Messaging manifests registered".to_owned(),
-            next_step: Some(
-                "Run `goat2-host chrome-bridge install --extension-id <32-char-id>`.".to_owned(),
-            ),
+            next_step: Some("Run `goat2-host chrome-bridge install`.".to_owned()),
         });
     } else if matching_count < installed_count {
         checks.push(DoctorCheck {
@@ -703,7 +721,7 @@ fn write_manifest_atomic(path: &Path, content: &str) -> Result<(), String> {
     write_file_atomic(path, content.as_bytes(), 0o644)
 }
 
-fn write_file_atomic(target: &Path, bytes: &[u8], unix_mode: u32) -> Result<(), String> {
+pub(super) fn write_file_atomic(target: &Path, bytes: &[u8], unix_mode: u32) -> Result<(), String> {
     use std::io::Write as _;
 
     let parent = target

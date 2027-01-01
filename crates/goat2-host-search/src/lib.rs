@@ -6,6 +6,10 @@
 //!
 //! The module keeps its folder (`src/search/`) so every moved file is a git rename.
 
+// Linked so its isolation runs before the tests.
+#[cfg(test)]
+use goat2_host_testkit as _;
+
 pub mod repo_map;
 mod search;
 

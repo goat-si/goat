@@ -62,6 +62,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
@@ -76,6 +77,8 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import si.goat.mobile.R
+import si.goat.mobile.designsystem.l10n.describedAs
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.media.studio.applyMediaExifOrientation
 
@@ -146,9 +149,10 @@ fun ImageLightboxView(
         modifier = modifier
             .fillMaxSize()
             .background(obsidianScrim)
-            .semantics {
-                contentDescription = if (images.size > 1) "Image viewer, image ${displayedIndex + 1} of ${images.size}" else "Image viewer"
-            },
+            .describedAs(
+                if (images.size > 1) stringResource(R.string.label_image_viewer_of, displayedIndex + 1, images.size)
+                else stringResource(R.string.label_image_viewer),
+            ),
     ) {
         if (images.isEmpty()) {
             LightboxEmptyState(ink = chromeInk, modifier = Modifier.align(Alignment.Center))
@@ -251,7 +255,7 @@ private fun LightboxPagerIndicator(
         shape = RoundedCornerShape(16.dp),
         color = container,
         border = BorderStroke(GoatTokens.BorderWidth, border),
-        modifier = modifier.semantics { contentDescription = "Image ${currentIndex + 1} of $totalCount" },
+        modifier = modifier.describedAs(stringResource(R.string.label_image_of, currentIndex + 1, totalCount)),
     ) {
         if (totalCount <= 7) {
             Row(
@@ -303,8 +307,10 @@ private fun LightboxZoomablePage(
     }
     val currentOnDismiss by rememberUpdatedState(onDismiss)
 
-    val accessibilityLabel = item.contentDescription ?: item.title?.let { "Image: $it" } ?: "Image ${pageIndex + 1} of $totalCount"
-    val zoomStateLabel = if (LightboxMath.isZoomed(scale)) "Zoomed ${(scale * 100).roundToInt()} percent" else "Default zoom"
+    val accessibilityLabel = item.contentDescription ?: item.title?.let { stringResource(R.string.label_image_named, it) } ?: stringResource(R.string.label_image_of, pageIndex + 1, totalCount)
+    val zoomStateLabel = if (LightboxMath.isZoomed(scale)) stringResource(R.string.label_zoomed, (scale * 100).roundToInt()) else stringResource(R.string.label_zoom_default)
+    val controlsActionLabel = stringResource(if (state.chromeVisible) R.string.label_hide_controls else R.string.label_show_controls)
+    val zoomActionLabel = stringResource(if (LightboxMath.isZoomed(scale)) R.string.label_zoom_reset else R.string.label_zoom_in)
 
     Box(
         contentAlignment = Alignment.Center,
@@ -315,11 +321,11 @@ private fun LightboxZoomablePage(
                 contentDescription = accessibilityLabel
                 stateDescription = zoomStateLabel
                 customActions = listOf(
-                    CustomAccessibilityAction(if (LightboxMath.isZoomed(scale)) "Reset zoom" else "Zoom in") {
+                    CustomAccessibilityAction(zoomActionLabel) {
                         stateHolder.value = stateHolder.value.toggleDoubleTap()
                         true
                     },
-                    CustomAccessibilityAction(if (state.chromeVisible) "Hide controls" else "Show controls") {
+                    CustomAccessibilityAction(controlsActionLabel) {
                         stateHolder.value = stateHolder.value.toggleChrome()
                         true
                     },
@@ -454,7 +460,7 @@ private fun LightboxDecodedImage(item: LightboxImageItem, onBitmapSizeResolved: 
             modifier = Modifier.padding(24.dp),
         ) {
             Icon(Icons.Outlined.BrokenImage, null, tint = GoatTokens.DarkColors.foregroundMuted, modifier = Modifier.size(32.dp))
-            Text("Unable to load image", style = MaterialTheme.typography.bodyMedium, color = GoatTokens.DarkColors.foregroundMuted)
+            Text(stringResource(R.string.label_image_failed), style = MaterialTheme.typography.bodyMedium, color = GoatTokens.DarkColors.foregroundMuted)
         }
         else -> CircularProgressIndicator(color = GoatTokens.DarkPrimaryInk, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
     }
@@ -468,7 +474,7 @@ private fun LightboxEmptyState(ink: Color, modifier: Modifier = Modifier) {
         modifier = modifier.padding(24.dp),
     ) {
         Icon(Icons.Outlined.BrokenImage, null, tint = GoatTokens.DarkColors.foregroundMuted, modifier = Modifier.size(32.dp))
-        Text("No image to display", style = MaterialTheme.typography.bodyMedium, color = ink)
+        Text(stringResource(R.string.label_no_image), style = MaterialTheme.typography.bodyMedium, color = ink)
     }
 }
 

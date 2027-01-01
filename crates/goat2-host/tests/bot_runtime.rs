@@ -6274,50 +6274,50 @@ async fn a_bots_skill_limits_run_on_a_driver_that_keeps_to_them_and_reach_its_se
     }
 }
 
-/// B-14: an idle session of the bot's work started under other skill limits is not used again:
-/// the worker's next run starts a session with the bot's current limits (here a change that
-/// narrows nothing, so nothing was stopped). The bot's own session is replaced by its brief.
+/// B-14: a driver keeps a session to the skills it started with, so no run of the bot's work goes on in a session from
+/// before they changed. The bot's own session is replaced by its brief.
 #[tokio::test]
-async fn a_bots_idle_worker_session_is_replaced_when_its_skill_limits_change() {
+async fn a_bots_worker_never_runs_with_older_skill_limits() {
+    use goat2_host::engine::SkillScope;
     let t = setup_opts(tools_on).await;
     t.fake.set_enforces_skill_scope(true);
     let (b, id) = bot(&t);
-    let set_skills = |key: &'static str, skills: serde_json::Value| {
-        let (t, bot) = (&t, b.bot_id.clone());
-        async move {
-            let frame = serde_json::json!({
-                "type": "update_bot", "reqId": key, "clientRequestId": key, "botId": bot,
-                "tools": { "mcpServers": "all", "skills": skills },
-            });
-            command(t, frame).await.unwrap();
-        }
+    let set_skills = async |key: &str, skills: serde_json::Value| {
+        let frame = serde_json::json!({
+            "type": "update_bot", "reqId": key, "clientRequestId": key, "botId": b.bot_id,
+            "tools": { "mcpServers": "all", "skills": skills },
+        });
+        command(&t, frame).await.unwrap();
     };
-    set_skills("idle-only", serde_json::json!(["alpha"])).await;
-    say(&t, &id, "idle-say-1", "go").await;
+    set_skills("only", serde_json::json!(["alpha"])).await;
+    say(&t, &id, "skills-1", "go").await;
     eventually("running", || running(&t, &id)).await;
     let me = caller(&t, &id).await;
+    // They change while the worker's session starts, so that one is never used.
+    t.fake.hold_starts(true);
     let worker = start_worker(&t, &me, "Fix the failing tests in /tmp/repo").await;
+    eventually("worker starting", || t.fake.starts_in_flight() == 1).await;
+    set_skills("except", serde_json::json!({ "except": ["beta"] })).await;
+    t.fake.hold_starts(false);
     eventually("worker running", || running(&t, &worker)).await;
-    t.fake.finish_turn(&worker, "done");
-    eventually("worker idle", || !running(&t, &worker)).await;
-    let worker_starts = |t: &T| {
-        (t.fake.start_cwds().iter().zip(t.fake.start_skills()))
-            .filter(|((thread, ..), _)| thread == &worker)
-            .map(|(_, skills)| skills.skill_scope)
-            .collect::<Vec<_>>()
-    };
-    let only = goat2_host::engine::SkillScope::Only(["alpha".to_owned()].into());
-    assert_eq!(worker_starts(&t), vec![only.clone()]);
-
-    set_skills("idle-except", serde_json::json!({ "except": ["beta"] })).await;
-    say(&t, &worker, "idle-say-2", "again").await;
+    // While it is at work nothing is taken away, and the run ends as it began.
+    set_skills("all", serde_json::json!("all")).await;
+    assert!(t.fake.finish_turn(&worker, "done"));
+    say(&t, &worker, "skills-2", "again").await;
     eventually("worker running again", || running(&t, &worker)).await;
-    let except = goat2_host::engine::SkillScope::Except(["beta".to_owned()].into());
-    assert_eq!(
-        worker_starts(&t),
-        vec![only, except],
-        "a new session for the new limits"
-    );
+    // Skills taken away stop the run at work, and the next one does not get them back.
+    set_skills("fewer", serde_json::json!(["alpha"])).await;
+    eventually("worker stopped", || !running(&t, &worker)).await;
+    say(&t, &worker, "skills-3", "once more").await;
+    eventually("worker running with fewer", || running(&t, &worker)).await;
+    let starts = (t.fake.start_cwds().into_iter()).zip(t.fake.start_skills());
+    let scopes: Vec<_> = starts
+        .filter(|((thread, ..), _)| thread == &worker)
+        .map(|(_, skills)| skills.skill_scope)
+        .collect();
+    let only = SkillScope::Only(["alpha".to_owned()].into());
+    let except = SkillScope::Except(["beta".to_owned()].into());
+    assert_eq!(scopes, [only.clone(), except, SkillScope::All, only]);
 }
 
 #[test]

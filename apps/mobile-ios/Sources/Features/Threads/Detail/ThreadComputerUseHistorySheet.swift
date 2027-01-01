@@ -52,9 +52,7 @@ struct ThreadComputerUseHistorySheet: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(ThreadComputerUseL10n.done(locale)) { dismiss() }
-                }
+                GoatSheetCloseItem { dismiss() }
             }
         }
         .task { if !model.hasLoaded { await model.loadNext() } }

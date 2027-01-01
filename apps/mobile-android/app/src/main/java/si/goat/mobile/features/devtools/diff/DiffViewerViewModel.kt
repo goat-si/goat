@@ -479,7 +479,7 @@ class DiffViewerViewModel(
                             fileState = nextFile,
                             // The range counts lines, so it is dropped when the file came back with others.
                             rangeSelection = cur.rangeSelection.takeIf { (nextFile as? DiffFileLoadState.Loaded)?.detail?.hunks == cur.selectedFileDetail?.hunks },
-                            actionBannerMessage = if (toggled.value) "Marked ${shortFileName(path)} reviewed." else "Marked ${shortFileName(path)} unreviewed.",
+                            actionBannerMessage = if (toggled.value) "Marked ${shortFileName(path)} as reviewed." else "Marked ${shortFileName(path)} as unreviewed.",
                         )
                     }
                 }
@@ -577,7 +577,7 @@ class DiffViewerViewModel(
     }
 
     fun copyHunk(hunk: DiffHunkItem): String = DiffClipboardFormatter.formatHunk(hunk).also { formatted ->
-        _uiState.update { it.copy(lastCopiedText = formatted, actionBannerMessage = "Copied hunk ${hunk.oldStart}→${hunk.newStart}.") }
+        _uiState.update { it.copy(lastCopiedText = formatted, actionBannerMessage = "Copied the hunk ${hunk.oldStart}→${hunk.newStart}.") }
     }
 
     fun commentsFor(hunk: DiffHunkItem): List<PrReviewCommentItem> = _uiState.value.reviewComments.filter { c ->

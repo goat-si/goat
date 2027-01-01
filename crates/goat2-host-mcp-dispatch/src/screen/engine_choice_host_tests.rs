@@ -23,6 +23,8 @@ use crate::screen::relay::{
 use crate::stall::StallRecorder;
 use crate::store::{LaneAStore, ThreadStore};
 
+mod input_origins;
+
 #[tokio::test]
 async fn screen_run_reports_the_engine_its_tab_used() {
     let _helper = crate::screen::test_support::ensure_helper();

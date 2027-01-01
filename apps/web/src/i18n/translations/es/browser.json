@@ -1,4 +1,5 @@
 {
+  "browser.addressRefused": "Introduce una dirección web o una búsqueda. Los archivos, los scripts y las direcciones con contraseña no se abren ni se buscan.",
   "browser.annotationAttached": "Anotación adjuntada al editor",
   "browser.annotationOne": "{count} anotación",
   "browser.annotationOther": "{count} anotaciones",

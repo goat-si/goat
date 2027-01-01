@@ -287,6 +287,35 @@ impl ScheduleStore {
         Ok(())
     }
 
+    /// Notes whether what this task runs, or what this thread began with, is the owner's or somebody else's.
+    pub fn set_outside_origin(&mut self, id: &str, is_outside: bool) -> Result<(), ScheduleError> {
+        let sql = match is_outside {
+            true => "INSERT OR IGNORE INTO outside_origins (id) VALUES (?1)",
+            false => "DELETE FROM outside_origins WHERE id = ?1",
+        };
+        self.conn.execute(sql, params![id]).map_err(db_err)?;
+        Ok(())
+    }
+
+    /// A thread that this task begins has the origin of the task, as it was when the run started or is now.
+    pub fn pass_on_origin(
+        &mut self,
+        task_id: &str,
+        was_outside: bool,
+        thread_id: &str,
+    ) -> Result<(), ScheduleError> {
+        if was_outside || self.has_outside_origin(task_id)? {
+            self.set_outside_origin(thread_id, true)?;
+        }
+        Ok(())
+    }
+
+    /// Whether what this task runs is not the owner's, or what the task that began this thread ran then.
+    pub fn has_outside_origin(&self, id: &str) -> Result<bool, ScheduleError> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM outside_origins WHERE id = ?1)";
+        (self.conn.query_row(sql, params![id], |row| row.get(0))).map_err(db_err)
+    }
+
     pub fn delete_task(&mut self, id: &str) -> Result<bool, ScheduleError> {
         let changed = self
             .conn

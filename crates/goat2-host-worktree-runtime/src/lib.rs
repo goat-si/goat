@@ -3,6 +3,10 @@
 //! Hosts storage cleanup runs, person handoff finish, keyed worktree removal, workspace restore,
 //! and orphan fork cleanup above `goat2-host-core`.
 
+// Linked so its isolation runs before the tests.
+#[cfg(test)]
+use goat2_host_testkit as _;
+
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;

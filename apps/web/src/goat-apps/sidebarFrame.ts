@@ -39,12 +39,13 @@ async function readDocument(transport: AppsHttpTransport, url: string, signal: A
 }
 
 export function attachSidebarDocument(
-  frame: HTMLIFrameElement, app: InstalledGoatApp, slot: "sidebar" | "tab" | "right_dock",
+  frame: HTMLIFrameElement, app: InstalledGoatApp, place: string,
   transport: AppsHttpTransport, url: string, pause: () => void, ready?: () => void,
 ) {
   const controller = new AbortController();
   const owner = goatAppsStore.generation;
   const appId = app.manifest.id;
+  const isSidebar = place === "sidebar";
   const current = () => !controller.signal.aborted && owner === goatAppsStore.generation &&
     goatAppsStore.getSnapshot().installed.some(a => a.manifest.id === appId &&
       a.bundleId === app.bundleId && a.source.commitSha === app.source.commitSha);
@@ -53,7 +54,7 @@ export function attachSidebarDocument(
   let last = 0;
   const sync = () => {
     const selection = goatAppsStore.getSnapshot().selection;
-    if (!port || !current() || selection?.appId !== appId || selection.slot !== slot || selection.seq === last) return;
+    if (!port || !current() || selection?.appId !== appId || selection.place !== place || selection.seq === last) return;
     last = selection.seq;
     port.postMessage({ id: selection.item.id, payload: selection.item.payload });
   };
@@ -69,15 +70,15 @@ export function attachSidebarDocument(
     if (!port) return pause();
     port.onmessage = ({data}) => {
       if (!current()) return;
-      if (slot !== "sidebar" && Array.isArray(data?.items)) goatAppsStore.publish(appId, data.items);
-      if (slot === "sidebar" && data?.paused === true) pause();
+      if (!isSidebar && Array.isArray(data?.items)) goatAppsStore.publish(appId, data.items);
+      if (isSidebar && data?.paused === true) pause();
       if (data?.ready === true) ready?.();
     };
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class","style","data-theme"] });
     theme();
     sync();
   };
-  const doc = readDocument(transport, url, controller.signal, slot === "sidebar").catch(() => {
+  const doc = readDocument(transport, url, controller.signal, isSidebar).catch(() => {
     if (!controller.signal.aborted) pause();
     return "";
   });
@@ -86,7 +87,7 @@ export function attachSidebarDocument(
   const onLoad = () => { if (++loads > HOSTED_DOCUMENT_LOADS) { port?.close(); pause(); } };
   window.addEventListener("message", hello);
   frame.addEventListener("load", onLoad);
-  if (slot === "sidebar") frame.src = ARTIFACT_SHELL_PATH;
+  if (isSidebar) frame.src = ARTIFACT_SHELL_PATH;
   return () => {
     controller.abort();
     observer.disconnect();
