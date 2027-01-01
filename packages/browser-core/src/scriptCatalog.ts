@@ -24,6 +24,7 @@ export const PAGE_SCRIPT_FILES: Readonly<Record<string, readonly string[]>> = {
   replace_field: ["parts/observe_fields.js", "parts/observe_names.js", "parts/secret_field.js", "parts/field_target.js", "replace_field.js"],
   select_option_by_id: ["select_option_by_id.js"],
   select_text_by_id: ["select_text_by_id.js"],
+  sensitive_blank: ["sensitive_blank.js"],
   sensitive_history: ["sensitive_history.js"],
   sensitive_history_read: ["sensitive_history_read.js"],
   sensitive_tracker: ["sensitive_tracker.js"],

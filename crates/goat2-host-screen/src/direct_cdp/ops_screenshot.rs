@@ -793,12 +793,60 @@ async fn masked_viewport_png_with_dpr(
     handle: &TabHandle,
     full_page: bool,
 ) -> Result<(Vec<u8>, scripts::RedactionCollection), Value> {
-    let frozen = match freeze(handle, true).await {
-        Ok(()) => capture_at_rest(handle, full_page).await,
-        Err(()) => Err(unredactable("page_unreadable", "prepare", None)),
+    use super::super::prepaint_blank::{
+        BlankError, DEFAULT_LEASE_MS, MAX_NAV_RETRIES, PrePaintBlankGuard,
     };
-    let _ = freeze(handle, false).await;
-    let (before, shot) = frozen?;
+    let mut attempt = 0usize;
+    let (before, shot) = loop {
+        let screening = Screening::of(handle).await;
+        if screening == Screening::Refused {
+            return Err(unredactable("image_masking", "prepare", None));
+        }
+        let guard = if screening != Screening::Off {
+            let include_main = screening == Screening::Full;
+            match PrePaintBlankGuard::acquire(handle, include_main, DEFAULT_LEASE_MS).await {
+                Ok(guard) => Some(guard),
+                Err(BlankError::NavigationRace) if attempt + 1 < MAX_NAV_RETRIES => {
+                    attempt += 1;
+                    continue;
+                }
+                Err(BlankError::NavigationRace) => {
+                    return Err(because(MOVED, "page_changed", "prepare", None));
+                }
+                Err(BlankError::Refused) => {
+                    return Err(unredactable("page_unreadable", "prepare", None));
+                }
+            }
+        } else {
+            None
+        };
+        let frozen = match freeze(handle, true).await {
+            Ok(()) => capture_at_rest(handle, full_page).await,
+            Err(()) => Err(unredactable("page_unreadable", "prepare", None)),
+        };
+        let verified = match (&frozen, &guard) {
+            (Ok(_), Some(guard)) => guard.verify(handle).await,
+            _ => Ok(()),
+        };
+        let _ = freeze(handle, false).await;
+        if let Some(guard) = guard {
+            guard.release(handle).await;
+        }
+        match (frozen, verified) {
+            (Ok(res), Ok(())) => break res,
+            (Ok(_), Err(BlankError::NavigationRace)) if attempt + 1 < MAX_NAV_RETRIES => {
+                attempt += 1;
+                continue;
+            }
+            (Ok((before, _)), Err(BlankError::NavigationRace)) => {
+                return Err(because(MOVED, "page_changed", "verify", Some(&before)));
+            }
+            (Ok((before, _)), Err(BlankError::Refused)) => {
+                return Err(unredactable("page_unreadable", "verify", Some(&before)));
+            }
+            (Err(refusal), _) => return Err(refusal),
+        }
+    };
     let png = shot
         .get("data")
         .and_then(Value::as_str)

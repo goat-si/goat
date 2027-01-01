@@ -188,6 +188,8 @@ struct TabNow {
     size: (u32, u32),
     held: bool,
     held_until: u64,
+    /// Pre-paint blanking admission floor in Unix microseconds (0 = disabled).
+    blank_since: u64,
     /// The page answers no capture while a dialog is open.
     has_dialog: bool,
     is_loading: bool,
@@ -225,6 +227,7 @@ impl TabNow {
                 .unwrap_or(DEFAULT_VIEWPORT),
             held: tab.live.active,
             held_until: tab.live.held_until,
+            blank_since: tab.live.blank_since,
             has_dialog: tab.dialog.is_some(),
             is_loading: tab.nav_phase == "loading",
             op_lock: tab.op_lock.clone(),
@@ -410,6 +413,10 @@ impl CastTask {
         };
         let now = Instant::now();
         self.acks.push_back((now + ACK_DELAY, number));
+        if !should_admit_frame(params["metadata"]["timestamp"].as_f64(), tab.blank_since) {
+            self.settle_at.get_or_insert(now + REST);
+            return true;
+        }
         if drawn_at < self.drawn_since {
             // Older than what was asked for or shown. A clock that was set back ends the cast.
             return now_micros() + DISPLAY_LEAD.as_micros() as u64 >= self.drawn_since;
@@ -464,6 +471,7 @@ impl CastTask {
         };
         // Else something newer came meanwhile, and rests later.
         if self.settle_at.is_none()
+            && taken_at >= tab.blank_since
             && let Some(Value::String(data)) = shot.map(|mut shot| shot["data"].take())
         {
             self.show(data, ImageFormat::WebP, &tab, taken_at).await;
@@ -530,6 +538,18 @@ pub(crate) async fn fitted(
         width: frame.width,
         height: frame.height,
     })
+}
+
+/// Whether a `Page.screencastFrame` timestamp (Unix seconds) satisfies the pre-paint `blankSince` floor.
+/// Missing, NaN, or non-positive timestamps fail closed whenever `blank_since_micros > 0`.
+pub(crate) fn should_admit_frame(timestamp_secs: Option<f64>, blank_since_micros: u64) -> bool {
+    if blank_since_micros == 0 {
+        return true;
+    }
+    let Some(ts) = timestamp_secs.filter(|v| v.is_finite() && *v > 0.0) else {
+        return false;
+    };
+    (ts * 1_000_000.0) as u64 >= blank_since_micros
 }
 
 /// The time as Chrome's frames tell it, in microseconds.

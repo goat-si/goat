@@ -47,12 +47,33 @@ pub(crate) struct LiveState {
     pub(crate) active: bool,
     /// Frames timed up to then ([cast::now_micros]) may show the tab in a person's hands.
     held_until: u64,
+    /// Pre-paint blanking admission floor (microseconds): screencast frames older than this drop.
+    pub(crate) blank_since: u64,
+    blank_holds: usize,
     /// Keys the person pressed and has not let go, by code (or key): (key, code).
     pressed_keys: BTreeMap<String, (String, String)>,
     /// Mouse buttons the person pressed and has not let go, with where.
     pressed_buttons: BTreeMap<&'static str, (i32, i32)>,
     /// The moving picture of the tab, while somebody watches it.
     pub(crate) cast: Option<cast::CastSlot>,
+}
+
+impl LiveState {
+    /// Record `blankSince` (`max(paintedTimestamp) / 1000` in Unix epoch seconds) for screencast admission.
+    pub(crate) fn push_blank_since_secs(&mut self, blank_since_secs: f64) {
+        self.blank_holds = self.blank_holds.saturating_add(1);
+        if blank_since_secs.is_finite() && blank_since_secs > 0.0 {
+            let micros = (blank_since_secs * 1_000_000.0).ceil() as u64;
+            self.blank_since = self.blank_since.max(micros);
+        }
+    }
+
+    pub(crate) fn pop_blank_since(&mut self) {
+        self.blank_holds = self.blank_holds.saturating_sub(1);
+        if self.blank_holds == 0 {
+            self.blank_since = 0;
+        }
+    }
 }
 
 /// Whether `op` may run while a person holds the tab (tabActions.ts takeover gate).

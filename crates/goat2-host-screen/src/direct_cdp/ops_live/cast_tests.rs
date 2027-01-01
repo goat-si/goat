@@ -220,3 +220,73 @@ async fn a_cast_never_shows_a_picture_of_an_older_look_or_of_a_wrong_size() {
     browser.with_tab(&id, |tab| tab.session_id = "other".to_owned());
     assert!(!feed.changed().await, "the cast ended");
 }
+
+#[tokio::test]
+async fn screencast_drops_pre_blank_since_frames_and_admits_verified_frames() {
+    assert!(cast::should_admit_frame(None, 0));
+    assert!(!cast::should_admit_frame(None, 1_000_000));
+    assert!(!cast::should_admit_frame(Some(f64::NAN), 1_000_000));
+    assert!(!cast::should_admit_frame(Some(0.999_999), 1_000_000));
+    assert!(cast::should_admit_frame(Some(1.0), 1_000_000));
+
+    let (starts, started) = watch::channel(Vec::new());
+    let chrome = Arc::new(Chrome(starts));
+    let (_events, events) = tokio::sync::mpsc::unbounded_channel();
+    let lifecycle = Arc::new(HeadlessChromiumLifecycle::new(chrome.clone()));
+    let browser = Browser::from_external_transport(
+        chrome.clone(),
+        lifecycle,
+        events,
+        Arc::new(|| AgentPolicy {
+            agent_access: true,
+            ..AgentPolicy::default()
+        }),
+        false,
+        "test".to_owned(),
+        (8, 32),
+    );
+    let context = Arc::new(Context {
+        id: "context".to_owned(),
+        thread_key: "t".to_owned(),
+        ephemeral: false,
+        grants: LoopbackGrants::default(),
+        _proxy: None,
+    });
+    let tab = attached_tab(context, "page");
+    let tab_ref = serde_json::from_value(tab.tab_ref()).unwrap();
+    let id = tab.tab_id.clone();
+    {
+        let mut state = browser.state.lock().unwrap();
+        state
+            .sessions
+            .insert("page".to_owned(), SessionRole::Tab(id.clone()));
+        state.tabs.insert(id.clone(), tab);
+    }
+    let mut feed = cast::open(&browser, &tab_ref, 1440).expect("cast opens");
+    feed.look_again();
+    let mut wait = started.clone();
+    tokio::time::timeout(Duration::from_secs(5), wait.wait_for(|s| !s.is_empty()))
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Set blankSince slightly ahead of the pre-blank compositor frame timestamp.
+    let blank_since_micros = cast::now_micros() + 250_000;
+    browser.with_tab(&id, |tab| {
+        tab.live
+            .push_blank_since_secs(blank_since_micros as f64 / 1_000_000.0);
+    });
+    let page = (1440, 900);
+    let stale_ts = blank_since_micros - 100_000;
+    send_frame(&browser, (1, stale_ts), page, 77);
+    let fresh_ts = blank_since_micros + 50_000;
+    send_frame(&browser, (1, fresh_ts), page, 88);
+
+    let shown = next(&mut feed).await.expect("post-blankSince frame admitted");
+    assert_eq!(
+        shown.image.base64,
+        picture(ImageFormat::Jpeg, (144, 90), 88),
+        "pre-blankSince frame (seed 77) must be dropped and never emitted"
+    );
+    browser.with_tab(&id, |tab| tab.live.pop_blank_since());
+}

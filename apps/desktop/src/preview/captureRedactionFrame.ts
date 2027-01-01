@@ -50,4 +50,6 @@ export interface FrameRecord {
   /** The frame has more text than was read (CAPTURE_TEXT_BUDGET_BYTES). */
   unread: boolean;
   exemptOrigin?: string | undefined;
+  timeOrigin?: number | undefined;
+  paintedTimestamp?: number | undefined;
 }

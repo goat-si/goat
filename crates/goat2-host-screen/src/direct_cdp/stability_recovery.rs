@@ -43,11 +43,12 @@ impl Drop for ReattachFlightGuard<'_> {
 }
 
 /// Re-enables essential security, viewport, media, and lifecycle domains on a re-attached session.
+/// Returns whether `Target.setAutoAttach` succeeded.
 async fn configure_reattached_session(
     browser: &Browser,
     session_id: &str,
     deadline: Instant,
-) -> Result<(), CdpError> {
+) -> Result<bool, CdpError> {
     let target = CdpTarget::session(session_id.to_owned());
     browser
         .call_target(
@@ -89,14 +90,15 @@ async fn configure_reattached_session(
     let _ = browser
         .call_target(&target, "Network.enable", json!({}), deadline)
         .await;
-    let _ = browser
+    let auto_attach_ok = browser
         .call_target(
             &target,
             "Target.setAutoAttach",
             json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}),
             deadline,
         )
-        .await;
+        .await
+        .is_ok();
     let _ = browser
         .call_target(
             &target,
@@ -118,7 +120,7 @@ async fn configure_reattached_session(
             deadline,
         )
         .await;
-    Ok(())
+    Ok(auto_attach_ok)
 }
 
 /// Emulates on the new session what the tab emulated before. False when a part could not be restored:
@@ -197,7 +199,8 @@ pub(crate) async fn reattach_session_once(
         .ok_or(CdpError::Closed)?
         .to_owned();
 
-    configure_reattached_session(browser, &new_session_id, deadline).await?;
+    let auto_attach_ok =
+        configure_reattached_session(browser, &new_session_id, deadline).await?;
     let emulation = browser.with_tab(tab_id, |t| t.emulation.clone()).flatten();
     let emulation_restored = match &emulation {
         Some(state) => restore_emulation(browser, &new_session_id, state, deadline).await,
@@ -213,6 +216,7 @@ pub(crate) async fn reattach_session_once(
                 tab.emulation = None;
             }
             tab.frame_sessions.clear();
+            tab.oopif.set_auto_attach_ready(auto_attach_ok);
             tab.surface_generation = tab.surface_generation.saturating_add(1);
             tab.needs_fresh_observe = true;
             tab.paint_state.mark_unpainted();

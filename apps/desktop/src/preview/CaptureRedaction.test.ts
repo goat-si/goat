@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as NodeVm from "node:vm";
-import { decideFrame, prepareCaptureRedaction, CAPTURE_TEXT_BUDGET_BYTES } from "./CaptureRedaction.ts";
+import { decideFrame, prepareCaptureRedaction, shouldAdmitScreencastFrame, CAPTURE_TEXT_BUDGET_BYTES } from "./CaptureRedaction.ts";
+import { capturePrePaintBlank } from "./capturePrePaintBlank.ts";
 import { recordingOverlay } from "./recordingOverlay.ts";
 import { captureRedactionPage, type CollectedFrame, type FrameVerification } from "./captureRedactionPage.ts";
 import { PreviewCaptureRedactionError } from "./ManagerErrors.ts";
@@ -692,4 +693,100 @@ it("keeps the owner of a sensitive nested foreign document opaque after verifica
     assert.ok(cdp.helperCalls.some((c) => c.frameId === "inner" && c.method === "verify"));
     assert.deepEqual(cdp.nodeCalls.filter((c) => c.method === "showOwner").map((c) => c.backendNodeId), [71]);
   } finally { await capture.cleanup(); }
+});
+
+describe("pre-paint blanking, timeOrigin TOCTOU guard, framesKnown, and blankSince", () => {
+  it("drops pre-blankSince screencast frames and rejects missing or NaN timestamps", () => {
+    assert.equal(shouldAdmitScreencastFrame(undefined, undefined), true);
+    assert.equal(shouldAdmitScreencastFrame(undefined, 1700.5), false);
+    assert.equal(shouldAdmitScreencastFrame(Number.NaN, 1700.5), false);
+    assert.equal(shouldAdmitScreencastFrame(1700.499, 1700.5), false);
+    assert.equal(shouldAdmitScreencastFrame(1700.5, 1700.5), true);
+    assert.equal(shouldAdmitScreencastFrame(1700.9, 1700.5), true);
+  });
+
+  it("refuses capture when performance.timeOrigin changes mid-capture and records blankSince across frames", async () => {
+    const cdp = makeFakeCdp({
+      frames: [
+        { ...TOP_FRAME, origin: "https://app.test" },
+        { frameId: "child-1", parentId: "top", sessionId: "S1", ownerBackendNodeId: 77, origin: "https://app.test" },
+      ],
+      childSessions: [{ sessionId: "S1", targetId: "child-1", parentFrameId: "top" }],
+    });
+    const send = cdp.debuggee.sendCommand.bind(cdp.debuggee);
+    let topVerifyCalls = 0;
+    cdp.debuggee.sendCommand = (async (method: string, params?: object, sessionId?: string) => {
+      const res = (await send(method, params as never, sessionId)) as { result?: { value?: unknown } };
+      const expr = String((params as { expression?: unknown } | undefined)?.expression ?? "");
+      if (method === "Runtime.evaluate" && expr.includes("].collect(")) {
+        return { result: { value: { ...(res?.result?.value as object), timeOrigin: sessionId ? 2000 : 1000 } } };
+      }
+      if (method === "Runtime.evaluate" && expr.includes("].painted(")) {
+        return { result: { value: { ok: true, paintedTimestamp: sessionId ? 1_700_000_250_000 : 1_700_000_100_000 } } };
+      }
+      if (method === "Runtime.evaluate" && expr.includes("].verify(")) {
+        if (!sessionId) topVerifyCalls += 1;
+        // Top frame's timeOrigin shifts on the third verify (post-capture TOCTOU navigation).
+        const origin = sessionId ? 2000 : topVerifyCalls >= 3 ? 9999 : 1000;
+        return { result: { value: { ...(res?.result?.value as object), timeOrigin: origin } } };
+      }
+      return res;
+    }) as typeof cdp.debuggee.sendCommand;
+
+    const capture = await prepare(cdp);
+    try {
+      assert.equal(capture.framesKnown(), true);
+      await capture.verify();
+      assert.equal(capture.blankSince(), 1_700_000_250);
+      assert.equal(shouldAdmitScreencastFrame(1_700_000_249.9, capture.blankSince()), false);
+      assert.equal(shouldAdmitScreencastFrame(1_700_000_250.0, capture.blankSince()), true);
+      await assert.rejects(
+        () => capture.verify(),
+        (err: unknown) => err instanceof PreviewCaptureRedactionError && err.subreason === "top-frame-navigated",
+      );
+    } finally {
+      await capture.cleanup();
+    }
+  });
+
+  it("capturePrePaintBlank enforces computed brightness(0), CSP adoptedStyleSheets, and ref-counted lease cleanup", () => {
+    const timers = new Map<number, () => void>();
+    let nextId = 1;
+    class FakeSheet {
+      cssRules: Array<{ cssText: string }> = [];
+      replaceSync(text: string) { this.cssRules = text.split("\n").filter(Boolean).map((cssText) => ({ cssText })); }
+    }
+    let filterValue = "brightness(0)";
+    const pw = { matches: () => true };
+    const doc = {
+      nodeType: 9,
+      adoptedStyleSheets: [] as FakeSheet[],
+      defaultView: {
+        CSSStyleSheet: FakeSheet,
+        getComputedStyle: () => ({ filter: filterValue }),
+      },
+      querySelectorAll: () => [pw],
+    };
+    const sandbox: Record<string, unknown> = {
+      document: doc,
+      window: doc.defaultView,
+      setTimeout: (cb: () => void) => { const id = nextId++; timers.set(id, cb); return id; },
+      clearTimeout: (id: number) => { timers.delete(id); },
+    };
+    const factory = NodeVm.runInNewContext(`(${capturePrePaintBlank.toString()})`, sandbox) as typeof capturePrePaintBlank;
+    const h1 = factory("hold-a", 500);
+    const h2 = factory("hold-b", 500);
+    assert.equal(h1.applyToRoot(doc as unknown as Document), true);
+    assert.equal(h2.applyToRoot(doc as unknown as Document), true);
+    assert.equal(doc.adoptedStyleSheets.length, 1);
+    const roots = new Set([doc as unknown as Document]);
+    assert.equal(h1.verify(roots), true);
+    filterValue = "none";
+    assert.equal(h1.verify(roots), false, "must fail closed when computed filter drops brightness(0)");
+    filterValue = "brightness(0)";
+    h1.release();
+    assert.equal(doc.adoptedStyleSheets.length, 1, "overlapping hold-b keeps sheet active");
+    for (const cb of [...timers.values()]) cb();
+    assert.equal(doc.adoptedStyleSheets.length, 0, "lease expiry unrolls blanking");
+  });
 });

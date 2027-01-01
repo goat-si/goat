@@ -2,6 +2,7 @@
 // Live recording uses a closed shadow overlay in each frame.
 
 import type { CaptureChangeNotes } from "./captureRedactionChanges.ts";
+import type { PrePaintBlankFactory } from "./capturePrePaintBlank.ts";
 import type { recordingOverlay } from "./recordingOverlay.ts";
 import type { captureRedactionHover } from "./captureRedactionHover.ts";
 import type { GeneratedTextReader } from "./captureRedactionGenerated.ts";
@@ -16,10 +17,21 @@ export function captureRedactionPage(
   changes?: CaptureChangeNotes,
   documentSize?: { width: number; height: number; startsBeforeOrigin?: boolean },
   readGenerated?: GeneratedTextReader,
+  prePaintBlankFactory?: PrePaintBlankFactory,
+  prePaintLeaseMs?: number,
 ): boolean {
   const scope = globalThis as unknown as Record<string, unknown>;
   if (scope[key] !== undefined) return true;
   const isLive = Boolean(live);
+  const prePaint = !isLive && typeof prePaintBlankFactory === "function" ? prePaintBlankFactory(key, prePaintLeaseMs) : null;
+  const currentTimeOrigin = (): number | undefined =>
+    typeof performance !== "undefined" && Number.isFinite(performance.timeOrigin) ? performance.timeOrigin : undefined;
+  const currentEpochMs = (): number => {
+    const perfMs = typeof performance !== "undefined" && Number.isFinite(performance.timeOrigin) && typeof performance.now === "function"
+      ? performance.timeOrigin + performance.now()
+      : 0;
+    return Math.max(perfMs, Date.now());
+  };
   const FIELDS = "input, textarea, select, [contenteditable]";
   const OWNERS = "iframe, frame, object, embed";
   const hiddenText =
@@ -135,18 +147,25 @@ export function captureRedactionPage(
   };
   /** Resolves once the frozen page is on screen. The compositor may have run an animation past its paused time and keeps
    * showing that until the page paints another place: so each one is painted a frame away first, then put back. */
-  const painted = (waitMs: number): Promise<boolean> => new Promise((done) => {
+  const painted = (waitMs: number): Promise<{ readonly ok: boolean; readonly paintedTimestamp: number }> => new Promise((done) => {
     let over = false;
-    const finish = (): void => { if (!over) { over = true; nudgePaused(false); done(true); } };
-    // One timer for all of it, as a hidden page runs one a second: a page that paints nothing does not hold this up.
-    setTimeout(finish, waitMs);
+    const finish = (ok: boolean): void => {
+      if (!over) {
+        over = true;
+        nudgePaused(false);
+        done({ ok, paintedTimestamp: currentEpochMs() });
+      }
+    };
+    const timer = typeof setTimeout === "function" ? setTimeout(() => finish(document.visibilityState === "hidden"), waitMs) : null;
     // Two frames: one may be under way.
     const afterPaint = (then: () => void): void => {
       if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => requestAnimationFrame(() => { if (!over) then(); }));
+      else then();
     };
-    if (pausedAnimations.length === 0) { afterPaint(finish); return; }
+    const settled = (): void => { if (timer !== null && typeof clearTimeout === "function") clearTimeout(timer); finish(true); };
+    if (pausedAnimations.length === 0) { afterPaint(settled); return; }
     nudgePaused(true);
-    afterPaint(() => { nudgePaused(false); afterPaint(finish); });
+    afterPaint(() => { nudgePaused(false); afterPaint(settled); });
   });
   /** Ends the freeze: the next check starts a new one. */
   const thaw = (): void => {
@@ -349,6 +368,9 @@ export function captureRedactionPage(
     if (root === overlay?.shadow || roots.has(root)) return true;
     if (!(root instanceof Document) && !(root instanceof ShadowRoot)) return false;
     roots.add(root);
+    if (prePaint && !prePaint.applyToRoot(root)) {
+      if (captureFrozen !== null) domMutatedSinceFreeze = true;
+    }
     if (notes && root instanceof ShadowRoot) knownRoots.add(root);
     observer.observe(root, observed);
     if (isLive) {
@@ -823,9 +845,11 @@ export function captureRedactionPage(
         if (used > budget) { overflow = true; break; }
         collected.push({ ...item, index: texts.length }); texts.push(node);
       }
+      const timeOrigin = currentTimeOrigin();
       return {
         fields: fields.map((element, index) => describeField(element, index, fieldValues[index] ?? "", fieldHiddenEmpty[index] === true)),
         texts: collected, used, overflow, origin: globalThis.origin, ...(notes?.sharesOpaqueOrigin() ? { sharesOpaqueOrigin: true } : {}),
+        ...(timeOrigin !== undefined ? { timeOrigin } : {}),
       };
     },
     apply: (decision: FrameDecision, remask = false): boolean => {
@@ -901,6 +925,8 @@ export function captureRedactionPage(
         drifted = animDriftedSinceFreeze || (failures === 0 && !sampleMotion(geom, false));
         if (domMutatedSinceFreeze || (drifted && (maskedAtFreeze || masksAnything()))) failures += 1;
       }
+      if (prePaint && !prePaint.verify(roots)) failures += 1;
+      const timeOrigin = currentTimeOrigin();
       return {
         ok: failures === 0, forced: 0, failures, rects: geom.rects, childFrameRects: geom.childFrameRects,
         dpr: geom.dpr, viewportWidth: geom.viewportWidth, viewportHeight: geom.viewportHeight,
@@ -910,6 +936,7 @@ export function captureRedactionPage(
           ? { changed: { fields: notes.changed.fields, texts: [...notes.changed.texts, ...(generated?.changed() ?? [])].map((text, index) => ({ ...text, index })) } } : {}),
         ...(notes?.takenOut.size ? { takenOut: notes.takenOut.size } : {}), ...(notes?.earlyOut() ? { early: notes.earlyOut()?.size ?? 0 } : {}),
         childFrameScale: geom.childFrameScale, ...(geom.pinch ? { pinch: geom.pinch } : {}),
+        ...(timeOrigin !== undefined ? { timeOrigin } : {}),
       };
     },
     painted,
@@ -924,6 +951,7 @@ export function captureRedactionPage(
       }
       observer.disconnect();
       overlay?.cleanup();
+      prePaint?.release();
       for (const root of [...roots]) leaveRoot(root);
       ownerByFrameId.clear(); maskedTextNodes.clear(); maskedElements.clear(); shownValues.clear();
       delete scope[key];

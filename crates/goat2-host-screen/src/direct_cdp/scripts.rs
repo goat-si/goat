@@ -59,6 +59,8 @@ pub(crate) const CLEAR_SESSION_FN: &str =
     include_str!("../../../../packages/browser-core/src/page-scripts/clear_session_storage.js");
 pub(crate) const FILL_FIELDS_FN: &str =
     include_str!("../../../../packages/browser-core/src/page-scripts/fill_fields.js");
+pub(crate) const SENSITIVE_BLANK_FN: &str =
+    include_str!("../../../../packages/browser-core/src/page-scripts/sensitive_blank.js");
 pub(crate) const HISTORY_FN: &str =
     include_str!("../../../../packages/browser-core/src/page-scripts/sensitive_history.js");
 pub(crate) const HISTORY_READ_FN: &str =

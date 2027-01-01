@@ -42,6 +42,7 @@ describe("masks on a pinch zoomed page", { skip: TEST_CHROME === undefined ? "no
     return found;
   };
   const blue = (r: number, g: number, b: number): boolean => b > r + 40 && b > g + 40;
+  const black = (r: number, g: number, b: number): boolean => r <= 4 && g <= 4 && b <= 4;
   const grey = (r: number, g: number, b: number): boolean => r === 0x80 && g === 0x80 && b === 0x80;
 
   for (const [name, html, scale, by] of [
@@ -57,8 +58,9 @@ describe("masks on a pinch zoomed page", { skip: TEST_CHROME === undefined ? "no
         await redaction.verify();
         const png = await picture();
         await redaction.verify();
-        const field = count(png, blue);
-        assert.ok(field > 1_000, "the field is in the picture");
+        assert.equal(count(png, blue), 0, "pre-paint blanking eliminates raw field leak");
+        const field = count(png, black);
+        assert.ok(field > 1_000, "the blanked field is in the picture");
         const masked = redaction.redactPng(png);
         assert.equal(count(masked, blue), 0, "a part of the field shows");
         assert.ok(count(masked, grey) < field * 1.2 + 200, "only the field is covered");
@@ -80,7 +82,8 @@ describe("masks on a pinch zoomed page", { skip: TEST_CHROME === undefined ? "no
         clip: { x: at[0] + cut.x / at[2], y: at[1] + cut.y / at[2], width: cut.width / at[2], height: cut.height / at[2], scale: at[2] },
       })) as { data: string };
       const png = Buffer.from(data, "base64");
-      assert.ok(count(png, blue) > 1_000, "the field is in the cut");
+      assert.equal(count(png, blue), 0, "pre-paint blanking eliminates raw cut leak");
+      assert.ok(count(png, black) > 1_000, "the blanked field is in the cut");
       assert.equal(count(redaction.redactPng(png, { cropRect: cut }), blue), 0);
     } finally {
       await redaction.cleanup();

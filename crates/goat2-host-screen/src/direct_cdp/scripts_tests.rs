@@ -49,6 +49,7 @@ fn javascript_functions_parse_when_node_available() {
         PAGE_WAIT_FN,
         PAGE_WITNESS_FN,
         COLLECT_REDACTION_FN,
+        SENSITIVE_BLANK_FN,
         SET_VALUE_BY_ID_FN,
     ];
     for script in scripts {

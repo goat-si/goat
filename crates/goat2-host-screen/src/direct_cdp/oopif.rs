@@ -36,13 +36,13 @@ const CHILD_FRAME_PREFIX: &str = "child-";
 /// Frame levels below the main frame, as in observe.js.
 const MAX_FRAME_DEPTH: usize = 5;
 /// Child sessions whose frame tree is read at all; a page with more keeps the rest omitted.
-const MAX_SESSIONS: usize = 64;
+pub(super) const MAX_SESSIONS: usize = 64;
 /// Frames smaller than this on screen (tracking pixels) are not read.
 const MIN_EDGE: f64 = 10.0;
 /// How long one observation may spend on child frames, so a hung frame cannot hold the tab.
 const COLLECT_BUDGET: Duration = Duration::from_secs(4);
 /// How long one child session may take to answer its frame tree.
-const TREE_BUDGET: Duration = Duration::from_secs(1);
+pub(super) const TREE_BUDGET: Duration = Duration::from_secs(1);
 
 #[path = "oopif_gateways.rs"]
 mod gateways;
@@ -97,12 +97,36 @@ pub(crate) struct OopifFrames {
     /// Child frames a background read runs for (sweep_after_child_log), and whether another read was
     /// asked for meanwhile.
     pub(super) sweeps: HashMap<String, bool>,
+    /// True while auto-attach is torn down (e.g. COOP reattach) so child frames are not yet known.
+    auto_attach_unready: bool,
+    /// In-flight child iframe attach setups spawned by `events.rs`.
+    pending_child_attaches: usize,
 }
 
 impl OopifFrames {
     /// The page changed: no element id handed out before is valid any more.
     pub(crate) fn clear(&mut self) {
         self.slots.clear();
+    }
+
+    pub(crate) fn set_auto_attach_ready(&mut self, ready: bool) {
+        self.auto_attach_unready = !ready;
+    }
+
+    pub(crate) fn begin_child_attach(&mut self) {
+        self.pending_child_attaches = self.pending_child_attaches.saturating_add(1);
+    }
+
+    pub(crate) fn finish_child_attach(&mut self) {
+        self.pending_child_attaches = self.pending_child_attaches.saturating_sub(1);
+    }
+
+    pub(crate) fn is_auto_attach_ready(&self) -> bool {
+        !self.auto_attach_unready
+    }
+
+    pub(crate) fn pending_child_attaches(&self) -> usize {
+        self.pending_child_attaches
     }
 
     fn slot_for(&mut self, scope: &FrameScope) -> u64 {
@@ -124,14 +148,14 @@ impl OopifFrames {
     }
 }
 
-struct FrameNode {
-    parent: Option<String>,
+pub(super) struct FrameNode {
+    pub(super) parent: Option<String>,
     url: String,
     loader: String,
     /// The origin the browser gave the document ("://" for one of its own, as in a sandbox).
-    origin: String,
+    pub(super) origin: String,
     /// Root frame of the child session this document belongs to; None for the tab's own session.
-    session_root: Option<String>,
+    pub(super) session_root: Option<String>,
 }
 
 /// The tab's frame tree as the browser reports it now, across the tab's own and child sessions.
@@ -143,11 +167,11 @@ struct FrameMap {
     sessions: HashMap<String, String>,
 }
 
-fn is_opaque_origin(origin: &str) -> bool {
+pub(super) fn is_opaque_origin(origin: &str) -> bool {
     matches!(origin, "://" | "null")
 }
 
-fn add_tree(
+pub(super) fn add_tree(
     nodes: &mut HashMap<String, FrameNode>,
     tree: &Value,
     session_root: Option<&str>,

@@ -53,6 +53,7 @@ pub(crate) async fn looking<F: Future>(operation: F) -> F::Output {
 }
 
 const READS: &[&str] = &[
+    scripts::SENSITIVE_BLANK_FN,
     scripts::SENSITIVE_VALUES_FN,
     scripts::PRINT_TEXT_FN,
     scripts::SITE_PROBE_FN,
