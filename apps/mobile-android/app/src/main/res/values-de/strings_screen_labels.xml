@@ -49,6 +49,8 @@
     <string name="label_zoomed">Auf %1$d Prozent vergrößert</string>
     <string name="label_zoom_default">Standardzoom</string>
     <string name="label_zoom_reset">Zoom zurücksetzen</string>
+    <string name="label_hide_controls">Bedienelemente ausblenden</string>
+    <string name="label_show_controls">Bedienelemente einblenden</string>
     <string name="label_zoom_in">Vergrößern</string>
     <string name="label_hide_prompt">Prompt der Automatisierung ausblenden</string>
     <string name="label_show_prompt">Prompt der Automatisierung anzeigen</string>

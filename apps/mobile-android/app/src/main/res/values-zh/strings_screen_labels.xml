@@ -49,6 +49,8 @@
     <string name="label_zoomed">已放大至百分之 %1$d</string>
     <string name="label_zoom_default">默认缩放</string>
     <string name="label_zoom_reset">重置缩放</string>
+    <string name="label_hide_controls">隐藏控件</string>
+    <string name="label_show_controls">显示控件</string>
     <string name="label_zoom_in">放大</string>
     <string name="label_hide_prompt">隐藏自动化提示词</string>
     <string name="label_show_prompt">显示自动化提示词</string>

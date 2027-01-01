@@ -46,9 +46,11 @@
     <string name="label_automation">Автоматизация</string>
     <string name="label_open_automation">Открыть автоматизацию</string>
     <string name="label_image_named">Изображение: %1$s</string>
-    <string name="label_zoomed">Увеличено: %1$d процентов</string>
+    <string name="label_zoomed">Увеличено: %1$d %%</string>
     <string name="label_zoom_default">Обычный масштаб</string>
     <string name="label_zoom_reset">Сбросить масштаб</string>
+    <string name="label_hide_controls">Скрыть элементы управления</string>
+    <string name="label_show_controls">Показать элементы управления</string>
     <string name="label_zoom_in">Увеличить</string>
     <string name="label_hide_prompt">Скрыть промпт автоматизации</string>
     <string name="label_show_prompt">Показать промпт автоматизации</string>

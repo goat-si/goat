@@ -49,6 +49,8 @@
     <string name="label_zoomed">%1$d퍼센트로 확대됨</string>
     <string name="label_zoom_default">기본 배율</string>
     <string name="label_zoom_reset">배율 초기화</string>
+    <string name="label_hide_controls">컨트롤 숨기기</string>
+    <string name="label_show_controls">컨트롤 표시</string>
     <string name="label_zoom_in">확대</string>
     <string name="label_hide_prompt">자동화 프롬프트 숨기기</string>
     <string name="label_show_prompt">자동화 프롬프트 보기</string>

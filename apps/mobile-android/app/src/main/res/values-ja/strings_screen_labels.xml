@@ -49,6 +49,8 @@
     <string name="label_zoomed">%1$dパーセントに拡大</string>
     <string name="label_zoom_default">標準の倍率</string>
     <string name="label_zoom_reset">倍率をリセット</string>
+    <string name="label_hide_controls">コントロールを隠す</string>
+    <string name="label_show_controls">コントロールを表示</string>
     <string name="label_zoom_in">拡大</string>
     <string name="label_hide_prompt">自動化のプロンプトを隠す</string>
     <string name="label_show_prompt">自動化のプロンプトを表示</string>

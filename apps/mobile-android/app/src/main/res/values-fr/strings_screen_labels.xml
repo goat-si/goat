@@ -49,6 +49,8 @@
     <string name="label_zoomed">Agrandi à %1$d pour cent</string>
     <string name="label_zoom_default">Zoom par défaut</string>
     <string name="label_zoom_reset">Réinitialiser le zoom</string>
+    <string name="label_hide_controls">Masquer les commandes</string>
+    <string name="label_show_controls">Afficher les commandes</string>
     <string name="label_zoom_in">Agrandir</string>
     <string name="label_hide_prompt">Masquer le prompt de l’automatisation</string>
     <string name="label_show_prompt">Afficher le prompt de l’automatisation</string>

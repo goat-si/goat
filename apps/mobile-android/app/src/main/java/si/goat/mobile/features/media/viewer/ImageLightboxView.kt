@@ -309,6 +309,7 @@ private fun LightboxZoomablePage(
 
     val accessibilityLabel = item.contentDescription ?: item.title?.let { stringResource(R.string.label_image_named, it) } ?: stringResource(R.string.label_image_of, pageIndex + 1, totalCount)
     val zoomStateLabel = if (LightboxMath.isZoomed(scale)) stringResource(R.string.label_zoomed, (scale * 100).roundToInt()) else stringResource(R.string.label_zoom_default)
+    val controlsActionLabel = stringResource(if (state.chromeVisible) R.string.label_hide_controls else R.string.label_show_controls)
     val zoomActionLabel = stringResource(if (LightboxMath.isZoomed(scale)) R.string.label_zoom_reset else R.string.label_zoom_in)
 
     Box(
@@ -324,7 +325,7 @@ private fun LightboxZoomablePage(
                         stateHolder.value = stateHolder.value.toggleDoubleTap()
                         true
                     },
-                    CustomAccessibilityAction(if (state.chromeVisible) "Hide controls" else "Show controls") {
+                    CustomAccessibilityAction(controlsActionLabel) {
                         stateHolder.value = stateHolder.value.toggleChrome()
                         true
                     },

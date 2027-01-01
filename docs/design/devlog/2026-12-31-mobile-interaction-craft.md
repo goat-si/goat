@@ -292,6 +292,8 @@ Stacked on `dc142678a6d`. Android only. The same words on iOS were not checked i
 - Review of `b69acc7f3b` by another model, no P0/P1. Fixed from it: a work log row that cannot open had started to say "Collapsed" (P2, now checked in
   `Wave3BThreadFeedParityTest`, which fails without the fix). The banner of the diff page no longer matches short patterns against errors from the
   computer (P2). The summary of a work log row and the automation label were still English (P3). The zoom state of the image viewer was too.
+- Round 2 on `8719b51147` approved. Two P3 fixed after it: the image viewer said "Hide controls" in English, and the Russian zoom label had one plural for
+  every number.
 - Deleted: `DiffScopeSegmentedBar` and `DiffReviewFilterDropdown`. Nothing called them.
 - After an edit, a running Gradle daemon sometimes tested the old classes. `--no-watch-fs` avoids it.
 - Two tests of `Beta21DiffReviewP0AndFilesTest` (`p1_22_…`, links in Markdown) fail when the class runs alone, on `dc142678a6d` too. They pass in the
