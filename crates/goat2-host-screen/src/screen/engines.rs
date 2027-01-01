@@ -38,15 +38,24 @@ pub fn host_routing_port(
     builtin: Arc<dyn crate::screen::relay::TabPort>,
     device: impl Into<String>,
 ) -> RoutingTabPort {
-    host_routing_port_with_chrome(builtin, device, None, None).0
+    host_routing_port_with_chrome(builtin, device, None, None)
 }
 
 /// Like [host_routing_port], also registering [ChromeExtensionEngine] backed by the running
 /// [ChromeBridgeBrokerHandle] so `screen.openTab({ engine: "chrome" })`,
 /// `screen.listTabs({ engine: "chrome" })`, `screen.claimTab({ engine: "chrome", ... })`, and
-/// `GOAT2_BROWSER_ENGINE=chrome|auto` can drive connected Chrome profiles. That engine is handed out too, for the live
-/// view of its tabs.
+/// `GOAT2_BROWSER_ENGINE=chrome|auto` can drive connected Chrome profiles.
 pub fn host_routing_port_with_chrome(
+    builtin: Arc<dyn crate::screen::relay::TabPort>,
+    device: impl Into<String>,
+    chrome_bridge: Option<ChromeBridgeBrokerHandle>,
+    data_dir: Option<PathBuf>,
+) -> RoutingTabPort {
+    host_routing_port_with_chrome_and_live(builtin, device, chrome_bridge, data_dir).0
+}
+
+/// Like [host_routing_port_with_chrome], also handing out the Chrome engine for the live view of its tabs.
+pub fn host_routing_port_with_chrome_and_live(
     builtin: Arc<dyn crate::screen::relay::TabPort>,
     device: impl Into<String>,
     chrome_bridge: Option<ChromeBridgeBrokerHandle>,

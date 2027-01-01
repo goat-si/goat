@@ -243,9 +243,10 @@ async fn a_tab_in_the_persons_chrome_moves_in_the_live_view_masked_and_only_whil
     let taken = hub.take_control(1, alive, &thread, Some(tab.tab_id.as_str()), None);
     assert!(taken.await.is_err());
 
+    // An older extension tells nobody that the window is back.
     chrome.show(SHOP, true).await;
     until(&mut viewer, Some(CaptureFailed)).await;
-    chrome.show(SHOP, false).await;
+    chrome.minimized.store(false, Ordering::Release);
     until(&mut viewer, None).await;
 
     // The covers are placed by the zoom, so there is no picture of a page whose zoom changed meanwhile.
