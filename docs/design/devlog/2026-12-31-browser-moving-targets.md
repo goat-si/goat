@@ -97,9 +97,9 @@ Each of these came from a review that ran pages on the base and on the change.
   (`uploads_without_file_access_go_in_parts`).
 - On a page whose strip of 32 px buttons slides 400 px a second and starts again every 1.2 seconds, 40 of 40 clicks at
   different moments reached their button. That was a run by hand and is no test.
-- Fourteen parts were switched off one at a time, and each time a test of this list failed: the wait, the 250 ms, the
-  100 ms of calm, leaving out animations that start later, stopping before the end of a transition, the 8 px,
-  the comparison after the wait, leaving out CSS selectors, text that only came, shadow roots
+- Sixteen parts were switched off one at a time, and each time a test of this list failed: the wait, the 250 ms, the
+  100 ms of calm, also beside an endless animation, leaving out animations that start later, stopping before the end of a transition, the 8 px,
+  the comparison after the wait, the one of elements that stayed, leaving out CSS selectors, text that only came, shadow roots
   beside the target, role selectors, uploads, the end at a dialog and the comparison of the documents. No test tells the
   100 ms from the 20 ms, because that depends on when the mouse is pressed.
 - The tests of moving and waiting clicks and of the frame passed 50 times in a row with twice as many busy loops as cores.
