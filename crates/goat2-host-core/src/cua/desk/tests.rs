@@ -1,4 +1,4 @@
-use goat2_contracts::{Actor, CreationSource, InputSource, ThreadCard, ThreadKind};
+use goat2_contracts::{Actor, CreationSource, InputSource, ThreadKind};
 
 use super::*;
 use crate::cua::desk_log::is_attempt_of;

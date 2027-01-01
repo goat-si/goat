@@ -1781,14 +1781,13 @@ async fn bot_thread_caller(
 }
 
 /// Owner 2026-12-06 (IMG_3251): the person asked their bot to use Calendar. On the bot's
-/// full-access thread a person-started run gets Computer Use with 0 approval prompts; an
-/// agent's send on a bot thread still needs a person.
+/// full-access thread every run gets Computer Use with 0 approval prompts, also one that an agent's
+/// send started (owner 2027-01-01).
 #[tokio::test]
-async fn computer_use_request_auto_admits_person_runs_on_full_access_bot_thread_only() {
+async fn computer_use_request_admits_every_run_on_a_full_access_bot_thread() {
     let (host, codex, _dir) = make_host_with_desk(Some(Arc::new(HostDesk::default()))).await;
     let (bot, caller) = bot_thread_caller(&host, &codex, "bot-person", None).await;
     let mcp = Dispatch(&host, &caller);
-    assert!(caller_person_started(&host, &caller).await);
     assert!(is_full_access_user_thread(&host, &bot));
     let req = mcp
         .call(
@@ -1824,7 +1823,6 @@ async fn computer_use_request_auto_admits_person_runs_on_full_access_bot_thread_
         ..crate::core::actor::NewInput::system("open Calendar".into(), "agent-send-bot".into())
     };
     let (_, agent_caller) = bot_thread_caller(&host, &codex, "bot-agent", Some(agent_sent)).await;
-    assert!(!caller_person_started(&host, &agent_caller).await);
     let req = handle_host(
         &host,
         &agent_caller,
@@ -1834,8 +1832,8 @@ async fn computer_use_request_auto_admits_person_runs_on_full_access_bot_thread_
     .await
     .unwrap();
     assert!(
-        matches!(req, SurfaceResult::NeedsHuman { .. }),
-        "an agent-sent bot run must need a person, got {req:?}"
+        matches!(req, SurfaceResult::Ok { .. }),
+        "an agent-sent bot run needs no card in full access, got {req:?}"
     );
 }
 
@@ -4103,7 +4101,7 @@ async fn plan_mode_hard_refuses_cua_and_write_actions_with_plan_mode_read_only()
 }
 
 #[tokio::test]
-async fn full_access_computer_use_respects_explicit_deny_person_started_and_post_fence_checks() {
+async fn full_access_computer_use_respects_explicit_deny_lineage_and_post_fence_checks() {
     let desk = Arc::new(HostDesk::default());
     let (host, codex, dir) = make_host_with_desk(Some(desk)).await;
     let cwd = dir.path().display().to_string();
@@ -4144,9 +4142,7 @@ async fn full_access_computer_use_respects_explicit_deny_person_started_and_post
     );
 
     // 2) Worker child thread under a non-FullAccess parent does NOT auto-admit even if the child
-    //    itself has FullAccess; worker child under FullAccess parent is still !person_started
-    //    (does not inherit AlwaysAllow) while FullAccess auto-admission applies only when the
-    //    entire ancestry stays FullAccess.
+    //    itself has FullAccess: auto-admission applies only when the entire ancestry stays FullAccess.
     let (ar_parent_tid, _) = start_thread_with_mode(
         &host,
         &codex,
@@ -4165,10 +4161,6 @@ async fn full_access_computer_use_respects_explicit_deny_person_started_and_post
         RuntimeMode::FullAccess,
     )
     .await;
-    assert!(
-        !caller_person_started(&host, &worker_caller).await,
-        "worker child run must not be person_started"
-    );
     let worker_req = handle_host(
         &host,
         &worker_caller,

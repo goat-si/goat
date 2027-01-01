@@ -244,6 +244,8 @@ pub trait CuaProvenanceHost: Send + Sync {
     /// True when the card has no bot lineage OR its bot resolves to a `BotTrustOrigin::LocalOwner`
     /// profile (fails closed on untrusted or orphaned bots).
     fn bot_lineage_is_local_owner(&self, thread_id: &ThreadId, card: &ThreadCard) -> bool;
+    /// Whether the thread is one of a bot that is archived.
+    fn is_archived_bot(&self, thread_id: &ThreadId, card: &ThreadCard) -> bool;
     async fn is_scheduled_task_origin(&self, thread_id: &ThreadId, run_id: &RunId) -> bool;
     fn lookup_dispatched_input(
         &self,

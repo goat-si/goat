@@ -302,7 +302,7 @@ pub(super) async fn launch_on_remote_peer(
     // without the personal vouch never waits for one.
     let may_vouch_inside = client.supports_inside_origin
         && caller_card.is_some()
-        && crate::cua::desk::is_full_access_app_run(host, &caller.thread_id, &caller.run_id, None)
+        && crate::cua::desk::is_inside_full_access_run(host, &caller.thread_id, &caller.run_id)
             .await;
     let capability_fence = if may_vouch {
         Some(host.secrets_state().memory().send_fence_read().await)
@@ -316,7 +316,7 @@ pub(super) async fn launch_on_remote_peer(
                 && !requires_remote_session_capabilities(host, Some(&live), None)
         });
     let inside_origin =
-        may_vouch_inside && crate::cua::desk::is_full_access_app_thread(host, &caller.thread_id);
+        may_vouch_inside && crate::cua::desk::is_inside_full_access_thread(host, &caller.thread_id);
     // Tests hold a launch here: its vouch is decided and its frame not yet written.
     let point = client_request_id.as_deref().unwrap_or_default();
     dispatch

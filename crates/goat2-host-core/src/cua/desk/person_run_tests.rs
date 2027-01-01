@@ -6,7 +6,7 @@
 /// child's report), a worker under the bot, Plan mode, an excluded app and a same-run
 /// Decline still stop.
 #[tokio::test]
-async fn full_access_bot_thread_auto_admits_person_runs_only() {
+async fn full_access_bot_thread_admits_every_run() {
     use crate::api::WsHost;
     use crate::core::HostOptions;
     use crate::core::actor::{Msg, NewInput};
@@ -144,7 +144,6 @@ async fn full_access_bot_thread_auto_admits_person_runs_only() {
     let bot = new_bot("person").await;
     person_send(bot.clone(), "person").await;
     let run = wait_run(bot.clone()).await;
-    assert!(desk.person_started(&bot, &run).await);
     assert!(desk.full_access(&bot).await);
     let err = launch(&bot, &run, "com.apple.iCal")
         .await
@@ -180,11 +179,10 @@ async fn full_access_bot_thread_auto_admits_person_runs_only() {
     assert_eq!(err.code(), "app_denied");
 
     // 2) Runs on a bot's thread that no person started use apps without a card too (owner
-    //    2026-12-26), unless the input comes from a thread that cannot be judged.
-    let not_person: [(&'static str, &'static str, NewInput); 3] = [
+    //    2026-12-26), also when nobody knows the thread that sent the input (owner 2027-01-01).
+    let not_person: [(&'static str, NewInput); 3] = [
         (
             "scheduled",
-            "computer_use_driver_missing",
             NewInput {
                 caller_run: None,
                 from: InputSource::System,
@@ -206,7 +204,6 @@ async fn full_access_bot_thread_auto_admits_person_runs_only() {
         ),
         (
             "agent",
-            "app_needs_approval",
             NewInput {
                 caller_run: None,
                 from: InputSource::System,
@@ -228,7 +225,6 @@ async fn full_access_bot_thread_auto_admits_person_runs_only() {
         ),
         (
             "child",
-            "computer_use_driver_missing",
             NewInput {
                 caller_run: None,
                 from: InputSource::Child {
@@ -251,20 +247,16 @@ async fn full_access_bot_thread_auto_admits_person_runs_only() {
             },
         ),
     ];
-    for (key, expected, input) in not_person {
+    for (key, input) in not_person {
         let tid = new_bot(key).await;
         crate::core::commands::ask(&host, &tid, |tx| Msg::Input(input, tx))
             .await
             .expect("input accepted");
         let run = wait_run(tid.clone()).await;
-        assert!(
-            !desk.person_started(&tid, &run).await,
-            "{key} run must not be person-started"
-        );
         let err = launch(&tid, &run, "com.apple.iCal")
             .await
             .expect_err("no driver attached");
-        assert_eq!(err.code(), expected, "{key} run");
+        assert_eq!(err.code(), "computer_use_driver_missing", "{key} run");
     }
 
     // 3) A FullAccess worker under the FullAccess local-owner bot auto-admits (owner 2026-12-10),
@@ -287,7 +279,6 @@ async fn full_access_bot_thread_auto_admits_person_runs_only() {
     person_send(worker.clone(), "bot-worker").await;
     let worker_run = wait_run(worker.clone()).await;
     assert!(desk.full_access(&worker).await);
-    assert!(!desk.person_started(&worker, &worker_run).await);
     let err = launch(&worker, &worker_run, "com.apple.iCal")
         .await
         .expect_err("no driver attached");
@@ -387,7 +378,7 @@ fn code_cell_cua_approval_never_escalates_to_always_allowed_in_desk() {
 }
 
 #[tokio::test]
-async fn cua_engine_refuses_plan_mode_and_respects_deny_and_person_started_under_full_access() {
+async fn cua_engine_refuses_plan_mode_and_respects_deny_under_full_access() {
     use crate::api::WsHost;
     use crate::core::HostOptions;
     use crate::cua::engine::CuaAppEngine;
