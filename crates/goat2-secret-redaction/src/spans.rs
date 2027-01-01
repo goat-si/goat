@@ -248,6 +248,7 @@ fn build_credential_span(
     }
     if let TextRule::Named {
         name_group,
+        numeric_group,
         decode_name,
         ..
     } = &compiled.rule
@@ -258,7 +259,12 @@ fn build_credential_span(
             Some("json-ascii") => decode_json_ascii(raw),
             _ => raw.to_vec(),
         };
-        if !RULES.secret_name.is_match(&name) {
+        let name_pattern = if numeric_group.is_some_and(|group| caps.get(group).is_some()) {
+            &RULES.numeric_secret_name
+        } else {
+            &RULES.secret_name
+        };
+        if !name_pattern.is_match(&name) {
             return None;
         }
     }

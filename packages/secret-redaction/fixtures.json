@@ -1533,6 +1533,92 @@
     {
       "input": "open goat2://thread/abc or goat2pen1_",
       "output": "open goat2://thread/abc or goat2pen1_"
+    },
+    {
+      "inputParts": [
+        "truncated:\n-----BE",
+        "GIN RSA PRI",
+        "VATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF\n\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\nNextLine"
+      ],
+      "output": "truncated:\n[REDACTED]\nNextLine"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN PGP PRI",
+        "VATE KEY BLOCK-----\nVersion: GnuPG v2\nHash: SHA256\nCharset: UTF-8\nComment: test key\n\nlQOYBGN1234BCAD0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\nNextLine"
+      ],
+      "output": "[REDACTED]\nNextLine"
+    },
+    {
+      "inputParts": [
+        "-----BE",
+        "GIN RSA PRI",
+        "VATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF\nAborting"
+      ],
+      "output": "[REDACTED]\nAborting"
+    },
+    {
+      "inputParts": [
+        "{\"pem\":\"-----BE",
+        "GIN RSA PRI",
+        "VATE KEY-----\\nProc-Type: 4,ENCRYPTED\\n\\nMIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg==\"}"
+      ],
+      "output": "{\"pem\":\"[REDACTED]\"}"
+    },
+    {
+      "inputParts": [
+        "key=-----BE",
+        "GIN PRI",
+        "VATE KEY----- MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC -----EN",
+        "D PRI",
+        "VATE KEY----- ok"
+      ],
+      "output": "key=[REDACTED] ok"
+    },
+    {
+      "inputParts": [
+        "single: -----BE",
+        "GIN PRI",
+        "VATE KEY----- MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC MIIEpAIBAAKCAQEA0Z3VS5JJcds3xfn/ygWyF8PbnGy0AHB7Mhg NextLine"
+      ],
+      "output": "single: [REDACTED] NextLine"
+    },
+    {
+      "input": "{\"max_tokens\": 4096, \"output_tokens\": 128, \"input_tokens\": 512, \"total_tokens\": 640, \"prompt_tokens\": 512, \"completion_tokens\": 128, \"cached_tokens\": 256, \"reasoning_tokens\": 64, \"cache_read_input_tokens\": 128, \"cache_creation_input_tokens\": 32, \"maxTokens\": 4096, \"promptTokenCount\": 512, \"token_count\": 42, \"token_limit\": 8192, \"tokens\": 100}",
+      "output": "{\"max_tokens\": 4096, \"output_tokens\": 128, \"input_tokens\": 512, \"total_tokens\": 640, \"prompt_tokens\": 512, \"completion_tokens\": 128, \"cached_tokens\": 256, \"reasoning_tokens\": 64, \"cache_read_input_tokens\": 128, \"cache_creation_input_tokens\": 32, \"maxTokens\": 4096, \"promptTokenCount\": 512, \"token_count\": 42, \"token_limit\": 8192, \"tokens\": 100}"
+    },
+    {
+      "input": "{\"max_tokens\": 4096, \"output_tokens\": 128, \"access_token\": \"tok-secret-123\", \"refresh_token\": \"ref-456\", \"otp\": 123456, \"cvv\": 999}",
+      "output": "{\"max_tokens\": 4096, \"output_tokens\": 128, \"access_token\": \"[REDACTED]\", \"refresh_token\": \"[REDACTED]\", \"otp\": \"[REDACTED]\", \"cvv\": \"[REDACTED]\"}"
+    },
+    {
+      "input": "{\"max_\\u0074okens\": 4096, \"\\u0061ccess_token\": \"tok-123\"}",
+      "output": "{\"max_\\u0074okens\": 4096, \"\\u0061ccess_token\": \"[REDACTED]\"}"
+    },
+    {
+      "input": "{\"max_tokens\": \"opaque-secret-value\"}",
+      "output": "{\"max_tokens\": \"[REDACTED]\"}"
+    },
+    {
+      "input": "postgres://db_admin:p,a;s&s(1)@db.internal:5432/prod",
+      "output": "postgres://db_admin:[REDACTED]@db.internal:5432/prod"
+    },
+    {
+      "input": "https://alice:a,b@one.example,https://bob:c;d&e(f)@two.example/p?q=1&r=2",
+      "output": "https://alice:[REDACTED]@one.example,https://bob:[REDACTED]@two.example/p?q=1&r=2"
+    },
+    {
+      "input": "https://alice:123456,pass@example.com/v1",
+      "output": "https://alice:[REDACTED]@example.com/v1"
+    },
+    {
+      "input": "http://localhost:8080;alice@example.com and redirect=http://localhost:3000&email=alice@example.com and (http://localhost:8080)alice@example.com",
+      "output": "http://localhost:8080;alice@example.com and redirect=http://localhost:3000&email=alice@example.com and (http://localhost:8080)alice@example.com"
+    },
+    {
+      "input": "https://alice:p,1/path@example.com",
+      "output": "https://alice:p,1/path@example.com"
     }
   ],
   "diagnosticTexts": [
@@ -1656,6 +1742,10 @@
     {
       "input": "turn 4111111111111111-1234 failed",
       "output": "turn 4111111111111111-1234 failed"
+    },
+    {
+      "input": "{\"max_tokens\": 4096, \"output_tokens\": 128, \"input_tokens\": 512}",
+      "output": "{\"max_tokens\": 4096, \"output_tokens\": 128, \"input_tokens\": 512}"
     }
   ]
 }

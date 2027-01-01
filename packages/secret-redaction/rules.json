@@ -33,6 +33,10 @@
     "pattern": "token|secret|passw|session|cookie|credential|authoriz|^auth$|api[-_]?key|csrf|xsrf|otp|one[-_ ]?time[-_ ]?(?:pass)?code|cvc|cvv",
     "flags": "i"
   },
+  "numericSecretName": {
+    "pattern": "^token$|secret|passw|session|cookie|credential|authoriz|^auth$|api[-_]?key|csrf|xsrf|otp|one[-_ ]?time[-_ ]?(?:pass)?code|cvc|cvv",
+    "flags": "i"
+  },
   "text": [
     {
       "id": "header-line",
@@ -48,9 +52,10 @@
     {
       "id": "json-secret-pair",
       "kind": "named",
-      "pattern": "(\"((?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n]){1,128})\"[ \\t\\r\\n]{0,64}:[ \\t\\r\\n]{0,64})(?:\"(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])*\"|-?[0-9][0-9.eE+-]{0,64})",
+      "pattern": "(\"((?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n]){1,128})\"[ \\t\\r\\n]{0,64}:[ \\t\\r\\n]{0,64})(?:\"(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])*\"|(-?[0-9][0-9.eE+-]{0,64}))",
       "flags": "",
       "nameGroup": 2,
+      "numericGroup": 3,
       "keep": [
         1
       ],
@@ -83,7 +88,7 @@
     {
       "id": "url-userinfo",
       "kind": "regex",
-      "pattern": "(^|[^A-Za-z])([A-Za-z][A-Za-z0-9+.-]{1,31}://[^:/?#@ \\t\\r\\n\"'<>`\\\\,;&()\\[\\]{}|]{0,128}:)([^/?#@ \\t\\r\\n\"'<>`\\\\,;&()\\[\\]{}|]+)@",
+      "pattern": "(^|[^A-Za-z])([A-Za-z][A-Za-z0-9+.-]{1,31}://[^:/?#@ \\t\\r\\n\"'<>`\\\\,;&()\\[\\]{}|]{0,128}:)([^0-9/?#@ \\t\\r\\n\"'<>`\\\\\\[\\]{}|][^/?#@ \\t\\r\\n\"'<>`\\\\\\[\\]{}|]*|[0-9]{6}[^/?#@ \\t\\r\\n\"'<>`\\\\\\[\\]{}|]*|[0-9]{1,5}(?:[^0-9/?#@ \\t\\r\\n\"'<>`\\\\,;&()\\[\\]{}|][^/?#@ \\t\\r\\n\"'<>`\\\\\\[\\]{}|]*)?)@",
       "flags": "",
       "keep": [
         1,
@@ -179,7 +184,7 @@
     {
       "id": "pem-private-key-block",
       "kind": "regex",
-      "pattern": "-----BEGIN (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?-----(?:(?:\\\\r\\\\n|\\\\n|[\\r\\n \\t])+(?:[A-Za-z0-9+/=]+|(?:Proc-Type|DEK-Info|Version|Hash|Charset|Comment):[^\\r\\n\\\\]{0,128}))*(?:\\\\r\\\\n|\\\\n|[\\r\\n \\t])+-----END (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?-----",
+      "pattern": "-----BEGIN (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?-----(?:[ \\t]*(?:(?:\\\\r\\\\n|\\\\n|[\\r\\n])[ \\t]*)+(?:Proc-Type|DEK-Info|Version|Hash|Charset|Comment):[^\\r\\n\\\\]{0,128}(?:(?:(?:\\\\r\\\\n|\\\\n|[\\r\\n])[ \\t]*)+(?:Proc-Type|DEK-Info|Version|Hash|Charset|Comment):[^\\r\\n\\\\]{0,128}){0,15}(?:(?:\\\\r\\\\n|\\\\n|[\\r\\n])[ \\t]*)+|(?:\\\\r\\\\n|\\\\n|[\\r\\n \\t])+)(?:[A-Za-z0-9+/=]+(?:\\\\r\\\\n|\\\\n|[\\r\\n \\t])+)*-----END (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?-----",
       "flags": "",
       "keep": [],
       "separator": ""
@@ -187,7 +192,7 @@
     {
       "id": "pem-private-key-header",
       "kind": "regex",
-      "pattern": "-----BEGIN (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?-----(?:(?:\\\\r\\\\n|\\\\n|[\\r\\n])+[ \\t]{0,16}[A-Za-z0-9+/=]{32,})*",
+      "pattern": "-----BEGIN (?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?-----(?:[ \\t]*(?:(?:\\\\r\\\\n|\\\\n|[\\r\\n])[ \\t]*)+(?:Proc-Type|DEK-Info|Version|Hash|Charset|Comment):[^\\r\\n\\\\]{0,128}(?:(?:(?:\\\\r\\\\n|\\\\n|[\\r\\n])[ \\t]*)+(?:Proc-Type|DEK-Info|Version|Hash|Charset|Comment):[^\\r\\n\\\\]{0,128}){0,15}(?:(?:(?:\\\\r\\\\n|\\\\n|[\\r\\n])[ \\t]{0,16})+[A-Za-z0-9+/=]{32,}(?:(?:[ \\t]*(?:(?:\\\\r\\\\n|\\\\n|[\\r\\n])[ \\t]{0,16})+|[ \\t]+)[A-Za-z0-9+/=]{32,})*)?|(?:(?:[ \\t]*(?:(?:\\\\r\\\\n|\\\\n|[\\r\\n])[ \\t]{0,16})+|[ \\t]+)[A-Za-z0-9+/=]{32,})*)",
       "flags": "",
       "keep": [],
       "separator": ""

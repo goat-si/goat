@@ -37,6 +37,7 @@ const fieldTypes = new Set(rules.fields.types.map(asciiLower));
 const excludedFieldTypes = new Set((rules.fields.excludedTypes ?? []).map(asciiLower));
 const fieldAutocomplete = new Set(rules.fields.autocomplete.map(asciiLower));
 const secretName = new RegExp(rules.secretName.pattern, rules.secretName.flags);
+const numericSecretName = new RegExp(rules.numericSecretName.pattern, rules.numericSecretName.flags);
 
 const compileRules = (list: TextRule[]): CompiledRule[] =>
   list.map((rule) => ({
@@ -252,6 +253,7 @@ function collectExposedCardAtStart(
 const snapshotHelpers: SnapshotHelpers = {
   replacement: REPLACEMENT,
   secretName,
+  numericSecretName,
   decodeName,
   collectCardsInSlice,
   collectExposedCardAtStart,

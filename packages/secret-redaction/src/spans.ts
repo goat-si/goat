@@ -20,6 +20,7 @@ export type TextRule =
       pattern: string;
       flags: string;
       nameGroup: number;
+      numericGroup?: number;
       keep: number[];
       wrap: string;
       decodeName?: "percent-ascii" | "json-ascii";
@@ -178,6 +179,7 @@ function mergeSpans(spans: RedactSpan[]): RedactSpan[] {
 export interface SnapshotHelpers {
   replacement: string;
   secretName: RegExp;
+  numericSecretName: RegExp;
   decodeName(raw: string, how: "percent-ascii" | "json-ascii" | undefined): string;
   /** textLength: the length of the whole text the slice was cut from. */
   collectCardsInSlice(slice: string, baseOffset: number, compiled: CompiledRule, priority: number, textLength: number, out: RedactSpan[]): void;
@@ -207,7 +209,11 @@ function buildCredentialSpan(
   }
   if (rule.kind === "named") {
     const decoded = helpers.decodeName(match[rule.nameGroup] ?? "", rule.decodeName);
-    if (!helpers.secretName.test(decoded)) return null;
+    const namePattern =
+      rule.numericGroup !== undefined && match[rule.numericGroup] !== undefined
+        ? helpers.numericSecretName
+        : helpers.secretName;
+    if (!namePattern.test(decoded)) return null;
   }
 
   // The keep captures cover the contiguous prefix of the match.

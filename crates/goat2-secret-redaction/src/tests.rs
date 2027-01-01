@@ -219,11 +219,19 @@ fn exact_needles_and_json_credentials_helpers_work() {
     let mut value = serde_json::json!({
         "apiKey": "my-value",
         "token": null,
+        "max_tokens": 4096,
+        "input_tokens": 512,
+        "output_tokens": 128,
+        "otp": 123456,
         "note": "Authorization: Bearer abcdefgh12345678",
     });
     redact_json_credentials(&mut value);
     assert_eq!(value["apiKey"], replacement());
     assert!(value["token"].is_null());
+    assert_eq!(value["max_tokens"], 4096);
+    assert_eq!(value["input_tokens"], 512);
+    assert_eq!(value["output_tokens"], 128);
+    assert_eq!(value["otp"], replacement());
     assert_eq!(value["note"], "Authorization: [REDACTED]");
 }
 
@@ -438,6 +446,24 @@ fn repeated_pem_header_with_midline_authorization_stays_linear() {
         full.merge_steps <= stats_n.merge_steps * 14,
         "12k PEM+Authorization merge work exceeded O(N log N) scaling: 1.5k={stats_n:?}, 12k={full:?}"
     );
+}
+
+#[test]
+fn unclosed_pem_with_repeated_comment_headers_stays_fast() {
+    let header = concat!("-----BE", "GIN PRI", "VATE KEY-----");
+    let inputs = [
+        format!("{header}{}\n!", "\nComment: a a".repeat(64)),
+        format!("{header}{}\n!", "\nComment:   ".repeat(64)),
+        format!("{header}{}\\n!", "\\nComment: a a".repeat(64)),
+    ];
+    let _ = redact_text(&format!("{header}\nComment: warm\n!"));
+    for input in &inputs {
+        let started = std::time::Instant::now();
+        let out = redact_text(input);
+        // discipline-allow: test-wall-clock ReDoS regression latency ceiling (<10ms) for unclosed PEM with >=64 Comment headers
+        assert!(started.elapsed() < std::time::Duration::from_millis(10));
+        assert!(out.starts_with("[REDACTED]"));
+    }
 }
 
 #[test]
