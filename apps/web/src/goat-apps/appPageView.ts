@@ -39,6 +39,18 @@ function frameOf(slot: HTMLElement) {
   return { frame: frame as unknown as HTMLIFrameElement, source };
 }
 
+/** Hands the port of the app, which main sends to this window, to the bridge as an iframe would. */
+function takePort(page: string, source: MessagePort, closed: () => void) {
+  const onPort = (event: MessageEvent) => {
+    const data = event.data as { readonly type?: unknown; readonly page?: unknown; readonly bridges?: unknown } | null;
+    if (event.source !== window || data?.type !== PORT || data.page !== page) return;
+    event.ports[0]?.addEventListener("close", closed);
+    window.dispatchEvent(new MessageEvent("message", { source, origin: "null", data: { type: "goat.bridge.hello", bridges: data.bridges }, ports: [...event.ports] }));
+  };
+  window.addEventListener("message", onPort);
+  return () => window.removeEventListener("message", onPort);
+}
+
 /** What opens over GOAT for a moment and gives the focus back when it closes. */
 const POPUP = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot$="-popup"]';
 /** With the layer that they share, which also has what dims GOAT behind them. */
@@ -169,13 +181,6 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     look();
   };
   const stopCommands = window.goat2Desktop?.onMenuAction?.(watchMoves);
-  const onPort = (event: MessageEvent) => {
-    const data = event.data as { readonly type?: unknown; readonly page?: unknown; readonly bridges?: unknown } | null;
-    if (event.source !== window || data?.type !== PORT || data.page !== page) return;
-    // Main hears nothing when the process of the app dies. Its bridge closes with it.
-    event.ports[0]?.addEventListener("close", () => { if (!ended) failed(); });
-    window.dispatchEvent(new MessageEvent("message", { source, origin: "null", data: { type: "goat.bridge.hello", bridges: data.bridges }, ports: [...event.ports] }));
-  };
   /** Main alone knows that the person went into the page. An iframe would have the focus of this document now. */
   let entering: ReturnType<typeof setTimeout> | undefined;
   const enter = (tries: number, active = document.activeElement) => {
@@ -247,7 +252,8 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     moves.forget();
     if (free) place();
   } });
-  window.addEventListener("message", onPort);
+  // Main hears nothing when the process of the app dies. Its bridge closes with it.
+  const stopPort = takePort(page, source, () => { if (!ended) failed(); });
   void views.open(request).catch(() => false).then((isOpen) => {
     if (ended) return;
     if (isOpen) seen.observe(slot);
@@ -265,7 +271,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     stopMoves();
     moved.disconnect();
     stopEvents();
-    window.removeEventListener("message", onPort);
+    stopPort();
     focus.stop();
     views.close(page);
     detach?.();

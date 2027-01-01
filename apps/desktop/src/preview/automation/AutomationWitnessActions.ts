@@ -54,6 +54,8 @@ export interface ActionProbeResult {
 export type ChallengeLook = object | string | false;
 
 export interface AutomationWitnessPort {
+  /** Told of every request before it is served. What it returns is called when the request is done. */
+  stepStarts?(request: Readonly<Record<string, unknown>>): (() => void) | undefined;
   // Retry a null result because navigation can interrupt an in-page wait.
   waitInPage?(ref: AgentTabRef, args: PageWaitArgs, options?: { readonly deadlineAt?: number }): Promise<PageWaitResult | null | AutomationRefusal>;
   domSettle?(ref: AgentTabRef, args: DomSettleArgs, options?: { readonly deadlineAt?: number }): Promise<DomSettleResult | AutomationRefusal>;

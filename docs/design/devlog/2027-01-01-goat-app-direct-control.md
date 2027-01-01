@@ -148,6 +148,9 @@ soon after an agent's step stayed marked as not stored. That is fixed, and so ar
 and a step without an end in an app that hangs. The third P3 is open below. One P3 of the look before is in goat2 itself: when the word
 that a page goes on after all does not reach the host, the host goes on refusing calls to it.
 
+The look at that, at `2d41fd1887`, found no P0, P1 or P2 and two P3. A step was cut off after 16 seconds, and a click can wait 20 for its
+target. It is a minute now. The other one is open below.
+
 Playwright makes every page say that it has the focus. The cases about the keyboard turn that off.
 
 ## For people who write apps
@@ -169,6 +172,8 @@ Ctrl/Cmd+L belong to the app.
 - Right after a page opened, the keys of an agent reach the app only once it clicked there or chose a field.
 - Text that the person enters without a key or a press in the page, such as dictation or Edit > Paste, counts as the agent's when it
   arrives during a step of an agent or up to 250 ms after it. An app that never stores it can then end without a question.
+- A write counts for everything done before it. When an app stores what an agent changed right after the person typed something that the
+  app does not store, those words no longer count as unsaved. The same happens with two changes of the person.
 
 Measured from the answer until the store has the edit, with GOAT Canvas on Linux: 0.9 s in an iframe on screen, 1.8 to 1.9 s in an iframe
 out of sight, and 0.89 to 1.02 s in a view out of sight.

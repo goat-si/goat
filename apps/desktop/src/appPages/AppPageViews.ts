@@ -11,6 +11,7 @@ import { runtimeTabIdFor } from "../preview/automation/AutomationPortsContract.t
 import { addressMask, appAddress } from "./appPageAddress.ts";
 import { appPageContents } from "./appPageContents.ts";
 import { APP_TAB_PREFIX } from "./appPageRelay.ts";
+import { pagesForAgents, type AgentPage } from "./pagesForAgents.ts";
 import { guardContents, guardSession, isAppPageUrl } from "./appPageRules.ts";
 import type { AppPageEvent, AppPagePlace, AppPageRequest } from "./appPagesPreload.ts";
 
@@ -21,24 +22,14 @@ export const FREE_FOR_MS = 1_000;
 /** The size of a page that was never on screen. */
 const UNSEEN = { width: 1280, height: 800 };
 
-interface Page {
+interface Page extends AgentPage {
   /** Its place among the pages, and the id of its contents. A window that is gone names neither. */
   readonly key: string;
   readonly contentsId: number;
   readonly request: AppPageRequest;
-  readonly owner: WebContents;
   readonly view: WebContentsView;
-  /** What the code for agents gets to see of its contents. */
-  readonly guest: WebContents;
   readonly shell: string;
-  /** The id an agent of its thread reaches it by. */
-  readonly tabId: string | null;
   shown: boolean;
-  loaded: boolean;
-  /** GOAT's window ends it. Another page of the thread, in another window, is the one for agents then. */
-  finishing: boolean;
-  /** An agent acted there, and the person has not since. */
-  isAgents: boolean;
   /** When the person last pressed Tab in the page. */
   tabbedAt: number;
   lease: ReturnType<typeof setTimeout> | undefined;
@@ -65,8 +56,6 @@ export function clipToWindow(rect: AppPagePlace["rect"], zoom: number, size: { r
   return right > left && bottom > top ? { x: left, y: top, width: right - left, height: bottom - top } : null;
 }
 
-/** The longest that a page counts as busy with one step of an agent. */
-const STEP_MS = 16_000;
 /** How long after the person's Tab the page can say that it has left the app. */
 const TAB_TAKES_MS = 1_000;
 
@@ -186,8 +175,6 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
   const shellOrigin = protocol + "//" + host;
   const pages = new Map<string, Page>();
   const byContents = new Map<number, Page>();
-  const byTab = new Map<string, Page>();
-  let agentWindow: BrowserWindow | undefined;
   const agents = deps.manage((id) => byContents.get(id)?.guest);
   const failed = (what: string) => (error: unknown) => deps.log("app page: " + what + " failed: " + String(error));
   const keyOf = (owner: WebContents, page: string) => owner.id + ":" + page;
@@ -213,29 +200,7 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     const taken = await page.view.webContents.capturePage(undefined, { stayHidden: true }).catch(() => null);
     if (!page.shown) tell(page, { page: page.request.page, type: "picture", picture: taken && !taken.isEmpty() ? taken.toDataURL() : null });
   };
-  /** Two windows can show one thread. Its agent works in the page that opened last and goes on. */
-  const bindLatest = async (tabId: string): Promise<void> => {
-    const ofTab = [...pages.values()].filter((each) => each.tabId === tabId && each.loaded);
-    const page = ofTab.findLast(({ finishing }) => !finishing) ?? ofTab.at(-1);
-    const bound = byTab.get(tabId);
-    if (bound === page) return;
-    if (bound) {
-      byTab.delete(tabId);
-      await agents.closeTab(tabId).catch(failed("letting go of a page"));
-      return bindLatest(tabId);
-    }
-    const win = !page || page.owner.isDestroyed() ? null : deps.windowOf(page.owner);
-    if (!page || !win) return;
-    byTab.set(tabId, page);
-    if (win !== agentWindow) agents.setMainWindow(win);
-    agentWindow = win;
-    await agents.createTab(tabId, { zoomFactor: page.owner.getZoomFactor() }).then(() => agents.registerWebview(tabId, page.guest.id)).catch(failed("opening a page for agents"));
-  };
-  /** One after the other, or the tab of one page could close that of the next. */
-  let binding = Promise.resolve();
-  const bind = ({ tabId }: Page) => {
-    if (tabId !== null) binding = binding.then(() => bindLatest(tabId)).catch(failed("finding the page for agents"));
-  };
+  const { bind, stepStarts } = pagesForAgents({ agents, pages, windowOf: deps.windowOf, tell: (page, type) => tell(page, { page: page.request.page, type }), failed });
   const finish = (page: Page, finishing: boolean) => {
     page.finishing = finishing;
     bind(page);
@@ -331,22 +296,5 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     pageAround: (contents) => byContents.get(contents.id),
   });
 
-  /** An agent is about to change something in its page. The page itself cannot tell that from the person, and sees nothing of
-      what a script sets. */
-  const stepStarts = (thread: string, id: string): (() => void) | undefined => {
-    const page = byTab.get(runtimeTabIdFor(thread, id) ?? "");
-    if (!page) return undefined;
-    page.isAgents = true;
-    tell(page, { page: page.request.page, type: "stepStarts" });
-    const ends = () => {
-      clearTimeout(late);
-      if (!isOver) tell(page, { page: page.request.page, type: "stepEnds" });
-      isOver = true;
-    };
-    let isOver = false;
-    // A page that hangs may never answer, and no limit could end it while an agent is at work there.
-    const late = setTimeout(ends, STEP_MS);
-    return ends;
-  };
   return { stepStarts };
 }

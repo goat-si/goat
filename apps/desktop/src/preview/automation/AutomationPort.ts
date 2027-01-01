@@ -221,8 +221,6 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
   closeAgentTab(requestId: string, ref: AgentTabRef, options?: { readonly deadlineAt?: number; readonly byPerson?: boolean }): Promise<AutomationReceipt>;
   claimPersonTab?(requestId: string, claim: import("./AutomationPersonTabs.ts").PersonTabClaim): ReturnType<AutomationPort["selectTab"]>;
   releaseClaimedTabs?(through: string): boolean;
-  /** Told of every request before it is served. What it returns is called when the request is done. */
-  stepStarts?(request: Readonly<Record<string, unknown>>): (() => void) | undefined;
   releasePersonTab?(ref: AgentTabRef): boolean;
   wakeAgentTab?(ref: AgentTabRef, deadlineAt?: number): Promise<void>;
   navigate(requestId: string, ref: AgentTabRef, url: string, options?: { readonly deadlineAt?: number }): Promise<AutomationReceipt>;

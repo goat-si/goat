@@ -291,6 +291,7 @@ test("agents work in the page of an app while the person types, and the person g
         late.id = "late";
         late.type = kind;
         late.style.cssText = "position:fixed;left:40px;top:100px;width:300px;height:40px;z-index:99999";
+        // discipline-allow: test-fixed-sleep the app stores a while after a change, as GOAT Canvas does
         late.addEventListener("input", () => { setTimeout(() => void window.goat.storage.set("late-" + kind, late.value, {}), 900); });
         document.body.append(late);
       }, type);

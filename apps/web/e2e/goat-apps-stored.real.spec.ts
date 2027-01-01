@@ -27,9 +27,14 @@ async function twoThreads(page: Page, rig: AppsRig, where: string) {
   await goat(page, rig);
   await page.getByRole("button", { name: "Threads" }).first().click();
   await rig.tell(first!, [open]);
-  const [, found] = await rig.tell(second!, [open, find("Connect a repository")]);
-  const layer = /\\*"id\\*":\\*"([^"\\]+)/.exec(found?.text ?? "")?.[1];
-  expect(layer, said(found)).toBeTruthy();
+  await rig.tell(second!, [open]);
+  let layer: string | undefined;
+  // Canvas answers before it has read its design, and finds nothing then.
+  await expect(async () => {
+    const [found] = await rig.tell(second!, [find("Connect a repository")]);
+    layer = /\\*"id\\*":\\*"([^"\\]+)/.exec(found?.text ?? "")?.[1];
+    expect(layer, said(found)).toBeTruthy();
+  }).toPass();
   const shown = where === "on screen" ? SECOND : FIRST;
   await show(page, shown);
   return { first: first!, second: second!, layer: layer!, shown };
