@@ -22,6 +22,7 @@
 - Still searched for: a path without a drive or a scheme (`/etc/passwd`, `~/notes.txt`), HTML as text, `javascript: document.cookie`, and a
   password that stands after other words (`ssh user:pass@host`), after a space (`user: pa ss@host.com`) or, with a space in it, before a host
   without a dot.
+- A user named like a search word, as in `author:pa ss@example.com`, is not recognised.
 - In forced colors the field shows the start of a long host, as any input does.
 - The address bar of a local tab in the desktop app still cuts a long host at the right.
 - Google as the default for tabs in the person's own Chrome is not built. The setting cannot tell a choice of DuckDuckGo from the default.

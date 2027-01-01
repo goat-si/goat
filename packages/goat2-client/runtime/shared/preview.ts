@@ -116,7 +116,7 @@ export function resolveAddressBarInput(
   searchUrlTemplate: string = BROWSER_SEARCH_URL_TEMPLATES.duckduckgo,
 ): string {
   // Browsers take a web address with one slash or none, and "https" would be read as its host here.
-  const trimmed = rawInput.trim().replace(/^(https?):(?=\/|\S+$)\/*(?=.)/i, "$1://");
+  const trimmed = rawInput.trim().replace(/^(https?):(?=\/|\S*$)\/*/i, "$1://");
   if (URL_SCHEME_WITH_AUTHORITY_PATTERN.test(trimmed) || trimmed.length === 0)
     return normalizePreviewUrl(trimmed);
   if (!/\s/.test(trimmed)) {

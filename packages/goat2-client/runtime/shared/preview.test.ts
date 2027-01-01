@@ -130,12 +130,11 @@ describe("resolveAddressBarInput", () => {
     for (const input of ["https:", "https:/", "https://"]) expect(() => resolveAddressBarInput(input), input).toThrow(PreviewUrlNormalizationError);
   });
 
-  it("stays fast on long pasted text", () => {
-    const started = performance.now();
-    for (const text of ["a:b @" + "a.".repeat(50_000) + "@", "a:b" + " @a".repeat(30_000), "a:" + "b@".repeat(50_000) + " "]) {
-      resolveAddressBarInput(text + " x");
+  // With a pattern that goes back and forth this takes far longer than a test may.
+  it("gets through long pasted text", () => {
+    for (const text of ["a:b @" + "a.".repeat(75_000) + "@ x", "a:b" + " @a".repeat(50_000) + " x", "a:b" + " @a:".repeat(50_000) + "@ x"]) {
+      expect(resolveAddressBarInput(text)).toContain("duckduckgo.com");
     }
-    expect(performance.now() - started).toBeLessThan(2_000);
   });
 
   it("searches with the given template and still opens addresses directly", () => {
