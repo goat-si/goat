@@ -253,26 +253,28 @@ class IssuesViewModel(
         }
     }
 
-    fun postComment(body: String, onSuccess: () -> Unit = {}) {
+    fun postComment(body: String, onFailure: () -> Unit = {}, onSuccess: () -> Unit = {}) {
         val detail = _uiState.value.selectedDetail ?: return
         val trimmed = body.trim()
         if (trimmed.isEmpty() || _uiState.value.isSubmittingWrite) return
         _uiState.update { it.copy(isSubmittingWrite = true, bannerMessage = null) }
+        fun fail(message: String?) {
+            _uiState.update { it.copy(isSubmittingWrite = false, bannerMessage = message) }
+            onFailure()
+        }
         activeScope.launch {
             val accountId = when (val capsRes = ensureCapabilities(detail.ref)) {
                 is CoreValueResult.Failure -> {
-                    _uiState.update { it.copy(isSubmittingWrite = false, bannerMessage = capsRes.message) }
+                    fail(capsRes.message)
                     return@launch
                 }
                 is CoreValueResult.Success -> capsRes.value.accountId.takeIf { it.isNotBlank() } ?: run {
-                    _uiState.update { it.copy(isSubmittingWrite = false, bannerMessage = IssuesStrings.writeAccountUnavailable()) }
+                    fail(IssuesStrings.writeAccountUnavailable())
                     return@launch
                 }
             }
             when (val res = hostCalls.writeIssue(environmentId, cwd, detail.ref, IssueWriteInput.Comment(trimmed), accountId, threadId)) {
-                is CoreValueResult.Failure -> _uiState.update {
-                    it.copy(isSubmittingWrite = false, bannerMessage = res.message)
-                }
+                is CoreValueResult.Failure -> fail(res.message)
                 is CoreValueResult.Success -> {
                     _uiState.update { it.copy(isSubmittingWrite = false) }
                     IssuesRefreshSignals.bump()

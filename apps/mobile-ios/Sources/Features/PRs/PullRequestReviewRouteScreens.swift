@@ -643,7 +643,7 @@ public struct PullRequestDiscussionRouteScreenView: View {
             if replyBody == submitted { replyBody = ""; completions.clear() }
             noticeMessage = ReviewDiscussionRules.replyPosted; coordinator.bumpRefresh(for: params.target)
         } catch {
-            UnsentText[replyKey] = submitted
+            UnsentText.giveBack(submitted, to: replyKey)
             errorMessage = ReviewAndDecisionsFormatting.actionErrorMessage(error, fallback: ReviewDiscussionRules.actionFailureFallback)
         }
     }

@@ -65,7 +65,7 @@ class PullRequestDiscussionStateHolder(
     private val scope: CoroutineScope,
     private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
 ) {
-    private val replyKey = "pull-request:${target.environmentId}:${target.host}/${target.repository}#${target.number}:$discussionId"
+    private val replyKey = "pull-request:${target.environmentId}:${target.projectId}:${target.host}/${target.repository}#${target.number}:$discussionId"
     private val _uiState = MutableStateFlow(PullRequestDiscussionUiState(replyBody = UnsentText[replyKey]))
     val uiState: StateFlow<PullRequestDiscussionUiState> = _uiState.asStateFlow()
 
@@ -197,7 +197,7 @@ class PullRequestDiscussionStateHolder(
                 PullRequestRefreshSignals.changed(target)
                 refreshActivityInternal()
             }
-            UnsentText[replyKey] = _uiState.value.replyBody
+            if (result is CoreValueResult.Failure) UnsentText.giveBack(replyKey, submitted)
             result
         }
     }

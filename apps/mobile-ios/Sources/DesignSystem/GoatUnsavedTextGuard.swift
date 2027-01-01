@@ -5,7 +5,7 @@ extension String {
 }
 
 /// Words typed into a comment box and not sent. Back or a link can close the page, so they wait here for its next visit, until the app
-/// ends. Empty while they are being sent: a page left in that moment must not offer a comment that was posted.
+/// ends. Sending takes them out, and only a failed send gives them back, so a posted comment is never offered again.
 @MainActor
 enum UnsentText {
     private static var texts: [String: String] = [:]
@@ -13,6 +13,11 @@ enum UnsentText {
     static subscript(key: String) -> String {
         get { texts[key] ?? "" }
         set { texts[key] = newValue.isBlank ? nil : newValue }
+    }
+
+    /// The send failed. Words typed on a newer visit stay.
+    static func giveBack(_ text: String, to key: String) {
+        if texts[key] == nil { self[key] = text }
     }
 }
 

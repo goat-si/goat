@@ -280,7 +280,7 @@ public final class ForgeIssueDetailViewModel {
     public private(set) var actionErrorMessage: String?
 
     public var draftComment: String = "" {
-        didSet { UnsentText[commentKey] = draftComment }
+        didSet { if !isSubmitting { UnsentText[commentKey] = draftComment } }
     }
     private var commentKey: String { "issue:\(environmentID):\(issueRef.host)/\(issueRef.repository)#\(issueRef.number)" }
 
@@ -449,7 +449,7 @@ public final class ForgeIssueDetailViewModel {
             return true
         } catch {
             actionErrorMessage = error.localizedDescription
-            UnsentText[commentKey] = draftComment
+            UnsentText.giveBack(draftComment, to: commentKey)
             return false
         }
     }

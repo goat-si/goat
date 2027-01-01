@@ -1,5 +1,6 @@
 package si.goat.mobile.features.pullrequests.activity
 
+import si.goat.mobile.designsystem.components.UnsentText
 import si.goat.mobile.features.pullrequests.previewClientWithOfflineMachine
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -104,7 +105,11 @@ class PullRequestActivityStateHoldersTest {
             canEdit = true,
         )
         var cursorReturned: String? = "cursor-1"
+        var onReply: () -> Boolean = { true }
         val client = object : GoatCoreClient by preview {
+            override suspend fun replyToPullRequestThread(ref: PullRequestRef, threadId: String, body: String) =
+                if (onReply()) preview.replyToPullRequestThread(ref, threadId, body) else CoreValueResult.Failure("busy")
+
             override suspend fun loadPullRequestActivity(ref: PullRequestRef) =
                 when (val base = preview.loadPullRequestActivity(ref)) {
                     is CoreValueResult.Success -> CoreValueResult.Success(
@@ -153,9 +158,16 @@ class PullRequestActivityStateHoldersTest {
         assertEquals(2, holder.uiState.value.comments.size)
         assertEquals("cursor-1", holder.uiState.value.nextCursor)
 
-        fun replyOnNextVisit() = PullRequestDiscussionStateHolder(target6537, "thread-6537-1", client, backgroundScope, dispatcher).uiState.value.replyBody
+        fun nextVisit(target: PullRequestTarget = target6537) = PullRequestDiscussionStateHolder(target, "thread-6537-1", client, backgroundScope, dispatcher)
+        fun replyOnNextVisit() = nextVisit().uiState.value.replyBody
         holder.updateReplyBody("Looks good now!")
         assertEquals("Looks good now!", replyOnNextVisit())
+        assertEquals("another project", "", nextVisit(target6537.copy(projectId = "other")).uiState.value.replyBody)
+        onReply = { false }
+        holder.postReply()
+        runCurrent()
+        assertEquals("a failed reply waits", "Looks good now!", replyOnNextVisit())
+        onReply = { assertEquals("a reply on its way is not offered", "", replyOnNextVisit()); true }
         holder.postReply()
         runCurrent()
         assertEquals("", holder.uiState.value.replyBody)
@@ -166,6 +178,18 @@ class PullRequestActivityStateHoldersTest {
         holder.toggleResolved()
         runCurrent()
         assertTrue(holder.uiState.value.thread?.isResolved == true)
+
+        for (isPosted in listOf(true, false)) {
+            holder.updateReplyBody("First")
+            onReply = { nextVisit().updateReplyBody("Newer"); isPosted }
+            holder.postReply()
+            runCurrent()
+            assertEquals("Newer", replyOnNextVisit())
+        }
+        holder.updateReplyBody("")
+        UnsentText["sent"] = ""
+        assertEquals("saved before the words were sent", "", UnsentText.restore("sent", "Sent before"))
+        assertEquals("after the app was ended", "Saved", UnsentText.restore("new process", "Saved"))
     }
 
     @Test

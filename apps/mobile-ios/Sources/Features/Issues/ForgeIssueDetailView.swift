@@ -325,6 +325,7 @@ public struct ForgeIssueDetailView: View {
     private var commentComposer: some View {
         VStack(alignment: .leading, spacing: 8) {
             TextEditor(text: $viewModel.draftComment)
+                .disabled(viewModel.isSubmitting)
                 .font(GoatTokens.Typography.body)
                 .foregroundStyle(palette.foreground.color)
                 .scrollContentBackground(.hidden)

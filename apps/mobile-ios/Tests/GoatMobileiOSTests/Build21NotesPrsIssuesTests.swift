@@ -299,6 +299,9 @@ final class Build21NotesPrsIssuesTests: XCTestCase {
         let posted = await detailVM.postComment()
         XCTAssertTrue(posted)
         XCTAssertEqual(nextVisit(900).draftComment, "")
+        UnsentText.giveBack("Failed", to: "box")
+        UnsentText.giveBack("Older", to: "box")
+        XCTAssertEqual(UnsentText["box"], "Failed", "a failed send does not replace newer words")
 
         // Updating title while passing a body must strip `body` so truncated content is NEVER destroyed.
         let updated = await detailVM.update(title: "Renamed long issue", body: "Truncated prefix...")
