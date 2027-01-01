@@ -69,8 +69,7 @@ function harness(options?: { readonly hold?: (call: Sent) => Promise<void> | und
       goBack: async () => undefined,
       goForward: async () => undefined,
       observeSources: async () => observeSources(),
-      hasOpenDialog: () => dialog,
-      waitForDialogOpen: () => waitForDialog(true),
+      hasOpenDialog: () => dialog, waitForDialogOpen: () => waitForDialog(true),
       waitForDialogClosed: () => waitForDialog(false),
       cdp: async () => ({
         devtoolsOpen: () => false,
@@ -92,8 +91,7 @@ function harness(options?: { readonly hold?: (call: Sent) => Promise<void> | und
     newPort: () => ports.portFor(THREAD),
     sent,
     onSend: (fn: ((call: Sent) => void) | null) => (onSend = fn),
-    setDialog,
-    takeOver: () => setState(runtimeId, makeState(runtimeId, "human")),
+    setDialog, takeOver: () => setState(runtimeId, makeState(runtimeId, "human")),
     intercept: () => {
       for (const l of [...cdpListeners]) l("Input.dragIntercepted", { data: { items: [{ mimeType: "text/plain", data: "card", title: "" }], dragOperationsMask: 1 } });
     },
@@ -128,8 +126,7 @@ test("holdMs keeps a key or a button down, until a dialog, a stop or a takeover 
   const h = harness();
   const tabRef = await openTab(h);
   const at = new Map<string, number>();
-  let n = 2;
-  let stopped = false;
+  let n = 2, stopped = false;
   for (const [op, down, up] of [["click", isMouse("mousePressed"), isMouse("mouseReleased")], ["press_key", isKey("keyDown"), isKey("keyUp")]] as const) {
     const serve = (holdMs: number) => serveRequest(h.port, reqId(++n), { op, tabRef, target: { kind: "point", point: { x: 4, y: 3 } }, key: "a", holdMs }, 20_000, () => (stopped ? Infinity : 0));
     const releases = () => h.sent.filter(up).length;

@@ -7,7 +7,7 @@ use tokio::time::Instant;
 
 /// Says what goes down and up, and whether all of it was held. Each press also asks the server.
 const PAGE: &str = r#"<!doctype html><button id="b">Hold</button>
-<button id="asks" onmousedown="animate([], 400).finished.then(() => confirm())">Ask</button><p><span id="out"></span><span id="all">all held</span></p><script>
+<button id="asks" onmousedown="animate([], 400).finished.then(() => confirm())">Ask</button><button id="twice" onclick="confirm()">Twice</button><p><span id="out"></span><span id="all">all held</span></p><script>
 const at = {}, log = (text) => out.textContent += text + ' ';
 for (const kind of ['mouse', 'key']) {
   addEventListener(kind + 'down', (e) => { const name = e.key ?? kind; at[name] = performance.now(); log('+' + name); fetch('/' + name); });
@@ -24,12 +24,12 @@ async fn a_held_input_is_always_let_go() {
         let count = || server.hits().iter().filter(|(hit, _)| hit == path).count();
         assert!(eventually(|| async { count() >= times }).await, "{path}");
     };
+    let saw = async |log: &str| assert!(read_until(&port, &tab, log).await, "{log}");
     let hold = |id: &str, ms: u64| json!({"op": "click", "target": selector(id), "holdMs": ms});
     let keys = |key: &str, ms: u64| json!({"op": "press_key", "key": key, "modifiers": ["shift"], "holdMs": ms});
     ok_parts(run(hold("#b", 400)).await);
     ok_parts(run(keys("ArrowRight", 400)).await);
-    let log = "+mouse -mouse +Shift +ArrowRight -ArrowRight -Shift all held";
-    assert!(read_until(&port, &tab, log).await);
+    saw("+mouse -mouse +Shift +ArrowRight -ArrowRight -Shift all held").await;
     for (key, value) in [("holdMs", 0), ("holdMs", 10_001), ("count", 2)] {
         let mut op = hold("#b", 400);
         op[key] = json!(value);
@@ -44,16 +44,19 @@ async fn a_held_input_is_always_let_go() {
         held = run(keys("a", 9_000)) => panic!("{held:?}"),
         () = pressed("/a", 1) => {}
     }
-    assert!(read_until(&port, &tab, "+a -a -Shift").await);
-    // A dialog ends the hold, and the release reaches the page after it.
+    saw("+a -a -Shift").await;
+    // A dialog ends the hold, and the release reaches the page after it. A press it kept back gets no release.
     let began = Instant::now();
-    ok_parts(run(hold("#asks", 9_000)).await);
-    ok_parts(run(json!({"op": "dialog", "accept": false})).await);
-    assert!(read_until(&port, &tab, "-Shift +mouse -mouse").await);
+    let twice = json!({"op": "click", "target": selector("#twice"), "count": 2});
+    for op in [twice, hold("#asks", 9_000)] {
+        ok_parts(run(op).await);
+        ok_parts(run(json!({"op": "dialog", "accept": false})).await);
+    }
+    saw("-Shift +mouse -mouse +mouse -mouse").await;
     // A person who wants the tab does not wait for the hold.
     ok_parts(run(json!({"op": "observe"})).await);
     let take = async {
-        pressed("/mouse", 3).await;
+        pressed("/mouse", 4).await;
         run(json!({"op": "human_take_control"})).await
     };
     let (held, taken) = tokio::join!(run(hold("#b", 9_000)), take);

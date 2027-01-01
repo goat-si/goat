@@ -63,13 +63,16 @@ impl<'a> Held<'a> {
         self.press("Input.dispatchKeyEvent", press, release).await
     }
 
-    /// A press without an answer may have landed, so it is noted first.
+    /// A press without an answer may have landed, so it is noted first. One that meets an open dialog does not go out.
     pub(super) async fn press(
         &mut self,
         method: &'static str,
         press: Value,
         release: Value,
     ) -> Result<(), OpError> {
+        if self.behind_dialog() {
+            return Ok(());
+        }
         self.down.push((method, release));
         dispatch(self.on, method, press).await
     }
