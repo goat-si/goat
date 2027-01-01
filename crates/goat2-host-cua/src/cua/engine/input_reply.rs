@@ -350,7 +350,7 @@ pub(super) fn verified_type_text_refusal_reply(
         "refusalCode": code,
         "recoveryAction": RecoveryAction::UseDifferentTool.as_str(),
         "reason": reason,
-        "nextStep": "Try background app.setValue(ref, text) first (zero focus steal) when AXTextArea/AXTextField supports AXValue, then verify via observe(); otherwise click the input or use bringToFront() + click + type.",
+        "nextStep": pass_through_guidance("not_editable").next_step,
         "nextCall": "await app.setValue(ref, text)",
         "playbook": "electron-webview",
     });
