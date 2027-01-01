@@ -110,3 +110,39 @@ fn a_container_belongs_to_the_launcher_in_its_name() {
     // The handle in "gone" keeps the number from being used again.
     assert!(!is_running(gone.id()));
 }
+
+#[test]
+fn windows_apps_bash_stub_is_refused_and_git_bash_long_commands_use_env_transport() {
+    let stub = Path::new(r"C:\Users\alice\AppData\Local\Microsoft\WindowsApps\bash.exe");
+    let refused = checked_program(stub).unwrap_err();
+    assert!(refused.to_string().contains("WindowsApps"), "{refused}");
+
+    let bash = Path::new(r"C:\Program Files\Git\bin\bash.exe");
+    let short_args = vec![OsString::from("-c"), OsString::from("echo ok")];
+    let kept = prepare_git_bash_launch(bash, &short_args).unwrap();
+    assert_eq!(kept.args, short_args);
+    assert_eq!(kept.env_var, None);
+
+    let long_cmd = format!("printf '%s' '{}'", "a".repeat(11_000));
+    let long_args = vec![
+        OsString::from("-l"),
+        OsString::from("-c"),
+        OsString::from(&long_cmd),
+    ];
+    let env_launch = prepare_git_bash_launch(bash, &long_args).unwrap();
+    assert_eq!(
+        env_launch.args,
+        vec![
+            OsString::from("-l"),
+            OsString::from("-c"),
+            OsString::from(GIT_BASH_ENV_EVAL_TRAMPOLINE),
+        ]
+    );
+    assert_eq!(env_launch.env_var, Some((GIT_BASH_CMD_ENV_VAR, long_cmd)));
+
+    let ps = Path::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+    let ps_args = vec![OsString::from("-c"), OsString::from(r"Write-Output 'a\b'")];
+    let ps_launch = prepare_git_bash_launch(ps, &ps_args).unwrap();
+    assert_eq!(ps_launch.args, ps_args);
+    assert_eq!(ps_launch.env_var, None);
+}

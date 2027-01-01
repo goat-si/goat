@@ -73,6 +73,11 @@ use crate::workspace_protect::{contains, real_root};
 #[path = "windows_desktop.rs"]
 mod desktop;
 use desktop::Desktop;
+#[path = "windows_launch_shell.rs"]
+mod shell;
+#[cfg(test)]
+use shell::GIT_BASH_ENV_EVAL_TRAMPOLINE;
+use shell::{GIT_BASH_CMD_ENV_VAR, is_windows_apps_bash_stub, prepare_git_bash_launch};
 
 const STAGE: &str = "windows_container";
 /// Every container name starts so. The number of the launcher's process follows.
@@ -263,6 +268,12 @@ pub fn run_windows_launch(
         _ => None,
     };
 
+    let prepared_bash = prepare_git_bash_launch(&program, args)?;
+    environment.retain(|key, _| !key.eq_ignore_ascii_case(GIT_BASH_CMD_ENV_VAR));
+    if let Some((key, value)) = prepared_bash.env_var {
+        environment.insert(key.to_owned(), value);
+    }
+
     let job = create_job(&limits)?;
     let folder = match &policy.working_dir {
         Some(folder) => real_root(folder)?,
@@ -274,7 +285,7 @@ pub fn run_windows_launch(
         &container,
         &capabilities,
         &job,
-        &command_line(&program, args)?,
+        &command_line(&program, &prepared_bash.args)?,
         &program,
         &folder,
         &build_windows_env_block(&environment),
@@ -397,6 +408,11 @@ fn checked_program(program: &Path) -> Result<PathBuf, SandboxError> {
     let raw = program
         .to_str()
         .ok_or_else(|| failed("the program's path must be valid UTF-8"))?;
+    if is_windows_apps_bash_stub(program) {
+        return Err(failed(
+            "Microsoft Store WindowsApps\\bash.exe alias stub is not supported as a shell",
+        ));
+    }
     crate::windows_paths::validate_windows_file_link_target("program", raw)?;
     let is_program = program
         .extension()
