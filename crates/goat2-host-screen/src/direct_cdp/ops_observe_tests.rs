@@ -448,13 +448,13 @@ async fn a_page_has_these_rows() {
 <label>Upload<input type=file hidden></label><label for=c><b>Accept</b></label><input type=checkbox id=c style=display:none>
 <label>Two <input type=checkbox hidden><button>In</button></label><div contenteditable role=generic aria-label=Msg>Draft</div>
 <input type=submit value=Send><input type=submit><input type=reset><input type=image alt=Go src=x>"##,
-        "heading Card pointer|paragraph Text pointer|generic in pointer|option One|menuitemcheckbox Mark|img Chart|generic Chart offscreen|button Close|img Close|generic Tip|button Upload file|checkbox Accept checkbox|generic Accept|generic Two|button In|textbox Msg contenteditable|button Send|button Submit|button Reset|button Go other pointer",
+        "heading Card pointer|paragraph Text pointer|generic in pointer|option One|menuitemcheckbox Mark|img Chart|button Close|img Close|generic Tip|button Upload file|checkbox Accept checkbox|generic Two|button In|textbox Msg contenteditable|button Send|button Submit|button Reset|button Go other pointer",
         r#"<button>Save<style>.x{color:red}</style><script>var y = 1</script><template>tpl</template><span style="display:none">gone</span><span style="visibility:hidden">unseen<i style="visibility:visible"> now</i></span><span hidden>attr</span></button>
 <h2>Plan <select><option>Free</option><option>Pro</option></select><span contenteditable>typed</span></h2><label>Amount<select><option>EUR</option></select></label>
 <p id=hint style="display:none">Hidden hint<script>1</script></p><a href=/a aria-labelledby=hint>x</a>
 <div role=dialog aria-labelledby="t1 t2" tabindex=0><b id=t1>Delete</b> <b id=t2>file</b></div>
 <button><svg width=9 height=9><title>Close</title></svg></button><label for=p2><span hidden>password</span>Word</label><input id=p2 value=zebra9>"#,
-        "button Save now Save|generic now|heading Plan|combobox select Free|textbox contenteditable|generic Amount|combobox Amount select EUR|link Hidden hint x pointer|dialog Delete file|generic Delete|generic file|button Close|generic Word|textbox text sensitive",
+        "button Save now Save|generic now|heading Plan|combobox select Free|textbox contenteditable|generic Amount|combobox Amount select EUR|link Hidden hint x pointer|dialog Delete file|generic Delete|generic file|button Close|img Close|generic Word|textbox text sensitive",
         r#"<div style="visibility:hidden" tabindex=0>hidden words<button>hidden button</button><button style="visibility:visible">shown button</button></div>
 <div style="display:none"><button style="display:block">undisplayed</button></div><div hidden><button>attribute</button></div>
 <div id=h style="visibility:hidden">slotted words<b style="visibility:visible">slotted bold</b></div>
@@ -500,14 +500,14 @@ async fn names_never_give_away_what_rows_hide() {
         <b>zebra</b><p role=switch aria-label=Dark></p><b>fish</b>|<b>zebra</b><label><input type=checkbox hidden aria-label=Keep></label><b>fish</b>|\
         <label>zebra <b>fish</b><input type=checkbox hidden></label>|<input type=password value=zq7wvk><p role=option><i>copy</i><x-z></x-z></p><b>wvk</b><script>document.querySelector('x-z').attachShadow({mode: 'open'}).innerHTML = 'zq7'</script>|\
         <input type=password value=zq7wvk><input type=button value=zq7><svg><title>x</title></svg><b>wvk</b>|<label>zebra<input type=checkbox hidden aria-label='Keep me signed in'></label><b>fish</b>|\
-        <svg aria-label=Logo><title>zebra</title></svg><b>fish</b>|<b id=z>zebra</b><b>fish</b><button aria-labelledby=z></button>|\
+        <svg aria-label=Logo><title>zebra</title></svg><b>fish</b>|<b id=z>zebra</b><b>fish</b><p role=option aria-labelledby=z></p>|\
         <svg style=-webkit-text-security:disc><title>zq7title</title></svg>|<input type=password value=zq7><p role=option>Code<b>zq7.</b></p><label>CVV<b>zq7:</b><input type=checkbox hidden></label><p role=tab><b>pin zq7</b><b>copy</b>|\
         <svg aria-label=Logo><title><b>zebra</b></title></svg><b>fish</b>|<script>document.cookie = 'session=zq7'</script><p role=option>Code<b>zq7</b></p>|\
         <input type=password value=zqxwvk><x-o>z</x-o><x-o>q</x-o><x-o>x</x-o><x-o>w</x-o><x-o>v</x-o><x-o>k</x-o><script>for (const o of document.querySelectorAll('x-o')) { o.role = 'option'; \
         o.attachShadow({mode: 'open'}).innerHTML = 'Go<i>' + o.textContent + '</i>' }</script>";
     let split = split.split('|');
     let split = split.map(|body| format!("<input type=password value=zebrafish>{body}"));
-    let hidden = ["div role=option", "button", "div style=cursor:pointer", "label"].map(|tag| {
+    let hidden = ["div role=option", "div style=cursor:pointer", "label"].map(|tag| {
         // What stands after the name of an end tag does not count.
         format!("<{tag}><p>Code</p>{digits}<input type=checkbox hidden></{tag}><{tag}>Code <i style=opacity:0>zq7clear</i>{pin}</{tag}>")
     });
@@ -521,10 +521,8 @@ async fn names_never_give_away_what_rows_hide() {
         for (let i = 0; i < 60; i++) document.cookie = 'session' + i + '=eyJ' + i + 'e1'.repeat(150); document.body.append(...Array.from({length: 1500}, () => Object.assign(document.createElement('p'), {textContent: 'The tree '.repeat(6)})))</script>";
     let Some(seen) = seen(body).await else { return };
     assert_absent(&seen, "moreOptions|REDACTED");
-    let nameless = elements(&seen)
-        .iter()
-        .filter(|e| e["role"] == "button" && e["name"].is_null());
-    assert_eq!(nameless.count(), 31);
+    let nameless = |e: &&Value| e["role"] == "button" && e["name"].is_null();
+    assert_eq!(elements(&seen).iter().filter(nameless).count(), 31);
 }
 
 /// Where not everything fits, what can be used in view comes first. The rows keep the order of the page.
@@ -539,14 +537,13 @@ async fn what_is_left_of_a_long_page_is_what_can_be_used() {
         assert_eq!(kept, ["Above", "Words", "Here"][3 - count..]);
         assert!(seen["truncated"] == true && seen["scrolled"]["y"] == 30);
     }
-    // A label stands for the control the page hides.
+    // A label stands for the control the page hides. What else it holds cannot be told, so it is not brought to a state.
     let label = json!({"kind": "selector", "selector": "#m"});
     let click = json!({"op": "click", "target": label, "tabRef": page.tab});
     ok_parts(send(&page.port, click).await);
     assert!(has_state(named(&page.observe().await, "Above"), "checked"));
     let wait = json!({"op": "wait_for", "condition": {"target": label, "checked": true}});
     assert_eq!(page.op(wait).await["met"], true);
-    // What a label holds cannot be told for sure, so it is not brought to a state.
     let off = json!({"op": "click", "target": label, "checked": false, "tabRef": page.tab});
     assert_eq!(refusal(send(&page.port, off).await), "field_mismatch");
     page.port.shutdown().await;

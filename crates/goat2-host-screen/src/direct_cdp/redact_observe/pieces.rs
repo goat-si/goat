@@ -418,9 +418,12 @@ fn can_be_part(text: &str, secret: &str) -> bool {
         17..=64 => 4,
         _ => 8,
     };
+    let is_word = |text: &str| text.bytes().all(|b| b.is_ascii_lowercase());
     let is_number = |text: &str| text.bytes().all(|b| b.is_ascii_digit());
-    let counts =
-        |part: &str| part.chars().count() >= least || secret.len() <= 16 && is_number(part);
+    let counts = |part: &str| {
+        let size = part.chars().count();
+        size >= least || secret.len() <= 16 && (is_number(part) || size > 1 && !is_word(part))
+    };
     let mut edges = secret
         .char_indices()
         .map(|(at, _)| secret.split_at(at))
@@ -480,7 +483,8 @@ pub(super) fn add_names(
     let delivered: HashSet<String> = texts
         .filter_map(|text| text.as_str().map(one_spaced))
         .collect();
-    for element in elements {
+    let mut named = HashMap::new();
+    for element in elements.iter_mut() {
         let id = element["backendNodeId"].as_u64();
         let Some(better) = id.and_then(|id| better.get(&id)) else {
             continue;
@@ -523,6 +527,7 @@ pub(super) fn add_names(
         let (mut room, mut cut) = (limits.max_name_chars, false);
         if !name.is_empty() && clean(&name, redactor.as_ref(), false) == name {
             element["name"] = json!(clamp(name, limits.max_name_chars, &mut room, &mut cut));
+            named.extend(id.zip(element["name"].as_str().map(str::to_owned)));
             if element["text"] == element["name"]
                 && let Some(element) = element.as_object_mut()
             {
@@ -530,4 +535,33 @@ pub(super) fn add_names(
             }
         }
     }
+    drop_repeated(elements, &named);
+}
+
+/// Takes the rows out whose one text is the name their parent just got.
+fn drop_repeated(elements: &mut Vec<Value>, named: &HashMap<u64, String>) {
+    let parents = elements
+        .iter()
+        .filter_map(|e| e["parentBackendNodeId"].as_u64());
+    let parents: HashSet<u64> = parents.collect();
+    elements.retain(|e| {
+        let id = e["backendNodeId"].as_u64();
+        let name = e["parentBackendNodeId"]
+            .as_u64()
+            .and_then(|up| named.get(&up));
+        let is_plain = matches!(e["role"].as_str(), Some("text" | "generic" | "img"))
+            && e["field"].is_null()
+            && e["omitted"].is_null()
+            && e["states"]
+                .as_array()
+                .is_none_or(|all| all.iter().all(|state| state == "offscreen"));
+        let mut said = [&e["text"], &e["name"]]
+            .into_iter()
+            .filter_map(Value::as_str);
+        let first = said.next();
+        let repeats = name.is_some_and(|name| {
+            first.is_some_and(|text| text == name) && said.all(|text| text == name)
+        });
+        !(is_plain && repeats && id.is_none_or(|id| !parents.contains(&id)))
+    });
 }
