@@ -273,7 +273,7 @@ async fn a_check_opens_nothing_and_reads_the_account_that_turns_use() {
                 r#"echo "$*" >> "{}"
 case "$*" in
   exec*odd) printf 'Signed in with quota left: 40%% on port 54290 é%.0s' $(seq 900) >&2; exit 1 ;;
-  exec*expired) echo "The openai-codex sign-in has expired. Sign in again." >&2; exit 1 ;;
+  exec*expired) echo "Error: The openai-codex sign-in has expired. Sign in again." >&2; exit 1 ;;
   exec*) [ {version} != {old} ] || {{ echo "Warning: aside login" >&2; echo "error: unknown option '--agent'" >&2; exit 1; }}
     echo "created new session: ses_1" >&2 ;;
   "session inspect"*) echo '{{"session":{{"contextWindow":{{"usedTokens":7}}}}}}' ;;

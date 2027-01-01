@@ -50,8 +50,8 @@ Three machines, three causes. Names, counts and ages were read, never a key, a f
   source as not available with "Sign in again". The host checks the provider after such a turn, so the picker follows within seconds.
 - The mark goes after a turn that works, or when `credentials.json` was written more than 10 seconds after the failure. GOAT reads
   only the time of that file and does not open it. Without this the provider would stay blocked after a new sign-in.
-- GOAT shows 256 models at most. Models the person entered come first, then the default model, then the cached lists up to 250, so
-  Aside's own two always fit.
+- GOAT shows 256 models at most. Models the person entered come first, then the default model, then the cached lists up to 250, so a
+  cached list does not push out Aside's own two.
 
 ## Verification
 Live:
@@ -100,6 +100,7 @@ of 256 models came after that review. Of the live checks above, only the one at 
 - A session that starts while the account is being switched can still show the account from before. The next one asks again.
 - Before the first failed turn an expired provider looks usable. When Aside renews the sign-in of another provider it writes the same
   file, so the mark can go early. The next failed turn sets it again.
-- Of a provider with more than about 250 cached models, the rest is not listed.
+- Of a provider with more than about 250 cached models, the rest is not listed. Custom providers with more than 254 models of their own
+  still push out Aside's own two, as before.
 - For a provider on another machine the picker shows the reason without the link to its settings.
 - The format of the cache is not documented by Aside. If it changes, these models are missing again, and nothing else breaks.

@@ -24,7 +24,8 @@ fn expired_provider(message: &str) -> Option<&str> {
             .trim()
             .strip_prefix("The ")?
             .split_once(" sign-in has expired")?;
-        let named = !provider.is_empty() && !provider.contains(char::is_whitespace);
+        let is_id = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.');
+        let named = (1..=48).contains(&provider.len()) && provider.bytes().all(is_id);
         (named && provider != "aside").then_some(provider)
     })
 }
@@ -135,6 +136,7 @@ mod tests {
             "The aside sign-in has expired.",
             "Could not refresh the openai-codex sign-in (offline). Try again shortly.",
             "Cloud's openai-codex sign-in has expired.",
+            "The me@example.com sign-in has expired.",
         ] {
             assert!(turn(&config, other).is_err());
             assert!(blocked(&config).is_empty(), "{other}");
