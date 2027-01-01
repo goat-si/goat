@@ -81,7 +81,8 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
   - `incomplete: true` means that rows in view still looked unloaded when `waitMs` was over: their fields were empty, the same as in
     another row, or without one that all earlier rows had, or something else stood in their place, at least half a row tall. Rows can
     be missing then. Try again with a higher `waitMs`. A list that really has such rows, or ends in a button or a total, is complete all
-    the same.
+    the same. A placeholder above a row that is loaded already is only noticed when `rows` matches it too. When rows load out of order,
+    let `rows` match both and give a `key`.
   - To go on, also in a later cell, pass the result back with higher limits: `tab.collect({ ..., maxRows: 400, from: earlier })`.
   - It does not click "Load more" or "Next".
 

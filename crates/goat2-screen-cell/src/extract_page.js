@@ -130,10 +130,9 @@
     return [lowest.parentElement, true];
   };
   // All that is no row in the list. An element that starts above the place and ends below it counts by its parts.
-  const othersIn = (list, rows, low) => {
-    const own = new Set(rows);
+  const othersIn = (list, own, low) => {
     const holders = new Set([list]);
-    for (const row of rows) for (let el = row.parentElement; el && !holders.has(el); el = el.parentElement) holders.add(el);
+    for (const row of own) for (let el = row.parentElement; el && !holders.has(el); el = el.parentElement) holders.add(el);
     const others = [];
     const visit = (el) => {
       if (own.has(el)) return;
@@ -144,25 +143,38 @@
     visit(list);
     return others;
   };
+  // When each row has a wrapper of its own in the list, all in the wrapper belongs to the row.
+  const itemsOf = (list, rows) => {
+    const items = new Set(rows.map((row) => {
+      let item = row;
+      while (item.parentElement && item.parentElement !== list) item = item.parentElement;
+      return item;
+    }));
+    return rows.length > 1 && items.size === rows.length ? items : new Set(rows);
+  };
+  const headings = 'h1, h2, h3, h4, h5, h6, dt, [role="heading"], tr:has(> th):not(:has(> td))';
   // Whether something stands in the place of rows below the last one in view. Placeholders have no common form: each can have a
-  // wrapper, one can stand for many rows, and they can come before the rows in the document. So all that is no row counts, by where it
-  // shows, except words that belong to a row.
+  // wrapper, one can stand for many rows, some have words, and they can come before the rows in the document. So all that is no row
+  // counts, by where it shows, except what surely belongs to a row.
   const standsIn = (rows, inView, view) => {
-    const { start, edge, low, usual, inner } = view;
-    if ((rows.length === 0 && !inner) || low >= edge - 1) return false;
+    const { start, edge, usual, inner } = view;
+    if ((rows.length === 0 && !inner) || view.low >= edge - 1) return false;
     const [list, loose] = holderOf(rows, inView, view);
-    const others = othersIn(list, rows, low);
+    const items = itemsOf(list, rows);
+    const ends = Array.from(items, (item) => boxOf(item)).filter((box) => box.top < edge - 1).map((box) => box.bottom);
+    const low = Math.max(view.low, ...ends.map((bottom) => bottom - 1));
+    const others = othersIn(list, items, low);
     // A line below each title, the last one included.
     const lines = new Map();
     for (const { box, kind, words } of others) if (words && box.bottom > start && box.top < low) lines.set(kind, (lines.get(kind) ?? 0) + 1);
     const half = Math.max(usual, 20) / 2;
-    const isLine = (kind) => lines.has(kind) && lines.get(kind) * 2 >= inView.length - 1 && lines.delete(kind);
-    const isHeading = (box) => rows.some((row) => Math.abs(boxOf(row).top - box.bottom) < half);
+    const isLine = (kind) => inView.length > 1 && lines.get(kind) >= inView.length - 1 && lines.delete(kind);
+    const isHeading = (el, box) => el.matches(headings) && rows.some((row) => Math.abs(boxOf(row).top - box.bottom) < half);
     const shows = ({ el, box }) => box.top < edge - 1 && box.height >= 1 && box.bottom > low + 2 && !(loose && box.height >= usual * 2) &&
       getComputedStyle(el).visibility !== 'hidden';
     let end = low;
-    const left = others.filter(shows).filter(({ box, kind, words }) => {
-      if (!words || !(isLine(kind) || isHeading(box))) return true;
+    const left = others.filter(shows).filter(({ el, box, kind, words }) => {
+      if (!words || !(isLine(kind) || isHeading(el, box))) return true;
       end = Math.max(end, box.bottom);
       return false;
     });
