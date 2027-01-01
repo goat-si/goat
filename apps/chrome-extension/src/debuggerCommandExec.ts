@@ -496,6 +496,7 @@ export async function executeSendCommandLocked(
       params,
       sessionId,
       effectiveBudgetMs,
+      effect,
     );
   }
 
