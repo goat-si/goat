@@ -1,8 +1,12 @@
 //! External-tab registration, policy snapshots, and checked close helpers split from `browser.rs`.
 
 use super::browser::{Browser, SessionRole};
+use super::events::apply_external_tab_update;
 use super::lifecycle::{ExternalTabSummary, LifecycleError};
-use super::tab::{Context, Controller, TabEntry, TabLifecycleState, UNRESOLVED_MAIN_FRAME};
+use super::tab::{
+    Context, Controller, TabEntry, TabLifecycleState, UNRESOLVED_MAIN_FRAME, is_blank_url,
+    is_error_url,
+};
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -27,6 +31,7 @@ impl Browser {
         thread_key: &str,
         tab_id: String,
         summary: &ExternalTabSummary,
+        requested_url: Option<&str>,
         agent_owned: bool,
     ) -> Result<(u64, String), &'static str> {
         // Check idempotency and tab limits under the state lock first.
@@ -87,58 +92,118 @@ impl Browser {
                 paint_state.update_external_flags(summary.discarded, Some(true));
             }
         }
+        let committed_url = if summary.url.trim().is_empty() {
+            "about:blank".to_owned()
+        } else {
+            summary.url.clone()
+        };
+        let requested_blank = requested_url.is_some_and(is_blank_url);
+        let opening_non_blank = requested_url.is_some_and(|u| !is_blank_url(u));
+        let has_pending_non_blank = summary
+            .pending_url
+            .as_deref()
+            .is_some_and(|u| !is_blank_url(u));
+        let initial_requested_url = if opening_non_blank && is_blank_url(&committed_url) {
+            requested_url.map(str::to_owned)
+        } else if requested_blank {
+            Some("about:blank".to_owned())
+        } else if is_blank_url(&committed_url) && has_pending_non_blank {
+            summary.pending_url.clone()
+        } else {
+            None
+        };
+        let (nav_phase, load_fired, external_nav_verified) = if is_error_url(&committed_url) {
+            paint_state.mark_unpainted();
+            ("failed", true, true)
+        } else if requested_blank {
+            ("loaded", true, true)
+        } else if (opening_non_blank
+            && (summary.status.as_deref() != Some("complete")
+                || is_blank_url(&committed_url)
+                || has_pending_non_blank))
+            || summary.status.as_deref() == Some("loading")
+            || (is_blank_url(&committed_url) && has_pending_non_blank)
+        {
+            paint_state.mark_unpainted();
+            ("loading", false, false)
+        } else if summary.status.as_deref() == Some("unloaded") {
+            paint_state.mark_unpainted();
+            ("idle", false, false)
+        } else if summary.status.as_deref() == Some("complete") {
+            // Chrome's tabs API reports `status: "complete"` with the destination URL even on
+            // `chrome-error://` pages, so non-blank completions stay unverified until CDP confirms.
+            ("loaded", true, is_blank_url(&committed_url))
+        } else {
+            ("loaded", true, false)
+        };
+        let early_update = state.take_pending_external_update(summary.external_tab_id);
+        let mut entry = TabEntry {
+            tab_id: tab_id.clone(),
+            thread_key: thread_key.to_owned(),
+            generation: 1,
+            target_id: synthetic_id.clone(),
+            session_id: synthetic_id.clone(),
+            external_tab_id: Some(summary.external_tab_id),
+            agent_owned,
+            lifecycle_state: TabLifecycleState::DetachedIdle,
+            must_look_again: false,
+            frame_sessions,
+            main_frame_id: UNRESOLVED_MAIN_FRAME.to_owned(),
+            context,
+            url: committed_url,
+            title: summary.title.clone(),
+            loader_id: None,
+            nav_phase,
+            surface_generation: 1,
+            doc_generation: 1,
+            controller: Controller::Agent,
+            live: Default::default(),
+            logs: Default::default(),
+            network: Default::default(),
+            routes: Default::default(),
+            downloads: Default::default(),
+            uploads: Default::default(),
+            popup: None,
+            seen_secrets: Default::default(),
+            seen_overflow: false,
+            sweep: (false, false),
+            needs_fresh_observe: false,
+            unknown_effect: false,
+            kept: None,
+            dialog: None,
+            dialog_seq: 0,
+            emulation: None,
+            world: None,
+            pierced_closed_nodes: Default::default(),
+            oopif: Default::default(),
+            pending_file_chooser: None,
+            screenshot_scale: None,
+            op_lock: Arc::new(tokio::sync::Mutex::new(())),
+            paint_state,
+            changed: Arc::new(Notify::new()),
+            load_fired,
+            external_nav_verified,
+            initial_requested_url,
+        };
+        if let Some(early) = early_update {
+            // Never let a stale pre-commit blank URL overwrite a newer committed non-blank summary.
+            let apply_url = match early.url {
+                Some(u) if !is_blank_url(&u) || is_blank_url(&entry.url) => Some(u),
+                _ => None,
+            };
+            apply_external_tab_update(
+                &mut entry,
+                apply_url,
+                early.title,
+                early.status,
+                early.discarded,
+                early.minimized,
+            );
+        }
         state
             .sessions
-            .insert(synthetic_id.clone(), SessionRole::Tab(tab_id.clone()));
-        state.tabs.insert(
-            tab_id.clone(),
-            TabEntry {
-                tab_id: tab_id.clone(),
-                thread_key: thread_key.to_owned(),
-                generation: 1,
-                target_id: synthetic_id.clone(),
-                session_id: synthetic_id,
-                external_tab_id: Some(summary.external_tab_id),
-                agent_owned,
-                lifecycle_state: TabLifecycleState::DetachedIdle,
-                must_look_again: false,
-                frame_sessions,
-                main_frame_id: UNRESOLVED_MAIN_FRAME.to_owned(),
-                context,
-                url: summary.url.clone(),
-                title: summary.title.clone(),
-                loader_id: None,
-                nav_phase: "loaded",
-                surface_generation: 1,
-                doc_generation: 1,
-                controller: Controller::Agent,
-                live: Default::default(),
-                logs: Default::default(),
-                network: Default::default(),
-                routes: Default::default(),
-                downloads: Default::default(),
-                uploads: Default::default(),
-                popup: None,
-                seen_secrets: Default::default(),
-                seen_overflow: false,
-                sweep: (false, false),
-                needs_fresh_observe: false,
-                unknown_effect: false,
-                kept: None,
-                dialog: None,
-                dialog_seq: 0,
-                emulation: None,
-                world: None,
-                pierced_closed_nodes: Default::default(),
-                oopif: Default::default(),
-                pending_file_chooser: None,
-                screenshot_scale: None,
-                op_lock: Arc::new(tokio::sync::Mutex::new(())),
-                paint_state,
-                changed: Arc::new(Notify::new()),
-                load_fired: true,
-            },
-        );
+            .insert(synthetic_id, SessionRole::Tab(tab_id.clone()));
+        state.tabs.insert(tab_id.clone(), entry);
         Ok((1, tab_id))
     }
 

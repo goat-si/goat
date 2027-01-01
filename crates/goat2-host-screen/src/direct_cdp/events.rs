@@ -9,7 +9,7 @@ mod transport;
 
 #[cfg(test)]
 pub(crate) use transport::handle_transport_event;
-pub(crate) use transport::run_transport_events;
+pub(crate) use transport::{apply_external_tab_update, run_transport_events};
 
 use super::browser::{Browser, SessionRole, State};
 use super::guard::{self, PausedRequest};
@@ -966,15 +966,30 @@ fn on_frame_navigated(browser: &Arc<Browser>, session: Option<&str>, params: &Va
         }
         entry.main_frame_id = frame.to_owned();
     }
+    let unreachable_url = str_at(params, "/frame/unreachableUrl").filter(|u| !u.is_empty());
+    let effective_url = unreachable_url.unwrap_or(url);
     let cross_document = entry.loader_id != loader;
-    let leaves_site = cross_document && !super::network_record::same_origin(&entry.url, url);
-    entry.url = url.to_owned();
+    let leaves_site =
+        cross_document && !super::network_record::same_origin(&entry.url, effective_url);
+    let failed_nav = super::tab::is_error_url(url) || unreachable_url.is_some();
+    if !super::tab::is_blank_url(effective_url) {
+        entry.initial_requested_url = None;
+    }
+    entry.url = effective_url.to_owned();
     if cross_document {
         entry
             .network
             .document_changed(loader.as_deref(), Instant::now());
         entry.loader_id = loader;
         entry.invalidate_document();
+    }
+    if failed_nav {
+        entry.nav_phase = "failed";
+        entry.external_nav_verified = true;
+    } else if entry.nav_phase == "failed" {
+        entry.nav_phase = "loading";
+        entry.load_fired = false;
+        entry.external_nav_verified = false;
     }
     entry.changed.notify_waiters();
     if leaves_site {

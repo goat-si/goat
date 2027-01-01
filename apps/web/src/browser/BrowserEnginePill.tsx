@@ -9,7 +9,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover"
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { cn } from "../lib/utils";
 
-const ENGINE_NAMES: Readonly<Record<string, string>> = { aside: "Aside", ego: "Ego" };
+const ENGINE_NAMES: Readonly<Record<string, string>> = { aside: "Aside", chrome: "Chrome", ego: "Ego" };
 
 function resolveEngineTitle(engine: BrowserEngine, builtinName: string): string {
   if (engine === "builtin") return builtinName;
@@ -34,6 +34,26 @@ export function BrowserEngineIcon({
         {asideIcon.paths.map((p, idx) => (
           <path key={idx} d={p.d} />
         ))}
+      </svg>
+    );
+  }
+  if (engine === "chrome") {
+    return (
+      <svg
+        aria-hidden="true"
+        className={cn("shrink-0", className)}
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <circle cx="12" cy="12" r="9" />
+        <circle cx="12" cy="12" r="3" />
+        <path d="M12 9h8.4" />
+        <path d="M14.598 13.5l-4.2 7.275" />
+        <path d="M9.402 13.5l-4.2 -7.275" />
       </svg>
     );
   }

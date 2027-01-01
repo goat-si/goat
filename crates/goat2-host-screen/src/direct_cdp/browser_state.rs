@@ -7,11 +7,29 @@ use super::transport::CdpError;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::time::Instant;
 
 /// Closed tab ids remembered to answer tab_closed / not_owner (tabManager.ts MAX_CLOSED_TABS).
 const MAX_CLOSED_TABS: usize = 4096;
 /// Redirect hops remembered for the previous-hop check.
 const MAX_HOPS: usize = 2048;
+/// Cap on buffered early `tab.updated` snapshots awaiting `register_external_tab`.
+const MAX_PENDING_EXTERNAL_UPDATES: usize = 64;
+/// TTL for buffered early `tab.updated` snapshots.
+const PENDING_EXTERNAL_UPDATE_TTL: Duration = Duration::from_secs(30);
+
+/// Buffered `tab.updated` snapshot for an external tab that arrived between `createTab` and
+/// `register_external_tab`.
+#[derive(Clone, Debug)]
+pub(crate) struct PendingExternalUpdate {
+    pub(crate) url: Option<String>,
+    pub(crate) title: Option<String>,
+    pub(crate) status: Option<String>,
+    pub(crate) discarded: bool,
+    pub(crate) minimized: Option<bool>,
+    pub(crate) updated_at: Instant,
+}
 
 /// The live agent policy, read on every request and connection.
 pub(crate) type PolicyFn = Arc<dyn Fn() -> AgentPolicy + Send + Sync>;
@@ -70,11 +88,73 @@ pub(crate) struct State {
     /// Popups being adopted: target id -> (thread, context id). They hold a tab slot until they are registered
     /// or discarded, so simultaneous popups cannot pass the tab limits together.
     pub(crate) adopting: HashMap<String, (String, String)>,
+    /// Early `tab.updated` frames for external tabs not yet inserted into `tabs`.
+    pub(crate) pending_external_updates: HashMap<i64, PendingExternalUpdate>,
     closed: HashMap<String, String>,
     closed_order: VecDeque<String>,
 }
 
 impl State {
+    pub(crate) fn record_pending_external_update(
+        &mut self,
+        external_tab_id: i64,
+        url: Option<String>,
+        title: Option<String>,
+        status: Option<String>,
+        discarded: bool,
+        minimized: Option<bool>,
+    ) {
+        let now = Instant::now();
+        self.pending_external_updates.retain(|_, entry| {
+            now.saturating_duration_since(entry.updated_at) <= PENDING_EXTERNAL_UPDATE_TTL
+        });
+        if !self.pending_external_updates.contains_key(&external_tab_id)
+            && self.pending_external_updates.len() >= MAX_PENDING_EXTERNAL_UPDATES
+            && let Some(oldest_id) = self
+                .pending_external_updates
+                .iter()
+                .min_by_key(|(_, entry)| entry.updated_at)
+                .map(|(id, _)| *id)
+        {
+            self.pending_external_updates.remove(&oldest_id);
+        }
+        let entry = self
+            .pending_external_updates
+            .entry(external_tab_id)
+            .or_insert_with(|| PendingExternalUpdate {
+                url: None,
+                title: None,
+                status: None,
+                discarded,
+                minimized: None,
+                updated_at: now,
+            });
+        if let Some(u) = url {
+            entry.url = Some(u);
+        }
+        if let Some(t) = title {
+            entry.title = Some(t);
+        }
+        if let Some(s) = status {
+            entry.status = Some(s);
+        }
+        entry.discarded = discarded;
+        if let Some(m) = minimized {
+            entry.minimized = Some(m);
+        }
+        entry.updated_at = now;
+    }
+
+    pub(crate) fn take_pending_external_update(
+        &mut self,
+        external_tab_id: i64,
+    ) -> Option<PendingExternalUpdate> {
+        let now = Instant::now();
+        let entry = self.pending_external_updates.remove(&external_tab_id)?;
+        (now.saturating_duration_since(entry.updated_at) <= PENDING_EXTERNAL_UPDATE_TTL)
+            .then_some(entry)
+    }
+
     pub(crate) fn remember_hop(&mut self, request_id: &str, url: &str) {
         if self.hops.len() >= MAX_HOPS
             && let Some(oldest) = self.hop_order.pop_front()

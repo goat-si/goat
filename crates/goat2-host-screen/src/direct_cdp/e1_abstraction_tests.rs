@@ -654,6 +654,8 @@ async fn make_external_test_browser(
                 paint_state: Default::default(),
                 changed: Arc::new(Notify::new()),
                 load_fired: true,
+                external_nav_verified: true,
+                initial_requested_url: None,
                 pierced_closed_nodes: Default::default(),
                 oopif: Default::default(),
                 pending_file_chooser: None,

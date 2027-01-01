@@ -1,6 +1,7 @@
 //! External transport event loop (Chrome MV3 Native Messaging) split from `events.rs`.
 
 use super::super::browser::Browser;
+use super::super::tab::{TabEntry, is_blank_url, is_error_url};
 use super::super::transport::{CdpEvent, TransportDetachReason, TransportEvent};
 use super::COOP_REATTACH_WINDOW;
 use std::sync::{Arc, Weak};
@@ -33,6 +34,98 @@ pub(crate) async fn run_transport_events(
 /// `url` without its fragment: moving within a page keeps its document.
 fn without_fragment(url: &str) -> &str {
     url.split_once('#').map_or(url, |(page, _)| page)
+}
+
+/// Applies one external `tab.updated` snapshot onto `tab`, normalizing blank URLs, detecting
+/// `chrome-error://` failures, and guarding against pre-navigation `about:blank` completion.
+pub(crate) fn apply_external_tab_update(
+    tab: &mut TabEntry,
+    url: Option<String>,
+    title: Option<String>,
+    status: Option<String>,
+    discarded: bool,
+    minimized: Option<bool>,
+) {
+    let normalized_url = url.map(|u| {
+        if u.trim().is_empty() {
+            "about:blank".to_owned()
+        } else {
+            u
+        }
+    });
+    // The extension repeats url and status on every change (a new title too), so only a
+    // transition means another document. A debugger that is detached while idle sends no
+    // Page events, which makes this the only word on a navigation.
+    let entered_loading = status.as_deref() == Some("loading") && tab.nav_phase != "loading";
+    let new_address = normalized_url
+        .as_deref()
+        .is_some_and(|u| without_fragment(u) != without_fragment(&tab.url));
+    if entered_loading || new_address {
+        tab.invalidate_external_document();
+        tab.load_fired = false;
+        tab.external_nav_verified = false;
+    }
+    if let Some(url) = normalized_url {
+        if !is_blank_url(&url) {
+            tab.initial_requested_url = None;
+        }
+        tab.url = url;
+    }
+    if let Some(title) = title {
+        tab.title = title;
+    }
+    if is_error_url(&tab.url) {
+        tab.initial_requested_url = None;
+        tab.nav_phase = "failed";
+        tab.load_fired = true;
+        tab.external_nav_verified = true;
+        tab.paint_state.mark_unpainted();
+    } else if let Some(status) = status {
+        if tab.awaiting_initial_commit() {
+            tab.nav_phase = "loading";
+            tab.load_fired = false;
+            tab.external_nav_verified = false;
+        } else {
+            match status.as_str() {
+                "loading" => {
+                    tab.nav_phase = "loading";
+                    tab.load_fired = false;
+                    tab.external_nav_verified = false;
+                }
+                "unloaded" => {
+                    tab.nav_phase = "idle";
+                    tab.load_fired = false;
+                    tab.external_nav_verified = false;
+                }
+                "complete" => {
+                    // Chrome's tabs API keeps the failed destination URL on error pages; never let
+                    // a same-document `complete` update overwrite a CDP-confirmed `failed` state,
+                    // and keep non-blank completions unverified until CDP confirms non-error.
+                    if tab.nav_phase == "failed" && !entered_loading && !new_address {
+                        tab.load_fired = true;
+                        tab.external_nav_verified = true;
+                    } else if tab.nav_phase == "loaded"
+                        && tab.external_nav_verified
+                        && !entered_loading
+                        && !new_address
+                    {
+                        tab.load_fired = true;
+                    } else {
+                        tab.nav_phase = "loaded";
+                        tab.load_fired = true;
+                        tab.external_nav_verified = is_blank_url(&tab.url);
+                    }
+                }
+                _ => {
+                    if tab.nav_phase != "failed" {
+                        tab.nav_phase = "loaded";
+                    }
+                }
+            }
+        }
+    }
+    tab.paint_state.update_external_flags(discarded, minimized);
+    tab.changed.notify_waiters();
 }
 
 #[allow(dead_code)] // reason: wired by ChromeExtensionEngine in PR E4
@@ -136,40 +229,21 @@ pub(crate) fn handle_transport_event(browser: &Arc<Browser>, event: TransportEve
                 .values_mut()
                 .find(|t| t.external_tab_id == Some(external_tab_id))
             {
-                // The extension repeats url and status on every change (a new title too), so only a
-                // transition means another document. A debugger that is detached while idle sends no
-                // Page events, which makes this the only word on a navigation.
-                let entered_loading =
-                    status.as_deref() == Some("loading") && tab.nav_phase != "loading";
-                let new_address = url
-                    .as_deref()
-                    .is_some_and(|url| without_fragment(url) != without_fragment(&tab.url));
-                if entered_loading || new_address {
-                    tab.invalidate_external_document();
-                    tab.load_fired = false;
-                }
-                if let Some(url) = url {
-                    tab.url = url;
-                }
-                if let Some(title) = title {
-                    tab.title = title;
-                }
-                if let Some(status) = status {
-                    tab.nav_phase = if status == "loading" {
-                        "loading"
-                    } else {
-                        "loaded"
-                    };
-                    if status == "complete" {
-                        tab.load_fired = true;
-                    }
-                }
-                tab.paint_state.update_external_flags(discarded, minimized);
-                tab.changed.notify_waiters();
+                apply_external_tab_update(tab, url, title, status, discarded, minimized);
+            } else {
+                state.record_pending_external_update(
+                    external_tab_id,
+                    url,
+                    title,
+                    status,
+                    discarded,
+                    minimized,
+                );
             }
         }
         TransportEvent::TabRemoved { external_tab_id } => {
             let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.pending_external_updates.remove(&external_tab_id);
             let tab_id = state
                 .tabs
                 .values()

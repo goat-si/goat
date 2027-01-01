@@ -171,6 +171,10 @@ export async function handleLifecycleReqHelper(
       deps.humanYield.frames.openedByAgent(made.externalTabId);
       return made;
     }
+    case "get_tab": {
+      const externalTabId = readRequiredNumber(payload, "externalTabId", "tabId");
+      return deps.tabLifecycle.getTabSummary(externalTabId);
+    }
     case "list_tabs":
       return deps.tabLifecycle.listTabs();
     case "claim_user_tab": {
