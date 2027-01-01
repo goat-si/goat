@@ -54,6 +54,7 @@ Chrome needs about 30 seconds to list a code block of 80,000 lines on Desktop, w
 - Now the texts the page draws are searched in order, with the names and without them, and with the texts that only a name says and without them. Texts far apart are hidden only in names, and never for single letters or numbers. When a secret can be put together from the short texts of a page in any order, all short names that are new are hidden, so that none stands out. A page read keeps the names it had.
 - A checked click on a label is refused, as before this change. The label can hold a closed component, and a script cannot see what is in there. A plain click works, and the row and the waits say the state.
 - 9,000 random pages, twice, run on the base and on the change: none shows more parts of the secret than before in an observation or a read. Pages that show some part went from 4,790 to 2,129.
+- What the search cannot finish is hidden. A first limit ran out on a page with 4,000 rows and 20 session cookies, and all its rows were hidden. Each text is now compared with each secret once, for all orders.
 - When not all rows fit, what can be used in view stays first, then what else is in view. The choice is made after masking.
 - The direct engine gives the scroll position as scrolled. The key scroll means the offset that element boxes include, and its boxes count from the viewport.
 

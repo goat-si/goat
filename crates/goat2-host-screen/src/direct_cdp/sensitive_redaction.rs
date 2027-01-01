@@ -233,20 +233,41 @@ fn can_build(secret: &str, texts: &HashSet<&str>) -> bool {
     false
 }
 
+/// How much of a secret each text can begin with at its end: all of it when it holds the whole. None when that takes too
+/// long to tell.
+fn beginnings(texts: &[&str], secret: &str, left: &mut usize) -> Option<Vec<Vec<usize>>> {
+    let begin = |text: &&str| {
+        let most = secret.len().min(text.len() + 2);
+        *left = left.checked_sub(most)?;
+        let last = text.as_bytes().last();
+        let ends = (1..most).filter(|at| secret.is_char_boundary(*at));
+        let ends = ends.filter(|at| {
+            let part = secret[..*at].trim_end();
+            part.as_bytes().last() == last && text.ends_with(part)
+        });
+        Some(
+            ends.chain(text.contains(secret).then_some(secret.len()))
+                .collect(),
+        )
+    };
+    texts.iter().map(begin).collect()
+}
+
 /// Which of the texts hold the parts of a secret that is split over them, or None when that takes too long to tell. The
 /// texts with its parts stand next to each other. With gaps others may stand between, and then no part [is_short].
-fn split_over(texts: &[&str], secret: &str, gaps: bool, left: &mut usize) -> Option<Vec<usize>> {
+fn split_over(
+    texts: &[(&str, &[usize])],
+    secret: &str,
+    gaps: bool,
+    left: &mut usize,
+) -> Option<Vec<usize>> {
     let size = secret.len();
-    let counts = |from: usize, to: usize| !gaps || !is_short(secret[from..to].trim());
     // How much of the secret is there after a text, when the texts before it gave the first `from` bytes.
-    let mut after = |text: &str, from: usize| -> Option<Vec<usize>> {
+    let mut after = |(text, begins): &(&str, &[usize]), from: usize| -> Option<Vec<usize>> {
         let mut all = Vec::new();
         if from == 0 {
-            *left = left.checked_sub(size.min(text.len()))?;
-            let starts = secret.char_indices().map(|(at, _)| at).skip(1);
-            let starts = starts.take_while(|at| *at <= text.len() + 1);
-            all.extend(starts.filter(|at| text.ends_with(secret[..*at].trim_end())));
-            all.extend(text.contains(secret).then_some(size));
+            *left = left.checked_sub(1 + begins.len())?;
+            all.extend(*begins);
         } else {
             *left = left.checked_sub(16)?;
             let rest = secret[from..].trim_start();
@@ -256,7 +277,7 @@ fn split_over(texts: &[&str], secret: &str, gaps: bool, left: &mut usize) -> Opt
                 all.push(size);
             }
         }
-        all.retain(|to| counts(from, *to));
+        all.retain(|to| !gaps || !is_short(secret[from..*to].trim()));
         Some(all)
     };
     let mut given = vec![BTreeSet::from([0])];
@@ -385,13 +406,19 @@ pub(crate) fn redact_cross_frame_fragments(
     };
     let ways = (0..18).map(|way| stream(way / 6, way / 2 % 3, way % 2 > 0));
     let streams: HashSet<Vec<usize>> = ways.collect();
-    let mut left = 50_000_000;
+    let mut left = 400_000_000;
     let mut flagged: HashSet<(usize, FieldSlot)> = HashSet::new();
-    let mut search = |stream: &[usize], gaps: bool| {
-        let texts: Vec<&str> = stream.iter().map(|n| segments[*n].2.as_str()).collect();
-        // Only secrets of 4 characters or more are searched for in parts: fewer span unrelated words.
-        for needle in needles.iter().filter(|needle| needle.chars().count() >= 4) {
-            let parts = split_over(&texts, needle, gaps, &mut left);
+    let words: Vec<&str> = segments.iter().map(|part| part.2.as_str()).collect();
+    let far = stream(2, 2, true);
+    // Only secrets of 4 characters or more are searched for in parts: fewer span unrelated words.
+    for needle in needles.iter().filter(|needle| needle.chars().count() >= 4) {
+        let begins = beginnings(&words, needle, &mut left);
+        let searches = streams.iter().map(|stream| (stream, false));
+        for (stream, gaps) in searches.chain([(&far, true)]) {
+            let parts = begins.as_ref().and_then(|begins| {
+                let texts = stream.iter().map(|n| (words[*n], begins[*n].as_slice()));
+                split_over(&texts.collect::<Vec<_>>(), needle, gaps, &mut left)
+            });
             // What could not be searched is hidden.
             let parts = parts.unwrap_or_else(|| (0..stream.len()).collect());
             let parts = parts.into_iter().map(|n| &segments[stream[n]]);
@@ -400,9 +427,7 @@ pub(crate) fn redact_cross_frame_fragments(
                 .filter(|part| !gaps || matches!(part.1, FieldSlot::Name | FieldSlot::Unsaid(..)));
             flagged.extend(parts.map(|part| (part.0, part.1)));
         }
-    };
-    streams.iter().for_each(|stream| search(stream, false));
-    search(&stream(2, 2, true), true);
+    }
     // Short texts can be parts of a secret in any order. All that only a name says are hidden then: which of them the secret
     // has would tell what it is.
     let whole: HashSet<&str> = segments.iter().map(|part| part.2.as_str()).collect();
