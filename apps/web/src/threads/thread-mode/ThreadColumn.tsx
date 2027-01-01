@@ -22,7 +22,7 @@ import { splitPaneOwnsFind, useThreadFindShortcut } from "../threadFindShortcut.
 import { useBotChatRowsFilter } from "../../bot-home/useBotChatRowsFilter.ts";
 import { threadSendTarget } from "../../bot-home/poolMainBot.ts";
 import { useHubThreadSend } from "./useHubThreadSend.ts";
-import { collapseV1CapabilityContextForDraft, cardActiveRun, expandV1CapabilityChipsForSend, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, ThreadComputerUseStrip, useComposerAttachmentUploads, useFollowUpBehavior, useThreadRightPanel, useV1ComposerTriggers, useV1ThreadComposerState, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, writePersistedLastUsedModel } from "../../surfaces.ts";
+import { collapseV1CapabilityContextForDraft, cardActiveRun, expandV1CapabilityChipsForSend, previewAnnotations, reviewComments as lineComments, ThreadComputerUseStrip, useComposerAttachmentUploads, useFollowUpBehavior, useThreadRightPanel, useV1ComposerTriggers, useV1ThreadComposerState, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, writePersistedLastUsedModel } from "../../surfaces.ts";
 import { useStashMenuYieldsTo } from "../../composer/useThreadComposerState.ts";
 import { ComposerPrimaryActionButton } from "../../composer/ComposerPrimaryActionButton.tsx";
 import { useComposerLiveAction } from "../../voice/useComposerLiveAction.ts";
@@ -38,7 +38,6 @@ import { useThreadPendingTimeline } from "./useThreadPendingTimeline.ts";
 import { useHostCapability } from "../../host/hostCapabilityHook.ts";
 import { remoteThreadContextUnsupportedError, useRemoteThreadContextSupported } from "../../host/remoteThreadContextCapability.ts";
 import { appendSnapShotContextToMessage } from "../../desktop/snapShot.ts";
-import { replaceNextPlace } from "../../ui-state/history.ts";
 import { useModelPickerRequests } from "../../ui-state/useModelPickerRequests.ts";
 import { useComposerDock } from "../../requests/useDock.tsx";
 import { answerFromChat } from "../../requests/chatApproval.ts";
@@ -55,7 +54,7 @@ import { useManualCompaction } from "../useManualCompaction.ts";
 import { deriveStatusBanners, StatusBanners, useHostDiskCritical } from "../StatusBanners.tsx";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { useWebLocale, webT } from "../../i18n/index.ts";
-import { forkOperation, parseStandaloneComposerSlashCommand, shortcutActionToast, WorkspaceRestoreBanner } from "../../surfaces.ts";
+import { forkOperation, parseStandaloneComposerSlashCommand, WorkspaceRestoreBanner } from "../../surfaces.ts";
 import { CloudModelSlot } from "../../cloud-agents/CloudSlots.tsx";
 import { useCloudDraft } from "../../cloud-agents/cloudDraftStore.ts";
 import { sendToCloud } from "../../cloud-agents/composerCloudSend.ts";
@@ -63,7 +62,7 @@ import { useWorktreeHandoffFeedback, WorktreeHandoffResult } from "../WorktreeHa
 import { INITIAL_COMPUTER_USE_STATE, usageLimitRecovery } from "@goat2/client";
 import { commandKeepingUncertainKey } from "../../host/uncertainWrites.ts";
 import { useDesktopAgentCursor } from "../../host/useDesktopAgentCursor.ts";
-import { waitForRemoteThread } from "../newThreadRemote.ts";
+import { useNewThreadStart } from "../newThreadRemote.ts";
 import { EMPTY_CARDS, NO_RUNNING, NO_STREAMING, REMOTE_FORWARDED_WRITES } from "./constants.ts";
 import { useLocalCheckoutBranch } from "./useLocalCheckoutBranch.ts";
 import { persistenceActions } from "../../ui-state/persistenceTarget.ts";
@@ -77,8 +76,6 @@ import { NewChatOpenTerminal } from "../../mux/NewChatOpenTerminal.tsx";
 import { useComposerPromptSuggestion } from "../../composer/useComposerPromptSuggestion.ts";
 import { usePreCompactForkControl, useQueueCasControl } from "../../composer/useQueueControl.ts";
 import { isQueueRevisionMismatch } from "@goat2/client/queue-rpc";
-import { recordLastExecutionMachine } from "../../lastExecutionMachine.ts";
-import { joinStartedThread, pendingTopSectionForStart, readNewThreadDraft } from "../../newThreadDraft.ts";
 import { NewThreadSectionSlot } from "../../sidebar/NewThreadSectionSlot.tsx";
 /**
  * sideChatOf: the main thread when this column is drawn in its side chat tab (P3-T), where empty fills the timeline
@@ -109,7 +106,6 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
   // A cloud start runs on the provider's machine: what this machine's engine offers (its mode, its context) says nothing about it.
   const cloudDraft = useCloudDraft();
   const cloudStart = isNewThread && cloudDraft.target !== null;
-  const isNewMainThread = !card && !openingThread && sideChatOf === undefined;
   // The draft's thread: the card's, or the opening thread's (the same raw id, so the draft carries over when it lands).
   const draftThreadId = card?.id ?? openingThread?.id ?? null;
   const draftKey = draftThreadId === null ? null : threadKey(draftThreadId, card?.machine ?? openingThread?.machine);
@@ -305,6 +301,10 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
     locale,
   });
   const { newRuntimeMode, runtimeMode, changeRuntimeMode, newInteractionMode, planModeEnabled, interactionMode, changeInteractionMode } = useThreadModes({ card, newTarget, setNewSelection, run, threadMachine, providerEntries, displayedSelection });
+  const start = useNewThreadStart(
+    client, newTarget, composer.draftKey, uploads.items.length,
+    isNewThread && !hidden && !cloudStart ? composerAreaNode : null, () => setNewSelection(null), onStarted,
+  );
   const startPending = useSyncExternalStore(client.subscribeStart, client.isStartPending, client.isStartPending);
   // P3-D + S2-15: a main thread's diff line comments and browser annotations wait above its input and go out with the next message.
   const reviewComments = lineComments.useThreadComments(card && !card.sideChatOf && sideChatOf === undefined && !editing ? card.id : null);
@@ -534,12 +534,13 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
     }
     const ownText = appendSnapShotContextToMessage(text, uploads.items), outgoingText = snapshot.quotedMessage ? fallbackText(snapshot.quotedMessage, ownText) : ownText; // A start has no field for a quote.
     if (refusesInline(outgoingText)) return;
-    if (isNewMainThread && await sendToCloud(client, { text: outgoingText, attachments: sentAttachments.length, references: snapshot.contextRecords.length }, { sent: () => { setError(null); if (text) composer.recordSent(text); composer.clearAfterSend(snapshot.text, snapshot.largePastes, snapshot.quotedMessage); }, held: (message) => { if (mounted.current) setError(message); } })) return;
+    const finish = start.prepare();
+    if (isNewThread && await sendToCloud(client, { text: outgoingText, attachments: sentAttachments.length, references: snapshot.contextRecords.length }, { sent: () => { setError(null); if (text) composer.recordSent(text); composer.clearAfterSend(snapshot.text, snapshot.largePastes, snapshot.quotedMessage); }, held: (message) => { if (mounted.current) setError(message); } })) return;
     // Fast stated for a model with a Fast switch, as the chip shows it (v1 withImplicitFastModeDefault).
     // The model must be one an enabled provider lists now (startableSelection); otherwise say why and keep the text.
     const startable = startableSelection(newSelection, providerEntries, newTarget.machine ? null : providersRefused);
     if (!startable.ok) { setError(startable.reason); return; }
-    const additionalWorkspaceRoots = isNewMainThread ? newTarget.additionalWorkspaceRoots : [];
+    const additionalWorkspaceRoots = isNewThread ? newTarget.additionalWorkspaceRoots : [];
     if (additionalWorkspaceRoots.length && !supportsAdditionalFolders) {
       setError(webT("newThread.folders.unsupported", undefined, locale));
       return;
@@ -561,62 +562,35 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
       ...(additionalWorkspaceRoots.length ? { additionalWorkspaceRoots: [...additionalWorkspaceRoots] } : {}),
     };
     setError(null);
-    // #6109: the top section picked with its + when this was sent; the started thread joins it by its card key, which
-    // for another machine is machine-scoped (remoteThreadKey), so the join never waits for the card or this view.
-    const joinSection = pendingTopSectionForStart();
     const r = await client.startThread(body);
-    // Clear persisted __new_thread__ draft on success even if the user switched away while start_thread was in flight.
     if (r.ok && r.value?.threadId) {
-      recordLastExecutionMachine(newTarget.machine?.nodeId ?? null);
-      joinStartedThread(joinSection, threadKey(r.value.threadId, newTarget.machine ?? undefined));
-      if (newTarget.generation !== readNewThreadDraft().generation) return;
-      const createdKey = threadKey(r.value.threadId, newTarget.machine ?? undefined);
-      if (text) composer.recordSent(text, createdKey);
-      composer.clearAfterSend(snapshot.text, snapshot.largePastes, snapshot.quotedMessage);
-      if (sentAttachments.length > 0 || snapshot.largePastes.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id), snapshot.largePastes.map((p) => p.id));
-      if (mounted.current) setNewSelection(null);
-      resetNewThreadWorkspace();
-      if (newTarget.machine) {
-        shortcutActionToast("success", webT("thread.remoteStarted", { name: newTarget.machine.name || newTarget.machine.nodeId }, locale));
-        // The wait runs outside the busy section: the composer is free again as soon as the start is accepted.
-        void openRemoteStart(r.value.threadId, newTarget.machine);
-      }
-      else if (mounted.current) { replaceNextPlace(); onStarted(r.value.threadId); }
+      // Release the composer on acceptance, while the remote card is still in transit.
+      void finish(r.value.threadId, (createdKey, unchanged) => {
+        if (text) composer.recordSent(text, createdKey);
+        if (unchanged || snapshot.largePastes.length) composer.clearAfterSend(unchanged ? snapshot.text : null, snapshot.largePastes, unchanged ? snapshot.quotedMessage : null);
+        if (sentAttachments.length > 0 || snapshot.largePastes.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id), snapshot.largePastes.map((p) => p.id));
+      });
     } else if (!r.ok) {
       if (mounted.current) setError(r.error?.message ?? webT("app.hostRefused"));
       composer.restoreAfterFailedSend(snapshot);
     }
   };
-  const openRemoteStart = (threadId: string, machine: MachineRef) => waitForRemoteThread(
-    () => client.getSnapshot().state.cards, threadId, machine, () => mounted.current,
-    key => { replaceNextPlace(); onStarted(key); },
-  );
   const queued = handoff.queued;
   // MUX-3 (Cmd+J on a New chat): start the chat without a first message, with the draft's model, folder, project and
   // machine, so the terminal can use its folder. Resolves with the new thread's key, or null when it did not start.
   const startForTerminal = async (): Promise<string | null> => {
-    if (newTarget.blocked) return null;
+    if (newTarget.blocked || client.isStartPending()) return null;
     const startable = startableSelection(newSelection, providerEntries, newTarget.machine ? null : providersRefused);
     if (!startable.ok) { setError(startable.reason); return null; }
     const body = { type: "start_thread" as const, kind: "user" as const, title: webT("mux.newChatTerminal.title", undefined, locale), modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, ...(planModeEnabled ? { interactionMode: newInteractionMode } : {}), ...(newTarget.machine ? { machine: newTarget.machine } : {}), ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) };
     setError(null);
-    const joinSection = pendingTopSectionForStart();
+    const finish = start.prepare();
     const r = await client.startThread(body);
     if (!r.ok || !r.value?.threadId) {
       if (mounted.current) setError(r.error?.message ?? webT("mux.quickTerminal.failed", undefined, locale));
       return null;
     }
-    recordLastExecutionMachine(newTarget.machine?.nodeId ?? null);
-    joinStartedThread(joinSection, threadKey(r.value.threadId, newTarget.machine ?? undefined));
-    if (!mounted.current || newTarget.generation !== readNewThreadDraft().generation) return null;
-    setNewSelection(null);
-    resetNewThreadWorkspace();
-    if (newTarget.machine) {
-      return openRemoteStart(r.value.threadId, newTarget.machine);
-    }
-    replaceNextPlace();
-    onStarted(r.value.threadId);
-    return r.value.threadId;
+    return finish(r.value.threadId);
   };
   // Queue edits (edit/reorder/promote/resume/cancel) have no machine field and the host forwards none of them to a
   // thread's machine (crates/goat2-host-core/src/core/commands.rs is_remote_control): say so instead of sending them here.
@@ -679,7 +653,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
   useThreadFindShortcut(splitPane && !hidden && card !== null ? threadKey(card.id, card.machine) : null, splitPaneOwnsFind);
   const activeProvider = providerEntries?.find((p) => p.instanceId === displayedSelection?.instanceId);
   const activeProviderDriver = activeProvider?.driver ?? null;
-  const hostSupportsAdditionalFolders = useHostCapability(isNewMainThread && !newTarget.machine ? client : null, "multiFolderThreads") === true;
+  const hostSupportsAdditionalFolders = useHostCapability(isNewThread && !newTarget.machine ? client : null, "multiFolderThreads") === true;
   const supportsAdditionalFolders = hostSupportsAdditionalFolders && supportsAdditionalWorkspaceFolders(activeProvider);
   const providerCwd = card ? effectiveThreadCwd(card) : (newTarget.machine ? null : (newTarget.cwd ?? null));
   // Workspace provider commands are listed by this host for a folder; a remote thread's folder is on its machine.
@@ -832,7 +806,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
     : primaryActionButton;
   // Persistence status joins the composer's attached banners beside the queued messages: the stack's attached slot is always
   // drawn, so its Pause, Resume and Stop never fold behind the peek when Goal or another notice is in front.
-  const sectionBanner = !card && !openingThread && sideChatOf === undefined ? <NewThreadSectionSlot /> : null;
+  const sectionBanner = isNewThread ? <NewThreadSectionSlot /> : null;
   const attachedBanners = persistence.status || queuedBanner || sectionBanner ? <>{sectionBanner}{persistence.status}{queuedBanner}</> : null;
   return (
     <PanelThreadContext value={panelThreadId}><div data-thread-main="" ref={bindPersistencePane} style={{ boxSizing: "border-box", containerType: "inline-size", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
@@ -894,7 +868,10 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
           <NewThreadHero />
         </div>
       )}
-      <div ref={attachComposerArea} data-chat-composer-area="" data-chat-composer-drop-target="" style={{ display: "flex", flexDirection: "column", flexShrink: 0, paddingInlineStart: card || openingThread ? "var(--chat-lane-inset-start, 0px)" : 0, paddingInlineEnd: card || openingThread ? "var(--chat-lane-inset-end, 0px)" : 0 }}>
+      <div ref={attachComposerArea} onInputCapture={isNewThread ? start.cancel : undefined} onCompositionStartCapture={isNewThread ? start.cancel : undefined} data-chat-composer-area="" data-chat-composer-drop-target="" style={{ display: "flex", flexDirection: "column", flexShrink: 0, paddingInlineStart: card || openingThread ? "var(--chat-lane-inset-start, 0px)" : 0, paddingInlineEnd: card || openingThread ? "var(--chat-lane-inset-end, 0px)" : 0 }}>
+        {start.notice && <div role="status" data-composer-lane="" className="mb-1.5 wrap-anywhere text-xs text-muted-foreground">
+          {webT(start.notice.waiting ? "thread.remoteWaiting" : "thread.remoteOpening", { name: start.notice.name }, locale)}
+        </div>}
         <StatusBanners items={statusBanners} renderRateLimit={renderRateLimit} onReconnect={reconnectNow} onOpenStorage={openStorageSettings} workspace={card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={threadKey(card.id, card.machine)} threadId={threadKey(card.id, card.machine)} worktreePath={card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${card.status}`} /> : null} />
         {handoffFeedback && handoffFeedback.threadId === viewId && <div data-composer-lane="" style={{ marginBottom: 6 }}>
           <WorktreeHandoffResult result={handoffFeedback.result} onDismiss={dismissHandoffFeedback} />
@@ -987,7 +964,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           // A cloud start takes text. Files that the draft has already stay in sight, so a person can take them out.
           showAttach={!cloudStart} attachments={editing === null && dock.active !== "question" && !(cloudStart && uploads.items.length === 0) ? uploads : null}
-          contextStrip={!card && !openingThread && sideChatOf === undefined ? <NewThreadToolbar supportsAdditionalFolders={supportsAdditionalFolders} trailing={<NewChatOpenTerminal onStart={startForTerminal} />} /> : undefined}
+          contextStrip={isNewThread ? <NewThreadToolbar supportsAdditionalFolders={supportsAdditionalFolders} trailing={<NewChatOpenTerminal onStart={startForTerminal} />} /> : undefined}
           send={dock.primary ?? sendButton} />
       </div>
       {!card && !openingThread && <div aria-hidden="true" style={{ flex: 1, minHeight: 0 }} />}

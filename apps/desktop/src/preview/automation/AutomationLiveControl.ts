@@ -170,6 +170,7 @@ export interface AutomationLiveControlContext {
   readonly getSession: (runtimeTabId: string) => Promise<AutomationCdpSession | null>;
   readonly isDisposed: () => boolean;
   readonly onTouch?: (runtimeTabId: string) => void;
+  readonly reclaim: (runtimeTabId: string, tab: LiveControlAgentTab, state: DesktopPreviewTabState) => void;
   readonly emitState: (runtimeTabId: string, tab: LiveControlAgentTab, state: DesktopPreviewTabState) => void;
   readonly validateNavigationUrl?: (url: string) => Promise<{ readonly normalized: string } | AutomationRefusal>;
   readonly onAfterNavigate?: (runtimeTabId: string) => Promise<void>;
@@ -318,9 +319,7 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
         if (tab.threadKey === ctx.threadKey && tab.remoteHumanTakeover === true) {
           tab.remoteHumanTakeover = false;
           const liveState = ctx.tabs.state(runtimeTabId);
-          if (!tab.closed && liveState !== null && liveState.controller !== "human" && tab.controller === "human") {
-            tab.controller = "agent";
-          }
+          if (!tab.closed && liveState) ctx.reclaim(runtimeTabId, tab, liveState);
           ownedRemoteTabs.push([runtimeTabId, tab]);
         }
       }
@@ -364,10 +363,7 @@ export function createAutomationLiveControl(ctx: AutomationLiveControlContext) {
         const wasRemote = tab.remoteHumanTakeover === true;
         tab.remoteHumanTakeover = false;
         const currentState = ctx.tabs.state(ref.tabId);
-        if (wasRemote && tab.controller === "human" && currentState !== null && currentState.controller !== "human") {
-          tab.controller = "agent";
-          ctx.emitState(ref.tabId, tab, currentState);
-        }
+        if (wasRemote && currentState && ctx.agentTabs.get(ref.tabId) === tab) ctx.reclaim(ref.tabId, tab, currentState);
         return session ? readViewportCssSize(session) : {};
       });
     },

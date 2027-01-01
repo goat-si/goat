@@ -8,6 +8,7 @@ vi.mock("../surfaces.ts", () => ({
 }));
 import { AccountSection } from "./AccountSection.tsx";
 import { AsideDetailsFields } from "./AsideDetailsFields.tsx";
+import { AsideGoatToolsSection } from "./AsideGoatToolsSection.tsx";
 import { ProvidersProvider } from "./context.tsx";
 import type { HostProviderPort } from "./hostProviderPort.ts";
 import { ModelPickerSetup } from "./ModelPickerSetup.tsx";
@@ -292,63 +293,61 @@ describe("Aside setup guidance surfaces", () => {
   });
 });
 
+const reply = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+/** Diagnostics with a token and nothing found, except for what a test names. */
+const report = (found: object = {}, config: object = {}) => reply({
+  diagnostics: {
+    config: {
+      apiUrl: "https://api.aside.com", customApiUrl: false, hasApiToken: true,
+      accountSelectorActive: false, onThisMachine: false, preferredTransport: "remote_control", ...config,
+    },
+    accounts: [], hosts: [], profiles: [], folderGrants: [], remoteHostId: "host-1", grantsAvailable: true, ...found,
+  },
+});
+
+/** A host that answers for Aside. */
+function serveAside(
+  diagnostics: (init?: RequestInit) => Response | Promise<Response>,
+  goatTools: object = { state: null },
+  revoke: (path: string) => void = () => {},
+) {
+  (window as { goat2Host?: { wsUrl: string; token: string } }).goat2Host = { wsUrl: "ws://127.0.0.1:4242/ws", token: "ui-test-tok" };
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.includes("/api/providers/aside/goat-tools")) return reply(goatTools);
+    if (url.includes("/api/providers/aside/diagnostics")) return diagnostics(init);
+    if (!url.includes("/api/providers/aside/folder-grants/revoke") || init?.method !== "POST") return reply({}, 404);
+    const { path } = JSON.parse(String(init.body ?? "{}")) as { path: string };
+    revoke(path);
+    return reply({ hostId: "host-1", path, revoked: true });
+  });
+}
+
 describe("Aside diagnostics & folder grants panel", () => {
   it("loads non-secret diagnostics, discovered selectors, and folder grants on expand, and revokes after confirmation", async () => {
-    (window as { goat2Host?: { wsUrl: string; token: string } }).goat2Host = {
-      wsUrl: "ws://127.0.0.1:4242/ws",
-      token: "ui-test-tok",
-    };
     let grants = [
       { path: "/Users/dev/goat2", grantId: "grant-1", scope: "read-write" },
       { path: "/Users/dev/docs", grantId: "grant-2", scope: "read-only" },
     ];
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.includes("/api/providers/aside/diagnostics")) {
-        return new Response(
-          JSON.stringify({
-            instanceId: "aside-diag",
-            diagnostics: {
-              config: {
-                apiUrl: "https://api.aside.example",
-                customApiUrl: true,
-                hasApiToken: true,
-                account: "u0",
-                accountSelectorActive: false,
-                profile: "prof-a",
-                host: "studio-1",
-                onThisMachine: false,
-                preferredTransport: "remote_control",
-              },
-              accounts: [
-                { selector: "u0", label: "Work", active: true, subscriptionPlan: "Pro", hasSession: true },
-                { selector: "u1", label: "Personal", active: false, subscriptionPlan: "Free", hasSession: false },
-              ],
-              hosts: [
-                { id: "studio-1", label: "Mac Studio", online: true, remoteControlEnabled: true, isDefault: true, isLocal: false },
-                { id: "mini-2", label: "Mac mini", online: false, remoteControlEnabled: true, isDefault: false, isLocal: false },
-              ],
-              profiles: [
-                { profileId: "prof-a", label: "Default", connected: true },
-                { profileId: "prof-b", label: "QA", connected: false },
-              ],
-              folderGrants: grants,
-              remoteHostId: "studio-1",
-              grantsAvailable: true,
-            },
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
-      }
-      if (url.includes("/api/providers/aside/folder-grants/revoke") && init?.method === "POST") {
-        const body = JSON.parse(String(init.body ?? "{}")) as { path?: string };
-        grants = grants.filter((g) => g.path !== body.path);
-        return new Response(JSON.stringify({ hostId: "studio-1", path: body.path, revoked: true }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      return new Response("not found", { status: 404 });
+    const fetchSpy = serveAside(() => report({
+      accounts: [
+        { selector: "u0", label: "Work", active: true, subscriptionPlan: "Pro", hasSession: true },
+        { selector: "u1", label: "Personal", active: false, subscriptionPlan: "Free", hasSession: false },
+      ],
+      hosts: [
+        { id: "studio-1", label: "Mac Studio", online: true, remoteControlEnabled: true, isDefault: true, isLocal: false },
+        { id: "mini-2", label: "Mac mini", online: false, remoteControlEnabled: true, isDefault: false, isLocal: false },
+      ],
+      profiles: [
+        { profileId: "prof-a", label: "Default", connected: true },
+        { profileId: "prof-b", label: "QA", connected: false },
+      ],
+      folderGrants: grants,
+      remoteHostId: "studio-1",
+    }, { apiUrl: "https://api.aside.example", customApiUrl: true, account: "u0", profile: "prof-a", host: "studio-1" }), undefined, (path) => {
+      grants = grants.filter((g) => g.path !== path);
     });
 
     const call = vi.fn().mockResolvedValue(undefined);
@@ -359,7 +358,7 @@ describe("Aside diagnostics & folder grants panel", () => {
 
     // Silent by default: collapsed until opened.
     expect(container.querySelector("[data-aside-diag-api-url]")).toBeNull();
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalledWith(expect.stringContaining("/aside/diagnostics"), expect.anything());
 
     await toggleDiagnostics(container);
 
@@ -428,37 +427,114 @@ describe("Aside diagnostics & folder grants panel", () => {
     expect(container.querySelector('[data-aside-folder-grant="/Users/dev/docs"]')).not.toBeNull();
   });
 
-  it("shows token guidance when Remote Control apiToken is not configured", async () => {
-    (window as { goat2Host?: { wsUrl: string; token: string } }).goat2Host = {
-      wsUrl: "ws://127.0.0.1:4242/ws",
-      token: "ui-test-tok",
-    };
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          instanceId: "aside-cli-only",
-          diagnostics: {
-            config: {
-              apiUrl: "https://api.aside.com",
-              customApiUrl: false,
-              hasApiToken: false,
-              accountSelectorActive: false,
-              onThisMachine: true,
-              preferredTransport: "cli_fallback",
-            },
-            accounts: [],
-            hosts: [],
-            profiles: [],
-            folderGrants: [],
-            grantsAvailable: false,
-          },
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
+  it("shows token guidance without an apiToken, and connects GOAT's tools without showing the key", async () => {
+    const goatTools = { state: "missing", id: "k1", key: "goat_mcp_secret", address: "http://127.0.0.1:4242/mcp", canShow: true, used: true, account: "Team (u0)", keys: [] as object[] };
+    const key = { id: "k1", account: "u0", isOwn: true, createdAt: AT, expiresAt: AT, lastUsedAt: null as string | null };
+    const fetchSpy = serveAside(
+      () => report({ grantsAvailable: false }, { hasApiToken: false, onThisMachine: true, preferredTransport: "cli_fallback" }),
+      goatTools,
     );
+    const clipboard = { text: "", writeText: async (text: string) => void (clipboard.text = text), readText: async () => clipboard.text };
+    vi.stubGlobal("navigator", Object.assign(Object.create(navigator), { clipboard }));
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
 
-    const { container } = mountDiagnostics("aside-cli-only", []);
-
+    const config: string[] = [];
+    const page = (
+      <>
+        <AsideGoatToolsSection instanceId="aside-cli-only" config={config} />
+        {details(vi.fn().mockResolvedValue(undefined), asideEntry({ instanceId: "aside-cli-only", config }))}
+      </>
+    );
+    let { container } = view.mount(page);
+    const tick = async (found: object) => {
+      Object.assign(goatTools, found);
+      await act(async () => vi.advanceTimersByTime(3_000));
+      await act(async () => window.dispatchEvent(new Event("focus")));
+    };
+    await act(async () => {});
+    const section = () => container.querySelector('section[aria-label="GOAT tools in Aside"]');
+    const press = async (label: string) => {
+      const button = [...(section()?.querySelectorAll("button") ?? [])].find((b) => (b.getAttribute("aria-label") ?? b.textContent) === label);
+      await act(async () => button?.click());
+    };
+    const all = (label: string) => [...container.querySelectorAll("button")].filter((button) => button.textContent === label);
+    const revoke = async () => (confirmDialogMock.mockResolvedValueOnce(true), act(async () => all("Revoke")[0]?.click()));
+    expect(section()?.textContent).toContain("Aside has no entry for this GOAT");
+    await press("Connect GOAT tools");
+    const lines = [...(section()?.querySelectorAll("code") ?? [])].map((line) => line.textContent);
+    expect(lines).toEqual(["goat", goatTools.address, "Authorization=Bearer ••••••••"]);
+    expect(container.textContent).not.toContain(goatTools.key);
+    await press("Copy: HTTP headers");
+    expect(clipboard.text).toBe("Authorization=Bearer goat_mcp_secret");
+    // The form stays when a look does not learn the name of the account, or not even which one it is.
+    for (const account of ["u0", null]) {
+      await tick({ account, keys: [{ ...key, isOwn: account !== null }] });
+      expect([clipboard.text, section()?.textContent]).toEqual([expect.stringMatching(/secret$/), expect.stringContaining("account Team (u0).")]);
+    }
+    // Who leaves the page and comes back is told of the key before a new one is offered.
+    view.cleanup();
+    Object.assign(goatTools, { account: "Team (u0)", keys: [key] });
+    ({ container } = view.mount(page));
+    await act(async () => {});
+    expect(section()?.textContent).toMatch(/A key is waiting for Aside to use it\. It ends at .*Make a new key$/);
+    await press("Make a new key");
+    // The form closes once Aside used the key, also when no entry is found.
+    await tick({ state: "key_used", keys: [{ ...key, lastUsedAt: AT }] });
+    expect([clipboard.text, section()?.querySelector("code"), section()?.textContent]).toEqual(["", null, expect.stringContaining("may be in another Aside account")]);
+    goatTools.state = "missing";
+    await revoke();
+    await press("Connect GOAT tools");
+    // A key for another account has no place here.
+    await tick({ keys: [{ ...key, isOwn: false }] });
+    expect(section()?.querySelector("code")).toBeNull();
+    await press("Connect GOAT tools");
+    goatTools.state = "key_used";
+    await press("Cancel");
+    expect(section()?.textContent).toContain("Aside already uses this key");
+    expect(section()?.querySelector("code")).toBeNull();
+    // It does not say that there is no entry, and offers a new connection only once the key is gone.
+    expect(section()?.textContent).toContain("Aside has used this account's key for this GOAT.");
+    expect(section()?.textContent).not.toMatch(/no entry|Connect GOAT tools/);
+    goatTools.state = "missing";
+    await revoke();
+    expect(section()?.textContent).not.toContain("so it stays");
+    await press("Connect GOAT tools");
+    // An entry Aside has already only gets the new key.
+    await tick({ state: "key_ends_soon", keys: [key] });
+    expect([section()?.textContent, section()?.querySelectorAll("code").length]).toEqual([expect.stringContaining("Put the line below in place of the old one"), 1]);
+    // Revoked in Details, the key is gone from the form and the clipboard.
+    await press("Copy: HTTP headers");
+    await revoke();
+    expect([clipboard.text, section()?.querySelector("code")]).toEqual(["", null]);
+    await press("Make a new key");
+    // The entry is listed with the old key still, so that alone is no sign that it has the new one.
+    await tick({ state: "connected", keys: [key] });
+    await tick({ state: null, address: null });
+    expect(section()?.textContent).toContain("Put the line below in place of the old one");
+    // A look that takes longer than the time between two is not thrown away.
+    Object.assign(goatTools, { state: "connected", keys: [{ ...key, lastUsedAt: AT }] });
+    const slow = Promise.withResolvers<void>();
+    const [before, answer] = [fetchSpy.mock.calls.length, fetchSpy.getMockImplementation()!];
+    fetchSpy.mockImplementation(async () => slow.promise.then(() => reply(goatTools)));
+    for (let passed = 0; passed < 4; passed++) await act(async () => vi.advanceTimersByTime(3_000));
+    expect(fetchSpy.mock.calls.length).toBe(before + 1);
+    await act(async () => (fetchSpy.mockImplementation(answer), slow.resolve()));
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(section()?.textContent).toContain("Connected. The tools are there from your next message.");
+    expect(clipboard.text).toBe("");
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    goatTools.keys = [];
+    await revoke();
+    expect(fetchSpy).toHaveBeenCalledWith(expect.stringMatching(/goat-tools\/key\?.*id=k1&evenUsed=true$/), expect.objectContaining({ method: "DELETE" }));
+    // A listed entry may have a key made by hand, so Details only offers a new one.
+    expect([section(), all("Make a new key").length]).toEqual([null, 1]);
+    fetchSpy.mockResolvedValueOnce(reply({}, 500));
+    await act(async () => all("Make a new key")[0]?.click());
+    expect(container.textContent).toContain("GOAT could not make a key.");
+    await act(async () => all("Make a new key")[0]?.click());
+    await vi.waitFor(() => expect(document.activeElement).toBe(section()?.parentElement));
+    await press("Cancel");
     await toggleDiagnostics(container);
     expect(container.textContent).toContain("Local CLI");
     expect(container.textContent).toContain(
@@ -467,47 +543,20 @@ describe("Aside diagnostics & folder grants panel", () => {
   });
 
   it("recovers cleanly when closed mid-load and reopened with an AbortSignal-honoring fetch", async () => {
-    (window as { goat2Host?: { wsUrl: string; token: string } }).goat2Host = {
-      wsUrl: "ws://127.0.0.1:4242/ws",
-      token: "ui-test-tok",
-    };
     let attempts = 0;
-    vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+    serveAside((init) => {
       attempts += 1;
       if (attempts === 1) {
         return new Promise<Response>((_resolve, reject) => {
-          init?.signal?.addEventListener("abort", () => {
-            reject(new DOMException("Aborted", "AbortError"));
-          });
+          init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
         });
       }
-      return Promise.resolve(
-        new Response(
-          JSON.stringify({
-            instanceId: "aside-abort",
-            diagnostics: {
-              config: {
-                apiUrl: "https://api.aside.com",
-                customApiUrl: false,
-                hasApiToken: true,
-                accountSelectorActive: false,
-                onThisMachine: true,
-                preferredTransport: "remote_control",
-              },
-              accounts: [],
-              hosts: [],
-              profiles: [],
-              folderGrants: [{ path: "/Users/dev/recovered" }],
-              folderGrantsOmitted: 2,
-              remoteHostId: "host-1",
-              grantsAvailable: true,
-              discoveryErrors: [{ scope: "profiles", kind: "signed_out", message: "Aside CLI is signed out." }],
-            },
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      );
-    });
+      return report({
+        folderGrants: [{ path: "/Users/dev/recovered" }],
+        folderGrantsOmitted: 2,
+        discoveryErrors: [{ scope: "profiles", kind: "signed_out", message: "Aside CLI is signed out." }],
+      }, { onThisMachine: true });
+    }, { state: "connected" });
 
     const { container } = mountDiagnostics("aside-abort");
 
@@ -516,57 +565,19 @@ describe("Aside diagnostics & folder grants panel", () => {
     await toggleDiagnostics(container);
     await toggleDiagnostics(container);
     expect(attempts).toBe(2);
+    expect(rowByLabel(container, "GOAT tools in Aside").textContent).toContain("GOAT's tools are listed");
     expect(container.querySelector('[data-aside-folder-grant="/Users/dev/recovered"]')).not.toBeNull();
     expect(container.querySelector("[data-aside-folder-grants-omitted]")?.textContent).toContain("2");
     expect(container.querySelector("[data-aside-discovery-errors]")?.textContent).toContain("profiles");
   });
 
   it("clears revoking state and removes grant even if post-revoke refresh fails with 504", async () => {
-    (window as { goat2Host?: { wsUrl: string; token: string } }).goat2Host = {
-      wsUrl: "ws://127.0.0.1:4242/ws",
-      token: "ui-test-tok",
-    };
     let diagCalls = 0;
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.includes("/api/providers/aside/diagnostics")) {
-        diagCalls += 1;
-        if (diagCalls === 1) {
-          return new Response(
-            JSON.stringify({
-              instanceId: "aside-504",
-              diagnostics: {
-                config: {
-                  apiUrl: "https://api.aside.com",
-                  customApiUrl: false,
-                  hasApiToken: true,
-                  accountSelectorActive: false,
-                  onThisMachine: false,
-                  preferredTransport: "remote_control",
-                },
-                accounts: [],
-                hosts: [],
-                profiles: [],
-                folderGrants: [{ path: "/Users/dev/a" }, { path: "/Users/dev/b" }],
-                remoteHostId: "host-1",
-                grantsAvailable: true,
-              },
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } },
-          );
-        }
-        return new Response(JSON.stringify({ error: { message: "Gateway timeout" } }), {
-          status: 504,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      if (url.includes("/api/providers/aside/folder-grants/revoke") && init?.method === "POST") {
-        return new Response(JSON.stringify({ hostId: "host-1", path: "/Users/dev/a", revoked: true }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      return new Response("not found", { status: 404 });
+    serveAside(() => {
+      diagCalls += 1;
+      return diagCalls === 1
+        ? report({ folderGrants: [{ path: "/Users/dev/a" }, { path: "/Users/dev/b" }] })
+        : reply({ error: { message: "Gateway timeout" } }, 504);
     });
 
     const { container } = mountDiagnostics("aside-504");
@@ -590,35 +601,7 @@ describe("Aside diagnostics & folder grants panel", () => {
   });
 
   it("shows omitted grants notice instead of 'No granted folders.' when all grants were omitted", async () => {
-    (window as { goat2Host?: { wsUrl: string; token: string } }).goat2Host = {
-      wsUrl: "ws://127.0.0.1:4242/ws",
-      token: "ui-test-tok",
-    };
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          instanceId: "aside-omitted-only",
-          diagnostics: {
-            config: {
-              apiUrl: "https://api.aside.com",
-              customApiUrl: false,
-              hasApiToken: true,
-              accountSelectorActive: false,
-              onThisMachine: false,
-              preferredTransport: "remote_control",
-            },
-            accounts: [],
-            hosts: [],
-            profiles: [],
-            folderGrants: [],
-            folderGrantsOmitted: 3,
-            remoteHostId: "host-1",
-            grantsAvailable: true,
-          },
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
-    );
+    serveAside(() => report({ folderGrantsOmitted: 3 }));
 
     const { container } = mountDiagnostics("aside-omitted-only");
 

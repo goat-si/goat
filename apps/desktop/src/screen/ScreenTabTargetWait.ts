@@ -49,7 +49,7 @@ export async function resolveObservedElementForChecked(
 ): Promise<{ readonly element: ObservedElement | null } | ScreenTabOutcome> {
   const attempt = async (): Promise<{ readonly element: ObservedElement | null } | ScreenTabOutcome> => {
     if (now() >= deadline) return refused("expired");
-    const obs = await port.observe(tabRef);
+    const obs = await port.observe(tabRef, { internal: true });
     if (isRefusal(obs)) return refused(obs.reason);
     if (target.kind !== "selector") return { element: findElementForTarget(port, tabRef, obs, target, null) };
     const queried = await resolveSelector(port, tabRef, target.selector, obs);

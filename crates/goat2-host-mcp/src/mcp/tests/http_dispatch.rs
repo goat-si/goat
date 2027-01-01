@@ -6,6 +6,8 @@ async fn lower_tier_json_keeps_fields_across_tag_fragments() {
     let body = goat2_contracts::untrusted::untrusted_tool_json_text(text);
     let value: Value = serde_json::from_str(body).expect("neutralized result must remain JSON");
     assert_eq!(value["value"]["a"], "<system");
+    assert_eq!(value["value"]["contents"], "[goatTurn]");
+    assert!(value["value"]["note"].is_string(), "{value}");
     assert_eq!(value["value"]["b"], ">payload");
     assert!(
         value["value"]["nested"]

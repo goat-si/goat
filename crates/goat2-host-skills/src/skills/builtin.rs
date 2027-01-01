@@ -361,7 +361,7 @@ pub const CUA_PLAYBOOK_FILES: &[(&str, &str)] = &[
 
 /// Shared routing and batching rules for all four surfaces.
 pub const SCREEN_CODE_SKILL_CORE: &str = "<screen_code>\n\
-shell/API (data, plumbing) > `screen.tab()` (web) > `screen.app()` (desktop) > `screen.phone()` (iOS/Android); never `screen.app()` on web. Phones, simulators, emulators: UI via `screen.phone()`; `adb`/`simctl` input only as a reported fallback. Run `goat_screen_run` cells; batch decided steps, observe at end.\n\
+shell/API (data, plumbing) > `screen.tab()` (web) > `screen.app()` (desktop) > `screen.phone()` (iOS/Android); on web `screen.tab()` first. Phones, simulators, emulators: UI via `screen.phone()`; `adb`/`simctl` input only as a reported fallback. Run `goat_screen_run` cells; batch decided steps, observe at end.\n\
 </screen_code>";
 
 /// Omit this sentence when the resident phone core already supplies the rule.

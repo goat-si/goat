@@ -13,6 +13,7 @@ import type {
 import { buildProactiveActionFrame, computeProactiveSnoozeUntilMs, DEFAULT_PROACTIVE_BOT_SETTINGS, newId } from "@goat2/client";
 import type { HostClient } from "../host/client.ts";
 import { toastManager } from "../components/ui/toast.tsx";
+import { confirmSuccess } from "../popup/successFeedback";
 import { useClient, useHostContext, useHostSelector } from "../host/HostProvider.tsx";
 import type { TimestampFormat } from "@goat2/contracts/settings";
 import { useWebT, webT, type WebLocale } from "../i18n/index.ts";
@@ -273,14 +274,14 @@ export function useProactiveControls() {
     return res;
   };
 
-  const pause4h = async () => {
+  const pause4h = async (status?: HTMLElement | null) => {
     const until = computeProactiveSnoozeUntilMs(now().getTime(), "4h");
     const res = await save((latest) => ({ ...latest, paused: false, pausedUntilMs: until }));
     if (res.ok) {
-      toastManager.add({
-        type: "success",
-        title: webT("botHome.proactive.pausedToast", { time: formatProactiveTimestamp(until) }),
-      });
+      confirmSuccess(
+        webT("botHome.proactive.pausedToast", { time: formatProactiveTimestamp(until) }),
+        status ? () => status.querySelector(`[data-proactive-inspector-status="${until}"]`) : undefined,
+      );
     }
   };
 

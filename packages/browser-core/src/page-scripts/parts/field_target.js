@@ -56,6 +56,7 @@
       if (!ours) return;
       // A frame without the focus still has an active element of its own, so the document has to be the same one.
       if (event.target && event.target.ownerDocument === el.ownerDocument && isRight()) { pin.letGo(); return; }
+      pin.stopped = true;
       event.preventDefault();
       event.stopImmediatePropagation();
     };

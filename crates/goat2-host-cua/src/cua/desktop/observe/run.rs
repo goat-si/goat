@@ -11,7 +11,8 @@ use diff::{
     full_read_reason,
 };
 use screenshot::record_screenshot;
-use windows::{other_windows, window_title_of};
+use windows::other_windows;
+pub(crate) use windows::window_title_of;
 
 /// v1 runDesktopObserve.
 pub async fn run_observe(
@@ -91,8 +92,8 @@ pub async fn run_observe(
     };
     // The driver's diff compares its own text, which does not say whether a toggle is on or which tab is
     // selected: it reports no change after a click on one. Such a window is read whole and compared here.
-    // So is a browser window, because its input rules can judge only a whole read.
-    let compared_here = super::super::browser_surface::is_browser(bound)
+    // So is a browser window: a quiet answer carries no fresh title, and the private window check reads the title.
+    let compared_here = super::super::browser_identity::is_browser(bound)
         || bound
             .rows
             .iter()

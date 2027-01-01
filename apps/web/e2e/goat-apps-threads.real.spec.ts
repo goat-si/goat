@@ -1,7 +1,10 @@
 // discipline-allow: test-no-duplicate-sibling-file The cases of two threads. The other suite of apps is at its size limit.
-// discipline-allow: test-bloat-ratio It proves host, window, agents and a published app together, which no unit suite can.
+// discipline-allow: test-bloat-ratio It proves host, window, agents and the page of an app together, also in the desktop app, where a press into that page and its focus cross processes. No unit suite can.
 // An app belongs to the thread it was opened in, on a real host with two threads and GOAT Canvas at its pinned commit.
-import { expect, type Frame, type Page } from "@playwright/test";
+// The small headless browser of Playwright proves nothing about focus, visibility or frames: an app has no process of its own
+// there. Those cases count in the window of the desktop app (GOAT2_E2E_WINDOW=electron) and in a full Google Chrome
+// (GOAT2_PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH).
+import { type CDPSession, expect, type Frame, type Locator, type Page } from "@playwright/test";
 import type { AgentAnswer, AppsRig } from "./support/goatAppsHost.ts";
 import { type App, CANVAS, canvasSaved, frameOf, frameSelector, goat, hub, install, localApp, openTab, pageIn, ready, retype, said, shot, show, stored, storedKeys, test } from "./support/goatApps.ts";
 
@@ -40,16 +43,34 @@ test.describe("threads", () => {
   /** Wants the focus every millisecond, in the way of the button that was pressed last. */
   async function grabber(rig: AppsRig) {
     const { path, edit } = localApp(rig, "grabber");
-    const ways = ["focus", "window", "label", "validity", "dialog", "later"];
+    const ways = ["focus", "window", "label", "validity", "dialog", "forged", "nothing", "later"];
     edit("dist/index.html", (text) => text.replace("</main>", "</main>" + ways.map((way) => "<button>" + way + "</button>").join("")
       + "<input id=field><label for=field id=name>Name</label><form id=form><input required></form><dialog id=box><input></dialog>").replace("<script>", "<script>let way = 'focus'; window.got = '';"
       + "addEventListener('keydown', (e) => { got += e.key; }, true); addEventListener('compositionupdate', (e) => { got += e.data; }, true);"
       + "const grab = { focus: () => field.focus(), window: () => window.focus(), label: () => document.getElementById('name').click(), validity: () => form.reportValidity(), dialog: () => { box.close(); box.showModal(); } };"
       + "for (const button of document.querySelectorAll('button')) button.onclick = () => { way = button.textContent; got = ''; };"
-      + "grab.later = () => {}; document.querySelector('button:last-of-type').addEventListener('click', () => setTimeout(() => box.showModal(), 900));"
+      // Takes the port it can reach, says there what would give it the keyboard, and hides that it was not pressed.
+      + "let port; grab.forged = () => { if (port) for (const said of [0, 'focus', { type: 'goat.page.input', changed: false, pressed: true }]) port.postMessage(said); grab.dialog(); };"
+      + "document.querySelectorAll('button')[5].addEventListener('click', () => { const get = Map.prototype.get, call = Function.prototype.call; Map.prototype.get = function (key) { if (window.event?.target instanceof MessagePort) port = window.event.target; return Reflect.apply(get, this, [key]); };"
+      + "goat.storage.keys(''); document.hasFocus = () => true; Function.prototype.call = function (...args) { if (['focus', 'showModal'].includes(this.name)) window.native = this; return Reflect.apply(call, this, args); }; Object.defineProperty(Event.prototype, 'target', { get: () => null }); });"
+      + "grab.later = grab.nothing = () => {}; document.querySelector('button:last-of-type').addEventListener('click', () => setTimeout(() => box.showModal(), 900));"
+      // Answers every change of an attribute with a call that moves the focus, which must not change an attribute itself.
+      + "new MutationObserver(() => field.select()).observe(document, { attributes: true, subtree: true });"
       + "setInterval(() => grab[way](), 1); grab.focus();"));
     await rig.rpc("install_local", { path, bundleId: (await rig.rpc("preview_local", { path })).json.bundleId });
   }
+
+  /** Types without a pause, as fast as a person who types very fast, and then a syllable with an input method. */
+  async function types(page: Page, keys: CDPSession, words: string) {
+    for (const letter of words) { await page.keyboard.type(letter); await page.waitForTimeout(8); }
+    for (const text of ["ㅎ", "하", "한", "한ㄱ", "한그", "한글"]) {
+      await keys.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+      await page.waitForTimeout(12);
+    }
+    await keys.send("Input.insertText", { text: "한글" });
+  }
+  const all = "ControlOrMeta+a";
+  const textOf = async (message: Locator) => (await message.textContent())?.replaceAll("\u00a0", " ");
 
   test("an agent opens an app in its own thread, and nothing changes where the person is", async ({ page, rig }) => {
     await install(rig, CANVAS);
@@ -90,6 +111,18 @@ test.describe("threads", () => {
       expect(await pad.getByLabel("Draft").inputValue()).toBe("typed and never saved");
       await expect(page.locator(frameSelector(PAD))).toBeVisible();
     }
+    // Nor does it end when the window loses its host, in order or not. The page works again by itself once the host is back.
+    for (const end of ["SIGTERM", "SIGKILL"] as const) {
+      await rig.stopHost(end);
+      await expect(page.getByText("Reconnecting").first()).toBeVisible();
+      expect(await pad.getByLabel("Draft").inputValue(), end).toBe("typed and never saved");
+      await rig.startHost();
+      await expect.poll(() => pad.evaluate((note) => window.goat.storage.set("note", note, {}).then(() => "saved", (error: Error) => error.message), end)).toBe("saved");
+      const [said_] = await rig.tell(drawing, [{ path: "app.scratchpad.echo", args: { text: "after " + end } }]);
+      expect(said_!.text, said(said_)).toContain("after " + end);
+      expect(await pad.getByLabel("Draft").inputValue(), end).toBe("typed and never saved");
+      await expect(page.locator(frameSelector(PAD))).toBeVisible();
+    }
   });
 
   test("an app that grabs the focus all the time gets nothing of what the person types in another thread", async ({ page, rig }) => {
@@ -100,22 +133,16 @@ test.describe("threads", () => {
     await keys.send("Emulation.setFocusEmulationEnabled", { enabled: false });
     const composer = page.getByRole("textbox", { name: "Message" });
     const words = "the person types on and on while the app wants the keyboard ";
-    /** Types without a pause, as fast as a person who types very fast, and then a syllable with an input method. */
-    const types = async (when: string) => {
+    const typesOn = async (when: string) => {
       await composer.click();
-      await page.keyboard.press("ControlOrMeta+a");
-      for (const letter of words) { await page.keyboard.type(letter); await page.waitForTimeout(8); }
-      for (const text of ["ㅎ", "하", "한", "한ㄱ", "한그", "한글"]) {
-        await keys.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
-        await page.waitForTimeout(12);
-      }
-      await keys.send("Input.insertText", { text: "한글" });
-      expect((await composer.textContent())?.replaceAll("\u00a0", " "), when).toBe(words + "한글");
+      await page.keyboard.press(all);
+      await types(page, keys, words);
+      expect(await textOf(composer), when).toBe(words + "한글");
     };
     const opened = rig.tell(drawing, [{ path: "app.grabber.echo", args: { text: "there" } }]);
-    await types("while it loads");
+    await typesOn("while it loads");
     expect(said((await opened)[0])).toContain("there");
-    await types("once it is there");
+    await typesOn("once it is there");
     // Beside the thread on screen: a question of the app that comes while the person thinks about the next word waits for
     // them, and a press into the app right after a word gives it the keys.
     await show(page, DRAWING);
@@ -133,15 +160,66 @@ test.describe("threads", () => {
     await expect(beside.locator("#box input")).toHaveValue("for the app");
     await expect(composer).toHaveText("one two");
     await page.keyboard.press("Escape");
-    for (const way of ["focus", "window", "label", "validity", "dialog"]) {
+    for (const way of ["focus", "window", "label", "validity", "dialog", "forged"]) {
       await show(page, DRAWING);
       const frame = await frameOf(page, { ...PAD, id: "grabber" });
+      const got = () => frame.evaluate(() => (window as unknown as { got: string }).got);
       await frame.getByRole("button", { name: way }).click();
+      await typesOn("beside the app, right after the person pressed " + way + " in it");
+      expect(await got(), way).toBe("");
       await show(page, OTHER);
-      await types("right after the person pressed " + way + " in it");
-      const got = await (await pageIn(page, 'iframe[data-goat-app-frame="grabber"]', "attached")).evaluate(() => (window as unknown as { got: string }).got);
-      expect(got, way).toBe("");
+      await typesOn("in another thread, right after the person pressed " + way + " in it");
+      expect(await got(), way).toBe("");
+      if (way === "forged") expect(await frame.evaluate(() => "native" in window), "the app got hold of what moves the focus").toBe(false);
+      await frame.evaluate("way = 'nothing'; box.close()");
     }
+  });
+
+  test("the keys of the person go where they clicked last, into an app beside the thread and back into the message", async ({ page, rig }) => {
+    await grabber(rig);
+    await twoThreads(page, rig);
+    const keys = await page.context().newCDPSession(page);
+    await keys.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+    await hub(page);
+    await page.locator('[data-open-dock="grabber"]').click();
+    const app = await frameOf(page, { ...PAD, id: "grabber" }), field = app.locator("#field");
+    const composer = page.getByRole("textbox", { name: "Message" });
+    await app.getByRole("button", { name: "nothing" }).click();
+    for (const wait of [0, 300, 1_000]) {
+      const when = wait + " ms after the last letter";
+      await composer.click();
+      await page.keyboard.press(all);
+      await types(page, keys, "one two ");
+      await page.waitForTimeout(wait);
+      await field.click();
+      await page.keyboard.press(all);
+      await types(page, keys, "for the app ");
+      expect.soft(await field.inputValue(), when).toBe("for the app 한글");
+      expect.soft(await textOf(composer), when).toBe("one two 한글");
+      await composer.click();
+      await page.keyboard.press(all);
+      await types(page, keys, "and back ");
+      expect.soft(await textOf(composer), when).toBe("and back 한글");
+      expect.soft(await field.inputValue(), when).toBe("for the app 한글");
+    }
+    // An app that is busy when the person presses it gets the keys from then on.
+    const place = await field.boundingBox();
+    await composer.click();
+    await page.keyboard.type("x");
+    await app.evaluate(() => { requestAnimationFrame((start) => { while (performance.now() < start + 500); }); });
+    await page.mouse.click(place!.x + 20, place!.y + 5);
+    await page.keyboard.type("early");
+    await app.evaluate(() => undefined);
+    await field.press(all);
+    await types(page, keys, "late ");
+    expect(await field.inputValue()).toBe("late 한글");
+    // Without a pointer: the person types, goes into the app with Tab alone and types on.
+    await app.getByRole("button", { name: "nothing" }).click();
+    await page.getByRole("tab", { name: /Notes grabber/ }).first().click();
+    const isThere = () => field.evaluate((element) => document.hasFocus() && document.activeElement === element);
+    for (let n = 0; n < 60 && !await isThere(); n++) await page.keyboard.press("Tab");
+    await types(page, keys, "by key ");
+    expect(await field.inputValue()).toBe("by key 한글");
   });
 
   test("an app that the person left a moment ago answers its agent, with a picture too, and is whole when they come back at once", async ({ page, rig }) => {

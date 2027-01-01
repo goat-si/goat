@@ -70,7 +70,9 @@ export function findProjectedMatches(
     const { item } = entry;
     if (item.type === "user_message" && foldedAnswers.has(item.messageId)) return [];
     const segments = item.type === "proposed_plan" ? searchablePlanSegments(item.markdown, cwd)
-      : item.type === "user_message" || item.type === "assistant_message" ? searchableMessageSegments({ role: item.type === "user_message" ? "user" : "assistant", text: item.text, streaming: item.type === "assistant_message" && item.streaming, context: item.type === "user_message" ? item.context : undefined }, cwd, skills) ?? [] : [];
+      : item.type === "user_message" ? searchableMessageSegments({ ...item, role: "user", id: item.messageId, streaming: false }, cwd, skills) ?? []
+      : item.type === "assistant_message" ? searchableMessageSegments({ role: "assistant", text: item.text, streaming: item.streaming }, cwd, skills) ?? []
+      : [];
     const count = segments.reduce((n, text) => n + countThreadSearchOccurrences(text, query), 0);
     const entryId = entryIdOf(entry);
     return Array.from({ length: count }, (_, occurrence) => ({ entryId, runId: item.runId, occurrence }));

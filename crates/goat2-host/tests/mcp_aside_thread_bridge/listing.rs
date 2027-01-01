@@ -6,7 +6,7 @@ use goat2_host::auth::ClientTokenMode;
 use goat2_host::device::DeviceConfigureInput;
 use serde_json::{Value, json};
 
-use super::rig::{Rig, report};
+use super::rig::Rig;
 
 const ALL: [&str; 4] = ["goat_describe", "goat_call", "goat_screen_run", "goat_run"];
 const OUTSIDE: [&str; 2] = ["goat_describe", "goat_call"];
@@ -25,9 +25,7 @@ fn with_argument(tools: &[Value]) -> usize {
 
 #[tokio::test]
 async fn asides_tool_list_does_not_depend_on_a_running_turn() {
-    let rig = Rig::new().await;
-    let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
-    rig.share(Some("true")).await;
+    let (rig, token) = Rig::shared().await;
     let session = rig.connect(&token, "aside-browser").await.expect("an id");
     let idle = rig.tools(&token, Some(&session)).await;
     assert_eq!(names(&idle), ALL);
@@ -39,6 +37,10 @@ async fn asides_tool_list_does_not_depend_on_a_running_turn() {
         assert!(required.is_none_or(|names| !names.contains(&json!("goatTurn"))));
     }
     let one = rig.start("aside", "one").await;
+    // The thread and Settings look for the same address in Aside.
+    let looked_for = Some(rig.url.clone());
+    assert_eq!(rig.aside.host_mcp_url(&one), looked_for);
+    assert_eq!(goat2_host::api::WsHost::mcp_url(&rig.host), looked_for);
     assert_eq!(rig.tools(&token, Some(&session)).await, idle, "one runs");
     let _two = rig.start("aside", "two").await;
     assert_eq!(rig.tools(&token, Some(&session)).await, idle, "two run");
@@ -79,9 +81,7 @@ async fn only_aside_with_a_full_token_and_the_setting_gets_the_longer_list() {
 
 #[tokio::test]
 async fn cells_that_are_off_are_not_listed() {
-    let rig = Rig::new().await;
-    let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
-    rig.share(Some("true")).await;
+    let (rig, token) = Rig::shared().await;
     let session = rig.connect(&token, "aside-browser").await.expect("an id");
     rig.set_account("aside", "codeMode", Some("off")).await;
     let off = rig.tools(&token, Some(&session)).await;
@@ -106,9 +106,7 @@ async fn cells_that_are_off_are_not_listed() {
 /// Aside goes on with the list it saved before the update until the person refreshes it.
 #[tokio::test]
 async fn a_list_without_the_argument_leaves_aside_an_outside_client() {
-    let rig = Rig::new().await;
-    let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
-    rig.share(Some("true")).await;
+    let (rig, token) = Rig::shared().await;
     let mut workers = BTreeMap::new();
     for key in ["old-1", "old-2", "old-3"] {
         workers.insert(key, rig.worker(key).await);
@@ -122,15 +120,7 @@ async fn a_list_without_the_argument_leaves_aside_an_outside_client() {
     }
     // The same connection, once the list has the argument.
     let worker = &workers["old-2"];
-    let ok = rig
-        .call_in(
-            &token,
-            &rig.goat_turn(worker),
-            "thread.report_result",
-            report("new"),
-        )
-        .await;
-    assert_eq!(ok["status"], "ok", "{ok}");
+    rig.reports(&token, &rig.goat_turn(worker), "new").await;
     assert_eq!(rig.reported(worker).as_deref(), Some("new"));
 }
 
@@ -140,9 +130,7 @@ async fn a_list_without_the_argument_leaves_aside_an_outside_client() {
 #[tokio::test]
 #[ignore = "needs an installed Aside on macOS and node"]
 async fn the_client_of_the_installed_aside_sends_the_id_back() {
-    let rig = Rig::new().await;
-    let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
-    rig.share(Some("true")).await;
+    let (rig, token) = Rig::shared().await;
     let workers = [rig.worker("one").await, rig.worker("two").await];
     // The third conversation is one the person has outside GOAT.
     let turns = json!([rig.goat_turn(&workers[0]), rig.goat_turn(&workers[1]), null]);

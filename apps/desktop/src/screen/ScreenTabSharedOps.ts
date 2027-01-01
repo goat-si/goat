@@ -60,7 +60,7 @@ const LOST: ScreenTabOutcome = { kind: "unknown", reason: "lost_channel" };
 
 /** The inputs of one leased write. */
 interface LeasedInput {
-  readonly click: (target: ScreenTabTarget, node: FieldNode) => Promise<ScreenTabOutcome>;
+  readonly click: (target: ScreenTabTarget, node?: FieldNode) => Promise<ScreenTabOutcome>;
   readonly send: (method: string, params: Record<string, unknown>, requestId: string) => Promise<{ readonly receipt: AutomationReceipt } | ScreenTabOutcome>;
 }
 

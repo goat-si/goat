@@ -742,6 +742,12 @@ fn upload_refusal(error: UploadError) -> SurfaceResult {
             "the attachment is larger than it was offered as",
             false,
         ),
+        UploadError::TurnId => err(
+            ErrorCode::PermissionDenied,
+            "attachment_holds_goat_turn",
+            error.to_string(),
+            false,
+        ),
         UploadError::Conflict => err(
             ErrorCode::FailedPrecondition,
             "conflict",

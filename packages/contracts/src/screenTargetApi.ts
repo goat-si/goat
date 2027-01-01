@@ -118,7 +118,7 @@ const SCREEN_TAB = `  tab(q: string | { tabId?: string; url?: string; mentionId?
   openTab(q: { url: string; engine?: "builtin" | "chrome" | "aside" | "ego"; profile?: string; profileId?: string; incognito?: boolean }): Promise<Tab>; // http(s) only; serve local files over http://127.0.0.1; engine: "chrome" strictly pins to the connected Chrome MV3 extension (no silent fallback to builtin)
   listTabs(q?: { engine?: "builtin" | "chrome" | "aside" | "ego"; profile?: string }): Promise<{ tabs: object[] }>;
   claimTab(q: { engine?: "builtin" | "chrome"; tabId: string | number; profile?: string; expectedOrigin?: string; expectedUrl?: string }): Promise<Tab>; // binds a non-incognito tab the person opened in-place; fails closed with stale_tab_mention on origin/URL drift`;
-const SCREEN_APP = `  // Native apps and browser dialogs only; web pages in any browser go through tab()/openTab(), never app().
+const SCREEN_APP = `  // Native apps, installed web apps and browser windows; for web pages try tab()/openTab() first.
   // app() without window_id: a running app with one window on screen binds it, never opening another; several
   // windows or processes are ambiguous; for a minimized or hidden window, pass the window_id screen.discover() lists with its title instead of opening a new one.
   // A closed app is launched in the background and its first window bound in the same call; a running

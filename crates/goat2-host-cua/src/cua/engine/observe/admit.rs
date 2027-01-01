@@ -1,5 +1,6 @@
 //! What stands between the driver's picture and the agent: the verdict, the redaction and the last stop check.
 
+use super::privacy::judged_title;
 use super::settings_overlay::CaptureStopMark;
 use super::*;
 use crate::cua::desktop::frames::bounds_of;
@@ -133,6 +134,7 @@ impl CuaAppEngine {
     ) -> Result<AppReply, AppError> {
         let ctx = read.ctx;
         let title = observed_title(&outcome);
+        let judged_title = judged_title(pending.inner, read, title.as_deref());
         let mut value = outcome.value;
         let (active_window_id, basis) =
             self.note_read_window(pending.inner, read, title.as_deref());
@@ -167,7 +169,7 @@ impl CuaAppEngine {
         let bundle_id = read.bundle_id.as_deref();
         let window_masked = read.mask_policy.should_mask_window(read.pid, bundle_id);
         let private_title = read.mask_policy.private_mode_enabled
-            && title.as_deref().is_some_and(|title| {
+            && judged_title.as_deref().is_some_and(|title| {
                 crate::cua::private_mode::is_private_browsing_title(title, bundle_id)
             });
         let secure_owner_matches = !watch_saw_secure
@@ -185,7 +187,7 @@ impl CuaAppEngine {
             &read.mask_policy,
             read.pid,
             bundle_id,
-            title.as_deref(),
+            judged_title.as_deref(),
             saw_secure,
         )) {
             pending.refuse(reason);

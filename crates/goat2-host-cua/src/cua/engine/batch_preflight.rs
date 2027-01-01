@@ -1,4 +1,4 @@
-//! Atomic batch preflight for desktop input and browser-surface group checks.
+//! Atomic batch preflight for desktop input.
 
 use super::*;
 
@@ -56,7 +56,7 @@ impl CuaAppEngine {
         }
 
         let strict_guards = self.strict_input_guards();
-        // Sync window policies before atomically checking all browser steps.
+        // Sync window policies before atomically checking all steps.
         let mut stripped_batch_args: Vec<(usize, &'static str, Map<String, Value>)> =
             Vec::with_capacity(calls.len());
         let empty_map = Map::new();
@@ -81,46 +81,6 @@ impl CuaAppEngine {
             args_map.remove("batch");
             args_map.remove("targetRef");
             stripped_batch_args.push((idx, tool_name, args_map));
-        }
-        {
-            type BatchMemberRef<'a> = (
-                usize,
-                Option<&'a BoundWindow>,
-                &'a str,
-                &'a Map<String, Value>,
-            );
-            let batch_members: Vec<BatchMemberRef<'_>> = stripped_batch_args
-                .iter()
-                .map(|(idx, tool_name, args_map)| {
-                    let bound = Self::bound_key(&calls[*idx].0).and_then(|k| inner.bound.get(&k));
-                    (*idx, bound, *tool_name, args_map)
-                })
-                .collect();
-            let resolve_batch =
-                |idx: usize, el: &Map<String, Value>, b: &BoundWindow| -> Option<String> {
-                    let text = |k: &str| el.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
-                    let element = crate::cua::desktop::observations::ElementRef {
-                        id: text("id"),
-                        target_id: text("targetId"),
-                        observation_id: text("observationId"),
-                        surface_generation: el.get("surfaceGeneration").and_then(Value::as_u64)?,
-                    };
-                    if element.target_id != b.target_id || element.surface_generation != b.epoch {
-                        return None;
-                    }
-                    inner
-                        .observations
-                        .get(&calls[idx].0.thread)?
-                        .index
-                        .resolve_element(&element)
-                        .map(str::to_owned)
-                };
-            if let Some((idx, err)) = crate::cua::desktop::browser_surface::group_refusal_batch(
-                &batch_members,
-                &resolve_batch,
-            ) {
-                return Some(refuse_group(calls, idx, err));
-            }
         }
 
         // Prepare each member's tool name, stripped args, and bound window facts.
@@ -240,18 +200,6 @@ impl CuaAppEngine {
                     .map(|(id, err)| (id, app_error(&err)))
                     .collect(),
             );
-        }
-
-        // Keep `call_inner` from rejecting approved native dialog steps in isolation.
-        if inner.preflighted_browser_groups.len() >= 1024 {
-            inner.preflighted_browser_groups.clear();
-        }
-        for (ctx, _, _) in calls {
-            inner.preflighted_browser_groups.insert((
-                ctx.thread.clone(),
-                ctx.cell_id.clone(),
-                ctx.call_id,
-            ));
         }
 
         #[cfg(target_os = "linux")]

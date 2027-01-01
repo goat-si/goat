@@ -180,13 +180,6 @@ impl CuaAppEngine {
         if let Ok(pid32) = u32::try_from(target.pid) {
             self.promote_live_target(&first_ctx.thread, pid32, target.window_id);
         }
-        for (ctx, _, _) in calls {
-            inner.preflighted_browser_groups.remove(&(
-                ctx.thread.clone(),
-                ctx.cell_id.clone(),
-                ctx.call_id,
-            ));
-        }
         inner.clipboard_intent = None;
         inner.clipboard_copy_before = None;
 
@@ -249,9 +242,9 @@ impl CuaAppEngine {
             .get(&first_ctx.thread)
             .map(|seen| &seen.index);
         let resolve = |el: &Map<String, Value>, b: &BoundWindow| plan::resolve_ref(index, el, b);
-        // Every input retires the proof that a browser window's focus is not in a page, so each one
-        // there is judged on its own.
-        if crate::cua::desktop::browser_surface::is_browser(bound) {
+        // A page can move the focus, into a password field for one, after any key, so each step there is
+        // judged on its own.
+        if crate::cua::desktop::browser_identity::is_browser(bound) {
             return None;
         }
         let lease = inner.foreground_window_leases.contains(&(

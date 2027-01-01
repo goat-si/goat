@@ -299,7 +299,11 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
     let lifecycle: Arc<dyn TabLifecycleAdapter> =
         Arc::new(HeadlessChromiumLifecycle::new(transport.clone()));
     let (_tx, rx) = mpsc::unbounded_channel();
-    let policy = Arc::new(AgentPolicy::default);
+    let policy = Arc::new(|| AgentPolicy {
+        agent_access: true,
+        blocked_hosts: vec!["blocked.example".into()],
+        ..AgentPolicy::default()
+    });
     let browser = Browser::from_external_transport(
         transport.clone(),
         lifecycle,
@@ -408,6 +412,18 @@ async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() 
 
     let mut req = Map::new();
     req.insert("accept".into(), json!(true));
+    for (url, reason) in [
+        ("https://accounts.google.com/signin", "auth_wall"),
+        ("https://checkout.stripe.com/pay", "read_only_origin"),
+        ("https://vault.bitwarden.com/", "restricted_url"),
+        ("https://blocked.example/", "blocked_host"),
+    ] {
+        handle.with_tab(|t| t.url = url.into());
+        let denied = ops::dispatch(&handle, "dialog", &req, &[]).await;
+        assert_eq!(denied["reason"], reason, "{denied}");
+        assert!(handle.with_tab(|t| t.dialog.is_some()).unwrap());
+    }
+    handle.with_tab(|t| t.url = "https://top.example/start".into());
     let answered = ops::dispatch(&handle, "dialog", &req, &[]).await;
     assert_eq!(answered["kind"], "ok", "{answered}");
     assert_eq!(answered["receipt"]["kind"], "dispatched", "{answered}");

@@ -255,9 +255,10 @@ const __pasteText = (tab, aim, act, text, target, given) => {
   __checkText(tab, 'paste', text, target, options);
   return act('paste', 'tab_paste', { text, ...(target === undefined ? {} : aim(target)), ...(options.html === true ? { html: true } : {}) }, false, options.throwOnRefusal === true);
 };
-// A field that cut or formatted what it was given.
+// What a field holds after it was written: the text it was given, or one it cut or formatted.
 const __fieldText = (value) =>
-  value !== null && typeof value === 'object' && value.matches === false ? { matches: false, fieldNote: 'the field holds other text than given; read it before you go on' } : {};
+  value === null || typeof value !== 'object' || typeof value.matches !== 'boolean' ? {}
+    : value.matches ? { matches: true } : { matches: false, fieldNote: 'the field holds other text than given; read it before you go on' };
 const __networkEntries = (answer) =>
   (answer && Array.isArray(answer.entries) ? answer.entries : []).filter((entry) => entry && Number.isSafeInteger(entry.seq));
 const __newestSeq = (answer) => __networkEntries(answer).reduce((newest, entry) => Math.max(newest, entry.seq), 0);

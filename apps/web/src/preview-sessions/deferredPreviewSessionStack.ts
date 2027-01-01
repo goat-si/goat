@@ -1,23 +1,23 @@
 // Preload previews at idle or thread mount to keep them off the first frame.
-// Show load failures only for active previews.
-import { createElement, type ComponentProps } from "react";
+// Show load failures only when an active run could have a preview session.
+import { createElement, useSyncExternalStore, type ComponentProps } from "react";
 import { DeferredLoadFailedNotice } from "../DeferredLoadFailed.tsx";
 import { deferredSurface } from "../deferredSurface.ts";
-import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { useDeviceState } from "../state/device.ts";
+import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import type { PreviewSessionStack as PreviewSessionStackComponent } from "./PreviewSessionStack.tsx";
-import { useComputerUseSessions } from "./useComputerUseSessions.ts";
 
 function PreviewSessionStackLoadFailed({
   threadId,
   retry,
 }: ComponentProps<typeof PreviewSessionStackComponent> & { readonly retry: () => void }) {
-  const { cards } = useComputerUseSessions();
-  const { state: devices } = useDeviceState(GOAT2_ENVIRONMENT_ID);
-  const hasSession =
-    cards.some((card) => !threadId || card.threadId === threadId) ||
-    (devices.hostStatus !== "disabled" && devices.sessions.some((session) => !threadId || session.threadId === threadId));
-  if (!hasSession) return null;
+  const client = useOptionalHostClient();
+  const subscribe = (notify: () => void) => (client ? client.subscribe(notify) : () => {});
+  const hasActiveRun = useSyncExternalStore(
+    subscribe,
+    () => (client && threadId ? Boolean(client.getSnapshot().state.cards[threadId]?.activeRunId) : false),
+    () => false,
+  );
+  if (!hasActiveRun) return null;
   return createElement(
     "div",
     {

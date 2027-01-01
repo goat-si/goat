@@ -2,7 +2,7 @@
 
 use goat2_contracts::RunId;
 use goat2_host_ports::api::{AsideToolList, AsideTurnMatch, AsideTurnRef, McpGrant, SurfaceError};
-use goat2_host_ports::mcp::aside_turns::is_unrestricted;
+use goat2_host_ports::mcp::aside_turns::may_act_as_a_thread;
 
 use crate::api::ErrorCode;
 use crate::auth::ClientTokenGrant;
@@ -33,13 +33,13 @@ impl McpSurface {
     /// The [goat2_host_ports::api::McpHost::aside_turn_open_to] effect.
     pub(super) fn has_aside_turn_for(&self, client: &ClientTokenGrant) -> bool {
         let shares = |account: &str| self.provider_registry().shares_active_thread(account);
-        is_unrestricted(client) && self.mcp_state().aside_turns().any_running(shares)
+        may_act_as_a_thread(client) && self.mcp_state().aside_turns().any_running(shares)
     }
 
     /// The [goat2_host_ports::api::McpHost::aside_tool_list] effect: the token, the accounts' settings and the
     /// host's switches decide. Whether screen cells are on is the same switch for every caller.
     pub(super) fn aside_tools(&self, client: &ClientTokenGrant) -> Option<AsideToolList> {
-        if !is_unrestricted(client) {
+        if !may_act_as_a_thread(client) {
             return None;
         }
         let settings = self.provider_registry().code_modes_of_sharing_accounts();
