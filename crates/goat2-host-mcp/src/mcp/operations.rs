@@ -180,7 +180,90 @@ fn load_secret(dir: &Path) -> std::io::Result<([u8; 32], String)> {
     file.read_exact(&mut key)?;
     Ok((key, environment))
 }
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn load_secret(dir: &Path) -> std::io::Result<([u8; 32], String)> {
+    use goat2_host_kit::owner_acl::{Kind, Pinned, Verdict};
+    use rand::RngCore;
+    use std::{
+        io::{Read, Write},
+        os::windows::fs::OpenOptionsExt,
+    };
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+
+    let canonical = std::fs::canonicalize(dir)?;
+    let environment = digest(canonical.as_os_str().as_encoded_bytes());
+    let folder = canonical.join("mcp-keys");
+    // Require `mcp-keys/` to already exist (created atomically by `KeyStore::open`), matching the
+    // Unix path so an early `operation.read`/`wait` never creates an empty `mcp-keys/` without
+    // `mcp-keys.sqlite` and trips `KeyStore`'s `mcp-keys.refused` latch.
+    let folder_pin = Pinned::open_readonly(&folder, Kind::Dir)?;
+    if folder_pin.verdict()? != Verdict::Exact {
+        return Err(std::io::Error::other("operation key folder is not private"));
+    }
+
+    let path = folder.join("agent-surface-operation-key");
+    let key_pin = match Pinned::open_readonly(&path, Kind::File) {
+        Ok(pin) => pin,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let temp = folder.join(format!(".operation-key-{}", Uuid::new_v4()));
+            let created = (|| -> std::io::Result<()> {
+                {
+                    let pinned_tmp = Pinned::create(&temp, Kind::File)?;
+                    let mut file = std::fs::OpenOptions::new()
+                        .write(true)
+                        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                        .open(&temp)?;
+                    if !pinned_tmp.same_file(&file)? {
+                        return Err(std::io::Error::other(
+                            "operation key temp file changed while opening",
+                        ));
+                    }
+                    let mut key = [0u8; 32];
+                    rand::rng().fill_bytes(&mut key);
+                    file.write_all(&key)?;
+                    file.sync_all()?;
+                }
+                match std::fs::hard_link(&temp, &path) {
+                    Ok(()) => Ok(()),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+                    Err(e) => Err(e),
+                }
+            })();
+            let _ = std::fs::remove_file(&temp);
+            created?;
+            Pinned::open_readonly(&path, Kind::File)?
+        }
+        Err(err) => return Err(err),
+    };
+
+    if key_pin.verdict()? != Verdict::Exact && !key_pin.is_strictly_owner_only_file()? {
+        return Err(std::io::Error::other(
+            "operation key is not private or has invalid length",
+        ));
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&path)?;
+    if !key_pin.same_file(&file)? {
+        return Err(std::io::Error::other("operation key changed while opening"));
+    }
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() != 32 {
+        return Err(std::io::Error::other(
+            "operation key is not private or has invalid length",
+        ));
+    }
+    let mut key = [0u8; 32];
+    file.read_exact(&mut key)?;
+    Ok((key, environment))
+}
+
+#[cfg(not(any(unix, windows)))]
 fn load_secret(_: &Path) -> std::io::Result<([u8; 32], String)> {
     Err(std::io::Error::other("private operation keys unavailable"))
 }
@@ -569,5 +652,43 @@ impl OperationRegistry {
             Ok(Ok(false)) => idempotency_mismatch(),
             _ => storage_failed(),
         }
+    }
+}
+
+#[cfg(test)]
+mod load_secret_tests {
+    use super::*;
+
+    #[test]
+    fn load_secret_creates_reloads_and_validates_key_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys_dir = dir.path().join("mcp-keys");
+        // Missing `mcp-keys/` must fail without creating an empty directory (KeyStore owns creation).
+        assert!(load_secret(dir.path()).is_err());
+        assert!(!keys_dir.exists());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::create_dir_all(&keys_dir).unwrap();
+            std::fs::set_permissions(&keys_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            let _pin = goat2_host_kit::owner_acl::Pinned::create(
+                &keys_dir,
+                goat2_host_kit::owner_acl::Kind::Dir,
+            )
+            .unwrap();
+        }
+        let (first_key, first_env) = load_secret(dir.path()).unwrap();
+        let (second_key, second_env) = load_secret(dir.path()).unwrap();
+        assert_eq!(first_key, second_key);
+        assert_eq!(first_env, second_env);
+
+        // Truncated key must be rejected fail-closed.
+        let key_path = keys_dir.join("agent-surface-operation-key");
+        std::fs::write(&key_path, b"short").unwrap();
+        assert!(load_secret(dir.path()).is_err());
     }
 }

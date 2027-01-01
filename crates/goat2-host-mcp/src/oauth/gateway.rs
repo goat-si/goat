@@ -201,17 +201,27 @@ async fn handle_gateway(
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
     // D5 & fail-whole JSON-RPC batch enforcement BEFORE any upstream dispatch.
-    // Fail closed on malformed JSON for POST or non-empty request bodies (never skip policy!).
+    // Fail closed on malformed JSON, duplicate object keys, or case-variant call keys for POST or
+    // non-empty request bodies, and unconditionally re-serialize canonical JSON bytes so upstream
+    // always receives the exact payload policy inspected (never raw smuggled bytes).
     let mut parsed_json: Option<Value> = if body.is_empty() && method != Method::POST {
         None
     } else {
-        match serde_json::from_slice::<Value>(&body) {
-            Ok(v @ (Value::Object(_) | Value::Array(_))) => Some(v),
+        match goat2_host_ports::connectors::scope::parse_json_no_duplicate_keys(&body) {
+            Ok(v @ (Value::Object(_) | Value::Array(_))) => {
+                if let Err(msg) =
+                    goat2_host_ports::connectors::scope::validate_jsonrpc_call_keys(&v)
+                {
+                    return refusal(StatusCode::BAD_REQUEST, "invalid_json_rpc", msg.to_owned());
+                }
+                body = Bytes::from(v.to_string());
+                Some(v)
+            }
             _ => {
                 return refusal(
                     StatusCode::BAD_REQUEST,
                     "invalid_json_rpc",
-                    "MCP gateway request body must be a valid JSON-RPC object or batch array."
+                    "MCP gateway request body must be a valid JSON-RPC object or batch array without duplicate keys."
                         .to_owned(),
                 );
             }

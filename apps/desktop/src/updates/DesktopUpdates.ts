@@ -231,7 +231,7 @@ export class DesktopUpdates {
         this.set({ ...this.state, ...buildBundleSwapResetPatch() });
         return false;
       }
-      await this.options.storage.writeInstallRecord(version, this.state.releaseNotes);
+      await this.options.storage.writeInstallRecord(version, this.state.releaseNotes, true);
       this.clearLastInstallFailure();
       await this.options.updater.quitAndInstall();
       return true;

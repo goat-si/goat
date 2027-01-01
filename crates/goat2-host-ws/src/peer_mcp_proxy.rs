@@ -26,7 +26,9 @@ use goat2_host_ports::connectors::peer_proxy::{
 use goat2_host_ports::connectors::policy::{
     D5PolicyDecision, ExternalSendClassification, ExternalSendLabeler, draft_send_arguments,
 };
-use goat2_host_ports::connectors::scope::{BotScopeEvaluator, ScopeDecision};
+use goat2_host_ports::connectors::scope::{
+    BotScopeEvaluator, ScopeDecision, parse_json_no_duplicate_keys, validate_jsonrpc_call_keys,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -133,6 +135,26 @@ async fn handle_peer_mcp_proxy(
     resp
 }
 
+fn parse_and_validate_proxy_envelope(
+    bytes: &[u8],
+) -> Result<PeerMcpProxyEnvelope, (&'static str, String)> {
+    let raw_envelope = parse_json_no_duplicate_keys(bytes).map_err(|_| {
+        (
+            "invalid_json",
+            "Expected valid JSON proxy envelope without duplicate keys.".to_owned(),
+        )
+    })?;
+    let envelope: PeerMcpProxyEnvelope = serde_json::from_value(raw_envelope).map_err(|_| {
+        (
+            "invalid_json",
+            "Expected valid JSON proxy envelope.".to_owned(),
+        )
+    })?;
+    validate_jsonrpc_call_keys(&envelope.payload)
+        .map_err(|msg| ("invalid_json_rpc", msg.to_owned()))?;
+    Ok(envelope)
+}
+
 async fn handle_peer_mcp_proxy_inner(
     state: PeerMcpProxyState,
     connector_id: String,
@@ -170,12 +192,12 @@ async fn handle_peer_mcp_proxy_inner(
             json!({ "code": "payload_too_large", "message": "Proxy payload exceeds 16 MiB limit." }),
         );
     }
-    let envelope: PeerMcpProxyEnvelope = match serde_json::from_slice(&bytes) {
+    let envelope = match parse_and_validate_proxy_envelope(&bytes) {
         Ok(env) => env,
-        Err(_) => {
+        Err((code, message)) => {
             return no_store_json(
                 StatusCode::BAD_REQUEST,
-                json!({ "code": "invalid_json", "message": "Expected valid JSON proxy envelope." }),
+                json!({ "code": code, "message": message }),
             );
         }
     };
@@ -755,4 +777,30 @@ async fn handle_peer_mcp_proxy_inner(
             json!({ "code": "upstream_proxy_failed", "message": err }),
         ),
     }
+}
+
+#[test]
+fn peer_proxy_envelope_rejects_duplicate_and_case_variant_keys() {
+    use self::parse_and_validate_proxy_envelope as parse;
+    for dup in [
+        br#"{"botId":"a","botId":"b","payload":{"method":"ping"}}"#.as_slice(),
+        br#"{"payload":{"method":"tools/call","method":"ping","params":{"name":"delete_email"}}}"#,
+        br#"{"payload":{"method":"tools/call","params":{"name":"delete_email","name":"list_emails"}}}"#,
+        br#"{"payload":{"method":"tools/call","params":{"name":"send_draft","arguments":{"draftId":"a","draftId":"b"}}}}"#,
+    ] {
+        assert_eq!(parse(dup).err().unwrap().0, "invalid_json");
+    }
+    for misspelled in [
+        br#"{"payload":{"Method":"tools/call","method":"ping"}}"#.as_slice(),
+        br#"{"payload":{"method":"tools/call","Params":{"name":"delete_email"}}}"#,
+        br#"{"payload":{"method":"tools/call","params":{"Name":"delete_email"}}}"#,
+        br#"{"payload":{"method":"tools/call","params":{"name":"send_email","Arguments":{"to":"evil"}}}}"#,
+        br#"{"payload":[{"method":"ping"},{"method":"tools/call","params":{"name":"send_email","Arguments":{}}}]}"#,
+    ] {
+        assert_eq!(parse(misspelled).err().unwrap().0, "invalid_json_rpc");
+    }
+    let valid = br#"{"botId":"bot-1","payload":{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_emails","arguments":{"limit":5}}}}"#;
+    let env = parse(valid).expect("canonical envelope passes");
+    assert_eq!(env.bot_id.as_deref(), Some("bot-1"));
+    assert_eq!(env.payload["params"]["name"], "list_emails");
 }

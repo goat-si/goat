@@ -809,7 +809,7 @@ async fn a_call_cannot_hide_behind_a_second_key() {
         ReadWrite,
         Some(&[]),
     )))));
-    e.broker.set_scope(scope);
+    e.broker.set_scope(scope.clone());
     e.fake.upstream_auth_seen.lock().unwrap().clear();
     let post = |body: &'static str| {
         reqwest::Client::new()
@@ -830,9 +830,19 @@ async fn a_call_cannot_hide_behind_a_second_key() {
     }
     assert!(e.fake.upstream_auth_seen.lock().unwrap().is_empty());
     let twice = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","method":"tools/list"}"#;
-    assert_eq!(post(twice).await.unwrap().status().as_u16(), 200);
-    let seen = e.fake.last_mcp_body.lock().unwrap().clone();
-    assert_eq!(seen.matches("method").count(), 1, "{seen}");
+    assert_eq!(post(twice).await.unwrap().status().as_u16(), 400);
+    assert!(e.fake.upstream_auth_seen.lock().unwrap().is_empty());
+
+    *scope.0.lock().unwrap() = None;
+    for raw in [
+        r#"{"method":"tools/call","method":"ping","params":{"name":"delete_email"}}"#,
+        r#"{"method":"tools/call","params":{"name":"delete_email","name":"list_emails"}}"#,
+        r#"{"Method":"tools/call","method":"ping","params":{"name":"delete_email"}}"#,
+        r#"{"method":"tools/call","params":{"name":"list_emails","Arguments":{"to":"evil"}}}"#,
+    ] {
+        assert_eq!(post(raw).await.unwrap().status().as_u16(), 400, "{raw}");
+    }
+    assert!(e.fake.upstream_auth_seen.lock().unwrap().is_empty());
 }
 
 /// A long request id goes back as it came, and the rest of the answer keeps its limit.

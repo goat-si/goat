@@ -105,6 +105,7 @@ pub enum InboxInsertResult {
 }
 
 pub struct SyncDb {
+    dir: std::path::PathBuf,
     conn: Connection,
     device_id: String,
     limits: SyncLimits,
