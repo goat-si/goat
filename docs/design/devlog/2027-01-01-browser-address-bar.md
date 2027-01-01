@@ -26,3 +26,16 @@
 - In forced colors the field shows the start of a long host, as any input does.
 - The address bar of a local tab in the desktop app still cuts a long host at the right.
 - Google as the default for tabs in the person's own Chrome is not built. The setting cannot tell a choice of DuckDuckGo from the default.
+
+## Proof
+
+On `60dc82321b`, based on goat2 `51cca23a12`:
+
+- Typecheck of the web app and the client, the web build with the entry bundle, `check-discipline`, `check:ratchets`, `lint:oxlint`,
+  `check:i18n`, `check:parity`, `check:frontend` and `check-web-flat` pass.
+- 422 tests of `runtime/shared` in the client pass, and the unit tests of `src/browser`, `src/components/preview` and `src/i18n` in the web app.
+- The browser tests of the address and of the remote browser passed on `9aca8ea627`. No file of the web app changed after it.
+- An independent review passed. It compared about 140 inputs with the two older sets of rules. Two earlier versions failed it: in one the
+  moved field had lost its styles, in the other two new tests failed.
+
+NOT RUN: the full web suite, the packaged app, a real remote machine, Safari, Firefox, a screen reader.
