@@ -138,8 +138,7 @@ fn prune_relocated_versions(
 }
 
 /// After a successful activation: the release kept for it goes, and old versions and stale staging
-/// folders are collected ([activation::collect_garbage]). Windows keeps every version: a scheduled
-/// task's definition, which may name one, cannot be read here.
+/// folders are collected ([activation::collect_garbage]).
 fn collect_versions(
     options: &Options,
     bin: &Path,
@@ -168,15 +167,23 @@ fn collect_versions(
         );
         return;
     };
-    let protected = activation::Protected::gather(&versions, bin, previous, &paths, &definitions);
-    let keep = if cfg!(windows) {
-        usize::MAX
-    } else {
-        activation::KEEP_NEWEST
-    };
-    for removed in
-        activation::collect_garbage(&versions, &protected, keep, std::time::SystemTime::now())
-    {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut protected =
+        activation::Protected::gather(&versions, bin, previous, &paths, &definitions);
+    #[cfg(windows)]
+    match old_versions::named_now(&versions) {
+        Ok(named) => protected.versions.extend(named),
+        Err(error) => {
+            tracing::info!(%error, "update: kept every old version");
+            return;
+        }
+    }
+    for removed in activation::collect_garbage(
+        &versions,
+        &protected,
+        activation::KEEP_NEWEST,
+        std::time::SystemTime::now(),
+    ) {
         tracing::info!(path = %removed.display(), "update: removed an old version or staging folder");
     }
 }

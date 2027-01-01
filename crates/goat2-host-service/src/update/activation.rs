@@ -11,6 +11,7 @@
 
 use super::*;
 use serde::{Deserialize, Serialize};
+use std::ops::ControlFlow;
 
 /// The launcher names an update may switch.
 pub const LAUNCHERS: [&str; 3] = ["goat2-host", "goat2", "goat2-pen"];
@@ -431,7 +432,7 @@ fn version_named_by(state: &LauncherState, versions: &Path) -> Option<String> {
 }
 
 /// Every `versions/<v>` (either separator) `text` names, `<v>` being a folder in `versions`.
-fn versions_named_in(text: &str, versions: &Path) -> Vec<String> {
+pub(super) fn versions_named_in(text: &str, versions: &Path) -> Vec<String> {
     let Ok(entries) = fs::read_dir(versions) else {
         return Vec::new();
     };
@@ -451,13 +452,22 @@ fn versions_named_in(text: &str, versions: &Path) -> Vec<String> {
 
 /// The texts of this user's GOAT service definitions that may name a version folder: systemd user
 /// units (in every folder the running user manager reads, and the configured ones) with their
-/// `*.d` drop-ins, and launchd agents, whose name holds `goat2`. `None` when they cannot all be
+/// `*.d` drop-ins, launchd agents, and Windows scheduled tasks, whose name holds `goat2`. `None` when they cannot all be
 /// read, or the manager answers but cannot say where its units are: garbage collection then
 /// removes nothing, since a version a service still names must never go.
 #[must_use]
 pub fn service_definition_texts() -> Option<Vec<String>> {
-    let all = service_definitions(crate::config::home_dir().as_deref())?;
-    Some(all.into_iter().map(|(_, text)| text).collect())
+    #[cfg(windows)]
+    let texts = (crate::uninstall::tasks::all())
+        .inspect_err(|error| tracing::info!(%error, "update: cannot read the scheduled tasks"))
+        .ok()?
+        .into_iter()
+        .map(|task| task.xml);
+    #[cfg(not(windows))]
+    let texts = service_definitions(crate::config::home_dir().as_deref())?
+        .into_iter()
+        .map(|(_, text)| text);
+    Some(texts.collect())
 }
 
 /// [service_definition_texts] of the account whose home folder is `home`, each with its file.
@@ -565,7 +575,7 @@ impl Protected {
 
 /// Removes stale staging (`.update.*`) and kept (`.kept-*`) folders older than [STAGING_STALE], and
 /// every published version beyond the `keep_newest` most recent that `protected` does not name.
-/// Answers what it removed; a folder that cannot be removed (a running binary on Windows) is left.
+/// Answers what it removed. On Windows a folder in use is left ([old_versions]).
 pub fn collect_garbage(
     versions: &Path,
     protected: &Protected,
@@ -581,6 +591,13 @@ pub fn collect_garbage(
             .and_then(|m| now.duration_since(m).ok())
             .unwrap_or_default()
     };
+    #[cfg(windows)]
+    let (remove, is_left_over) = (old_versions::remove_unused, old_versions::is_left_over);
+    #[cfg(not(windows))]
+    let (remove, is_left_over) = (
+        |path: &Path| ControlFlow::<(), bool>::Continue(fs::remove_dir_all(path).is_ok()),
+        |_: &str| false,
+    );
     let mut removed = Vec::new();
     let mut published: Vec<(std::time::SystemTime, String, PathBuf)> = Vec::new();
     for entry in entries.filter_map(Result::ok) {
@@ -594,9 +611,12 @@ pub fn collect_garbage(
         if !meta.is_dir() || meta.file_type().is_symlink() {
             continue;
         }
-        if name.starts_with(".update.") || name.starts_with(KEPT_PREFIX) {
-            if age(&meta) > STAGING_STALE && fs::remove_dir_all(&path).is_ok() {
-                removed.push(path);
+        let is_staging = name.starts_with(".update.") || name.starts_with(KEPT_PREFIX);
+        if is_left_over(&name) || (is_staging && age(&meta) > STAGING_STALE) {
+            match remove(&path) {
+                ControlFlow::Continue(true) => removed.push(path),
+                ControlFlow::Continue(false) => {}
+                ControlFlow::Break(()) => return removed,
             }
             continue;
         }
@@ -610,8 +630,10 @@ pub fn collect_garbage(
         if protected.versions.contains(&name) {
             continue;
         }
-        if fs::remove_dir_all(&path).is_ok() {
-            removed.push(path);
+        match remove(&path) {
+            ControlFlow::Continue(true) => removed.push(path),
+            ControlFlow::Continue(false) => {}
+            ControlFlow::Break(()) => break,
         }
     }
     removed
