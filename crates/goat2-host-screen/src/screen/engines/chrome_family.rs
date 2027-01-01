@@ -13,6 +13,19 @@ const NEXT_CONNECT: &str =
     "Open Chrome or Aside with the GOAT Browser Bridge extension enabled so it connects to GOAT.";
 
 impl ChromeExtensionEngine {
+    pub(in crate::screen) fn connection_step(
+        requested: &BrowserEngine,
+        connected: &[ConnectedProfileInfo],
+    ) -> &'static str {
+        if connected.is_empty() {
+            "No Chrome or Aside profile is connected to GOAT. Open the requested browser with the GOAT Browser Bridge extension enabled. Run `goat2-host chrome-bridge doctor` to check the bridge setup."
+        } else if *requested == BrowserEngine::Chrome && connected.iter().all(is_aside) {
+            r#"No Chrome profile is connected. Aside is connected. Use engine: "aside" to work in Aside, or connect Chrome with the GOAT Browser Bridge extension enabled."#
+        } else {
+            "The requested browser profile is not connected. Open that profile with the GOAT Browser Bridge extension enabled."
+        }
+    }
+
     /// Diagnoses Chrome extension readiness, optionally narrowed to a requested `profile` label/key.
     pub async fn diagnose_for_profile(&self, profile: Option<&str>) -> EngineDiagnosis {
         let checked_at = Utc::now().to_rfc3339();

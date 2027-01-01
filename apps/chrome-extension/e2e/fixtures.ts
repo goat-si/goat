@@ -1,4 +1,5 @@
 // Dual-origin loopback HTTP fixture servers for real-Chromium @goat2/chrome-extension E2E tests.
+import { readFileSync } from "node:fs";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -331,6 +332,8 @@ export async function startFixtureServers(): Promise<FixtureServers> {
         `<!doctype html><meta charset="utf-8"><title>Sign in</title>
 <style>@keyframes slide { to { transform: translateX(300px); } } body { margin: 0; background: #00ff00; } body > * { position: absolute; width: 200px; height: 40px; }</style>
 <h1 style="top:0;left:20px">Sign in</h1>
+<textarea id="comments" style="top:100px;left:450px"></textarea>
+<select id="pick" style="top:160px;left:450px" onchange="const next = this.cloneNode(true); next.value = this.value; this.replaceWith(next)"><option>One</option><option value="2">Two</option></select>
 <input id="email" name="email" style="top:100px;left:20px"><label for="email" style="top:100px;left:20px">Email</label>
 <input id="secret" type="password" aria-label="Password" value="S3cr3tPass!" style="top:160px;left:20px;background:#ff0000;border:0;animation:slide 1s linear infinite alternate">
 <input id="pin" type="password" aria-label="PIN" style="top:460px;left:20px;pointer-events:none"><label id="pin-label" for="pin" style="top:460px;left:20px">PIN</label>
@@ -355,12 +358,8 @@ export async function startFixtureServers(): Promise<FixtureServers> {
     }
 
     if (pathname === "/dialogs") {
-      sendHtml(
-        res,
-        `<!doctype html><meta charset="utf-8"><title>ready</title>
-<button id="ask" onclick="const first = confirm('One?'); document.title = first + ' ' + prompt('Two?')">Ask</button>
-<button id="count" onclick="document.title = 'pressed ' + (window.pressed = (window.pressed || 0) + 1)">Count</button>`,
-      );
+      // discipline-allow: test-source-oracle serve the HTML fixture to Chromium for real input and DOM checks
+      sendHtml(res, readFileSync(new URL("./controls.html", import.meta.url), "utf8"));
       return;
     }
 

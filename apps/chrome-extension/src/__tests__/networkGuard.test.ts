@@ -115,10 +115,14 @@ describe("urlGuard: fail-closed private-IP, IPv6 128-bit, obfuscation, and allow
     ]);
 
     expect(guard.checkUrl("http://127.0.0.1:3000/app").allowed).toBe(true);
-    expect(guard.checkUrl("http://127.0.0.1:4000/app").allowed).toBe(false);
+    expect(guard.checkUrl("http://127.0.0.1:4000/app")).toMatchObject({
+      allowed: false, code: "blocked_host", nothingSent: true, message: expect.stringMatching(/signed-in.*loopback.*engine: "builtin"/i),
+    });
     expect(guard.checkUrl("http://10.0.0.5/").allowed).toBe(true);
     // IP literal rules never match by prefix/subdomain
-    expect(guard.checkUrl("http://10.0.0.50/").allowed).toBe(false);
+    expect(guard.checkUrl("http://10.0.0.50/")).toMatchObject({
+      allowed: false, code: "blocked_host", message: expect.not.stringContaining("builtin"),
+    });
     expect(guard.checkUrl("http://169.254.169.254/").allowed).toBe(false);
     expect(guard.checkUrl("http://100.100.100.200/").allowed).toBe(false);
     expect(guard.checkUrl("http://metadata.google.internal/").allowed).toBe(false);
