@@ -222,7 +222,7 @@ async fn dispatch_core(
         "history" => super::ops_nav::history(handle, request).await,
         "reload" => super::ops_nav::reload(handle, request).await,
         "status" => super::ops_nav::status(handle).await,
-        "claim" => super::ops_nav::claim(handle),
+        "claim" => super::ops_nav::claim(handle, request).await,
         "keep" => super::ops_nav::keep(handle, request),
         "observe" => observe(handle, request).await,
         "read_page" => read_page(handle, request).await,

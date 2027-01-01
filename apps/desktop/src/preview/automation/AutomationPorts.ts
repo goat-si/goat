@@ -55,6 +55,7 @@ export function createAutomationPorts(deps: {
     state !== null && (state.navStatus.kind === "Success" || state.navStatus.kind === "LoadFailed");
   const epoch = deps.epoch ?? newAutomationEpoch();
   const now = deps.now ?? Date.now;
+  const needsDnsCheck = deps.egress?.dnsCheck === true || deps.egress?.lookup !== undefined;
   const newTabId = deps.newTabId ?? (() => crypto.randomUUID());
   const ledger = createReceiptLedger(epoch);
   const sessions = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
@@ -302,7 +303,6 @@ export function createAutomationPorts(deps: {
       if ("kind" in last) return last;
       return liveOriginOf(last.state, last.tab.url) === origin ? cdp : refusal("stale_generation", `The page changed before the ${what}; nothing was sent.`);
     };
-    const needsDnsCheck = deps.egress?.dnsCheck === true || deps.egress?.lookup !== undefined;
     const notYet = (what: string) => refusal("method_not_allowed", `${what} is not available on this desktop build yet.`);
     const liveControl = createAutomationLiveControl({
       onTouch: (id) => { deps.onAgentTouch?.(id); if (agentTabs.get(id)?.remoteHumanTakeover) deps.onRemotePersonActs?.(id); },
@@ -314,6 +314,7 @@ export function createAutomationPorts(deps: {
         return typeof res === "object" && res !== null ? res : null;
       },
       isDisposed: () => disposed || destroyed,
+      reclaim: (id, tab, state) => reclaim(id, tab as AgentTab, state),
       emitState: (runtimeTabId, tab, state) => { emit(runtimeTabId, tab as AgentTab, state); if (tab.remoteHumanTakeover) deps.onRemotePersonActs?.(runtimeTabId); },
       validateNavigationUrl: async (url) => {
         const checkedUrl = checkAgentUrlSync(url, deps.egress);
@@ -736,7 +737,7 @@ export function createAutomationPorts(deps: {
           const readCookies = deps.tabs.readCookies;
           const alerts = deps.tabs.recentAlerts?.(ref.tabId);
           const fast = await observeOpenDialogFastPath({ ref, threadKey, surfaceGeneration: checked.tab.surfaceGeneration, isPopup: checked.tab.isPopup === true, fallbackUrl: checked.tab.url, state: checked.state, dialog: deps.tabs.observedDialog?.(ref.tabId) ?? null, ...(alerts && alerts.length > 0 ? { recentAlerts: alerts } : {}), ...(readCookies ? { readCookies: () => readCookies(ref.tabId) } : {}), ...(options?.limits ? { requestedLimits: options.limits } : {}), sessions });
-          if (!("kind" in fast)) collabGuards.markObserved(ref.tabId); return fast;
+          if (!("kind" in fast)) collabGuards.markObserved(ref.tabId, undefined, options?.internal); return fast;
         }
         let scopeNodeId: number | null | undefined;
         if (options?.scope !== undefined) {
@@ -786,7 +787,7 @@ export function createAutomationPorts(deps: {
         const delivery = sessions.admit(threadKey, observationSlots(finalized));
         if ("kind" in delivery) return delivery;
         const observation = filterObservationByQuery(finalized, options?.query);
-        collabGuards.markObserved(ref.tabId, observation.elements);
+        collabGuards.markObserved(ref.tabId, observation.elements, options?.internal);
         return { ...observation, delivery };
       },
       async logs(ref, since) {

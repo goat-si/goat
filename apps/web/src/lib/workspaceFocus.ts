@@ -105,6 +105,7 @@ function focusSurface(area: HTMLElement, selector?: string): boolean | undefined
   if (tab) {
     const guest = doc.querySelector<HTMLElement>(`webview[data-preview-tab="${escapeAttr(tab)}"]`);
     if (!guest || !isWorkspaceElementVisible(guest) || guest.hasAttribute("data-keyboard-shielded")) return false;
+    if (doc.activeElement instanceof HTMLElement && doc.activeElement.matches("webview") && doc.activeElement !== guest) doc.activeElement.blur();
     guest.focus();
     return doc.activeElement === guest;
   }

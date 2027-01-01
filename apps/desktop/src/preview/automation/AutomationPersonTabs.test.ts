@@ -109,6 +109,7 @@ test("claiming an agent tab respects local and remote control and reclaims only 
   const { h, port, open } = person();
   t.after(() => h.ports.destroy());
   const { ref, runtime } = await openTab(h, port);
+  const navigate = (seq: number) => ask(port, seq, { op: "navigate", tabRef: ref, url: "https://example.com/next" });
   const page = h.tabs.get(runtime)!;
   h.set(runtime, { ...page, controller: "human" });
   assert.equal(reasonOf(await claim(port, 2, runtime)), "user_in_control");
@@ -118,13 +119,23 @@ test("claiming an agent tab respects local and remote control and reclaims only 
   assert.equal(reasonOf(await ask(port, 5, { op: "status", tabRef: ref })), "not_in_control");
   assert.deepEqual(refOf(await claim(port, 6, runtime)), ref);
   assert.equal((await ask(port, 7, { op: "status", tabRef: ref })).kind, "ok");
-  assert.equal(reasonOf(await ask(port, 8, { op: "navigate", tabRef: ref, url: "https://example.com/next" })), "stale_generation");
+  assert.equal(reasonOf(await navigate(8)), "stale_generation");
+  h.setSources(echoPage("example"));
+  assert.equal((await ask(port, 9, { op: "observe", tabRef: ref })).kind, "ok");
   const taken = await port.humanTakeControl?.(ref);
   assert.ok(taken && !("kind" in taken));
-  assert.equal(reasonOf(await claim(port, 9, runtime)), "user_in_control");
+  assert.equal(reasonOf(await claim(port, 10, runtime)), "user_in_control");
+
+  assert.equal((await ask(port, 11, { op: "human_release_control", tabRef: ref })).kind, "ok");
+  assert.deepEqual(refOf(await claim(port, 12, runtime)), ref);
+  assert.equal(reasonOf(await navigate(13)), "stale_generation");
+  await ask(port, 14, { op: "click", tabRef: ref, target: { kind: "selector", selector: "role=heading" } });
+  assert.equal(reasonOf(await navigate(15)), "stale_generation");
+  assert.equal((await ask(port, 16, { op: "observe", tabRef: ref })).kind, "ok");
+  assert.equal((await navigate(17)).kind, "ok");
 
   const mentioned = open("mine", { controller: "human" });
-  assert.equal(reasonOf(await claim(port, 10, mentioned, { mentionId: "tab_1" })), "user_in_control");
+  assert.equal(reasonOf(await claim(port, 18, mentioned, { mentionId: "tab_1" })), "user_in_control");
   assert.equal(h.ports.isAgentTab(mentioned), false);
 
   const waking = open("waking");
@@ -133,7 +144,7 @@ test("claiming an agent tab respects local and remote control and reclaims only 
       h.set(waking, { ...h.tabs.get(waking)!, controller: "human" });
     }
   });
-  assert.equal(reasonOf(await claim(port, 11, waking)), "user_in_control");
+  assert.equal(reasonOf(await claim(port, 19, waking)), "user_in_control");
   assert.equal(h.ports.isAgentTab(waking), false);
 });
 
