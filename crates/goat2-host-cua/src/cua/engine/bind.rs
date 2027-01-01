@@ -694,9 +694,10 @@ impl CuaAppEngine {
         }
         let app_name = app_row
             .as_ref()
+            .filter(|_| frame_window.is_none())
             .and_then(|r| r.get("name").and_then(Value::as_str))
             .map(str::to_owned)
-            .or_else(|| name.clone());
+            .or_else(|| name.clone().filter(|_| frame_window.is_none()));
         let window_title = value
             .get("title")
             .and_then(Value::as_str)
@@ -766,6 +767,12 @@ impl CuaAppEngine {
             Value::Object(map) => map,
             other => Map::from_iter([("window".to_owned(), other)]),
         };
+        // The row names the shared frame host. The title names the app.
+        if frame_window.is_some()
+            && let Some(title) = value.get("title").cloned()
+        {
+            value.insert("app_name".into(), title);
+        }
         value.insert("binding".into(), json!({"pid": pid, "windowId": requested}));
         Ok(AppReply {
             value: Value::Object(value),

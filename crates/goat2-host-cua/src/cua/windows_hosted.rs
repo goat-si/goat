@@ -195,13 +195,57 @@ pub fn bound_frame_window_key(pid: u32, window_id: u64) -> Option<String> {
         .then(|| window_grant_key(pid, window_id))
 }
 
+/// Whether `pid` is the shared frame host, whose windows belong to unrelated apps.
+pub fn is_frame_host(pid: u64) -> bool {
+    cfg!(windows)
+        && u32::try_from(pid).is_ok_and(|pid| {
+            matches!(probe_windows_process(pid), LiveProbeOutcome::Alive(frame)
+                if is_shared_uwp_host_executable(&frame.image_path))
+        })
+}
+
+/// Whether a driver keeps its grant of a frame window approved as `app`. A minimized app leaves its
+/// frame without a name and comes back to it, so only another app or a closed window ends the grant.
+pub fn frame_grant_holds(app: &str, now: Option<&WindowsRowIdentity>) -> bool {
+    matches!(
+        now,
+        Some(WindowsRowIdentity::HostedWindow { app: None, .. })
+    ) || binding_holds(app, now)
+}
+
+/// [frame_grant_holds] for one admitted id. Ids that are not a [window_grant_key] always hold.
+pub fn admission_holds(admitted: &str) -> bool {
+    let Some((pid, window_id)) = parse_window_grant_key(admitted).filter(|_| cfg!(windows)) else {
+        return true;
+    };
+    let approved = FRAME_WINDOWS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&(pid, window_id))
+        .cloned();
+    approved.is_some_and(|app| {
+        frame_grant_holds(
+            &app,
+            resolve_hosted_window(u64::from(pid), window_id).as_ref(),
+        )
+    })
+}
+
+/// Whether a window with the identity `now` shows one of `apps`. Always true outside a frame.
+pub fn shows_one_of(now: Option<&WindowsRowIdentity>, apps: &[String]) -> bool {
+    now.is_none() || apps.iter().any(|app| binding_holds(app, now))
+}
+
 /// The windows a driver call names, its nested steps included, each with the pid beside it.
 pub fn windows_of_call(args: &Value) -> Vec<(Option<u64>, u64)> {
     let number =
         |value: Option<&Value>| value.and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()));
     let mut windows = Vec::new();
-    if let Some(window_id) = number(args.get("window_id")).filter(|id| *id > 0) {
-        windows.push((number(args.get("pid")), window_id));
+    // Reads name the window themselves, most inputs in their "target".
+    for named in [Some(args), args.get("target")].into_iter().flatten() {
+        if let Some(window_id) = number(named.get("window_id")).filter(|id| *id > 0) {
+            windows.push((number(named.get("pid")), window_id));
+        }
     }
     for step in args
         .get("steps")

@@ -143,6 +143,16 @@ fn a_driver_call_reaches_only_frame_windows_still_showing_what_was_approved() {
     ] {
         assert!(!frame_call_allowed(Some(CALCULATOR), Some(&taken_over)));
     }
+    // A minimized app comes back to its frame, so its grant waits. Another app ends it, and a
+    // preview opened for Calculator never shows that app.
+    let preview = [CALCULATOR.to_lowercase()];
+    assert!(frame_grant_holds(CALCULATOR, Some(&window(None, 10))));
+    assert!(shows_one_of(Some(&calculator), &preview));
+    assert!(!frame_grant_holds(
+        CALCULATOR,
+        Some(&window(Some(SETTINGS), 10))
+    ));
+    assert!(!shows_one_of(Some(&window(Some(SETTINGS), 10)), &preview));
     // The frame host ended, or nobody bound this frame window.
     assert!(!frame_call_allowed(Some(CALCULATOR), None));
     assert!(!frame_call_allowed(None, Some(&calculator)));
@@ -156,6 +166,13 @@ fn a_driver_call_reaches_only_frame_windows_still_showing_what_was_approved() {
     assert_eq!(
         windows_of_call(&batch),
         [(Some(7000), 10), (Some(7000), 20)]
+    );
+    // Clicks and keys name the window in their target.
+    let click = json!({"target": {"kind": "window", "pid": 7000, "window_id": 10}, "x": 1});
+    assert_eq!(windows_of_call(&click), [(Some(7000), 10)]);
+    assert_eq!(
+        windows_of_call(&json!({"steps": [{"args": click}]})),
+        [(Some(7000), 10)]
     );
     assert!(windows_of_call(&json!({"pid": 7000})).is_empty());
 }

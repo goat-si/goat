@@ -205,6 +205,14 @@ pub fn parse_window_list(
             display_label,
         });
     }
+    // The shared frame host's windows belong to unrelated apps, so only the bound ones are listed.
+    if crate::cua::windows_hosted::is_frame_host(pid) {
+        entries.retain(|window| {
+            u32::try_from(pid).is_ok_and(|pid| {
+                crate::cua::windows_hosted::bound_frame_window_key(pid, window.window_id).is_some()
+            })
+        });
+    }
     Some(entries)
 }
 

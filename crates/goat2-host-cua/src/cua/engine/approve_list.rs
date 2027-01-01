@@ -277,8 +277,7 @@ impl CuaAppEngine {
         bound.peek().is_none() || bound.any(|bound| Self::check_frame_window(bound).is_ok())
     }
 
-    /// Admits one window of the shared frame host to the driver's manifest, and drops the grants of frame
-    /// windows that have closed: Windows reuses their handles.
+    /// Admits one window of the shared frame host to the driver's manifest.
     pub(super) async fn admit_frame_window(
         &self,
         inner: &mut Inner,
@@ -289,13 +288,6 @@ impl CuaAppEngine {
         crate::cua::windows_hosted::remember_frame_window(window, app_id);
         if let Some((pid, window_id)) = crate::cua::manifest::parse_window_grant_key(window) {
             self.drop_live_targets_of_other_apps(pid, window_id, app_id);
-        }
-        if !inner.admitted.contains(window) {
-            inner.admitted.retain(|key| {
-                crate::cua::manifest::parse_window_grant_key(key).is_none_or(|(pid, window_id)| {
-                    crate::cua::windows_identity::live_window_owner(window_id) == Some(pid)
-                })
-            });
         }
         on_heap(|| self.driver_for_thread(inner, Some(window), Some(&ctx.thread), ctx.deadline))
             .await?;
