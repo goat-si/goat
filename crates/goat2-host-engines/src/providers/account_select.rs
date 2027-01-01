@@ -44,6 +44,16 @@ pub(super) fn load(data_dir: &Path) -> CooldownBook {
     CooldownBook::default()
 }
 
+/// Clears all blocked and expired cooldowns for `instance_id` immediately on a fresh login,
+/// advancing its usage epoch so stale in-flight signals from older sessions are dropped.
+pub(super) fn clear_cooldowns_in(state: &mut State, instance_id: &str) -> bool {
+    *state
+        .usage_epochs
+        .entry(instance_id.to_owned())
+        .or_default() += 1;
+    state.health.clear_cooldowns_on_login(instance_id)
+}
+
 /// A check found who the instance is signed in as, before its row is replaced. An account that was signed out
 /// at the last check starts over, and cooldowns of another account than this one end.
 pub(super) fn note_sign_in(
@@ -333,6 +343,25 @@ impl Providers {
         if changed {
             self.publish(host);
         }
+    }
+
+    /// Immediately clears all blocked, active, and expired cooldowns for `instance_id` after the
+    /// user completes a fresh login, fencing stale session signals and persisting the updated
+    /// health state. Returns whether any cooldown entry was cleared.
+    pub fn clear_account_cooldowns_after_login(
+        &self,
+        host: &dyn ProvidersHost,
+        instance_id: &str,
+    ) -> bool {
+        let cleared = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            clear_cooldowns_in(&mut state, instance_id)
+        };
+        self.publish(host);
+        cleared
     }
 
     /// A turn on model that started at started_ms completed in a session of this instance.

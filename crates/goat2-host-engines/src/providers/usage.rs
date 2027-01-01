@@ -447,7 +447,7 @@ pub(super) fn forget_usage(state: &mut State, instance_id: &str) {
         .usage_epochs
         .entry(instance_id.to_owned())
         .or_default() += 1;
-    state.health.bump_generation(instance_id);
+    state.health.clear_cooldowns_on_login(instance_id);
 }
 
 /// Who took a reading of an account's limits.

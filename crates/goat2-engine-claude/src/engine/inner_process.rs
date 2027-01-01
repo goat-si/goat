@@ -391,6 +391,9 @@ impl Inner {
                 &|n| self.launch_env(n),
             );
         let initialize_first = crate::launch::await_initialize(&mut launch, version);
+        if self.same_turn_resumption_enabled(&folds.settings) {
+            resumption::apply_beta_header(&mut launch);
+        }
         crate::windows_cwd::use_process_cwd(&mut launch, prepared_cwd);
         if let Some(record) = &record {
             crate::launch::route_tool_commands(
@@ -837,9 +840,13 @@ impl Inner {
         if let Some(wake) = state.wake.take() {
             self.emit(EngineEvent::ContinuationWithdrawn { key: wake.key });
         }
+        if let Some(turn) = state.turn.as_mut() {
+            turn.resumption.restore_stitch(&mut turn.held_text);
+        }
         self.flush_text(&mut state, AssistantMessagePhase::Commentary);
         let stopping = state.stopping || state.shutting_down;
         if !stopping {
+            self.end_unstarted_resumption(&mut state);
             self.end_unstarted_follow_up(&mut state);
         }
         if let Some(mut turn) = state.turn.take() {
@@ -855,6 +862,21 @@ impl Inner {
                 let outcome = if turn.interrupted || stopping {
                     TurnOutcome::Interrupted
                 } else {
+                    if !turn.billing_failure && turn.usage_limit && !turn.usage_limit_emitted {
+                        let reset_at = turn
+                            .usage_limit_reset_at
+                            .clone()
+                            .or_else(|| self.cached_usage_limit_reset_at());
+                        let signal = self.with_account_window(
+                            goat2_engine_api::AccountSignal::usage_limit(reset_at.as_deref()),
+                        );
+                        self.emit(EngineEvent::UsageLimited {
+                            turn_id: Some(turn.id.clone()),
+                            message: "Claude API rate limit reached. Try again later.".to_owned(),
+                            reset_at,
+                        });
+                        self.emit(EngineEvent::AccountSignal { signal });
+                    }
                     TurnOutcome::Failed {
                         reason: reason.clone(),
                     }

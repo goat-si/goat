@@ -135,6 +135,8 @@ pub fn classify(
         None => match (signal.http_status?, driver) {
             (402, _) => terminal(R::BillingRefused),
             (429, _) => short(R::RateLimited),
+            // HTTP 400 with a future usage-limit reset timestamp promotes to RateLimited.
+            (400, _) if signal.reset_at_ms.is_some_and(|at| at > now_ms) => short(R::RateLimited),
             // An overloaded service says nothing about the account unless it names a reset.
             (529, _) if signal.reset_at_ms.is_some() => short(R::RateLimited),
             // Antigravity answers 401 and 403 for passing trouble too: a short pause, no verdict. A
@@ -399,9 +401,22 @@ impl CooldownBook {
         })
     }
 
-    /// The account signed in again after a check had found it signed out.
+    /// The account completed a fresh login: clear all blocked, active, and expired cooldowns
+    /// immediately and bump the credential generation so stale signals from older sessions cannot
+    /// re-apply. Returns whether any cooldown entry was removed.
+    pub fn clear_cooldowns_on_login(&mut self, instance_id: &str) -> bool {
+        let had_entries = self
+            .entries
+            .keys()
+            .any(|key| key.instance_id == instance_id);
+        self.bump_generation(instance_id);
+        had_entries
+    }
+
+    /// The account signed in again after a check had found it signed out: clear blocked and
+    /// expired cooldowns immediately.
     pub fn signed_in_again(&mut self, instance_id: &str) -> bool {
-        self.drop_where(instance_id, |_, entry| entry.terminal)
+        self.clear_cooldowns_on_login(instance_id)
     }
 
     /// A reading taken after a used-up quota was recorded shows usage left (an earned reset was redeemed, say):

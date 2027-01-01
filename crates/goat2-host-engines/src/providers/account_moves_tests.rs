@@ -186,3 +186,53 @@ fn an_account_past_its_plan_takes_over_only_with_extra_credits_allowed() {
     f.set(|s| s.codex_allow_extra_credits = true);
     assert_eq!(f.next(&[]).as_deref(), Some("work"));
 }
+
+#[test]
+fn mid_stream_http_400_limit_fails_over_and_reopens_after_fresh_login() {
+    let f = fixture();
+    f.set(|s| {
+        s.automatic_account_switching = true;
+        s.provider_account_order
+            .insert("codex".into(), vec!["work".into(), "home".into()]);
+    });
+    let now = goat2_engine_api::now_ms();
+    let rfc = goat2_engine_api::rfc3339_ms(now + 3_600_000);
+    let sig = AccountSignal::from_error(
+        Some(400),
+        &[&format!("Usage limit reached; resets at {rfc}")],
+        None,
+        now,
+    )
+    .unwrap();
+    let v = classify("codex", None, &sig, now).unwrap();
+    assert_eq!(v.reason, goat2_contracts::AccountClosedReason::RateLimited);
+    f.providers
+        .state
+        .lock()
+        .unwrap()
+        .health
+        .record("codex", "codex", v, now);
+    assert_eq!(f.next(&[]).as_deref(), Some("work"));
+
+    let spend =
+        AccountSignal::from_error(Some(429), &["enforced_spend_limit_reached"], None, now).unwrap();
+    let sv = classify("codex", None, &spend, now).unwrap();
+    assert!(sv.terminal);
+    f.providers
+        .state
+        .lock()
+        .unwrap()
+        .health
+        .record("codex", "work", sv, now);
+    assert_eq!(f.next(&[]).as_deref(), Some("home"));
+
+    assert!(
+        f.providers
+            .state
+            .lock()
+            .unwrap()
+            .health
+            .clear_cooldowns_on_login("work")
+    );
+    assert_eq!(f.next(&[]).as_deref(), Some("work"));
+}

@@ -157,11 +157,87 @@ fn a_reached_workspace_spend_limit_is_a_spend_limit() {
     for text in [
         "workspace_owner_usage_limit_reached",
         "workspace_member_usage_limit_reached",
+        "enforced_spend_limit_reached",
+        "API Error: 429 rate_limit_error: enforced_spend_limit_reached",
+        "enforced spend limit reached",
     ] {
+        assert_eq!(
+            read(Some(429), text).unwrap().code,
+            Some(C::SpendLimit),
+            "{text}"
+        );
         assert_eq!(
             read(None, text).unwrap().code,
             Some(C::SpendLimit),
             "{text}"
         );
     }
+    assert!(is_enforced_spend_limit(
+        "error: enforced_spend_limit_reached"
+    ));
+    assert!(!is_enforced_spend_limit("usage_limit_reached"));
+}
+
+#[test]
+fn http_400_with_usage_limit_reset_timestamp_promotes_to_rate_limit() {
+    let future_ms = NOW + 3_600_000;
+    let future_rfc = crate::rfc3339_ms(future_ms);
+    let future_secs = future_ms / 1000;
+
+    // JSON resets_at (RFC3339) on HTTP 400 promotes to RateLimit.
+    let from_json = AccountSignal::from_error(
+        Some(400),
+        &["invalid_request_error"],
+        Some(&json!({"error": {"resets_at": future_rfc}})),
+        NOW,
+    )
+    .expect("http 400 with json resets_at");
+    assert_eq!(from_json.http_status, Some(400));
+    assert_eq!(from_json.code, Some(C::RateLimit));
+    assert_eq!(from_json.reset_at_ms, Some(future_ms));
+
+    // JSON resetsAt (Unix epoch seconds) on HTTP 400 promotes to RateLimit.
+    let from_epoch = AccountSignal::from_error(
+        Some(400),
+        &["request blocked"],
+        Some(&json!({"resetsAt": future_secs})),
+        NOW,
+    )
+    .expect("http 400 with epoch resetsAt");
+    assert_eq!(from_epoch.code, Some(C::RateLimit));
+    assert_eq!(from_epoch.reset_at_ms, Some(future_secs * 1000));
+
+    // Prose "resets at <RFC3339>" on HTTP 400 (with or without usage-limit wording) promotes to RateLimit.
+    for text in [
+        format!("API Error: 400 Usage limit reached; resets at {future_rfc}"),
+        format!("HTTP 400: limit resets at {future_rfc}."),
+    ] {
+        let sig = AccountSignal::from_error(Some(400), &[&text], None, NOW).expect(&text);
+        assert_eq!(sig.code, Some(C::RateLimit), "{text}");
+        assert_eq!(sig.reset_at_ms, Some(future_ms), "{text}");
+        // Also when HTTP 400 is named only in text alongside the reset timestamp.
+        let from_text = AccountSignal::from_error(None, &[&text], None, NOW).expect(&text);
+        assert_eq!(from_text.http_status, Some(400), "{text}");
+        assert_eq!(from_text.code, Some(C::RateLimit), "{text}");
+        assert_eq!(from_text.reset_at_ms, Some(future_ms), "{text}");
+    }
+
+    // Generic HTTP 400 without reset timestamp or with a past timestamp stays None.
+    assert_eq!(read(Some(400), "invalid_request_error: bad schema"), None);
+    let past_rfc = crate::rfc3339_ms(NOW - 60_000);
+    assert_eq!(read(Some(400), &format!("resets at {past_rfc}")), None);
+
+    // Billing errors on HTTP 400 are NEVER demoted to RateLimit even if a timestamp appears.
+    let spend = read(
+        Some(400),
+        &format!("enforced_spend_limit_reached; resets at {future_rfc}"),
+    )
+    .expect("spend limit");
+    assert_eq!(spend.code, Some(C::SpendLimit));
+    let credits = read(
+        Some(400),
+        &format!("Your credit balance is too low; resets at {future_rfc}"),
+    )
+    .expect("billing required");
+    assert_eq!(credits.code, Some(C::BillingRequired));
 }

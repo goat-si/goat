@@ -89,6 +89,7 @@ mod flag_settings;
 mod io;
 mod requests;
 mod results;
+mod resumption;
 mod scheduled_tasks;
 mod session_controls;
 mod subagent_trace;
@@ -115,6 +116,7 @@ use io::*;
 use requests::*;
 pub use results::signed_out_message;
 use results::*;
+pub use resumption::{MAX_SAME_TURN_CONTINUATIONS, RESUMPTION_BETA};
 use scheduled_tasks::ScheduledTasks;
 pub use session_controls::TaskOutput;
 use subagent_trace::*;
@@ -254,6 +256,7 @@ struct Turn {
     /// Repeated identical tool calls of this turn (a stuck loop): one warning notice per streak.
     call_guard: goat2_engine_api::IdenticalCallTracker,
     empty: empty_reply::EmptyReply,
+    resumption: resumption::SameTurnResumption,
     thinking: thinking_stop::ThinkingWatch,
     /// The content policy ended the newest model message.
     refused: bool,
@@ -316,6 +319,7 @@ impl Turn {
             started_reported: false,
             call_guard: goat2_engine_api::IdenticalCallTracker::default(),
             empty: Default::default(),
+            resumption: Default::default(),
             thinking: Default::default(),
             refused: false,
         }

@@ -439,6 +439,25 @@ fn a_new_sign_in_ends_only_its_own_cooldowns() {
     assert_eq!(of(&book, "codex").status, S::Open);
     assert_eq!(of(&book, "codex").credential_generation, Some(1));
     assert_eq!(of(&book, "codex_work").status, S::Cooldown);
+    let spend = verdict(
+        "claudeAgent",
+        None,
+        Some(429),
+        "enforced_spend_limit_reached",
+    )
+    .unwrap();
+    assert_eq!((&spend.reason, spend.terminal), (&R::BillingRefused, true));
+    let future = NOW + 2 * HOUR;
+    let rfc = goat2_engine_api::rfc3339_ms(future);
+    let promoted = verdict("claudeAgent", None, Some(400), &format!("resets at {rfc}")).unwrap();
+    assert_eq!(
+        (&promoted.reason, promoted.terminal, promoted.reset_at_ms),
+        (&R::RateLimited, false, future)
+    );
+    book.record("claudeAgent", "claude", spend, NOW);
+    book.record("claudeAgent", "claude", promoted, NOW);
+    assert!(book.clear_cooldowns_on_login("claude"));
+    assert_eq!(evaluate(&book, &facts("claude", None)).status, S::Open);
 }
 
 #[test]

@@ -100,6 +100,9 @@ const MARKERS: &[(C, &[&str])] = &[
             "gatewayspendlimitexceeded",
             "workspace_owner_usage_limit_reached",
             "workspace_member_usage_limit_reached",
+            "enforced_spend_limit_reached",
+            "enforced spend limit reached",
+            "enforcedspendlimitreached",
         ],
     ),
     (
@@ -214,9 +217,17 @@ impl AccountSignal {
         let mut facts = JsonFacts::default();
         if let Some(data) = data {
             let mut budget = MAX_JSON_NODES;
-            facts.walk(data, 0, &mut budget, &mut all);
+            facts.walk(data, 0, &mut budget, &mut all, now_ms);
         }
         let lower = all.to_ascii_lowercase();
+        let wait = facts
+            .retry_delay_ms
+            .or(facts.quota_reset_delay_ms)
+            .or_else(|| stated_wait_ms(&lower));
+        let reset_at_ms = wait
+            .map(|ms| now_ms.saturating_add(ms.min(MAX_STATED_WAIT_MS)))
+            .or(facts.reset_at_ms)
+            .or_else(|| stated_reset_at_ms(&all, &lower, now_ms));
         let status = http_status.or(facts.status).or_else(|| {
             if refusals_in_text {
                 stated_http_status(&lower)
@@ -225,6 +236,9 @@ impl AccountSignal {
                     .into_iter()
                     .find(|&s| has_stated_status_lower(&lower, s))
             }
+            .or_else(|| {
+                (reset_at_ms.is_some() && has_stated_status_lower(&lower, 400)).then_some(400)
+            })
         });
         let refused = matches!(status, Some(401 | 403)) || word(&lower, "permission_denied");
         let mut code = MARKERS
@@ -244,18 +258,22 @@ impl AccountSignal {
         {
             code = Some(C::SubscriptionSharing);
         }
+        // HTTP 400 responses carrying a future usage-limit reset timestamp are promoted to
+        // RateLimit unless a higher-priority billing/auth/terminal error already matched.
+        if status == Some(400)
+            && reset_at_ms.is_some()
+            && matches!(code, None | Some(C::UsageLimit))
+        {
+            code = Some(C::RateLimit);
+        }
         if code.is_none() && !matches!(status, Some(401 | 402 | 403 | 429 | 529)) {
             return None;
         }
-        let wait = facts
-            .retry_delay_ms
-            .or(facts.quota_reset_delay_ms)
-            .or_else(|| stated_wait_ms(&lower));
         Some(Self {
             http_status: status,
             code,
             bucket: None,
-            reset_at_ms: wait.map(|ms| now_ms.saturating_add(ms.min(MAX_STATED_WAIT_MS))),
+            reset_at_ms,
             appeal_url: (code == Some(C::TosViolation))
                 .then(|| appeal_url(&all))
                 .flatten(),
@@ -293,15 +311,35 @@ fn push_bounded(all: &mut String, text: &str) {
     all.push('\n');
 }
 
+/// Whether `text` names an enforced spend limit (non-retryable billing refusal).
+pub fn is_enforced_spend_limit(text: &str) -> bool {
+    let lower = normalize_ascii_lower(text);
+    [
+        "enforced_spend_limit_reached",
+        "enforced spend limit reached",
+        "enforcedspendlimitreached",
+    ]
+    .iter()
+    .any(|needle| word(&lower, needle))
+}
+
 #[derive(Default)]
 struct JsonFacts {
     status: Option<u16>,
     retry_delay_ms: Option<i64>,
     quota_reset_delay_ms: Option<i64>,
+    reset_at_ms: Option<i64>,
 }
 
 impl JsonFacts {
-    fn walk(&mut self, value: &Value, depth: usize, budget: &mut usize, text: &mut String) {
+    fn walk(
+        &mut self,
+        value: &Value,
+        depth: usize,
+        budget: &mut usize,
+        text: &mut String,
+        now_ms: i64,
+    ) {
         if depth > MAX_JSON_DEPTH || *budget == 0 {
             return;
         }
@@ -310,7 +348,7 @@ impl JsonFacts {
             Value::String(s) => push_bounded(text, s),
             Value::Array(items) => {
                 for item in items {
-                    self.walk(item, depth + 1, budget, text);
+                    self.walk(item, depth + 1, budget, text, now_ms);
                 }
             }
             Value::Object(map) => {
@@ -332,14 +370,113 @@ impl JsonFacts {
                         {
                             self.quota_reset_delay_ms = json_wait_ms(value);
                         }
+                        "reset_at"
+                        | "resets_at"
+                        | "resetAt"
+                        | "resetsAt"
+                        | "quota_reset_time"
+                        | "quotaResetTime"
+                        | "usage_limit_reset_at"
+                        | "usageLimitResetAt"
+                            if self.reset_at_ms.is_none() =>
+                        {
+                            self.reset_at_ms = json_reset_at_ms(value, now_ms);
+                        }
                         _ => {}
                     }
-                    self.walk(value, depth + 1, budget, text);
+                    self.walk(value, depth + 1, budget, text, now_ms);
                 }
             }
             _ => {}
         }
     }
+}
+
+/// Bounds an absolute reset timestamp to `(now_ms, now_ms + MAX_STATED_WAIT_MS]`.
+fn clamp_future_reset_ms(at_ms: i64, now_ms: i64) -> Option<i64> {
+    (at_ms > now_ms).then(|| at_ms.min(now_ms.saturating_add(MAX_STATED_WAIT_MS)))
+}
+
+/// Parses a Unix epoch timestamp (seconds >= 1e9 or milliseconds >= 1e12).
+fn epoch_to_ms(raw: f64, now_ms: i64) -> Option<i64> {
+    if !raw.is_finite() || raw < 1_000_000_000.0 {
+        return None;
+    }
+    let ms = if raw >= 1_000_000_000_000.0 {
+        raw.round() as i64
+    } else if raw < 100_000_000_000.0 {
+        (raw * 1000.0).round() as i64
+    } else {
+        return None;
+    };
+    clamp_future_reset_ms(ms, now_ms)
+}
+
+fn parse_reset_token(token: &str, now_ms: i64) -> Option<i64> {
+    let trimmed = token.trim_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | ')' | ']' | '}' | '.')
+    });
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(ms) = crate::parse_rfc3339_ms(trimmed) {
+        return clamp_future_reset_ms(ms, now_ms);
+    }
+    if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return epoch_to_ms(trimmed.parse::<f64>().ok()?, now_ms);
+    }
+    None
+}
+
+fn json_reset_at_ms(value: &Value, now_ms: i64) -> Option<i64> {
+    match value {
+        Value::String(s) => parse_reset_token(s, now_ms),
+        Value::Number(n) => epoch_to_ms(n.as_f64()?, now_ms),
+        _ => None,
+    }
+}
+
+/// An explicit absolute reset timestamp in error text: `"resets at 2027-01-02T15:00:00Z"`,
+/// `"resets_at": "2027-01-02T15:00:00Z"`, `"resetsAt": 1800000000`.
+fn stated_reset_at_ms(original: &str, lower: &str, now_ms: i64) -> Option<i64> {
+    const LEADS: &[&str] = &[
+        "resets at ",
+        "reset at ",
+        "resets_at",
+        "reset_at",
+        "resetsat",
+        "resetat",
+        "quota_reset_time",
+        "quotaresettime",
+        "usage_limit_reset_at",
+        "usagelimitresetat",
+    ];
+    for lead in LEADS {
+        for (at, _) in lower.match_indices(lead) {
+            if at > 0
+                && lower[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                continue;
+            }
+            let after = at + lead.len();
+            let Some(tail) = original.get(after..) else {
+                continue;
+            };
+            let rest = tail.trim_start_matches([' ', ':', '=', '"', '\'']);
+            let end = rest
+                .find(|c: char| {
+                    c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';' | ')' | ']' | '}')
+                })
+                .unwrap_or(rest.len());
+            if let Some(ms) = parse_reset_token(&rest[..end], now_ms) {
+                return Some(ms);
+            }
+        }
+    }
+    None
 }
 
 /// A protobuf duration: "12.5s" or {"seconds": 12, "nanos": 0}.
