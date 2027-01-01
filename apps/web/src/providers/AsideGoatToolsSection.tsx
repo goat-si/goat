@@ -6,7 +6,8 @@ import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { confirmDialog } from "../surfaces.ts";
 import { uiTimeLocale } from "../timestampFormat.ts";
 import { MONO_VALUE, useAsideMachineId } from "./AsideDiagnosticsPanel.tsx";
-import { cancelAsideGoatTools, connectAsideGoatTools, copyAsideKey, revokeAsideKey, showAside, useAsideGoatTools, waitingAsideKey } from "./asideDiagnosticsStore.ts";
+import { cancelAsideGoatTools, connectAsideGoatTools, copyAsideKey, revokeAsideKey, showAside, useAsideGoatTools } from "./asideDiagnosticsStore.ts";
+import { waitingAsideKey } from "./asideGoatToolsState.ts";
 import { Button, ErrorLine, INK, MUTED, Row, Section, text } from "./ui.tsx";
 
 // Another machine may run a newer GOAT and answer with a state this one does not know.

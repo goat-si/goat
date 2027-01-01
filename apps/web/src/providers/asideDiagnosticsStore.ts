@@ -9,6 +9,7 @@ import { hostAuthToken, hostHttpBase } from "../host/hostHttpBase.ts";
 import { hostedHttp } from "../hosted/hostedHttp.ts";
 import { webT } from "../i18n/index.ts";
 import { createScopedStore } from "../lib/scopedStore.ts";
+import { GOAT_TOOLS_UNKNOWN, KEY_MS, waitingAsideKey, type AsideGoatTools } from "./asideGoatToolsState.ts";
 
 export interface AsideConfigDiagnostics {
   readonly apiUrl: string;
@@ -409,38 +410,11 @@ export function useAsideDiagnostics(
   return { key, snapshot };
 }
 
-/** A key Aside can sign in to GOAT with. The times are ISO dates. */
-export interface AsideKey {
-  readonly id: string;
-  /** The Aside account it was made for, such as u1. */
-  readonly account: string | null;
-  readonly isOwn: boolean;
-  readonly createdAt: string;
-  readonly expiresAt: string | null;
-  readonly lastUsedAt: string | null;
-}
-
-/** Whether Aside has this GOAT's MCP server. "state" is null while GOAT does not know. */
-export interface AsideGoatTools {
-  readonly state: "connected" | "missing" | "off" | "no_tools" | "other_goat" | "wrong_address" | "key_refused" | "key_ends_soon" | "key_used" | null;
-  readonly address: string | null;
-  readonly canShow: boolean;
-  /** The name of the Aside account this is about. */
-  readonly account: string | null;
-  readonly keys: readonly AsideKey[];
-  /** The key made by the last press, until Aside has the entry or the person cancels. */
-  readonly made: { readonly id: string; readonly header: string; readonly at: number; readonly account: string | null } | null;
-  readonly step: "making" | "closed" | "failed" | "done" | "used" | null;
-}
-
-const GOAT_TOOLS_UNKNOWN: AsideGoatTools = { state: null, address: null, canShow: false, account: null, keys: [], made: null, step: null };
 const goatToolsStore = createScopedStore<AsideGoatTools, { readonly instanceId: string; readonly remoteMachineId: string | null }>({ initialSnapshot: GOAT_TOOLS_UNKNOWN });
 type GoatToolsEntry = ReturnType<typeof goatToolsStore.getOrCreateEntry>;
 const goatToolsLookers = new WeakMap<GoatToolsEntry, object>();
 /** While a key waits for its first use. */
 const LOOK_EVERY_MS = 3_000;
-/** The host ends an unused key then. */
-const KEY_MS = 600_000;
 const CLIPBOARD_MS = 120_000;
 
 /** Empties the clipboard when it still holds the key and the page may read it. */
@@ -452,12 +426,6 @@ async function forgetCopied(header: string): Promise<void> {
   } catch {
     // The page may not read it.
   }
-}
-
-/** When the unused key of this account ends that the page cannot show any more, as the person left the page meanwhile. */
-export function waitingAsideKey({ state, made, keys }: AsideGoatTools): { readonly id: string; readonly endsAt: Date } | null {
-  const key = made || state === "connected" ? undefined : keys.find(({ isOwn, lastUsedAt }) => isOwn && !lastUsedAt);
-  return key ? { id: key.id, endsAt: new Date(Date.parse(key.createdAt) + KEY_MS) } : null;
 }
 
 async function askGoatTools(entry: GoatToolsEntry, path: "goat-tools" | "goat-tools/key" | "goat-tools/show-aside", method: string, id?: string, evenUsed = false): Promise<Response | null> {
