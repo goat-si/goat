@@ -110,26 +110,27 @@
     const early = named !== null && !isPage(named) && !named.contains(row);
     return other ? [list, 'other', early] : [document.body.scrollTop > 0 ? document.body : root, 'page', early];
   };
-  // Whether something stands in the place of rows below the last one in view. Placeholders have no common form: each can have a
-  // wrapper, one can stand for many rows, and they can come before the rows in the document. So all that is no row counts, by where it
-  // shows, except words that belong to a row.
-  const standsIn = (rows, inView, { start, edge, low, usual, scroller, inner }) => {
-    if ((rows.length === 0 && !inner) || low >= edge - 1) return false;
+  // The element that holds the rows, and whether what follows them in it can be something else, such as the footer of the page.
+  const holderOf = (rows, inView, { scroller, inner }) => {
+    if (rows.length === 0) return [scroller, false];
     const around = (first, last) => {
       let list = first.parentElement;
       while (list && !list.contains(last)) list = list.parentElement;
       return list;
     };
-    const lowest = inView.reduce((found, item) => (found && found.box.bottom >= item.box.bottom ? found : item), null)?.row ?? rows.at(-1);
-    let list = rows.length === 0 ? scroller : around(rows[0], rows.at(-1));
-    if (isPage(list) && inView.length > 1) list = around(inView[0].row, inView.at(-1).row);
+    let list = around(rows[0], rows.at(-1));
     if (rows.length === 1) {
-      while (!isPage(list) && list !== scroller && list.children.length === 1) list = list.parentElement;
-      if (inner) list = scroller;
+      if (inner) return [scroller, false];
+      while (!isPage(list) && list.children.length === 1) list = list.parentElement;
+      return [list, true];
     }
-    // What follows rows right in the page can be its footer.
-    const loose = isPage(list) || (rows.length === 1 && !inner);
-    if (isPage(list)) list = lowest.parentElement;
+    if (isPage(list) && inView.length > 1) list = around(inView[0].row, inView.at(-1).row);
+    if (!isPage(list)) return [list, false];
+    const lowest = inView.reduce((found, item) => (found && found.box.bottom >= item.box.bottom ? found : item), null)?.row ?? rows.at(-1);
+    return [lowest.parentElement, true];
+  };
+  // All that is no row in the list. An element that starts above the place and ends below it counts by its parts.
+  const othersIn = (list, rows, low) => {
     const own = new Set(rows);
     const holders = new Set([list]);
     for (const row of rows) for (let el = row.parentElement; el && !holders.has(el); el = el.parentElement) holders.add(el);
@@ -141,17 +142,27 @@
       else others.push({ el, box, kind: el.tagName + ' ' + el.getAttribute('class'), words: el.textContent.trim() !== '' });
     };
     visit(list);
+    return others;
+  };
+  // Whether something stands in the place of rows below the last one in view. Placeholders have no common form: each can have a
+  // wrapper, one can stand for many rows, and they can come before the rows in the document. So all that is no row counts, by where it
+  // shows, except words that belong to a row.
+  const standsIn = (rows, inView, view) => {
+    const { start, edge, low, usual, inner } = view;
+    if ((rows.length === 0 && !inner) || low >= edge - 1) return false;
+    const [list, loose] = holderOf(rows, inView, view);
+    const others = othersIn(list, rows, low);
     // A line below each title, the last one included.
     const lines = new Map();
     for (const { box, kind, words } of others) if (words && box.bottom > start && box.top < low) lines.set(kind, (lines.get(kind) ?? 0) + 1);
     const half = Math.max(usual, 20) / 2;
+    const isLine = (kind) => lines.has(kind) && lines.get(kind) * 2 >= inView.length - 1 && lines.delete(kind);
+    const isHeading = (box) => rows.some((row) => Math.abs(boxOf(row).top - box.bottom) < half);
+    const shows = ({ el, box }) => box.top < edge - 1 && box.height >= 1 && box.bottom > low + 2 && !(loose && box.height >= usual * 2) &&
+      getComputedStyle(el).visibility !== 'hidden';
     let end = low;
-    const left = others.filter(({ el, box, kind, words }) => {
-      if (box.top >= edge - 1 || box.height < 1 || box.bottom <= low + 2 || (loose && box.height >= usual * 2) || getComputedStyle(el).visibility === 'hidden') return false;
-      const line = words && lines.has(kind) && lines.get(kind) * 2 >= inView.length - 1;
-      if (line) lines.delete(kind);
-      // A heading has its rows right below.
-      if (!line && !(words && rows.some((row) => Math.abs(boxOf(row).top - box.bottom) < half))) return true;
+    const left = others.filter(shows).filter(({ box, kind, words }) => {
+      if (!words || !(isLine(kind) || isHeading(box))) return true;
       end = Math.max(end, box.bottom);
       return false;
     });
