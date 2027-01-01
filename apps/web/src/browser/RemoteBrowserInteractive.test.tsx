@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { toastManager } from "../components/ui/toast";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import type { MachineRef, LiveViewControlState, LiveViewInputEvent, PreviewFrameEvent } from "@goat2/contracts-rs";
 
@@ -244,7 +245,12 @@ describe("interactive RemoteBrowserLiveView (remote + hosted)", () => {
 
     // Open a URL from browser:new.
     const addressInput = container.querySelector<HTMLInputElement>("[data-remote-browser-address-input]")!;
-    await submitAddress(addressInput, "https://github.com");
+    const toast = vi.spyOn(toastManager, "add");
+    // A password is neither searched for nor sent along with its address.
+    await submitAddress(addressInput, "user:pa ss@github.com");
+    expect(fake.navigateCalls).toEqual([]);
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ type: "error", description: expect.stringContaining("addresses with a password") }));
+    await submitAddress(addressInput, "https://user:pass@github.com");
     expect(fake.navigateCalls[0]).toMatchObject({ threadId: "t-h", url: "https://github.com/" });
     expect(fake.navigateCalls[0]).not.toHaveProperty("machine");
 
@@ -262,6 +268,16 @@ describe("interactive RemoteBrowserLiveView (remote + hosted)", () => {
     // Address bar retains persisted URL across remount!
     const mountedAddress = container.querySelector<HTMLInputElement>("[data-remote-browser-address-input]");
     expect(mountedAddress?.value).toBe("https://github.com/");
+    // It is drawn over the field until somebody edits it.
+    const drawn = () => container.querySelector("[data-remote-browser-address]")?.textContent;
+    expect(drawn()).toBe("https://github.com");
+    const type = (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(mountedAddress, value);
+      mountedAddress!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await type("gith");
+    expect(drawn()).toBeUndefined();
+    await type("https://github.com/");
 
     // Click Take Control -> banner appears.
     expect(container.querySelector("[data-remote-browser-take-control]")).not.toBeNull();
