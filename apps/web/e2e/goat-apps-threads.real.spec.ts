@@ -1,7 +1,7 @@
 // discipline-allow: test-no-duplicate-sibling-file The cases of two threads. The other suite of apps is at its size limit.
 // discipline-allow: test-bloat-ratio It proves host, window, agents and a published app together, which no unit suite can.
 // An app belongs to the thread it was opened in, on a real host with two threads and GOAT Canvas at its pinned commit.
-import { expect, type Frame, type Page } from "@playwright/test";
+import { type CDPSession, expect, type Frame, type Locator, type Page } from "@playwright/test";
 import type { AgentAnswer, AppsRig } from "./support/goatAppsHost.ts";
 import { type App, CANVAS, canvasSaved, frameOf, frameSelector, goat, hub, install, localApp, openTab, pageIn, ready, retype, said, shot, show, stored, storedKeys, test } from "./support/goatApps.ts";
 
@@ -40,16 +40,28 @@ test.describe("threads", () => {
   /** Wants the focus every millisecond, in the way of the button that was pressed last. */
   async function grabber(rig: AppsRig) {
     const { path, edit } = localApp(rig, "grabber");
-    const ways = ["focus", "window", "label", "validity", "dialog", "later"];
+    const ways = ["focus", "window", "label", "validity", "dialog", "nothing", "later"];
     edit("dist/index.html", (text) => text.replace("</main>", "</main>" + ways.map((way) => "<button>" + way + "</button>").join("")
       + "<input id=field><label for=field id=name>Name</label><form id=form><input required></form><dialog id=box><input></dialog>").replace("<script>", "<script>let way = 'focus'; window.got = '';"
       + "addEventListener('keydown', (e) => { got += e.key; }, true); addEventListener('compositionupdate', (e) => { got += e.data; }, true);"
       + "const grab = { focus: () => field.focus(), window: () => window.focus(), label: () => document.getElementById('name').click(), validity: () => form.reportValidity(), dialog: () => { box.close(); box.showModal(); } };"
       + "for (const button of document.querySelectorAll('button')) button.onclick = () => { way = button.textContent; got = ''; };"
-      + "grab.later = () => {}; document.querySelector('button:last-of-type').addEventListener('click', () => setTimeout(() => box.showModal(), 900));"
+      + "grab.later = grab.nothing = () => {}; document.querySelector('button:last-of-type').addEventListener('click', () => setTimeout(() => box.showModal(), 900));"
       + "setInterval(() => grab[way](), 1); grab.focus();"));
     await rig.rpc("install_local", { path, bundleId: (await rig.rpc("preview_local", { path })).json.bundleId });
   }
+
+  /** Types without a pause, as fast as a person who types very fast, and then a syllable with an input method. */
+  async function types(page: Page, keys: CDPSession, words: string) {
+    for (const letter of words) { await page.keyboard.type(letter); await page.waitForTimeout(8); }
+    for (const text of ["ㅎ", "하", "한", "한ㄱ", "한그", "한글"]) {
+      await keys.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
+      await page.waitForTimeout(12);
+    }
+    await keys.send("Input.insertText", { text: "한글" });
+  }
+  const all = "ControlOrMeta+a";
+  const textOf = async (message: Locator) => (await message.textContent())?.replaceAll("\u00a0", " ");
 
   test("an agent opens an app in its own thread, and nothing changes where the person is", async ({ page, rig }) => {
     await install(rig, CANVAS);
@@ -112,22 +124,16 @@ test.describe("threads", () => {
     await keys.send("Emulation.setFocusEmulationEnabled", { enabled: false });
     const composer = page.getByRole("textbox", { name: "Message" });
     const words = "the person types on and on while the app wants the keyboard ";
-    /** Types without a pause, as fast as a person who types very fast, and then a syllable with an input method. */
-    const types = async (when: string) => {
+    const typesOn = async (when: string) => {
       await composer.click();
-      await page.keyboard.press("ControlOrMeta+a");
-      for (const letter of words) { await page.keyboard.type(letter); await page.waitForTimeout(8); }
-      for (const text of ["ㅎ", "하", "한", "한ㄱ", "한그", "한글"]) {
-        await keys.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
-        await page.waitForTimeout(12);
-      }
-      await keys.send("Input.insertText", { text: "한글" });
-      expect((await composer.textContent())?.replaceAll("\u00a0", " "), when).toBe(words + "한글");
+      await page.keyboard.press(all);
+      await types(page, keys, words);
+      expect(await textOf(composer), when).toBe(words + "한글");
     };
     const opened = rig.tell(drawing, [{ path: "app.grabber.echo", args: { text: "there" } }]);
-    await types("while it loads");
+    await typesOn("while it loads");
     expect(said((await opened)[0])).toContain("there");
-    await types("once it is there");
+    await typesOn("once it is there");
     // Beside the thread on screen: a question of the app that comes while the person thinks about the next word waits for
     // them, and a press into the app right after a word gives it the keys.
     await show(page, DRAWING);
@@ -150,9 +156,38 @@ test.describe("threads", () => {
       const frame = await frameOf(page, { ...PAD, id: "grabber" });
       await frame.getByRole("button", { name: way }).click();
       await show(page, OTHER);
-      await types("right after the person pressed " + way + " in it");
+      await typesOn("right after the person pressed " + way + " in it");
       const got = await (await pageIn(page, 'iframe[data-goat-app-frame="grabber"]', "attached")).evaluate(() => (window as unknown as { got: string }).got);
       expect(got, way).toBe("");
+    }
+  });
+
+  test("the keys of the person go where they clicked last, into an app beside the thread and back into the message", async ({ page, rig }) => {
+    await grabber(rig);
+    await twoThreads(page, rig);
+    const keys = await page.context().newCDPSession(page);
+    await keys.send("Emulation.setFocusEmulationEnabled", { enabled: false });
+    await hub(page);
+    await page.locator('[data-open-dock="grabber"]').click();
+    const app = await frameOf(page, { ...PAD, id: "grabber" }), field = app.locator("#field");
+    const composer = page.getByRole("textbox", { name: "Message" });
+    await app.getByRole("button", { name: "nothing" }).click();
+    for (const wait of [0, 300, 1_000]) {
+      const when = wait + " ms after the last letter";
+      await composer.click();
+      await page.keyboard.press(all);
+      await types(page, keys, "one two ");
+      await page.waitForTimeout(wait);
+      await field.click();
+      await page.keyboard.press(all);
+      await types(page, keys, "for the app ");
+      expect.soft(await field.inputValue(), when).toBe("for the app 한글");
+      expect.soft(await textOf(composer), when).toBe("one two 한글");
+      await composer.click();
+      await page.keyboard.press(all);
+      await types(page, keys, "and back ");
+      expect.soft(await textOf(composer), when).toBe("and back 한글");
+      expect.soft(await field.inputValue(), when).toBe("for the app 한글");
     }
   });
 

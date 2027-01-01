@@ -10,13 +10,16 @@ export const CANVAS: App = { id: "goat-canvas", name: "GOAT Canvas", repoUrl: "h
 export const NOVEL: App = { id: "goat-novel", name: "GOAT Novel", repoUrl: "https://github.com/goat-si/goat-novel", commitSha: "f6771f11af89dc5630ec8436922c156a30ba5992" };
 const SHOTS = join(import.meta.dirname, "../.results/goat-apps-shots");
 
+/** GOAT2_E2E_WINDOW=electron shows the same cases in the window of the desktop app, whose host they then use. */
+const inElectron = process.env.GOAT2_E2E_WINDOW === "electron";
 export const test = base.extend<{ rig: AppsRig }>({
   rig: async ({}, use) => {
     const rig = new AppsRig(process.env.GOAT2_E2E_BESIDE ? "beside" : "run");
-    await rig.start();
+    await (inElectron ? rig.startDesktop() : rig.start());
     await use(rig);
     await rig.stop();
   },
+  ...(inElectron && { page: async ({ rig }: { rig: AppsRig }, use: (page: Page) => Promise<void>) => use(await rig.desktop!.firstWindow()) }),
 });
 
 export async function install(rig: AppsRig, ...apps: readonly App[]) {
@@ -35,8 +38,10 @@ declare global {
 }
 
 export async function goat(page: Page, rig: AppsRig) {
-  await page.addInitScript((config) => { if (window === window.top) Object.assign(window, { goat2Host: config }); }, rig.windowConfig);
-  await page.goto(rig.webUrl);
+  if (!rig.desktop) {
+    await page.addInitScript((config) => { if (window === window.top) Object.assign(window, { goat2Host: config }); }, rig.windowConfig);
+    await page.goto(rig.webUrl);
+  }
   await page.getByRole("button", { name: /Continue without signing in|로그인 없이/ }).click();
   await page.locator("[data-rail-apps]").waitFor();
 }

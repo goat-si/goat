@@ -205,8 +205,10 @@ export interface ArtifactBridgeOptions {
   readonly onStorageWrite?: ((ev: KvChangedEvent) => void) | undefined;
   /** Registers the live MessagePort for M0 Contract 2.3 tool relay (`app_tool_call` -> `goat.tool.call`). */
   readonly registerToolPort?: ((port: MessagePort) => () => void) | undefined;
-  /** The person did something in the page. `changed`: more than a press of a button. */
-  readonly onInput?: ((changed: boolean) => void) | undefined;
+  /** The person did something in the page. `changed`: more than a press of a button. `pressed`: with a pointer. */
+  readonly onInput?: ((changed: boolean, pressed: boolean) => void) | undefined;
+  /** The page has the keyboard now. A press that gave it was told before. */
+  readonly onFocus?: (() => void) | undefined;
   /** The frame went to another document, which gets no bridge. */
   readonly onLeft?: (() => void) | undefined;
   /** The host of this page is an older one, whose pages do not say so. */
@@ -332,7 +334,8 @@ export function attachArtifactBridge(
       });
     }
     own.onmessage = ({ data }) => {
-      if (data?.type === "goat.page.input") return options?.onInput?.(data.changed === true);
+      if (data?.type === "goat.page.input") return options?.onInput?.(data.changed === true, data.pressed === true);
+      if (data?.type === "goat.page.focus") return options?.onFocus?.();
       if (takeToolResult(data, options) || takeAiCall(data, ai, reply)) return;
       if (grants.composerChip && takeComposerCall(data, options, reply)) return;
       const message = grants.storage ? readBridgeMessage(data) : null;

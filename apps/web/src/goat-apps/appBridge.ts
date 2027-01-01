@@ -10,6 +10,7 @@ import {
   type GoatAppToolRelay,
   type ToolResultSubmitter,
 } from "./toolRelay.ts";
+import { tellPageFocus } from "./keepTypingFocus.ts";
 import type { ComposerAppChip, KvChangedEvent } from "./types.ts";
 import { UnsavedInput, type Unsaved } from "./unsavedInput.ts";
 
@@ -146,9 +147,16 @@ export function attachGoatAppBridge(
   const bridgeOptions: ArtifactBridgeOptions = {
     appId: options.appId,
     composerChipAllowed: options.composerChipAllowed,
-    onInput: (changed) => unsaved.input(changed),
+    onInput: (changed, pressed) => {
+      if (pressed) tellPageFocus(iframe, "pressed");
+      unsaved.input(changed);
+    },
+    onFocus: () => tellPageFocus(iframe, "focused"),
     // An older host does not say what the person does, so anything may have happened.
-    onInputUnknown: () => unsaved.input(true),
+    onInputUnknown: () => {
+      tellPageFocus(iframe, "unknown");
+      unsaved.input(true);
+    },
     forwardStorage: (message) => {
       const answer = forwardStorage(message);
       if (message.op === "set" || message.op === "delete") unsaved.write(String(message.args.key), answer);

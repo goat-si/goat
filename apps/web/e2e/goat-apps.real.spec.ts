@@ -2,9 +2,8 @@
 // discipline-allow: test-bloat-ratio It proves host, window and two published apps together, which no unit suite can.
 // GOAT Apps end to end: the built web app, a real host on an empty data folder, and the two public apps at their pinned commits.
 import { existsSync, readdirSync } from "node:fs";
-import { createRequire } from "node:module";
 import { join } from "node:path";
-import { _electron, expect, type Frame, type Page } from "@playwright/test";
+import { expect, type Frame, type Page } from "@playwright/test";
 import { AGENT, AppsRig, prompt } from "./support/goatAppsHost.ts";
 import { type App, CANVAS, canvasSaved, frameOf, frameSelector, goat, hub, install, localApp, newWindow, NOVEL, openTab, ready, retype, said, shot, show, stored, storedKeys, test } from "./support/goatApps.ts";
 
@@ -664,15 +663,11 @@ test("GOAT without apps starts, chats, and opens its terminal, panel and setting
 
 test("the desktop app installs, draws and keeps both apps, also over a restart of its host @desktop", async ({}, info) => {
   const rig = new AppsRig("desktop");
-  await rig.prepare();
-  const app = await _electron.launch({ executablePath: createRequire(join(import.meta.dirname, "../../desktop/package.json"))("electron") as string, args: [join(import.meta.dirname, "../../desktop")], env: rig.desktopEnv() });
+  const page = await rig.startDesktop();
   try {
-    const page = await app.firstWindow();
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
-    await page.getByRole("button", { name: /Continue without signing in|로그인 없이/ }).click();
-    const later = page.locator("[data-goat2-welcome-popup]").getByRole("button", { name: /Close|닫기/ });
-    await later.click();
+    await goat(page, rig);
     await hub(page);
     for (const { id } of [CANVAS, NOVEL]) await page.locator('[data-catalog-install="' + id + '"]').click();
     const canvas = await openTab(page, CANVAS);
@@ -699,6 +694,6 @@ test("the desktop app installs, draws and keeps both apps, also over a restart o
     await shot(page, "desktop-dock");
     expect(errors).toEqual([]);
   } finally {
-    await app.close();
+    await rig.stop();
   }
 });
