@@ -131,11 +131,13 @@ test("claiming an agent tab respects local and remote control and reclaims only 
   assert.equal(reasonOf(await navigate(13)), "stale_generation");
   await ask(port, 14, { op: "click", tabRef: ref, target: { kind: "selector", selector: "role=heading" } });
   assert.equal(reasonOf(await navigate(15)), "stale_generation");
-  assert.equal((await ask(port, 16, { op: "observe", tabRef: ref })).kind, "ok");
-  assert.equal((await navigate(17)).kind, "ok");
+  assert.equal((await ask(port, 16, { op: "observe", tabRef: ref, internal: true })).kind, "ok");
+  assert.equal(reasonOf(await navigate(17)), "stale_generation");
+  assert.equal((await ask(port, 18, { op: "observe", tabRef: ref })).kind, "ok");
+  assert.equal((await navigate(19)).kind, "ok");
 
   const mentioned = open("mine", { controller: "human" });
-  assert.equal(reasonOf(await claim(port, 18, mentioned, { mentionId: "tab_1" })), "user_in_control");
+  assert.equal(reasonOf(await claim(port, 20, mentioned, { mentionId: "tab_1" })), "user_in_control");
   assert.equal(h.ports.isAgentTab(mentioned), false);
 
   const waking = open("waking");
@@ -144,7 +146,7 @@ test("claiming an agent tab respects local and remote control and reclaims only 
       h.set(waking, { ...h.tabs.get(waking)!, controller: "human" });
     }
   });
-  assert.equal(reasonOf(await claim(port, 19, waking)), "user_in_control");
+  assert.equal(reasonOf(await claim(port, 21, waking)), "user_in_control");
   assert.equal(h.ports.isAgentTab(waking), false);
 });
 

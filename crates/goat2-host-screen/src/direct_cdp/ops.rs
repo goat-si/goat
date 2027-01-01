@@ -802,16 +802,9 @@ async fn observe(handle: &TabHandle, request: &Map<String, Value>) -> Value {
             {
                 return refused(err.wire_code());
             }
-            let read = READING.try_with(|check| {
+            let _ = READING.try_with(|check| {
                 let _ = check.seen.set((Arc::downgrade(&handle.browser), page));
             });
-            // The read of a person's Done is not the look the agent still owes.
-            if read.is_err() {
-                handle.with_tab(|t| {
-                    t.needs_fresh_observe = false;
-                    t.unknown_effect = false;
-                });
-            }
             if !fits_value_budget(&observation) {
                 return refused("unavailable");
             }

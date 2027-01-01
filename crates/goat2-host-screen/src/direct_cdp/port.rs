@@ -904,12 +904,14 @@ impl DirectCdpTabPort {
             let _ = leases.renew(thread, tab_id, lease_id, thread, None);
         }
         if matches!(op, "observe" | "screenshot")
+            && request.get("internal") != Some(&Value::Bool(true))
             && READING.try_with(|_| ()).is_err()
             && result.get("kind").and_then(Value::as_str) == Some("ok")
         {
             browser.with_tab(tab_id, |t| {
                 t.must_look_again = false;
                 t.needs_fresh_observe = false;
+                t.unknown_effect = false;
             });
         }
         let result =

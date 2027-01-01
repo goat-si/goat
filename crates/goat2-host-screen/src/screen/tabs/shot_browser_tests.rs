@@ -652,43 +652,49 @@ async fn a_ref_outlives_a_ticking_clock_and_no_other_change() {
 
 #[tokio::test]
 async fn builtin_claim_waits_for_the_viewer_then_reclaims_the_page() {
-    use goat2_contracts::{ThreadId, screen_relay::ScreenTabRequest};
-    let Some(rig) = Rig::start().await else {
+    use super::tests::completed_cell;
+    use crate::direct_cdp::test_support::soon;
+    use goat2_contracts::{ThreadId, screen_relay::ScreenTabRequest::*};
+    let Some(rig) = Rig::page("<button>Save</button>").await else {
         return;
     };
     let thread = ThreadId::new("t");
-    let open = format!("await screen.openTab({{url:'{}'}});", rig.url);
-    rig.run("handoff", 0, &open).await;
+    let run = |id, code| completed_cell(&rig.supervisor, "handoff", id, code);
+    let open = format!(
+        "globalThis.tab = await screen.openTab({{url:'{}'}});",
+        rig.url
+    );
+    let before = format!("{open} globalThis.old = (await tab.observe()).ref(1);");
+    run("before", &before).await;
     let tab_ref = rig.port.resolve_live_tab(&thread, None).unwrap();
-    let mut results = vec![];
-    for (cell, op) in [
-        ScreenTabRequest::HumanTakeControl {
-            tab_ref: tab_ref.clone(),
-        },
-        ScreenTabRequest::HumanReleaseControl { tab_ref },
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        rig.port
-            .send(&thread, op, crate::direct_cdp::test_support::soon())
-            .await;
-        let code = r#"
-            const [{tabId}] = (await screen.listTabs()).tabs;
-            const tab = await screen.tab({tabId});
-            const claim = () => screen.claimTab({engine:"builtin", tabId});
-            const out = [];
-            for (const call of [() => tab.reload(), claim]) {
-                try { await call(); out.push("ok") }
-                catch (e) { out.push([e.code, e.nextStep.includes("wait"), e.nextStep.includes("tab.claim()"), e.nextStep.includes("tab.observe()")]) }
-            }
-            return [...out, (await screen.listTabs()).tabs[0].controller];
-        "#;
-        results.push(rig.run("handoff", cell + 1, code).await.0);
-    }
+    let take = HumanTakeControl {
+        tab_ref: tab_ref.clone(),
+    };
+    let send = |op| rig.port.send(&thread, op, soon());
+    send(take).await;
+    let claim = r#"
+        const attempt = call => call().then(() => "ok", e =>
+            [e.code, e.nextStep.includes("wait"), e.nextStep.includes("tab.claim()"), e.nextStep.includes("tab.observe()")]);
+        const before = await attempt(() => tab.reload());
+        const claimed = await attempt(() => screen.claimTab({engine:"builtin", tabId:tab.tabId}));
+        return [before, claimed, (await screen.listTabs()).tabs[0].controller];
+    "#;
+    let held = run("held", claim).await;
+    send(HumanReleaseControl { tab_ref }).await;
+    let released = run("released", claim).await;
+    let check = r#"
+        const result = call => call().then(() => "ok", e => e.code);
+        const click = await result(() => tab.click(old));
+        const blind = await result(() => tab.reload());
+        await tab.observe();
+        return [click, blind, await result(() => tab.reload())];
+    "#;
+    let stale = run("check", check).await;
     rig.port.shutdown().await;
     let wait = json!(["user_in_control", true, false, true]);
-    let reclaim = json!(["not_in_control", false, true, true]);
-    let held = json!([wait, wait, "human"]);
-    assert_eq!(results, [held, json!([reclaim, "ok", "agent"])]);
+    let claim = json!(["not_in_control", false, true, true]);
+    assert_eq!(held.frame["value"], json!([wait, wait, "human"]));
+    assert_eq!(released.frame["value"], json!([claim, "ok", "agent"]));
+    let guarded = json!(["stale_ref", "stale_generation", "ok"]);
+    assert_eq!(stale.frame["value"], guarded);
 }
