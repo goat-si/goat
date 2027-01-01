@@ -13,12 +13,13 @@ use goat2_host_gateway::gateway::webhooks::{ClaimedOnce, ProvenOnce, WebhookSecr
 use goat2_host_kit::primitives::{now_ms, sha256_hex};
 use goat2_host_secrets::vault::AppUse;
 use goat2_host_store::apps::{AppRecord, AppStoreError};
+use tokio::sync::OwnedRwLockWriteGuard;
 
 use super::AppsHub;
 use crate::untrusted::frame_untrusted_external_app_payload;
 
 pub const MAX_WEBHOOK_BYTES: usize = 64 * 1024;
-/// Accepted requests of one webhook in a minute.
+/// Signed requests of one webhook in a minute, without the repeated ones.
 const PER_MINUTE: usize = 60;
 /// Refused requests of one address in a minute, before it hears that it asks too often.
 const REFUSED_PER_MINUTE: usize = 120;
@@ -71,11 +72,22 @@ pub trait AppWaker: Send + Sync {
 
 /// A request that was signed with the key of its webhook.
 struct Proven {
-    target: GoatAppWebhookTarget,
+    app_id: String,
+    hook_id: String,
+    bound: Bound,
     text: String,
     signed: ProvenOnce,
+    /// The id of the key's entry in the Vault.
+    entry: String,
     /// What tells the key apart from others, also when two entries of the Vault hold it.
     key_sha256: String,
+}
+
+/// A webhook for which the owner chose whom it wakes and a key.
+#[derive(PartialEq)]
+struct Bound {
+    target: GoatAppWebhookTarget,
+    vault_key: String,
 }
 
 /// What the bot or the thread reads. Only the frame around the body is GOAT's own.
@@ -119,17 +131,19 @@ impl AppsHub {
         if body.len() > MAX_WEBHOOK_BYTES {
             return Err(WebhookRefusal::TooLarge);
         }
-        let taken = match ClaimedOnce::read(headers, body, now_ms()) {
-            Err(verdict) => Err(unproven(verdict)),
-            Ok(claimed) => {
-                // In a task of its own: a sender that hangs up during the wake does not cause a second one when it
-                // tries again.
-                let hub = self.clone();
-                let taking = tokio::spawn(async move { hub.take(app_id, hook_id, claimed).await });
-                taking.await.unwrap_or(Err(WebhookRefusal::Unavailable))
-            }
+        let taken = async {
+            let claimed = ClaimedOnce::read(headers, body, now_ms()).map_err(unproven)?;
+            let (proven, turn) = self.proven(app_id, hook_id, claimed).await?;
+            // In a task of its own: a sender that hangs up during the wake does not cause a second one when it tries
+            // again. It keeps the turn, so a webhook never has more than one of these tasks.
+            let hub = self.clone();
+            let taking = tokio::spawn(async move {
+                let _turn = turn;
+                hub.take(proven).await
+            });
+            taking.await.unwrap_or(Err(WebhookRefusal::Unavailable))
         };
-        taken.map_err(|refusal| {
+        taken.await.map_err(|refusal| {
             if !matches!(
                 refusal,
                 WebhookRefusal::Unknown | WebhookRefusal::Unproven(_)
@@ -143,26 +157,41 @@ impl AppsHub {
         })
     }
 
-    async fn take(
+    /// Checks who sent a request, and gives the turn of its webhook along. Whoever hangs up before that waits no longer.
+    async fn proven(
         self: &Arc<Self>,
         app_id: String,
         hook_id: String,
         claimed: ClaimedOnce,
-    ) -> Result<WebhookTaken, WebhookRefusal> {
-        let hook = format!("{app_id}/{hook_id}");
-        let proven = {
-            // Anybody may claim a signature, and each check reads the Vault.
-            let _place = self.webhook_checks.acquire().await;
-            let app_id = app_id.clone();
-            self.checking(move |hub| hub.prove(&app_id, &hook_id, &claimed))
-                .await?
-        };
+    ) -> Result<(Proven, OwnedRwLockWriteGuard<()>), WebhookRefusal> {
+        let (app, id) = (app_id.clone(), hook_id.clone());
+        self.checking(move |hub| hub.bound(&app, &id).map(drop))
+            .await?;
+        // Anybody may claim a signature, and each check opens the Vault. One at a time for a webhook, so many forged
+        // requests cost little and hold up no other webhook. Nobody is shut out for what others send: a stranger could
+        // silence the webhook with that. A name that somebody made up does not get here and leaves no lock behind.
+        let turn = self.lock(&format!("hook/{app_id}/{hook_id}"));
+        let turn = turn.write_owned().await;
+        let place = self.webhook_checks.clone().acquire_owned().await;
+        // The check has both until it ends, also when its sender does not wait for that.
+        self.checking(move |hub| {
+            let _place = place;
+            Ok((hub.prove(app_id, hook_id, &claimed)?, turn))
+        })
+        .await
+    }
+
+    async fn take(self: &Arc<Self>, proven: Proven) -> Result<WebhookTaken, WebhookRefusal> {
         let Proven {
-            target,
+            app_id,
+            hook_id,
+            bound,
             text,
             signed,
+            entry,
             key_sha256,
         } = proven;
+        let hook = format!("{app_id}/{hook_id}");
         // One at a time for each key, so two equal requests cannot both find that nobody took the other. Only a key of
         // the Vault gets this far, so names somebody made up leave no lock behind.
         let turn = self.lock(&format!("key/{key_sha256}"));
@@ -176,13 +205,24 @@ impl AppsHub {
             None => {}
         }
         let budget = self.webhook_limits.reserve(&hook, PER_MINUTE, now_ms());
-        let budget = budget.map_err(WebhookRefusal::TooOften)?;
+        // Also when nobody can be woken: each of these requests leaves a line in the history.
+        budget.map_err(WebhookRefusal::TooOften)?.keep();
+        let target = self.checking(move |hub| {
+            // While this waited the owner may have chosen somebody else, another key or nobody. Then nothing comes of it,
+            // and the next try counts for what holds by then.
+            if hub.bound(&app_id, &hook_id)?.1 != bound {
+                return Err(WebhookRefusal::Unavailable);
+            }
+            let recorded = hub.parts.vault.record_use(&entry);
+            recorded.map_err(|_| WebhookRefusal::Unavailable)?;
+            Ok(bound.target)
+        });
+        let target = target.await?;
         let key = format!("app-webhook:{delivery}");
         if let Err(error) = self.parts.waker.wake(&target, text, key).await {
             tracing::warn!(webhook = %hook, %error, "a webhook of an app woke nobody");
             return Err(WebhookRefusal::Unavailable);
         }
-        budget.keep();
         let by = hook.clone();
         let keep = move |hub: &Self| {
             let kept = (hub.store).keep_delivery(&delivery, &by, signed.repeatable_for);
@@ -194,20 +234,30 @@ impl AppsHub {
         Ok(WebhookTaken::Now)
     }
 
-    /// Checks who sent a request. It may block.
-    fn prove(
-        &self,
-        app_id: &str,
-        hook_id: &str,
-        claimed: &ClaimedOnce,
-    ) -> Result<Proven, WebhookRefusal> {
+    fn bound(&self, app_id: &str, hook_id: &str) -> Result<(AppRecord, Bound), WebhookRefusal> {
         let app = self.store.get(app_id).map_err(of_store)?;
         let bound = app.manifest.webhook(hook_id).and_then(|hook| {
-            let target = app.webhook_target(&hook.id)?.clone();
-            Some((target, app.vault_key(&hook.secret_slot)?))
+            Some(Bound {
+                target: app.webhook_target(&hook.id)?.clone(),
+                vault_key: app.vault_key(&hook.secret_slot)?.to_owned(),
+            })
         });
-        let (target, key) = bound.ok_or(WebhookRefusal::Unknown)?;
-        let value = self.parts.vault.value(key, AppUse::Signature);
+        let bound = bound.ok_or(WebhookRefusal::Unknown)?;
+        Ok((app, bound))
+    }
+
+    /// Reads the key and checks the signature with it. It may block.
+    fn prove(
+        &self,
+        app_id: String,
+        hook_id: String,
+        claimed: &ClaimedOnce,
+    ) -> Result<Proven, WebhookRefusal> {
+        let (app, bound) = self.bound(&app_id, &hook_id)?;
+        let value = self
+            .parts
+            .vault
+            .inspect(&bound.vault_key, AppUse::Signature);
         let value = value.map_err(|error| {
             tracing::warn!(app = %app_id, reason = %error.reason, "a webhook has no key to check it with");
             WebhookRefusal::Unavailable
@@ -220,11 +270,14 @@ impl AppsHub {
         let scrubs = self.parts.vault.scrubs(&app);
         let scrubs = scrubs.map_err(|_| WebhookRefusal::Unavailable)?;
         let body = scrubs.text(&String::from_utf8_lossy(claimed.body()));
-        let text = message(&app, hook_id, &body, &delivery[..16]);
+        let text = message(&app, &hook_id, &body, &delivery[..16]);
         Ok(Proven {
-            target,
+            app_id,
+            hook_id,
+            bound,
             text,
             signed,
+            entry: value.entry,
             key_sha256: sha256_hex(value.value.as_str().as_bytes()),
         })
     }

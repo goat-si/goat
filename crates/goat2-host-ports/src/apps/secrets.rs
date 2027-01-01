@@ -92,20 +92,41 @@ impl AppVault {
         ))
     }
 
-    /// The value of the Vault entry `key` for one use.
+    fn with_vault<T>(
+        &self,
+        work: impl FnOnce(&ManagedSecretsVault) -> Result<T, AppValueError>,
+    ) -> Result<T, Box<SurfaceError>> {
+        self.refuse_closed()?;
+        self.refuse_fenced()?;
+        let vault = ManagedSecretsVault::open(&self.dir, system_clock());
+        let vault = vault.map_err(|error| refused(error.into()))?;
+        let done = work(&vault).map_err(refused)?;
+        // The fence can come on while the Vault was read.
+        self.refuse_fenced()?;
+        Ok(done)
+    }
+
+    /// The value of the Vault entry `key` for one use, which stands in the Vault's history from then on.
     pub(super) fn value(
         &self,
         key: &str,
         usage: AppUse<'_>,
     ) -> Result<AppValue, Box<SurfaceError>> {
-        self.refuse_closed()?;
-        self.refuse_fenced()?;
-        let vault = ManagedSecretsVault::open(&self.dir, system_clock());
-        let vault = vault.map_err(|error| refused(error.into()))?;
-        let value = vault.resolve_for_app(key, usage).map_err(refused)?;
-        // The fence can come on while the Vault was read.
-        self.refuse_fenced()?;
-        Ok(value)
+        self.with_vault(|vault| vault.resolve_for_app(key, usage))
+    }
+
+    /// The value of the Vault entry `key`, for a look that gives it to nobody and leaves no line in the history.
+    pub(super) fn inspect(
+        &self,
+        key: &str,
+        usage: AppUse<'_>,
+    ) -> Result<AppValue, Box<SurfaceError>> {
+        self.with_vault(|vault| vault.inspect_for_app(key, usage))
+    }
+
+    /// Writes into the Vault's history that the entry with this id was used on this machine.
+    pub(super) fn record_use(&self, id: &str) -> Result<(), Box<SurfaceError>> {
+        self.with_vault(|vault| Ok(vault.record_app_use(id, None)?))
     }
 
     /// The id of the entry the owner names for `slot`, once an app may use it there. A window lists entries by their id.
@@ -118,7 +139,7 @@ impl AppVault {
         let origin = app.bridge().remote_mcp.and_then(|server| server.origin());
         let target = app.manifest.secret_target(slot);
         let target = target.ok_or_else(|| invalid("the app has no secret slot of this name"))?;
-        Ok(self.value(key, usage(target, origin.as_deref()))?.entry)
+        Ok(self.inspect(key, usage(target, origin.as_deref()))?.entry)
     }
 
     /// The name of the entry with the id or name `key`, for a person to read.
@@ -148,7 +169,7 @@ impl AppVault {
         let slots = app.manifest.secrets.iter();
         let bound = slots.filter_map(|secret| {
             let key = app.vault_key(&secret.slot)?;
-            let value = self.value(key, usage(secret.target, origin.as_deref()));
+            let value = self.inspect(key, usage(secret.target, origin.as_deref()));
             value.ok().map(|value| value.value)
         });
         let bound: Vec<_> = bound.collect();

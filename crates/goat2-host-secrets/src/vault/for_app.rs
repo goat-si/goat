@@ -79,7 +79,7 @@ impl ManagedSecretsVault {
     /// The value of the entry with this id or name for one use by an app, once the use stands in the history. What decides
     /// comes from the record that was opened, not from the list.
     pub fn resolve_for_app(&self, key: &str, usage: AppUse<'_>) -> Result<AppValue, AppValueError> {
-        let value = self.read_for_app(key, usage)?;
+        let value = self.inspect_for_app(key, usage)?;
         let origin = match usage {
             AppUse::Bearer(origin) => origin,
             AppUse::Program | AppUse::Signature => None,
@@ -88,7 +88,10 @@ impl ManagedSecretsVault {
         Ok(value)
     }
 
-    fn read_for_app(&self, key: &str, usage: AppUse<'_>) -> Result<AppValue, AppValueError> {
+    /// [Self::resolve_for_app] without the line in the history, for a value that stays in this host: whether an app may
+    /// have the entry, whether its server signed something, and what to take out of what it says. Once something comes of
+    /// that, the caller adds the line with [Self::record_app_use].
+    pub fn inspect_for_app(&self, key: &str, usage: AppUse<'_>) -> Result<AppValue, AppValueError> {
         let _dir_guard = self.dir_lock.lock().unwrap_or_else(|p| p.into_inner());
         let index = self.read_index()?;
         let entry = find(&index.entries, key).ok_or(AppValueError::NotFound)?;

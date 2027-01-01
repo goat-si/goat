@@ -59,8 +59,14 @@ The plan was audited three times by a reviewer who did not write it (3 P1, then 
 - **A signed request counts at one webhook.** The signature does not say which one it was made for. Where two webhooks
   share a key, a request that one of them took is refused at the other with 409. GOAT cannot tell a server that means
   both from somebody who passes on what they saw, and this way the server hears of it.
-- **A sender that hangs up changes nothing.** The part from the look at the remembered deliveries to the new entry runs
-  in a task of its own, one delivery of a key at a time.
+- **Once a request has proven itself, a sender that hangs up changes nothing.** The part from the look at the remembered
+  deliveries to the new entry runs in a task of its own, one delivery of a key at a time. Before that, the request ends
+  with its sender.
+- **Only a proven request leaves a trace.** The key is read and the signature checked first. A request that was not taken
+  before then adds one line to the Vault's history, and only after that it wakes somebody. The history holds 16 MB, so a
+  line for each forged request would push the real ones out. Requests are checked one at a time for each webhook, and a
+  sender that hangs up before its turn waits no longer. Forged ones cost little that way and hold up no other webhook.
+  No number of them closes the webhook, because then any stranger could silence it.
 - **A webhook speaks for nobody.** Its text reaches the thread in the frame for outside data, as a run of its own that
   no rule counts as a person's. Managing an app from such a run asks with a card, also in full access.
 - **One owner.** Bots of the owner and agents of the owner have the same rights (CTRL-1). Two things are outside, see an
@@ -95,10 +101,11 @@ The plan was audited three times by a reviewer who did not write it (3 P1, then 
   rights for apps too. A key without that right starts sessions that have no GOAT tools at all.
 - **Window events are not part of the mobile contract.** `goat_apps.changed` and `goat_apps.window` go only to the
   windows of this machine, as a type of their own.
-- **A Vault value is read for one use.** `resolve_for_app` is the only function that gives one to an app, and
-  `scripts/secret-access.tsv` pins its one caller. It refuses entries that ask before a use or are never shared, logins and
-  cards, and values under 8 bytes. A server gets a value only when it is the site the entry is saved for, and a program
-  gets none that is saved for a site. The site of an entry is authenticated with its ciphertext.
+- **A Vault value is read for one use.** `resolve_for_app` is the only function that gives one to an app, and writes that
+  use into the history first. `inspect_for_app` reads one that stays in the host: to bind it, to check a signature and to
+  scrub. `scripts/secret-access.tsv` pins the callers of both. They refuse entries that ask before a use or are never
+  shared, logins and cards, and values under 8 bytes. A server gets a value only when it is the site the entry is saved
+  for, and a program gets none that is saved for a site. The site of an entry is authenticated with its ciphertext.
 - **What an app says is scrubbed.** The values it was given are taken out of results, errors, sidebar rows and the bodies
   of webhooks, raw, escaped, URL-encoded, hex and base64, before anything is cut to length, stored or shown.
 - **A call ends.** Program and server have 60 seconds for a whole call, the start included. An answer without a result
@@ -150,9 +157,9 @@ of a page holds the addresses its window was told by `open`, also when the app c
 
 - The server speaks MCP over Streamable HTTP with `initialize`, and gets `Authorization: Bearer <secret>` with each request.
   A tool has 60 seconds, an answer 1 MiB. Rows for the sidebar go into `_meta["goat/sidebarItems"]` of a result.
-- A webhook is `POST /api/apps/webhooks/{appId}/{hookId}` with at most 64 KiB and 60 times a minute. `<name>-Signature`
-  holds the HMAC-SHA256 in hex, with or without `sha256=`. The key is the text of the secret as it is shown, a
-  `whsec_` included.
+- A webhook is `POST /api/apps/webhooks/{appId}/{hookId}` with at most 64 KiB and 60 times a minute. One that GOAT could
+  not take counts, a repeated one does not. `<name>-Signature` holds the HMAC-SHA256 in hex, with or without `sha256=`.
+  The key is the text of the secret as it is shown, a `whsec_` included.
 - Send `<name>-Timestamp` in Unix seconds and sign `<timestamp>.<body>`. It may be five minutes old and one minute
   ahead. Without it the body is signed alone and has to be a JSON object with an id of its own, because the same body
   counts as a repetition for 72 hours.
@@ -235,8 +242,8 @@ The gate (`refuse_closed` in `apps/secrets.rs`) keeps apps from both. It opens w
    check for apps find the owner behind the run. Otherwise one card for each run, which names the app, the entry and the
    server. Open: whether the owner may answer "always for this app". The owner decides.
 
-4. **A webhook proves itself before it leaves a trace.** Today anybody who claims a signature makes the host open the
-   Vault and write a line into its history of uses (`apps/webhooks.rs`, `prove`).
+4. **A webhook proves itself before it leaves a trace.** True since 2027-01-01 (`apps/webhooks.rs`, `proven`). Before,
+   anybody who claimed a signature made the host write a line into the Vault's history of uses.
 
 5. **A webhook sets off only what the owner chose.** Its text is a stranger's. Today the run it wakes has every right of
    the bot and may use the tools of every app. Proposed: an upper limit on the mode of the bot, as for the guests of a
@@ -266,7 +273,9 @@ The gate (`refuse_closed` in `apps/secrets.rs`) keeps apps from both. It opens w
 7. The bot or thread a webhook wakes reads a stranger's words with the rights it has. The frame around them and the card
    for managing apps do not stop an agent in full access from following them with its other tools. The owner should
    choose a bot with few rights for a bridge that strangers can write to.
-8. A crash between the wake and the new entry in the store lets the same delivery wake once more.
+8. A crash between the wake and the new entry in the store lets the same delivery wake once more, because a thread does
+   not look for the key of a wake. For the same reason a wake has no time limit: one that ends late and comes again
+   would count twice. While a thread takes long to accept one, the other requests with that key wait.
 9. A page that is on screen keeps the network policy it came with after `set_bridge` until its window loads it again. It
    loses storage and tools at once.
 10. Closed. `resolve_for_app` writes each use into the Vault's history (`vault/audit.rs`) before it gives out a value.

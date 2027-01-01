@@ -62,7 +62,7 @@ pub struct AppsHub {
     locks: Mutex<HashMap<String, Arc<RwLock<()>>>>,
     windows: broadcast::Sender<GoatAppWindowEvent>,
     pages: page::PageRequests,
-    webhook_checks: Semaphore,
+    webhook_checks: Arc<Semaphore>,
     webhook_limits: WebhookRateLimits,
 }
 
@@ -111,7 +111,7 @@ impl AppsHub {
             locks: Mutex::default(),
             windows: broadcast::Sender::new(64),
             pages: page::PageRequests::default(),
-            webhook_checks: Semaphore::new(WEBHOOK_CHECKS),
+            webhook_checks: Arc::new(Semaphore::new(WEBHOOK_CHECKS)),
             webhook_limits: WebhookRateLimits::default(),
         });
         hub.watch_fence();
