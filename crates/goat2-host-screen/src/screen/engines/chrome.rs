@@ -325,17 +325,20 @@ impl ChromeExtensionEngine {
                     .ok()
                     .map(|u| u.origin().ascii_serialization())
                     .unwrap_or_default();
-                json!({
+                let mut tab = json!({
                     "tabId": format_tab_id(&info.profile_key, t.external_tab_id),
                     "externalTabId": t.external_tab_id,
                     "origin": origin,
                     "isActive": t.active,
                     "pinned": t.pinned,
-                    "windowMinimized": t.window_minimized,
                     "agentOwned": t.agent_owned,
                     "engine": "chrome",
                     "profile": info.profile_label,
-                })
+                });
+                if let Some(minimized) = t.window_minimized {
+                    tab["windowMinimized"] = json!(minimized);
+                }
+                tab
             })
             .collect();
         let value = ScreenRelayValue::new(json!({ "tabs": items }));

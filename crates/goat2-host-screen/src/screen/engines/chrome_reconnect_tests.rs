@@ -2,16 +2,14 @@
 // discipline-allow: test-bloat-ratio selecting and clicking need a claimed tab behind the router and the real bridge socket
 //! Coming back to a claimed Chrome tab: in a later turn, and after its minimized window was restored.
 
-use std::sync::atomic::AtomicBool;
-
 use super::*;
 
-/// A user's tab 7 behind the router, whether its window is minimized, and everything Chrome was asked.
+/// A user's tab 7 behind the router, whether its window is minimized (null is unknown), and everything Chrome was asked.
 async fn claimed_user_tab(
     dir: &std::path::Path,
     router: &RoutingTabPort,
     thread: &ThreadId,
-    is_minimized: Arc<AtomicBool>,
+    minimized: Arc<Mutex<Value>>,
 ) -> (
     goat2_contracts::screen_relay::ScreenTabRef,
     Arc<Mutex<Vec<String>>>,
@@ -22,7 +20,7 @@ async fn claimed_user_tab(
     serve_extension(stream, move |op, payload| {
         log.lock().expect("lock").push(op.to_owned());
         let mut tab = extension_tab(7, "https://portal.test/user", false);
-        tab["windowMinimized"] = json!(is_minimized.load(Ordering::SeqCst));
+        tab["windowMinimized"] = minimized.lock().expect("lock").clone();
         Ok(match op {
             "claim_user_tab" => tab,
             "list_tabs" => json!({ "tabs": [tab] }),
@@ -64,7 +62,7 @@ async fn a_chrome_tab_is_selected_again_in_a_later_turn_and_stays_where_it_is() 
         tmp.path(),
         &router,
         &thread,
-        Arc::new(AtomicBool::new(false)),
+        Arc::new(Mutex::new(json!(false))),
     )
     .await;
     router.notify_turn_ended(&thread).await;
@@ -114,9 +112,8 @@ async fn a_tab_takes_clicks_again_once_its_minimized_window_is_restored() {
     let broker = ChromeBridgeBroker::start(tmp.path(), "2.0.0").expect("start broker");
     let (router, _) = chrome_router(&broker);
     let thread = ThreadId::new("thr-restore");
-    let is_minimized = Arc::new(AtomicBool::new(true));
-    let (tab_ref, asked) =
-        claimed_user_tab(tmp.path(), &router, &thread, is_minimized.clone()).await;
+    let minimized = Arc::new(Mutex::new(json!(true)));
+    let (tab_ref, asked) = claimed_user_tab(tmp.path(), &router, &thread, minimized.clone()).await;
     let count = |op: &str| {
         let asked = asked.lock().expect("lock");
         asked.iter().filter(|seen| *seen == op).count()
@@ -145,7 +142,10 @@ async fn a_tab_takes_clicks_again_once_its_minimized_window_is_restored() {
     assert_eq!(count("list_tabs"), 1, "one look at the window");
     assert_eq!(count("Input.dispatchMouseEvent"), 0);
 
-    is_minimized.store(false, Ordering::SeqCst);
+    *minimized.lock().expect("lock") = Value::Null;
+    assert_eq!(click().await, "unpainted_tab", "unknown is not restored");
+
+    *minimized.lock().expect("lock") = json!(false);
     assert_eq!(click().await, "ok");
     assert!(count("Input.dispatchMouseEvent") > 0);
     let looks = count("list_tabs");

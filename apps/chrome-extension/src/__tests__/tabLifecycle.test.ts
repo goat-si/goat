@@ -192,11 +192,17 @@ describe("tabLifecycle: Saved-Group safe grouping, pinned skip, claim in-place, 
     await vi.waitFor(() => expect(sent).toEqual(["https://example.com/2"]));
   });
 
-  it("tells the host once when a tracked tab's window is minimized and once when it is restored", async () => {
+  it("reports a tracked tab's window state once per change, also after a missed restore or a window Chrome cannot read", async () => {
     const h = createLifecycleHarness();
-    let state: chrome.windows.WindowState = "normal";
-    const api: TabLifecycleChromeApi = { ...h.api, getWindow: async (id) => ({ id, focused: false, incognito: false, state }) };
-    const sent: Array<readonly [number, boolean]> = [];
+    let state: chrome.windows.WindowState | "unreadable" = "normal";
+    const api: TabLifecycleChromeApi = {
+      ...h.api,
+      getWindow: async (id) => {
+        if (state === "unreadable") throw new Error("No window");
+        return { id, focused: false, incognito: false, state };
+      },
+    };
+    const sent: Array<readonly [number, boolean | undefined]> = [];
     const manager = new TabLifecycleManager(api, h.urlGuard, {
       emitTabUpdated: ({ tabId, minimized }) => sent.push([tabId, minimized]),
       emitTabRemoved: () => {},
@@ -210,6 +216,29 @@ describe("tabLifecycle: Saved-Group safe grouping, pinned skip, claim in-place, 
       await manager.handleWindowsChanged();
     }
     expect(sent).toEqual([false, true, false, true, false].map((minimized) => [externalTabId, minimized]));
+
+    // The host reads a restore that no event announced from a listing or a claim. The next minimize is news again.
+    const claim = () => manager.claimUserTab({ threadKey: "thread-b", externalTabId });
+    for (const look of [() => manager.listTabs(), claim]) {
+      state = "minimized";
+      await manager.handleWindowsChanged();
+      state = "normal";
+      await look();
+      sent.length = 0;
+      state = "minimized";
+      await manager.handleWindowsChanged();
+      expect(sent).toEqual([[externalTabId, true]]);
+    }
+
+    // No answer about the window is not a restored window.
+    sent.length = 0;
+    state = "unreadable";
+    const seen = h.tabs.get(externalTabId);
+    if (!seen) throw new Error("no tab");
+    await manager.handleWindowsChanged();
+    manager.handleTabUpdated(externalTabId, {}, seen);
+    await vi.waitFor(() => expect(sent).toEqual([[externalTabId, undefined]]));
+    for (const summary of [await claim(), ...(await manager.listTabs())]) expect(summary).not.toHaveProperty("windowMinimized");
   });
 
   it("says nothing was opened when the browser refuses to create the tab", async () => {

@@ -49,7 +49,8 @@ impl TabPaintState {
     /// multi-tab extension flows are not falsely rejected solely for being non-foreground, while
     /// minimized windows and discarded tabs fail closed immediately.
     pub fn from_external_summary(summary: &ExternalTabSummary) -> Self {
-        let hidden = if summary.window_minimized {
+        let window_minimized = summary.window_minimized.unwrap_or_default();
+        let hidden = if window_minimized {
             Some(true)
         } else if summary.active {
             Some(false)
@@ -59,7 +60,7 @@ impl TabPaintState {
         Self {
             readiness: PaintReadiness::Unknown,
             hidden,
-            window_minimized: summary.window_minimized,
+            window_minimized,
             discarded: summary.discarded,
             viewport: None,
             external_reports: 0,
@@ -93,10 +94,14 @@ impl TabPaintState {
         self.hidden = Some(hidden);
     }
 
-    /// Records live discard and window-minimized flags from external tab update events.
-    pub fn update_external_flags(&mut self, discarded: bool, minimized: bool) {
+    /// Records live discard and window-minimized flags from external tab update events. An unknown
+    /// window state leaves the known one.
+    pub fn update_external_flags(&mut self, discarded: bool, minimized: Option<bool>) {
         self.external_reports += 1;
         self.discarded = discarded;
+        let Some(minimized) = minimized else {
+            return;
+        };
         self.window_minimized = minimized;
         if minimized {
             self.hidden = Some(true);
@@ -664,7 +669,7 @@ mod tests {
             pinned: false,
             incognito: false,
             discarded: false,
-            window_minimized: false,
+            window_minimized: Some(false),
             group_id: None,
             agent_owned: false,
         };
@@ -672,7 +677,7 @@ mod tests {
         assert!(evaluate_paint_readiness(&bg.snapshot("loaded"), false).is_ok());
 
         let minimized = TabPaintState::from_external_summary(&ExternalTabSummary {
-            window_minimized: true,
+            window_minimized: Some(true),
             ..base.clone()
         });
         assert_eq!(
