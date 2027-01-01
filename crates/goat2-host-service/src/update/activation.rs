@@ -480,22 +480,13 @@ fn versions_named_in(text: &str, versions: &Path) -> Vec<String> {
 
 /// The texts of this user's GOAT service definitions that may name a version folder: systemd user
 /// units (in every folder the running user manager reads, and the configured ones) with their
-/// `*.d` drop-ins, launchd agents, and Windows scheduled tasks, whose name holds `goat2`. `None` when they cannot all be
+/// `*.d` drop-ins, and launchd agents, whose name holds `goat2`. `None` when they cannot all be
 /// read, or the manager answers but cannot say where its units are: garbage collection then
 /// removes nothing, since a version a service still names must never go.
 #[must_use]
 pub fn service_definition_texts() -> Option<Vec<String>> {
-    #[cfg(windows)]
-    let texts = (crate::uninstall::tasks::all())
-        .inspect_err(|error| tracing::info!(%error, "update: cannot read the scheduled tasks"))
-        .ok()?
-        .into_iter()
-        .map(|task| task.xml);
-    #[cfg(not(windows))]
-    let texts = service_definitions(crate::config::home_dir().as_deref())?
-        .into_iter()
-        .map(|(_, text)| text);
-    Some(texts.collect())
+    let all = service_definitions(crate::config::home_dir().as_deref())?;
+    Some(all.into_iter().map(|(_, text)| text).collect())
 }
 
 /// [service_definition_texts] of the account whose home folder is `home`, each with its file.
@@ -606,17 +597,26 @@ impl Protected {
     }
 }
 
+/// What [collect_garbage] did.
+#[derive(Debug, Default)]
+pub struct Collected {
+    pub removed: Vec<PathBuf>,
+    /// Why folders stayed that nothing names, the one that ended the cleanup first.
+    pub kept: Vec<String>,
+}
+
 /// Removes stale staging (`.update.*`) and kept (`.kept-*`) folders older than [STAGING_STALE], and
 /// every published version beyond the `keep_newest` most recent that `protected` does not name.
-/// Answers what it removed. On Windows a folder in use is left ([old_versions]).
+/// On Windows a folder in use is left ([old_versions]).
 pub fn collect_garbage(
     versions: &Path,
     protected: &Protected,
     keep_newest: usize,
     now: std::time::SystemTime,
-) -> Vec<PathBuf> {
+) -> Collected {
+    let mut done = Collected::default();
     let Ok(entries) = fs::read_dir(versions) else {
-        return Vec::new();
+        return done;
     };
     let age = |meta: &fs::Metadata| {
         meta.modified()
@@ -633,11 +633,29 @@ pub fn collect_garbage(
     );
     #[cfg(not(windows))]
     let (remove, is_left_over, most) = (
-        |path: &Path| ControlFlow::<(), bool>::Continue(fs::remove_dir_all(path).is_ok()),
+        |path: &Path| {
+            let gone = fs::remove_dir_all(path);
+            let why = |e| format!("{}: {e}", path.display());
+            ControlFlow::<String, _>::Continue(gone.map_err(why))
+        },
         |_: &str| false,
         usize::MAX,
     );
-    let mut removed = Vec::new();
+    // Answers whether the cleanup goes on.
+    let mut take = |path: PathBuf| {
+        if done.removed.len() >= most {
+            return false;
+        }
+        match remove(&path) {
+            ControlFlow::Continue(Ok(())) => done.removed.push(path),
+            ControlFlow::Continue(Err(why)) => done.kept.push(why),
+            ControlFlow::Break(why) => {
+                done.kept.insert(0, why);
+                return false;
+            }
+        }
+        true
+    };
     let mut published: Vec<(std::time::SystemTime, String, PathBuf)> = Vec::new();
     for entry in entries.filter_map(Result::ok) {
         let Ok(name) = entry.file_name().into_string() else {
@@ -652,13 +670,8 @@ pub fn collect_garbage(
         }
         let is_staging = name.starts_with(".update.") || name.starts_with(KEPT_PREFIX);
         if is_left_over(&name) || (is_staging && age(&meta) > STAGING_STALE) {
-            if removed.len() >= most {
-                continue;
-            }
-            match remove(&path) {
-                ControlFlow::Continue(true) => removed.push(path),
-                ControlFlow::Continue(false) => {}
-                ControlFlow::Break(()) => return removed,
+            if !take(path) {
+                return done;
             }
             continue;
         }
@@ -669,19 +682,11 @@ pub fn collect_garbage(
     }
     published.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
     for (_, name, path) in published.into_iter().skip(keep_newest).rev() {
-        if protected.versions.contains(&name) {
-            continue;
-        }
-        if removed.len() >= most {
+        if !protected.versions.contains(&name) && !take(path) {
             break;
         }
-        match remove(&path) {
-            ControlFlow::Continue(true) => removed.push(path),
-            ControlFlow::Continue(false) => {}
-            ControlFlow::Break(()) => break,
-        }
     }
-    removed
+    done
 }
 
 /// The folder where `update --stage-only` keeps release `version`'s archive and signed checksums.

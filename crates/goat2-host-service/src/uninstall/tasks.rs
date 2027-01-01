@@ -10,7 +10,7 @@ use crate::service::{MARKER, account_suffix, windows, windows_data_dir};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Task {
     /// `\GOAT 2\goat2-host`.
-    pub(super) path: String,
+    pub(crate) path: String,
     pub(crate) xml: String,
 }
 

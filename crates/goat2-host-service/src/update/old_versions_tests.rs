@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::service::windows_stable::point;
-use crate::update::activation::{KEEP_NEWEST, Protected, collect_garbage};
 use std::time::{Duration, Instant, SystemTime};
 
 struct Install {
@@ -43,16 +42,19 @@ impl Install {
         folder.join("a-file").is_file() && folder.join("bin/tool.exe").is_file()
     }
 
-    /// What a cleanup after an update removes, with these scheduled tasks.
-    fn clean(&self, tasks: &[&str]) -> Vec<String> {
-        let mut texts = texts_now(&self.versions).unwrap();
-        texts.extend(tasks.iter().map(|task| (*task).to_owned()));
-        let protected = Protected::gather(&self.versions, &self.at("bin"), None, &[], &texts);
-        let now = SystemTime::now();
-        let mut removed = collect_garbage(&self.versions, &protected, KEEP_NEWEST, now);
+    /// What a cleanup after an update removes with this scheduled task, and what the update says about it.
+    fn clean_and_say(&self, task: &str) -> (String, String) {
+        let tasks = Ok(vec![("\\goat2-task".to_owned(), task.to_owned())]);
+        let (versions, bin) = (&self.versions, self.at("bin"));
+        let (mut removed, note) = collect_old(versions, &bin, None, &[], texts(versions, tasks));
         removed.sort();
         let name = |path: &PathBuf| path.file_name().unwrap().to_string_lossy().into_owned();
-        removed.iter().map(name).collect()
+        let names: Vec<_> = removed.iter().map(name).collect();
+        (names.join(" "), note.unwrap_or_default())
+    }
+
+    fn clean(&self, task: &str) -> String {
+        self.clean_and_say(task).0
     }
 }
 
@@ -84,17 +86,24 @@ fn a_folder_in_use_stays_whole_and_an_interrupted_cleanup_goes_on() {
     let mut children = vec![run_from(&it.versions.join("old-a")), run_from(&unit)];
     point(&unit, &it.versions.join("new-c")).unwrap();
     it.add("old-c", 18);
-    assert_eq!(it.clean(&[]), ["old-c"]);
+    let (removed, note) = it.clean_and_say("");
+    assert_eq!(removed, "old-c");
+    assert!(
+        note.starts_with("2 old versions were kept") && note.contains("tool.exe"),
+        "{note}"
+    );
     assert!(outside.join("file").is_file(), "a link is not followed");
     assert!(it.is_whole("old-a") && it.is_whole("old-b"));
 
     // A program starts, or a service is pointed at it, between the first look and the rename.
     let late = it.add("late", 17);
     let kept = remove_unused_with(&late, &[], || children.push(run_from(&late)));
-    assert_eq!((kept, it.is_whole("late")), (Continue(false), true));
+    assert!(matches!(kept, Continue(Err(_))) && it.is_whole("late"));
     let named = it.add("named", 15);
     let kept = remove_unused_with(&named, &[], || point(&unit, &named).unwrap());
-    assert_eq!((kept, it.is_whole("named")), (Continue(false), true));
+    assert!(matches!(kept, Continue(Err(_))) && it.is_whole("named"));
+    // Its link leads nowhere until it has its name back.
+    fs::rename(&named, it.versions.join(".removing.named")).unwrap();
 
     // Stopped part way. One in use or named gets its name back, unless files may be missing already.
     let left = |v: &str, to: &str| {
@@ -113,7 +122,7 @@ fn a_folder_in_use_stays_whole_and_an_interrupted_cleanup_goes_on() {
     left("free", SET_ASIDE);
     let start = Instant::now();
     // "again" waits for the copy that still has its place.
-    assert_eq!(it.clean(&["run TASK"]), [".removing.free"]);
+    assert_eq!(it.clean("run TASK"), "free");
     assert!(start.elapsed() < Duration::from_secs(5), "never waits");
     assert!(it.is_whole("old-a") && it.is_whole("task") && it.is_whole("named"));
     assert!(it.versions.join(".deleting.old-b/bin/tool.exe").is_file());
@@ -124,7 +133,7 @@ fn a_folder_in_use_stays_whole_and_an_interrupted_cleanup_goes_on() {
     }
     point(&unit, &it.versions.join("new-c")).unwrap();
     let rest = ".deleting.old-b .removing.again again late named old-a task";
-    assert_eq!(it.clean(&[]).join(" "), rest);
+    assert_eq!(it.clean(""), rest);
 }
 
 #[test]
@@ -146,19 +155,28 @@ fn a_version_named_in_any_spelling_stays_and_ten_go_at_a_time() {
         .encode_utf16()
         .flat_map(u16::to_le_bytes);
     fs::write(bin.join("c.ps1"), wide.collect::<Vec<_>>()).unwrap();
-    let tasks = ["<WorkingDirectory>X:/p/versions/BY-TASK</WorkingDirectory>"];
+    fs::write(bin.join("README"), "versions\\ and 50% of it").unwrap();
+    let program = "idle-10 ".repeat(MAX_TEXT as usize / 8 + 1);
+    fs::write(bin.join("program.exe"), program).unwrap();
+    let task = "<WorkingDirectory>X:/p/versions/BY-TASK</WorkingDirectory>";
     let first: Vec<String> = (0..10).map(|i| format!("idle-{i:02}")).collect();
-    assert_eq!(it.clean(&tasks), first, "the oldest");
-    assert_eq!(it.clean(&tasks), ["idle-10", "idle-11"]);
+    assert_eq!(it.clean_and_say(task), (first.join(" "), String::new()));
+    assert_eq!(it.clean(task), "idle-10 idle-11");
     assert!(named.iter().all(|v| it.is_whole(v)));
 
-    // What cannot be told keeps everything.
-    for text in ["X:\\versions\\BY-VAR~1\\goat2", "..\\versions\\%V%\\goat2"] {
-        fs::write(bin.join("d.cmd"), text).unwrap();
-        assert!(texts_now(&it.versions).is_err(), "{text}");
-    }
-    fs::write(bin.join("d.cmd"), "%~dp0..\\versions\\by-case\\goat2 %~1").unwrap();
-    assert!(texts_now(&it.versions).is_ok());
+    // What cannot be told keeps everything, and the update says what it was.
+    it.add("idle", 50);
+    let says = |task: &str, culprit: &str| {
+        let (removed, note) = it.clean_and_say(task);
+        assert!(removed.is_empty() && note.contains(culprit), "{note}");
+    };
+    says("X:\\versions\\BY-VAR~1\\goat2", "\\goat2-task");
+    let launcher = bin.join("d.CMD");
+    fs::write(&launcher, "..\\versions\\%V%\\goat2").unwrap();
+    says("", launcher.to_str().unwrap());
+    fs::write(&launcher, "%~dp0..\\versions\\by-case\\goat2 %~1").unwrap();
     fs::remove_dir(&hop).unwrap();
-    assert!(texts_now(&it.versions).is_err(), "a junction to nothing");
+    says("", it.at("current").join("unit").to_str().unwrap());
+    fs::remove_dir(it.at("current/unit")).unwrap();
+    assert!(it.clean(task).contains("idle"));
 }

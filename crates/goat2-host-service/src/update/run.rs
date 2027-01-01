@@ -39,7 +39,7 @@ pub fn run(options: &Options) -> Result<String, String> {
     }
     let mut previous = None;
     let mut activated = false;
-    let result = activate(
+    let mut result = activate(
         options,
         &bin,
         &version,
@@ -52,7 +52,7 @@ pub fn run(options: &Options) -> Result<String, String> {
             keep_delta_base(&options.prefix, &version, &stage);
         }
         finalize_relocation_handoff(&options.prefix, relocated_host.as_ref(), activated);
-        collect_versions(
+        let note = collect_versions(
             options,
             &bin,
             &version,
@@ -60,6 +60,10 @@ pub fn run(options: &Options) -> Result<String, String> {
             previous.as_ref(),
             relocated_host.as_ref(),
         );
+        if let (Ok(done), Some(note)) = (&mut result, note) {
+            done.push(' ');
+            done.push_str(&note);
+        }
     }
     match recovered {
         Some(note) => result.map(|done| format!("{done} (Earlier: {note}.)")),
@@ -138,7 +142,7 @@ fn prune_relocated_versions(
 }
 
 /// After a successful activation: the release kept for it goes, and old versions and stale staging
-/// folders are collected ([activation::collect_garbage]).
+/// folders are collected ([activation::collect_garbage]). Answers what a person should know about it.
 fn collect_versions(
     options: &Options,
     bin: &Path,
@@ -146,7 +150,7 @@ fn collect_versions(
     target: &Path,
     previous: Option<&activation::LauncherSnapshot>,
     relocated: Option<&relocation::RelocatedBinary>,
-) {
+) -> Option<String> {
     prune_relocated_versions(&options.prefix, target, relocated);
     let kept = activation::kept_dir(&options.prefix, version);
     if options
@@ -161,31 +165,48 @@ fn collect_versions(
     let exe = std::env::current_exe().ok();
     let mut paths: Vec<&Path> = vec![target];
     paths.extend(exe.as_deref());
-    #[cfg_attr(not(windows), allow(unused_mut))]
-    let Some(mut definitions) = activation::service_definition_texts() else {
+    #[cfg(windows)]
+    let definitions = old_versions::texts(&versions, old_versions::tasks());
+    #[cfg(not(windows))]
+    let Some(definitions) = activation::service_definition_texts().map(Ok) else {
         tracing::info!(
             "update: kept every old version: the service definitions could not all be read"
         );
-        return;
+        return None;
     };
-    #[cfg(windows)]
-    match old_versions::check_plain(&definitions).and_then(|()| old_versions::texts_now(&versions))
-    {
-        Ok(now) => definitions.extend(now),
-        Err(error) => {
-            tracing::info!(%error, "update: kept every old version");
-            return;
-        }
-    }
-    let protected = activation::Protected::gather(&versions, bin, previous, &paths, &definitions);
-    for removed in activation::collect_garbage(
-        &versions,
-        &protected,
-        activation::KEEP_NEWEST,
-        std::time::SystemTime::now(),
-    ) {
+    let (removed, note) = collect_old(&versions, bin, previous, &paths, definitions);
+    for removed in removed {
         tracing::info!(path = %removed.display(), "update: removed an old version or staging folder");
     }
+    note
+}
+
+/// Answers the folders it removed and, on Windows, a sentence when one stayed that nothing names. That belongs in the answer of
+/// the update, which is all that a person or the log of an automatic update gets.
+pub(super) fn collect_old(
+    versions: &Path,
+    bin: &Path,
+    previous: Option<&activation::LauncherSnapshot>,
+    paths: &[&Path],
+    definitions: Result<Vec<String>, String>,
+) -> (Vec<PathBuf>, Option<String>) {
+    let definitions = match definitions {
+        Ok(definitions) => definitions,
+        Err(why) => {
+            return (
+                Vec::new(),
+                Some(format!("No old version was removed: {why}.")),
+            );
+        }
+    };
+    let protected = activation::Protected::gather(versions, bin, previous, paths, &definitions);
+    let now = std::time::SystemTime::now();
+    let done = activation::collect_garbage(versions, &protected, activation::KEEP_NEWEST, now);
+    let note = (done.kept.first().filter(|_| cfg!(windows))).map(|why| match done.kept.len() {
+        1 => format!("An old version was kept: {why}."),
+        count => format!("{count} old versions were kept, the first because of {why}."),
+    });
+    (done.removed, note)
 }
 
 /// Undoes a launcher switch whose server was not moved onto the new version, and says so.
