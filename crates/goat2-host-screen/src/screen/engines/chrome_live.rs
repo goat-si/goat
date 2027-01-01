@@ -2,7 +2,10 @@
 
 use super::*;
 use crate::direct_cdp::script_effect::watching;
-use std::sync::Weak;
+use std::sync::{
+    Weak,
+    atomic::{AtomicU64, Ordering},
+};
 
 /// The owner's consent is read from the whole thread log, so an answer counts this long. The end of a turn ends it at once.
 const CONSENT_KEPT: Duration = Duration::from_secs(2);
@@ -16,6 +19,8 @@ pub(super) struct LiveTabs {
     browsers: StdMutex<HashMap<String, Weak<Browser>>>,
     /// Until when each (thread key, tab id) may be shown without asking again.
     consents: StdMutex<HashMap<TabKey, Instant>>,
+    /// Turns that ended, of any thread. Changed only under the lock of `consents`.
+    turns_ended: AtomicU64,
     next_picture: StdMutex<HashMap<String, Instant>>,
 }
 
@@ -27,7 +32,33 @@ impl LiveTabs {
 
     pub(super) fn turn_ended(&self, thread_key: &str) {
         let mut consents = self.consents.lock().unwrap_or_else(|e| e.into_inner());
+        self.turns_ended.fetch_add(1, Ordering::Relaxed);
         consents.retain(|(thread, _), _| thread != thread_key);
+    }
+
+    /// Whether the tab may be shown, by `ask` unless that was answered a moment ago. An answer from before a turn ended
+    /// may be out of date, so it is asked for again.
+    fn consented(&self, key: TabKey, ask: impl Fn() -> bool) -> bool {
+        loop {
+            let now = Instant::now();
+            let consents = || self.consents.lock().unwrap_or_else(|e| e.into_inner());
+            let ended = {
+                let consents = consents();
+                if consents.get(&key).is_some_and(|until| *until > now) {
+                    return true;
+                }
+                self.turns_ended.load(Ordering::Relaxed)
+            };
+            if !ask() {
+                return false;
+            }
+            let mut consents = consents();
+            if self.turns_ended.load(Ordering::Relaxed) == ended {
+                consents.retain(|_, until| *until > now);
+                consents.insert(key, now + CONSENT_KEPT);
+                return true;
+            }
+        }
     }
 
     /// When the next picture of the tab may be taken. That time is then taken.
@@ -71,23 +102,12 @@ impl ChromeExtensionEngine {
     }
 
     /// Whether the owner lets the tab's thread use it, by `ask` unless that was answered a moment ago.
-    pub(crate) fn has_live_consent(&self, tab: &ScreenTabRef, ask: impl FnOnce() -> bool) -> bool {
+    pub(crate) fn has_live_consent(&self, tab: &ScreenTabRef, ask: impl Fn() -> bool) -> bool {
         let key = (
             tab.thread_id.as_str().to_owned(),
             tab.tab_id.as_str().to_owned(),
         );
-        let now = Instant::now();
-        let consents = || self.live.consents.lock().unwrap_or_else(|e| e.into_inner());
-        if consents().get(&key).is_some_and(|until| *until > now) {
-            return true;
-        }
-        if !ask() {
-            return false;
-        }
-        let mut consents = consents();
-        consents.retain(|_, until| *until > now);
-        consents.insert(key, now + CONSENT_KEPT);
-        true
+        self.live.consented(key, ask)
     }
 
     /// One picture of a tab for its owner's live view.
@@ -106,5 +126,41 @@ impl ChromeExtensionEngine {
         let sent = watching(self.send(thread_key, request, deadline)).await;
         self.live.rest(tab.tab_id.as_str());
         sent
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_consent_read_while_a_turn_ended_is_asked_for_again() {
+        let live = LiveTabs::default();
+        let key = || ("thread".to_owned(), "chrome:work:7".to_owned());
+        let consent = std::cell::Cell::new(true);
+        let ends_meanwhile = || {
+            let answer = consent.replace(false);
+            live.turn_ended("thread");
+            answer
+        };
+        assert!(
+            !live.consented(key(), ends_meanwhile),
+            "the first answer is from before the turn ended"
+        );
+        assert!(!live.consented(key(), || false), "it was kept anyway");
+
+        // Another thread's turn costs one more question and hides nothing.
+        let asked = std::cell::Cell::new(0);
+        let other_ends = || {
+            asked.set(asked.get() + 1);
+            if asked.get() == 1 {
+                live.turn_ended("other");
+            }
+            true
+        };
+        assert!(live.consented(key(), other_ends));
+        assert_eq!(asked.get(), 2);
+        live.turn_ended("other");
+        assert!(live.consented(key(), || false));
     }
 }
