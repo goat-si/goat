@@ -75,7 +75,7 @@
   };
   if (!spec.list) return readFrom(shownRows(), 0);
   // A list that scrolls. Its rows can change at any time, so the text and links of all rows before a place make a print.
-  const { known, print, before, waitMs, expected, box: boxSelector } = spec.list;
+  const { known, print, before, waitMs, expected, box: boxSelector, kept } = spec.list;
   const printOf = (rows) => {
     let [a, b] = [5381, 52711];
     for (const row of rows) {
@@ -95,16 +95,18 @@
     return (row.getClientRects().length > 0 ? row : inside).getBoundingClientRect();
   };
   const isPage = (el) => el === document.body || el === document.documentElement;
-  const scrollerOf = (rows) => {
+  const scrollerOf = (shown) => {
     // The same selector can match things outside the named element, such as a footer.
     const named = boxSelector ? document.querySelector(boxSelector) : null;
-    const row = rows.findLast((el) => named?.contains(el)) ?? rows.at(-1);
+    const inside = named ? shown.filter((el) => named.contains(el)) : [];
+    const rows = inside.length > 0 ? inside : shown;
+    const row = rows.findLast(isFilled) ?? rows.at(-1);
     let list = row?.parentElement;
     while (list && list !== document.body && !scrolls(list)) list = list.parentElement;
     const other = list && !isPage(list);
     // A named element that is taller than the view and has no room in it does not scroll, such as the frame of a wide table.
-    // A smaller one can have all its rows in view.
-    if (named && !isPage(named) && (!row || named.contains(row)) && !/visible|clip/.test(getComputedStyle(named).overflowY) &&
+    // A smaller one can have all its rows in view. One that was used stays in use: it can show only placeholders for a moment.
+    if (named && !isPage(named) && (kept || !row || named.contains(row)) && !/visible|clip/.test(getComputedStyle(named).overflowY) &&
       (named.scrollHeight > named.clientHeight + 1 || named.clientHeight <= (other ? list.clientHeight : innerHeight))) return [named, 'named'];
     // A panel around the element that scrolls.
     if (other && named && named !== list && named.contains(list)) return [list, 'named'];
@@ -202,12 +204,12 @@
       end = Math.max(end, box.bottom);
       return false;
     });
-    // Short ones count by how far they reach together.
-    return left.some(({ box }) => (box.top >= low && box.height > half) || Math.min(box.bottom, edge) - end > half);
+    // Short ones count by how far they reach together, from below the lines of the last row or beside them.
+    return left.some(({ box }) => (box.top >= low && box.height > half) || Math.min(box.bottom, edge) - (box.top >= end - 2 ? end : low) > half);
   };
   const repeated = new Set();
   const placeOf = (shown) => {
-    const [scroller, kind, early] = scrollerOf(shown.some(isFilled) ? shown.filter(isFilled) : shown);
+    const [scroller, kind, early] = scrollerOf(shown);
     const inner = kind !== 'page';
     const rows = inner ? shown.filter((row) => scroller.contains(row)) : shown;
     const start = inner ? scroller.getBoundingClientRect().top + scroller.clientTop : 0;

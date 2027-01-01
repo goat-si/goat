@@ -99,7 +99,7 @@ const __rowList = (call, { rows, fields, key, maxRows, list: box, incomplete }) 
   // Waits in the page until rows come or the list has moved, and reads what is new. A list that changed is read from its start.
   list.read = async (before, waitMs) => {
     for (let wait = waitMs; ; wait = 0) {
-      const got = await __readRows(call, 'collect', fields, { rows, maxRows: 200, maxChars: 48000, list: { known: list.known, print: list.print, before, waitMs: wait, box, expected: list.found.size < 10 ? [] : common } });
+      const got = await __readRows(call, 'collect', fields, { rows, maxRows: 200, maxChars: 48000, list: { known: list.known, print: list.print, before, waitMs: wait, box, kept: list.place[6] === 'named', expected: list.found.size < 10 ? [] : common } });
       got.rows.forEach(list.add);
       // The time was over and rows in view were still loading.
       if (got.place[5] === true) list.incomplete = true;
