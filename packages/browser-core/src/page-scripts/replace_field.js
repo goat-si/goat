@@ -23,6 +23,12 @@
     return el.isContentEditable && !el.querySelector(FIELDS) ? null : "field_mismatch";
   }
   function isPassword(el) { return el.tagName === "INPUT" && el.type === "password"; }
+  // A wrapper, or a component with an open shadow root, stands for the one field in it, which a click on it focuses.
+  function fieldIn(target) {
+    if (!target || isNative(target) || target.isContentEditable) return target;
+    var inside = (target.shadowRoot || target).querySelectorAll("input:not([type=hidden]),textarea,[contenteditable]:not([contenteditable=false])");
+    return inside.length === 1 ? inside[0] : target;
+  }
   // The element with the focus where the target is. A click on a wrapper puts it into a field inside.
   function focusedAt(target) {
     var at = target.getRootNode().activeElement;
@@ -95,6 +101,7 @@
     delete globalThis[PIN_KEY];
     if (last && last.letGo) last.letGo();
     var field = targetField(args, node);
+    if (args.secrets) field = fieldIn(field);
     if (!field) return "field_mismatch";
     var why = refusal(field, false);
     if (why === null) globalThis[PIN_KEY] = { key: args.key, field: field, before: null };

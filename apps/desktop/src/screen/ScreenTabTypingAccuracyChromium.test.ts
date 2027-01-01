@@ -14,7 +14,7 @@ const PAGES: Record<string, string> = {
   "/values": `<!doctype html><style>input{width:160px}</style><input id="text"><textarea id="area"></textarea><div id="rich" contenteditable>old</div>
     <input id="upper"><input id="phone"><input id="day" type="date"><input id="range" type="range" min="0" max="100">
     <input id="pass" type="password" value="before"><input id="loose" value="0123456789"><input id="kept" value="old">
-    <input id="slips"><div class="CodeMirror"><textarea id="code"></textarea></div>
+    <input id="slips"><div class="CodeMirror"><textarea id="code"></textarea></div><span id="wrap"><input id="wrapped" value="old"></span><x-field id="part"></x-field>
     <script>
       upper.oninput = () => { upper.value = upper.value.toUpperCase(); };
       phone.oninput = () => { const d = phone.value.replace(/\\D/g, ""); phone.value = d.slice(0, 3) + "-" + d.slice(3, 7) + "-" + d.slice(7); };
@@ -23,6 +23,7 @@ const PAGES: Record<string, string> = {
       kept.oninput = () => { kept.value = "old"; };
       // The page drops a selection made with the keyboard, as a lost select-all did.
       slips.onkeyup = (e) => { if (e.key === "a") slips.setSelectionRange(21, 21); };
+      part.attachShadow({ mode: "open" }).innerHTML = "<input value='old'>";
     </script>`,
 };
 
@@ -88,5 +89,9 @@ describe("typing accuracy on real Chrome", { skip: TEST_CHROME === undefined ? "
     for (const id of ["loose", "kept"]) assert.deepEqual(await tab.run("set_value", { target: css("#" + id), text: "new" }), { kind: "unknown", reason: "lost_channel" }, id);
     // The text box of a code editor does not tell what the editor holds.
     assert.deepEqual(verdictOf(await tab.run("set_value", { target: css("#code"), text: "new" })), ["ok", undefined, undefined]);
+    for (const [id, read] of [["wrap", "wrapped.value"], ["part", "part.shadowRoot.querySelector('input').value"]] as const) {
+      assert.deepEqual(verdictOf(await tab.run("set_value", { target: css("#" + id), text: "new" })), ["ok", true, "confirmed"], id);
+      assert.equal(await tab.evaluate(read), "new", id);
+    }
   });
 });

@@ -431,6 +431,7 @@ pub(super) async fn run_set_value(
     }
     let normalized: String = text.nfc().collect();
     let documents = documents_of(handle);
+    let value = json!({"backendNodeId": id, "text": normalized, "key": &handle.request_id});
     let (direct, translate_enter, translate_tab) =
         if let Some(raw_bid) = id.checked_sub(super::super::pierce::CLOSED_SHADOW_ID_OFFSET) {
             let admitted = raw_bid > 0
@@ -466,15 +467,12 @@ pub(super) async fn run_set_value(
             )
         } else {
             (
-            handle
-                .call_world(
-                    scripts::SET_VALUE_BY_ID_FN,
-                    &[json!({"backendNodeId": id, "text": normalized, "key": &handle.request_id})],
-                )
-                .await,
-            true,
-            true,
-        )
+                handle
+                    .call_world(scripts::SET_VALUE_BY_ID_FN, &[value])
+                    .await,
+                true,
+                true,
+            )
         };
     match direct {
         Ok(Value::String(s)) if s == "ok" => {
