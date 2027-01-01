@@ -162,7 +162,7 @@ internal fun PaletteRow(result: CommandPaletteResult, selected: Boolean, snippet
             .background(if (selected) colors.navSelectedIndicator else Color.Transparent, RoundedCornerShape(12.dp))
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { this.selected = selected }
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {

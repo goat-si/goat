@@ -9,7 +9,7 @@ private struct GoatPressableRow: ViewModifier {
     @Environment(\.goatPalette) private var palette
     let onOpen: () -> Void
     @State private var isPressed = false
-    @State private var press: Task<Void, Never>?
+    @State private var change: Task<Void, Never>?
 
     func body(content: Content) -> some View {
         content
@@ -19,18 +19,25 @@ private struct GoatPressableRow: ViewModifier {
                 }
             }
             .contentShape(Rectangle())
-            .onTapGesture(perform: onOpen)
-            .onLongPressGesture(minimumDuration: .infinity, perform: {}, onPressingChanged: pressing)
-            .onDisappear { pressing(false) }
+            .onTapGesture {
+                // A list reports a quick tap as pressed and released at once, so the tap itself shows the press.
+                show(true)
+                show(false, after: .milliseconds(300))
+                onOpen()
+            }
+            .onLongPressGesture(minimumDuration: .infinity, perform: {}) { isDown in
+                // A finger that starts to scroll is on the row for a moment, too.
+                if isDown { show(true, after: .milliseconds(60)) } else { show(false) }
+            }
+            .onDisappear { show(false) }
     }
 
-    /// A finger that starts to scroll is on the row for a moment, too.
-    private func pressing(_ isDown: Bool) {
-        press?.cancel()
-        guard isDown else { return isPressed = false }
-        press = Task {
-            try? await Task.sleep(for: .milliseconds(60))
-            if !Task.isCancelled { isPressed = true }
+    private func show(_ pressed: Bool, after delay: Duration? = nil) {
+        change?.cancel()
+        guard let delay else { return isPressed = pressed }
+        change = Task {
+            try? await Task.sleep(for: delay)
+            if !Task.isCancelled { isPressed = pressed }
         }
     }
 }
