@@ -683,15 +683,20 @@ pub(crate) fn collect_classic_xref_offsets(
             return Ok(at);
         }
         let mut lx = Lexer::new(body, at);
-        let mut resume = at;
+        let resume;
         loop {
             lx.skip_ws();
-            resume = lx.pos;
+            let before_tok = lx.pos;
             let Tok::Int(_first_obj) = lx.next() else {
+                resume = before_tok;
                 break;
             };
-            let Tok::Int(count) = lx.next() else { break };
+            let Tok::Int(count) = lx.next() else {
+                resume = before_tok;
+                break;
+            };
             if count <= 0 || count > MAX_PDF_OBJECTS as i64 {
+                resume = before_tok;
                 break;
             }
             for _ in 0..count {
