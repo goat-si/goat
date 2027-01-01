@@ -2,6 +2,7 @@
 use super::*;
 use crate::service::fleet_updater::test_support::mk_target;
 use crate::service::fleet_updater::{FleetBackend, LiveFleetBackend, RoleRead};
+use crate::ssh::host_prepare::build_provider_diagnosis_command;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
@@ -106,53 +107,87 @@ fn a_version_check_waits_for_an_earlier_one_and_ends_without_its_connection() {
     assert!(!first.wait().unwrap().success());
     assert_eq!(m.log().lines().count(), 3, "a second check was started");
 }
+
+/// What GOAT asks on this machine after the probe. Nothing answers about the latest version.
+fn live(m: &Machine) -> LiveFleetBackend {
+    LiveFleetBackend::new("local", "0.0.0", None, Arc::new(Vec::new))
+        .with_ssh_config_path(None)
+        .with_data_dir(Some(m.data.clone()))
+        .with_runtime_home(m.home.clone())
+        .with_runtime_app_dirs(m.apps())
+        .with_opencodex_latest_url("http://127.0.0.1:9/none")
+}
+
 /// macOS asks a person before it opens a downloaded program for the first time, and every start waits for the answer. GOAT leaves it
 /// alone and looks at its mark again each time. Here the mark of a file is in the file beside it, and xattr logs all it does but read.
-#[test]
-fn a_program_that_macos_asks_about_is_not_started_until_a_person_allowed_it() {
+#[tokio::test]
+async fn a_program_that_macos_asks_about_is_not_started_until_a_person_allowed_it() {
     let m = Machine::new();
-    let (bin, log) = (m.home.join(".local/bin"), m.log.display());
-    let read = "[ \"$1 $2\" = '-p com.apple.quarantine' ] && exec cat \"$3.mark\"";
+    let (bin, fakes) = (m.home.join(".local/bin"), m.home.join(".bun/bin"));
+    let (log, tools) = (m.log.display(), tools(&m));
+    let read =
+        "[ \"$1 $2\" = '-p com.apple.quarantine' ] && exec cat \"$(readlink -f \"$3\").mark\"";
     let xattr = format!("{read}\necho \"xattr $*\" >>'{log}'");
-    sh(&tools(&m).join("xattr"), &xattr);
-    let says = |name: &str| format!("echo {name} >>'{log}'\necho {name} 1.2.3\n");
-    let mark = |file: &Path, text: &str| {
-        std::fs::write(format!("{}.mark", file.display()), text).unwrap();
+    sh(&fakes.join("xattr"), &xattr);
+    let gatekeeper = |is: &str| sh(&fakes.join("spctl"), &format!("echo assessments {is}"));
+    gatekeeper("enabled");
+    let mark = |at: &str, flags: &str| {
+        std::fs::write(m.root.join(format!("{at}.mark")), format!("{flags};0;;")).unwrap();
     };
-    let [grok, codex, claude, agy] = ["grok", "codex", "claude", "agy"].map(|name| bin.join(name));
-    exe(&grok, &says("grok"));
-    mark(&grok, "0181;6768a1b2;Homebrew\\x20Cask;");
-    // A person has allowed the app. The program in it keeps its own mark.
-    let app = m.root.join("Codex.app");
-    let inside = app.join("Contents/Resources/codex");
-    exe(&inside, &says("codex"));
-    link(&inside, &codex);
-    mark(&inside, "0081;6768a1b2;Chrome;");
-    mark(&app, "03c1;6768a1b2;Chrome;");
-    // macOS asks about no script, and an empty mark says nothing.
-    sh(&claude, &says("claude"));
-    mark(&claude, "0181;6768a1b2;Chrome;");
-    exe(&agy, &says("agy"));
-    mark(&agy, "");
-    m.record(&[&bin], &[]);
-    // As on another machine, where nobody sees the question.
-    let check = || {
-        let script = ends_itself(&m.probe_text(60), Duration::from_secs(60));
-        installs(&parse_probe(&m.run(&script).1))
-    };
-    let rows = check();
-    assert_eq!(row(&rows, "grok").no_version, NoVersion::Held);
-    for name in ["codex", "claude", "agy"] {
-        assert_eq!(row(&rows, name).version_text, format!("{name} 1.2.3 "));
+    for (at, flags, first) in [
+        ("files/pi", "0181", ""),
+        ("alone/ocx", "0181", ""),
+        // A person may have allowed an app or the program in it.
+        ("Codex.app/codex", "0081", ""),
+        ("Agy.app/agy", "01c1", ""),
+        // macOS asks about no script, and a mark without flags says nothing.
+        ("files/claude", "0181", "#!/bin/sh\n"),
+        ("files/opencode", "", ""),
+    ] {
+        let file = m.root.join(at);
+        exe(&file, &format!("{first}echo {at} >>'{log}'\necho 1.2.3\n"));
+        link(&file, &bin.join(file.file_name().unwrap()));
+        mark(at, flags);
     }
-    let again = version_command(row(&rows, "grok"), &m.login_path());
+    mark("Codex.app", "03c1");
+    mark("Agy.app", "0181");
+    m.record(&[&bin, &fakes], &[]);
+    // As on another machine, where nobody sees the question.
+    let script = ends_itself(&m.probe_text(60), Duration::from_secs(60));
+    let held = || {
+        let mut rows = installs(&parse_probe(&m.run(&script).1));
+        assert_eq!(rows.len(), 6, "{rows:?}");
+        rows.retain(|r| r.version_text != "1.2.3");
+        assert!(rows.iter().all(|r| r.no_version == NoVersion::Held));
+        rows
+    };
+    let rows = held();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    // An update can bring such a file. The diagnosis of a machine starts none either.
+    let again = version_command(row(&rows, "pi"), &m.login_path());
     let (code, _, why) = m.run(&again);
-    assert!(code == 1 && why.contains("press Open"), "{code} {why}");
-    let started = |name| m.log().lines().filter(|line| line.contains(name)).count();
-    assert_eq!((started("grok"), started("xattr")), (0, 0), "{}", m.log());
-    mark(&grok, "01c1;6768a1b2;Homebrew\\x20Cask;");
-    assert_eq!(row(&check(), "grok").version_text, "grok 1.2.3 ");
-    assert_eq!(m.run(&again).1, "grok 1.2.3\n");
+    assert_eq!((code, why.trim()), (1, MACOS_ASKS));
+    let diagnosis = m.run(&build_provider_diagnosis_command()).1;
+    assert_eq!(diagnosis.matches(MACOS_ASKS).count(), 2, "{diagnosis}");
+    // OpenCodex may belong to a Child at work. It is asked nothing else.
+    m.record(&[&m.root.join("alone"), &fakes], &[]);
+    let target = mk_target("local", "local", "local", true, &[]);
+    let rows = live(&m).probe_runtimes(&target).await.unwrap();
+    assert_eq!(rows[0].open_codex_role, Some(RoleRead::Silent));
+    for never in ["files/pi", "alone/ocx", "xattr"] {
+        assert!(!m.log().contains(never), "{}", m.log());
+    }
+    m.record(&[&bin, &fakes], &[]);
+    // While Gatekeeper is off, macOS asks about nothing.
+    gatekeeper("disabled");
+    assert_eq!(held().len(), 0);
+    gatekeeper("enabled");
+    assert_eq!(held().len(), 2);
+    // The answer changes the mark. macOS 12 has no realpath.
+    mark("files/pi", "01c1");
+    std::fs::remove_file(tools.join("realpath")).unwrap();
+    assert_eq!(held().len(), 1);
+    assert_eq!(m.run(&again).1, "1.2.3\n");
 }
 
 /// What GOAT asks after the probe, it asks for all rows at the same time, so what hangs there takes no time from the others. An ocx that
@@ -166,12 +201,7 @@ async fn an_ocx_that_says_only_its_version_is_silent() {
     let cli = m.root.join("Desktop it's/OpenCodex/ocx-cli");
     sh(&cli, &format!("{version}\n{hang}"));
     m.record(&[shim.parent().unwrap()], &[]);
-    let live = LiveFleetBackend::new("local", "0.0.0", None, Arc::new(Vec::new))
-        .with_ssh_config_path(None)
-        .with_data_dir(Some(m.data.clone()))
-        .with_runtime_home(m.home.clone())
-        .with_runtime_app_dirs(m.apps())
-        .with_opencodex_latest_url("http://127.0.0.1:9/none");
+    let live = live(&m);
     let target = mk_target("local", "local", "local", true, &[]);
     // When both questions are asked, the clock jumps to their limits.
     let asked = async {

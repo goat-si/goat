@@ -25,9 +25,9 @@ pub fn sh_quote(value: &str) -> String {
 /// No question gets more than these seconds, also when the clock is set back meanwhile.
 ///
 /// `goat_held COMMAND` says whether macOS asks a person before it starts a downloaded program. It only reads the mark that macOS puts on
-/// such a file. 0x40 in its first field means that a person has allowed it (Homebrew's USER_APPROVED_FLAG). In an app the mark of the
-/// app counts. A script runs without a question and keeps its mark as it is. `goat_ask` leaves such a program alone and answers `held`,
-/// because every start of it brings the question up and waits.
+/// such a file. 0x40 in its first field means that a person has allowed it (Homebrew's USER_APPROVED_FLAG). In an app the answer can be on
+/// the app or on the program. A script runs without a question and keeps its mark as it is, and so does everything while Gatekeeper is off.
+/// `goat_ask` leaves such a program alone and answers `held`, because every start of it brings the question up and waits.
 ///
 /// `goat_secs DEFAULT` is the limit. GOAT2_PROVIDER_PROBE_SECS (digits only) overrides it for tests, whose freshly written fake
 /// CLIs can wait on macOS's first-run scan under CI load (exit 124 in ci:full 49013330795).
@@ -56,13 +56,17 @@ goat_within() {
   wait "$gw_d" 2>/dev/null && { gw_c=late; return 124; }
   return "$gw_c"
 }
-goat_held() {
-  gh_p=$(realpath "$1" 2>/dev/null) || gh_p=$1
-  case "$gh_p" in *.app/*) gh_f=${gh_p%%.app/*}.app ;; *) gh_f=$gh_p ;; esac
-  gh_q=$(xattr -p com.apple.quarantine "$gh_f" 2>/dev/null) || return 1
+goat_mark() {
+  gh_q=$(xattr -p com.apple.quarantine "$1" 2>/dev/null) || :
   gh_q=${gh_q%%;*}
-  case "$gh_q" in ''|*[!0-9a-fA-F]*) return 1 ;; esac
-  [ $((0x$gh_q & 64)) -eq 0 ] && [ "$(head -c 2 "$gh_p" 2>/dev/null)" != '#!' ]
+  case "$gh_q" in ''|*[!0-9a-fA-F]*) return 0 ;; esac
+  [ $((0x$gh_q & 64)) -eq 0 ] && echo open || echo answered
+}
+goat_held() {
+  gh_p=$(realpath "$1" 2>/dev/null || readlink -f "$1" 2>/dev/null) || gh_p=$1
+  case "$gh_p" in *.app/*) gh_f=${gh_p%%.app/*}.app ;; *) gh_f=$gh_p ;; esac
+  [ "$(goat_mark "$gh_f")" = open ] && [ "$(goat_mark "$gh_p")" != answered ] &&
+    [ "$(head -c 2 "$gh_p" 2>/dev/null)" != '#!' ] && ! (PATH=$PATH:/usr/sbin; spctl --status) 2>&1 | grep -q disabled
 }
 goat_round() { ga_most=$1; [ -n "$ga_0" ] || ga_0=$(date +%s); ga_end=$((ga_0 + $1)); }
 goat_ask() {

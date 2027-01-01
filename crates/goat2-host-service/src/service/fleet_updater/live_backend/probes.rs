@@ -392,9 +392,9 @@ pub(in crate::service::fleet_updater) fn install_snapshot_with_details(
             install.command
         )),
         runtime_install::NoVersion::Held => Some(format!(
-            "macOS has not been told yet whether {} may be opened, so GOAT does not start it and cannot read its version. {}",
+            "The version of {} is unknown, so GOAT will not update it. {}",
             install.command,
-            runtime_install::HOW_TO_ALLOW
+            runtime_install::MACOS_ASKS
         )),
         runtime_install::NoVersion::Empty | runtime_install::NoVersion::Unsaid => None,
     };

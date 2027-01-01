@@ -320,7 +320,7 @@ pub enum RoleRead {
 }
 
 /// What the check and the sync say about a machine with [RoleRead::Silent].
-pub(crate) const SILENT_OPENCODEX: &str = "OpenCodex gave no answer, so GOAT cannot tell whether this machine is the Home or a Child; check again";
+pub(crate) const SILENT_OPENCODEX: &str = "OpenCodex gave no answer, so GOAT cannot tell whether this machine is the Home or a Child; its row in the update check says why";
 
 impl RoleRead {
     #[must_use]

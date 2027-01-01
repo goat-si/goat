@@ -1,7 +1,7 @@
 //! Remote commands: probe, upload, install, health, activation, Pen join and provider diagnosis.
 
 use super::*;
-use crate::service::runtime_install::{HOW_TO_ALLOW, WITHIN_SH};
+use crate::service::runtime_install::{MACOS_ASKS, WITHIN_SH};
 
 /// Runs one remote command: an ssh exit 255 becomes a transport error, built here with the join
 /// code redacted before the text is bounded (GOAT 1 #3262, review R2). A leading UTF-8 byte order
@@ -801,7 +801,7 @@ pub(super) const PROVIDER_PATH_PREFIX: &str =
     "$HOME/.local/bin:$HOME/.bun/bin:/usr/local/bin:/opt/homebrew/bin";
 
 /// The CLIs have 8 s together to say their version, and an external volume has 5 s to list itself ([WITHIN_SH]).
-pub(super) fn build_provider_diagnosis_command() -> String {
+pub(crate) fn build_provider_diagnosis_command() -> String {
     let cli_list = PROVIDER_CLIS.join(" ");
     format!(
         "PATH=\"{PROVIDER_PATH_PREFIX}:$PATH\"\n\
@@ -883,7 +883,7 @@ for cli in {cli_list}; do\n\
       case \"$rc\" in\n\
         late) line='no answer in time' ;;\n\
         busy) line='another version check of it still runs' ;;\n\
-        held) line='macOS asks before it opens it. {HOW_TO_ALLOW}' ;;\n\
+        held) line='{MACOS_ASKS}' ;;\n\
         '') line='its answer could not be saved' ;;\n\
         *) line=\"exit $rc: $line\" ;;\n\
       esac\n\
