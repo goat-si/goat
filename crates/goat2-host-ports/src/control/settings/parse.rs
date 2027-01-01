@@ -14,12 +14,8 @@ use goat2_contracts::{
 use serde_json::Value;
 
 use super::MAX_SETTING_FILE_BYTES;
-#[cfg(any(test, feature = "test-support"))]
-use super::catalog::{is_agent_writable, is_person_only};
 use super::catalog::{is_known_key, redact_unknown_key};
 use super::validate::validate_human_value_for_key;
-#[cfg(any(test, feature = "test-support"))]
-use super::validate::{agent_value_refusal, validate_value_for_key};
 use crate::api::{ErrorCode, SurfaceError};
 
 /// The frame value of publicWebhookBaseUrl: null or an empty string clears it, an address must be canonical.
@@ -480,68 +476,6 @@ pub(super) fn parse_automatic_git_fetch_interval(
         return Err(invalid_value_error(key));
     }
     Ok(ms)
-}
-
-/// Parses a CLI string value for an agent-writable setting `key` into a validated
-/// `serde_json::Value`, strictly enforcing the agent allowlist.
-#[cfg(any(test, feature = "test-support"))]
-pub fn parse_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceError>> {
-    if is_person_only(key) {
-        return Err(Box::new(SurfaceError::new(
-            ErrorCode::PermissionDenied,
-            "setting_not_allowed",
-            format!("Person-only setting '{key}' cannot be changed from the agent surface."),
-            false,
-        )));
-    }
-    if !is_agent_writable(key) {
-        return Err(Box::new(SurfaceError::new(
-            ErrorCode::InvalidRequest,
-            "setting_not_allowed",
-            format!(
-                "Unknown setting '{}' cannot be updated.",
-                redact_unknown_key(key)
-            ),
-            false,
-        )));
-    }
-
-    let parsed = match key {
-        "computerUseEnabled"
-        | "promptSuggestions"
-        | "newWorktreesStartFromOrigin"
-        | "snoozeLimitedThreads"
-        | "autoResumeLimitedThreads"
-        | "sidebarAutoSettleOnMerge"
-        | "sidebarAutoSettleKeepPullRequests"
-        | "followChangeRequestTemplates" => parse_cli_bool(key, raw)?,
-        "threadTitleInstructions"
-        | "agentToolListing"
-        | "sourceControlWritingStyle"
-        | "sourceControlCustomInstructions" => Value::String(raw.to_owned()),
-        "textGenerationModelSelection"
-        | "mcpLazyStartServers"
-        | "mcpEagerServers"
-        | "disabledGlobalSkills"
-        | "disabledBuiltInSkills"
-        | "storageCleanup"
-        | "worktreeCleanup"
-        | "snoozePresets" => {
-            serde_json::from_str::<Value>(raw).map_err(|_| invalid_value_error(key))?
-        }
-        "automaticGitFetchInterval" => {
-            let ms = raw
-                .trim()
-                .parse::<u32>()
-                .map_err(|_| invalid_value_error(key))?;
-            Value::from(ms)
-        }
-        _ => unreachable!("is_agent_writable checked above"),
-    };
-
-    validate_value_for_key(key, &parsed)?;
-    agent_value_refusal(key, &parsed)?;
-    Ok(parsed)
 }
 
 fn invalid_setting_file_error(message: String) -> Box<SurfaceError> {

@@ -6,8 +6,11 @@ use std::collections::{BTreeMap, HashMap};
 use futures_util::future::join_all;
 use goat2_contracts::{ActionPlan, ControlAction, ControlFrame, MachineState};
 use goat2_host_peer::peer::{
-    MESH_CAP_MULTI_ACCOUNT_SETTINGS, MESH_CAP_UI_REMOTE_BOTS, MESH_CAP_UI_REMOTE_SETTINGS,
-    MESH_CAP_UI_REMOTE_SKILLS_MCP,
+    MESH_CAP_MULTI_ACCOUNT_SETTINGS, MESH_CAP_UI_BOT_MEMORY_RESET, MESH_CAP_UI_REMOTE_BOTS,
+    MESH_CAP_UI_REMOTE_COMPUTER_USE, MESH_CAP_UI_REMOTE_DEVICES, MESH_CAP_UI_REMOTE_FLEET_ROUTING,
+    MESH_CAP_UI_REMOTE_MCP_EDIT, MESH_CAP_UI_REMOTE_PROVIDER_FLOWS,
+    MESH_CAP_UI_REMOTE_PROVIDER_SETUP, MESH_CAP_UI_REMOTE_SETTINGS, MESH_CAP_UI_REMOTE_SKILLS_MCP,
+    MESH_CAP_UI_REMOTE_STORAGE, MESH_CAP_UI_WATCH_POLICY,
 };
 use serde_json::json;
 
@@ -24,9 +27,16 @@ use crate::core::Host;
 fn required(node_id: &str, action: &ControlAction, control: &str) -> RequiredAction {
     let (capability, needs_idle) = match action {
         ControlAction::SetDefaultAccount { .. } => (MESH_CAP_MULTI_ACCOUNT_SETTINGS, false),
-        ControlAction::EnsureProviderAccount { .. } | ControlAction::UpdateSetting(_) => {
-            (MESH_CAP_UI_REMOTE_SETTINGS, false)
-        }
+        ControlAction::UpdateSetting(update) => match update.key() {
+            "mcpServers" => (MESH_CAP_UI_REMOTE_MCP_EDIT, false),
+            "tailscaleProxyRouting" | "cliProxyEnabled" | "cliProxyEndpoint" => {
+                (MESH_CAP_UI_REMOTE_FLEET_ROUTING, false)
+            }
+            "remoteLiveAccess" => (goat2_contracts::LIVE_ACCESS_CAPABILITY, false),
+            "pullRequestWatchPolicy" => (MESH_CAP_UI_WATCH_POLICY, false),
+            _ => (MESH_CAP_UI_REMOTE_SETTINGS, false),
+        },
+        ControlAction::EnsureProviderAccount { .. } => (MESH_CAP_UI_REMOTE_SETTINGS, false),
         ControlAction::InvokeControlFrame { frame } => match frame {
             ControlFrame::RemoveMcpServer { .. } => (MESH_CAP_UI_REMOTE_SKILLS_MCP, false),
             ControlFrame::DeleteBot { .. } => (MESH_CAP_UI_REMOTE_BOTS, true),
@@ -35,6 +45,23 @@ fn required(node_id: &str, action: &ControlAction, control: &str) -> RequiredAct
             ControlFrame::SetMachineEnabled { .. }
             | ControlFrame::ForgetMachine { .. }
             | ControlFrame::DeleteThread { .. } => (MESH_CAP_UI_REMOTE_SETTINGS, false),
+            ControlFrame::Listed(listed) => match listed.id() {
+                "patch_provider_accounts" => (MESH_CAP_MULTI_ACCOUNT_SETTINGS, false),
+                "provider_install_start" => (MESH_CAP_UI_REMOTE_PROVIDER_SETUP, false),
+                "provider_auth_logout" => (MESH_CAP_UI_REMOTE_PROVIDER_SETUP, true),
+                "provider_auth_start" | "update_provider" => {
+                    (MESH_CAP_UI_REMOTE_PROVIDER_FLOWS, false)
+                }
+                "provider_install_remove" => (MESH_CAP_UI_REMOTE_PROVIDER_FLOWS, true),
+                "upsert_mcp_server" => (MESH_CAP_UI_REMOTE_MCP_EDIT, false),
+                "patch_mcp_server" => (MESH_CAP_UI_REMOTE_SKILLS_MCP, false),
+                "fleet_routing" => (MESH_CAP_UI_REMOTE_FLEET_ROUTING, false),
+                "device_settings" => (MESH_CAP_UI_REMOTE_DEVICES, false),
+                "computer_use_install_driver" => (MESH_CAP_UI_REMOTE_COMPUTER_USE, false),
+                "reset_bot_memory" => (MESH_CAP_UI_BOT_MEMORY_RESET, true),
+                "run_storage_cleanup" => (MESH_CAP_UI_REMOTE_STORAGE, false),
+                _ => (MESH_CAP_UI_REMOTE_SETTINGS, false),
+            },
         },
     };
     RequiredAction {

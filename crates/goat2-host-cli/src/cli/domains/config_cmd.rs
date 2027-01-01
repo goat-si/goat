@@ -17,14 +17,14 @@ pub async fn execute(data_dir: &Path, command: &ConfigCommand) -> CliOutcome {
 }
 
 fn execute_keys() -> CliOutcome {
-    let keys: Vec<Value> = crate::control::settings::all_setting_descriptors()
+    let keys: Vec<Value> = goat2_host_ports::mcp::control_extended::SETTINGS_SCHEMA
         .iter()
         .map(|desc| {
             json!({
                 "key": desc.key,
                 "type": desc.value_type,
-                "scope": if desc.agent_writable { "agent" } else { "person_only" },
-                "agentWritable": desc.agent_writable,
+                "scope": desc.writable_by,
+                "agentWritable": desc.writable_by == "agent",
                 "description": desc.description,
             })
         })

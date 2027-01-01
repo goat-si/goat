@@ -245,6 +245,25 @@ fn remote_policy_intersects_outside_client_allowlist_fail_closed() {
     }
 }
 
+/// A new remote client's token is readable once: in the step that made it, in the answer of control.run.
+#[test]
+fn only_the_run_that_made_a_remote_token_shows_it() {
+    let token = "g2mcp_new.secret-0123456789";
+    let made = json!({"fleetRouting": {"token": token, "note": token}});
+    let steps = json!([
+        {"control": "fleet_routing", "result": made},
+        {"control": "fleet_update_apply", "result": made},
+    ]);
+    for (path, shown) in [("control.run", 1), ("control.status", 0)] {
+        let mut result = SurfaceResult::ok(json!({"message": token, "steps": steps}));
+        redact_answer_remote_tokens(path, &mut result);
+        let answer = json!(result);
+        assert_eq!(answer.to_string().matches(token).count(), shown, "{answer}");
+        let kept = answer.pointer("/value/steps/0/result/fleetRouting/token");
+        assert_eq!(kept.unwrap() == token, shown == 1, "{answer}");
+    }
+}
+
 #[test]
 fn redact_json_remote_tokens_scrubs_top_level_nested_and_colliding_object_keys() {
     let prefix = crate::auth::REMOTE_MCP_TOKEN_PREFIX;

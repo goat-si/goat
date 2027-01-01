@@ -526,6 +526,33 @@ impl RemoteMcpDispatcher {
     }
 }
 
+/// Hides every remote client token in the answer of path, except those its own step just made.
+pub(super) fn redact_answer_remote_tokens(path: &str, result: &mut SurfaceResult) {
+    let made = new_remote_tokens(path, result);
+    redact_surface_result_remote_tokens(result);
+    if let SurfaceResult::Ok { value, .. } = result {
+        for (step, token) in made {
+            value["steps"][step]["result"]["fleetRouting"]["token"] = token;
+        }
+    }
+}
+
+/// The token of each remote client a control.run made, by step. Nothing shows it again, so this answer keeps it. A code
+/// cell writes its answers to a journal, so there it stays hidden.
+fn new_remote_tokens(path: &str, result: &SurfaceResult) -> Vec<(usize, Value)> {
+    let SurfaceResult::Ok { value, .. } = result else {
+        return Vec::new();
+    };
+    if path != "control.run" || super::code_run::current_active_code_cell().is_some() {
+        return Vec::new();
+    }
+    let steps = value["steps"].as_array().into_iter().flatten().enumerate();
+    steps
+        .filter(|(_, step)| step["control"] == "fleet_routing")
+        .filter_map(|(at, step)| Some((at, step.pointer("/result/fleetRouting/token")?.clone())))
+        .filter(|(_, token)| token.is_string())
+        .collect()
+}
 pub(super) fn redact_surface_result_remote_tokens(result: &mut SurfaceResult) {
     match result {
         SurfaceResult::Ok { value, meta, .. } => {

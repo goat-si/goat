@@ -18,7 +18,8 @@ pub use goat2_host_ports::mcp::control_extended::*;
 pub fn is_write_path(path: &str) -> bool {
     matches!(
         path,
-        "bot.create"
+        "environment.settings_update"
+            | "bot.create"
             | "bot.update"
             | "skill.set_enabled"
             | "workflow.run"

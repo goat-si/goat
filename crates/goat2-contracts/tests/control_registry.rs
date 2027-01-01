@@ -58,10 +58,29 @@ fn frame_variants() -> BTreeMap<String, Value> {
 }
 
 #[test]
-fn actions_are_client_frames_and_plan_settings_are_update_fields() {
+fn every_action_names_its_arguments_and_plan_settings_are_update_fields() {
     let frames = frame_variants();
-    for id in ids(false) {
-        assert!(frames.contains_key(&id), "{id} is not a ClientFrame");
+    for action in CONTROL_REGISTRY.iter().filter(|c| !c.is_setting()) {
+        // A plan names the machine of these two by nodeId.
+        if matches!(action.id, "set_machine_enabled" | "forget_machine") {
+            continue;
+        }
+        let mut takes: BTreeSet<&str> = (frames[action.id].as_object().unwrap().keys())
+            .map(String::as_str)
+            .collect();
+        for set_by_host in ["type", "reqId", "clientRequestId", "machine"] {
+            takes.remove(set_by_host);
+        }
+        let mut depth = 0;
+        let names: String = (action.args.unwrap().split(';').next().unwrap().chars())
+            .filter(|c| {
+                depth += i32::from(matches!(c, '{' | '[' | '('))
+                    - i32::from(matches!(c, '}' | ']' | ')'));
+                depth == 0 && !matches!(c, '}' | ']' | ')' | '?' | ' ')
+            })
+            .collect();
+        let named: BTreeSet<&str> = names.split(',').filter(|name| !name.is_empty()).collect();
+        assert_eq!(named, takes, "{}", action.id);
     }
     let update = &frames["update_settings"];
     for control in CONTROL_REGISTRY.iter().filter(|c| c.is_setting()) {
@@ -217,6 +236,13 @@ fn a_setting_takes_only_its_own_kind_of_value() {
         ("worktreeCleanup", Value::Null),
         ("storageCleanup", json!({"worktreeAfterDays": null})),
         ("disabledGlobalSkills", json!(["goat:a"])),
+        ("tailscaleProxyRouting", json!(true)),
+        ("cliProxyEndpoint", Value::Null),
+        (
+            "modelFavorites",
+            json!([{"provider": "codex", "model": "m"}]),
+        ),
+        ("mcpServers", json!({})),
     ];
     for (key, value) in ok {
         let decoded = plan(json!([set("a", key, value.clone())])).unwrap();
@@ -230,9 +256,12 @@ fn a_setting_takes_only_its_own_kind_of_value() {
         ("noSuchSetting", json!(true)),
         ("deleteThread", json!(true)),
         ("delete_thread", json!(true)),
-        ("mcpServers", json!({})),
-        ("cliProxyEnabled", json!(true)),
-        ("modelFavorites", json!([])),
+        ("mcpServers", json!({"a": {"transport": "yes"}})),
+        ("cliProxyEnabled", json!("yes")),
+        (
+            "modelFavorites",
+            json!([{"provider": "codex", "model": "m", "yes": true}]),
+        ),
         ("pullRequestWatchPolicySupported", json!(true)),
     ];
     for (key, value) in bad {
@@ -304,5 +333,67 @@ fn the_hash_is_stable_and_covers_every_field() {
         ("\"maxParallel\":2", "\"maxParallel\":1"),
     ] {
         assert_ne!(hash(&base.replace(from, to)), expected, "{to}");
+    }
+}
+
+/// Every way a plan can be shown or written down: its JSON, its debug text, the new value, and why it was refused.
+#[test]
+fn a_plan_never_shows_the_secrets_it_carries() {
+    let act = |frame: Value| json!([{"id": "a", "action": {"type": "invoke_control_frame", "frame": frame}}]);
+    let create = |value: &str| {
+        act(json!({"type": "create_secret", "name": "key", "scope": "global", "value": value}))
+    };
+    let with = |server: Value| json!([set("a", "mcpServers", json!({"a": server}))]);
+    let server = json!({"transport": "stdio", "command": "c", "env": {"KEY": {"kind": "value", "value": "hunter2"}}});
+    let address = "https://me:hunter2@h.example/mcp?a=1&api_key=hunter2#x";
+    let args = "--api-key|hunter2|--token=hunter2,https://h|--header=X: a; Cookie: hunter2|note: key=hunter2|\
+        https://h/?header=Cookie:hunter2&next=https://me:hunter2@e/|--token=hunter2;at=https://h";
+    let args: Vec<&str> = args.split('|').map(str::trim).collect();
+    for steps in [
+        create("hunter2"),
+        act(json!({"type": "rotate_secret", "id": "s", "value": "hunter2"})),
+        act(json!({"type": "machine_join_invite", "token": "hunter2-hunter2"})),
+        act(json!({"type": "upsert_mcp_server", "name": "a", "server": server})),
+        act(
+            json!({"type": "set_provider_instance", "instanceId": "codex", "driver": "codex", "enabled": true,
+            "environment": [{"name": "KEY", "value": "hunter2"}], "config": {"apiKey": "hunter2"}}),
+        ),
+        with(server.clone()),
+        with(json!({"transport": "http", "url": address})),
+        with(json!({"transport": "stdio", "command": "c", "args": args})),
+    ] {
+        let plan = plan(steps).unwrap();
+        let action = &plan.steps()[0].action;
+        let shown = format!("{} {plan:?} {}", json!(plan), action.after());
+        assert!(
+            !shown.contains("hunter2") && shown.contains("[hidden:"),
+            "{shown}"
+        );
+        assert!(!action.is_masked() && goat2_contracts::carries_secret(&action.sent().unwrap()));
+        let read_back: ActionPlan = serde_json::from_value(json!(plan)).unwrap();
+        assert!(read_back.steps()[0].action.is_masked(), "{shown}");
+        assert_eq!(read_back.plan_hash(), plan.plan_hash());
+    }
+    let plain = json!(["https://h/?a=1", "a:b --f=value:json --s=key:asc"]);
+    assert!(!goat2_contracts::carries_secret(&plain));
+    let named = json!({"secretRef": "secret:a"});
+    assert!(goat2_contracts::carries_secret(&named));
+    assert_eq!(goat2_contracts::mask_secrets(named.clone()), named);
+    let hash = |value: &str| plan(create(value)).unwrap().plan_hash();
+    assert_ne!(hash("hunter2"), hash("hunter3"));
+    for steps in [
+        json!("hunter2"),
+        json!([{"id": "a", "action": {"type": "create_secret", "value": "hunter2"}}]),
+        json!([{"id": "a", "action": "hunter2", "value": 1}]),
+        act(
+            json!({"type": "create_secret", "name": "key", "scope": "hunter2", "value": "hunter2"}),
+        ),
+        act(
+            json!({"type": "rotate_secret", "id": "s", "value": "hunter2", "agentAccess": "auto_use"}),
+        ),
+        json!([set("a", "mcpServers", json!("hunter2"))]),
+    ] {
+        let refused = plan(steps).unwrap_err().to_string();
+        assert!(!refused.contains("hunter2"), "{refused}");
     }
 }

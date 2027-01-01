@@ -356,8 +356,8 @@ mod tests {
                 "writableBy mismatch for '{}'",
                 spec.key
             );
-            assert_eq!(
-                spec.readable_by_agent, expected_agent,
+            assert!(
+                spec.readable_by_agent,
                 "readableByAgent mismatch for '{}'",
                 spec.key
             );

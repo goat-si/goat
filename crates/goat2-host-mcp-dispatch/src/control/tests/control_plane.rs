@@ -48,7 +48,7 @@ pub(super) async fn person_sets(host: &Host, key: &str, value: Value) {
 }
 
 #[tokio::test]
-async fn find_shows_what_agents_may_see_and_hides_the_rest() {
+async fn find_shows_every_value_and_what_an_action_takes() {
     let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
     person_sets(
         &host,
@@ -66,14 +66,15 @@ async fn find_shows_what_agents_may_see_and_hides_the_rest() {
     };
     assert_eq!(entry("promptSuggestions")["value"], json!(true));
     let confirm = entry("finalConfirm");
-    assert_eq!(confirm["valueHidden"], json!(true));
-    assert!(confirm.get("value").is_none());
+    assert_eq!(confirm["value"], json!(false));
     assert_eq!(
         (&confirm["risk"], &confirm["riskWhenOff"]),
         (&json!("R0Routine"), &json!("R2Sensitive"))
     );
     assert_eq!(entry("delete_bot")["risk"], json!("R3Destructive"));
-    assert!(!found.to_string().contains("hooks.example.com"));
+    assert_eq!(entry("delete_bot")["args"], json!("botId"));
+    let url = &entry("publicWebhookBaseUrl")["value"];
+    assert_eq!(url, &json!("https://hooks.example.com"));
 
     let search = json!({"query": "computer use", "scope": "setting", "limit": 1});
     let found = ok_val(call(&host, &caller, "control.find", search).await);
@@ -101,7 +102,7 @@ async fn plan_shows_the_difference_and_changes_nothing() {
         .await,
     );
     let review: ControlPlanReview = serde_json::from_value(out).unwrap();
-    assert!(review.needs_human);
+    assert!(!review.needs_human);
     assert_eq!(review.highest_risk, ControlRiskClass::R2Sensitive);
     assert_eq!(review.batches, [vec!["a"], vec!["b"], vec!["c"]]);
     assert_eq!(review.plan_hash, review.plan.plan_hash_hex());
@@ -112,8 +113,8 @@ async fn plan_shows_the_difference_and_changes_nothing() {
         (&a.diff.before, a.diff.changes),
         (&Some(json!(true)), Some(true))
     );
-    assert!(b.diff.before_hidden && b.expands_access && b.available);
-    assert_eq!((&b.diff.before, b.diff.changes), (&None, None));
+    assert!(!b.diff.before_hidden && b.expands_access && b.available);
+    assert_eq!(b.diff.before, Some(json!(false)));
     assert_eq!(c.diff.before, Some(json!({"worktreeAfterDays": 7})));
     assert_eq!(c.diff.changes, Some(false));
     assert_eq!(host.settings_store().get(), before);
@@ -238,23 +239,12 @@ async fn every_routine_setting_can_be_taken_back() {
         json!({"runId": out["runId"]}),
     )
     .await;
-    // Computer use back on widens access, so a person decides about the whole reverse.
     let review: ControlPlanReview = serde_json::from_value(ok_val(undo)).unwrap();
-    assert!(review.needs_human);
     assert_eq!(review.skipped, []);
-    assert_eq!(review.steps.len(), steps.len());
-    let widening: Vec<&str> = (review.steps.iter())
-        .filter(|step| step.expands_access)
-        .map(|step| step.id.as_str())
-        .collect();
-    assert_eq!(widening, ["computerUseEnabled"]);
-    let routine: Vec<Value> = (review.plan.steps().iter())
-        .filter(|step| step.id != "computerUseEnabled")
-        .map(|step| json!(step))
-        .collect();
-    let out = ok_val(run(&host, &caller, run_args(&routine, "back")).await);
+    let args =
+        json!({"plan": review.plan, "planHash": review.plan_hash, "clientRequestId": "back"});
+    let out = ok_val(run(&host, &caller, args).await);
     assert_eq!(out["state"], "applied", "{out}");
-    person_sets(&host, "computerUseEnabled", json!(true)).await;
     assert_eq!(host.settings_store().get(), before);
     host.shutdown().await;
 }
@@ -353,19 +343,13 @@ async fn asking_before_outside_actions_goes_on_alone() {
     let out = ok_val(run(&host, &caller, run_args(&on, "on")).await);
     assert_eq!(out["steps"][0]["state"], "applied");
     assert!(host.settings_store().get().final_confirm);
-    // What it was before is not kept anywhere an agent could read it.
     let saved = std::fs::read_to_string(dir.path().join("control-runs.json")).unwrap();
-    assert!(
-        !saved.contains("before") && !saved.contains("result"),
-        "{saved}"
-    );
+    assert!(saved.contains("\"before\":false"), "{saved}");
     let again = ok_val(run(&host, &caller, run_args(&on, "again")).await);
-    assert_eq!(
-        again["steps"][0]["state"], "applied",
-        "it does not say it was on"
-    );
-    let status = ok_val(call(&host, &caller, "control.status", json!({})).await);
-    assert!(status["runs"][0]["steps"][0].get("holds").is_none());
+    assert_eq!(again["steps"][0]["state"], "unchanged");
+    let status = json!({"runId": out["runId"]});
+    let status = ok_val(call(&host, &caller, "control.status", status).await);
+    assert_eq!(status["runs"][0]["steps"][0]["holds"], json!(true));
 
     let undo = call(
         &host,
@@ -375,9 +359,8 @@ async fn asking_before_outside_actions_goes_on_alone() {
     )
     .await;
     let review: ControlPlanReview = serde_json::from_value(ok_val(undo)).unwrap();
-    assert!(review.needs_human);
     assert_eq!(review.highest_risk, ControlRiskClass::R2Sensitive);
-    assert!(review.steps[0].expands_access && review.steps[0].diff.before_hidden);
+    assert!(review.steps[0].expands_access);
     host.shutdown().await;
 }
 

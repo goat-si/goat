@@ -15,16 +15,12 @@ use std::collections::BTreeMap;
 use crate::api::{CommandError, ErrorCode, Reason, SurfaceResult, command_error};
 
 pub use catalog::{
-    ALL_SETTING_DESCRIPTORS, SettingDescriptor, agent_setting_value, all_setting_descriptors,
-    is_agent_writable, is_known_key, is_person_only, known_setting_keys, person_only_reason,
-    redact_unknown_key, validate_read_keys,
+    is_agent_writable, is_known_key, is_person_only, known_setting_keys, redact_unknown_key,
+    setting_value, validate_read_keys,
 };
 pub use frames::{
-    build_human_update_frame, build_human_update_frames, build_update_frame,
-    text_generation_update_frame,
+    build_human_update_frame, build_human_update_frames, text_generation_update_frame,
 };
-#[cfg(any(test, feature = "test-support"))]
-pub use parse::parse_cli_value;
 pub use parse::{
     StrictMcpSecretSlot, StrictMcpServerEntry, default_true, invalid_value_error,
     parse_agent_tool_listing, parse_blocked_browser_hosts, parse_bool_value,
@@ -35,10 +31,7 @@ pub use parse::{
     parse_remote_live_access, parse_snooze_presets, parse_storage_cleanup, parse_string_list,
     parse_title_instructions, parse_worktree_cleanup, read_setting_json_file,
 };
-pub use validate::{
-    agent_value_refusal, validate_human_patch, validate_human_value_for_key, validate_patch,
-    validate_value_for_key,
-};
+pub use validate::{validate_human_patch, validate_human_value_for_key, validate_patch};
 
 pub const MAX_READ_KEYS: usize = 64;
 pub const MAX_SETTING_FILE_BYTES: u64 = 1024 * 1024;
