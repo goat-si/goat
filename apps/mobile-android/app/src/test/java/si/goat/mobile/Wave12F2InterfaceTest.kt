@@ -353,5 +353,9 @@ class Wave12F2InterfaceTest {
         answer = M4CResult.Success(emptyList())
         load()
         assertTrue("an empty answer", vm.uiState.value.memoryV2HistoryLoaded)
+        vm.selectMemoryV2HistoryFilter(SettingsMemoryV2HistoryFilter.ALL)
+        assertTrue("the same filter keeps its answer", vm.uiState.value.memoryV2HistoryLoaded)
+        vm.selectMemoryV2HistoryFilter(SettingsMemoryV2HistoryFilter.DREAMING)
+        assertFalse("another filter has no answer yet", vm.uiState.value.memoryV2HistoryLoaded)
     }
 }

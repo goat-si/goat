@@ -113,7 +113,7 @@ internal fun SettingsMemoryV2Screen(
         }
     }
 
-    LaunchedEffect(activeEnvId, state.memoryV2Tab, state.memoryV2HistoryFilter) {
+    LaunchedEffect(activeEnvId, activeEnv?.connected, state.memoryV2Tab, state.memoryV2HistoryFilter) {
         if (activeEnvId != null && activeEnv?.connected == true && state.memoryV2Tab == SettingsMemoryV2Tab.HISTORY) {
             viewModel.loadMemoryHistory(activeEnvId, state.memoryV2HistoryFilter)
         }

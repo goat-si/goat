@@ -20,9 +20,7 @@ struct SettingsMemoryHistoryTab: View {
             .listRowBackground(palette.groupedCard.color)
         }
 
-        if model.snapshot == nil {
-            ProgressView().listRowBackground(palette.groupedCard.color)
-        } else if model.historyDayGroups.isEmpty {
+        if model.historyDayGroups.isEmpty {
             Section(GoatL10n.sourceText("Recent changes")) {
                 // A filter that hides every change does not mean that there are none.
                 Text(model.historyFilter == .all ? GoatL10n.sourceText("No history runs recorded yet.") : GoatL10n.sourceText("No results"))

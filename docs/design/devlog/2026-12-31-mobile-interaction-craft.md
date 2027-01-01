@@ -457,10 +457,12 @@ dialogs with a text field.
 - **One height, iOS:** the sheets for a link in a note and for a deployment review had a fixed height and did not scroll, so large text or an error could
   be cut off. They scroll and can be pulled up. Session status, forgetting a memory file, renaming a chat and the two review comment sheets can be pulled
   up too. The snooze sheet keeps its height, because it is measured and scrolls.
-- **Renaming a bot chat, both:** missed in the section above. It starts with the cursor and Done saves. iOS could try to save an empty name.
+- **Renaming a bot chat, both:** missed in the section above. It starts with the cursor and Done saves. iOS could try to save an empty name, and the sheet
+  could be swiped away or edited while it saved.
 - **Link in a note, iOS:** the cursor is in the first empty field. Next goes to the address, and Done inserts the link.
 - **Memory history, both:** a filter that hides everything says "No results". On Android nothing is claimed before the first answer or after a failed load.
-  On iOS a spinner shows until the first answer.
+  Another filter clears the list at once, so a failed load no longer leaves the runs of the filter before. It loads again when the computer is back. iOS
+  reads the history with the whole page, so it has no such state.
 - **Account ID, Android:** its two buttons are 48dp. They were 36dp.
 - Left alone: raising the budget of a cloud agent, where Done on the keyboard should not agree to spend money.
 - Checked and fine: the other "none yet" texts that were read, and Android has no text set under 12sp.

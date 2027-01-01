@@ -609,7 +609,8 @@ class SettingsSuiteViewModel(
     }
 
     fun selectMemoryV2HistoryFilter(filter: SettingsMemoryV2HistoryFilter) {
-        state.update { it.copy(memoryV2HistoryFilter = filter) }
+        if (filter == state.value.memoryV2HistoryFilter) return
+        state.update { it.copy(memoryV2HistoryFilter = filter, memoryV2HistoryRuns = emptyList(), memoryV2HistoryLoaded = false) }
     }
 
     fun loadMemoryFiles(environmentId: String) {

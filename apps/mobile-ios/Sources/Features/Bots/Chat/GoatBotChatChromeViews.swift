@@ -309,6 +309,7 @@ private struct GoatBotRenameChatTabSheet: View {
                         .focused($isFocused)
                         .onAppear { isFocused = true }
                         .onSubmit(save)
+                        .disabled(saving)
                         .accessibilityLabel(GoatBotHomeL10n.chatTabNamePlaceholder(effectiveLocale))
                 } footer: {
                     Text("\(title.count)/\(GoatBotChatTabRename.maxTitleCharacters)")
@@ -335,6 +336,7 @@ private struct GoatBotRenameChatTabSheet: View {
                 }
             }
         }
+        .interactiveDismissDisabled(saving)
         .presentationDetents([.medium, .large])
     }
 
