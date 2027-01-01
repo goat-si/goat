@@ -315,7 +315,6 @@ Follow-ups of low priority, from the reviews:
 - A program that crashes between its handshake and a call is not tried again. The caller is told so.
 - A program whose call ran out of time goes on until its idle time ends it. Stopping it also has to take it off the list
   of running programs, or every later call would fail.
-- Calls by the name `goat_apps.<action>` are not offered in code cells (`code_run/port.rs`). `goat_apps.manage` is.
 - The unpacked folder of a program stays on disk over a restart until the app starts or goes.
 - The store cleans up unused files at its start and holds the start up meanwhile.
 - The kept session of an app's server stays in memory after the app is gone.

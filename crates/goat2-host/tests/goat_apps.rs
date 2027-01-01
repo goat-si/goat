@@ -734,4 +734,13 @@ async fn a_tool_keeps_its_name_in_a_direct_call_and_in_a_cell() {
     let code = format!("return await goat.call('{TOOL}', {{path: 'app.nowhere.wipe'}});");
     let cell = tool("goat_run", json!({ "code": code })).await;
     assert!(cell.contains("No GOAT window is open"), "{cell}");
+    // The name of an action takes the arguments of that action, and GOAT adds the key that a cell leaves out.
+    for args in [
+        "{appId: 'canvas'}",
+        "{appId: 'canvas', clientRequestId: 'open'}",
+    ] {
+        let code = format!("return await goat.call('goat_apps.open', {args});");
+        let cell = tool("goat_run", json!({ "code": code })).await;
+        assert!(cell.contains("No GOAT window is open"), "{cell}");
+    }
 }

@@ -132,17 +132,18 @@ impl ServiceGoatCallPort {
 
 #[async_trait::async_trait]
 impl GoatCallPort for ServiceGoatCallPort {
-    fn canonical_path(&self, raw: &str) -> Option<String> {
+    fn canonical_call(&self, raw: &str, args: Value) -> (String, Value) {
         if matches!(raw, "goat.describe" | "surface.describe" | "goat_describe") {
-            return Some("goat.describe".to_owned());
+            return ("goat.describe".to_owned(), args);
         }
         // Every app tool has the same entry: its own name says which one the cell means.
         if goat2_contracts::goat_app::split_app_tool(raw).is_some() {
-            return Some(raw.to_owned());
+            return (raw.to_owned(), args);
         }
-        entry(raw)
-            .and_then(|e| e["path"].as_str())
-            .map(str::to_owned)
+        // `goat_apps.open` names an action, which the tool behind it takes as an argument.
+        let (path, args) = goat2_host_ports::mcp::goat_apps::one_path(raw, args);
+        let path = entry(path).and_then(|e| e["path"].as_str()).unwrap_or(path);
+        (path.to_owned(), args)
     }
 
     fn is_read_only(&self, path: &str) -> Option<bool> {
