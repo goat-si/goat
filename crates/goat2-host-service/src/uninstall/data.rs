@@ -10,6 +10,9 @@ use crate::keepalive::same_folder;
 
 /// Files every host start leaves in its data folder; a folder without them is not one of GOAT's.
 const MARKERS: [&str; 2] = [STORE_LOCK, "generation"];
+/// What a person loses with the data folder, as the uninstall tells them.
+const CONTENTS: &str =
+    "conversations, settings, sign-ins, and the apps installed in GOAT with their data";
 /// The folders GOAT's channels use. They are GOAT's alone.
 const CHANNEL_FOLDERS: [&str; 3] = [".goat2", ".goat2-release", ".goat2-dev"];
 /// Folders in `~/.goat2` that every data folder of this user shares: the workspace leases that keep two hosts out of
@@ -142,6 +145,7 @@ const KNOWN: &[&str] = &[
     "proactive",
     "proactive-activity.sqlite",
     "proactive-default-on-v1.done",
+    "project-servers.sqlite",
     "projects.json",
     "projects.json.lock",
     "provider-catalog-cache.json",
@@ -220,6 +224,16 @@ const KNOWN: &[&str] = &[
     "worktrees",
 ];
 
+/// The database that SQLite keeps this file beside (cards.sqlite for cards.sqlite-wal). Every other name stays as it is,
+/// a person's logs-journal too.
+fn database(name: &str) -> &str {
+    ["-wal", "-shm", "-journal"]
+        .iter()
+        .find_map(|suffix| name.strip_suffix(suffix))
+        .filter(|base| base.ends_with(".sqlite") || base.ends_with(".sqlite3"))
+        .unwrap_or(name)
+}
+
 fn is_known(name: &str) -> bool {
     // Match save_cache's nonce before stripping SQLite suffixes.
     if let Some(suffix) = name.strip_prefix("shell-env-cache.json")
@@ -232,11 +246,8 @@ fn is_known(name: &str) -> bool {
                     .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
         });
     }
-    let base = ["-wal", "-shm", "-journal"]
-        .iter()
-        .find_map(|suffix| name.strip_suffix(suffix))
-        .unwrap_or(name);
-    KNOWN.contains(&base) || (name.starts_with("server-update-") && name.ends_with(".fence"))
+    KNOWN.contains(&database(name))
+        || (name.starts_with("server-update-") && name.ends_with(".fence"))
         // A finalizer that ended early did not take it away.
         || (name.starts_with("goat2-decommission-") && name.ends_with(".go"))
 }
@@ -244,18 +255,7 @@ fn is_known(name: &str) -> bool {
 /// Names in [KNOWN] that a person's own folder can have just as well, with what a host keeps in them. Anything else in
 /// them is the person's (private keys, for one).
 const ORDINARY_NAMES: [(&str, &[&str]); 3] = [
-    (
-        "apps",
-        &[
-            "apps.sqlite",
-            "apps.sqlite-wal",
-            "apps.sqlite-shm",
-            "apps.sqlite-journal",
-            "blobs",
-            "kv",
-            "run",
-        ],
-    ),
+    ("apps", &["apps.sqlite", "blobs", "kv", "run"]),
     ("keys", &["mcp-lazy.key"]),
     (
         "settings",
@@ -263,24 +263,50 @@ const ORDINARY_NAMES: [(&str, &[&str]); 3] = [
     ),
 ];
 
+/// Whether a write of this file that was cut off leaves that name, .FILE.<process id>.<random>.tmp. Of the files in
+/// [ORDINARY_NAMES] only these two are written that way, each with its own random part.
+fn is_cut_off_write(name: &str, file: &str) -> bool {
+    let is_random_part: fn(&str) -> bool = match file {
+        // A u64 (goat2-host-gateway mcp_servers/lazy.rs).
+        "mcp-lazy.key" => {
+            |text| u64::from_str_radix(text, 16).is_ok_and(|number| format!("{number:x}") == text)
+        }
+        // A random UUID (goat2-host-kit durable_fs.rs).
+        "client.json" => |text| {
+            uuid::Uuid::try_parse(text).is_ok_and(|id| {
+                id.get_version() == Some(uuid::Version::Random)
+                    && id.get_variant() == uuid::Variant::RFC4122
+                    && id.simple().to_string() == text
+            })
+        },
+        _ => return false,
+    };
+    name.strip_prefix('.')
+        .and_then(|rest| {
+            let rest = rest.strip_prefix(file)?.strip_prefix('.')?;
+            rest.strip_suffix(".tmp")?.split_once('.')
+        })
+        .is_some_and(|(pid, random)| {
+            pid.parse::<std::num::NonZeroU32>()
+                .is_ok_and(|id| id.to_string() == pid)
+                && is_random_part(random)
+        })
+}
+
 /// Whether this name in the data folder can be a host's: always, except for one of [ORDINARY_NAMES] that is no
-/// folder, cannot be read or has other files in it. A write that was cut off leaves .FILE.*.tmp beside the file.
+/// folder, cannot be read or has other files in it.
 fn holds_hosts_files(dir: &Path, name: &str) -> bool {
     let Some((_, files)) = ORDINARY_NAMES.iter().find(|(known, _)| *known == name) else {
         return true;
     };
     let folder = dir.join(name);
-    let cut_off = |entry: &str, file: &str| {
-        entry
-            .strip_prefix('.')
-            .and_then(|rest| rest.strip_prefix(file))
-            .is_some_and(|rest| rest.starts_with('.') && rest.ends_with(".tmp"))
-    };
     let hosts = |entry: std::io::Result<std::fs::DirEntry>| {
         entry.is_ok_and(|entry| {
-            let entry = entry.file_name();
-            let entry = entry.to_string_lossy();
-            files.iter().any(|f| entry == *f || cut_off(&entry, f))
+            let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            files.contains(&database(&name))
+                || (is_file && files.iter().any(|file| is_cut_off_write(&name, file)))
         })
     };
     std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir())
@@ -454,7 +480,7 @@ pub(super) fn plan(request: &Request, used_by: &[String], plan: &mut Plan) {
         plan.kept.push(Entry::new(
             Kind::Data,
             dir.clone(),
-            "conversations, settings and sign-ins (--purge-data deletes them)",
+            format!("{CONTENTS} (--purge-data deletes them)"),
         ));
         return;
     }
@@ -470,7 +496,7 @@ pub(super) fn plan(request: &Request, used_by: &[String], plan: &mut Plan) {
         plan.blockers.push(why);
         return;
     }
-    let mut detail = "all conversations, settings and sign-ins".to_owned();
+    let mut detail = format!("all {CONTENTS}");
     let count = worktrees(dir);
     if count > 0 {
         detail.push_str(&format!(
@@ -497,11 +523,7 @@ pub(super) fn apply(request: &Request, used_by: &[String], report: &mut Report) 
     if !request.purge_data || std::fs::symlink_metadata(dir).is_err() {
         return;
     }
-    let entry = Entry::new(
-        Kind::Data,
-        dir.clone(),
-        "all conversations, settings and sign-ins",
-    );
+    let entry = Entry::new(Kind::Data, dir.clone(), format!("all {CONTENTS}"));
     if let Some(why) = refusal(request, used_by) {
         report.failed.push(Entry {
             detail: why,

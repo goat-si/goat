@@ -292,7 +292,8 @@ export interface DesktopPreviewBridge {
   hardReload: (tabId: string) => Promise<void>;
   setAudioMuted: (tabId: string, audioMuted: boolean) => Promise<void>;
   setColorScheme: (tabId: string, colorScheme: DesktopPreviewColorScheme) => Promise<void>;
-  setExplicitHumanTakeover?: (tabId: string, active: boolean) => Promise<void>;
+  /** handedBack: the person gave the tab back. Left out when the app ends a takeover by itself. */
+  setExplicitHumanTakeover?: (tabId: string, active: boolean, handedBack?: boolean) => Promise<void>;
   openDevTools: (tabId: string) => Promise<void>;
   findInPage: (input: DesktopPreviewFindInput) => Promise<void>;
   stopFindInPage: (tabId: string) => Promise<void>;

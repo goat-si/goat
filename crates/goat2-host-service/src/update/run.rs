@@ -6,16 +6,16 @@ use super::*;
 /// touching launchers or restarting any running service.
 pub fn run(options: &Options) -> Result<String, String> {
     let _update_lock = activation::lock_update(&options.prefix)?;
+    let home = crate::config::home_dir();
     #[cfg(unix)]
-    let bin = crate::config::home_dir()
-        .ok_or("no HOME for launchers")?
-        .join(".local/bin");
+    let bin = (home.as_deref().ok_or("no HOME for launchers")?).join(".local/bin");
     #[cfg(not(unix))]
     let bin = options.prefix.join("bin");
     // An update that died part way through a launcher switch is settled first (#4768).
     let recovered = activation::recover_for_bin(
         &options.prefix,
         &bin,
+        home.as_deref(),
         now_unix_ms(),
         |pid| crate::host_process::process_gone(pid) != Some(true),
         |target| switch_launchers(&options.prefix, &bin, target),
@@ -204,9 +204,11 @@ fn activate(
         target.display()
     );
     check_launchers(&options.prefix, &bin).map_err(|e| format!("{installed} {e}"))?;
+    let home = crate::config::home_dir();
     let switch = |on_crash, previous: &mut Option<activation::LauncherSnapshot>| {
-        activation::Activation::switch(&options.prefix, &bin, target, on_crash, || {
-            switch_launchers(&options.prefix, &bin, target)
+        let (prefix, home) = (&options.prefix, home.as_deref());
+        activation::Activation::switch(prefix, &bin, home, target, on_crash, || {
+            switch_launchers(prefix, &bin, target)
         })
         .inspect(|done| *previous = Some(done.previous().clone()))
         .map_err(|e| format!("{installed} Launcher switch did not finish: {e}"))

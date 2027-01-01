@@ -325,19 +325,19 @@ async fn steer_send_failure_rolls_back_prompt_seq_so_original_prompt_still_settl
         shared.settle("turn-1", 1, Ok(json!({"stopReason": "end_turn"}))),
         "original prompt seq 1 must still settle the turn after steer send failure"
     );
-    let mut saw_done = false;
-    while let Ok(ev) = rx.try_recv() {
-        if matches!(
+    let done = |ev: &EngineEvent| {
+        matches!(
             ev,
             EngineEvent::TurnFinished {
                 outcome: TurnOutcome::Done,
                 ..
             }
-        ) {
-            saw_done = true;
-        }
-    }
-    assert!(saw_done, "original prompt must emit TurnFinished::Done");
+        )
+    };
+    assert!(
+        drain(&mut rx).iter().any(done),
+        "original prompt must emit TurnFinished::Done"
+    );
 }
 
 #[tokio::test]
@@ -363,17 +363,11 @@ async fn steered_prompt_rpc_error_rolls_back_to_prior_prompt_and_cancels_only_st
         2,
         Err("Can't add this prompt: waiting for permission answer".into()),
     );
-    assert!(
-        !settled,
-        "steered prompt error while prior prompt is still active must not fail the whole turn"
-    );
+    assert!(!settled, "a refused steer must not fail the whole turn");
     {
         let mut state = shared.state.lock().expect("state");
         let turn = state.turn.as_mut().expect("turn must stay open");
-        assert_eq!(
-            turn.prompt_seq, 1,
-            "prompt_seq must roll back to prior prompt 1"
-        );
+        assert_eq!(turn.prompt_seq, 1, "back to the prior prompt");
         // Simulate a fast steer-2 settling before its abort handle push, then steer-3 erroring:
         // rollback must still skip settled seq 2 and return to live seq 1.
         let dummy2 = tokio::spawn(std::future::pending::<()>());
@@ -382,10 +376,7 @@ async fn steered_prompt_rpc_error_rolls_back_to_prior_prompt_and_cancels_only_st
         turn.add_pending_steer(3, vec![InputId::new("in-3")]);
         turn.mark_steer_sent(3);
     }
-    assert!(
-        !shared.settle("turn-1", 3, Err("still waiting on permission".into())),
-        "second rejected steer must also stay non-fatal"
-    );
+    assert!(!shared.settle("turn-1", 3, Err("still waiting on permission".into())));
     {
         let state = shared.state.lock().expect("state");
         let turn = state.turn.as_ref().expect("turn must stay open");
@@ -394,31 +385,46 @@ async fn steered_prompt_rpc_error_rolls_back_to_prior_prompt_and_cancels_only_st
             "rollback must ignore settled prompt 2 and return to live prompt 1"
         );
     }
-    let mut cancelled = false;
-    while let Ok(ev) = rx.try_recv() {
-        if matches!(
-            ev,
-            EngineEvent::SteerUpdated {
-                ref input_ids,
-                status: SteerStatus::Cancelled { .. },
-                ..
-            } if input_ids == &[InputId::new("in-2")]
-        ) {
-            cancelled = true;
-        }
-        assert!(
-            !matches!(ev, EngineEvent::TurnFinished { .. }),
-            "must not emit TurnFinished on non-fatal steer refusal: {ev:?}"
-        );
-    }
-    assert!(cancelled, "rejected steer must emit SteerStatus::Cancelled");
-    // Prompt 1 still settles the turn cleanly as Done, also while a refusal is being read.
+    let events = drain(&mut rx);
+    let finished = |ev: &EngineEvent| matches!(ev, EngineEvent::TurnFinished { .. });
+    assert!(
+        !events.iter().any(finished),
+        "a refusal is not the end: {events:?}"
+    );
+    let is_cancelled = |(ids, status): &(Vec<InputId>, SteerStatus)| {
+        ids == &[InputId::new("in-2")] && matches!(status, SteerStatus::Cancelled { .. })
+    };
+    assert!(
+        steer_statuses(&events).iter().any(is_cancelled),
+        "{events:?}"
+    );
+    // Two refusals and the answer arrive together, and the answer settles first.
     {
         let mut state = shared.state.lock().expect("state");
         let turn = state.turn.as_mut().expect("turn must stay open");
-        turn.prompt_seq = 4;
-        turn.add_pending_steer(4, vec![InputId::new("in-4")]);
-        turn.roll_back_refused(4);
+        turn.in_flight_prompts.insert(1);
+        for seq in [4, 5] {
+            turn.add_pending_steer(seq, vec![InputId::new(format!("in-{seq}"))]);
+            turn.register_prompt_rpc_id(seq.to_string(), seq);
+        }
+        turn.prompt_seq = 5;
+        for id in ["4", "5"] {
+            turn.note_prompt_response_by_rpc_id(id, PromptAnswer::Refused);
+        }
+        assert_eq!(turn.prompt_seq, 1);
+        // The answer can also come before the refusals, and be a failure.
+        for (id, answer) in [("1", PromptAnswer::Refused), ("1", PromptAnswer::Succeeded)] {
+            turn.prompt_seq = 5;
+            for (id, answer) in [
+                (id, answer),
+                ("4", PromptAnswer::Refused),
+                ("5", PromptAnswer::Refused),
+            ] {
+                turn.register_prompt_rpc_id(id.into(), id.parse().unwrap());
+                turn.note_prompt_response_by_rpc_id(id, answer);
+            }
+            assert_eq!(turn.prompt_seq, 1, "{answer:?}");
+        }
     }
     assert!(shared.settle("turn-1", 1, Ok(json!({"stopReason": "end_turn"}))));
     assert!(!shared.settle("turn-1", 4, Err("too late".into())));

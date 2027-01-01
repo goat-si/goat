@@ -70,15 +70,22 @@ fn equal_files_are_stored_once_and_go_with_their_last_app() {
     let kept = |app: &str| store.kv().get(&storage_id(app), "doc").unwrap();
     store.kv().set(&storage_id("one"), "doc", "mine").unwrap();
     store.kv().set(&storage_id("two"), "doc", "too").unwrap();
-    store.uninstall("one").unwrap();
+    let removal = store.uninstall("one").unwrap();
     assert_eq!((kept("one"), kept("two")), (None, Some("too".into())));
     let two = store.get("two").unwrap();
+    assert!(two.revision < removal);
+    assert_eq!(store.list().unwrap(), (vec![two.clone()], removal));
     assert_eq!(
         store.read_file(&two.files["index.html"]).unwrap(),
         page.bytes
     );
-    store.uninstall("two").unwrap();
+    let removal = store.uninstall("two").unwrap();
     assert_eq!(blob_count(&dir), 0);
+    // Nothing said about the app before counts for the one installed later, also after a restart.
+    drop(store);
+    let store = AppStore::open(dir.path(), Arc::new(|| 7)).unwrap();
+    let again = store.install(&manifest("two", 1000), &source(SHA_A), &[page]);
+    assert!(again.unwrap().revision > removal);
 }
 
 #[test]
@@ -112,7 +119,7 @@ fn a_bundle_over_its_limit_or_with_another_kind_of_file_is_refused() {
         2,
         "the refused file is gone after a restart"
     );
-    assert_eq!(store.list().unwrap().len(), 1);
+    assert_eq!(store.list().unwrap().0.len(), 1);
 }
 
 /// A remix lies over the pin and survives an update. Consent to run the program is for one exact
@@ -140,6 +147,7 @@ fn a_remix_keeps_the_pin_and_other_code_ends_the_consent() {
     assert_eq!(remixed.source, source(SHA_A));
     assert_eq!(remixed.modified, ["server.js"]);
     assert!(!remixed.sidecar_consented());
+    assert!(remixed.revision > installed.revision);
 
     assert!(consent().sidecar_consented());
     let v2 = [file("index.html", "v2"), file("server.js", "run v2")];

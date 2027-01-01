@@ -56,21 +56,27 @@ struct PromptRpcResponseProbe {
 /// Inspects a JSON-RPC stdout line for a top-level `session/prompt` response without treating
 /// nested `"method"` fields inside `error.data` / `result` as notifications.
 /// Returns `Some((serialized_rpc_id, succeeded))` when the line is a JSON-RPC response.
-pub(super) fn probe_prompt_rpc_response(line: &str) -> Option<(String, bool)> {
+pub(super) fn probe_prompt_rpc_response(line: &str) -> Option<(String, PromptAnswer)> {
     let probe: PromptRpcResponseProbe = serde_json::from_str(line).ok()?;
     if probe.method.is_some() || (probe.result.is_none() && probe.error.is_none()) {
         return None;
     }
     let rpc_id = serde_json::to_string(probe.id.as_ref()?).ok()?;
-    let succeeded = probe.error.is_none()
-        && probe.result.as_ref().is_some_and(|result| {
+    let answer = match &probe.result {
+        Some(result) if probe.error.is_none() => {
             let stop = result
                 .get("stopReason")
                 .and_then(Value::as_str)
                 .unwrap_or("end_turn");
-            stop != "cancelled" && unfinished_stop_message(stop).is_none()
-        });
-    Some((rpc_id, succeeded))
+            if stop != "cancelled" && unfinished_stop_message(stop).is_none() {
+                PromptAnswer::Succeeded
+            } else {
+                PromptAnswer::Unfinished
+            }
+        }
+        _ => PromptAnswer::Refused,
+    };
+    Some((rpc_id, answer))
 }
 
 impl AcpEngineFactory {
@@ -613,12 +619,12 @@ impl AcpEngineFactory {
                                     // Record `session/prompt` JSON-RPC responses in strict wire
                                     // order before subsequent `session/update` notifications run.
                                     if let Some(shared) = weak.upgrade()
-                                        && let Some((rpc_id, succeeded)) =
+                                        && let Some((rpc_id, answer)) =
                                             probe_prompt_rpc_response(&line)
                                         && let Some(turn) =
                                             shared.state.lock().expect("state").turn.as_mut()
                                     {
-                                        turn.note_prompt_response_by_rpc_id(&rpc_id, succeeded);
+                                        turn.note_prompt_response_by_rpc_id(&rpc_id, answer);
                                     }
                                     return Some((Ok(line), reader));
                                 }

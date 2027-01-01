@@ -659,6 +659,11 @@ test.describe("rights", () => {
     await grant({ storage: false });
     await expect(changedNote).toBeVisible();
     await shot(page, "changed-elsewhere");
+    // What the person changes themselves without a question leaves it there too.
+    await page.locator(".goat-app-surface-actions button").first().click();
+    await page.locator("[data-permission-toggle=owner]").click();
+    await expect(page.locator("[data-permission-toggle=owner]")).toHaveAttribute("aria-checked", "false");
+    expect(await typed()).toBe("typed and not saved");
     expect(await save(frame)).not.toBe("saved");
     // A host that starts again knows none of its pages, so the window would renew them.
     await rig.stopHost();

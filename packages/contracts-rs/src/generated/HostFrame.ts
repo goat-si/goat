@@ -108,6 +108,7 @@ import type { ThreadTokenUsageSnapshot } from "./ThreadTokenUsageSnapshot.ts";
 import type { TurnItem } from "./TurnItem.ts";
 import type { UsageLedgerSnapshot } from "./UsageLedgerSnapshot.ts";
 import type { VaultFenceHostStatus } from "./VaultFenceHostStatus.ts";
+import type { VaultLockStatus } from "./VaultLockStatus.ts";
 import type { VcsStatusUpdateKind } from "./VcsStatusUpdateKind.ts";
 
 /**
@@ -362,7 +363,9 @@ executionMachineDefaults?: boolean,
  */
 remoteSecrets?: boolean,
 /**
- * This host answers create_vault_item, change_vault_password, save_vault_login and check_vault_login.
+ * This connection may send create_vault_item and change_vault_password: the window of this computer, or a
+ * paired phone of the owner with settings:write. Only the window may send save_vault_login and
+ * check_vault_login too.
  */
 vaultItems?: boolean,
 /**
@@ -830,6 +833,11 @@ devImport?: DevImportStatus,
  * The Vault fence of this host, for its own windows. Absent from a host that cannot turn it on.
  */
 vaultFence?: VaultFenceHostStatus,
+/**
+ * Sent when lock_vault works here: the Vault has a passphrase and something in it. Sent again when a person
+ * locks or unlocks it.
+ */
+vaultLock?: VaultLockStatus,
 /**
  * PR wire commands served by this host; omitted when forge is disabled.
  */

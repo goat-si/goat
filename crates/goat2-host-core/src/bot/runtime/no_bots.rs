@@ -104,7 +104,16 @@ impl BotRuntime for NoBots {
         }
     }
 
-    fn input_accepted(&self, _: &Host, _: &ThreadCard, _: &InputId, _: &InputSource, _: &str) {}
+    fn input_accepted(
+        &self,
+        _: &Host,
+        _: &ThreadCard,
+        _: &InputId,
+        _: u64,
+        _: &InputSource,
+        _: &str,
+    ) {
+    }
 
     async fn output_allowed(&self, _: &Host, _: &ThreadId) -> Result<(), String> {
         Ok(())

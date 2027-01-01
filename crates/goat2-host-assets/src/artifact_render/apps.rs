@@ -109,6 +109,7 @@ impl ArtifactRenderService {
             artifact_id: storage_id(app_id),
             source: Source::App {
                 app_id: app_id.to_owned(),
+                origins: app.origins(),
                 bundle_id: app.bundle_id,
                 page,
             },
@@ -131,6 +132,7 @@ impl ArtifactRenderService {
         app_id: &str,
         bundle_id: &str,
         page: &str,
+        origins: &[String],
     ) -> Result<AppPage, RenderError> {
         let apps = self.apps.get().ok_or(RenderError::NotFound)?;
         let app = apps.get(app_id).map_err(|_| RenderError::NotFound)?;
@@ -141,7 +143,7 @@ impl ArtifactRenderService {
             .map(|(path, file)| Ok((path.clone(), apps.read_file(file)?)))
             .collect::<Result<Bundle, AppStoreError>>()
             .map_err(|_| RenderError::NotRenderable)?;
-        app_page(page, &bundle, &app.origins()).map_err(|_| RenderError::NotRenderable)
+        app_page(page, &bundle, origins).map_err(|_| RenderError::NotRenderable)
     }
 
     /// Whether `origin` is the shell that an app's frame was opened for. It reads the page as text when it writes it
@@ -158,7 +160,10 @@ impl ArtifactRenderService {
     /// its owner allowed. Where it may go itself does not change.
     pub(super) fn app_policy(&self, token: &str, headers: &mut Vec<(&'static str, String)>) {
         let source = self.state().claims.get(token).map(|c| c.source.clone());
-        let Some(Source::App { app_id, .. }) = source else {
+        let Some(Source::App {
+            app_id, origins, ..
+        }) = source
+        else {
             return;
         };
         let Some(app) = self.apps.get().and_then(|apps| apps.get(&app_id).ok()) else {
@@ -166,7 +171,7 @@ impl ArtifactRenderService {
         };
         let policy = (headers.iter_mut()).find(|(name, _)| *name == "content-security-policy");
         if let Some((_, policy)) = policy {
-            allow(&app, policy);
+            allow(&app, &origins, policy);
         }
         headers.push(("x-dns-prefetch-control", "off".into()));
     }
@@ -241,12 +246,12 @@ impl ArtifactRenderService {
     }
 }
 
-fn allow(app: &AppRecord, policy: &mut String) {
+fn allow(app: &AppRecord, origins: &[String], policy: &mut String) {
     if app.manifest.runtime.wasm {
         *policy = policy.replacen("script-src ", "script-src 'wasm-unsafe-eval' ", 1);
     }
     // Checked when they were set: `https://` and a plain host name each, so none can end the directive.
-    for origin in app.origins() {
+    for origin in origins {
         *policy = policy.replacen("connect-src ", &format!("connect-src {origin} "), 1);
     }
 }

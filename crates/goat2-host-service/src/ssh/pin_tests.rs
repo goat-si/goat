@@ -1059,8 +1059,8 @@ fn windows_the_ssh_preflight_uses_the_profile_never_home() {
         std::fs::write(out, resolved).unwrap();
         return;
     }
-    // This test's own environment is the runner's, untouched: the real profile folder.
-    let profile = PathBuf::from(std::env::var_os("USERPROFILE").expect("USERPROFILE"));
+    // The profile folder that the shell of this test names is the account's.
+    let profile = goat2_host_testkit::home_before_isolation().expect("USERPROFILE");
     let elsewhere = tempfile::tempdir().unwrap();
     let home = elsewhere.path().join("home");
     let user_profile = elsewhere.path().join("userprofile");

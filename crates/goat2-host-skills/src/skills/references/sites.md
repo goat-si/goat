@@ -48,7 +48,40 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
 
 - `await tab.type(text, target, { replace: true })` replaces what the field holds. A result with `matches: false` means the page cut or formatted the text, so read the field before you go on. Code editors are refused; click into them and type.
 - `await tab.paste(text, target?, { html: true })` hands the page a paste with your text. It goes in at the caret, after a click on the target when you name one, and the text already there stays. Use it for long or formatted text in rich editors. An editor that does not handle a paste itself gets the plain text only. It neither reads nor changes the person's clipboard.
-- Both also work on locators: `tab.getByLabel("Title").type(text, { replace: true })`.
+- `await tab.press("Enter", target)` clicks the target first, which also toggles a checkbox or runs a button. For an element the key goes out only when the focus landed there, otherwise the call is refused with `focus_mismatch`. A canvas or the page itself cannot hold the focus: click it, then press the key without a target. Do the same for a password field in a frame of another site: after a fill it has the focus already. Copy, cut and paste keys take no target either.
+- Replace and paste also work on locators: `tab.getByLabel("Title").type(text, { replace: true })`.
+
+## Reading tables, cards and lists
+
+- `await tab.extract({ rows: "table tbody tr", fields: { name: "td:nth-child(1)", price: ".price", link: { selector: "a", get: "href" } } })`
+  reads repeated parts of the page as plain objects. `rows` and the field selectors are CSS, and a field selector looks inside its row.
+  `get` is `text` (default), `href` (web links only) or `label` (`aria-label`, `alt` or `title`). A field without a selector
+  reads the row itself, and without `fields` you get the `text` and first `href` of each row. A field that is not there is `null`.
+- The answer is `{ rows, total, truncated }`. It holds whole rows only, up to `maxRows` (default 50, at most 200), `maxChars`
+  (default 20000, at most 48000) and about 48 KB with the text around the fields. With `truncated: true` use a narrower `rows` selector.
+  `total` counts the matching rows that are shown.
+- `withheld` counts values that came back as `null` because they are hidden, in an editor, over 2000 characters, next to a masked secret
+  or part of one, or in a very long row. Then select a smaller part as the row. Use `tab.read()` for long texts. A masked value can also come
+  back as `[REDACTED]`. The value of an input is never read.
+- It reads the page's own document as it is now. It does not wait, scroll, or look into frames and shadow roots.
+- It runs a read-only script in the page. GOAT refuses to fill a secret there until the page loads a new document, so fill first.
+  After a secret fill, `extract` is refused in the same way.
+- For a list that shows more rows as you scroll, use `await tab.collect({ rows: ".item", fields: { title: "h3" }, maxRows: 200 })`. It reads,
+  scrolls and reads again, and returns `{ rows, stopped, scrolls }`. It takes the `rows` and `fields` of `extract`.
+  - Rows come in the order of the page's document. A list that reuses its elements can have them in another order than you see.
+  - A row counts once. Two rows with the same fields are one row, so add a field that tells them apart. With `key: "link"` the named field
+    decides, and a row that was still loading is replaced when it is read again. Without a key its placeholder stays as a row of its own.
+  - When the list scrolls inside a box, pass the box as `in: "#results"`.
+  - It stops at `maxRows` (default 200, at most 1000) or `maxScrolls` (default 10, at most 30), or when nothing new shows within `waitMs`
+    (default 2000, at most 4000) after a scroll. `stopped` names the reason. After `max_rows`, `max_scrolls`, `time` or `max_calls` there can be more.
+    `no_new_rows` means that the list was at its end and nothing came within `waitMs`. `not_scrolled` means that the page did not move although it could, because something else took the scroll.
+    `row_too_long` is a row over the limits of `extract`. Any other value is the code of an error, such as a person taking the tab.
+    The rows read until then are returned.
+  - `incomplete: true` means that rows in view still looked unloaded when `waitMs` was over: their fields were empty, the same as in
+    another row, or without one that all earlier rows had. Rows can be missing then. Try again with a higher `waitMs`. A list that
+    really has such rows is complete all the same.
+  - To go on, also in a later cell, pass the result back with higher limits: `tab.collect({ ..., maxRows: 400, from: earlier })`.
+  - It does not click "Load more" or "Next".
 
 ## File uploads
 

@@ -183,7 +183,7 @@ impl AppsHub {
     }
 
     fn open_to(&self, caller: GoatAppCaller) -> Result<Vec<AppRecord>, Box<SurfaceError>> {
-        let mut apps = self.store.list().map_err(store_refusal)?;
+        let (mut apps, _) = self.store.list().map_err(store_refusal)?;
         apps.retain(|app| app.permissions.allows(caller));
         Ok(apps)
     }

@@ -46,6 +46,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowLooper
 import si.goat.mobile.core.auth.ConnectionRouteKind
@@ -105,6 +106,8 @@ import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.testsupport.LinkedSecretStore
+import si.goat.mobile.testsupport.pairedHostStore
 
 /** Beta .22 lane A2: bot Home, bot chat, relayed Hub bots and notes. Tests drive the shipped screens over the live client. */
 @OptIn(ExperimentalComposeUiApi::class)
@@ -114,6 +117,8 @@ class Beta22BotsAndNotesTest {
     private val previousLocale: Locale = Locale.getDefault()
     private val bridge = FakeNativeClientBridge()
     private val native = DispatchedAckBridge(bridge)
+    private var pairing: LinkedSecretStore? = null
+    private var socketId = "sock-1"
     private val lines = JSONArray()
     private val workRows = JSONArray()
     private var answers: (FakeNativeClientBridge.SentRpc) -> Pair<Boolean, String>? = { null }
@@ -124,13 +129,16 @@ class Beta22BotsAndNotesTest {
 
     private val keyboard = object : SoftwareKeyboardController {
         override fun show() = Unit
-        override fun hide() {
-            keyboardHides += 1
-        }
+        override fun hide() { keyboardHides += 1 }
     }
 
     @Before
-    fun setUp() = Locale.setDefault(Locale.US)
+    fun setUp() {
+        Locale.setDefault(Locale.US)
+        // A pending animation must advance with the test clock, not loop forever inside idle().
+        ShadowChoreographer.setPaused(true)
+        ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(16))
+    }
 
     @After
     fun tearDown() {
@@ -160,7 +168,10 @@ class Beta22BotsAndNotesTest {
         }
     }
 
-    private fun idle(count: Int = 12) = repeat(count) { ShadowLooper.idleMainLooper(16, TimeUnit.MILLISECONDS) }
+    private fun idle(count: Int = 12) = repeat(count) {
+        ShadowLooper.idleMainLooper(16, TimeUnit.MILLISECONDS)
+        if (controller != null) roots().forEach { it.measureAndLayoutForTest() }
+    }
 
     private fun roots(): List<ViewRootForTest> {
         val found = LinkedHashSet<ViewRootForTest>()
@@ -206,7 +217,7 @@ class Beta22BotsAndNotesTest {
     }
 
     private fun emit(frame: JSONObject) {
-        bridge.emitInboundFrame("env-1", "sock-1", frame.toString())
+        bridge.emitInboundFrame("env-1", socketId, frame.toString())
         idle()
     }
 
@@ -214,14 +225,11 @@ class Beta22BotsAndNotesTest {
 
     private fun connect() {
         bridge.rpcResponder = ::answer
-        client = LiveGoatCoreClient(PenChannel.DEV, native, ioDispatcher = Dispatchers.Main.immediate)
+        client = LiveGoatCoreClient(PenChannel.DEV, native, pairing, Dispatchers.Main.immediate)
+        if (pairing != null) socketId = bridge.openedManagedSockets.last().second.socketId
         emit(JSONObject().put("type", "phone_hello").put("environmentId", "env-1"))
-        emit(
-            JSONObject().put("type", "bot_changed").put("subId", "cards-1").put(
-                "bot",
-                JSONObject().put("botId", "goat").put("role", "main").put("name", "GOAT Bot").put("sessionThreadId", "thr-bot"),
-            ),
-        )
+        val bot = JSONObject().put("botId", "goat").put("role", "main").put("name", "GOAT Bot").put("sessionThreadId", "thr-bot")
+        emit(JSONObject().put("type", "bot_changed").put("subId", "cards-1").put("bot", bot))
         emit(JSONObject().put("type", "cards_caught_up").put("subId", "cards-1"))
     }
 
@@ -670,23 +678,9 @@ class Beta22BotsAndNotesTest {
         ThreadCardStateStore.remove("env-1::thr-bot")
     }
 
-    private fun disconnect() {
-        bridge.emitChange(
-            NativeClientChange(
-                kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = "env-1", socketId = "sock-1",
-                connected = false, attachmentEpoch = 1L, closeCode = 1006, revision = 2L,
-            ),
-        )
-        idle(20)
-    }
-
     @Test
     fun ts06_aMessageWrittenOfflineSurvivesAnAppKillAndGoesOutOnce() {
-        openChat()
-        disconnect()
-        type("Do this when you are back")
-        viewModel.send()
-        idle(20)
+        writeOffline("Do this when you are back")
         val kept = bridge.outbox.single()
         assertEquals("Do this when you are back", JSONObject(kept.payloadJson).getString("text"))
         assertEquals("", viewModel.uiState.value.composerText)
@@ -695,9 +689,7 @@ class Beta22BotsAndNotesTest {
         assertTrue("Its row says that it waits", viewModel.uiState.value.rows.filterIsInstance<GoatBotChatRow.Item>().single().showReceipt)
         assertFalse("Nothing says it a second time", shows("Unsent messages"))
         // The app dies. Only the native outbox is left, and the next process reads it.
-        controller!!.pause().stop().destroy()
-        controller = null
-        connect()
+        restartClient()
         idle(40)
         val sends = bridge.sentRpcs.filter { it.method == "send_input" && "Do this when you are back" in it.paramsJson }
         assertTrue("The next run of the app sends it", sends.isNotEmpty())
@@ -757,24 +749,36 @@ class Beta22BotsAndNotesTest {
     }
 
     private fun writeOffline(vararg messages: String) {
-        disconnect()
+        pairing = pairedHostStore("env-1")
+        openChat()
+        bridge.emitChange(NativeClientChange(
+            kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = "env-1", socketId = socketId,
+            connected = false, attachmentEpoch = 1L, closeCode = 1006, revision = 2L,
+        ))
+        idle(20)
+        val offline = viewModel.uiState.value.snapshot!!
+        assertTrue(!offline.isOnline && offline.canQueueOffline)
         for (message in messages) {
             type(message)
             viewModel.send()
-            idle(10)
+            idle(20)
         }
-        assertEquals(messages.size, bridge.outbox.size)
+        assertTrue(sentTexts().isEmpty())
+        assertEquals(messages.toList(), bridge.outbox.map { JSONObject(it.payloadJson).getString("text") })
+    }
+
+    private fun restartClient() {
+        controller!!.pause().stop().destroy()
+        controller = null
+        connect()
     }
 
     private fun sentTexts() = sent("send_input").map { it.getString("text") }
 
     @Test
     fun ts06_everyMessageWrittenOfflineGoesOutInOrderWithoutOpeningTheChat() {
-        openChat()
         writeOffline("One", "Two", "Three")
-        controller!!.pause().stop().destroy()
-        controller = null
-        connect()
+        restartClient()
         hostStatus { }
         idle(60)
         assertEquals(listOf("One", "Two", "Three"), sentTexts())
@@ -843,11 +847,7 @@ class Beta22BotsAndNotesTest {
 
     @Test
     fun ts06_anUnsentMessageCanBeTakenBack() {
-        openChat()
-        disconnect()
-        type("Never mind")
-        viewModel.send()
-        idle(20)
+        writeOffline("Never mind")
         viewModel.discardMessage(bridge.outbox.single().entryId)
         idle(20)
         assertTrue("A cancelled message must not go out later", bridge.outbox.isEmpty())

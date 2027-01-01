@@ -168,7 +168,7 @@ impl Goat2PhoneEngine {
     ) -> Result<PhoneReply, PhoneError> {
         let mut ctx = ctx.clone();
         ctx.limits.return_bytes = u32::try_from(bytes_left).unwrap_or(u32::MAX);
-        let reply = self.handle_observe(&ctx, binding, args).await?;
+        let reply = budget::on_heap(|| self.handle_observe(&ctx, binding, args)).await?;
         if !is_unchanged(&reply.value) {
             self.collab_observed(&binding.device_id);
             if let Some(ref hook) = ctx.cursor_batch_hook {
@@ -285,36 +285,24 @@ impl Goat2PhoneEngine {
                 .and_then(|hook| hook.on_step_start(idx, method, step.args_value()));
             let step_result = match step {
                 PhoneBatchStep::Tap { args, .. } => {
-                    self.with_input_budget(ctx, &binding.device_id, self.handle_tap(binding, args))
+                    self.with_input_budget(ctx, binding, || self.handle_tap(binding, args))
                         .await
                 }
                 PhoneBatchStep::Type { args } => {
-                    self.with_input_budget(ctx, &binding.device_id, self.handle_type(binding, args))
+                    self.with_input_budget(ctx, binding, || self.handle_type(binding, args))
                         .await
                 }
                 PhoneBatchStep::Swipe { args } => {
-                    self.with_input_budget(
-                        ctx,
-                        &binding.device_id,
-                        self.handle_swipe(binding, args),
-                    )
-                    .await
+                    self.with_input_budget(ctx, binding, || self.handle_swipe(binding, args))
+                        .await
                 }
                 PhoneBatchStep::Press { args } => {
-                    self.with_input_budget(
-                        ctx,
-                        &binding.device_id,
-                        self.handle_batch_press(binding, args),
-                    )
-                    .await
+                    self.with_input_budget(ctx, binding, || self.handle_batch_press(binding, args))
+                        .await
                 }
                 PhoneBatchStep::PressKey { args } => {
-                    self.with_input_budget(
-                        ctx,
-                        &binding.device_id,
-                        self.handle_press_key(binding, args),
-                    )
-                    .await
+                    self.with_input_budget(ctx, binding, || self.handle_press_key(binding, args))
+                        .await
                 }
                 PhoneBatchStep::OpenApp {
                     bundle_id,
@@ -325,24 +313,26 @@ impl Goat2PhoneEngine {
                         bundle_id: bundle_id.clone(),
                         resolved_from: resolved_from.clone(),
                     };
-                    self.with_input_budget(ctx, &binding.device_id, self.open_app(binding, target))
+                    self.with_input_budget(ctx, binding, || self.open_app(binding, target))
                         .await
                 }
                 PhoneBatchStep::WaitFor { args } => {
-                    self.handle_wait_text(ctx, binding, args, true).await
+                    budget::on_heap(|| self.handle_wait_text(ctx, binding, args, true)).await
                 }
                 PhoneBatchStep::WaitGone { args } => {
-                    self.handle_wait_text(ctx, binding, args, false).await
+                    budget::on_heap(|| self.handle_wait_text(ctx, binding, args, false)).await
                 }
                 PhoneBatchStep::WaitStable { args } => {
-                    self.handle_wait_stable(ctx, binding, args).await
+                    budget::on_heap(|| self.handle_wait_stable(ctx, binding, args)).await
                 }
                 PhoneBatchStep::Observe { args } => {
-                    self.observe_in_batch(ctx, binding, args, bytes_left(&receipts))
-                        .await
+                    budget::on_heap(|| {
+                        self.observe_in_batch(ctx, binding, args, bytes_left(&receipts))
+                    })
+                    .await
                 }
                 PhoneBatchStep::Assert { assertion, .. } => {
-                    self.handle_assert(ctx, binding, assertion).await
+                    budget::on_heap(|| self.handle_assert(ctx, binding, assertion)).await
                 }
                 PhoneBatchStep::Sleep { ms, .. } => self.sleep_step(ctx, binding, *ms).await,
             };
@@ -528,7 +518,7 @@ impl Goat2PhoneEngine {
                     .deadline
                     .checked_sub(CLOSING_READ_MARGIN)
                     .unwrap_or(ctx.deadline);
-                let read = self.observe_in_batch(ctx, binding, &options, left);
+                let read = budget::on_heap(|| self.observe_in_batch(ctx, binding, &options, left));
                 let closing = tokio::time::timeout_at(last_moment, read)
                     .await
                     .unwrap_or_else(|_| Err(closing_read_too_slow()));

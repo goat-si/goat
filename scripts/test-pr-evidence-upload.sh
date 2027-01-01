@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# A git hook hands GIT_DIR to what it starts, and the repositories made below would then be that one.
+unset "${!GIT_@}"
 root=$(git rev-parse --show-toplevel)
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/goat-pr-evidence-test.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT

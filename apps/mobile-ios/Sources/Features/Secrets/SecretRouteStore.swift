@@ -57,6 +57,7 @@ final class SecretRouteStore {
     private var machineNames: [String: String] = [:]
     private var ways: [String: SecretPrivateWay] = [:]
     private var saved: [String: SavedItems] = [:]
+    private var savedCards: [String: SavedCards] = [:]
     /// Hubs that already have this phone's key. For them a missing offer means an older machine.
     private var hubsWithKey: Set<String> = []
     private struct SavedItems: Equatable { let choices: [VaultChoiceItem]?, skip: SecretVaultSkipReason? }
@@ -87,6 +88,14 @@ final class SecretRouteStore {
     func setSaved(choices: [VaultChoiceItem]?, skip: SecretVaultSkipReason?, for key: String) {
         let next = choices == nil && skip == nil ? nil : SavedItems(choices: choices, skip: skip)
         if saved[key] != next { saved[key] = next }
+    }
+
+    /// The saved cards of the last check. They exist only on a direct connection that the machine reported.
+    func cards(_ key: String) -> SavedCards { savedCards[key] ?? SavedCards() }
+    func generation(_ key: String) -> Int { generations[key] ?? 0 }
+    /// Only the newest check decides, and none of a request that is gone.
+    func setCards(_ cards: SavedCards, for key: String, generation: Int) {
+        if self.generation(key) == generation, self.cards(key) != cards { savedCards[key] = cards }
     }
 
     /// "Trust hub and unlock", for this request and this hub only.
@@ -181,6 +190,7 @@ final class SecretRouteStore {
         machineNames[key] = nil
         ways[key] = nil
         saved[key] = nil
+        savedCards[key] = nil
         generations[key] = nil
         trustedHubs = trustedHubs.filter { !$0.hasPrefix("\(key)\n") }
     }

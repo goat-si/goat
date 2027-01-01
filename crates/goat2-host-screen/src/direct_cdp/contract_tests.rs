@@ -8,6 +8,7 @@ use super::security_fetch_webauthn_tests::{insert_tab, make_test_browser};
 use super::tab::{Context, TabHandle};
 use super::transport::{CdpError, CdpTarget, CdpTransport, TransportEvent};
 use async_trait::async_trait;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -68,7 +69,7 @@ impl CdpTransport for Scripted {
             "Storage.getCookies" => json!({"cookies": []}),
             "Page.createIsolatedWorld" => json!({"executionContextId": 9}),
             "Runtime.callFunctionOn" if params.to_string().contains("px-captcha") => {
-                json!({"result": {"value": null}})
+                json!({"result": {"value": false}})
             }
             "Runtime.callFunctionOn" => {
                 json!({"result": {"value": {"values": [], "complete": true}}})
@@ -134,6 +135,15 @@ fn refusal(reason: &str) -> Value {
     json!({"kind": "refused", "reason": reason})
 }
 
+fn emit(browser: &Arc<Browser>, method: &str, params: Value) {
+    let event = TransportEvent::Cdp {
+        target: CdpTarget::session("sess-1"),
+        method: method.to_owned(),
+        params,
+    };
+    super::events::handle_transport_event(browser, event);
+}
+
 /// A refusal of the Chrome extension, as the bridge hands it on.
 fn extension_refusal(message: &str) -> CdpError {
     CdpError::Protocol {
@@ -151,27 +161,16 @@ async fn evaluate_names_a_failed_expression_and_says_whether_it_ran() {
     let frames = json!({"callFrames": [{"functionName": "parse"}]});
     // The frames as the description of an error shows them while the console is off.
     let shown = json!({"className": "SyntaxError", "description": "SyntaxError: bad\n    at <anonymous>:1:7"});
+    let uncaught = |exception: &Value| json!({"text": "Uncaught", "exception": exception});
+    let mut ran = uncaught(&syntax);
+    ran["stackTrace"] = frames;
+    let promise = json!({"text": "Uncaught (in promise)", "exception": syntax});
     for (details, expected) in [
-        (
-            json!({"text": "Uncaught", "exception": syntax}),
-            refusal("evaluation_failed"),
-        ),
-        (
-            json!({"text": "Uncaught", "exception": syntax, "stackTrace": frames}),
-            threw.clone(),
-        ),
-        (
-            json!({"text": "Uncaught (in promise)", "exception": syntax}),
-            threw.clone(),
-        ),
-        (
-            json!({"text": "Uncaught", "exception": shown}),
-            threw.clone(),
-        ),
-        (
-            json!({"text": "Uncaught", "exception": {"className": "TypeError"}}),
-            threw.clone(),
-        ),
+        (uncaught(&syntax), refusal("evaluation_failed")),
+        (ran, threw.clone()),
+        (promise, threw.clone()),
+        (uncaught(&shown), threw.clone()),
+        (uncaught(&json!({"className": "TypeError"})), threw.clone()),
         (json!({"text": "Uncaught"}), threw.clone()),
     ] {
         for page_hides_frames in [false, true] {
@@ -204,16 +203,14 @@ async fn evaluate_names_a_failed_expression_and_says_whether_it_ran() {
     })
     .await;
     extension.handle.external_tab_id = Some(42);
-    let outcome = extension
-        .op("evaluate", json!({"expression": "go()"}))
-        .await;
-    assert_eq!(outcome, threw);
+    let evaluate = async |f: &Fixture| f.op("evaluate", json!({"expression": "go()"})).await;
+    assert_eq!(evaluate(&extension).await, threw);
 
     let lost = Fixture::new(&[], |method, _| {
         (method == "Runtime.evaluate").then_some(Err(CdpError::Closed))
     })
     .await;
-    let outcome = lost.op("evaluate", json!({"expression": "go()"})).await;
+    let outcome = evaluate(&lost).await;
     assert_eq!(outcome["reason"], "lost_channel");
     assert!(is_unknown(&outcome));
 }
@@ -221,15 +218,43 @@ async fn evaluate_names_a_failed_expression_and_says_whether_it_ran() {
 /// Whether a CAPTCHA shows is not known then, so nothing that could act on the page goes out.
 #[tokio::test]
 async fn a_page_that_cannot_be_looked_at_gets_no_input() {
-    let fixture = Fixture::new(&[], |method, _| {
-        (method == "Runtime.callFunctionOn").then_some(Err(CdpError::Timeout))
+    for (reply, reason) in [
+        (Err(CdpError::Timeout), "expired"),
+        (Ok(json!({"result": {}})), "unavailable"),
+    ] {
+        let fixture = Fixture::new(&[], move |method, _| {
+            (method == "Runtime.callFunctionOn").then(|| reply.clone())
+        })
+        .await;
+        for op in ["click", "press_key", "evaluate"] {
+            for args in [json!({}), json!({"emulation": {"reset": true}})] {
+                assert_eq!(fixture.op(op, args).await, refusal(reason), "{op}");
+            }
+        }
+        assert_eq!(fixture.transport.inputs(), 0);
+        assert!(fixture.transport.sent("Runtime.evaluate").is_empty());
+    }
+}
+
+/// The look for a CAPTCHA waits for the page, and another document that takes over meanwhile gets no input.
+#[tokio::test]
+async fn a_document_that_takes_over_during_the_captcha_look_gets_no_input() {
+    let browser = Arc::new(OnceLock::<Arc<Browser>>::new());
+    let page = browser.clone();
+    let fixture = Fixture::new(&[], move |_, params| {
+        if params.to_string().contains("px-captcha") {
+            page.get()?.with_tab("tab-1", |t| {
+                t.invalidate_document();
+                t.paint_state.mark_painted();
+            });
+        }
+        None
     })
     .await;
-    for op in ["click", "press_key", "evaluate"] {
-        assert_eq!(fixture.op(op, json!({})).await, refusal("expired"), "{op}");
-    }
+    assert!(browser.set(fixture.handle.browser.clone()).is_ok());
+    let pressed = fixture.op("press_key", json!({"key": "Enter"})).await;
+    assert_eq!(pressed["reason"], super::paint_guard::UNPAINTED_TAB_CODE);
     assert_eq!(fixture.transport.inputs(), 0);
-    assert!(fixture.transport.sent("Runtime.evaluate").is_empty());
 }
 
 /// A screenshot pixel without a screenshot of the current page is refused before any input is sent.
@@ -239,6 +264,7 @@ async fn screenshot_points_without_a_screenshot_are_stale() {
     let shot =
         json!({"kind": "point", "point": {"x": 40, "y": 20, "coordinateSpace": "screenshot"}});
     let css = json!({"kind": "point", "point": {"x": 1, "y": 1}});
+    let path = json!([css["point"], shot["point"]]);
     for (op, request) in [
         ("click", json!({"target": shot})),
         ("click", json!({"target": shot, "timeoutMs": 200})),
@@ -248,52 +274,36 @@ async fn screenshot_points_without_a_screenshot_are_stale() {
         ("set_value", json!({"target": shot, "text": "a"})),
         ("drag", json!({"from": shot, "to": css})),
         ("drag", json!({"from": css, "to": shot})),
-        (
-            "drag",
-            json!({"path": [css["point"].clone(), shot["point"].clone()]}),
-        ),
+        ("drag", json!({"path": path})),
         ("verify_state", json!({"condition": {"target": shot}})),
         ("wait_for", json!({"condition": {"target": shot}})),
     ] {
-        assert_eq!(
-            fixture.op(op, request.clone()).await,
-            refusal("stale_reference"),
-            "{op} {request}"
-        );
+        let pointed = fixture.op(op, request.clone()).await;
+        assert_eq!(pointed, refusal("stale_reference"), "{op} {request}");
     }
     assert_eq!(fixture.transport.inputs(), 0);
 
     // With a current screenshot the same pixel is clicked at its CSS position.
-    fixture
-        .handle
-        .with_tab(|t| t.screenshot_scale = Some((0.5, 0.5, 0.0, 0.0)));
+    let handle = &fixture.handle;
+    handle.with_tab(|t| t.screenshot_scale = Some((0.5, 0.5, 0.0, 0.0)));
     let clicked = fixture.op("click", json!({"target": shot})).await;
     assert_eq!(clicked["kind"], "ok", "{clicked}");
-    let pressed: Vec<Value> = fixture
-        .transport
-        .sent("Input.dispatchMouseEvent")
-        .into_iter()
-        .filter(|p| p["type"] == "mousePressed")
-        .map(|p| json!([p["x"], p["y"]]))
-        .collect();
-    assert_eq!(pressed, [json!([20.0, 10.0])]);
+    let mut pressed = fixture.transport.sent("Input.dispatchMouseEvent");
+    pressed.retain(|p| p["type"] == "mousePressed");
+    assert_eq!(pressed.len(), 1);
+    assert_eq!([&pressed[0]["x"], &pressed[0]["y"]], [20.0, 10.0]);
 }
 
 /// Clearing a field releases both keys it presses, and shortcuts carry their editing command.
 #[tokio::test]
 async fn synthesized_keys_go_up_again_and_shortcuts_carry_commands() {
     let fixture = Fixture::new(&[], |_, _| None).await;
-    let cleared = fixture
-        .op(
-            "set_value",
-            json!({"target": {"kind": "point", "point": {"x": 5, "y": 5}}, "text": ""}),
-        )
-        .await;
+    let target = json!({"kind": "point", "point": {"x": 5, "y": 5}});
+    let request = json!({"target": target, "text": ""});
+    let cleared = fixture.op("set_value", request).await;
     assert_eq!(cleared["kind"], "ok", "{cleared}");
-    let keys: Vec<Value> = fixture
-        .transport
-        .sent("Input.dispatchKeyEvent")
-        .into_iter()
+    let key_events = |f: &Fixture| f.transport.sent("Input.dispatchKeyEvent").into_iter();
+    let keys: Vec<Value> = key_events(&fixture)
         .map(|p| json!([p["type"], p["key"]]))
         .collect();
     assert_eq!(
@@ -315,14 +325,10 @@ async fn synthesized_keys_go_up_again_and_shortcuts_carry_commands() {
         ("k", json!(["ctrl"]), vec![]),
     ] {
         let fixture = Fixture::new(&[], |_, _| None).await;
-        let pressed = fixture
-            .op("press_key", json!({"key": key, "modifiers": modifiers}))
-            .await;
+        let request = json!({"key": key, "modifiers": modifiers});
+        let pressed = fixture.op("press_key", request).await;
         assert_eq!(pressed["kind"], "ok", "{pressed}");
-        let commands: Vec<Value> = fixture
-            .transport
-            .sent("Input.dispatchKeyEvent")
-            .into_iter()
+        let commands: Vec<Value> = key_events(&fixture)
             .filter_map(|p| p.get("commands").cloned())
             .collect();
         assert_eq!(commands, expected, "{key} {modifiers}");
@@ -373,13 +379,7 @@ async fn uploads_without_file_access_go_in_parts() {
             let browser = page.clone();
             let emit = move |method: &str, params: Value| {
                 let browser = browser.get().and_then(Weak::upgrade).expect("browser");
-                let (target, method) = (CdpTarget::session("sess-1"), method.to_owned());
-                let event = TransportEvent::Cdp {
-                    target,
-                    method,
-                    params,
-                };
-                super::events::handle_transport_event(&browser, event);
+                emit(&browser, method, params);
             };
             let owner = page.clone();
             let take = move || {
@@ -430,14 +430,12 @@ async fn uploads_without_file_access_go_in_parts() {
             })
             .await;
             page.set(Arc::downgrade(&fixture.handle.browser)).unwrap();
-            fixture
-                .handle
-                .with_tab(|t| t.pierced_closed_nodes.insert(7));
+            let handle = &fixture.handle;
+            handle.with_tab(|t| t.pierced_closed_nodes.insert(7));
             let target = json!({"kind": "ref", "elementRef": {"backendNodeId": id}});
             let request = json!({"target": target, "files": [file.to_string_lossy()]});
-            let outcome = fixture
-                .op_with("upload", request, std::slice::from_ref(&root))
-                .await;
+            let roots = std::slice::from_ref(&root);
+            let outcome = fixture.op_with("upload", request, roots).await;
             let answer = outcome.get("reason").unwrap_or(&outcome["kind"]);
             assert_eq!(answer, expected, "{event} {size} {tag} {id}");
             let mut parts = fixture.transport.sent("Runtime.callFunctionOn");
@@ -452,20 +450,12 @@ async fn uploads_without_file_access_go_in_parts() {
             for (seq, call) in parts.iter().enumerate() {
                 let part = &call["arguments"][0]["value"];
                 let first = (seq == 0).then_some(json!(["a.txt", "text/plain"]));
-                assert_eq!(
-                    part.get("fileName")
-                        .map(|name| json!([name, part["mimeType"]])),
-                    first
-                );
-                assert_eq!(
-                    json!([part["seq"], part["uploadId"]]),
-                    json!([seq, parts[0]["arguments"][0]["value"]["uploadId"]])
-                );
+                let named = part.get("fileName");
+                assert_eq!(named.map(|name| json!([name, part["mimeType"]])), first);
+                let upload = &parts[0]["arguments"][0]["value"]["uploadId"];
+                assert_eq!((&part["seq"], &part["uploadId"]), (&json!(seq), upload));
                 let chunk = part["chunkBase64"].as_str().unwrap();
-                received.extend(
-                    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, chunk)
-                        .unwrap(),
-                );
+                received.extend(STANDARD.decode(chunk).unwrap());
             }
             assert!(expected != "ok" || received == bytes, "{size} {tag}");
         }
@@ -476,12 +466,8 @@ async fn uploads_without_file_access_go_in_parts() {
 #[tokio::test]
 async fn fetch_checks_the_host_policy_before_the_page_runs() {
     let fixture = Fixture::new(&["bank.example"], |_, _| None).await;
-    let outcome = fixture
-        .op(
-            "fetch",
-            json!({"url": "https://www.bank.example/statement"}),
-        )
-        .await;
+    let request = json!({"url": "https://www.bank.example/statement"});
+    let outcome = fixture.op("fetch", request).await;
     assert_eq!(outcome, refusal("blocked_host"));
     assert!(fixture.transport.sent("Runtime.callFunctionOn").is_empty());
 }
@@ -493,16 +479,13 @@ async fn an_open_names_a_page_that_did_not_load() {
     let lost = json!({"kind": "unknown", "reason": "lost_channel"});
     let failed = json!({"kind": "unknown", "reason": "navigation_failed"});
     let url = "http://127.0.0.1:43123/app";
+    let blocked = refusal("params_not_allowed");
     for (error, download, expected) in [
         ("net::ERR_CONNECTION_REFUSED", false, &failed),
         ("net::ERR_NAME_NOT_RESOLVED", false, &failed),
         ("net::ERR_ABORTED", false, &lost),
         ("net::ERR_FAILED", true, &lost),
-        (
-            "net::ERR_BLOCKED_BY_CLIENT",
-            false,
-            &refusal("params_not_allowed"),
-        ),
+        ("net::ERR_BLOCKED_BY_CLIENT", false, &blocked),
     ] {
         let fixture = Fixture::new(&[], move |method, _| {
             (method == "Page.navigate").then(|| {
@@ -531,22 +514,13 @@ async fn answering_a_dialog_that_is_not_open_says_so() {
     assert!(fixture.transport.sent(ANSWER).is_empty());
 
     let fixture = Fixture::new(&[], |method, _| {
-        (method == ANSWER).then(|| {
-            Err(CdpError::Protocol {
-                code: -32602,
-                message: "No dialog is showing".to_owned(),
-            })
-        })
+        let (code, message) = (-32602, "No dialog is showing".to_owned());
+        (method == ANSWER).then_some(Err(CdpError::Protocol { code, message }))
     })
     .await;
-    super::events::handle_transport_event(
-        &fixture.handle.browser,
-        TransportEvent::Cdp {
-            target: CdpTarget::session("sess-1"),
-            method: "Page.javascriptDialogOpening".to_owned(),
-            params: json!({"type": "confirm", "message": "Sure?", "url": "https://app.example/"}),
-        },
-    );
+    let shown = json!({"type": "confirm", "message": "Sure?", "url": "https://app.example/"});
+    let browser = &fixture.handle.browser;
+    emit(browser, "Page.javascriptDialogOpening", shown);
     let open = || fixture.handle.with_tab(|tab| tab.dialog.is_some()).unwrap();
     assert!(open());
     let answered = fixture.op("dialog", request).await;
@@ -558,17 +532,12 @@ async fn answering_a_dialog_that_is_not_open_says_so() {
 /// only when it landed.
 #[tokio::test]
 async fn loopback_grants_follow_the_navigation() {
-    let url = "http://127.0.0.1:43123/app";
+    let (url, host) = ("http://127.0.0.1:43123/app", "127.0.0.1");
+    let failed = |error| Ok(json!({"frameId": "main-frame-1", "errorText": error}));
     for (answer, lands) in [
         (Ok(json!({"frameId": "main-frame-1"})), true),
-        (
-            Ok(json!({"frameId": "main-frame-1", "errorText": "net::ERR_CONNECTION_REFUSED"})),
-            false,
-        ),
-        (
-            Ok(json!({"frameId": "main-frame-1", "errorText": "net::ERR_BLOCKED_BY_CLIENT"})),
-            false,
-        ),
+        (failed("net::ERR_CONNECTION_REFUSED"), false),
+        (failed("net::ERR_BLOCKED_BY_CLIENT"), false),
         (Err(CdpError::Timeout), false),
         (Err(CdpError::Closed), false),
     ] {
@@ -578,8 +547,8 @@ async fn loopback_grants_follow_the_navigation() {
         let fixture = Fixture::new(&[], move |method, _| {
             (method == "Page.navigate").then(|| {
                 let grants = &during.get().expect("context").grants;
-                assert!(grants.allows_endpoint("127.0.0.1", 43123));
-                assert!(!grants.allows_endpoint("127.0.0.1", 43124));
+                assert!(grants.allows_endpoint(host, 43123));
+                assert!(!grants.allows_endpoint(host, 43124));
                 reply.clone()
             })
         })
@@ -587,12 +556,9 @@ async fn loopback_grants_follow_the_navigation() {
         assert!(context.set(fixture.context.clone()).is_ok());
         fixture.op("navigate", json!({"url": url})).await;
         assert_eq!(fixture.transport.sent("Page.navigate").len(), 1);
-        assert_eq!(fixture.context.grants.allows(url), lands, "{answer:?}");
-        assert_eq!(
-            fixture.context.grants.allows_endpoint("127.0.0.1", 43123),
-            lands,
-            "{answer:?}"
-        );
+        let grants = &fixture.context.grants;
+        assert_eq!(grants.allows(url), lands, "{answer:?}");
+        assert_eq!(grants.allows_endpoint(host, 43123), lands, "{answer:?}");
     }
 }
 
@@ -613,15 +579,141 @@ async fn cookies_are_judged_by_name_and_value() {
         _ => None,
     })
     .await;
-    let outcome = fixture
-        .op("evaluate", json!({"expression": "page()"}))
-        .await;
-    assert_eq!(
-        outcome["value"]["result"],
-        "dark theme, yes 1 en-US, session [REDACTED], view [REDACTED]"
-    );
+    let request = json!({"expression": "page()"});
+    let outcome = fixture.op("evaluate", request).await;
+    let masked = "dark theme, yes 1 en-US, session [REDACTED], view [REDACTED]";
+    assert_eq!(outcome["value"]["result"], masked);
     let known = ops::known_secrets(&fixture.handle).await.unwrap();
     assert_eq!(known.cookies[0], ("theme".to_owned(), "dark".to_owned()));
     assert_eq!(known.cookies.len(), 6);
     assert!(known.sensitive_values.is_empty());
+}
+
+#[tokio::test]
+async fn captcha_done_rechecks_attached_chrome_after_the_read() {
+    use super::{events::handle_transport_event, ops::observe_tests, scripts, tab::Controller};
+    use crate::screen::{
+        engines::*,
+        handoff_lease::*,
+        headless_browser::FallbackTabPort,
+        live_frames::BrowserLiveFramesHub,
+        relay::{TabPort, TabRelay, TabSend},
+    };
+    use goat2_contracts::{
+        BrowserEngine, BrowserEngine::*, EngineDiagnosis, EngineDiagnosisState, ThreadId,
+        screen_relay::*,
+    };
+    use observe_tests::{Fixture, page_answer, runs, scripted};
+    struct Engine(BrowserEngine, Arc<Fixture>);
+    #[async_trait]
+    impl ExternalTabEngine for Engine {
+        fn engine(&self) -> BrowserEngine {
+            self.0.clone()
+        }
+        fn tab_profile(&self, _: &str) -> Option<String> {
+            Some("work".into())
+        }
+        async fn diagnose(&self) -> EngineDiagnosis {
+            EngineDiagnosis {
+                engine: self.engine(),
+                device: "test".into(),
+                state: EngineDiagnosisState::Ready,
+                checked_at: "2026-12-31T00:00:00Z".into(),
+                next_step: None,
+            }
+        }
+        async fn send(
+            &self,
+            _: &ScreenRelayThreadKey,
+            req: ScreenTabRequest,
+            _: Instant,
+        ) -> TabSend {
+            let value = match req {
+                ScreenTabRequest::ClaimExternalTab { .. } => {
+                    json!({"kind":"ok","tabRef":self.1.handle.with_tab(|t|t.tab_ref()).unwrap()})
+                }
+                ScreenTabRequest::Observe { .. } => {
+                    ops::dispatch(&self.1.handle, "observe", &Map::new(), &[]).await
+                }
+                _ => panic!("unexpected call"),
+            };
+            TabSend::Answered(serde_json::from_value(value).unwrap())
+        }
+    }
+    let url = "https://example.org/";
+    let fx = Arc::new(
+        scripted(url, move |m, p| {
+            if runs(p, scripts::CHALLENGE_PROBE_FN) {
+                Some(Ok(json!({"result":{"value":false}})))
+            } else {
+                page_answer(m, p, url, &json!([]))
+            }
+        })
+        .await,
+    );
+    let relay = Arc::new(TabRelay::new());
+    relay.set_environment("env".into());
+    let thread = ThreadId::new("t");
+    let tab: ScreenTabRef = serde_json::from_value(
+        fx.handle
+            .with_tab(|t| {
+                t.thread_key = relay.thread_key(&thread).unwrap().as_str().into();
+                t.external_tab_id = Some(7);
+                t.controller = Controller::Human;
+                t.tab_ref()
+            })
+            .unwrap(),
+    )
+    .unwrap();
+    let builtin = Arc::new(FallbackTabPort::new(relay.clone(), None));
+    let frames = BrowserLiveFramesHub::from_tabs(builtin.clone());
+    let router = |engine| {
+        let chrome: Arc<dyn ExternalTabEngine> = Arc::new(Engine(engine, fx.clone()));
+        let port =
+            RoutingTabPort::new(builtin.clone(), vec![chrome], EngineSelection::Auto, "test");
+        let port = Arc::new(port);
+        port.set_chrome_authorizer(Arc::new(chrome_authorizer::TestChromeAuthorizer));
+        port
+    };
+    let claim = async |engine: BrowserEngine| {
+        let port = router(engine.clone());
+        let req = json!({"op":"claim_external_tab","engine":engine,"tabId":"7","profile":"work"});
+        let req = serde_json::from_value(req).unwrap();
+        assert!(matches!(
+            port.send(&thread, req, fx.handle.deadline).await,
+            TabSend::Answered(ScreenTabOutcome::Ok { .. })
+        ));
+        let held = scope(&port, &thread, ("run", "cell"), async { hold(&tab, true) }).await;
+        assert_eq!(held, engine == Chrome);
+        port
+    };
+    let cards = |port: &Arc<RoutingTabPort>| port.handoffs.pending(&thread, "cell");
+    for cli in [Aside, Ego] {
+        assert!(cards(&claim(cli).await).is_empty());
+    }
+    let port = claim(Chrome).await;
+    let request = cards(&port).pop().unwrap().request;
+    let done = || port.verify_accept(&thread, &request, true, &relay, &frames);
+    let check = |p: &str| port.checked(&thread, &request, Some(p), &relay, &frames);
+    let handle = &fx.handle;
+    let owes = |look| handle.with_tab(|t| std::mem::replace(&mut t.needs_fresh_observe, look));
+    owes(true);
+    assert!(check(&done().await.unwrap().proof()).is_ok());
+    assert_eq!(owes(false), Some(true));
+    let pass = done().await.unwrap();
+    fx.handle.with_tab(|t| t.invalidate_document());
+    assert!(check(&pass.proof()).is_err());
+    drop(pass);
+    let pass = done().await.unwrap();
+    let on = |event| handle_transport_event(&fx.browser, event);
+    on(TransportEvent::HumanYield {
+        external_tab_id: 7,
+        reason: "human".into(),
+    });
+    let takeover = check(&pass.proof()).is_err();
+    drop(pass);
+    on(TransportEvent::HumanResume { external_tab_id: 7 });
+    let pass = done().await.unwrap();
+    on(TransportEvent::TabRemoved { external_tab_id: 7 });
+    assert_eq!((takeover, check(&pass.proof()).is_err()), (true, true));
 }

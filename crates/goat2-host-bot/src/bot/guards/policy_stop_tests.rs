@@ -267,7 +267,7 @@ async fn a_person_is_told_why_and_not_to_ask_again() {
         vec![no.clone(), no.clone(), no],
     );
     let input = InputId::new("asked-in");
-    watch(&host, &thread, &input, ReceiptLang::Ko);
+    watch(&host, &thread, &input, 1, ReceiptLang::Ko);
     bind(&host, &run, std::slice::from_ref(&input));
     run_finished(&host, &thread, &run, &RunOutcome::Completed, "NO_REPLY");
     let found = markers(&host, &thread, &run);

@@ -35787,6 +35787,10 @@
             },
             "tabRef": {
               "$ref": "#/$defs/ScreenTabRef"
+            },
+            "target": {
+              "$ref": "#/$defs/ScreenTabTarget",
+              "description": "Clicked first. For an element the key goes out only when the focus landed there."
             }
           },
           "required": [
@@ -46488,6 +46492,18 @@
       },
       "type": "object"
     },
+    "VaultLockStatus": {
+      "description": "Whether a Vault that can be locked is locked now.",
+      "properties": {
+        "locked": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "locked"
+      ],
+      "type": "object"
+    },
     "VaultLoginSaved": {
       "description": "What saving a login did. After exists nothing changed: the login has another password, and nobody agreed to replace it.",
       "enum": [
@@ -49567,8 +49583,12 @@
           "description": "The Vault fence of this host, for its own windows. Absent from a host that cannot turn it on."
         },
         "vaultItems": {
-          "description": "This host answers create_vault_item, change_vault_password, save_vault_login and check_vault_login.",
+          "description": "This connection may send create_vault_item and change_vault_password: the window of this computer, or a\npaired phone of the owner with settings:write. Only the window may send save_vault_login and\ncheck_vault_login too.",
           "type": "boolean"
+        },
+        "vaultLock": {
+          "$ref": "#/$defs/VaultLockStatus",
+          "description": "Sent when lock_vault works here: the Vault has a passphrase and something in it. Sent again when a person\nlocks or unlocks it."
         },
         "vcsLiveStatus": {
           "description": "True when this host serves live VCS status/branch subscriptions (`subscribe_vcs_status`,\n`subscribe_vcs_branch`) and explicit isolated upstream refresh (`vcs_refresh_upstream`).\nOmitted when false.",

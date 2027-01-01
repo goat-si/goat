@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::mcp::refusal;
+use crate::screen::handoff_lease::{self, ReleaseUnopened};
 
 /// Availability entry for a screen surface turned off by its built-in skill.
 fn skill_disabled_availability(kind: &str, skill: &str) -> serde_json::Value {
@@ -177,11 +178,12 @@ impl McpSurface {
             home.as_deref(),
             data_dir,
         );
-        let engine_mark = self.screen_state().engine_router().choice_mark();
+        let router = self.screen_state().engine_router();
+        let engine_mark = router.choice_mark();
         let supervisor = self.screen_state().supervisor();
         // Write authority is narrower than upload access. A downloads bucket is never a save root.
         let allowed = self.may_read_saved_files(&caller.thread_id);
-        let outcome = crate::screen::screenshot_save::scope(
+        let run = crate::screen::screenshot_save::scope(
             allowed
                 .then_some(workspace_cwd.as_deref())
                 .flatten()
@@ -208,19 +210,19 @@ impl McpSurface {
                     },
                 ),
             ),
-        )
-        .await;
-        // The engine behind the cell's last tab call, named after this machine.
-        let engine_choice = self
-            .screen_state()
-            .engine_router()
-            .choice_since(&caller.thread_id, engine_mark)
-            .map(|mut choice| {
-                if let Some(machine) = crate::api::WsHost::this_machine(&self.0) {
-                    choice.device = machine.name;
-                }
-                choice
-            });
+        );
+        let cell = (caller.run_id.as_str(), cell_id.as_str());
+        let _unopened = ReleaseUnopened(router.clone(), cell_id.clone());
+        let outcome = handoff_lease::scope(router, &caller.thread_id, cell, run).await;
+        let engine_choice =
+            router
+                .choice_since(&caller.thread_id, engine_mark)
+                .map(|mut choice| {
+                    if let Some(machine) = crate::api::WsHost::this_machine(&self.0) {
+                        choice.device = machine.name;
+                    }
+                    choice
+                });
         let mut timing = crate::screen::lanes::CellTiming::default();
         let (mut frame, waited, reset) = match outcome {
             Ok(result) => {
@@ -493,19 +495,15 @@ impl McpSurface {
         };
         // Run end cannot pass this fence until the cell's row is persisted.
         let _guard = guard;
-        if let Err(error) = self.append(
-            &caller.thread_id,
-            vec![LogEvent::ItemCompleted(Box::new(
-                goat2_contracts::ItemCompleted {
-                    run_id: caller.run_id.clone(),
-                    item,
-                    engine_locator: None,
-                    blob: None,
-                    full_item: None,
-                },
-            ))],
-        ) {
-            return internal(error);
+        let completed = goat2_contracts::ItemCompleted {
+            run_id: caller.run_id.clone(),
+            item,
+            engine_locator: None,
+            blob: None,
+            full_item: None,
+        };
+        if let Some(reply) = self.complete_screen_cell(&caller.thread_id, completed) {
+            return reply;
         }
         let mut truncated = Vec::new();
         if frame["valueTruncated"] == true {

@@ -184,19 +184,24 @@ fn a_sidebar_panel_has_no_bridge_and_closes_by_its_number() {
 #[test]
 fn an_allowed_origin_widens_connect_src_and_nothing_else() {
     let f = fixture();
-    let closed = f.policy(&f.open());
+    let before = f.open();
+    let closed = f.policy(&before);
     assert!(closed.contains("; connect-src blob: data:; "), "{closed}");
     let allow = |app: &mut goat2_host_store::apps::AppRecord| {
         app.permissions.network = true;
         Ok(())
     };
     f.apps.configure("canvas", allow).unwrap();
+    let page = |frame| f.svc.serve(token(frame), RENDER_SLUG, true).unwrap().0;
+    // Its window was told that it reaches nothing.
+    assert_eq!(f.policy(&before), closed);
+    assert!(!page(&before).contains("https://api.example.com"));
     let frame = f.open();
     let open = f.policy(&frame);
     let widened = "connect-src https://api.example.com blob: data:";
     assert_eq!(open, closed.replace("connect-src blob: data:", widened));
     assert!(open.contains("; frame-src 'none'; ") && open.contains("; form-action 'none'; "));
-    let (html, _) = f.svc.serve(token(&frame), RENDER_SLUG, true).unwrap();
+    let html = page(&frame);
     let own_fetch = html.find("origins=[\"https://api.example.com\"]").unwrap();
     assert!(own_fetch < html.find("__goatSandboxEgressLocked").unwrap());
 }

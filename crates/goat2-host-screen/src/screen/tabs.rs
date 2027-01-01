@@ -83,6 +83,13 @@ pub(in crate::screen) use self::types::{
     StoredTab, TabCallCtx, TabCallReply, TabClipboardPaste, is_tab_target,
 };
 
+pub(super) fn clear_address(page: &Value) -> bool {
+    verified_url_of(page).is_some_and(|url| {
+        url::Url::parse(url).is_ok()
+            && auth_wall::classify(url) != Some(auth_wall::HumanOnlyPage::BotChallenge)
+    })
+}
+
 /// One host/relayed tab call. Returns the reply body, landing flag, and any reserved site-note
 /// delivery origins awaiting frame write confirmation.
 pub(super) async fn call_with_delivery<'a>(
@@ -147,6 +154,8 @@ async fn call_impl(
     call_single_step(port, ctx, method, frame, tabs, images, delivery).await
 }
 
+tokio::task_local! { pub(super) static ACTING: bool; }
+
 async fn call_single_step(
     port: Option<&dyn TabPort>,
     ctx: &TabCallCtx<'_>,
@@ -159,7 +168,10 @@ async fn call_single_step(
     if let Some(refusal) = pace::before(method, frame, ctx.deadline) {
         return (refusal, false);
     }
-    let result = dispatch_step(port, ctx, method, frame, tabs, images, delivery).await;
+    let step = dispatch_step(port, ctx, method, frame, tabs, images, delivery);
+    let result = ACTING
+        .scope(auth_wall::challenge_blocks(method), step)
+        .await;
     delivery.mutation.answered(method, frame, &result.0);
     pace::after(method, frame, result.1, ctx.deadline).await;
     result
@@ -325,39 +337,34 @@ async fn dispatch_step(
     let mut staged_upload_roots: Option<Vec<std::path::PathBuf>> = None;
     let mut staged_upload_dirs: Vec<super::upload_guard::StagedUploadDir> = Vec::new();
 
+    use TabMethod::*;
     let (request, target) = match method {
-        TabMethod::Open
-        | TabMethod::ListTabs
-        | TabMethod::ClaimExternalTab
-        | TabMethod::SelectTab => {
+        Open | ListTabs | ClaimExternalTab | SelectTab => {
             match lifecycle_request(method, args, ctx, tabs, &url, &bad_url) {
                 Ok(request) => (request, None),
                 Err(reply) => return reply,
             }
         }
         _ => {
-            let Some((minted, tab_ref, _stored_url)) = resolve() else {
+            let Some((minted, tab_ref, _)) = resolve() else {
                 return (stale(), false);
             };
-            let request = match method {
-                TabMethod::Navigate
-                | TabMethod::Back
-                | TabMethod::Forward
-                | TabMethod::Close
-                | TabMethod::Observe
-                | TabMethod::Logs
-                | TabMethod::Click
-                | TabMethod::RightClick
-                | TabMethod::Hover
-                | TabMethod::TypeText
-                | TabMethod::Paste
-                | TabMethod::PressKey
-                | TabMethod::Scroll
-                | TabMethod::SetValue
-                | TabMethod::Drag
-                | TabMethod::SelectText
-                | TabMethod::VerifyState
-                | TabMethod::WaitFor => match input_request(
+            let input = match method {
+                Navigate | Back | Forward | Close | Observe | Logs => true,
+                Click | RightClick | Hover | TypeText | Paste | PressKey | Scroll => true,
+                SetValue | Drag | SelectText | VerifyState | WaitFor => true,
+                Screenshot | Claim | Keep | Reload | Status | ReadPage | Fetch | Select => false,
+                Emulate | Network | WsFrames | Analyze | WaitForFunction | DomSettle => false,
+                Pdf | ExportHar | Route | Unroute | ClearStorage | Evaluate | Dialog | Upload => {
+                    false
+                }
+                Open | ListTabs | SelectTab | ClaimExternalTab | FillSecret | FillLogin
+                | FillCard | FillOneTimeCode | ReadSiteNote | WriteSiteNote | Batch => {
+                    unreachable!("handled above")
+                }
+            };
+            let built = if input {
+                input_request(
                     method,
                     args,
                     ctx,
@@ -367,32 +374,9 @@ async fn dispatch_step(
                     wants_observe_screenshot,
                     &mut annotate_marks,
                     &mut observe_meta,
-                ) {
-                    Ok(request) => request,
-                    Err(reply) => return reply,
-                },
-                TabMethod::Screenshot
-                | TabMethod::Claim
-                | TabMethod::Keep
-                | TabMethod::Reload
-                | TabMethod::Status
-                | TabMethod::ReadPage
-                | TabMethod::Fetch
-                | TabMethod::Select
-                | TabMethod::Emulate
-                | TabMethod::Network
-                | TabMethod::WsFrames
-                | TabMethod::Analyze
-                | TabMethod::WaitForFunction
-                | TabMethod::DomSettle
-                | TabMethod::Pdf
-                | TabMethod::ExportHar
-                | TabMethod::Route
-                | TabMethod::Unroute
-                | TabMethod::ClearStorage
-                | TabMethod::Evaluate
-                | TabMethod::Dialog
-                | TabMethod::Upload => match page_request(
+                )
+            } else {
+                page_request(
                     method,
                     args,
                     ctx,
@@ -401,32 +385,16 @@ async fn dispatch_step(
                     tabs,
                     &mut staged_upload_roots,
                     &mut staged_upload_dirs,
-                ) {
-                    Ok(request) => request,
-                    Err(reply) => return reply,
-                },
-                TabMethod::Open
-                | TabMethod::ListTabs
-                | TabMethod::SelectTab
-                | TabMethod::ClaimExternalTab
-                | TabMethod::FillSecret
-                | TabMethod::FillLogin
-                | TabMethod::FillCard
-                | TabMethod::FillOneTimeCode
-                | TabMethod::ReadSiteNote
-                | TabMethod::WriteSiteNote
-                | TabMethod::Batch => {
-                    unreachable!("handled above")
-                }
+                )
             };
-            (request, Some((minted, tab_ref)))
+            match built {
+                Ok(request) => (request, Some((minted, tab_ref))),
+                Err(reply) => return reply,
+            }
         }
     };
     // Track 6A-2: a URL this call would load, or the page the tab was last seen on, is blocked.
-    let mut tab_url = target
-        .as_ref()
-        .and_then(|_| resolve())
-        .and_then(|(_, _, url)| url);
+    let mut tab_url = target.as_ref().and_then(|_| resolve()?.2);
     // Part 4-2: a call that could act on the page, or any call on a tab last seen on a tier A page, first learns the
     // current page when a navigation left it unknown.
     if let Some((minted, tab_ref)) = target.as_ref()
@@ -441,16 +409,14 @@ async fn dispatch_step(
     }
     if let Some(refusal) =
         blocked_host::refusal(&policy.blocked_hosts, &request, tab_url.as_deref())
+            .or_else(|| blocked_host::protected_storage_refusal(&request, tab_url.as_deref()))
     {
-        return (refusal, false);
-    }
-    if let Some(refusal) = blocked_host::protected_storage_refusal(&request, tab_url.as_deref()) {
         return (refusal, false);
     }
     // Part 4-2: a URL out of its plain form, a tier A page (extension store, password vault), or input on a page only
     // the person acts on (sign-in, bot challenge, payment).
     if let Some(refusal) = agent_url::refusal(&request, tab_url.as_deref(), &policy.blocked_hosts)
-        .or_else(|| auth_wall::refusal(method, tab_url.as_deref()))
+        .or_else(|| auth_wall::guard(method, tab_url.as_deref(), &target.as_ref()?.1))
     {
         return (refusal, false);
     }

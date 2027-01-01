@@ -67,7 +67,7 @@ import { addThreadPreviewAnnotation } from "./threadPreviewAnnotations";
 import { useAgentBrowserSessions } from "../preview-sessions/agentBrowserSessions";
 import { useSpacePreviewThumbnailCapture } from "../preview/spaceThumbnailCapture";
 import { useOptionalHostClient } from "../host/HostProvider";
-import { deriveThread } from "../host/store";
+import { handBackRequest } from "./handoffCompletion";
 import { clearDesktopExplicitHumanTakeover, noteExplicitBrowserTakeover, useExplicitTakeoverTabs } from "./personHold";
 import { BrowserSaveLoginBar } from "./BrowserSaveLoginBar";
 import { useLocalMachineName } from "./localMachineName";
@@ -629,8 +629,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
               noteExplicitBrowserTakeover(threadRef.threadId, runtimeTabId, false);
               void clearDesktopExplicitHumanTakeover(runtimeTabId, reportError);
               if (hostClient) {
-                const threadView = hostClient.getSnapshot().state.threads[threadRef.threadId];
-                const openHandoff = deriveThread(threadView).openRequests.find((req) => req.kind === "handoff");
+                const openHandoff = handBackRequest(hostClient.getSnapshot().state.threads[threadRef.threadId]);
                 if (openHandoff && typeof hostClient.command === "function") {
                   void Promise.resolve(
                     hostClient.command({ type: "resolve_request", threadId: threadRef.threadId, requestId: openHandoff.requestId, outcome: "accept" }),

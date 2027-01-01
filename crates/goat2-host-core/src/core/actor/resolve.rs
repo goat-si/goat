@@ -1,6 +1,7 @@
 //! Actor methods: Resolving requests, organize, detach and queue edits.
 
 use super::*;
+use crate::screen::handoff_lease::is_captcha;
 
 #[path = "resolve/organize.rs"]
 mod organize;
@@ -109,9 +110,13 @@ impl Actor {
         let Some(fold) = self.fold() else {
             return;
         };
-        let events = crate::cua::desk::close_person_cards(&self.id, &fold.open_requests, active);
-        if !events.is_empty() {
-            self.append(events);
+        let mut events =
+            crate::cua::desk::close_person_cards(&self.id, &fold.open_requests, active);
+        self.cancel_captchas(&fold.open_requests, &mut events);
+        if !events.is_empty()
+            && let Some(written) = self.append(events)
+        {
+            self.release_cancelled(&written);
         }
     }
 
@@ -120,8 +125,7 @@ impl Actor {
         &mut self,
         cmd: goat2_host_ports::core::chat_approval::ChatApprovalCommand,
     ) -> Result<RequestOutcome, Refusal> {
-        let fold = self.fold();
-        let open = fold.map(|f| f.open_requests).unwrap_or_default();
+        let open = self.fold().unwrap_or_default().open_requests;
         let id = self.id.clone();
         // An earlier Decline in the request's run, or an unreadable log, leaves the card for a tap.
         let lines = self.host.inner.store.read_after(&self.id, 0).ok();
@@ -246,6 +250,26 @@ impl Actor {
             })
     }
 
+    fn outcome_allowed(&self, request: &RequestOpened, outcome: &RequestOutcome) -> bool {
+        use RequestOutcome::{
+            Accept, AcceptAlways, AcceptForSession, Answered, Cancel, Decided, Decline, Dropped,
+            Resend,
+        };
+        match &request.kind {
+            RequestKind::Resend => matches!(outcome, Resend | Dropped),
+            RequestKind::Decision => matches!(outcome, Decided | Answered | Cancel),
+            RequestKind::Approval => self.approval_outcome_allowed(request, outcome),
+            RequestKind::Signin => matches!(
+                outcome,
+                Accept | AcceptForSession | AcceptAlways | Answered | Cancel | Decline
+            ),
+            RequestKind::Unknown(_) | RequestKind::UsageLimit => *outcome == Cancel,
+            RequestKind::Handoff => matches!(outcome, Accept | Cancel),
+            RequestKind::Secret => false,
+            RequestKind::Question => matches!(outcome, Answered | Cancel | Decline),
+        }
+    }
+
     #[inline(never)]
     pub(super) fn resolve(&mut self, r: Resolution) -> BoxFuture<'_, Result<(), Refusal>> {
         Box::pin(self.resolve_inner(r))
@@ -263,9 +287,8 @@ impl Actor {
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
         let request = fold
             .open_requests
-            .iter()
+            .into_iter()
             .find(|q| q.request_id == r.request_id)
-            .cloned()
             .ok_or_else(|| Refusal::new(Reason::RequestNotFound, "request is not open"))?;
         let message_mode = request.kind == RequestKind::Question
             && request.response_mode == Some(goat2_contracts::RequestResponseMode::Message)
@@ -313,46 +336,7 @@ impl Actor {
             active_run.as_ref(),
             &r.outcome,
         );
-        let allowed = expiring
-            || match &request.kind {
-                RequestKind::Resend => {
-                    matches!(r.outcome, RequestOutcome::Resend | RequestOutcome::Dropped)
-                }
-                RequestKind::Decision => {
-                    // `answered`: the answer in the answerer's own words (lane
-                    // goat2_decision_free_text), checked below.
-                    matches!(
-                        r.outcome,
-                        RequestOutcome::Decided | RequestOutcome::Answered | RequestOutcome::Cancel
-                    )
-                }
-                RequestKind::Approval => self.approval_outcome_allowed(&request, &r.outcome),
-                RequestKind::Signin => matches!(
-                    r.outcome,
-                    RequestOutcome::Accept
-                        | RequestOutcome::AcceptForSession
-                        | RequestOutcome::AcceptAlways
-                        | RequestOutcome::Answered
-                        | RequestOutcome::Cancel
-                        | RequestOutcome::Decline
-                ),
-                RequestKind::Unknown(_) | RequestKind::UsageLimit => {
-                    matches!(r.outcome, RequestOutcome::Cancel)
-                }
-                // A person hands the screen back (accept) or dismisses the ask (cancel); a Stop, the
-                // deadline and the asking turn ending are the host's own closes (lane P3-V stage 0).
-                RequestKind::Handoff => {
-                    matches!(r.outcome, RequestOutcome::Accept | RequestOutcome::Cancel)
-                }
-                RequestKind::Secret => false,
-                RequestKind::Question => {
-                    matches!(
-                        r.outcome,
-                        RequestOutcome::Answered | RequestOutcome::Cancel | RequestOutcome::Decline
-                    )
-                }
-            };
-        if !allowed {
+        if !expiring && !self.outcome_allowed(&request, &r.outcome) {
             return err_refusal(
                 Reason::InvalidRequest,
                 format!(
@@ -376,10 +360,27 @@ impl Actor {
             self.maybe_start();
             return Ok(());
         }
+        let mut r = r;
+        let captcha = is_captcha(&request);
+        let screen = &self.host.inner.screen;
+        let router = screen.engine_router().clone();
+        let wake = if captcha && r.outcome == RequestOutcome::Accept {
+            let source = router
+                .checked(
+                    &self.id,
+                    &request,
+                    r.answered_by.take().as_deref(),
+                    screen.screen_relay(),
+                    screen.browser_preview_frames(),
+                )
+                .map_err(|why| Refusal::new(Reason::NotAllowed, why))?;
+            Some(source)
+        } else {
+            None
+        };
         // A typed answer to a decision: words in `text` (trimmed, 1 to DECISION_ANSWER_MAX_CHARS
         // characters, as `decision.answer`'s `text`), never with an option or structured answers,
         // so the log and the asking thread read one answer.
-        let mut r = r;
         if request.kind == RequestKind::Decision && r.outcome == RequestOutcome::Answered {
             let words = r
                 .text
@@ -532,7 +533,14 @@ impl Actor {
                 .map(|id| crate::bot::asks::questions_of(&self.host, &self.id, id))
                 .unwrap_or_default()
         };
-        let answer_input = if message_mode && r.outcome == RequestOutcome::Answered {
+        let followup = |text| NewInput::system(text, format!("answer:{}", r.request_id));
+        let answer_input = if let Some(from) = wake {
+            Some(NewInput {
+                from,
+                mode: Some(InputMode::Followup),
+                ..followup(crate::screen::handoff_lease::WAKE.into())
+            })
+        } else if message_mode && r.outcome == RequestOutcome::Answered {
             let questions = request.restart_questions.clone().unwrap_or_else(|| {
                 request
                     .item
@@ -551,7 +559,7 @@ impl Actor {
             .ok_or_else(|| {
                 Refusal::new(Reason::InvalidRequest, "the question or answer is missing")
             })?;
-            let mut input = NewInput::system(text, format!("answer:{}", r.request_id));
+            let mut input = followup(text);
             if r.answered_by.is_some() {
                 input.created_by = Some(goat2_contracts::Actor::Agent);
                 input.creation_source = Some(goat2_contracts::CreationSource::Mcp);
@@ -561,7 +569,8 @@ impl Actor {
             input.mode = Some(InputMode::Followup);
             Some(input)
         } else if late_card_answer
-            || (crate::bot::asks::is_agent_ask(&request)
+            || (!captcha
+                && crate::bot::asks::is_agent_ask(&request)
                 && !matches!(request.kind, RequestKind::Resend | RequestKind::Signin))
         {
             let questions = item_questions();
@@ -595,7 +604,7 @@ impl Actor {
             };
             Some(NewInput {
                 mode: Some(deliver_mode),
-                ..NewInput::system(text, format!("answer:{}", r.request_id))
+                ..followup(text)
             })
         } else {
             None
@@ -655,6 +664,9 @@ impl Actor {
                     err
                 }
             })?;
+        }
+        if captcha {
+            router.handoffs.resolved(&self.id, &r.request_id);
         }
         if request.kind == RequestKind::Signin {
             self.preserved_signins.retain(|id| id != &r.request_id);

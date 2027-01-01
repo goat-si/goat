@@ -250,7 +250,9 @@ macro_rules! host_frame_status_core {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_secrets: bool,
-                /// This host answers create_vault_item, change_vault_password, save_vault_login and check_vault_login.
+                /// This connection may send create_vault_item and change_vault_password: the window of this computer, or a
+                /// paired phone of the owner with settings:write. Only the window may send save_vault_login and
+                /// check_vault_login too.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 vault_items: bool,
@@ -764,6 +766,16 @@ macro_rules! host_frame_status_core {
                 #[ts(optional)]
                 #[schemars(with = "crate::VaultFenceHostStatus")]
                 vault_fence: Option<crate::VaultFenceHostStatus>,
+                /// Sent when lock_vault works here: the Vault has a passphrase and something in it. Sent again when a person
+                /// locks or unlocks it.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::VaultLockStatus")]
+                vault_lock: Option<crate::VaultLockStatus>,
                 /// PR wire commands served by this host; omitted when forge is disabled.
                 #[serde(default, skip_serializing_if = "Vec::is_empty")]
                 #[ts(optional, as = "Option<Vec<String>>")]

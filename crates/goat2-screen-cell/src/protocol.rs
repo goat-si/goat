@@ -48,6 +48,8 @@ const NOTES: &str = include_str!("notes.js");
 const APP_BATCH: &str = include_str!("app_batch.js");
 const LOCATORS: &str = include_str!("prelude_locators.js");
 const LOCATOR_PAGE: &str = include_str!("locator_page.js");
+const COLLECT: &str = include_str!("prelude_collect.js");
+const EXTRACT_PAGE: &str = include_str!("extract_page.js");
 /// The most calls one admitted group holds: an app.batch of 25 steps. A plain Promise.all group is cut
 /// at 16 by the prelude.
 const GROUP_MAX: usize = 25;

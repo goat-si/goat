@@ -312,7 +312,8 @@ impl Drop for GroupGuard {
 }
 
 /// Lower a just-spawned child's CPU priority to the calling thread's priority plus `nice`
-/// (clamped to -20..=19), from the host right after the spawn.
+/// (clamped to -20..=19), from the host right after the spawn. Never above the calling thread's own: macOS goes
+/// down to 20, and refuses to raise a child from there to 19.
 ///
 /// Use this instead of a `Command::pre_exec` hook: any hook makes std fork and exec instead of
 /// `posix_spawn`, and on macOS a fork while another host thread is inside a libSystem
@@ -333,7 +334,7 @@ pub fn lower_spawned_priority(pid: u32, nice: i32) -> std::io::Result<()> {
         if current == -1 && *errno_location() != 0 {
             return Err(std::io::Error::last_os_error());
         }
-        let target = (current + nice).clamp(-20, 19);
+        let target = (current + nice).clamp(-20, 19).max(current);
         if libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, target) != 0 {
             let error = std::io::Error::last_os_error();
             if error.raw_os_error() != Some(libc::ESRCH) {

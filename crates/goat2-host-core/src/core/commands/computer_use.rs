@@ -2,93 +2,66 @@
 
 use super::*;
 
-/// C5-47: list the always-allowed desktop apps of `thread_id` (reserved read, boxed off the
-/// command dispatcher stack).
 pub(super) async fn list_computer_use_apps(host: &Host, thread_id: ThreadId) -> CommandReply {
-    let Some(desk) = host.cua_desk().cloned() else {
-        return Err(command_error(
-            Reason::NotAvailable,
-            "computer use apps are not available on this host",
-        ));
-    };
-    let tid = thread_id.clone();
-    let apps = tokio::task::spawn_blocking(move || desk.always_allowed_apps(&tid))
-        .await
-        .map_err(|_| command_error(Reason::Internal, "could not read computer use apps"))?
-        .map_err(|err| match err {
-            crate::cua::desk::DeskError::NotFound => command_error(
-                Reason::ThreadNotFound,
-                format!("thread {thread_id} not found"),
-            ),
-            crate::cua::desk::DeskError::Unavailable => command_error(
-                Reason::NotAvailable,
-                "computer use apps are not available on this host",
-            ),
-            crate::cua::desk::DeskError::Conflict | crate::cua::desk::DeskError::Store(_) => {
-                command_error(Reason::Internal, "could not read computer use apps")
-            }
-        })?;
-    Ok(CommandValue {
-        computer_use_apps: Some(Box::new(goat2_contracts::ComputerUseApps {
-            thread_id,
-            apps: apps
-                .into_iter()
-                .map(|app| goat2_contracts::ComputerUseApp { app })
-                .collect(),
-        })),
-        ..CommandValue::default()
-    })
+    allowed_apps(host, thread_id, None).await
 }
 
-/// C5-47: revoke an always-allowed desktop app of `thread_id` (keyed UI-only write, idempotent on
-/// absent grants, boxed off the `execute_2` stack).
 pub(super) async fn revoke_computer_use_app(
     host: &Host,
     thread_id: ThreadId,
     app: String,
 ) -> Executed {
-    let Some(desk) = host.cua_desk().cloned() else {
-        return Err(Refused::passing(
+    allowed_apps(host, thread_id, Some(app))
+        .await
+        .map_err(Refused::passing_error)
+}
+
+async fn allowed_apps(host: &Host, thread_id: ThreadId, revoke: Option<String>) -> CommandReply {
+    use crate::cua::desk::DeskError;
+    use goat2_contracts::{ComputerUseApp, ComputerUseApps};
+    let unavailable = || {
+        command_error(
             Reason::NotAvailable,
             "computer use apps are not available on this host",
-        ));
+        )
+    };
+    let desk = host.cua_desk().cloned().ok_or_else(unavailable)?;
+    let writing = revoke.is_some();
+    let failed = || {
+        command_error(
+            Reason::Internal,
+            if writing {
+                "could not revoke computer use app"
+            } else {
+                "could not read computer use apps"
+            },
+        )
     };
     let tid = thread_id.clone();
-    let apps = tokio::task::spawn_blocking(move || desk.revoke(&tid, &app))
-        .await
-        .map_err(|_| Refused::passing(Reason::Internal, "could not revoke computer use app"))?
-        .map_err(|err| match err {
-            crate::cua::desk::DeskError::NotFound => Refused::passing(
-                Reason::ThreadNotFound,
-                format!("thread {thread_id} not found"),
-            ),
-            crate::cua::desk::DeskError::Unavailable => Refused::passing(
-                Reason::NotAvailable,
-                "computer use apps are not available on this host",
-            ),
-            crate::cua::desk::DeskError::Conflict => Refused {
-                error: CommandError {
-                    code: goat2_contracts::AgentSurfaceErrorCode::Conflict,
-                    reason: "conflict".to_owned(),
-                    message: "thread changed while revoking computer use app; retry".to_owned(),
-                    retryable: true,
-                    details: None,
-                },
-                passing: true,
-                reconcile_fork: false,
-            },
-            crate::cua::desk::DeskError::Store(_) => {
-                Refused::passing(Reason::Internal, "could not revoke computer use app")
-            }
-        })?;
+    let apps = tokio::task::spawn_blocking(move || match revoke {
+        Some(app) => desk.revoke(&tid, &app),
+        None => desk.always_allowed_apps(&tid),
+    })
+    .await
+    .map_err(|_| failed())?
+    .map_err(|err| match err {
+        DeskError::NotFound => command_error(
+            Reason::ThreadNotFound,
+            format!("thread {thread_id} not found"),
+        ),
+        DeskError::Unavailable => unavailable(),
+        DeskError::Conflict if writing => CommandError {
+            code: goat2_contracts::AgentSurfaceErrorCode::Conflict,
+            reason: "conflict".to_owned(),
+            message: "thread changed while revoking computer use app; retry".to_owned(),
+            retryable: true,
+            details: None,
+        },
+        DeskError::Conflict | DeskError::Store(_) => failed(),
+    })?;
+    let apps = apps.into_iter().map(|app| ComputerUseApp { app }).collect();
     Ok(CommandValue {
-        computer_use_apps: Some(Box::new(goat2_contracts::ComputerUseApps {
-            thread_id,
-            apps: apps
-                .into_iter()
-                .map(|app| goat2_contracts::ComputerUseApp { app })
-                .collect(),
-        })),
+        computer_use_apps: Some(Box::new(ComputerUseApps { thread_id, apps })),
         ..CommandValue::default()
     })
 }
@@ -223,41 +196,37 @@ pub(super) async fn handoff_take_over(
     thread_id: &goat2_contracts::ThreadId,
     request_id: &goat2_contracts::RequestId,
 ) -> CommandReply {
-    let target = {
-        let fold = host.inner.store.fold(thread_id).ok_or_else(|| {
-            command_error(
-                Reason::ThreadNotFound,
-                format!("thread {thread_id} not found"),
-            )
-        })?;
-        let request = fold
-            .open_requests
-            .iter()
-            .find(|q| q.request_id == *request_id)
-            .ok_or_else(|| command_error(Reason::RequestNotFound, "request is not open"))?;
-        if request.kind != goat2_contracts::RequestKind::Handoff {
-            return Err(command_error(
-                Reason::InvalidRequest,
-                "only a handoff request can be taken over",
-            ));
-        }
-        request.handoff.as_ref().map(|h| h.target.clone())
-    };
+    use goat2_contracts::{HandoffTarget, HandoffTargetKnown, RequestKind};
+    let fold = host.inner.store.fold(thread_id).ok_or_else(|| {
+        command_error(
+            Reason::ThreadNotFound,
+            format!("thread {thread_id} not found"),
+        )
+    })?;
+    let request = fold
+        .open_requests
+        .into_iter()
+        .find(|q| q.request_id == *request_id)
+        .ok_or_else(|| command_error(Reason::RequestNotFound, "request is not open"))?;
+    if request.kind != RequestKind::Handoff {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "only a handoff request can be taken over",
+        ));
+    }
+    let target = request.handoff.map(|h| h.target);
     // Cancel any in-flight screen cell and hide active browser/desktop cursor phases for the
     // thread so the person takes clean control without triggering a host-wide emergency stop.
     host.inner.screen.supervisor().cancel(thread_id.as_str());
     if let Some(engine) = host.inner.opts.app_engine.as_ref() {
         engine.clear_thread_cursors(thread_id.as_str());
     }
-    if matches!(
-        target.as_ref(),
-        Some(goat2_contracts::HandoffTarget::Known(
-            goat2_contracts::HandoffTargetKnown::Phone { .. }
-        ))
-    ) || matches!(
-        target.as_ref(),
-        Some(goat2_contracts::HandoffTarget::Unknown(u)) if u.kind() == "device"
-    ) {
+    let phone = match &target {
+        Some(HandoffTarget::Known(HandoffTargetKnown::Phone { .. })) => true,
+        Some(HandoffTarget::Unknown(u)) => u.kind() == "device",
+        _ => false,
+    };
+    if phone {
         host.inner
             .screen
             .devices()

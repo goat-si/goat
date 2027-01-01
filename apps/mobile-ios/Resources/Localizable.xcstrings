@@ -173846,6 +173846,66 @@
         }
       }
     },
+    "source:The card you chose changed or can no longer be used for this request. Choose a card again." : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die gewählte Karte hat sich geändert oder kann für diese Anfrage nicht mehr verwendet werden. Wähle erneut eine Karte."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The card you chose changed or can no longer be used for this request. Choose a card again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La tarjeta que elegiste ha cambiado o ya no se puede usar para esta solicitud. Vuelve a elegir una tarjeta."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La carte choisie a changé ou ne peut plus être utilisée pour cette demande. Choisissez à nouveau une carte."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選択したカードが変更されたか、このリクエストでは使えなくなりました。カードを選び直してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "고른 카드가 바뀌었거나 이 요청에 더 쓸 수 없어요. 카드를 다시 골라 주세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O cartão escolhido mudou ou não pode mais ser usado nesta solicitação. Escolha um cartão novamente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выбранная карта изменилась или больше не подходит для этого запроса. Выберите карту ещё раз."
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所选银行卡已更改，或无法再用于此请求。请重新选择。"
+          }
+        }
+      }
+    },
     "source:Try again." : {
       "extractionState" : "manual",
       "generatesSymbol" : false,
@@ -207590,6 +207650,66 @@
         }
       }
     },
+    "source:Saved cards that look the same by name are not listed. To use one of them, type it here." : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gespeicherte Karten mit gleich aussehendem Namen werden nicht aufgeführt. Gib eine solche Karte hier selbst ein."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved cards that look the same by name are not listed. To use one of them, type it here."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Las tarjetas guardadas cuyos nombres se ven iguales no aparecen en la lista. Para usar una de ellas, escríbela aquí."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les cartes enregistrées dont les noms semblent identiques ne sont pas affichées. Pour en utiliser une, saisissez-la ici."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "名前で見分けられない保存済みカードは表示されません。使う場合は、ここに直接入力してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이름으로 구분할 수 없는 저장된 카드는 표시하지 않아요. 그 카드를 쓰려면 직접 입력해 주세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cartões salvos com nomes que parecem iguais não são listados. Para usar um deles, digite-o aqui."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Сохранённые карты с одинаково выглядящими названиями не показаны. Чтобы использовать такую карту, введите её здесь."
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "名称看起来相同的已保存银行卡不会列出。如需使用，请在此手动输入。"
+          }
+        }
+      }
+    },
     "source:The draft is no longer available. Close and reopen this memory." : {
       "extractionState" : "manual",
       "generatesSymbol" : false,
@@ -230806,6 +230926,66 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在上传附件…"
+          }
+        }
+      }
+    },
+    "source:Use %1$@, saved on %2$@, at %3$@." : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@, gespeichert auf %2$@, bei %3$@ verwenden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use %1$@, saved on %2$@, at %3$@."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usar %1$@, guardada en %2$@, en %3$@."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utiliser %1$@, enregistrée sur %2$@, sur %3$@."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%2$@に保存された%1$@を%3$@で使用します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%2$@에 저장된 %1$@ 카드를 %3$@에서 써요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usar %1$@, salvo em %2$@, em %3$@."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Использовать %1$@ (хранится на %2$@) на %3$@."
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 %3$@ 使用保存在 %2$@ 上的 %1$@。"
           }
         }
       }
@@ -285964,6 +286144,66 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "请先输入回答再提交。"
+          }
+        }
+      }
+    },
+    "source:Enter another card" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Andere Karte eingeben"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter another card"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Introducir otra tarjeta"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saisir une autre carte"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "別のカードを入力"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "다른 카드 입력"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inserir outro cartão"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ввести другую карту"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输入其他银行卡"
           }
         }
       }
@@ -518634,6 +518874,66 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "任务过长，云端智能体无法处理。"
+          }
+        }
+      }
+    },
+    "source:The vault does not keep security codes. Type the one on this card." : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Tresor speichert keine Prüfnummern. Gib die Nummer von dieser Karte ein."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The vault does not keep security codes. Type the one on this card."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La bóveda no guarda códigos de seguridad. Escribe el de esta tarjeta."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le coffre ne conserve pas les codes de sécurité. Saisissez celui de cette carte."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保管庫にセキュリティコードは保存されません。このカードのコードを入力してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "보안 코드는 금고에 저장되지 않아요. 카드에 적힌 코드를 입력해 주세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O cofre não guarda códigos de segurança. Digite o código deste cartão."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Хранилище не сохраняет коды безопасности. Введите код этой карты."
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保险库不会保存安全码。请输入此卡上的安全码。"
           }
         }
       }

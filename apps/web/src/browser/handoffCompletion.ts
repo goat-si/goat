@@ -2,7 +2,7 @@
 // The host client wakes this on every change, streamed text included, and a page holds the transcript of every running
 // thread: a thread is read again only when its log changed.
 import { deriveThreadCached } from "../host/HostProvider.tsx";
-import type { ThreadView } from "../host/store.ts";
+import { deriveThread, type ThreadView } from "../host/store.ts";
 
 interface ReadThread {
   readonly lines: ThreadView["lines"];
@@ -12,6 +12,11 @@ interface ReadThread {
 
 const threadHasOpenHandoff = (view: ThreadView): boolean =>
   deriveThreadCached(view).openRequests.some((request) => request.kind === "handoff");
+
+/** The open handoff that handing a tab back answers. Never a CAPTCHA: its own card asks the host to look at the page. */
+export function handBackRequest(view: ThreadView | undefined) {
+  return deriveThread(view).openRequests.find((request) => request.kind === "handoff" && request.handoff?.need !== "captcha");
+}
 
 /**
  * Returns the function to call with the page's threads on every change. onEnded is called for a thread whose open
