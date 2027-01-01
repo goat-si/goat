@@ -112,7 +112,8 @@ pub fn read(
 }
 
 /// [read] with an optional thread-scoped internal read policy (enabling read-only access to the
-/// requesting thread's own `artifacts/` and live Antigravity `brain/` directory).
+/// requesting thread's own `artifacts/` and live Antigravity `brain/` directory), bounded by the
+/// default file-read timeout and session-scoped timed-out-path suppressor.
 pub fn read_with_scope(
     cwd: &str,
     requested: &str,
@@ -122,9 +123,77 @@ pub fn read_with_scope(
     scope: Option<&ThreadInternalScope>,
     escaped_budget: usize,
 ) -> Outcome<WorkspaceFile> {
+    let suppressor = crate::files::timeout_guard::TimedOutPathSuppressor::shared();
+    read_with_scope_bounded(
+        cwd,
+        requested,
+        allow_missing,
+        range,
+        internal,
+        scope,
+        escaped_budget,
+        &suppressor,
+        crate::files::timeout_guard::DEFAULT_FILE_READ_TIMEOUT,
+    )
+}
+
+/// Like [`read_with_scope`] with an explicit session-scoped [`crate::files::timeout_guard::TimedOutPathSuppressor`]
+/// and wall-clock timeout bound.
+#[allow(clippy::too_many_arguments)] // -- mirrors read_with_scope plus explicit timeout/suppressor seam
+pub fn read_with_scope_bounded(
+    cwd: &str,
+    requested: &str,
+    allow_missing: bool,
+    range: Option<WorkspaceFileRange>,
+    internal: Option<&Path>,
+    scope: Option<&ThreadInternalScope>,
+    escaped_budget: usize,
+    suppressor: &crate::files::timeout_guard::TimedOutPathSuppressor,
+    timeout: std::time::Duration,
+) -> Outcome<WorkspaceFile> {
     if git_uri::is_git_uri(requested) {
+        // `git_uri::read` already enforces its own dedicated git subprocess timeout budgets
+        // (up to 60s total / 30s per patch), so it must not trip the short file-read suppressor
+        // or suppress the workspace root.
         return git_uri::read(cwd, requested, range, internal, escaped_budget);
     }
+    let target = crate::files::timeout_guard::lexical_target_key(cwd, requested);
+    let scope_root = crate::files::timeout_guard::lexical_target_key(cwd, "");
+    let cwd_owned = cwd.to_owned();
+    let req_owned = requested.to_owned();
+    let internal_owned = internal.map(Path::to_path_buf);
+    let scope_owned = scope.cloned();
+    suppressor
+        .run_bounded_in_scope(&scope_root, &target, timeout, move || {
+            read_with_scope_inner(
+                &cwd_owned,
+                &req_owned,
+                allow_missing,
+                range,
+                internal_owned.as_deref(),
+                scope_owned.as_ref(),
+                escaped_budget,
+            )
+        })
+        .unwrap_or_else(|err| match err {
+            crate::files::timeout_guard::BoundedOpError::Suppressed
+            | crate::files::timeout_guard::BoundedOpError::TimedOut
+            | crate::files::timeout_guard::BoundedOpError::Busy => Err(FileFailure::TimedOut),
+            crate::files::timeout_guard::BoundedOpError::Disconnected => {
+                Err(FileFailure::OperationFailed)
+            }
+        })
+}
+
+fn read_with_scope_inner(
+    cwd: &str,
+    requested: &str,
+    allow_missing: bool,
+    range: Option<WorkspaceFileRange>,
+    internal: Option<&Path>,
+    scope: Option<&ThreadInternalScope>,
+    escaped_budget: usize,
+) -> Outcome<WorkspaceFile> {
     let guard = InternalGuard::new(internal)?;
     let (relative, target) = resolve_read_target(cwd, requested, allow_missing, &guard, scope)?;
     let Some(target) = target else {
@@ -166,6 +235,28 @@ pub fn read_anchored(
     internal: Option<&Path>,
     escaped_budget: usize,
 ) -> Outcome<WorkspaceFile> {
+    let suppressor = crate::files::timeout_guard::TimedOutPathSuppressor::shared();
+    read_anchored_bounded(
+        root,
+        relative,
+        range,
+        internal,
+        escaped_budget,
+        &suppressor,
+        crate::files::timeout_guard::DEFAULT_FILE_READ_TIMEOUT,
+    )
+}
+
+/// Like [`read_anchored`] with an explicit session-scoped suppressor and wall-clock timeout bound.
+pub fn read_anchored_bounded(
+    root: &Path,
+    relative: &str,
+    range: Option<WorkspaceFileRange>,
+    internal: Option<&Path>,
+    escaped_budget: usize,
+    suppressor: &crate::files::timeout_guard::TimedOutPathSuppressor,
+    timeout: std::time::Duration,
+) -> Outcome<WorkspaceFile> {
     let parts: Vec<&str> = relative.split('/').collect();
     if relative.is_empty()
         || Path::new(relative).is_absolute()
@@ -176,6 +267,39 @@ pub fn read_anchored(
     {
         return Err(FileFailure::WorkspacePathOutsideRoot);
     }
+    let target = paths::lexical(&root.join(relative));
+    let scope_root = paths::lexical(root);
+    let root_owned = root.to_path_buf();
+    let rel_owned = relative.to_owned();
+    let internal_owned = internal.map(Path::to_path_buf);
+    suppressor
+        .run_bounded_in_scope(&scope_root, &target, timeout, move || {
+            read_anchored_inner(
+                &root_owned,
+                &rel_owned,
+                range,
+                internal_owned.as_deref(),
+                escaped_budget,
+            )
+        })
+        .unwrap_or_else(|err| match err {
+            crate::files::timeout_guard::BoundedOpError::Suppressed
+            | crate::files::timeout_guard::BoundedOpError::TimedOut
+            | crate::files::timeout_guard::BoundedOpError::Busy => Err(FileFailure::TimedOut),
+            crate::files::timeout_guard::BoundedOpError::Disconnected => {
+                Err(FileFailure::OperationFailed)
+            }
+        })
+}
+
+fn read_anchored_inner(
+    root: &Path,
+    relative: &str,
+    range: Option<WorkspaceFileRange>,
+    internal: Option<&Path>,
+    escaped_budget: usize,
+) -> Outcome<WorkspaceFile> {
+    let parts: Vec<&str> = relative.split('/').collect();
     let guard = InternalGuard::new(internal)?;
     // Unix: the host data folder is refused by identity (device and inode), never by spelling: a
     // case- or normalization-insensitive volume opens it under another spelling of its name (review
