@@ -1,5 +1,6 @@
 package si.goat.mobile
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -340,8 +341,10 @@ class Wave12F2InterfaceTest {
     @Test
     fun memoryHistoryIsOnlyEmptyWhenTheComputerSaysSo() = runTest(dispatcher) {
         var answer: M4CResult<List<SettingsMemoryV2HistoryRun>> = M4CResult.Failure(M4CServiceError.Offline("offline"))
+        var held: CompletableDeferred<Unit>? = null
         val service = object : SettingsSuiteService by PreviewSettingsSuiteService() {
-            override suspend fun loadMemoryHistoryRuns(environmentId: String, filter: SettingsMemoryV2HistoryFilter) = answer
+            override suspend fun loadMemoryHistoryRuns(environmentId: String, filter: SettingsMemoryV2HistoryFilter) =
+                answer.also { held?.await() }
         }
         val vm = SettingsSuiteViewModel(service)
         fun load() {
@@ -355,7 +358,11 @@ class Wave12F2InterfaceTest {
         assertTrue("an empty answer", vm.uiState.value.memoryV2HistoryLoaded)
         vm.selectMemoryV2HistoryFilter(SettingsMemoryV2HistoryFilter.ALL)
         assertTrue("the same filter keeps its answer", vm.uiState.value.memoryV2HistoryLoaded)
+        held = CompletableDeferred()
+        load()
         vm.selectMemoryV2HistoryFilter(SettingsMemoryV2HistoryFilter.DREAMING)
+        held.complete(Unit)
+        advanceUntilIdle()
         assertFalse("another filter has no answer yet", vm.uiState.value.memoryV2HistoryLoaded)
     }
 }

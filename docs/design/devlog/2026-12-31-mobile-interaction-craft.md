@@ -471,6 +471,7 @@ dialogs with a text field.
 - Checked and fine: the other "none yet" texts that were read, and Android has no text set under 12sp.
 - Review of `980c7f7283` by another model approved it. Fixed from it: a spinner on iOS that could never show, the runs of the filter before, the missing
   reload after a reconnect, and the rename sheet while it saves.
+- Review of `0b15f55d90` approved it. Fixed from it, Android: a late answer for the filter before could fill the list of the new one.
 - Observed on the iOS simulator with a paired scratch host: a filter without runs says "No results", renaming a chat starts with the cursor and Done saves
   it, and an offline hub only says that it is offline. The link sheet was opened from a temporary page that is not in this change, because the scratch
   host has no Notes.
