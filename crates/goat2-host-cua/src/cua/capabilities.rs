@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 use super::desktop::input_plan::driver_version_at_least;
 use super::desktop::settle::WindowSettleOptions;
 use super::driver::CuaError;
-use super::manifest::{AdmittedApp, ToolSet, capability_manifest, is_excluded_application};
+use super::manifest::{AdmittedApp, ToolSet, capability_manifest, is_sensitive_application};
 
 /// Minimum `cua-driver` release supporting the `v0.79.2-goat.1` additive contract capabilities.
 pub const V0792_CAPABILITIES_MIN_DRIVER_VERSION: &str = "0.79.2-goat.1";
@@ -250,7 +250,7 @@ pub fn is_notification_excluded_or_unattributed(identity: &NotificationIdentity)
     if app_id.is_none() && app_name.is_none() {
         return true;
     }
-    app_id.is_some_and(is_excluded_application) || app_name.is_some_and(is_excluded_application)
+    app_id.is_some_and(is_sensitive_application) || app_name.is_some_and(is_sensitive_application)
 }
 
 fn denylist_refusal(tool: &str, message: &str) -> CuaError {
@@ -270,7 +270,7 @@ fn denylist_refusal(tool: &str, message: &str) -> CuaError {
 /// Refusing excluded apps before dispatch prevents timing/arrival existence oracles.
 pub fn validate_notification_filter_app(tool: &str, app_id: Option<&str>) -> Result<(), CuaError> {
     if let Some(id) = non_empty_trimmed(app_id)
-        && is_excluded_application(id)
+        && is_sensitive_application(id)
     {
         return Err(denylist_refusal(
             tool,

@@ -70,19 +70,27 @@ fn remote_admin_apps_and_tools_are_blocked_while_ordinary_apps_and_tools_pass() 
         "kitty",
         "wezterm",
         "xfce4-terminal",
-        "regedit",
-        "taskmgr",
         "mmc",
-        "systemsettings",
         "control.exe",
         "/usr/bin/gnome-terminal",
-        "com.1password.1password",
     ] {
         assert!(
             is_remote_blocked_app(blocked),
             "expected remote app to be blocked: {blocked}"
         );
     }
+    // The owner allows these on Windows, from the owner's other machines as well.
+    for app in [
+        "regedit",
+        r"C:\Windows\System32\Taskmgr.exe",
+        "systemsettings",
+        "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
+        "Microsoft.SecHealthUI_8wekyb3d8bbwe!SecHealthUI",
+        "com.1password.1password",
+    ] {
+        assert_eq!(is_remote_blocked_app(app), !cfg!(windows), "{app}");
+    }
+    assert!(is_remote_blocked_app("si.goat.goat2"));
 
     for allowed in [
         "com.apple.TextEdit",

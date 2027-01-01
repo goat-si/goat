@@ -165,6 +165,12 @@ impl CuaAppEngine {
             .and_then(|v| v.get("apps"))
             .cloned();
         // Reject shared UWP hosts and invalid or excluded Windows paths before admission.
+        if let Some(package) = bundle_id
+            .as_deref()
+            .and_then(crate::cua::windows_hosted::packaged_app_id)
+        {
+            bundle_id = Some(package.to_owned());
+        }
         if let Some(raw_b) = bundle_id.as_deref() {
             if crate::cua::windows_identity::is_shared_uwp_host_executable(raw_b) {
                 return Err(not_sent(
@@ -277,6 +283,13 @@ impl CuaAppEngine {
             })
             .filter_map(|app| app.get("pid").and_then(Value::as_u64))
             .collect();
+        // A packaged app's window may belong to the shared frame host, whose row names no app, so the
+        // window itself is asked.
+        let shows_wanted_package = cfg!(windows)
+            && requested > 0
+            && bundle_id.as_deref().is_some_and(|wanted| {
+                crate::cua::windows_hosted::window_shows_packaged_app(wanted, requested)
+            });
         let defer_windows_live_pid_lookup = cfg!(windows)
             && requested > 0
             && bundle_id
@@ -301,6 +314,7 @@ impl CuaAppEngine {
             && listed.as_ref().is_some_and(Value::is_array)
             && pids.is_empty()
             && !defer_windows_live_pid_lookup
+            && !shows_wanted_package
         {
             return Err(app_error(&fail("target_missing", "")));
         }
@@ -543,8 +557,8 @@ impl CuaAppEngine {
         let matched = match_bind_window(
             listed.as_ref(),
             Some(listed_windows),
-            bundle_id.as_deref(),
-            name.as_deref(),
+            bundle_id.as_deref().filter(|_| !shows_wanted_package),
+            name.as_deref().filter(|_| !shows_wanted_package),
             requested,
             bundle_filtered,
         );
@@ -563,6 +577,7 @@ impl CuaAppEngine {
             }
             Err(error) => return Err(app_error(&error)),
         };
+        let mut frame_window = None;
         let (row_bundle, app_id) = if cfg!(windows) {
             let extra_names: Vec<&str> = [value.get("app_name").and_then(Value::as_str)]
                 .into_iter()
@@ -591,7 +606,15 @@ impl CuaAppEngine {
                 crate::cua::windows_identity::WindowsRowIdentity::Stable(id) => {
                     (Some(id.clone()), id)
                 }
+                crate::cua::windows_identity::WindowsRowIdentity::HostedWindow { app, window } => {
+                    let app_id = app.clone().unwrap_or_else(|| window.clone());
+                    frame_window = Some(window);
+                    (app, app_id)
+                }
                 crate::cua::windows_identity::WindowsRowIdentity::Unresolved => {
+                    if let Some(refusal) = crate::cua::uipi::preflight(requested, pid) {
+                        return Err(Self::uipi_refused_error(&refusal));
+                    }
                     // Fail closed to ephemeral `pid <N>`: never trust caller `bundle_id` or bare
                     // `name` when the process identity could not be safely proven.
                     (None, format!("pid {pid}"))
@@ -647,6 +670,9 @@ impl CuaAppEngine {
         // Admit only the approved identity to the manifest.
         if app_bundle.as_deref().map(app_key).as_deref() != Some(app_key(&app_id).as_str()) {
             self.approved(inner, ctx, &app_id).await?;
+        }
+        if let Some(window) = &frame_window {
+            self.admit_frame_window(inner, ctx, window).await?;
         }
         let app_name = app_row
             .as_ref()

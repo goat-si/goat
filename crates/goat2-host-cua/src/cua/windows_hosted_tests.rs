@@ -1,0 +1,176 @@
+use super::*;
+use crate::cua::windows_identity::LiveProcessProbe;
+use serde_json::json;
+
+const FRAME: u32 = 7000;
+const CALCULATOR: &str = "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App";
+const SETTINGS: &str =
+    "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
+
+fn process(pid: u32, aumid: Option<&str>, image: &str) -> HostedProcess {
+    HostedProcess {
+        pid,
+        aumid: aumid.map(str::to_owned),
+        probe: LiveProbeOutcome::Alive(LiveProcessProbe {
+            image_path: image.to_owned(),
+            same_or_lower_privilege: true,
+            start_time_us: 1,
+        }),
+    }
+}
+
+/// The app in window 10 is Calculator, in 20 Settings, and Windows names none in 30.
+fn hosted(window_id: u64) -> Vec<HostedProcess> {
+    match window_id {
+        10 => vec![process(11, Some(CALCULATOR), r"C:\Apps\CalculatorApp.exe")],
+        20 => vec![process(
+            21,
+            Some(SETTINGS),
+            r"C:\Windows\ImmersiveControlPanel\SystemSettings.exe",
+        )],
+        _ => Vec::new(),
+    }
+}
+
+fn resolve(window_id: u64, hosted: &dyn Fn(u64) -> Vec<HostedProcess>) -> WindowsRowIdentity {
+    resolve_hosted_window_with(FRAME, window_id, &|_| Some(FRAME), hosted, &|pid| pid == 99)
+}
+
+fn window(app: Option<&str>, window_id: u64) -> WindowsRowIdentity {
+    WindowsRowIdentity::HostedWindow {
+        app: app.map(str::to_owned),
+        window: window_grant_key(FRAME, window_id),
+    }
+}
+
+#[test]
+fn each_frame_window_is_the_app_inside_it() {
+    assert_eq!(resolve(10, &hosted), window(Some(CALCULATOR), 10));
+    // Settings is one of the apps the owner allows on Windows only.
+    let settings = resolve(20, &hosted);
+    if cfg!(windows) {
+        assert_eq!(settings, window(Some(SETTINGS), 20));
+    } else {
+        assert_eq!(settings, WindowsRowIdentity::Excluded);
+    }
+    assert_eq!(resolve(30, &hosted), window(None, 30));
+    // Two apps in one frame name neither.
+    let two = |_| {
+        [
+            hosted(10),
+            vec![process(
+                12,
+                Some("Other.App_8wekyb3d8bbwe!App"),
+                r"C:\o.exe",
+            )],
+        ]
+        .concat()
+    };
+    assert_eq!(resolve(10, &two), window(None, 10));
+}
+
+#[test]
+fn a_window_without_an_app_id_cannot_carry_goat_or_an_unreadable_process() {
+    let goat = |_| vec![process(5, None, r"C:\Program Files\GOAT 2\GOAT 2.exe")];
+    assert_eq!(resolve(30, &goat), WindowsRowIdentity::Excluded);
+    let host_owned = |_| vec![process(99, None, r"C:\node\electron.exe")];
+    assert_eq!(resolve(30, &host_owned), WindowsRowIdentity::Excluded);
+    let locked = |_| vec![process(5, None, r"C:\Windows\System32\LogonUI.exe")];
+    assert_eq!(resolve(30, &locked), WindowsRowIdentity::Excluded);
+    for probe in [
+        LiveProbeOutcome::AccessDenied,
+        LiveProbeOutcome::Unavailable,
+    ] {
+        let denied = move |_| {
+            vec![HostedProcess {
+                pid: 5,
+                aumid: None,
+                probe: probe.clone(),
+            }]
+        };
+        assert_eq!(resolve(30, &denied), WindowsRowIdentity::Unresolved);
+    }
+    let elevated = |_| {
+        vec![HostedProcess {
+            pid: 5,
+            aumid: Some(CALCULATOR.into()),
+            probe: LiveProbeOutcome::Alive(LiveProcessProbe {
+                image_path: r"C:\Apps\admin.exe".into(),
+                same_or_lower_privilege: false,
+                start_time_us: 1,
+            }),
+        }]
+    };
+    assert_eq!(resolve(30, &elevated), WindowsRowIdentity::Unresolved);
+}
+
+#[test]
+fn a_binding_never_reaches_another_window_or_app() {
+    let calculator = resolve(10, &hosted);
+    assert!(binding_holds_with(CALCULATOR, &calculator));
+    // Windows gave the handle to another app of the same frame host.
+    assert!(!binding_holds_with(CALCULATOR, &window(Some(SETTINGS), 10)));
+    assert!(!binding_holds_with(CALCULATOR, &window(None, 10)));
+    let scoped = window_grant_key(FRAME, 30);
+    assert!(binding_holds_with(&scoped, &window(None, 30)));
+    assert!(!binding_holds_with(&scoped, &window(None, 31)));
+    assert!(!binding_holds_with(&scoped, &WindowsRowIdentity::Excluded));
+    assert!(!binding_holds_with(
+        &scoped,
+        &WindowsRowIdentity::StaleWindowOwner
+    ));
+    // The window closed, or its handle moved to another process.
+    for owner in [None, Some(8000)] {
+        assert_eq!(
+            resolve_hosted_window_with(FRAME, 10, &|_| owner, &hosted, &|_| false),
+            WindowsRowIdentity::StaleWindowOwner
+        );
+    }
+}
+
+#[test]
+fn packaged_ids_are_read_with_or_without_the_shell_prefix_and_app() {
+    let family = "Microsoft.WindowsNotepad_8wekyb3d8bbwe";
+    assert_eq!(packaged_app_id(family), Some(family));
+    for raw in [
+        CALCULATOR.to_owned(),
+        format!(r"shell:appsFolder\{CALCULATOR}"),
+        format!(r"shell:AppsFolder\{CALCULATOR}"),
+    ] {
+        assert_eq!(packaged_app_id(&raw), Some(CALCULATOR), "{raw}");
+    }
+    for raw in [
+        "",
+        "com.apple.TextEdit",
+        "notepad.exe",
+        r"C:\Windows\notepad.exe",
+        r"shell:appsFolder\..\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
+        r"shell:appsFolder\C:\Windows\regedit.exe",
+        "Microsoft.WindowsNotepad_8wekyb3d8bbwe!",
+        "shell:appsFolder",
+    ] {
+        assert_eq!(packaged_app_id(raw), None, "{raw}");
+    }
+    assert!(names_packaged_app(
+        "microsoft.windowscalculator_8WEKYB3D8BBWE",
+        CALCULATOR
+    ));
+    assert!(!names_packaged_app(family, CALCULATOR));
+}
+
+#[test]
+fn a_package_id_finds_its_installed_apps() {
+    let rows = json!([
+        {"bundle_id": "Microsoft.WindowsNotepad_8wekyb3d8bbwe", "launch_path": r"shell:appsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"},
+        {"bundle_id": "Two.Apps_8wekyb3d8bbwe", "launch_path": r"shell:appsFolder\Two.Apps_8wekyb3d8bbwe!A"},
+        {"bundle_id": "Two.Apps_8wekyb3d8bbwe", "launch_path": r"shell:appsFolder\Two.Apps_8wekyb3d8bbwe!B"},
+        {"bundle_id": null, "launch_path": r"C:\Windows\explorer.exe"}
+    ]);
+    let of = |package: &str| apps_of_package(rows.as_array().unwrap(), package);
+    assert_eq!(
+        of("Microsoft.WindowsNotepad_8wekyb3d8bbwe"),
+        ["Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"]
+    );
+    assert_eq!(of("Two.Apps_8wekyb3d8bbwe").len(), 2);
+    assert!(of("Missing.App_8wekyb3d8bbwe").is_empty());
+}

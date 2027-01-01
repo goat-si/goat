@@ -29,6 +29,12 @@ impl CuaAppEngine {
         if let Some(error) = crate::cua::desktop::webapp_shim::refusal(Some(&bundle_id)) {
             return Err(app_error(&error));
         }
+        let bundle_id = match crate::cua::windows_hosted::packaged_app_id(&bundle_id) {
+            Some(package) if cfg!(windows) => {
+                self.installed_package_app(inner, ctx, package).await?
+            }
+            _ => bundle_id,
+        };
         self.approved(inner, ctx, &bundle_id).await?;
         self.driver_for_thread(inner, Some(&bundle_id), Some(&ctx.thread), ctx.deadline)
             .await?;
@@ -111,7 +117,7 @@ impl CuaAppEngine {
                 return Err(app_error(&e));
             }
         };
-        if let Some(binding) = bound_window {
+        if let Some(mut binding) = bound_window {
             // The approval covers this bundle only: a window of another app is never bound,
             // and the launch already happened, so the outcome is unknown.
             if binding
@@ -127,6 +133,48 @@ impl CuaAppEngine {
                 .with_next_step(
                     "Observe the screen; bind_app the approved app's window, or ask the person.",
                 ));
+            }
+            // A packaged app's window can belong to the frame host, and the driver authorizes any Windows
+            // window by its process, so the window is identified as bind_app identifies it.
+            let mut frame_window = None;
+            if cfg!(windows) && crate::cua::windows_hosted::packaged_app_id(&bundle_id).is_some() {
+                use crate::cua::windows_identity::{
+                    WindowsRowIdentity, live_window_owner, resolve_windows_row_identity_live,
+                };
+                if let Some(owner) = live_window_owner(binding.window_id) {
+                    binding.pid = u64::from(owner);
+                }
+                match resolve_windows_row_identity_live(None, binding.pid, binding.window_id, &[]) {
+                    WindowsRowIdentity::HostedWindow { app, window }
+                        if app
+                            .as_deref()
+                            .is_none_or(|app| app.eq_ignore_ascii_case(&bundle_id)) =>
+                    {
+                        binding.app_id = app.clone().unwrap_or_else(|| window.clone());
+                        binding.bundle_id = app;
+                        frame_window = Some(window);
+                    }
+                    WindowsRowIdentity::Stable(id)
+                        if crate::cua::windows_hosted::window_shows_packaged_app(
+                            &bundle_id,
+                            binding.window_id,
+                        ) =>
+                    {
+                        binding.app_id = id.clone();
+                        binding.bundle_id = Some(id);
+                    }
+                    _ => {
+                        return Err(AppError::new(
+                            "app_mismatch",
+                            "The app launched, but its window could not be identified as the approved app's.",
+                            Effect::Unknown,
+                        )
+                        .with_next_step("Call screen.discover() and bind the window by its windowId."));
+                    }
+                }
+            }
+            if let Some(window) = &frame_window {
+                self.admit_frame_window(inner, ctx, window).await?;
             }
             let overlay_pid = binding.pid;
             let overlay_window_id = binding.window_id;
@@ -223,6 +271,54 @@ impl CuaAppEngine {
             effect,
             image: None,
         })
+    }
+
+    /// The one installed app a packaged id names. Windows opens File Explorer for a package id without its
+    /// app, so the app is looked up first.
+    async fn installed_package_app(
+        &self,
+        inner: &mut Inner,
+        ctx: &AppCallCtx,
+        package: &str,
+    ) -> Result<String, AppError> {
+        if package.contains('!') {
+            return Ok(package.to_owned());
+        }
+        if crate::cua::approvals::is_excluded(package) {
+            return Err(not_sent(
+                "app_excluded",
+                "GOAT never controls this app.",
+                "Do this step another way, or ask the person to do it.",
+            ));
+        }
+        let listed = self
+            .driver_for_thread(inner, None, Some(&ctx.thread), ctx.deadline)
+            .await?
+            .call_envelope("list_apps", json!({}), ctx.deadline)
+            .await;
+        if self.dispatch_embedded_daemon_signals(inner, &listed.envelope) {
+            return Err(Self::emergency_stopped_error());
+        }
+        if let Some(error) = driver_error(&listed.envelope, Some("list_apps"), None) {
+            return Err(app_error(&error));
+        }
+        let apps = driver_value(&listed.envelope)
+            .and_then(|value| value.get("apps"))
+            .and_then(Value::as_array);
+        let apps = crate::cua::windows_hosted::apps_of_package(apps.into_iter().flatten(), package);
+        match apps.as_slice() {
+            [app] => Ok(app.clone()),
+            [] => Err(not_sent(
+                "target_missing",
+                "No installed app has this package id.",
+                "Call screen.discover() and pass the app's id with its \"!App\" part.",
+            )),
+            _ => Err(not_sent(
+                "target_ambiguous",
+                "This package has more than one app.",
+                "Call screen.discover() and pass the full id of one app, with its \"!App\" part.",
+            )),
+        }
     }
 
     /// Validates the menu path and invokes it on the bound window through the input gates.

@@ -1,0 +1,259 @@
+//! Packaged (UWP / MSIX) app ids, and which app a window of the shared `ApplicationFrameHost.exe` shows.
+//!
+//! One frame host process owns the top-level windows of many unrelated apps, so nothing known about that
+//! process (its path, its `list_apps` row) says which app a window belongs to. The app's own process owns a
+//! child window inside the frame, and Windows attests that process's Application User Model ID.
+
+use super::approvals::is_excluded;
+use super::manifest::{parse_window_grant_key, window_grant_key};
+use super::windows_identity::{
+    LiveProbeOutcome, WindowsRowIdentity, is_shared_uwp_host_executable, probe_windows_process,
+};
+
+const APPS_FOLDER_PREFIX: &str = r"shell:appsfolder\";
+
+/// The app id in `Family_publisher!App`, `Family_publisher` or `shell:appsFolder\...`, without the shell prefix.
+/// `None` for anything that is not a packaged app id.
+pub fn packaged_app_id(raw: &str) -> Option<&str> {
+    let raw = raw.trim();
+    let id = match raw.get(..APPS_FOLDER_PREFIX.len()) {
+        Some(prefix) if prefix.eq_ignore_ascii_case(APPS_FOLDER_PREFIX) => {
+            &raw[APPS_FOLDER_PREFIX.len()..]
+        }
+        _ => raw,
+    };
+    let (family, app) = match id.split_once('!') {
+        Some((family, app)) => (family, Some(app)),
+        None => (id, None),
+    };
+    let part = |text: &str| {
+        !text.is_empty()
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+    };
+    // A package family ends in the 13-character hash of its publisher.
+    let (name, publisher) = family.rsplit_once('_')?;
+    (part(name)
+        && publisher.len() == 13
+        && publisher.bytes().all(|b| b.is_ascii_alphanumeric())
+        && app.is_none_or(part))
+    .then_some(id)
+}
+
+/// Whether `wanted` names the running app `aumid`: the same app, or its package when no app is named.
+pub fn names_packaged_app(wanted: &str, aumid: &str) -> bool {
+    packaged_app_id(wanted).is_some_and(|wanted| {
+        if wanted.contains('!') {
+            wanted.eq_ignore_ascii_case(aumid)
+        } else {
+            aumid
+                .split_once('!')
+                .is_some_and(|(family, _)| family.eq_ignore_ascii_case(wanted))
+        }
+    })
+}
+
+/// The full ids (`Family_publisher!App`) of the apps `package` has in a `list_apps` listing.
+pub fn apps_of_package<'a>(
+    rows: impl IntoIterator<Item = &'a serde_json::Value>,
+    package: &str,
+) -> Vec<String> {
+    let mut apps: Vec<String> = rows
+        .into_iter()
+        .filter_map(serde_json::Value::as_object)
+        .filter_map(super::windows_identity::bundle_of_row)
+        .filter(|id| names_packaged_app(package, id))
+        .collect();
+    apps.sort();
+    apps.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    apps
+}
+
+/// A process with a window inside a frame.
+#[derive(Debug, Clone)]
+pub struct HostedProcess {
+    pub pid: u32,
+    pub aumid: Option<String>,
+    pub probe: LiveProbeOutcome,
+}
+
+/// Which app the frame `window_id` of the frame host `frame_pid` shows. An app Windows does not name is scoped
+/// to this one window, never to the frame host, whose other windows belong to other apps.
+pub fn resolve_hosted_window_with(
+    frame_pid: u32,
+    window_id: u64,
+    window_owner: &dyn Fn(u64) -> Option<u32>,
+    hosted: &dyn Fn(u64) -> Vec<HostedProcess>,
+    is_host_owned: &dyn Fn(u32) -> bool,
+) -> WindowsRowIdentity {
+    if window_id == 0 || window_owner(window_id) != Some(frame_pid) {
+        return WindowsRowIdentity::StaleWindowOwner;
+    }
+    let hosted = hosted(window_id);
+    if window_owner(window_id) != Some(frame_pid) {
+        return WindowsRowIdentity::StaleWindowOwner;
+    }
+    let mut unreadable = false;
+    for process in &hosted {
+        let image_excluded = match &process.probe {
+            LiveProbeOutcome::Alive(info) => {
+                unreadable |= !info.same_or_lower_privilege;
+                is_excluded(&info.image_path)
+            }
+            LiveProbeOutcome::AccessDenied | LiveProbeOutcome::Unavailable => {
+                unreadable = true;
+                false
+            }
+        };
+        if image_excluded
+            || is_host_owned(process.pid)
+            || process.aumid.as_deref().is_some_and(is_excluded)
+        {
+            return WindowsRowIdentity::Excluded;
+        }
+    }
+    if unreadable {
+        return WindowsRowIdentity::Unresolved;
+    }
+    let mut aumids = hosted.iter().map(|process| process.aumid.as_deref());
+    let app = match aumids.next() {
+        Some(Some(first)) if aumids.all(|other| other == Some(first)) => Some(first.to_owned()),
+        _ => None,
+    };
+    WindowsRowIdentity::HostedWindow {
+        app,
+        window: window_grant_key(frame_pid, window_id),
+    }
+}
+
+/// [resolve_hosted_window_with] on the live desktop. `None` when `pid` is not the frame host.
+pub fn resolve_hosted_window(pid: u64, window_id: u64) -> Option<WindowsRowIdentity> {
+    let pid = u32::try_from(pid).ok().filter(|pid| *pid > 0)?;
+    let LiveProbeOutcome::Alive(frame) = probe_windows_process(pid) else {
+        return None;
+    };
+    if !is_shared_uwp_host_executable(&frame.image_path) {
+        return None;
+    }
+    Some(resolve_hosted_window_with(
+        pid,
+        window_id,
+        &super::windows_identity::live_window_owner,
+        &live::hosted_processes,
+        &super::pid_ownership::is_host_owned_pid,
+    ))
+}
+
+/// Whether a frame window still shows the app it was bound as. Windows reuses window handles, and the
+/// frame host process never changes, so a pid and a handle alone would reach another app.
+pub fn binding_holds_with(app_id: &str, now: &WindowsRowIdentity) -> bool {
+    match now {
+        WindowsRowIdentity::HostedWindow { app, window } => {
+            if parse_window_grant_key(app_id).is_some() {
+                app_id == window
+            } else {
+                app.as_deref()
+                    .is_some_and(|app| app.eq_ignore_ascii_case(app_id))
+            }
+        }
+        _ => false,
+    }
+}
+
+/// [binding_holds_with] on the live desktop. Always true for a window the frame host does not own.
+pub fn binding_holds(app_id: &str, pid: u64, window_id: u64) -> bool {
+    resolve_hosted_window(pid, window_id).is_none_or(|now| binding_holds_with(app_id, &now))
+}
+
+/// Whether `window_id` shows the packaged app `wanted`, in a frame or as the app's own window.
+pub fn window_shows_packaged_app(wanted: &str, window_id: u64) -> bool {
+    let Some(pid) = super::windows_identity::live_window_owner(window_id) else {
+        return false;
+    };
+    let aumid = match resolve_hosted_window(u64::from(pid), window_id) {
+        Some(WindowsRowIdentity::HostedWindow { app, .. }) => app,
+        Some(_) => None,
+        None => live::app_user_model_id(pid),
+    };
+    aumid.is_some_and(|aumid| names_packaged_app(wanted, &aumid))
+}
+
+#[cfg(not(windows))]
+mod live {
+    pub(super) fn hosted_processes(_window_id: u64) -> Vec<super::HostedProcess> {
+        Vec::new()
+    }
+
+    pub(super) fn app_user_model_id(_pid: u32) -> Option<String> {
+        None
+    }
+}
+
+#[cfg(windows)]
+mod live {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HWND, LPARAM};
+    use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetWindowThreadProcessId};
+
+    use super::{HostedProcess, probe_windows_process};
+
+    unsafe extern "system" fn add_owner(window: HWND, pids: LPARAM) -> i32 {
+        // SAFETY: "pids" is the list [hosted_processes] passes, and it outlives the enumeration.
+        let pids = unsafe { &mut *(pids as *mut Vec<u32>) };
+        let mut pid = 0u32;
+        // SAFETY: "pid" is writable. A stale handle leaves it 0.
+        unsafe { GetWindowThreadProcessId(window, &mut pid) };
+        if pid != 0 && !pids.contains(&pid) {
+            pids.push(pid);
+        }
+        1
+    }
+
+    pub(super) fn hosted_processes(window_id: u64) -> Vec<HostedProcess> {
+        // Window 0 would list the windows of the whole desktop.
+        let Some(window) = isize::try_from(window_id).ok().filter(|id| *id != 0) else {
+            return Vec::new();
+        };
+        let window = window as HWND;
+        let mut frame = 0u32;
+        let mut pids: Vec<u32> = Vec::new();
+        // SAFETY: both pointers are to live locals that neither call keeps.
+        unsafe {
+            GetWindowThreadProcessId(window, &mut frame);
+            EnumChildWindows(window, Some(add_owner), &raw mut pids as LPARAM);
+        }
+        pids.into_iter()
+            .filter(|pid| *pid != frame)
+            .map(|pid| HostedProcess {
+                pid,
+                aumid: app_user_model_id(pid),
+                probe: probe_windows_process(pid),
+            })
+            .collect()
+    }
+
+    pub(super) fn app_user_model_id(pid: u32) -> Option<String> {
+        // SAFETY: returns null on failure and an owned handle on success.
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if process.is_null() {
+            return None;
+        }
+        // APPLICATION_USER_MODEL_ID_MAX_LENGTH is 130.
+        let mut id = [0u16; 256];
+        let mut length = id.len() as u32;
+        // SAFETY: "process" is open, and "length" names the size of the writable buffer.
+        let result = unsafe { GetApplicationUserModelId(process, &mut length, id.as_mut_ptr()) };
+        // SAFETY: "process" was opened above and is closed once.
+        unsafe { CloseHandle(process) };
+        let id = id.split(|unit| *unit == 0).next()?;
+        (result == ERROR_SUCCESS && !id.is_empty())
+            .then(|| String::from_utf16(id).ok())
+            .flatten()
+    }
+}
+
+#[cfg(test)]
+#[path = "windows_hosted_tests.rs"]
+mod tests;

@@ -234,6 +234,26 @@ impl CuaAppEngine {
         ))
     }
 
+    /// Admits one window of the shared frame host to the driver's manifest, and drops the grants of frame
+    /// windows that have closed: Windows reuses their handles.
+    pub(super) async fn admit_frame_window(
+        &self,
+        inner: &mut Inner,
+        ctx: &AppCallCtx,
+        window: &str,
+    ) -> Result<(), AppError> {
+        if !inner.admitted.contains(window) {
+            inner.admitted.retain(|key| {
+                crate::cua::manifest::parse_window_grant_key(key).is_none_or(|(pid, window_id)| {
+                    crate::cua::windows_identity::live_window_owner(window_id) == Some(pid)
+                })
+            });
+        }
+        on_heap(|| self.driver_for_thread(inner, Some(window), Some(&ctx.thread), ctx.deadline))
+            .await?;
+        Ok(())
+    }
+
     pub(super) fn bound_key(ctx: &AppCallCtx) -> Option<(ThreadId, String)> {
         let id = ctx.target_ref.as_ref()?.get("id")?.as_str()?;
         Some((ctx.thread.clone(), id.to_owned()))
@@ -322,6 +342,19 @@ impl CuaAppEngine {
         };
         if let Some(error) = crate::cua::desktop::webapp_shim::refusal(bound.bundle_id.as_deref()) {
             return Err(app_error(&error));
+        }
+        if cfg!(windows)
+            && !crate::cua::windows_hosted::binding_holds(
+                bound.bundle_id.as_deref().unwrap_or(&bound.app_id),
+                bound.pid,
+                bound.window_id,
+            )
+        {
+            return Err(not_sent(
+                "stale_reference",
+                "This window no longer shows the app it was bound as.",
+                "Call screen.discover() and bind the window again.",
+            ));
         }
         if let Some(target_ref) = &ctx.target_ref
             && incoming_gen.is_none_or(|g| g >= bound.epoch)
