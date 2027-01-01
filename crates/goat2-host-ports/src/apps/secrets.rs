@@ -22,7 +22,10 @@ pub struct AppVault {
     dir: PathBuf,
     pub(super) settings: Arc<SettingsStore>,
     /// Whether apps have secrets and webhooks at all. Off in every GOAT that somebody runs, and no setting turns it on:
-    /// the owner has not decided yet who may use a bound secret without being asked.
+    /// the owner has not decided yet who may use a bound secret without being asked. What has to be true before it may be
+    /// on stands in `docs/design/devlog/2026-12-31-goat-apps-wave2-ctrl-bridge-core.md`. One part of that is missing in the
+    /// code: who calls is judged before the lock of the app is taken ([AppsHub::touches_secrets]), and has to be judged
+    /// again under it, where the secret is read.
     is_open: bool,
 }
 
@@ -267,7 +270,7 @@ mod tests {
             (ran.is_ok(), r.programs())
         };
         assert_eq!(run().await, (true, vec!["open node".into()]));
-        r.secret("KEY", KEY);
+        r.secret("KEY", &[], KEY);
         let bind = |key: Value| json!({"appId": "sheets", "slot": "API_KEY", "vaultKeyRef": key});
         r.rpc("bind_secret", bind(json!("KEY"))).await.unwrap();
         assert_eq!(r.programs(), ["stop sheets"]);

@@ -71,17 +71,17 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
     let (server, sent) = bridge_server().await;
     let data = r.host.options().data_dir.clone();
     let vault = ManagedSecretsVault::open(data.join("secrets"), system_clock()).unwrap();
-    let save = |name: &str, value: &str| {
+    let save = |name: &str, site: Option<&str>, value: &str| {
         let entry = CreateManagedSecretInput {
             name: name.into(),
             scope: SecretScope::Global,
-            domain: None,
+            domain: site.map(Into::into),
             description: None,
             value: value.into(),
         };
         vault.create(entry).unwrap();
     };
-    save("BRIDGE_KEY", KEY);
+    save("BRIDGE_KEY", None, KEY);
     let folder = tempfile::tempdir().unwrap();
     let manifest = json!({
         "schemaVersion": 1, "id": "bridge", "slug": "bridge", "name": "Bridge", "level": 1,
@@ -128,7 +128,7 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
     token["clientRequestId"] = json!("token");
     let token = || r.mcp(&r.grant, "goat_apps.bind_secret", token.clone());
     assert_eq!(token().await, Err("secret_not_found".into()));
-    save("BRIDGE_TOKEN", BEARER);
+    save("BRIDGE_TOKEN", Some(&server), BEARER);
     let bound = token().await.unwrap();
     said.lock().unwrap().push(bound);
     for (action, args) in [

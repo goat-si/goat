@@ -7,7 +7,8 @@ use goat2_contracts::goat_app::GoatAppSource;
 use goat2_engine_api::goat_turn::{RunningGoatTurn, new_goat_turn};
 use goat2_host_assets::app_bundle::archive::{names_and_text, repository_zip};
 use goat2_host_kit::settings::SettingsStore;
-use goat2_host_secrets::{CreateManagedSecretInput, ManagedSecretsVault, system_clock};
+use goat2_host_secrets::vault::items::{ApiKeyPayload, VaultItem, VaultPayload};
+use goat2_host_secrets::{ManagedSecretsVault, system_clock};
 use goat2_host_store::apps::storage_id;
 use goat2_host_store::artifacts::{ArtifactStore, ArtifactStoreConfig};
 
@@ -162,17 +163,21 @@ impl Rig {
         self.hub.rpc(op, body).await.map_err(|e| e.reason)
     }
 
-    /// Saves a value in the Vault, as a window does it, and answers its id.
-    pub(in crate::apps) fn secret(&self, name: &str, value: &str) -> String {
+    /// Saves a key for these sites in the Vault, as a window does it, and answers its id.
+    pub(in crate::apps) fn secret(&self, name: &str, sites: &[&str], value: &str) -> String {
         let vault = ManagedSecretsVault::open(self.dir.path().join("secrets"), system_clock());
-        let entry = CreateManagedSecretInput {
-            name: name.into(),
-            scope: goat2_contracts::SecretScope::Global,
-            domain: None,
-            description: None,
+        let key = ApiKeyPayload {
             value: value.into(),
+            allowed_hosts: sites.iter().map(|site| (*site).into()).collect(),
         };
-        vault.unwrap().create(entry).unwrap().id
+        let item = VaultItem {
+            name: name.into(),
+            domain: None,
+            access: None,
+            payload: VaultPayload::ApiKey(key),
+        };
+        let scope = goat2_contracts::SecretScope::Global;
+        vault.unwrap().create_item(scope, None, item).unwrap().id
     }
 
     pub(in crate::apps) async fn install(&self) -> Value {
@@ -262,8 +267,11 @@ impl Rig {
         let path = folder(&self.dir.path().join("app"), &bridge_app(), "");
         let install = self.rpc("install_local", json!({"path": path}));
         install.await.unwrap();
-        for (slot, name, value) in [("token", "TOKEN", BEARER), ("key", "KEY", KEY)] {
-            self.secret(name, value);
+        for (slot, name, sites, value) in [
+            ("token", "TOKEN", &["a.example.com"][..], BEARER),
+            ("key", "KEY", &[], KEY),
+        ] {
+            self.secret(name, sites, value);
             let bind = json!({"slot": slot, "vaultKeyRef": name});
             self.set("bind_secret", bind).await.unwrap();
         }

@@ -1,7 +1,8 @@
 //! The value of a Vault entry for one use by an app its owner installed.
 //!
 //! An app runs with nobody there to ask, so an entry that asks before a use is refused. An entry without a rule was saved
-//! as a plain value and counts as allowed: the owner bound it to the app by hand.
+//! as a plain value and counts as allowed. A server gets a value only when it is the site the value is saved for, as with
+//! `secret.fetch`: whoever names the server, a person or an agent, does not decide that alone.
 
 use goat2_contracts::{ManagedSecretEntry, SecretPlaintext, VaultAgentAccessPolicy};
 
@@ -39,6 +40,10 @@ pub enum AppValueError {
     NeedsApproval,
     #[error("This Vault entry is saved for a site, and this use is not known to go there.")]
     OtherSite,
+    #[error(
+        "This Vault entry has no saved site, so no server of an app gets it. In the Vault it has to be saved for the site of the server."
+    )]
+    NoSite,
     #[error("An app can use a plain secret or an API key, no other kind of Vault entry.")]
     OtherKind,
     #[error("The value of this Vault entry does not fit: {0}.")]
@@ -55,6 +60,7 @@ impl AppValueError {
             Self::NeverShared => "secret_never_shared",
             Self::NeedsApproval => "secret_needs_approval",
             Self::OtherSite => "secret_other_site",
+            Self::NoSite => "secret_no_site",
             Self::OtherKind => "secret_other_kind",
             Self::Unusable(_) => "secret_unusable",
             Self::Vault(_) => "vault_unavailable",
@@ -114,9 +120,8 @@ impl ManagedSecretsVault {
                 .any(|site| saved_for_origin(Some(site), origin))
         };
         match usage {
-            AppUse::Bearer(Some(origin)) if !sites.is_empty() && !fits(origin) => {
-                return Err(AppValueError::OtherSite);
-            }
+            AppUse::Bearer(_) if sites.is_empty() => return Err(AppValueError::NoSite),
+            AppUse::Bearer(Some(origin)) if !fits(origin) => return Err(AppValueError::OtherSite),
             // Nobody knows where a program sends it.
             AppUse::Program if !sites.is_empty() => return Err(AppValueError::OtherSite),
             _ => {}

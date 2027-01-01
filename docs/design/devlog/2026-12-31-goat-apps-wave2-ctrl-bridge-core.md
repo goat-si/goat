@@ -26,7 +26,10 @@ its server wakes the bot or the thread the owner chose. This entry covers the ho
 
 ## Decisions
 
-The plan was audited three times by a reviewer who did not write it (3 P1, then 1 P1, then PASS). What decides:
+The plan was audited three times by a reviewer who did not write it (3 P1, then 1 P1, then PASS). Two entries of
+2027-01-01 changed some of it since, and where they differ they are right:
+[who may use an app in a full-access run](2027-01-01-goat-app-use-authorization.md) and
+[an app belongs to its thread](2027-01-01-goat-apps-own-thread.md). What decides:
 
 - **Secrets and webhooks are off for now.** The owner has not decided yet who may use a bound secret without being asked.
   Until then one gate, `AppVault::refuse_closed`, refuses everything apps do with them, for people and agents alike and
@@ -94,8 +97,8 @@ The plan was audited three times by a reviewer who did not write it (3 P1, then 
   windows of this machine, as a type of their own.
 - **A Vault value is read for one use.** `resolve_for_app` is the only function that gives one to an app, and
   `scripts/secret-access.tsv` pins its one caller. It refuses entries that ask before a use or are never shared, logins and
-  cards, values under 8 bytes, and an entry saved for a site when the use does not provably go there. The site of an
-  entry is authenticated with its ciphertext.
+  cards, and values under 8 bytes. A server gets a value only when it is the site the entry is saved for, and a program
+  gets none that is saved for a site. The site of an entry is authenticated with its ciphertext.
 - **What an app says is scrubbed.** The values it was given are taken out of results, errors, sidebar rows and the bodies
   of webhooks, raw, escaped, URL-encoded, hex and base64, before anything is cut to length, stored or shown.
 - **A call ends.** Program and server have 60 seconds for a whole call, the start included. An answer without a result
@@ -216,15 +219,38 @@ NOT RUN:
 
 ## Before secrets and webhooks are turned on
 
-These are P1. The gate keeps them out of reach.
+The gate (`refuse_closed` in `apps/secrets.rs`) keeps apps from both. It opens when all of this is true.
 
-1. App tools use a bound secret without asking the person outside full access, and in runs that nobody watches
-   (`apps/remote.rs`, `registry.rs`). The owner has to decide when a card is needed.
-2. An agent can bind an entry that has no saved site and send its value to a server the agent names
-   (`vault/for_app.rs`).
-3. A webhook opens the Vault, and once `goat2` has its history of uses also writes to it, before the signature is checked
-   (`apps/webhooks.rs`, `prove`).
-4. `resolve_for_app` has to write its line into that history (gap 10).
+1. **A value goes only to the site it is saved for.** True since 2027-01-01 (`vault/for_app.rs`). Before, an agent could
+   bind an entry without a saved site and send its value to a server the agent named.
+
+2. **A person confirms each binding to a program.** A program on this machine can write its value to a file, and then an
+   agent can read it. No site can limit that. Open: whether this asks in full access too. The owner decides.
+
+3. **It is settled who is asked when an app uses a secret.** Today nobody is, in any mode (`apps/remote.rs`,
+   `registry.rs`). An app with a bound secret is closed to a run that somebody from outside has a part in (`user_of` in
+   `goat2-host-mcp-dispatch/src/goat_apps.rs`). One way around that is left: when the owner binds the first secret of an
+   app while such a run already calls it, the call was let in without that rule and gets the secret. It has to be judged
+   again under the lock of the app. Proposed: no card only in full access, and only when both `secret.fetch` and the
+   check for apps find the owner behind the run. Otherwise one card for each run, which names the app, the entry and the
+   server. Open: whether the owner may answer "always for this app". The owner decides.
+
+4. **A webhook proves itself before it leaves a trace.** Today anybody who claims a signature makes the host open the
+   Vault and write a line into its history of uses (`apps/webhooks.rs`, `prove`).
+
+5. **A webhook sets off only what the owner chose.** Its text is a stranger's. Today the run it wakes has every right of
+   the bot and may use the tools of every app. Proposed: an upper limit on the mode of the bot, as for the guests of a
+   channel, and only the tools of the app that sent it. Open: whether a bot in full access may be woken without the owner
+   allowing it for that webhook. The owner decides.
+
+6. **A server elsewhere reaches webhooks without the rest of GOAT's API** (gap 4).
+
+7. **People and agents can do it.** The window shows no controls for secrets and webhooks today (`BridgeSettings.tsx`).
+   When it saves a secret for an app's server it has to save the site with it, and it has to show the address of a
+   webhook. An agent that needs a new secret cannot bring it into the Vault: `handoff.create` asks the person and
+   answers with a reference for one use.
+
+8. **A real bridge ran from end to end** on macOS, Linux and Windows, and a security review covered all of the above.
 
 ## Open Gaps
 
@@ -243,8 +269,7 @@ These are P1. The gate keeps them out of reach.
 8. A crash between the wake and the new entry in the store lets the same delivery wake once more.
 9. A page that is on screen keeps the network policy it came with after `set_bridge` until its window loads it again. It
    loses storage and tools at once.
-10. `goat2` writes a history of the uses of Vault entries since 2026-12-31 (`vault/audit.rs`). The baseline of this branch
-    has none, so `resolve_for_app` has to write its line there when the branches meet.
+10. Closed. `resolve_for_app` writes each use into the Vault's history (`vault/audit.rs`) before it gives out a value.
 11. The window takes public https addresses only (`BridgeSettings.tsx`). It shows an app that an agent connected to a
     server on this computer as blocked, although it works.
 12. Other tools that manage this machine use `authorize_local_owner` alone. It looks neither at who started a thread nor
