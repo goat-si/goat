@@ -19,11 +19,15 @@ export const DESKTOP_UPDATE_INSTALL_RECORD_FILE = INSTALL_RECORD_FILE;
 export interface InstallRecord {
   fromVersion: string;
   targetVersion: string;
-  phase?: "awaiting-workspace" | "verifying";
+  phase?: "awaiting-workspace" | "verifying" | "rolled-back";
   rollbackPendingBlock?: boolean;
   stayClosed?: boolean;
   backupTag?: string;
   releaseNotes?: readonly DesktopUpdateReleaseNote[];
+}
+
+function isPendingRollbackBlock(record: InstallRecord | null | undefined): boolean {
+  return record?.rollbackPendingBlock === true || record?.phase === "rolled-back";
 }
 
 export interface InstallRecordPort {
@@ -86,7 +90,7 @@ async function readInstallRecord(path: string): Promise<InstallRecord | null | u
     targetVersion,
     ...(stayClosed === true ? { stayClosed } : {}),
     ...(typeof backupTag === "string" && /^[a-f0-9]{12}$/u.test(backupTag) ? { backupTag } : {}),
-    ...(phase === "awaiting-workspace" || phase === "verifying" ? { phase } : {}),
+    ...(phase === "awaiting-workspace" || phase === "verifying" || phase === "rolled-back" ? { phase } : {}),
     ...(rollbackPendingBlock === true ? { rollbackPendingBlock } : {}),
     ...(notes.length > 0 ? { releaseNotes: notes } : {}),
   };
@@ -192,11 +196,11 @@ export function makeUpdateInstallRecord(directory: string, appVersion: string): 
     }
     const pending = await read();
     if (recoverVersion !== undefined) {
-      if (!pending?.rollbackPendingBlock || pending.targetVersion !== recoverVersion) return;
+      if (!pending || !isPendingRollbackBlock(pending) || pending.targetVersion !== recoverVersion) return;
       await writeFileAtomic(join(directory, BLOCKED_UPDATE_VERSION_FILENAME), JSON.stringify({
         version: recoverVersion, rolledBackAt: new Date().toISOString(),
       }));
-    } else if (pending?.rollbackPendingBlock || (pending?.stayClosed && pending.targetVersion === appVersion)) {
+    } else if (pending === null || isPendingRollbackBlock(pending) || (pending?.stayClosed && pending.targetVersion === appVersion)) {
       throw new UpdateDiagnostic("updateDiagnostic40");
     }
     await work();
@@ -218,13 +222,17 @@ export function makeUpdateInstallRecord(directory: string, appVersion: string): 
       serial(async () => {
         const record = await read();
         if (record === undefined) return null;
-        if (record?.rollbackPendingBlock && record.targetVersion !== appVersion) {
+        if (record && isPendingRollbackBlock(record) && record.targetVersion !== appVersion) {
           await change(remove, record.targetVersion);
           return record.targetVersion;
         }
         if (record !== null && record.fromVersion === appVersion && record.targetVersion !== appVersion) return record.targetVersion;
         if (record !== null && record.targetVersion === appVersion && record.fromVersion !== appVersion) {
-          if (record.phase !== "awaiting-workspace") {
+          if (record.phase === "rolled-back") {
+            await writeFileAtomic(join(directory, BLOCKED_UPDATE_VERSION_FILENAME), JSON.stringify({
+              version: appVersion, failedBootAt: new Date().toISOString(),
+            }));
+          } else if (record.phase !== "awaiting-workspace") {
             await writeAtomic(JSON.stringify({ ...record, phase: "awaiting-workspace" }));
           } else if (!bootObserved) {
             await writeFileAtomic(join(directory, BLOCKED_UPDATE_VERSION_FILENAME), JSON.stringify({
@@ -240,7 +248,12 @@ export function makeUpdateInstallRecord(directory: string, appVersion: string): 
     confirmWorkspaceMounted: () =>
       serial(async (): Promise<ConfirmUpdateWorkspaceResult> => {
         const record = await read();
-        if (!record?.phase || record.targetVersion !== appVersion || (record.stayClosed && record.rollbackPendingBlock)) {
+        if (
+          !record?.phase ||
+          record.phase === "rolled-back" ||
+          record.targetVersion !== appVersion ||
+          (record.stayClosed && record.rollbackPendingBlock)
+        ) {
           return { confirmed: false };
         }
         await remove();

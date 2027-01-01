@@ -15,29 +15,37 @@ const CANCEL_HELPER_EXIT_WAIT_MS = 5_000;
 
 export const INSTALL_RECORD_FILE = "desktop-update-install.json";
 
+async function lstatIfPresent(path: string) {
+  return lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+}
+
+function requireSemverField(value: unknown): string {
+  if (typeof value !== "string" || value.trim() !== value || !parseSemver(value)) {
+    throw new UpdateDiagnostic("updateDiagnostic51");
+  }
+  return value;
+}
+
 async function readBlockedUpdateVersion(updatesDir: string, version: string): Promise<string | null> {
   const pendingPath = join(updatesDir, INSTALL_RECORD_FILE);
-  const pendingInfo = await lstat(pendingPath).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  });
+  const pendingInfo = await lstatIfPresent(pendingPath);
   if (pendingInfo) {
     if (!pendingInfo.isFile()) throw new UpdateDiagnostic("updateDiagnostic51");
-    const record = JSON.parse(await readFile(pendingPath, "utf8"));
-    if (record?.rollbackPendingBlock === true && record.targetVersion === version) return version;
+    const record = JSON.parse(await readFile(pendingPath, "utf8")) as Record<string, unknown> | null;
+    if (!record || typeof record !== "object" || Array.isArray(record)) throw new UpdateDiagnostic("updateDiagnostic51");
+    if ((record["rollbackPendingBlock"] === true || record["phase"] === "rolled-back") && requireSemverField(record["targetVersion"]) === version) {
+      return version;
+    }
   }
   const path = join(updatesDir, BLOCKED_UPDATE_VERSION_FILENAME);
-  const info = await lstat(path).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  });
+  const info = await lstatIfPresent(path);
   if (!info) return null;
   if (!info.isFile()) throw new UpdateDiagnostic("updateDiagnostic51");
   const raw = JSON.parse(await readFile(path, "utf8")) as { version?: unknown };
-  if (typeof raw?.version !== "string" || raw.version.trim() !== raw.version || !parseSemver(raw.version)) {
-    throw new UpdateDiagnostic("updateDiagnostic51");
-  }
-  return raw.version;
+  return requireSemverField(raw?.version);
 }
 
 async function removeRollbackBackup(targetPath: string | null): Promise<void> {
@@ -200,7 +208,7 @@ export const ROLLBACK_SH = [
   "}",
   "restore_previous() {",
   '  log "new version failed boot-health check; initiating atomic rollback"',
-  '  blocked=0; if record_blocked_version; then blocked=1; else log "could not persist blocked version; retaining install record"; fi',
+  '  blocked=0; if record_blocked_version; then blocked=1; else log "could not persist blocked version; retaining install record"; mark_rolled_back || log "could not mark install record as rolled back"; fi',
   '  if [ -n "$ROLLBACK_PATH" ] && [ -e "$ROLLBACK_PATH" ] && [ ! -L "$ROLLBACK_PATH" ]; then',
   '    if [ "$KIND" = exec ] && [ -n "$RELAUNCH_PID" ] && kill -0 "$RELAUNCH_PID" 2>/dev/null; then',
   '      kill -TERM "$RELAUNCH_PID" 2>/dev/null || true',
@@ -234,13 +242,25 @@ export const ROLLBACK_SH = [
   '  rm -f -- "$tmp"; return 1',
   "}",
   "arm_boot_check() {",
-  '  [ ! -L "$INSTALL_RECORD" ] || return 1',
-  '  [ -f "$INSTALL_RECORD" ] || return 0',
+  '  [ ! -L "$INSTALL_RECORD" ] || return 1; [ -e "$INSTALL_RECORD" ] || return 0; [ -f "$INSTALL_RECORD" ] || return 1',
   '  [ "$ACTIVATION" != none ] || return 0',
   `  field='"rollbackPendingBlock":true'`,
   '  tmp=$(mktemp "$INSTALL_RECORD.XXXXXX") || return 1',
   '  grep -q "^{" "$INSTALL_RECORD" && sed "1s/^{/{$field,/" "$INSTALL_RECORD" >"$tmp" && mv -f -- "$tmp" "$INSTALL_RECORD" && return 0',
   '  rm -f -- "$tmp"; return 1',
+  "}",
+  "mark_rolled_back() {",
+  '  [ -n "$INSTALL_RECORD" ] && [ -f "$INSTALL_RECORD" ] && [ ! -L "$INSTALL_RECORD" ] || return 1; marked=""',
+  '  if command -v python3 >/dev/null 2>&1; then',
+  '    marked=$(python3 -c \'import json, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); assert isinstance(d, dict); d["rollbackPendingBlock"] = True; d["phase"] = "rolled-back"; print(json.dumps(d, separators=(",", ":")))\' "$INSTALL_RECORD" 2>/dev/null || true)',
+  '  elif [ -x /usr/bin/perl ]; then',
+  '    marked=$(/usr/bin/perl -MJSON::PP -0777 -ne \'my $d = eval { decode_json($_) }; exit 1 unless ref($d) eq "HASH"; $d->{rollbackPendingBlock} = JSON::PP::true; $d->{phase} = "rolled-back"; print encode_json($d)\' "$INSTALL_RECORD" 2>/dev/null || true)',
+  '  else marked=$(sed \'1s/^[[:space:]]*{/{"rollbackPendingBlock":true,"phase":"rolled-back",/\' "$INSTALL_RECORD" 2>/dev/null || true); fi',
+  '  case "$marked" in "{"*) ;; *) return 1 ;; esac',
+  '  if tmp=$(mktemp "$INSTALL_RECORD.XXXXXX" 2>/dev/null); then',
+  '    if printf \'%s\\n\' "$marked" >"$tmp" 2>/dev/null && mv -f -- "$tmp" "$INSTALL_RECORD" 2>/dev/null; then return 0; fi',
+  '    rm -f -- "$tmp" 2>/dev/null || true; fi',
+  '  (printf \'%s\\n\' "$marked" >"$INSTALL_RECORD") 2>/dev/null || { chmod u+w -- "$INSTALL_RECORD" 2>/dev/null && (printf \'%s\\n\' "$marked" >"$INSTALL_RECORD") 2>/dev/null; }',
   "}",
   "record_blocked_version() {",
   '  [ -n "$USER_DATA" ] && [ -f "$INSTALL_RECORD" ] && [ ! -L "$INSTALL_RECORD" ] || return 1',
@@ -270,9 +290,7 @@ export const RECOVER_ON_QUIT_SH = [
 ];
 
 export const VERIFY_RELAUNCH_SH = [
-  'if [ "$ACTIVATION" = none ]; then',
-  '  cleanup; exit 0',
-  "fi",
+  'if [ "$ACTIVATION" = none ]; then cleanup; exit 0; fi',
   'if [ -n "$INSTALL_RECORD" ] && [ -f "$INSTALL_RECORD" ]; then',
   '  BOOT_WAIT=${GOAT2_UPDATE_BOOT_HEALTH_TIMEOUT_S:-30}',
   '  case "$BOOT_WAIT" in ""|*[!0-9]*) BOOT_WAIT=30 ;; esac',
@@ -281,9 +299,7 @@ export const VERIFY_RELAUNCH_SH = [
   '    if [ ! -e "$INSTALL_RECORD" ]; then boot_ok=1; break; fi',
   '    if [ "$KIND" = open ] && [ "$RELAUNCH_RC" -ne 0 ]; then break; fi',
   '    if [ "$KIND" = exec ] && [ -n "$RELAUNCH_PID" ] && ! kill -0 "$RELAUNCH_PID" 2>/dev/null; then',
-  '      sleep 0.2',
-  '      if [ ! -e "$INSTALL_RECORD" ]; then boot_ok=1; fi',
-  "      break",
+  '      sleep 0.2; if [ ! -e "$INSTALL_RECORD" ]; then boot_ok=1; fi; break',
   "    fi",
   "    sleep 0.2; b=$((b + 1))",
   "  done",
@@ -292,15 +308,12 @@ export const VERIFY_RELAUNCH_SH = [
   '    if [ "$KEEP" != keep ] && [ -n "$ROLLBACK_PATH" ]; then rm -rf -- "$ROLLBACK_PATH" 2>/dev/null || true; fi',
   "    cleanup; exit 0",
   "  fi",
-  "  restore_previous",
-  "  cleanup; exit 1",
+  "  restore_previous; cleanup; exit 1",
   'elif [ "$KIND" = open ] && [ "$RELAUNCH_RC" -ne 0 ] && [ -n "$ROLLBACK_PATH" ]; then',
   '  log "relaunch command failed; rolling back to previous app"',
   '  if exchange_rollback "$ROLLBACK_PATH" "$TARGET"; then',
   '    if [ "$KEEP" != keep ]; then rm -rf -- "$ROLLBACK_PATH" 2>/dev/null || true; fi',
-  "    refresh_macos_ls",
-  '    RELAUNCH=$OLD_RELAUNCH',
-  "    relaunch",
+  '    refresh_macos_ls; RELAUNCH=$OLD_RELAUNCH; relaunch',
   "  fi",
   "  cleanup; exit 1",
   "else",
@@ -380,13 +393,9 @@ function Write-BlockedUpdateVersion([string]$RecordPath, [string]$UpdatesFolder)
     if ($badVer -notmatch '^[a-zA-Z0-9._+-]+$') { throw 'invalid blocked version' }
     $blockedPath = [IO.Path]::Combine($UpdatesFolder, 'blocked-update-version.json')
     $tmpPath = $blockedPath + '.' + [Guid]::NewGuid().ToString('N')
-    $body = ConvertTo-Json -Compress -InputObject @{
-      version = $badVer
-      rolledBackAt = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
-    }
+    $body = ConvertTo-Json -Compress -InputObject @{ version = $badVer; rolledBackAt = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ') }
     [IO.File]::WriteAllText($tmpPath, $body)
-    if ([IO.File]::Exists($blockedPath)) { [IO.File]::Replace($tmpPath, $blockedPath, $null) }
-    else { [IO.File]::Move($tmpPath, $blockedPath) }
+    if ([IO.File]::Exists($blockedPath)) { [IO.File]::Replace($tmpPath, $blockedPath, $null) } else { [IO.File]::Move($tmpPath, $blockedPath) }
     return $true
   } catch {
     Write-Log ('could not persist blocked version; retaining install record: ' + $_.Exception.Message)
@@ -403,32 +412,22 @@ function Restore-RollbackDir([string]$RollbackDir, [string]$TargetDir) {
   $failedDir = $TargetDir.TrimEnd('\') + '.rollback-failed'
   Remove-RollbackDir $failedDir
   try {
-    if (Test-Path -LiteralPath $TargetDir) {
-      [IO.Directory]::Move($TargetDir, $failedDir)
-    }
+    if (Test-Path -LiteralPath $TargetDir) { [IO.Directory]::Move($TargetDir, $failedDir) }
     [IO.Directory]::Move($RollbackDir, $TargetDir)
     Remove-RollbackDir $failedDir
     return (Test-Path -LiteralPath ([IO.Path]::Combine($TargetDir, $ExeName)) -PathType Leaf)
   } catch {
     Write-Log ('could not restore rollback backup: ' + $_.Exception.Message)
-    if (-not (Test-Path -LiteralPath $TargetDir) -and (Test-Path -LiteralPath $failedDir)) {
-      try { [IO.Directory]::Move($failedDir, $TargetDir) } catch { }
-    }
+    if (-not (Test-Path -LiteralPath $TargetDir) -and (Test-Path -LiteralPath $failedDir)) { try { [IO.Directory]::Move($failedDir, $TargetDir) } catch { } }
     return $false
   }
 }
 
 function Start-Previous {
-  if (Test-Path -LiteralPath $CurrentExe -PathType Leaf) {
-    $p = Start-App $CurrentExe
-    if ($null -ne $p) { try { $p.Dispose() } catch { } }
-    return
-  }
-  $installed = [IO.Path]::Combine((Get-InstallDir), $ExeName)
-  if (Test-Path -LiteralPath $installed -PathType Leaf) {
-    $p = Start-App $installed
-    if ($null -ne $p) { try { $p.Dispose() } catch { } }
-    return
+  foreach ($cand in @($CurrentExe, [IO.Path]::Combine((Get-InstallDir), $ExeName))) {
+    if (Test-Path -LiteralPath $cand -PathType Leaf) {
+      $p = Start-App $cand; if ($null -ne $p) { try { $p.Dispose() } catch { } }; return
+    }
   }
   Write-Log 'no installed app to start again'
 }
@@ -466,7 +465,9 @@ export const VERIFY_RELAUNCH_PS = String.raw`  $updatesFolder = [IO.Path]::GetDi
   if ($Activation -ne 'none' -and $hasRollback -and (Test-Path -LiteralPath $installRecordPath)) {
     if (-not (Arm-BootCheck $installRecordPath)) {
       Write-Log 'could not arm boot check; rolling back to previous version'
+      $blocked = Write-BlockedUpdateVersion $installRecordPath $updatesFolder
       if (Restore-RollbackDir $rollbackDir $installDir) {
+        if ($blocked) { [IO.File]::Delete($installRecordPath) }
         Write-Result -HelperExitCode 15 -Reason 'helper-error' -Detail 'could not arm boot check; rolled back to previous version'
         Start-Previous
       } else {

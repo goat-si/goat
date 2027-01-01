@@ -184,6 +184,66 @@ describe("P0 #5: Desktop updater atomic rollback & cancelHandOff swap.lock race"
     assert.equal(marker, "v1-restored", "previous working app must be relaunched after rollback");
   });
 
+  it("blocks targetVersion and refuses overwrite when POSIX post-swap arm_boot_check and blocked-marker write both fail", async () => {
+    if (process.platform === "win32") return;
+    const scenarios = process.getuid?.() === 0 ? (["whitespace-and-dir"] as const) : (["whitespace-and-dir", "readonly-dir"] as const);
+    for (const mode of scenarios) {
+      const root = await makeTempDir(`goat2-arm-fail-${mode}-`);
+      const target = join(root, "GOAT 2.app");
+      const newTmp = join(root, ".GOAT 2.app.goat2-update-new-ccc333");
+      const backup = join(root, ".GOAT 2.app.goat2-update-old-ccc333");
+      const staging = join(root, "staging-arm-fail");
+      const userData = join(root, "userData");
+      const updatesDir = join(userData, "updates");
+      const logPath = join(root, "install-helper.log");
+      const installRecord = join(updatesDir, "desktop-update-install.json");
+      const markerPath = join(updatesDir, "blocked-update-version.json");
+      const oldExe = join(target, "Contents", "MacOS", "GOAT 2");
+
+      await mkdir(join(target, "Contents", "MacOS"), { recursive: true });
+      await writeFile(oldExe, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      await mkdir(join(newTmp, "Contents", "MacOS"), { recursive: true, mode: 0o755 });
+      await writeFile(join(newTmp, "Contents", "MacOS", "GOAT 2"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      await mkdir(staging, { recursive: true });
+      await mkdir(updatesDir, { recursive: true });
+      if (mode === "whitespace-and-dir") {
+        // Leading space makes arm_boot_check's ^{ check fail; directory blocks blocked-update-version.json write.
+        await writeFile(installRecord, ' {"fromVersion":"1.0.0","targetVersion":"2.0.0"}', { mode: 0o600 });
+        await mkdir(markerPath);
+      } else {
+        await createFileUpdateStorage(updatesDir, "1.0.0").writeInstallRecord("2.0.0");
+        await chmod(updatesDir, 0o500);
+      }
+      try {
+        const code = await new Promise<number | null>((resolve, reject) => {
+          spawn(
+            "/bin/sh",
+            [
+              "-c", SWAP_HELPER_SCRIPT, "goat2-update-helper",
+              "99999999", target, newTmp, newTmp, backup, staging, logPath,
+              "exec", oldExe, "1", "delete", "foreground", "",
+              "", "", "", "", "", userData, "", "", "", oldExe,
+            ],
+            { stdio: "ignore", env: { PATH: "/usr/bin:/bin", GOAT2_UPDATE_BOOT_HEALTH_TIMEOUT_S: "2" } },
+          ).once("error", reject).once("exit", resolve);
+        });
+        assert.notEqual(code, 0, `${mode}: helper must exit non-zero after arm_boot_check failure and rollback`);
+        assert.ok((await readFile(oldExe, "utf8")).includes("exit 0"), `${mode}: target must be restored to previous app`);
+      } finally {
+        if (mode === "readonly-dir") await chmod(updatesDir, 0o700).catch(() => undefined);
+      }
+      if (mode === "whitespace-and-dir") await rm(markerPath, { recursive: true });
+      assert.equal(await shouldDeferBlockedUpdate(updatesDir, "2.0.0", true), true, `${mode}: automatic update must block 2.0.0`);
+      await assert.rejects(shouldDeferBlockedUpdate(updatesDir, "2.0.0", false), `${mode}: manual update must block 2.0.0`);
+      const previous = createFileUpdateStorage(updatesDir, "1.0.0");
+      await assert.rejects(previous.writeInstallRecord("3.0.0"), `${mode}: install record overwrite must be refused`);
+      await assert.rejects(previous.removeInstallRecord(), `${mode}: install record removal must be refused`);
+      assert.equal(await previous.readNotAppliedInstallVersion(), "2.0.0");
+      assert.equal(await pathExists(installRecord), false);
+      assert.equal(JSON.parse(await readFile(markerPath, "utf8")).version, "2.0.0");
+    }
+  });
+
   it("refuses an occupied backup and monitors a stay-closed install through the next two boots", async () => {
     if (process.platform === "win32") return;
     const root = await makeTempDir("goat2-closed-");
