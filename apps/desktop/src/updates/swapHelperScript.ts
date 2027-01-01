@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { ROLLBACK_SUFFIX, ROLLBACK_SH, VERIFY_RELAUNCH_SH } from "./updaterRollbackAndCancel.ts";
+import { RECOVER_ON_QUIT_SH, ROLLBACK_SUFFIX, ROLLBACK_SH, VERIFY_RELAUNCH_SH } from "./updaterRollbackAndCancel.ts";
 import { join, posix, resolve, sep } from "node:path";
 import { PRESERVED_EXTRA_CA_CERTS_ENV, resolvePreservedLinuxExtraCaCerts } from "../app/linuxSandboxProbe.ts";
 import { BACKGROUND_RELAUNCH_FLAG } from "./updatePresence.ts";
@@ -404,6 +404,7 @@ export const SWAP_HELPER_SCRIPT = [
   "  f=0; while grep -F -q -- \"$OLD_APPDIR\" /proc/mounts 2>/dev/null && [ \"$f\" -lt 50 ]; do sleep 0.1; f=$((f + 1)); done",
   "fi",
   'if [ -L "$TARGET" ] || [ ! -e "$TARGET" ]; then log "installed app is missing or became a symlink; aborting"; discard; exit 1; fi',
+  ...RECOVER_ON_QUIT_SH,
   'if [ "$OWNED" = 0 ]; then',
   '  if [ -L "$STAGED" ] || [ ! -e "$STAGED" ]; then log "staged update is missing or a symlink; aborting"; cleanup; relaunch; exit 1; fi',
   '  if [ -e "$NEWTMP" ] || [ -L "$NEWTMP" ]; then log "swap path already exists; aborting"; cleanup; relaunch; exit 1; fi',
@@ -411,7 +412,7 @@ export const SWAP_HELPER_SCRIPT = [
   "  OWNED=1",
   'elif [ -L "$NEWTMP" ] || [ ! -e "$NEWTMP" ]; then log "staged update is missing or a symlink; aborting"; cleanup; relaunch; exit 1; fi',
   'if [ -e "$BACKUP" ] || [ -L "$BACKUP" ]; then log "swap path already exists; aborting"; discard; relaunch; exit 1; fi',
-  // Exchange directly at the recovery path so publication of the old app and the new app is atomic.
+  'if ! tag_kept_backup; then log "could not record kept backup tag"; discard; relaunch; exit 1; fi',
   'ROLLBACK_PATH=$ROLLBACK; if [ "$KEEP" = keep ]; then ROLLBACK_PATH=$BACKUP; fi',
   'if [ -e "$ROLLBACK_PATH" ] || [ -L "$ROLLBACK_PATH" ] || ! mv -- "$NEWTMP" "$ROLLBACK_PATH"; then',
   '  log "rollback path unavailable; installed app left unchanged"; discard; relaunch; exit 1',
@@ -440,6 +441,7 @@ export const SWAP_HELPER_SCRIPT = [
   '  log "no atomic exchange for this app folder; installed app left unchanged"; discard; relaunch; exit 1',
   "fi",
   // M11: refresh macOS LaunchServices & Dock cache so updated icon/version take effect immediately.
+  'if ! arm_boot_check; then log "could not arm boot check"; restore_previous; cleanup; exit 1; fi',
   "refresh_macos_ls",
   'log "update installed; relaunching"',
   'RELAUNCH=$NEW_RELAUNCH',

@@ -743,7 +743,12 @@ app.on("open-url", (e, u) => { if (handleOpenUrl(u)) e.preventDefault(); });
 app.on("open-file", (e, p) => { if (handleOpenFile(p)) e.preventDefault(); });
 const boot = () => {
   if (!app.requestSingleInstanceLock()) { app.quit(); return; }
-  // Start local Crashpad only after winning single-instance lock so second instances never spawn duplicate handlers.
+  if (!app.isPackaged || !hasEntry(join(userDataDir, "updates/desktop-update-install.json"))) return startWorkspace();
+  void import("./updates/updateInstallRecord.ts")
+    .then((m) => m.verifyInstallOnQuit(userDataDir, app.getVersion(), process.execPath, process.env, process.pid))
+    .then((action) => action === "exit" ? app.exit(0) : startWorkspace(), (error) => { log("update boot check failed: " + String(error)); app.exit(1); });
+};
+const startWorkspace = () => {
   crashDumps = startCrashReports({ app, crashReporter }, DATA_DIR, dataDirProblem === null);
   log(crashDumps.summary);
   if (crashDumps.dir !== null) {
@@ -844,18 +849,13 @@ else if (hasEntry(sl) || hasEntry(join(ud, "SingletonLock"))) {
     .then((m) => go(m.guardBootDuringActiveSwapSync(ud, process.execPath, app.getVersion(), { log }).action === "exit"))
     .catch(() => go(hasEntry(sl)));
 } else boot();
-
-app.on("window-all-closed", () => {
-  if (PLATFORM !== "darwin") app.quit();
-});
+app.on("window-all-closed", () => { if (PLATFORM !== "darwin") app.quit(); });
 // will-quit closes browser tabs (2s cap) then exits directly; a second app.quit() would be ignored.
 const mainQuit = createMainQuit({
   app, dialog, log,
   isInstalled: () => subsystemsInstalled,
   classifyMacTccQuit: (e) => subsystemsInstalled ? lazy.classifyMacTccQuitEvent(e, { platform: PLATFORM, permissionGuideOpen: lazy.isPermissionGuideOpen(), appFocused: BrowserWindow.getFocusedWindow() !== null }) : { isTccQuit: false, source: "none" },
-  abandonSubsystems: () => {
-    subsystemsAbandoned = true;
-  },
+  abandonSubsystems: () => { subsystemsAbandoned = true; },
   supervisor,
   dataDir: DATA_DIR,
   mainWindow,

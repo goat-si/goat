@@ -13,7 +13,19 @@ export const BLOCKED_UPDATE_VERSION_FILENAME = "blocked-update-version.json";
 /** Maximum time cancelHandOff() waits for a cancelled helper PID to exit before leaving swap.lock intact. */
 const CANCEL_HELPER_EXIT_WAIT_MS = 5_000;
 
-async function readBlockedUpdateVersion(updatesDir: string): Promise<string | null> {
+export const INSTALL_RECORD_FILE = "desktop-update-install.json";
+
+async function readBlockedUpdateVersion(updatesDir: string, version: string): Promise<string | null> {
+  const pendingPath = join(updatesDir, INSTALL_RECORD_FILE);
+  const pendingInfo = await lstat(pendingPath).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (pendingInfo) {
+    if (!pendingInfo.isFile()) throw new UpdateDiagnostic("updateDiagnostic51");
+    const record = JSON.parse(await readFile(pendingPath, "utf8"));
+    if (record?.rollbackPendingBlock === true && record.targetVersion === version) return version;
+  }
   const path = join(updatesDir, BLOCKED_UPDATE_VERSION_FILENAME);
   const info = await lstat(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return null;
@@ -55,7 +67,7 @@ export async function shouldDeferBlockedUpdate(
   updatesDir: string, version: string, automatic: boolean, log?: (message: string) => void,
 ): Promise<boolean> {
   try {
-    if (await readBlockedUpdateVersion(updatesDir) !== version) return false;
+    if (await readBlockedUpdateVersion(updatesDir, version) !== version) return false;
   } catch (error) {
     log?.(`updates: cannot verify the blocked version marker: ${String(error)}`);
     if (automatic) return true;
@@ -186,8 +198,52 @@ export const ROLLBACK_SH = [
   "      else return 1; fi ;;",
   "  esac",
   "}",
+  "restore_previous() {",
+  '  log "new version failed boot-health check; initiating atomic rollback"',
+  '  blocked=0; if record_blocked_version; then blocked=1; else log "could not persist blocked version; retaining install record"; fi',
+  '  if [ -n "$ROLLBACK_PATH" ] && [ -e "$ROLLBACK_PATH" ] && [ ! -L "$ROLLBACK_PATH" ]; then',
+  '    if [ "$KIND" = exec ] && [ -n "$RELAUNCH_PID" ] && kill -0 "$RELAUNCH_PID" 2>/dev/null; then',
+  '      kill -TERM "$RELAUNCH_PID" 2>/dev/null || true',
+  '      rw=0; while kill -0 "$RELAUNCH_PID" 2>/dev/null && [ "$rw" -lt 20 ]; do sleep 0.1; rw=$((rw + 1)); done',
+  '      if kill -0 "$RELAUNCH_PID" 2>/dev/null; then kill -KILL "$RELAUNCH_PID" 2>/dev/null || true; sleep 0.1; fi',
+  "    fi",
+  '    if exchange_rollback "$ROLLBACK_PATH" "$TARGET"; then',
+  '      log "rolled back to previous app atomically"',
+  // Terminate any hung new-app process still holding SingletonLock from the swapped-out $ROLLBACK_PATH before deleting it.
+  '      sweep_stray_singleton_holder "$ROLLBACK_PATH" rollback',
+  '      if [ "$KEEP" != keep ]; then rm -rf -- "$ROLLBACK_PATH" 2>/dev/null || true; fi',
+  '      if [ "$blocked" = 1 ]; then rm -f -- "$INSTALL_RECORD"; fi',
+  "      refresh_macos_ls",
+  '      RELAUNCH=$OLD_RELAUNCH',
+  "      relaunch",
+  "    else",
+  '      log "atomic rollback exchange failed"; return 1',
+  "    fi",
+  "  else return 1; fi",
+  "}",
+  "tag_kept_backup() {",
+  '  [ ! -L "$INSTALL_RECORD" ] || return 1',
+  '  [ -f "$INSTALL_RECORD" ] || return 0',
+  '  [ "$ACTIVATION" = none ] && [ "$KEEP" = keep ] || return 0',
+  '  tag=${BACKUP##*.previous-}',
+  '  [ "$tag" != "$BACKUP" ] && [ "${#tag}" -eq 12 ] || return 1',
+  '  case "$tag" in ""|*[!a-f0-9]*) return 1 ;; esac',
+  '  field="\\"backupTag\\":\\"$tag\\""',
+  '  tmp=$(mktemp "$INSTALL_RECORD.XXXXXX") || return 1',
+  '  grep -q "^{" "$INSTALL_RECORD" && sed "1s/^{/{$field,/" "$INSTALL_RECORD" >"$tmp" && mv -f -- "$tmp" "$INSTALL_RECORD" && return 0',
+  '  rm -f -- "$tmp"; return 1',
+  "}",
+  "arm_boot_check() {",
+  '  [ ! -L "$INSTALL_RECORD" ] || return 1',
+  '  [ -f "$INSTALL_RECORD" ] || return 0',
+  '  [ "$ACTIVATION" != none ] || return 0',
+  `  field='"rollbackPendingBlock":true'`,
+  '  tmp=$(mktemp "$INSTALL_RECORD.XXXXXX") || return 1',
+  '  grep -q "^{" "$INSTALL_RECORD" && sed "1s/^{/{$field,/" "$INSTALL_RECORD" >"$tmp" && mv -f -- "$tmp" "$INSTALL_RECORD" && return 0',
+  '  rm -f -- "$tmp"; return 1',
+  "}",
   "record_blocked_version() {",
-  '  [ -n "$USER_DATA" ] && [ -f "$INSTALL_RECORD" ] || return 1',
+  '  [ -n "$USER_DATA" ] && [ -f "$INSTALL_RECORD" ] && [ ! -L "$INSTALL_RECORD" ] || return 1',
   '  bad_ver=""',
   '  if command -v python3 >/dev/null 2>&1; then',
   '    bad_ver=$(python3 -c \'import json, sys; d = json.load(open(sys.argv[1], encoding="utf-8")); v = d.get("targetVersion"); print(v if isinstance(v, str) else "")\' "$INSTALL_RECORD" 2>/dev/null || true)',
@@ -204,8 +260,16 @@ export const ROLLBACK_SH = [
   "}",
 ];
 
-export const VERIFY_RELAUNCH_SH = [
+export const RECOVER_ON_QUIT_SH = [
   'INSTALL_RECORD=""; if [ -n "$USER_DATA" ]; then INSTALL_RECORD="$USER_DATA/updates/desktop-update-install.json"; fi',
+  'if [ "$ACTIVATION" = rollback ]; then',
+  '  [ -f "$INSTALL_RECORD" ] && [ ! -L "$INSTALL_RECORD" ] || exit 1',
+  '  ROLLBACK_PATH=$ROLLBACK; if [ "$KEEP" = keep ]; then ROLLBACK_PATH=$BACKUP; fi',
+  '  restore_previous; exit $?',
+  "fi",
+];
+
+export const VERIFY_RELAUNCH_SH = [
   'if [ "$ACTIVATION" = none ]; then',
   '  cleanup; exit 0',
   "fi",
@@ -228,27 +292,7 @@ export const VERIFY_RELAUNCH_SH = [
   '    if [ "$KEEP" != keep ] && [ -n "$ROLLBACK_PATH" ]; then rm -rf -- "$ROLLBACK_PATH" 2>/dev/null || true; fi',
   "    cleanup; exit 0",
   "  fi",
-  '  log "new version failed boot-health check; initiating atomic rollback"',
-  '  blocked=0; if record_blocked_version; then blocked=1; else log "could not persist blocked version; retaining install record"; fi',
-  '  if [ -n "$ROLLBACK_PATH" ] && [ -e "$ROLLBACK_PATH" ] && [ ! -L "$ROLLBACK_PATH" ]; then',
-  '    if [ "$KIND" = exec ] && [ -n "$RELAUNCH_PID" ] && kill -0 "$RELAUNCH_PID" 2>/dev/null; then',
-  '      kill -TERM "$RELAUNCH_PID" 2>/dev/null || true',
-  '      rw=0; while kill -0 "$RELAUNCH_PID" 2>/dev/null && [ "$rw" -lt 20 ]; do sleep 0.1; rw=$((rw + 1)); done',
-  '      if kill -0 "$RELAUNCH_PID" 2>/dev/null; then kill -KILL "$RELAUNCH_PID" 2>/dev/null || true; sleep 0.1; fi',
-  "    fi",
-  '    if exchange_rollback "$ROLLBACK_PATH" "$TARGET"; then',
-  '      log "rolled back to previous app atomically"',
-  // Terminate any hung new-app process still holding SingletonLock from the swapped-out $ROLLBACK_PATH before deleting it.
-  '      sweep_stray_singleton_holder "$ROLLBACK_PATH" rollback',
-  '      if [ "$KEEP" != keep ]; then rm -rf -- "$ROLLBACK_PATH" 2>/dev/null || true; fi',
-  '      if [ "$blocked" = 1 ]; then rm -f -- "$INSTALL_RECORD"; fi',
-  "      refresh_macos_ls",
-  '      RELAUNCH=$OLD_RELAUNCH',
-  "      relaunch",
-  "    else",
-  '      log "atomic rollback exchange failed"',
-  "    fi",
-  "  fi",
+  "  restore_previous",
   "  cleanup; exit 1",
   'elif [ "$KIND" = open ] && [ "$RELAUNCH_RC" -ne 0 ] && [ -n "$ROLLBACK_PATH" ]; then',
   '  log "relaunch command failed; rolling back to previous app"',
@@ -305,6 +349,26 @@ function Backup-InstallForRollback([string]$Source, [string]$Dest) {
   } catch {
     Write-Log ('could not create rollback backup at ' + $Dest + ': ' + $_.Exception.Message)
     Remove-RollbackDir $partial
+    return $false
+  }
+}
+
+function Arm-BootCheck([string]$RecordPath) {
+  if ($Activation -eq 'none') { return $true }
+  if (-not (Test-Path -LiteralPath $RecordPath)) { return $true }
+  if (-not (Test-Path -LiteralPath $RecordPath -PathType Leaf)) { return $false }
+  $tmp = ''
+  try {
+    if (((Get-Item -LiteralPath $RecordPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }
+    $rec = ConvertFrom-Json ([IO.File]::ReadAllText($RecordPath))
+    $rec | Add-Member -NotePropertyName rollbackPendingBlock -NotePropertyValue $true -Force
+    $tmp = $RecordPath + '.' + [Guid]::NewGuid().ToString('N')
+    [IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject $rec -Depth 10 -Compress))
+    [IO.File]::Replace($tmp, $RecordPath, $null)
+    return $true
+  } catch {
+    Write-Log ('could not arm boot check: ' + $_.Exception.Message)
+    if ($tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
     return $false
   }
 }
@@ -371,9 +435,47 @@ function Start-Previous {
 
 `;
 
-export const VERIFY_RELAUNCH_PS = String.raw`  $launchedProc = Start-App $installedExe
-  $updatesFolder = [IO.Path]::GetDirectoryName($ResultPath)
+export const RECOVER_ON_QUIT_PS = String.raw`  if ($RollbackOnly) {
+    $updatesFolder = [IO.Path]::GetDirectoryName($ResultPath)
+    $record = [IO.Path]::Combine($updatesFolder, 'desktop-update-install.json')
+    $backup = $installDir.TrimEnd('\') + '.rollback'
+    if (-not [string]::Equals($installDir.TrimEnd('\'), [IO.Path]::GetDirectoryName($CurrentExe), [StringComparison]::OrdinalIgnoreCase)) {
+      Write-Log 'rollback-only target mismatch; refusing'
+      Write-Result -HelperExitCode 15 -Reason 'helper-error' -Detail 'rollback target does not match running install'
+      exit 15
+    }
+    if (-not (Test-Path -LiteralPath $record -PathType Leaf) -or (((Get-Item -LiteralPath $record -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) -or -not (Test-Path -LiteralPath $backup -PathType Container) -or (((Get-Item -LiteralPath $backup -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
+      Write-Log 'rollback-only record or backup missing or unsafe; refusing'
+      Write-Result -HelperExitCode 15 -Reason 'helper-error' -Detail 'rollback record or backup is unavailable'
+      exit 15
+    }
+    $blocked = Write-BlockedUpdateVersion $record $updatesFolder
+    if (-not (Restore-RollbackDir $backup $installDir)) {
+      Write-Log 'rollback-only restore failed'
+      Write-Result -HelperExitCode 15 -Reason 'helper-error' -Detail 'new version failed boot-health check and rollback could not complete'
+      exit 15
+    }
+    if ($blocked) { [IO.File]::Delete($record) }
+    Write-Result -HelperExitCode 15 -Reason 'helper-error' -Detail 'new version failed boot-health check; rolled back to previous version'
+    Start-Previous
+    exit 0
+  }`;
+
+export const VERIFY_RELAUNCH_PS = String.raw`  $updatesFolder = [IO.Path]::GetDirectoryName($ResultPath)
   $installRecordPath = [IO.Path]::Combine($updatesFolder, 'desktop-update-install.json')
+  if ($Activation -ne 'none' -and $hasRollback -and (Test-Path -LiteralPath $installRecordPath)) {
+    if (-not (Arm-BootCheck $installRecordPath)) {
+      Write-Log 'could not arm boot check; rolling back to previous version'
+      if (Restore-RollbackDir $rollbackDir $installDir) {
+        Write-Result -HelperExitCode 15 -Reason 'helper-error' -Detail 'could not arm boot check; rolled back to previous version'
+        Start-Previous
+      } else {
+        Write-Result -HelperExitCode 15 -Reason 'helper-error' -Detail 'could not arm boot check and rollback could not complete'
+      }
+      exit 15
+    }
+  }
+  $launchedProc = Start-App $installedExe
   if ($Activation -ne 'none' -and $hasRollback -and (Test-Path -LiteralPath $installRecordPath -PathType Leaf)) {
     $bootTimeoutSec = 30
     if ($env:GOAT2_UPDATE_BOOT_HEALTH_TIMEOUT_S) {

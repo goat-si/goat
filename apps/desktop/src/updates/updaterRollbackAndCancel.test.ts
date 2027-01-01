@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
-import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -9,6 +9,7 @@ import { IPC_CHANNELS } from "../ipcChannels.ts";
 import { createDesktopUpdaterBackend } from "./desktopUpdateBackend.ts";
 import { createFileUpdateStorage } from "./FileUpdateStorage.ts";
 import { confirmUpdateBoot, shouldDeferBlockedUpdate } from "./updaterRollbackAndCancel.ts";
+import { verifyInstallOnQuit } from "./updateInstallRecord.ts";
 import { readSwapLock } from "./swapBootGuard.ts";
 import { SWAP_HELPER_SCRIPT } from "./swapHelperScript.ts";
 import { WINDOWS_INSTALL_HELPER_SCRIPT } from "./windowsHelperScript.ts";
@@ -102,7 +103,7 @@ describe("P0 #5: Desktop updater atomic rollback & cancelHandOff swap.lock race"
     assert.equal(await pathExists(join(updatesDir, "blocked-update-version.json")), false);
   });
 
-  it("POSIX helper atomically rolls back to previous app and blocks bad version when new app crashes on boot", async () => {
+  for (const markerFails of [false, true]) it(`rolls back a crashing POSIX app with a ${markerFails ? "failed" : "successful"} marker write`, async () => {
     if (process.platform === "win32") return;
     const root = await makeTempDir("goat2-rollback-crash-");
     const target = join(root, "GOAT 2.app");
@@ -140,6 +141,8 @@ describe("P0 #5: Desktop updater atomic rollback & cancelHandOff swap.lock race"
       }),
     );
 
+    const markerPath = join(updatesDir, "blocked-update-version.json");
+    if (markerFails) await mkdir(markerPath);
     const code = await new Promise<number | null>((resolve, reject) => {
       const child = spawn(
         "/bin/sh",
@@ -158,9 +161,18 @@ describe("P0 #5: Desktop updater atomic rollback & cancelHandOff swap.lock race"
     assert.notEqual(code, 0, "helper should exit non-zero after rolling back a crashing update");
     assert.ok((await readFile(oldExe, "utf8")).includes("v1-restored"), "target must be atomically rolled back to previous working app");
     assert.equal(await pathExists(`${target}.rollback`), false, "broken app must be removed after rollback exchange");
-    assert.equal(await pathExists(installRecord), false, "install record must be cleared after rollback");
-    const blocked = JSON.parse(await readFile(join(updatesDir, "blocked-update-version.json"), "utf8")) as { version?: string };
-    assert.equal(blocked.version, "2.0.0", "rolled-back version must be recorded as blocked");
+    if (markerFails) {
+      await rm(markerPath, { recursive: true });
+      const previous = createFileUpdateStorage(updatesDir, "1.0.0");
+      assert.equal(await shouldDeferBlockedUpdate(updatesDir, "2.0.0", true), true);
+      await assert.rejects(shouldDeferBlockedUpdate(updatesDir, "2.0.0", false));
+      await assert.rejects(previous.writeInstallRecord("3.0.0"));
+      await assert.rejects(previous.removeInstallRecord());
+      assert.equal(JSON.parse(await readFile(installRecord, "utf8")).targetVersion, "2.0.0");
+      await previous.readNotAppliedInstallVersion();
+    }
+    assert.equal(await pathExists(installRecord), false);
+    assert.equal(JSON.parse(await readFile(markerPath, "utf8")).version, "2.0.0");
     // Bounded poll for restored old app relaunch marker.
     let marker = "";
     for (let i = 0; i < 200; i += 1) {
@@ -193,9 +205,24 @@ describe("P0 #5: Desktop updater atomic rollback & cancelHandOff swap.lock race"
     assert.notEqual(await install(), 0);
     assert.equal(await readFile(target, "utf8"), "old");
     assert.equal(await readFile(rollback, "utf8"), "earlier backup");
+    // A pre-swap failure on a foreground install must never arm rollbackPendingBlock or block the version.
+    await createFileUpdateStorage(updates, "1.0.0").writeInstallRecord("2.0.0");
+    await writeFile(target + ".new", "new", { mode: 0o700 });
+    const preSwapFail = await new Promise<number | null>((resolve, reject) => {
+      spawn("/bin/sh", ["-c", SWAP_HELPER_SCRIPT, "helper", "99999999", target, target + ".new", target + ".new",
+        target + ".old", join(root, "stage"), join(root, "log"), "exec", target, "1", "delete", "foreground",
+        "", "", "", "", "", "", root], { stdio: "ignore", env: { PATH: "/usr/bin:/bin" } })
+        .once("error", reject).once("exit", resolve);
+    });
+    assert.notEqual(preSwapFail, 0);
+    assert.equal(await shouldDeferBlockedUpdate(updates, "2.0.0", true), false);
+    assert.equal(JSON.parse(await readFile(join(updates, "desktop-update-install.json"), "utf8")).rollbackPendingBlock, undefined);
     await rm(rollback);
     await createFileUpdateStorage(updates, "1.0.0").writeInstallRecord("2.0.0", [], true);
     assert.equal(await install(), 0);
+    if (process.platform === "linux") {
+      assert.equal(await verifyInstallOnQuit(root, "2.0.0", target, { APPIMAGE: target }, process.pid), "proceed");
+    }
     const first = createFileUpdateStorage(updates, "2.0.0");
     await first.readNotAppliedInstallVersion();
     await first.readNotAppliedInstallVersion();
@@ -210,6 +237,42 @@ describe("P0 #5: Desktop updater atomic rollback & cancelHandOff swap.lock race"
     assert.equal(await pathExists(rollback), false);
   });
 
+  for (const kept of [false, true]) it(`restores an install on quit before updater storage starts (kept backup: ${kept})`, async () => {
+    if (process.platform !== "linux") return;
+    const root = await makeTempDir("goat2-early-");
+    const updates = join(root, "updates");
+    const target = join(root, "app");
+    await mkdir(updates);
+    const exe = kept ? join(target, "goat2-desktop") : target;
+    const backup = target + (kept ? ".previous-123456789abc" : ".rollback");
+    const old = "#!/bin/sh\nexit 0\n";
+    if (kept) {
+      await mkdir(target);
+      await mkdir(target + ".new", { mode: 0o700 });
+    }
+    await writeFile(exe, old, { mode: 0o700 });
+    await writeFile(kept ? join(target + ".new", "goat2-desktop") : target + ".new", "broken", { mode: 0o700 });
+    await createFileUpdateStorage(updates, "1.0.0").writeInstallRecord("2.0.0", [], true);
+    const env = { ...(kept ? {} : { APPIMAGE: target }), PATH: "/usr/bin:/bin" };
+    const code = await new Promise<number | null>((resolve, reject) => {
+      spawn("/bin/sh", ["-c", SWAP_HELPER_SCRIPT, "helper", "99999999", target, target + ".new", target + ".new",
+        kept ? backup : target + ".old", join(root, "stage"), join(root, "log"), "exec", exe, "1", kept ? "keep" : "delete",
+        "none", "", "", "", "", "", "", root], { stdio: "ignore", env }).once("error", reject).once("exit", resolve);
+    });
+    assert.equal(code, 0, await readFile(join(root, "log"), "utf8"));
+    const boot = () => verifyInstallOnQuit(root, "2.0.0", exe, env, 99999999);
+    assert.equal(await boot(), "proceed");
+    assert.equal(await readFile(exe, "utf8"), "broken");
+    assert.equal(await boot(), "exit");
+    for (let i = 0; i < 200 && await readSwapLock(updates); i++) {
+      // discipline-allow: test-fixed-sleep bounded wait for rollback helper generation release
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(await readFile(exe, "utf8"), old);
+    assert.equal(await shouldDeferBlockedUpdate(updates, "2.0.0", true), true);
+    assert.equal(await pathExists(backup), kept);
+  });
+
   it("blocks automatic and manual installs when the block marker cannot be trusted", async () => {
     const dir = await makeTempDir("goat2-block-");
     const path = join(dir, "blocked-update-version.json");
@@ -220,6 +283,13 @@ describe("P0 #5: Desktop updater atomic rollback & cancelHandOff swap.lock race"
       await assert.rejects(shouldDeferBlockedUpdate(dir, "2.0.0", false));
       await rm(path, { recursive: true });
     }
+    const targetFile = join(dir, "outside.json");
+    await writeFile(targetFile, '{"fromVersion":"1.0.0","targetVersion":"2.0.0","stayClosed":true}');
+    const installLink = join(dir, "desktop-update-install.json");
+    await symlink(targetFile, installLink);
+    assert.equal(await shouldDeferBlockedUpdate(dir, "2.0.0", true), true);
+    await assert.rejects(shouldDeferBlockedUpdate(dir, "2.0.0", false));
+    await rm(installLink);
   });
 
   it("WINDOWS_INSTALL_HELPER_SCRIPT preserves .rollback backup, verifies boot health, and rolls back on failure", () => {
@@ -230,6 +300,12 @@ describe("P0 #5: Desktop updater atomic rollback & cancelHandOff swap.lock race"
     const failures = install.slice(0, install.indexOf("$launchedProc ="));
     assert.deepEqual(failures.match(/Remove-RollbackDir \$rollbackDir/gu), ["Remove-RollbackDir $rollbackDir"]);
     assert.match(failures, /if \(\$restored\) \{\s+Remove-RollbackDir \$rollbackDir/u);
+    // Arm-BootCheck must only run after setup.exe succeeded and $installedExe is verified, before Start-App.
+    const installedCheck = install.indexOf("$installedExe = [IO.Path]::Combine((Get-InstallDir), $ExeName)");
+    const armCall = install.indexOf("Arm-BootCheck $installRecordPath");
+    const launchCall = install.indexOf("$launchedProc = Start-App $installedExe");
+    assert.ok(installedCheck > 0 && armCall > installedCheck && armCall < launchCall);
+    assert.match(WINDOWS_INSTALL_HELPER_SCRIPT, /if \(\$RollbackOnly\) \{[\s\S]+?\$record -Force[\s\S]+?ReparsePoint[\s\S]+?\$backup -Force[\s\S]+?ReparsePoint[\s\S]+?Write-Result/u);
     assert.match(WINDOWS_INSTALL_HELPER_SCRIPT, /\[IO.File\]::Replace\(\$tmpPath, \$blockedPath/u);
     assert.ok(WINDOWS_INSTALL_HELPER_SCRIPT.includes(".rollback"), "Windows helper must preserve a .rollback backup");
     assert.ok(WINDOWS_INSTALL_HELPER_SCRIPT.includes("desktop-update-install.json"), "Windows helper must verify install record clearance");

@@ -1,4 +1,4 @@
-import { ROLLBACK_PS, VERIFY_RELAUNCH_PS } from "./updaterRollbackAndCancel.ts";
+import { RECOVER_ON_QUIT_PS, ROLLBACK_PS, VERIFY_RELAUNCH_PS } from "./updaterRollbackAndCancel.ts";
 import { BACKGROUND_RELAUNCH_FLAG } from "./updatePresence.ts";
 
 export const WINDOWS_DEFAULT_INSTALLER_TIMEOUT_SECONDS = 240;
@@ -28,8 +28,7 @@ export const WINDOWS_HELPER_OWNED_PROGRAMS: readonly string[] = [
  * so names such as "GOAT 2 (Nightly).exe" are bound as plain strings and never parsed as PowerShell code.
  */
 export const WINDOWS_INSTALL_HELPER_SCRIPT = String.raw`param(
-  [Parameter(Mandatory = $true)][string]$SetupPath,
-  [Parameter(Mandatory = $true)][string]$ExpectedSetupSha256,
+  [switch]$RollbackOnly, [string]$SetupPath, [string]$ExpectedSetupSha256,
   [Parameter(Mandatory = $true)][string]$WaitPids,
   [Parameter(Mandatory = $true)][string]$RegKey,
   [Parameter(Mandatory = $true)][string]$AppName,
@@ -435,7 +434,7 @@ try {
   }
   Dispose-Watched
   Start-Sleep -Milliseconds 250
-
+${RECOVER_ON_QUIT_PS}
   if (-not (Test-Path -LiteralPath $SetupPath -PathType Leaf)) {
     Write-Log 'the verified installer is missing; installed app left unchanged'
     Write-Result -HelperExitCode 3 -Reason 'setup-missing'
@@ -633,7 +632,7 @@ ${VERIFY_RELAUNCH_PS}} catch {
   Dispose-Watched
   Write-Log ('update helper failed: ' + $_.Exception.Message)
   Write-Result -HelperExitCode 9 -Reason 'helper-error' -Detail $_.Exception.Message
-  Start-Previous
+  if (-not $RollbackOnly) { Start-Previous }
   exit 9
 } finally {
   Release-Lock

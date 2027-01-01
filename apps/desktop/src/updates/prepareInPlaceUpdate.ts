@@ -460,7 +460,7 @@ export async function stageBesideTarget(
   }
 }
 
-async function resolveBundledSwapBin(
+export async function resolveBundledSwapBin(
   platform: NodeJS.Platform,
   execPath: string,
   targetPath: string | undefined,

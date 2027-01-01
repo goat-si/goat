@@ -17,3 +17,22 @@ On the pinned base the three missing-main tests returned success and the interio
 The POSIX helper now exchanges the staged app directly at the backup name. Its generation stays locked and publishes the existing boot guard's relaunch field. The Windows helper publishes its verified copy by directory rename and keeps the lock through the final result. Startup marks an applied record awaiting workspace confirmation. A subsequent boot without that confirmation blocks the version. The install-on-quit record also refuses replacement until confirmed. The first Linux run of `node --test apps/desktop/src/updates/*.test.ts` reported 391 passed, 0 failed and 2 skipped.
 
 NOT RUN: native Windows and macOS installer execution on this Linux host. Windows coverage checks the generated PowerShell. Independent C4 review and remote CI belong to the coordinator before merge.
+
+## Round 2 C4 plan
+
+Base `ee007a9aff4944ac02288551ca0049eb8b1ff469`. Supersedes the fresh-origin decision above.
+Pen checks the bound device in `crates/goat2-host-memory/src/memory/links.rs:277` and
+`crates/goat2-host-memory/src/memory/peer.rs:131`. Preserve it, persist issued sequences outside
+SQLite and reconcile self watermarks during snapshot import. Advertise lost history through the floor
+vector because `crates/goat2-memory/src/store_sync.rs:97` buffers gaps. No wire changes.
+Before creating any of the three stores, isolate orphan journals and refuse unsafe files/sidecars.
+Retain the updater's block evidence through marker failure on both platforms without arming
+`rollbackPendingBlock` on pre-swap or installer failures. After single-instance acquisition, persist
+first launch before workspace startup and hand failed boots to the existing swap helpers (including
+Windows `-RollbackOnly` and Linux separate `.previous-<tag>` backups). Confirmed mounts release
+`.rollback` backups. Exercise crash, retry, pre-swap failure, symlink refusal and success paths, run
+affected Rust and updater suites, typecheck, discipline and ratchets, then hand off for review.
+
+NOT RUN: native Windows and macOS installer execution on this Linux host. Windows coverage checks
+the generated PowerShell and helper argument/handoff contract. Independent C4 review and remote CI
+belong to the coordinator before merge.

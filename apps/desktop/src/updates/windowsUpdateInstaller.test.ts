@@ -232,6 +232,13 @@ describe("startWindowsUpdateInstall", () => {
     assert.equal(valueAfter(spawn.args, "-GoPath"), valueAfter(spawn.args, "-File").replace(/\.ps1$/u, ".go"));
     assert.equal(valueAfter(spawn.args, "-Activation"), "foreground");
     assert.deepEqual((await readdir(req.updatesDir)).filter((name) => /\.(ready|ps1|go)$/u.test(name)), []);
+
+    const rollback = fakeHelper("ready");
+    await startWindowsUpdateInstall({ ...req, rollbackOnly: true }, rollback);
+    const args = rollback.spawns[0]!.args;
+    assert.ok(args.includes("-RollbackOnly"));
+    assert.ok(!args.includes("-SetupPath") && !args.includes("-ExpectedSetupSha256"));
+    assert.deepEqual(rollback.go, ["go 4711"]);
   });
 
   // #5892: explorer.exe itself ran in a job that allows no breakaway, so every helper stayed in it and every update
