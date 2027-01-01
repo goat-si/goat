@@ -169,7 +169,10 @@ Collecting rows (tenth pull request):
 - Many lists draw rows before their data comes. Two versions scrolled past them and called it the end: one waited for nothing, one only for
   rows without any content, and a checkbox or a row number was content enough. Loading is now told by the fields that were asked for, and
   by other elements in the place of rows. `incomplete` says when the data did not come in time.
-- An element in `in` that has no room to scroll is not used. The distance was measured on it and rows were lost.
+  One version looked only beside the last row and lost rows that each have a wrapper. It now looks at every level up to the element that
+  holds all rows, and leaves out what follows each row, such as a line below a title.
+- An element in `in` that is taller than the view and has no room to scroll, or that does not hold the rows, is not used. The distance was
+  measured on it and rows were lost. A smaller one is used: its rows can all fit. A wrong one is refused only before the first scroll.
 - The first read did not wait when no row was there yet, and the scroll then left the first rows behind. It waits now.
 - The script waits in the page for new rows, so a scroll takes two of the 64 calls of a cell.
 - An error after the first rows ends the read and is named in `stopped`. The rows are kept.

@@ -96,13 +96,41 @@
   };
   const isPage = (el) => el === document.body || el === document.documentElement;
   const scrollerOf = (row) => {
-    // A named element without room in it is not what scrolls.
-    const named = boxSelector ? document.querySelector(boxSelector) : null;
-    if (named && !isPage(named) && named.scrollHeight > named.clientHeight + 1 && !/visible|clip/.test(getComputedStyle(named).overflowY)) return [named, 'named'];
     let list = row?.parentElement;
     while (list && list !== document.body && !scrolls(list)) list = list.parentElement;
-    if (list && !isPage(list)) return [list, 'other'];
-    return [document.body.scrollTop > 0 ? document.body : root, 'page'];
+    const other = list && !isPage(list);
+    // A named element that is taller than the view and has no room in it does not scroll, such as the frame of a wide table.
+    // A smaller one can have all its rows in view.
+    const named = boxSelector ? document.querySelector(boxSelector) : null;
+    if (named && !isPage(named) && (!row || named.contains(row)) && !/visible|clip/.test(getComputedStyle(named).overflowY) &&
+      (named.scrollHeight > named.clientHeight + 1 || named.clientHeight <= (other ? list.clientHeight : innerHeight))) return [named, 'named'];
+    return other ? [list, 'other'] : [document.body.scrollTop > 0 ? document.body : root, 'page'];
+  };
+  // The elements between a row and the next one, also when each row has others around it.
+  const after = (row, next, list) => {
+    const found = [];
+    if (row.contains(next)) return found;
+    for (let el = row; el && el !== list; el = el.parentElement)
+      for (let beside = el.nextElementSibling; beside; beside = beside.nextElementSibling) {
+        if (beside.contains(next)) return found;
+        found.push(beside);
+      }
+    return found;
+  };
+  // What can stand in the place of rows. As much as follows every row belongs to the row, such as a line below a title.
+  const othersIn = (shown) => {
+    if (shown.length === 0) return [];
+    const last = shown.at(-1);
+    let list = last.parentElement;
+    if (shown.length === 1) {
+      let item = last;
+      while (list && !isPage(list) && !scrolls(list) && list.children.length === 1) [item, list] = [list, list.parentElement];
+      return Array.from(list?.children ?? []).filter((el) => el !== item && el.tagName === item.tagName);
+    }
+    while (list && !list.contains(shown[0])) list = list.parentElement;
+    const gaps = shown.map((row, at) => after(row, shown[at + 1] ?? null, list));
+    const own = gaps.slice(0, -1).reduce((least, gap) => Math.min(least, gap.length), Infinity);
+    return gaps.flatMap((gap) => gap.slice(own));
   };
   const repeated = new Set();
   const placeOf = (shown) => {
@@ -144,13 +172,12 @@
       if (expected.some((index) => !has(values[index]))) loading = true;
     }
     if (Array.from(seen).some((sign) => repeated.has(sign))) loading = true;
-    // Something of their height can stand in the place of rows, below the last one in view.
+    // Below the last row in view. One element can stand for several rows, but what follows rows right in the page can be its footer.
     const low = Math.max(start, ...inView.map(({ box }) => box.bottom)) - 1;
-    for (const el of shown.at(-1)?.parentElement.children ?? []) {
-      if (shown.includes(el)) continue;
+    if (!loading) loading = othersIn(shown).some((el) => {
       const { top: from, height: tall } = el.getBoundingClientRect();
-      if (from >= low && from < edge - 1 && tall > usual / 2 && tall < usual * 2) loading = true;
-    }
+      return from >= low && from < edge - 1 && tall > usual / 2 && (!isPage(el.parentElement) || tall < usual * 2);
+    });
     // A field that is empty in every row can be one that loads later. Waited for once, because it can be really empty.
     const blank = before === null && all.length > 1 && spec.fields.some((_, index) => all.every((values) => values[index] === ''));
     // Not named top: the host takes that for the window and refuses the script.

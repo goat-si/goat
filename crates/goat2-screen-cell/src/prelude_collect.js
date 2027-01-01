@@ -147,9 +147,11 @@ const __collectRows = async (tab, call, act, given) => {
   try {
     await list.read(null, options.waitMs);
     for (;;) {
-      if (list.place[2] === true && options.list === undefined)
+      // Later the rows read so far are worth more.
+      const first = list.scrolls === 0;
+      if (first && list.place[2] === true && options.list === undefined)
         throw __locatorProblem('These rows scroll inside an element of the page; pass its CSS selector as in');
-      if (options.list !== undefined && list.place[6] === 'other')
+      if (first && options.list !== undefined && list.place[6] === 'other')
         throw __locatorProblem('in names an element that does not scroll these rows; name the one with the scroll bar');
       stopped ??= __whyStop(list, options);
       if (stopped !== undefined) break;
