@@ -45,7 +45,7 @@ export interface AppPageViewsDeps {
   readonly windowOf: (contents: WebContents) => BrowserWindow | null;
   readonly trustedInvoke: (event: { readonly sender: WebContents; readonly senderFrame: Electron.WebFrameMain | null }) => boolean;
   /** Makes what lets an agent work in the pages. */
-  readonly manage: (guestOf: (webContentsId: number) => WebContents | undefined) => Pick<PreviewManager, "setMainWindow" | "createTab" | "registerWebview" | "closeTab" | "setZoomFactor" | "passShortcut">;
+  readonly manage: (guestOf: (webContentsId: number) => WebContents | undefined) => Pick<PreviewManager, "setMainWindow" | "createTab" | "registerWebview" | "closeTab" | "setZoomOfWindow" | "passShortcut">;
   readonly log: (line: string) => void;
 }
 
@@ -265,6 +265,22 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     owner.on("did-navigate", endAll);
   };
 
+  /** The page that had the focus of GOAT's window last, if nothing of GOAT had it since. */
+  const typedIn = new WeakMap<WebContents, Page>();
+  const windows = new WeakSet<BrowserWindow>();
+  /** Electron gives the focus of a window that comes back to GOAT's own document, also when the person was in a page before. */
+  const comeBackWithWindow = (owner: WebContents, win: BrowserWindow) => {
+    if (windows.has(win)) return;
+    windows.add(win);
+    let before: Page | undefined;
+    owner.on("focus", () => typedIn.delete(owner));
+    win.on("blur", () => { before = typedIn.get(owner); });
+    win.on("focus", () => {
+      if (before && pages.get(before.key) === before) before.view.webContents.focus();
+      before = undefined;
+    });
+  };
+
   const open = async (owner: WebContents, request: AppPageRequest): Promise<boolean> => {
     const win = deps.windowOf(owner);
     if (!win || !isAppPageUrl(request.url)) return false;
@@ -285,6 +301,8 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     watchPerson(page, hasLeft, () => tell(page, { page: request.page, type: "personActs" }));
     passShortcuts(page, agents);
     endWithWindow(owner);
+    comeBackWithWindow(owner, win);
+    contents.on("focus", () => typedIn.set(owner, page));
     contents.on("did-frame-finish-load", (_event, _isMainFrame, process, routing) => {
       // The app's own document, and none of the frames that the app makes for itself.
       const isApp = contents.mainFrame.frames.some((frame) => frame.processId === process && frame.routingId === routing);
@@ -318,7 +336,7 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     // A command of GOAT that the person gave here opened something that waits for what they type.
     if (keyboard && hasKeyboard(deps, page)) page.owner.focus();
     page.view.setBounds(bounds);
-    zoomAs(page, owner.getZoomFactor(), (tabId, zoom) => agents.setZoomFactor(tabId, zoom).catch(failed("zooming")));
+    zoomAs(page, owner.getZoomFactor(), (tabId, zoom) => agents.setZoomOfWindow(tabId, zoom).catch(failed("zooming")));
     clearTimeout(page.lease);
     page.lease = setTimeout(() => hide(page), FREE_FOR_MS);
     if (!page.shown) page.view.setVisible(true);

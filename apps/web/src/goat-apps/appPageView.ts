@@ -239,6 +239,10 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     place();
     if (free) setTimeout(() => { if (free) slot.style.backgroundImage = ""; }, 250);
   }, { threshold: [0, 1], trackVisibility: true, delay: 100 } as IntersectionObserverInit);
+  // With a zoom the edges of the slot lie between two pixels. Chromium then sees it end outside the window, or a neighbour over it.
+  const inside = document.createElement("div");
+  inside.className = "goat-app-view-inside";
+  slot.append(inside);
   const stopMoves = observeResize(slot, () => { if (free) place(); });
   // GOAT lays the page over its panel by this style, so it can move without a new size.
   const moved = new MutationObserver(() => { if (free) place(); });
@@ -256,7 +260,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
   const stopPort = takePort(page, source, () => { if (!ended) failed(); });
   void views.open(request).catch(() => false).then((isOpen) => {
     if (ended) return;
-    if (isOpen) seen.observe(slot);
+    if (isOpen) seen.observe(inside);
     else failed();
   });
   return () => {
@@ -268,6 +272,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     stopCommands?.();
     stopSaying();
     seen.disconnect();
+    inside.remove();
     stopMoves();
     moved.disconnect();
     stopEvents();

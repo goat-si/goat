@@ -41,6 +41,11 @@
 .goat-app-view {
   background-repeat: no-repeat;
   background-size: 100% 100%;
+  position: relative;
+}
+.goat-app-view-inside {
+  inset: 2px;
+  position: absolute;
 }
 /* Clear of the edge of the window, which GOAT draws itself there. */
 html:is([data-platform="win32"], [data-platform="linux"]) .goat-app-view {

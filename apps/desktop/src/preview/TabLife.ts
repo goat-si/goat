@@ -964,6 +964,8 @@ export const createTabLife = (deps: {
     zoomOut: (tabId: string) => applyZoom(tabId, (current) => nextZoomLevel(current, "out")),
     resetZoom: (tabId: string) => applyZoom(tabId, () => DEFAULT_ZOOM_FACTOR),
     setZoomFactor: (tabId: string, zoomFactor: number) => applyZoom(tabId, () => normalizeZoomFactor(zoomFactor)),
+    /** The zoom of the window around a page of GOAT, which has steps of its own. */
+    setZoomOfWindow: (tabId: string, zoomFactor: number) => applyZoom(tabId, () => zoomFactor),
     setAudioMuted, setColorScheme,
     answerJavaScriptDialog: (tabId: string, answer: JavaScriptDialogAnswer): boolean => { const id = dialogWcId(tabId); return id != null ? jsDialogs.answer(id, answer) : false; },
     giveDialogsBack: (tabId: string): void => { const id = dialogWcId(tabId); if (id != null) jsDialogs.giveToPerson(id); },

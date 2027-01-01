@@ -29,7 +29,8 @@ class Contents extends EventEmitter {
   isFocused = () => this.focused;
   isDestroyed = () => false;
   focus = mock.fn(() => { this.focused = true; });
-  getZoomFactor = () => 1;
+  zoom = 1;
+  getZoomFactor = () => this.zoom;
   setZoomFactor = () => {};
   setWebRTCIPHandlingPolicy = () => {};
   openWindow: (() => unknown) | undefined;
@@ -48,8 +49,8 @@ async function setup() {
   const owner = new Contents(1), page = new Contents(7);
   owner.focused = true;
   const view = { webContents: page, visible: false, setVisible(on: boolean) { this.visible = on; if (!on) page.focused = false; }, setBounds: mock.fn() };
-  const win = { isFocused: () => win.focused, focused: true, contentView: { addChildView: () => {}, removeChildView: () => {}, getBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }) } };
-  const manage = { setMainWindow: mock.fn(), createTab: async () => {}, registerWebview: mock.fn(async (_tab: string, _contents: number) => {}), closeTab: mock.fn(async () => {}), passShortcut: mock.fn(), setZoomFactor: async () => {} };
+  const win = Object.assign(new EventEmitter(), { isFocused: () => win.focused as boolean, focused: true, contentView: { addChildView: () => {}, removeChildView: () => {}, getBounds: () => ({ x: 0, y: 0, width: 800, height: 600 }) } });
+  const manage = { setMainWindow: mock.fn(), createTab: async () => {}, registerWebview: mock.fn(async (_tab: string, _contents: number) => {}), closeTab: mock.fn(async () => {}), passShortcut: mock.fn(), setZoomOfWindow: mock.fn(async (_tab: string, _zoom: number) => {}) };
   const { stepStarts } = createAppPageViews({
     session, ipcMain, applicationUrl: "goat2://app/", preload: "/preload.cjs", makeView: () => view, windowOf: () => win,
     trustedInvoke: (event: { sender: unknown }) => event.sender === owner, manage: () => manage, log: () => {},
@@ -212,6 +213,33 @@ describe("the pages of apps", () => {
     now.owner.focused = false;
     now.page.emit("focus");
     assert.equal(await later(), 0, "the agent has moved the cursor since");
+  });
+
+  it("have the person again who comes back from another program, if they were in the page before", async () => {
+    await now.open(now.owner);
+    now.place(true);
+    const goesAndComes = () => {
+      now.win.emit("blur");
+      // Electron gives the focus to GOAT's own document first.
+      now.owner.emit("focus");
+      now.win.emit("focus");
+    };
+    goesAndComes();
+    assert.equal(now.page.focus.mock.callCount(), 0, "the person was in GOAT");
+    now.page.emit("focus");
+    goesAndComes();
+    assert.equal(now.page.focus.mock.callCount(), 1);
+    now.page.emit("focus");
+    now.owner.emit("focus");
+    goesAndComes();
+    assert.equal(now.page.focus.mock.callCount(), 1, "the person had gone back to GOAT");
+  });
+
+  it("have exactly the zoom of GOAT's window", async () => {
+    await now.open(now.owner);
+    now.owner.zoom = 1.2;
+    now.place(true);
+    assert.equal(now.manage.setZoomOfWindow.mock.calls.at(-1)!.arguments[1], 1.2);
   });
 
   it("give the keyboard back to GOAT when it needs it, and not for a passing notice", async () => {
