@@ -118,12 +118,17 @@ internal object LiveGoatBotRouting {
         )
     }
 
+    /** The bots the computer named on the connection that is open now. */
+    fun currentBotList(route: BotTargetRoute, runtime: LiveGoatCoreClientRuntime): BotMachine? = route.transportEnvId?.let { environment ->
+        runtime.frames.botRoster.machines.value[environment]?.takeIf { it.socket == runtime.attachedSockets[environment]?.socketId }
+    }
+
     fun withConfirmedOwner(
         route: BotTargetRoute,
+        botId: String?,
         lastPoolRoute: BotTargetRoute?,
         connected: Boolean,
         currentStatus: Boolean,
-        listedMember: Boolean,
         runtime: LiveGoatCoreClientRuntime,
     ): BotTargetRoute {
         val paired = route.transportEnvId ?: return route
@@ -135,7 +140,8 @@ internal object LiveGoatBotRouting {
         if (!route.isRemoteHub && previous == null && local == null) {
             // A manual pool moves only its main. The other bots still belong to this computer.
             val main = route.hostStatus?.poolMain ?: return route
-            if (currentStatus && listedMember && !runtime.frames.isLocalEnvironmentNode(paired, main.nodeId)) return route
+            val isMember = botId?.let { currentBotList(route, runtime)?.profiles?.get(it) }?.entry?.isMain == false
+            if (currentStatus && isMember && !runtime.frames.isLocalEnvironmentNode(paired, main.nodeId)) return route
         }
         // A cached status can identify an offline queue, but only this socket can confirm a live owner.
         if (currentStatus && (route.isRemoteHub || route.expectedPoolOwner != null)) return route

@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio Messages to the wrong bot or computer, whose production files are in features/bots/ and core/rpc/.
 package si.goat.mobile
 
 import android.os.Handler

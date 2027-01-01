@@ -123,13 +123,7 @@ internal class LiveGoatBotFullService(
         val socket = route.transportEnvId?.let { runtime.attachedSockets[it] }
         val currentStatus = socket != null && route.hostStatus?.sourceSocketId == socket.socketId
         if (currentStatus) lastPoolRoute = route.takeIf { it.isRemoteHub || it.hostStatus?.poolOwner != null }
-        val listedMember = botId?.let { currentBotList(route)?.profiles?.get(it) }?.entry?.isMain == false
-        return LiveGoatBotRouting.withConfirmedOwner(route, lastPoolRoute, socket != null, currentStatus, listedMember, runtime)
-    }
-
-    /** The bots the computer named on the connection that is open now. */
-    private fun currentBotList(route: BotTargetRoute): BotMachine? = route.transportEnvId?.let { environment ->
-        runtime.frames.botRoster.machines.value[environment]?.takeIf { it.socket == runtime.attachedSockets[environment]?.socketId }
+        return LiveGoatBotRouting.withConfirmedOwner(route, botId, lastPoolRoute, socket != null, currentStatus, runtime)
     }
 
     private fun directProfile(route: BotTargetRoute): LiveBotProfile? {
@@ -186,11 +180,12 @@ internal class LiveGoatBotFullService(
         }
     }
 
-    private fun resolvedBotId(route: BotTargetRoute, profile: LiveBotProfile?): String =
+    private fun resolvedBotId(route: BotTargetRoute, profile: LiveBotProfile?): String = namedBotId(route, profile) ?: "goat"
+
+    private fun namedBotId(route: BotTargetRoute, profile: LiveBotProfile?): String? =
         profile?.entry?.id?.takeIf { it.isNotBlank() }
             ?: botId?.takeIf { it.isNotBlank() }
             ?: route.hostStatus?.poolMain?.botId?.takeIf { it.isNotBlank() }
-            ?: "goat"
 
     /** The computer takes its bot list along when it goes away, but a message written then still needs the thread. */
     private fun activeRawThreadId(route: BotTargetRoute, profile: LiveBotProfile?): String? =
@@ -199,7 +194,7 @@ internal class LiveGoatBotFullService(
     private fun currentRawThreadId(route: BotTargetRoute, profile: LiveBotProfile?): String? {
         namedRawThreadId(route, profile)?.let { return it }
         // A computer that lists its bots and no main has none. Its former main may be a member now.
-        if (botId.isNullOrBlank() && profile == null && !route.isRemoteHub && currentBotList(route)?.ready == true) return null
+        if (botId.isNullOrBlank() && profile == null && !route.isRemoteHub && LiveGoatBotRouting.currentBotList(route, runtime)?.ready == true) return null
         val ws = runtime.workspaceFlow.value
         // The thread list may name another chat of the bot first, so the one that was open wins.
         lastThread?.takeIf { profile == null && it.first == route.effectiveEnvId }?.let { return it.second }
@@ -502,14 +497,9 @@ internal class LiveGoatBotFullService(
     private suspend fun sendMessageInternal(text: String, attachments: List<GoatBotDraftAttachment>, context: GoatBotSendContext? = null): M4CResult<GoatBotFullSnapshot> {
         val route = resolveRoute()
         val profile = resolveProfile(route, refreshRemote = route.isRemoteHub && cachedRemoteProfile(route) == null)
-        val rawTid = activeRawThreadId(route, profile)
-        if (rawTid == null && profile == null && botId.isNullOrBlank() && route.hostStatus?.poolMain == null) {
-            // A former main keeps its id as a member, so the usual id of a main names nobody until the computer does.
-            return M4CResult.Failure(M4CServiceError.ValidationFailed("Bot session thread is not ready yet."))
-        }
         return LiveGoatBotSendAndProactive.sendMessage(
             text = text, attachments = attachments, route = route, profile = profile,
-            botKey = resolvedBotId(route, profile), rawTid = rawTid,
+            botKey = namedBotId(route, profile), rawTid = activeRawThreadId(route, profile),
             runtime = runtime, uploadedAttachments = uploadedAttachments,
             optimisticMessages = optimisticMessages, freshCid = ::freshCid,
             buildResult = { buildSnapshot(route, profile) },
