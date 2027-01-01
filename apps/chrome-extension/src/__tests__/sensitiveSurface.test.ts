@@ -137,6 +137,7 @@ describe("sensitive fields the probe finds", () => {
     expect(probe([{ tag: "x-host", shadow: [{ tag: "iframe", frame: [secret] }] }]).hasSecretInputs).toBe(true);
     expect(probe([{ tag: "iframe", frame: [{ tag: "x-host", shadow: [secret] }] }]).hasSecretInputs).toBe(true);
     expect(probe([{ tag: "x-host", shadow: [{ label: "City" }] }]).hasSecretInputs).toBe(false);
+    expect(probe([{ tag: "select", attrs: { autocomplete: "cc-exp-month" } }]).hasSecretInputs).toBe(true);
     // Deeper than the probe follows: it cannot say there is none.
     expect(probe([{ tag: "x-host", shadow: [nested(60)] }]).hasSecretInputs).toBe(true);
   });

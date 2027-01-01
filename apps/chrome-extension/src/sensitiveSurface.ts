@@ -117,9 +117,11 @@ export function controlScriptParams(
 ): Record<string, unknown> {
   const args = params["arguments"];
   const select = id === "select_option_by_id";
-  if ((!select && id !== "set_value_by_id") || !Number.isSafeInteger(params["executionContextId"]) ||
-      !Array.isArray(args) || args.length !== 1 || !isRecord(args[0]) || !isRecord(args[0]["value"]) ||
-      !Number.isSafeInteger(args[0]["value"]["backendNodeId"])) {
+  const input = Array.isArray(args) && args.length === 1 && isRecord(args[0]) ? args[0]["value"] : undefined;
+  const caret = id === "replace_field" && isRecord(input) && input["phase"] === "ends";
+  const took = id === "replace_field" && isRecord(input) && input["phase"] === "took";
+  if ((!select && !caret && !took && id !== "set_value_by_id") || !Number.isSafeInteger(params["executionContextId"]) ||
+      !isRecord(input) || !Number.isSafeInteger(input["backendNodeId"])) {
     return { ...params, functionDeclaration: script };
   }
   const functionDeclaration = `(function (args) {
@@ -128,7 +130,9 @@ export function controlScriptParams(
     const field = ref instanceof WeakRef ? ref.deref() : ref;
     // The catalog's read-only kept phase checks the pinned list or its unique replacement.
     const readback = ${select} && args.phase === "kept";
-    if (!readback && (!field?.isConnected || deepKind(field))) return "field_mismatch";
+    if (!readback && !${took} && (!field?.isConnected || deepKind(field))) return "field_mismatch";
+    if (${took} && deepKind(globalThis.__goat2_replace_pin__?.field)) return "gone";
+    if (${caret} && deepKind(field.getRootNode().activeElement)) return "field_mismatch";
     if (${select} && args.phase === "choose" && globalThis.__goat2_select_pin__?.el !== field) return "field_mismatch";
     return (${script})(args);
   })`;
@@ -245,7 +249,7 @@ export function buildSensitiveSurfaceProbeExpression(
     // What was not walked may hold a secret field (fail closed).
     if (unwalked && ${scopedCommand(method, params)}) return null;
     const hasSecretInputs = unwalked || roots.some((root) =>
-      Array.from(root.querySelectorAll("input,textarea,[contenteditable],[role=textbox]")).some((el) => fieldKind(el) !== null));
+      Array.from(root.querySelectorAll("input,textarea,select,[contenteditable],[role=textbox]")).some((el) => fieldKind(el) !== null));
     return { pageKind, targetKind, hasSecretInputs };
   })()`;
 }

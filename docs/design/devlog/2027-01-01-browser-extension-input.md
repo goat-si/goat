@@ -110,3 +110,19 @@ replaces the list went from `lost_channel` to a successful selection. The guarde
 leaves the read-only kept phase to the catalog's pinned replacement check. A second 13-case
 adapter probe included switches away and back to the child tab and window. Both cancel
 restoration. Private non-loopback refusals now mention only the explicit allowlist.
+
+## Current-page authorization and shared input integration
+
+Review of `19fd0af88e` raised the case where the top page changed before the modal opened.
+With a protected sign-in URL on the tab, the test received a dispatched answer. The browser now
+checks the current tab and the available dialog location against the host policy, tier A and
+person-only pages internally. The test covers sign-in, payment, a password vault and a user block,
+then the permitted answer. The page-wide sensitive-input check includes unfocused selects.
+
+In a local test snapshot with `06eaad7564ce`, the first targeted typing on a form containing
+a password failed because the new caret operation was an unscoped script. Scope only the
+catalogued caret and readback steps alongside the existing control calls. Rebuilding both
+the extension catalog and the driver passed nine suites twice. The second run required
+four ordered ten-character appends, 30 exact readbacks with `matches: true` and an uppercase
+formatter with `matches: false`. The shared-input code and extra assertions are outside the
+standalone branch. The coordinator received the assertion patch.
