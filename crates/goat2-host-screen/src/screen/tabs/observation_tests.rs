@@ -179,7 +179,7 @@ fn a_child_that_only_repeats_its_parents_name_gets_no_row_and_keeps_the_numbers(
 fn a_scrolled_page_says_where_it_is_in_one_line() {
     let at = |scroll: Value, previous: Option<&StoredTabObservation>| {
         let mut page = page(json!([{"backendNodeId": 1, "role": "button", "name": "Save"}]));
-        page["scroll"] = scroll;
+        page[["scroll", "scrolled"][usize::from(previous.is_none())]] = scroll;
         page_text(&page, previous)
     };
     let first = at(json!({"x": 0, "y": 1200.4, "maxY": 5400}), None);

@@ -29,8 +29,13 @@
     return true;
   }
   function attr(el, name) { return typeof el.getAttribute === "function" ? el.getAttribute(name) : null; }
-  function isEnabled(el) { return !(el.disabled === true || attr(el, "aria-disabled") === "true"); }
-  function isChecked(el) { return el.checked === true || attr(el, "aria-checked") === "true"; }
+  // A label stands for the control that the page hides, as in observe().
+  function used(el) {
+    var control = el.tagName === "LABEL" ? el.control : null;
+    return control && !control.checkVisibility({ visibilityProperty: true }) ? control : el;
+  }
+  function isEnabled(label) { var el = used(label); return !(Element.prototype.matches.call(el, ":disabled") || attr(el, "aria-disabled") === "true"); }
+  function isChecked(label) { var el = used(label); return el.checked === true || attr(el, "aria-checked") === "true"; }
   function isSelected(el) { return el.selected === true || attr(el, "aria-selected") === "true"; }
   function hasState(el, name) {
     if (name === "enabled") return isEnabled(el);
@@ -44,7 +49,7 @@
     if (name === "editable") return el.isContentEditable === true || ((el.tagName === "INPUT" || el.tagName === "TEXTAREA") && !el.readOnly && !el.disabled);
     return false;
   }
-  var hintRe = /(?:passw(?:or)?d|passwd|passcode|secret|token|otp|totp|2fa|mfa|verification[-_ ]?code|security[-_ ]?code|pin[-_ ]?code|cvv|cvc|csc|card[-_ ]?num|credit[-_ ]?card|ssn|social[-_ ]?security|api[-_ ]?key|private[-_ ]?key|비밀\s*번호|패스워드|암호|인증\s*번호|보안\s*문자|보안\s*코드|주민\s*(?:등록\s*)?번호|카드\s*번호|유효\s*기간|계좌\s*번호|생년\s*월일)/i;
+  var hintRe = /(?:passw(?:or)?d|passwd|secret|otp|totp|2fa|mfa|verification[-_ ]?code|pin[-_ ]?code|cvv|cvc|card[-_ ]?num|credit[-_ ]?card|ssn|social[-_ ]?security|api[-_ ]?key|access[-_ ]?token|private[-_ ]?key|비밀\s*번호|패스워드|암호|인증\s*번호|보안\s*문자|보안\s*코드|주민\s*(?:등록\s*)?번호|카드\s*번호|유효\s*기간|간편\s*비밀\s*번호|결제\s*비밀\s*번호|계좌\s*번호|생년\s*월일|passcode|passphrase|\bpass\b|token|one[-_ ]?time[-_ ]?(?:pass)?code|security[-_ ]?code|csc|보안\s*카드|패스\s*코드|비번|密码|验证码|身份证|银行卡|パスワード|暗証番号|パスコード)/i;
   var sensitiveCache = new Map();
   // The element a node renders under: its parent, or the host of the open shadow root it sits in.
   function upOf(node) {

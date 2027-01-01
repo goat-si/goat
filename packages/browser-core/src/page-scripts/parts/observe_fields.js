@@ -30,6 +30,7 @@
   var attributeOf = method(Element.prototype, "getAttribute");
   var hasAttribute = method(Element.prototype, "hasAttribute");
   var closestOf = method(Element.prototype, "closest");
+  var matches = method(Element.prototype, "matches");
   var boxOf = method(Element.prototype, "getBoundingClientRect");
   var rootNodeOf = method(Node.prototype, "getRootNode");
   // The root of an element that left the page can be an element.
@@ -40,6 +41,11 @@
   }
   function byId(root, id) {
     return id ? queryIn(root, "#" + CSS.escape(id)) : null;
+  }
+  // How far a page is scrolled, and how far it can be.
+  function scrolledTo(page) {
+    if (!page) return undefined;
+    return { x: page.scrollLeft, y: page.scrollTop, maxX: page.scrollWidth - page.clientWidth, maxY: page.scrollHeight - page.clientHeight };
   }
   // Shared scope of observe.js, joined in direct_cdp/scripts.rs.
   var SENSITIVE_AUTOCOMPLETE = /\b(?:current-password|new-password|one-time-code|cc-number|cc-csc|cc-exp|cc-exp-month|cc-exp-year|cc-name)\b/i;
@@ -116,9 +122,9 @@
     return INPUT_KINDS.indexOf(type) >= 0 ? type : "other";
   }
   function optionLabel(option) {
-    // An option can hold elements, and some of them can be dots.
+    // An option can hold elements, and some of them can be hidden, dots or in a slot. The marks say so to the host.
     for (var child = attributeOf(option, "label") ? null : firstChildOf(option); child; child = nextSiblingOf(child)) {
-      if (nodeTypeOf(child) === 1) return unmarked(visibleText(option));
+      if (nodeTypeOf(child) === 1) return visibleText(option);
     }
     return drawnWords(option.label || option.textContent || "", option).trim();
   }
@@ -197,7 +203,7 @@
 
   function computeStates(el, rect, style) {
     var states = [];
-    if (el.disabled === true || attributeOf(el, "aria-disabled") === "true") states.push("disabled");
+    if (matches(el, ":disabled") || attributeOf(el, "aria-disabled") === "true") states.push("disabled");
     if (el.checked === true || attributeOf(el, "aria-checked") === "true") states.push("checked");
     if (attributeOf(el, "aria-checked") === "mixed" || attributeOf(el, "aria-pressed") === "mixed") states.push("mixed");
     var exp = attributeOf(el, "aria-expanded");
@@ -220,7 +226,6 @@
     if (cur && cur !== "false") states.push("active");
     var rootNode = rootNodeOf(el);
     if (frame.doc.activeElement === el || (rootNode && rootNode.activeElement === el)) states.push("focused");
-    if (style && style.cursor === "pointer") states.push("pointer");
     if (rect.width === 0 && rect.height === 0) {
       states.push("offscreen");
     } else {
