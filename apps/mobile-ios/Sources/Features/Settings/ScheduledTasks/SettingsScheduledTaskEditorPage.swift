@@ -43,7 +43,7 @@ public struct SettingsScheduledTaskEditorPage: View {
         .navigationBarBackButtonHidden(model.shouldPreventLeave)
         .goatKeepsUnsavedText(model.shouldPreventLeave, isBusy: model.isSaving, asksToDiscard: Binding(
             get: { model.leaveGuardAlert == .discardChanges },
-            set: { model.leaveGuardAlert = $0 ? .discardChanges : nil }
+            set: { model.setLeaveGuard(.discardChanges, isShown: $0) }
         )) { model.confirmDiscard { performDismiss() } }
         .toolbar {
             if model.shouldPreventLeave {
@@ -67,9 +67,9 @@ public struct SettingsScheduledTaskEditorPage: View {
         }
         .alert(GoatL10n.sourceText("Saving task"), isPresented: Binding(
             get: { model.leaveGuardAlert == .saving },
-            set: { if !$0 { model.cancelLeaveGuard() } }
+            set: { model.setLeaveGuard(.saving, isShown: $0) }
         )) {
-            Button(GoatL10n.sourceText("OK"), role: .cancel) { model.cancelLeaveGuard() }
+            Button(GoatL10n.sourceText("OK"), role: .cancel) {}
         } message: {
             Text(GoatL10n.sourceText("Wait for the task to finish saving before leaving."))
         }

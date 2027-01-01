@@ -331,6 +331,10 @@ internal fun SettingsScheduledTaskEditorContent(
         }
     }
 
+    state.webhookSecretOnce?.let { secret -> WebhookSecretOnceSheet(secret, viewModel::dismissWebhookSecret) }
+
+    // One question at a time. The others come back when the person keeps editing.
+    if (discard.isAsking) return
     state.alertDialog?.let { dialog ->
         AlertDialog(
             onDismissRequest = viewModel::dismissAlert,
@@ -378,8 +382,6 @@ internal fun SettingsScheduledTaskEditorContent(
             containerColor = colors.card,
         )
     }
-
-    state.webhookSecretOnce?.let { secret -> WebhookSecretOnceSheet(secret, viewModel::dismissWebhookSecret) }
 }
 
 @Composable

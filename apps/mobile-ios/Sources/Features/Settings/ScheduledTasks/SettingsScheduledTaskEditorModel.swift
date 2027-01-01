@@ -560,8 +560,9 @@ public final class SettingsScheduledTaskEditorModel {
         leaveGuardAlert = isSaving ? .saving : .discardChanges
     }
 
-    public func cancelLeaveGuard() {
-        leaveGuardAlert = nil
+    /// An alert that closes late does not take away the one that replaced it.
+    public func setLeaveGuard(_ alert: SettingsScheduledTaskLeaveGuardAlert, isShown: Bool) {
+        if isShown { leaveGuardAlert = alert } else if leaveGuardAlert == alert { leaveGuardAlert = nil }
     }
 
     public func confirmDiscard(onDismiss: () -> Void) {

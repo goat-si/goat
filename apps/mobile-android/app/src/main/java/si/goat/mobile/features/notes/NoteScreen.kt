@@ -206,7 +206,8 @@ fun NoteDestination(
         }
     }
 
-    val discard = rememberDiscardGuard(isDirty = dirty) {
+    // Leaving cancels a write that may have reached the computer. Sent again, it would conflict with the same words.
+    val discard = rememberDiscardGuard(isDirty = dirty, isBusy = saving) {
         editorState = editorState.copy(dirty = false)
         navigator.goBack()
     }

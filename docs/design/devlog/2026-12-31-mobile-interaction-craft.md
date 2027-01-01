@@ -385,10 +385,18 @@ Stacked on `8a389ed91c`. These forms asked before they closed with a dialog of t
 - **iOS, scheduled task:** the list of conversations opens as a menu, like the two pickers beside it. It was a page of its own, so the task was off
   screen and not registered while it was open, and a link did not ask. Found in review.
 - Known limit (Android): turning the phone while the question of a note is open closes the question and drops the link. The words stay.
-- Tests, Android: 4,574 unit (22 skipped) and 557 Compose, no failures. `A8NotesRestoreTest` runs in `contactSheetPreviewDebug`, not in those two. It
-  passes, and fails at the question when the note is not registered for links.
-- Tests, iOS: 440 Swift Testing tests passed. Of 3,851 XCTest tests (13 skipped) one failed,
-  `Build26LiveVoiceWebRTCTests.testThePageTalksWebRTCWithTheSystemWebView`. Its class then passed 3 of 3 runs here and 3 of 3 on `8a389ed91c`.
-  That was before the list of conversations became a menu. After it, the app builds and the tests of tasks, routines and unsaved text pass, 67 XCTest
-  and 39 Swift Testing, except three that need the Rust library.
-- NOT RUN (Android): the tests that need the Rust library, and an emulator or device (this Mac has no NDK for that library).
+- Design audit of `8bfded8a92`, two P1 and one P2, all fixed:
+  - Android notes stay while they are saving, whatever the answer is. A link cancelled the write. When it had already reached the computer, it would
+    be sent again and conflict with the same words.
+  - iOS scheduled task: the notice about saving and the question share one value. Each one clears only its own now.
+  - Android scheduled task: one dialog at a time.
+- **iOS, every form:** when another alert takes the place of the question, the link is dropped. Found on the simulator. A save failed while the question
+  was open, and leaving the form later with Back and Discard opened the thread of the old link.
+- Observed on the iOS simulator, paired to a seeded Dev host that was paused to keep a save running: a link over the notice about saving asks, and after
+  the save fails, Back and Discard go back to Settings. A link over the open list of conversations asks. Discard opens the thread.
+- Known limit (Android): a note that is saving asks even when its words are already stored on the phone, and drops the link.
+- Tests, Android: 4,575 unit (22 skipped) and 557 Compose, no failures. `A8NotesRestoreTest` runs in `contactSheetPreviewDebug`, not in those two, and
+  passes. The new tests fail without the changes they are about.
+- Tests, iOS: 3,851 XCTest (13 skipped) and 440 Swift Testing, no failures, without the tests in `rust-list-tests.txt` and
+  `Build26NewTaskListInboxTests`, which hangs on this Mac.
+- NOT RUN: the tests that need the Rust library, and an Android emulator or device (this Mac has no NDK for that library).

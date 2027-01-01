@@ -383,11 +383,14 @@ class Beta25SettingsScreensTest {
             }
         }
         viewModel.updateDraft { it.copy(prompt = "my words") }
+        viewModel.warnWhileSaving()
         idle()
+        assertShown("Saving task")
         for (answer in listOf("Keep editing", "Discard")) {
             assertTrue(navigator.open(GoatDeepLink.Tab(WorkspaceTab.INBOX)))
             idle()
             assertShown("Discard changes?")
+            assertHidden("Saving task")
             click(answer)
             idle()
             assertHidden("Discard changes?")
