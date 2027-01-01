@@ -9,6 +9,25 @@ use serde_json::{Map, Value, json};
 /// Codes whose failure must not become a foreground retry.
 const POINTER_FAILURE_CODES: &[&str] = &["background_pointer_failed", "background_uipi_blocked"];
 
+fn failure_code(map: &Map<String, Value>) -> Option<&str> {
+    map.get("code")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            map.get("error")
+                .and_then(Value::as_object)
+                .and_then(|err| err.get("code"))
+                .and_then(Value::as_str)
+        })
+        .or_else(|| {
+            map.get("refusal")
+                .and_then(Value::as_object)
+                .and_then(|refusal| refusal.get("code"))
+                .and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|code| !code.is_empty())
+}
+
 /// What to do after a background pointer dispatch fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PointerFailureAction {
@@ -23,15 +42,26 @@ pub fn after_background_pointer_failure(_explicit_headed: bool) -> PointerFailur
 }
 
 /// Drop a driver's foreground escalation hint on a background pointer failure so nothing downstream
-/// can treat the failure as permission to raise the window.
+/// can treat the failure as permission to raise the window, and strip misleading `delivery_failed`
+/// escalations from unverifiable replies that carry no failure error code.
 pub fn strip_silent_foreground_promotion(map: &mut Map<String, Value>) {
-    let code = map.get("code").and_then(Value::as_str);
-    if !code.is_some_and(|code| POINTER_FAILURE_CODES.contains(&code)) {
+    let code = failure_code(map);
+    if code.is_some_and(|code| POINTER_FAILURE_CODES.contains(&code)) {
+        map.remove("escalation");
+        map.insert("promotion".into(), json!("refused"));
+        map.insert("headed_required".into(), Value::Bool(true));
         return;
     }
-    map.remove("escalation");
-    map.insert("promotion".into(), json!("refused"));
-    map.insert("headed_required".into(), Value::Bool(true));
+    let unverifiable = map.get("effect").and_then(Value::as_str) == Some("unverifiable");
+    let delivery_failed_escalation = map
+        .get("escalation")
+        .and_then(Value::as_object)
+        .and_then(|esc| esc.get("reason"))
+        .and_then(Value::as_str)
+        == Some("delivery_failed");
+    if unverifiable && code.is_none() && delivery_failed_escalation {
+        map.remove("escalation");
+    }
 }
 
 /// True when every ACE names only `user_sid` and at least one ACE is present.
@@ -186,6 +216,69 @@ mod tests {
         assert!(map.get("escalation").is_none());
         assert_eq!(map["promotion"], "refused");
         assert_eq!(map["headed_required"], true);
+        assert_eq!(map["code"], "background_pointer_failed");
+
+        let mut uipi = json!({
+            "effect": "refused",
+            "error": {"code": "background_uipi_blocked"},
+            "escalation": {"target": "foreground", "reason": "delivery_failed"}
+        });
+        strip_silent_foreground_promotion(uipi.as_object_mut().unwrap());
+        assert!(uipi.get("escalation").is_none());
+        assert_eq!(uipi["promotion"], "refused");
+        assert_eq!(uipi["headed_required"], true);
+        assert_eq!(uipi["error"]["code"], "background_uipi_blocked");
+    }
+
+    #[test]
+    fn unverifiable_reply_without_error_code_strips_delivery_failed_escalation() {
+        let mut reply = json!({
+            "effect": "unverifiable",
+            "route": "background",
+            "escalation": {"target": "foreground", "reason": "delivery_failed"}
+        });
+        strip_silent_foreground_promotion(reply.as_object_mut().unwrap());
+        assert!(reply.get("escalation").is_none());
+        assert!(reply.get("promotion").is_none());
+        assert!(reply.get("headed_required").is_none());
+
+        // Non-delivery_failed escalation reasons stay intact.
+        let mut unconfirmed = json!({
+            "effect": "unverifiable",
+            "escalation": {"target": "foreground", "reason": "effect_unconfirmed"}
+        });
+        strip_silent_foreground_promotion(unconfirmed.as_object_mut().unwrap());
+        assert_eq!(unconfirmed["escalation"]["reason"], "effect_unconfirmed");
+
+        // Replies carrying a real failure error code keep their escalation (unless pointer-confined).
+        for mut coded in [
+            json!({
+                "effect": "unverifiable",
+                "code": "send_failed",
+                "escalation": {"target": "foreground", "reason": "delivery_failed"}
+            }),
+            json!({
+                "effect": "unverifiable",
+                "error": {"code": "send_failed"},
+                "escalation": {"target": "foreground", "reason": "delivery_failed"}
+            }),
+            json!({
+                "effect": "unverifiable",
+                "refusal": {"code": "send_failed"},
+                "escalation": {"target": "foreground", "reason": "delivery_failed"}
+            }),
+        ] {
+            strip_silent_foreground_promotion(coded.as_object_mut().unwrap());
+            assert_eq!(coded["escalation"]["reason"], "delivery_failed");
+        }
+
+        // Refused replies without pointer-failure codes are not altered here.
+        let mut refused = json!({
+            "effect": "refused",
+            "escalation": {"target": "foreground", "reason": "delivery_failed"}
+        });
+        strip_silent_foreground_promotion(refused.as_object_mut().unwrap());
+        assert_eq!(refused["escalation"]["reason"], "delivery_failed");
     }
 
     #[test]

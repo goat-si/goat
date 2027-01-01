@@ -757,3 +757,166 @@ async fn driver_v0792_capabilities_negotiate_and_enforce_boundaries() {
     );
     task.abort();
 }
+
+#[test]
+fn post_087_additive_capabilities_negotiate_fail_closed_and_independently() {
+    let base = full_v0792_advertised_map();
+    let baseline = DriverCapabilities::negotiate("0.88.0-goat.1", &base);
+    assert!(!baseline.locked_input);
+    assert!(!baseline.drag_path);
+    assert!(!baseline.display_monitors);
+    assert!(!baseline.smart_punctuation);
+    assert!(!baseline.text_styles);
+
+    // Unadvertised or pre-0.79.2 versions always fail closed.
+    let mut all = base.clone();
+    all.insert(
+        "click".into(),
+        ["x", "y", "locked_input"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+    );
+    all.insert(
+        "drag".into(),
+        ["from_x", "from_y", "to_x", "to_y", "waypoints"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+    );
+    all.insert(
+        "list_monitors".into(),
+        ["session"].into_iter().map(str::to_owned).collect(),
+    );
+    all.insert(
+        "type_text".into(),
+        ["text", "smart_punctuation"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+    );
+    all.insert(
+        "get_window_state".into(),
+        ["pid", "window_id", "include_text_styles"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+    );
+    assert_eq!(
+        DriverCapabilities::negotiate("0.79.1-goat.9", &all),
+        DriverCapabilities::default()
+    );
+
+    let full = DriverCapabilities::negotiate("0.88.0-goat.1", &all);
+    assert!(full.locked_input);
+    assert!(full.drag_path);
+    assert!(full.display_monitors);
+    assert!(full.smart_punctuation);
+    assert!(full.text_styles);
+
+    // Half-advertised lock_input without unlock_input fails closed.
+    let mut partial_lock = base.clone();
+    partial_lock.insert(
+        "lock_input".into(),
+        ["session"].into_iter().map(str::to_owned).collect(),
+    );
+    assert!(!DriverCapabilities::negotiate("0.88.0-goat.1", &partial_lock).locked_input);
+    partial_lock.insert(
+        "unlock_input".into(),
+        ["session"].into_iter().map(str::to_owned).collect(),
+    );
+    assert!(DriverCapabilities::negotiate("0.88.0-goat.1", &partial_lock).locked_input);
+
+    // Dedicated drag_path / text_styles / get_desktop_state.monitors also negotiate cleanly.
+    let mut alt = base;
+    alt.insert(
+        "drag_path".into(),
+        ["path"].into_iter().map(str::to_owned).collect(),
+    );
+    alt.insert(
+        "get_desktop_state".into(),
+        ["include_monitors"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+    );
+    alt.insert(
+        "get_text_styles".into(),
+        ["pid", "window_id"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+    );
+    let alt_caps = DriverCapabilities::negotiate("0.88.0-goat.1", &alt);
+    assert!(!alt_caps.locked_input);
+    assert!(alt_caps.drag_path);
+    assert!(alt_caps.display_monitors);
+    assert!(!alt_caps.smart_punctuation);
+    assert!(alt_caps.text_styles);
+}
+
+#[tokio::test]
+async fn live_probe_negotiates_dynamic_tool_set_and_post_087_capabilities() {
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let task = tokio::spawn(async move {
+        let (read_half, mut write_half) = tokio::io::split(server_io);
+        let mut lines = tokio::io::BufReader::new(read_half).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(msg) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+            if method.starts_with("notifications/") {
+                continue;
+            }
+            let req_id = msg.get("id").cloned().unwrap_or(Value::Null);
+            let result = match method {
+                "initialize" => json!({
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "cua-driver", "version": "0.88.0-goat.1"}
+                }),
+                "tools/list" => json!({
+                    "tools": [
+                        {"name": "right_click", "inputSchema": {"type": "object", "properties": {"x": {"type": "number"}}}},
+                        {"name": "move_cursor", "inputSchema": {"type": "object", "properties": {"x": {"type": "number"}}}},
+                        {"name": "set_agent_cursor_enabled", "inputSchema": {"type": "object", "properties": {"enabled": {"type": "boolean"}}}},
+                        {"name": "set_agent_cursor_badge", "inputSchema": {"type": "object", "properties": {"show_session_label": {"type": "boolean"}}}},
+                        {"name": "drag", "inputSchema": {"type": "object", "properties": {"waypoints": {"type": "array"}}}},
+                        {"name": "type_text", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}, "smart_punctuation": {"type": "boolean"}}}}
+                    ]
+                }),
+                _ => json!({}),
+            };
+            let resp = json!({"jsonrpc": "2.0", "id": req_id, "result": result});
+            let mut out = serde_json::to_string(&resp).unwrap();
+            out.push('\n');
+            if write_half.write_all(out.as_bytes()).await.is_err() {
+                break;
+            }
+            let _ = write_half.flush().await;
+        }
+    });
+
+    let client = ().serve(client_io).await.expect("connect test MCP");
+    let driver = CuaDriver::from_test_mcp_service(
+        client,
+        "0.88.0-goat.1".into(),
+        capability_manifest(&[], None),
+    );
+    // Before probing, 0.88.0-goat.1 falls back to Merged; probing tools/list negotiates Split.
+    assert_eq!(driver.tool_set(), super::manifest::ToolSet::Merged);
+    assert_eq!(
+        driver.probe_tool_set().await,
+        super::manifest::ToolSet::Split
+    );
+    assert_eq!(driver.tool_set(), super::manifest::ToolSet::Split);
+
+    let caps = driver.probe_capabilities().await;
+    assert!(caps.drag_path);
+    assert!(caps.smart_punctuation);
+    assert!(!caps.locked_input);
+    assert!(!caps.display_monitors);
+    assert!(!caps.text_styles);
+    task.abort();
+}

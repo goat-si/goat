@@ -5,7 +5,9 @@
 //! child window inside the frame, and Windows attests that process's Application User Model ID.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -186,6 +188,23 @@ pub fn remember_frame_window(window: &str, app_id: &str) {
     windows.insert(key, app_id.to_owned());
 }
 
+/// Removes a frame window's grant immediately (for example, when restoring a minimized frame
+/// reveals a different app or an unverified identity).
+pub fn revoke_frame_window(pid: u32, window_id: u64) {
+    FRAME_WINDOWS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&(pid, window_id));
+}
+
+#[cfg(test)]
+pub(crate) fn insert_frame_window_for_test(pid: u32, window_id: u64, app_id: &str) {
+    FRAME_WINDOWS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert((pid, window_id), app_id.to_owned());
+}
+
 /// The admission key of a frame window that was bound, for another driver that shows the same window.
 pub fn bound_frame_window_key(pid: u32, window_id: u64) -> Option<String> {
     FRAME_WINDOWS
@@ -260,6 +279,21 @@ pub fn windows_of_call(args: &Value) -> Vec<(Option<u64>, u64)> {
     windows
 }
 
+/// Maximum time to wait for `ApplicationFrameHost` to reattach its child `CoreWindow`
+/// after `bring_to_front` restores a minimized packaged window.
+pub const CORE_WINDOW_REATTACH_TIMEOUT: Duration = Duration::from_millis(500);
+
+const CORE_WINDOW_REATTACH_POLL: Duration = Duration::from_millis(25);
+
+/// A minimized bound frame window permitted to run `bring_to_front` that must be re-verified
+/// once Windows reattaches its child `CoreWindow`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoringFrameWindow {
+    pub pid: u32,
+    pub window_id: u64,
+    pub approved: String,
+}
+
 /// Whether a call may reach a window: `approved` is what it was bound as, if it was a frame window,
 /// and `now` is [resolve_hosted_window]'s answer. A frame window nobody bound is never reached.
 pub fn frame_call_allowed(approved: Option<&str>, now: Option<&WindowsRowIdentity>) -> bool {
@@ -269,16 +303,51 @@ pub fn frame_call_allowed(approved: Option<&str>, now: Option<&WindowsRowIdentit
     }
 }
 
+/// Like [frame_call_allowed], additionally permitting `bring_to_front` on a bound minimized frame
+/// window whose child `CoreWindow` detached while iconic (`HostedWindow { app: None, .. }`) and
+/// whose grant still holds. Non-`bring_to_front` tools and non-minimized `app: None` frames remain
+/// strictly fail-closed.
+pub fn frame_call_allowed_for_tool(
+    tool: &str,
+    approved: Option<&str>,
+    now: Option<&WindowsRowIdentity>,
+    is_minimized: bool,
+) -> bool {
+    if frame_call_allowed(approved, now) {
+        return true;
+    }
+    tool == "bring_to_front"
+        && is_minimized
+        && matches!(
+            (approved, now),
+            (
+                Some(app),
+                Some(WindowsRowIdentity::HostedWindow { app: None, window })
+            ) if parse_window_grant_key(app).is_none_or(|_| app == window)
+                && frame_grant_holds(app, now)
+        )
+}
+
 /// [frame_call_allowed] for every window of a driver call ([windows_of_call]). The one check all driver
 /// calls pass, so no caller can reach an app that took over a bound frame window.
 pub fn windows_stay_bound(windows: &[(Option<u64>, u64)]) -> bool {
+    check_windows_for_tool("", windows).is_ok()
+}
+
+/// Pre-dispatch frame binding check for `tool`. Returns any minimized bound frame windows allowed
+/// solely for `bring_to_front` restoration so the caller re-verifies them after restore succeeds.
+pub fn check_windows_for_tool(
+    tool: &str,
+    windows: &[(Option<u64>, u64)],
+) -> Result<Vec<RestoringFrameWindow>, ()> {
     if !cfg!(windows) {
-        return true;
+        return Ok(Vec::new());
     }
-    windows.iter().all(|&(pid, window_id)| {
+    let mut restoring = Vec::new();
+    for &(pid, window_id) in windows {
         let owner = super::windows_identity::live_window_owner(window_id);
         let Some(pid) = owner.or_else(|| pid.and_then(|pid| u32::try_from(pid).ok())) else {
-            return true;
+            continue;
         };
         let approved = FRAME_WINDOWS
             .lock()
@@ -286,8 +355,110 @@ pub fn windows_stay_bound(windows: &[(Option<u64>, u64)]) -> bool {
             .get(&(pid, window_id))
             .cloned();
         let now = resolve_hosted_window(u64::from(pid), window_id);
-        frame_call_allowed(approved.as_deref(), now.as_ref())
-    })
+        let is_minimized = tool == "bring_to_front" && live::is_window_minimized(window_id);
+        if !frame_call_allowed_for_tool(tool, approved.as_deref(), now.as_ref(), is_minimized) {
+            return Err(());
+        }
+        if tool == "bring_to_front"
+            && !frame_call_allowed(approved.as_deref(), now.as_ref())
+            && let Some(approved) = approved
+        {
+            restoring.push(RestoringFrameWindow {
+                pid,
+                window_id,
+                approved,
+            });
+        }
+    }
+    Ok(restoring)
+}
+
+/// Polls `probe` up to `max_attempts` times waiting for a restored frame window's child
+/// `CoreWindow` to reattach and satisfy [binding_holds]. Invokes `revoke` immediately if a
+/// different app occupies the frame or identity cannot be verified within the attempt budget.
+pub async fn verify_restored_frame_with<F, W, Fut, R>(
+    approved: &str,
+    max_attempts: usize,
+    mut probe: F,
+    mut wait_next: W,
+    mut revoke: R,
+) -> bool
+where
+    F: FnMut() -> Option<WindowsRowIdentity>,
+    W: FnMut() -> Fut,
+    Fut: Future<Output = ()>,
+    R: FnMut(),
+{
+    let attempts = max_attempts.max(1);
+    for attempt in 0..attempts {
+        let live = probe();
+        if binding_holds(approved, live.as_ref()) {
+            return true;
+        }
+        if !frame_grant_holds(approved, live.as_ref()) {
+            revoke();
+            return false;
+        }
+        if attempt + 1 < attempts {
+            wait_next().await;
+        }
+    }
+    revoke();
+    false
+}
+
+/// Re-verifies restored minimized frame windows after `bring_to_front` succeeds, revoking any
+/// frame whose child `CoreWindow` fails to reattach as the approved app before the deadline.
+pub async fn verify_restored_frame_windows(
+    restoring: &[RestoringFrameWindow],
+    deadline: tokio::time::Instant,
+) -> bool {
+    let reattach_deadline = (tokio::time::Instant::now() + CORE_WINDOW_REATTACH_TIMEOUT).min(deadline);
+    for frame in restoring {
+        let verified = verify_one_live_restored_frame(frame, reattach_deadline).await;
+        if !verified {
+            return false;
+        }
+    }
+    true
+}
+
+/// Like [verify_restored_frame_windows], returning `None` if `abort_rx` fires while waiting.
+pub async fn verify_restored_frame_windows_cancellable(
+    restoring: &[RestoringFrameWindow],
+    deadline: tokio::time::Instant,
+    abort_rx: &mut tokio::sync::watch::Receiver<bool>,
+) -> Option<bool> {
+    if *abort_rx.borrow() {
+        return None;
+    }
+    tokio::select! {
+        biased;
+        _ = abort_rx.wait_for(|stopped| *stopped) => None,
+        ok = verify_restored_frame_windows(restoring, deadline) => Some(ok),
+    }
+}
+
+async fn verify_one_live_restored_frame(
+    frame: &RestoringFrameWindow,
+    reattach_deadline: tokio::time::Instant,
+) -> bool {
+    loop {
+        let live = resolve_hosted_window(u64::from(frame.pid), frame.window_id);
+        if binding_holds(&frame.approved, live.as_ref()) {
+            return true;
+        }
+        if !frame_grant_holds(&frame.approved, live.as_ref()) {
+            revoke_frame_window(frame.pid, frame.window_id);
+            return false;
+        }
+        let remaining = reattach_deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            revoke_frame_window(frame.pid, frame.window_id);
+            return false;
+        }
+        tokio::time::sleep(remaining.min(CORE_WINDOW_REATTACH_POLL)).await;
+    }
 }
 
 /// Whether `window_id` shows the packaged app `wanted`, in a frame or as the app's own window.
@@ -312,6 +483,10 @@ mod live {
     pub(super) fn app_user_model_id(_pid: u32) -> Option<String> {
         None
     }
+
+    pub(super) fn is_window_minimized(_window_id: u64) -> bool {
+        false
+    }
 }
 
 #[cfg(windows)]
@@ -319,9 +494,19 @@ mod live {
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HWND, LPARAM};
     use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetWindowThreadProcessId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumChildWindows, GetWindowThreadProcessId, IsIconic,
+    };
 
     use super::{HostedProcess, probe_windows_process};
+
+    pub(super) fn is_window_minimized(window_id: u64) -> bool {
+        let Some(window) = isize::try_from(window_id).ok().filter(|id| *id != 0) else {
+            return false;
+        };
+        // SAFETY: `IsIconic` accepts any HWND and returns 0 for invalid or non-minimized handles.
+        unsafe { IsIconic(window as HWND) != 0 }
+    }
 
     unsafe extern "system" fn add_owner(window: HWND, pids: LPARAM) -> i32 {
         // SAFETY: "pids" is the list [hosted_processes] passes, and it outlives the enumeration.

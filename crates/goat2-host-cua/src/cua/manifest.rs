@@ -44,23 +44,69 @@ pub enum ToolSet {
     Merged,
 }
 
-/// Upstream 0.87.0 replaced split tools with [ToolSet::Merged]. GOAT's 0.87.0-goat.* retains both,
-/// including macOS `window_basis`, `zoom` and cursor theme/motion.
+/// Upstream 0.87.0 replaced split tools with [ToolSet::Merged]. Live drivers advertise their own
+/// tool list; before startup, the pinned driver's tool set comes from its vendored contract.
 const MERGED_TOOLS_MIN_DRIVER_VERSION: &str = "0.87.0-0";
 
+/// Wire split tools present on split and dual-surface drivers, absent on upstream merged-only 0.87+.
+const SPLIT_TOOL_MARKERS: &[&str] = &[
+    "move_cursor",
+    "set_agent_cursor_enabled",
+    "set_agent_cursor_badge",
+];
+
+/// Merged-only tools introduced when upstream 0.87.0 folded split tools together.
+const MERGED_TOOL_MARKERS: &[&str] = &["hover", "set_agent_cursor"];
+
+fn version_default_tool_set(version: &str) -> ToolSet {
+    if super::desktop::input_plan::driver_version_at_least(
+        version,
+        MERGED_TOOLS_MIN_DRIVER_VERSION,
+    ) {
+        ToolSet::Merged
+    } else {
+        ToolSet::Split
+    }
+}
+
 impl ToolSet {
-    pub fn of_version(version: &str) -> Self {
-        if version.trim().starts_with("0.87.0-goat.") {
-            return Self::Split;
+    /// Negotiates the wire tool set from advertised `tools/list` names, preserving [Self::Split]
+    /// whenever a driver advertises the split wire tools regardless of version. Falls back to
+    /// [Self::of_version] when the listing contains neither split nor merged-only markers.
+    pub fn from_advertised_tools<'a>(
+        version: &str,
+        advertised_tools: impl IntoIterator<Item = &'a str>,
+    ) -> Self {
+        let mut seen_split = [false; 3];
+        let mut has_merged_only = false;
+        for tool in advertised_tools {
+            for (idx, marker) in SPLIT_TOOL_MARKERS.iter().enumerate() {
+                if tool == *marker {
+                    seen_split[idx] = true;
+                }
+            }
+            if MERGED_TOOL_MARKERS.contains(&tool) {
+                has_merged_only = true;
+            }
         }
-        if super::desktop::input_plan::driver_version_at_least(
-            version,
-            MERGED_TOOLS_MIN_DRIVER_VERSION,
-        ) {
+        if seen_split.into_iter().all(|seen| seen) {
+            Self::Split
+        } else if has_merged_only {
             Self::Merged
         } else {
-            Self::Split
+            Self::of_version(version)
         }
+    }
+
+    pub fn of_version(version: &str) -> Self {
+        if version.trim() == super::pin::DRIVER_VERSION {
+            let contract = cua_driver_contract::manifest();
+            return Self::from_advertised_tools(
+                version,
+                contract.tools.iter().map(|tool| tool.name.as_str()),
+            );
+        }
+        version_default_tool_set(version)
     }
 
     /// The tools of the manifest a driver starts with.

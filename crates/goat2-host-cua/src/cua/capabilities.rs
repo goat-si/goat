@@ -69,6 +69,27 @@ pub struct DriverCapabilities {
     pub shm_frame_ring_8mib: bool,
     /// get_window_state takes `diff_from_snapshot_id` and answers with a tree difference (driver/tree_diff.rs).
     pub ax_dsl_diff: bool,
+    /// Driver advertises locked input support (`locked_input`/`lock_input`/`input_lock` parameter
+    /// or dedicated `lock_input`+`unlock_input` / `set_input_lock` tools).
+    #[serde(default)]
+    pub locked_input: bool,
+    /// Driver advertises multi-point drag path support (`drag_path` tool or `path`/`waypoints`/`points`
+    /// parameter on `drag`).
+    #[serde(default)]
+    pub drag_path: bool,
+    /// Driver advertises display monitor enumeration (`list_monitors`/`list_displays`/`get_monitors`/
+    /// `display_monitors` tool, `monitors`/`include_monitors` on `get_desktop_state`, or
+    /// `monitor_id`/`display_id` on `list_windows`).
+    #[serde(default)]
+    pub display_monitors: bool,
+    /// Driver advertises smart-punctuation control on text input (`smart_punctuation` or
+    /// `disable_smart_punctuation` on `type_text` or `set_value`).
+    #[serde(default)]
+    pub smart_punctuation: bool,
+    /// Driver advertises rich text style inspection (`get_text_styles`/`read_text_styles`/`text_styles`
+    /// tool, or `text_styles`/`include_text_styles` on `get_window_state` or `read_structured_text`).
+    #[serde(default)]
+    pub text_styles: bool,
     /// Exact optional calibration flag name advertised in `scroll`'s `inputSchema.properties`,
     /// ensuring the host never injects an unadvertised key into `deny_unknown_fields` schemas.
     #[serde(skip)]
@@ -126,6 +147,63 @@ impl DriverCapabilities {
         let ax_dsl_diff = advertised_tools
             .get("get_window_state")
             .is_some_and(|props| props.contains("diff_from_snapshot_id"));
+        let locked_input = (advertised_tools.contains_key("lock_input")
+            && advertised_tools.contains_key("unlock_input"))
+            || advertised_tools.contains_key("set_input_lock")
+            || [
+                "click",
+                "drag",
+                "scroll",
+                "type_text",
+                "press_key",
+                "run_steps",
+                "start_session",
+            ]
+            .iter()
+            .any(|tool| {
+                advertised_tools.get(*tool).is_some_and(|props| {
+                    props.contains("locked_input")
+                        || props.contains("lock_input")
+                        || props.contains("input_lock")
+                })
+            });
+        let drag_path = advertised_tools
+            .get("drag_path")
+            .is_some_and(|props| {
+                props.contains("path") || props.contains("waypoints") || props.contains("points")
+            })
+            || advertised_tools.get("drag").is_some_and(|props| {
+                props.contains("path") || props.contains("waypoints") || props.contains("points")
+            });
+        let display_monitors = [
+            "list_monitors",
+            "list_displays",
+            "get_monitors",
+            "display_monitors",
+        ]
+        .iter()
+        .any(|tool| advertised_tools.contains_key(*tool))
+            || advertised_tools
+                .get("get_desktop_state")
+                .is_some_and(|props| props.contains("monitors") || props.contains("include_monitors"))
+            || advertised_tools
+                .get("list_windows")
+                .is_some_and(|props| props.contains("monitor_id") || props.contains("display_id"));
+        let smart_punctuation = ["type_text", "set_value"].iter().any(|tool| {
+            advertised_tools.get(*tool).is_some_and(|props| {
+                props.contains("smart_punctuation") || props.contains("disable_smart_punctuation")
+            })
+        });
+        let text_styles = ["get_text_styles", "read_text_styles", "text_styles"]
+            .iter()
+            .any(|tool| advertised_tools.contains_key(*tool))
+            || ["get_window_state", "read_structured_text"]
+                .iter()
+                .any(|tool| {
+                    advertised_tools.get(*tool).is_some_and(|props| {
+                        props.contains("text_styles") || props.contains("include_text_styles")
+                    })
+                });
         Self {
             rich_paste,
             notifications_read,
@@ -140,6 +218,11 @@ impl DriverCapabilities {
             two_lane_daemon: false,
             shm_frame_ring_8mib: false,
             ax_dsl_diff,
+            locked_input,
+            drag_path,
+            display_monitors,
+            smart_punctuation,
+            text_styles,
         }
     }
 }
