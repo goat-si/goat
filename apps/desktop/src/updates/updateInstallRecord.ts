@@ -7,6 +7,7 @@ import { lstat, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { DesktopUpdateReleaseNote } from "./releaseNotes.ts";
 import type { AppliedDesktopUpdateInfo, ConfirmUpdateWorkspaceResult } from "./updateMachine.ts";
+import { UpdateDiagnostic } from "./UpdateDiagnostic.ts";
 import { SWAP_LOCK_FILENAME, withSwapLockMutex } from "./swapBootGuard.ts";
 import { isWindowsHelperLockHeld, WINDOWS_HELPER_LOCK_FILENAME } from "./windowsUpdateInstaller.ts";
 import { BLOCKED_UPDATE_VERSION_FILENAME } from "./updaterRollbackAndCancel.ts";
@@ -100,11 +101,11 @@ export function makeUpdateInstallRecord(directory: string, appVersion: string): 
       throw error;
     });
     if (locked || (process.platform === "win32" && await isWindowsHelperLockHeld(join(directory, WINDOWS_HELPER_LOCK_FILENAME)))) {
-      throw new Error("an installer owns the update record");
+      throw new UpdateDiagnostic("updateDiagnostic40");
     }
     const pending = await read();
     if (pending?.stayClosed && pending.targetVersion === appVersion) {
-      throw new Error("the installed update is awaiting workspace confirmation");
+      throw new UpdateDiagnostic("updateDiagnostic40");
     }
     await work();
   });

@@ -20,10 +20,10 @@ async function readBlockedUpdateVersion(updatesDir: string): Promise<string | nu
     throw error;
   });
   if (!info) return null;
-  if (!info.isFile()) throw new Error("invalid blocked version marker");
+  if (!info.isFile()) throw new UpdateDiagnostic("updateDiagnostic51");
   const raw = JSON.parse(await readFile(path, "utf8")) as { version?: unknown };
   if (typeof raw?.version !== "string" || raw.version.trim() !== raw.version || !parseSemver(raw.version)) {
-    throw new Error("invalid blocked version");
+    throw new UpdateDiagnostic("updateDiagnostic51");
   }
   return raw.version;
 }
