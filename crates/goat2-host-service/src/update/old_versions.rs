@@ -142,3 +142,7 @@ fn delete(path: &Path) -> ControlFlow<(), bool> {
 pub(super) fn is_left_over(name: &str) -> bool {
     name.starts_with(SET_ASIDE) || name.starts_with(DELETING)
 }
+
+#[cfg(test)]
+#[path = "old_versions_tests.rs"]
+mod tests;
