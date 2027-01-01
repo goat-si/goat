@@ -206,6 +206,15 @@ impl DeclarativeRuntime {
                 (Some(filled.into_bytes()), Some("text/html"))
             }
         };
+        if access == Access::Agent {
+            let surface = format!("connector:{}", connector.definition.id);
+            goat2_host_secrets::scan_outbound_egress(&surface, &tool.name, url.as_str().as_bytes())
+                .map_err(|hold| hold.confirmation_prompt)?;
+            if let Some(bytes) = body.as_deref() {
+                goat2_host_secrets::scan_outbound_egress(&surface, &tool.name, bytes)
+                    .map_err(|hold| hold.confirmation_prompt)?;
+            }
+        }
         let headers = build_headers(connector, credentials, body.as_deref(), content_type)?;
         let outgoing = self
             .network

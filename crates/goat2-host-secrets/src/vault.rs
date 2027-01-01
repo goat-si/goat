@@ -263,6 +263,7 @@ pub struct ManagedSecretsVault {
     core: VaultCore,
     dir_lock: Arc<Mutex<()>>,
     clock: Clock,
+    live_fingerprints: Mutex<HashMap<String, goat2_secret_redaction::LiveSecretGroup>>,
 }
 
 impl std::fmt::Debug for ManagedSecretsVault {
@@ -317,6 +318,7 @@ impl ManagedSecretsVault {
             core,
             dir_lock,
             clock,
+            live_fingerprints: Mutex::new(HashMap::new()),
         })
     }
 
@@ -390,7 +392,18 @@ impl ManagedSecretsVault {
                     value: SecretPlaintext::new(value.trim()),
                 }
             };
-            return Ok((!named.value.as_str().is_empty()).then_some(named));
+            if !named.value.as_str().is_empty() {
+                if let Some(group) = crate::outbound_egress_guard::register_vault_secret_fingerprint(
+                    named.value.as_str(),
+                ) {
+                    self.live_fingerprints
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .insert(named.id.clone(), group);
+                }
+                return Ok(Some(named));
+            }
+            return Ok(None);
         }
         Ok(None)
     }
@@ -532,7 +545,14 @@ impl ManagedSecretsVault {
     /// Gives no value until [Self::unlock]. The MCP sign-ins, which share the key, go on. Only for a Vault with a
     /// passphrase: nothing could unlock another one before the next start.
     pub fn lock(&self) -> Result<(), VaultError> {
-        self.core.lock()
+        let res = self.core.lock();
+        if res.is_ok() {
+            self.live_fingerprints
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clear();
+        }
+        res
     }
 
     /// A wrong passphrase leaves it as it is, and the next one has to wait.
@@ -756,6 +776,10 @@ impl ManagedSecretsVault {
         index.entries.remove(pos);
         self.write_index(&index)?;
         self.core.count_removal(&held);
+        self.live_fingerprints
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&id);
         self.record_change(VaultAuditAction::Deleted, &id);
         Ok(id)
     }

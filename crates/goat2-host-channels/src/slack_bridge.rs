@@ -97,6 +97,17 @@ pub async fn post(
     lease_seq: u64,
     entry: &goat2_contracts::SlackOutboxEntry,
 ) -> SlackDeliveryResult {
+    if let Err(hold) = crate::unified_runtime::check_channel_egress(
+        "slack",
+        connection_id,
+        &entry.outbox_id,
+        &entry.text,
+    ) {
+        return SlackDeliveryResult::PermanentError {
+            code: hold.code.to_owned(),
+            message: hold.confirmation_prompt,
+        };
+    }
     let address = &entry.reply_address;
     let bot_name = agent.bot_name_for_key(&entry.idempotency_key);
     let params = |text: String, username: Option<&str>| {

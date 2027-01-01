@@ -90,6 +90,7 @@ use runtime_bridge::handle_bridge_frame;
 use runtime_bridge::{resolve_managed_slack_cid, resolve_runtime_creds, spawn_bridge_ws_worker};
 #[path = "unified_flusher.rs"]
 mod flusher;
+pub(crate) use flusher::check_channel_egress;
 use flusher::{FlushCadence, run_periodic_flusher};
 #[path = "unified_runtime_managed_slack.rs"]
 mod runtime_managed_slack;
@@ -246,6 +247,9 @@ pub trait UnifiedChannelInboundSink: Send + Sync {
     fn subscribe_thread_updates(&self) -> Option<mpsc::UnboundedReceiver<ThreadId>> {
         None
     }
+    /// Called when the outbound egress hold gate blocks a channel message containing a live Vault
+    /// secret or high-confidence credential pattern before network transmission.
+    fn on_egress_secret_held(&self, _hold: &goat2_host_secrets::OutboundEgressHold) {}
     /// A thread's replies after `after_seq` and the last seq read. Derived from
     /// [Self::read_thread_reply_items], which an implementor overrides.
     async fn read_thread_replies(

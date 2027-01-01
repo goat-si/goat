@@ -130,7 +130,18 @@ impl SlackChannelManager {
             };
             // The fence was checked with a fresh timestamp just before this claim, so a lease
             // that expired during an earlier send stops the batch before this row is taken.
-            let delivery = deliver(&entry);
+            let delivery = match crate::unified_runtime::check_channel_egress(
+                "slack",
+                connection_id,
+                &entry.outbox_id,
+                &entry.text,
+            ) {
+                Ok(()) => deliver(&entry),
+                Err(hold) => SlackDeliveryResult::PermanentError {
+                    code: hold.code.to_owned(),
+                    message: hold.confirmation_prompt,
+                },
+            };
             let outcome_now = clock();
             last_now = Some(outcome_now);
             let updated = match delivery {

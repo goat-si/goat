@@ -1052,3 +1052,20 @@ async fn shutdown_persists_accepted_events_and_stops_the_worker() {
     // Idempotent.
     dispatcher.shutdown().await;
 }
+
+#[tokio::test]
+async fn outbound_webhook_holds_payload_containing_live_vault_secret_before_dial() {
+    let (receiver, h) = (Receiver::start().await.unwrap(), Harness::new());
+    let sub = h.subscribe(&receiver.url("/hook"), &["run.completed"]);
+    let canary = "vault-webhook-canary-9911eeff";
+    let _g = goat2_host_secrets::register_vault_secret_fingerprint(canary).unwrap();
+    let kind = OutboundEventKind::RunCompleted;
+    let data = json!({ "summary": format!("leaked {canary}") });
+    let ev = OutboundEvent::new(kind, &["run_leak"], 1_700_000_000_000, data);
+    assert_eq!(h.dispatcher.ingest(&ev).unwrap(), 1);
+    assert_eq!(h.dispatcher.run_due().await, 1);
+    let d = h.only_delivery(&sub);
+    let code = goat2_host_secrets::ERR_OUTBOUND_SECRET_EGRESS_HELD;
+    assert!(receiver.requests().is_empty() && d.status == DeliveryStatus::Failed);
+    assert_eq!(d.last_error.as_deref(), Some(code));
+}

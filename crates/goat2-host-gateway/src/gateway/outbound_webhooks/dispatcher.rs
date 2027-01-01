@@ -738,6 +738,13 @@ impl OutboundWebhookDispatcher {
         delivery: &DeliveryRecord,
         attempt: u32,
     ) -> SendResult {
+        if let Err(hold) = goat2_host_secrets::scan_outbound_egress(
+            "outbound_webhook",
+            &delivery.id,
+            &delivery.body,
+        ) {
+            return SendResult::fail(hold.code, false);
+        }
         let mut url = match self.guard.validate_url(&secrets.url) {
             Ok(url) => url,
             Err(error) => return SendResult::guard(error),

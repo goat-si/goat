@@ -38,6 +38,7 @@ mod migration;
 pub mod one_password;
 /// Opaque `[otp-handle:<id>]` tokens with snapshot-pinned approval and origin binding.
 pub mod otp_handle;
+pub mod outbound_egress_guard;
 mod outbound_upload_archive;
 mod outbound_upload_binary;
 mod outbound_upload_compressed;
@@ -106,6 +107,10 @@ pub use mcp_oauth_sealed::{
 pub use one_password::{OnePasswordReader, UNNAMED_PROVIDER};
 pub use otp_handle::{
     OtpApprovalReceipt, OtpHandle, OtpHandleError, OtpHandleStore, OtpSnapshotPin, OtpUseError,
+};
+pub use outbound_egress_guard::{
+    ERR_OUTBOUND_SECRET_EGRESS_HELD, EgressSecretKind, OutboundEgressHold, has_outbound_secret,
+    recent_egress_holds, register_vault_secret_fingerprint, scan_outbound_egress,
 };
 pub use outbound_upload_guard::{
     ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED, OutboundUploadFindingKind, OutboundUploadLocation,

@@ -770,6 +770,30 @@ impl TelegramChannelManager {
                 reply_to_message_id: entry.reply_to_message_id,
                 reply_markup: None,
             };
+            if let Err(hold) = crate::unified_runtime::check_channel_egress(
+                "telegram",
+                connection_id,
+                &entry.outbox_id,
+                &entry.text,
+            )
+            .and_then(|()| {
+                crate::unified_runtime::check_channel_egress(
+                    "telegram",
+                    connection_id,
+                    &entry.outbox_id,
+                    &send_req.text,
+                )
+            }) {
+                self.store.mark_outbox_permanent_failure(
+                    &entry.outbox_id,
+                    lease_seq,
+                    &hold.confirmation_prompt,
+                    &[&token],
+                    clock(),
+                )?;
+                report.dead_lettered += 1;
+                continue;
+            }
             let outcome = self.api.send_message(&token, &send_req).await;
             let outcome_now = clock();
             match outcome {

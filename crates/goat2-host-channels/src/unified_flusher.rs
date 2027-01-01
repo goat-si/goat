@@ -4,7 +4,22 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use goat2_host_secrets::{OutboundEgressHold, scan_outbound_egress};
 use tokio::sync::{Notify, watch};
+
+/// Scans an outbound channel message before network transmission against active live Vault
+/// secret fingerprints and high-confidence secret patterns. On match, holds transmission, logs a
+/// redacted audit event, and returns an [`OutboundEgressHold`] carrying an explicit human-review
+/// confirmation prompt.
+pub(crate) fn check_channel_egress(
+    platform: &str,
+    connection_id: &str,
+    outbox_id: &str,
+    payload: &str,
+) -> Result<(), OutboundEgressHold> {
+    let target = format!("{connection_id}/{outbox_id}");
+    scan_outbound_egress(platform, &target, payload.as_bytes())
+}
 
 /// Longest time between two looks at an outbox nobody woke the worker for.
 const FLUSH_DELAY_MAX: Duration = Duration::from_secs(30);
@@ -178,5 +193,20 @@ mod tests {
         );
         let _ = shutdown_tx.send(true);
         let _ = task.await;
+    }
+
+    #[test]
+    fn channel_egress_hold_gate_blocks_live_vault_and_pattern_secrets_across_platforms() {
+        let canary = "vault-chan-canary-7788aabb";
+        let _guard = goat2_host_secrets::register_vault_secret_fingerprint(canary).unwrap();
+        let gh = format!("ghp_{}", "Z9y8X7w6V5".repeat(4));
+        for platform in ["slack", "discord", "telegram"] {
+            for (payload, s) in [(format!("k={canary}"), canary), (gh.clone(), gh.as_str())] {
+                let e = check_channel_egress(platform, "c1", "o1", &payload).unwrap_err();
+                assert_eq!(e.code, goat2_host_secrets::ERR_OUTBOUND_SECRET_EGRESS_HELD);
+                assert!(e.confirmation_prompt.contains("confirm in GOAT"));
+                assert!(!e.confirmation_prompt.contains(s) && !e.redacted_excerpt.contains(s));
+            }
+        }
     }
 }

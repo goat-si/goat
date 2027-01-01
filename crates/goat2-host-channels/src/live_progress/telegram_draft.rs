@@ -132,6 +132,11 @@ impl Drafts {
         if html.trim().is_empty() || html == draft.shown {
             return Some(Duration::ZERO);
         }
+        if goat2_host_secrets::has_outbound_secret(text.as_bytes())
+            || goat2_host_secrets::has_outbound_secret(html.as_bytes())
+        {
+            return None;
+        }
         if !self.sink.live_output_allowed(&self.thread) {
             return None;
         }

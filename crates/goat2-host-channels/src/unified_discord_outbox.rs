@@ -16,7 +16,8 @@ use super::unified_discord_interactions::{
 };
 use super::unified_outbox::{BridgeOutcome, classify_bridge_result, retry_backoff_ms};
 use super::{
-    OUTBOX_BATCH_LIMIT, RuntimeDeps, UnifiedChannelInboundSink, ensure_discord_lease, now_ms,
+    OUTBOX_BATCH_LIMIT, RuntimeDeps, UnifiedChannelInboundSink, check_channel_egress,
+    ensure_discord_lease, now_ms,
 };
 
 /// Claims the next due answer. When it belongs to an interaction, that interaction's reply is held first, so progress is
@@ -81,6 +82,27 @@ pub(super) async fn flush_managed_discord(
             else {
                 break;
             };
+            if let Err(hold) =
+                check_channel_egress("discord", &c.connection_id, &entry.outbox_id, &entry.text)
+            {
+                if let Some((pi, mut claim)) = held.take() {
+                    claim.refused();
+                    deps.discord_interactions.remove_for_outbox(
+                        &c.connection_id,
+                        &entry.idempotency_key,
+                        pi.interaction_token.as_str(),
+                    );
+                }
+                sink.on_egress_secret_held(&hold);
+                let _ = deps.discord.store().mark_outbox_permanent_failed(
+                    &entry.outbox_id,
+                    lease_seq,
+                    &hold.confirmation_prompt,
+                    &[jwt],
+                    now_ms(),
+                );
+                continue;
+            }
             let ch = entry
                 .discord_thread_id
                 .as_deref()
@@ -253,6 +275,25 @@ pub(super) async fn flush_byob_discord(
         let Some((entry, mut held)) = claim_next(deps, sink, cid, lease_seq).await else {
             break;
         };
+        if let Err(hold) = check_channel_egress("discord", cid, &entry.outbox_id, &entry.text) {
+            if let Some((pi, mut claim)) = held.take() {
+                claim.refused();
+                deps.discord_interactions.remove_for_outbox(
+                    cid,
+                    &entry.idempotency_key,
+                    pi.interaction_token.as_str(),
+                );
+            }
+            sink.on_egress_secret_held(&hold);
+            let _ = deps.discord.store().mark_outbox_permanent_failed(
+                &entry.outbox_id,
+                lease_seq,
+                &hold.confirmation_prompt,
+                &[token.expose()],
+                now_ms(),
+            );
+            continue;
+        }
         let target_channel = entry
             .discord_thread_id
             .as_deref()

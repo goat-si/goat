@@ -4,7 +4,7 @@
 //! requests included. Those headers go to the origin of the configured server and to no other: an authorization server
 //! elsewhere is somebody else. Whatever could be a credential, or belongs to HTTP itself, never goes along.
 
-use goat2_contracts::{McpSecretSource, McpServerConfig};
+use goat2_contracts::{McpSecretSource, McpServerConfig, is_forbidden_mcp_http_header};
 use goat2_host_gateway::mcp_servers::{McpSecretKind, StoredMcpSecret};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use url::{Origin, Url};
@@ -14,45 +14,44 @@ use super::McpOAuthBroker;
 const MAX_VALUE_BYTES: usize = 4096;
 const MAX_HEADERS: usize = 32;
 
-/// Names that authenticate, frame the message, or that the broker sets itself.
-const RESERVED: [&str; 21] = [
+/// OAuth-broker-specific headers that authenticate or that the broker sets itself (in addition to
+/// the canonical forbidden MCP HTTP header denylist in `goat2_contracts::is_forbidden_mcp_http_header`).
+const OAUTH_RESERVED: [&str; 13] = [
     "accept",
     "accept-encoding",
     "authorization",
-    "connection",
     "content-encoding",
-    "content-length",
     "content-type",
     "cookie",
     "cookie2",
     "expect",
     "forwarded",
-    "host",
     "http2-settings",
-    "keep-alive",
     "origin",
     "referer",
     "set-cookie",
-    "te",
-    "trailer",
-    "transfer-encoding",
-    "upgrade",
 ];
-const RESERVED_PREFIXES: [&str; 3] = ["mcp-", "proxy-", "sec-"];
+const OAUTH_RESERVED_PREFIXES: [&str; 2] = ["mcp-", "sec-"];
 
 /// The configured headers fit for OAuth requests, and the one origin that gets them.
 #[derive(Default)]
 pub(super) struct ServerHeaders {
     origin: Option<Origin>,
     headers: HeaderMap,
+    has_forbidden: bool,
 }
 
 impl ServerHeaders {
     fn new(server_url: &str, configured: impl IntoIterator<Item = (String, String)>) -> Self {
         let mut headers = HeaderMap::new();
+        let mut has_forbidden = false;
         for (name, value) in configured {
+            if is_forbidden_mcp_http_header(&name) {
+                has_forbidden = true;
+                continue;
+            }
             if headers.len() >= MAX_HEADERS {
-                break;
+                continue;
             }
             if let Some((name, value)) = harmless(&name, &value) {
                 headers.insert(name, value);
@@ -61,11 +60,21 @@ impl ServerHeaders {
         Self {
             origin: Url::parse(server_url).ok().map(|url| url.origin()),
             headers,
+            has_forbidden,
         }
+    }
+
+    /// True when the server configuration includes any header from the canonical forbidden
+    /// MCP HTTP header denylist. OAuth fetches fail closed before dialing.
+    pub(super) fn has_forbidden_header(&self) -> bool {
+        self.has_forbidden
     }
 
     /// What a request to target carries: everything at the server's own scheme, host and port, else nothing.
     pub(super) fn for_target(&self, target: &Url) -> HeaderMap {
+        if self.has_forbidden {
+            return HeaderMap::new();
+        }
         if self.origin.as_ref() == Some(&target.origin()) {
             self.headers.clone()
         } else {
@@ -75,9 +84,12 @@ impl ServerHeaders {
 }
 
 fn may_go_along(name: &str) -> bool {
+    if is_forbidden_mcp_http_header(name) {
+        return false;
+    }
     let name = name.to_ascii_lowercase();
-    !RESERVED.contains(&name.as_str())
-        && !RESERVED_PREFIXES.iter().any(|p| name.starts_with(p))
+    !OAUTH_RESERVED.contains(&name.as_str())
+        && !OAUTH_RESERVED_PREFIXES.iter().any(|p| name.starts_with(p))
         && !goat2_secret_redaction::is_secret_name(&name)
 }
 
@@ -105,9 +117,21 @@ impl McpOAuthBroker {
     /// The configured headers of server that go with its OAuth requests. A value from a password manager is a secret.
     pub(super) fn server_headers(&self, server: &str) -> ServerHeaders {
         let settings = self.settings.get();
-        let (Some(McpServerConfig::Http { url, headers, .. }), Some(store)) =
-            (settings.mcp_servers.get(server), &self.header_values)
+        let Some(McpServerConfig::Http { url, headers, .. }) = settings.mcp_servers.get(server)
         else {
+            return ServerHeaders::default();
+        };
+        if headers
+            .keys()
+            .any(|name| is_forbidden_mcp_http_header(name))
+        {
+            return ServerHeaders {
+                origin: Url::parse(url).ok().map(|u| u.origin()),
+                headers: HeaderMap::new(),
+                has_forbidden: true,
+            };
+        }
+        let Some(store) = &self.header_values else {
             return ServerHeaders::default();
         };
         let configured = headers
@@ -189,5 +213,29 @@ mod tests {
             none.for_target(&"https://mcp.example/".parse().unwrap())
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn forbidden_headers_fail_closed_before_dialing_with_zero_outbound_traffic() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/oauth/token", listener.local_addr().unwrap());
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let hits_bg = hits.clone();
+        let srv = tokio::spawn(async move {
+            while listener.accept().await.is_ok() {
+                hits_bg.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let guard = super::super::net_guard::NetGuard::new();
+        let policy = super::super::net_guard::EndpointPolicy::LoopbackHttp;
+        for f in "Host content-length Transfer-Encoding Connection Keep-Alive TE Trailer Upgrade Proxy-Authorization Mcp-Session-Id Mcp-Protocol-Version".split(' ') {
+            let h = ServerHeaders::new(&url, [(f.to_owned(), "bad".to_owned())]);
+            assert!(h.has_forbidden_header() && h.for_target(&url.parse().unwrap()).is_empty());
+            let err = super::super::fetch::send(&guard, policy, reqwest::Method::GET, &url, super::super::fetch::Body::None, None, &h).await.err();
+            assert_eq!(err, Some(super::super::fetch::FetchError::ForbiddenHeader), "{f}");
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        srv.abort();
     }
 }

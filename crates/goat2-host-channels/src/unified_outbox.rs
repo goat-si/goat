@@ -34,9 +34,9 @@ use crate::telegram::format::{
 
 use super::unified_discord_outbox::flush_managed_discord;
 use super::{
-    FlushCadence, OUTBOX_BATCH_LIMIT, RuntimeDeps, UnifiedChannelInboundSink, ensure_discord_lease,
-    ensure_slack_lease, ensure_telegram_lease, now_ms, redact_err, resolve_runtime_creds,
-    run_periodic_flusher,
+    FlushCadence, OUTBOX_BATCH_LIMIT, RuntimeDeps, UnifiedChannelInboundSink, check_channel_egress,
+    ensure_discord_lease, ensure_slack_lease, ensure_telegram_lease, now_ms, redact_err,
+    resolve_runtime_creds, run_periodic_flusher,
 };
 
 const MAX_RETRY_BACKOFF_MS: u64 = 60_000;
@@ -502,6 +502,22 @@ async fn flush_managed_telegram(
             } else {
                 entry.text.clone()
             };
+            if let Err(hold) =
+                check_channel_egress("telegram", &c.connection_id, &entry.outbox_id, &entry.text)
+                    .and_then(|()| {
+                        check_channel_egress("telegram", &c.connection_id, &entry.outbox_id, &text)
+                    })
+            {
+                sink.on_egress_secret_held(&hold);
+                let _ = deps.telegram.store().mark_outbox_permanent_failure(
+                    &entry.outbox_id,
+                    lease_seq,
+                    &hold.confirmation_prompt,
+                    &[jwt],
+                    now_ms(),
+                );
+                continue;
+            }
             let mut payload = json!({ "chat_id": entry.chat_id, "text": text });
             if is_html {
                 payload["parse_mode"] = json!("HTML");
@@ -683,6 +699,19 @@ pub(super) async fn flush_managed_slack(
                     "text must be non-empty",
                     &[],
                     claim_now,
+                );
+                continue;
+            }
+            if let Err(hold) =
+                check_channel_egress("slack", &c.connection_id, &entry.outbox_id, &entry.text)
+            {
+                sink.on_egress_secret_held(&hold);
+                let _ = deps.slack.outbox().mark_permanent_failure(
+                    &entry.outbox_id,
+                    lease_seq,
+                    &hold.confirmation_prompt,
+                    &[&tok_for_redact],
+                    now_ms(),
                 );
                 continue;
             }

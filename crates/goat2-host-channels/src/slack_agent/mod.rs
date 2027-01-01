@@ -143,37 +143,7 @@ pub struct ThreadState {
     pub watching: bool,
 }
 
-/// A request card this host posted (until it is settled).
-#[derive(Debug, Clone)]
-pub struct Card {
-    pub channel_id: String,
-    pub ts: String,
-    pub text: String,
-    /// A question card's question (its buttons are this question's options).
-    pub question: Option<UserInputQuestion>,
-}
-
-impl From<SlackPostedCard> for Card {
-    fn from(card: SlackPostedCard) -> Self {
-        Self {
-            channel_id: card.channel_id,
-            ts: card.ts,
-            text: card.text,
-            question: card.question,
-        }
-    }
-}
-
-impl From<&Card> for SlackPostedCard {
-    fn from(card: &Card) -> Self {
-        Self {
-            channel_id: card.channel_id.clone(),
-            ts: card.ts.clone(),
-            text: card.text.clone(),
-            question: card.question.clone(),
-        }
-    }
-}
+pub use cards::Card;
 
 #[derive(Default)]
 pub struct AgentInner {
@@ -890,7 +860,7 @@ mod tests {
             channel_id: "C0123456789".into(),
             ts: ts.into(),
             text: "Restart the worker?".into(),
-            question: None,
+            ..Default::default()
         };
         for (request, ts) in [("req_down", "1.1"), ("req_live", "1.2")] {
             store.claim_card("thr_a", request, 1_000).unwrap();

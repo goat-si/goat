@@ -96,6 +96,22 @@ impl<'a> Upstream<'a> {
     /// Checks the address and builds the concrete request, sending nothing: every error a send
     /// could raise before it leaves the host surfaces here, before any receipt is spent.
     pub(super) async fn prepare(&self, authorization: Option<&str>) -> Result<Prepared, Response> {
+        let server = server_label(&self.grant.server);
+        if self.grant.has_forbidden_header
+            || self
+                .grant
+                .headers
+                .keys()
+                .any(|name| goat2_contracts::is_forbidden_mcp_http_header(name))
+        {
+            return Err(refusal(
+                StatusCode::FORBIDDEN,
+                "mcp_gateway_forbidden_header",
+                format!(
+                    "The MCP server '{server}' configures a forbidden HTTP header and cannot be contacted."
+                ),
+            ));
+        }
         if let Some(connector) = self.declarative {
             // Only a sign-in counts here. A header configured for the server is never sent for it.
             let token = authorization
@@ -107,7 +123,6 @@ impl<'a> Upstream<'a> {
                 .await
                 .map(Prepared::Declarative);
         }
-        let server = server_label(&self.grant.server);
         let unsafe_upstream = || {
             refusal(
                 StatusCode::FORBIDDEN,
