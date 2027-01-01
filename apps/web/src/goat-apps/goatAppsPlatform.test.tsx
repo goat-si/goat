@@ -243,6 +243,7 @@ describe("GitHub Import Modal (INV-03), preview_github, Level 2 Sidecar consent 
             capabilities: { storage: true, composerChip: true, tools: true },
             composerChip: true,
             tools: true,
+            app: installedApp,
           });
         }
         if (url.endsWith("/api/apps/rpc/close")) {
@@ -443,6 +444,88 @@ it("keeps a concurrent publication without losing a host install or removal", as
   const updated = goatAppsStore.getSnapshot().installed;
   expect(updated.map(item => item.manifest.id)).toEqual([manifest.id, "new-install"]);
   expect(updated[0]?.sidebarItems).toEqual(items);
+});
+
+it("shows the latest state of the host, whatever the order in which its answers come", async () => {
+  const { manifest } = OFFICIAL_APPS_CATALOG[0];
+  const app = (revision: number) => ({ revision, manifest, bundleId: "canvas", permissions: manifest.permissions, source: { kind: "local_dir" } });
+  const list = (revision: number, ...apps: unknown[]) => ({ revision, apps });
+  const answers: Array<(json: object, status?: number) => void> = [];
+  setAppsHttpTransportForTest({ base: "https://host.test", token: null, fetcher: () => new Promise((resolve) => {
+    answers.push((json, status = 200) => resolve(Response.json(json, { status })));
+  }) });
+  /** The host has done what was asked. Its answer comes when the test says so. */
+  const asked = (request: Promise<unknown>) => {
+    const answer = answers.pop()!;
+    return (json: object) => { answer(json); return request; };
+  };
+  const refresh = () => asked(goatAppsStore.refresh());
+  const pin = () => asked(goatAppsStore.configure(manifest.id, { method: "pin_rail", slot: "rail", pinned: true }));
+  const importAgain = () => asked(goatAppsStore.install({ path: "/canvas", bundleId: "canvas" }));
+  const uninstall = () => asked(goatAppsStore.uninstall(manifest.id));
+  const shown = () => goatAppsStore.getSnapshot().installed.map((installed) => installed.revision);
+  await refresh()(list(3, app(3)));
+  // Changed again before the answers to these two came.
+  const late = [pin(), importAgain()];
+  await refresh()(list(5, app(5)));
+  for (const answer of late) await answer({ app: app(4) });
+  expect(shown()).toEqual([5]);
+  // The answer overtakes a list that was read before it.
+  const overtaken = refresh();
+  await pin()({ app: app(6) });
+  await overtaken(list(5, app(5)));
+  expect(shown()).toEqual([6]);
+  // Removed here, and installed again elsewhere before the answer came. The open tab belongs to the new one.
+  const removal = uninstall();
+  await refresh()(list(8, app(8)));
+  goatAppsStore.openTab(manifest.id);
+  await removal({ revision: 7 });
+  expect([shown(), goatAppsStore.getSnapshot().openTabIds]).toEqual([[8], [manifest.id]]);
+  // Once it is gone, here or elsewhere, nothing that was said before brings it back.
+  const [pinned, listed] = [pin(), refresh()];
+  await uninstall()({ revision: 9 });
+  await pinned({ app: app(8) });
+  await listed(list(8, app(8)));
+  expect(shown()).toEqual([]);
+  const installed = importAgain();
+  await refresh()(list(11));
+  await installed({ app: app(10) });
+  expect(shown()).toEqual([]);
+  await importAgain()({ app: app(12) });
+  expect(shown()).toEqual([12]);
+  // A list that comes late moves no app, because a panel in the sidebar that loses its place loses what was typed there.
+  const other = { ...app(13), manifest: { ...manifest, id: "other" } };
+  await refresh()(list(13, other, app(12)));
+  const before = refresh();
+  await pin()({ app: app(14) });
+  await before(list(13, other, app(12)));
+  expect(shown()).toEqual([13, 14]);
+  // An older host gives no revisions. What it said about one app while a list was on its way counts as later.
+  const older = { ...app(0), revision: undefined };
+  await refresh()({ apps: [] });
+  const empty = refresh();
+  await importAgain()({ app: older });
+  await empty({ apps: [] });
+  expect(shown()).toEqual([undefined]);
+  const [full, change] = [refresh(), pin()];
+  await uninstall()({});
+  await change({ app: older });
+  await full({ apps: [older] });
+  expect(shown()).toEqual([]);
+  await importAgain()({ app: app(15) });
+  // An open page asks its host for a new session. When the answer comes, the window shows the apps of another host.
+  const opened = { renderUrl: "/api/artifacts/render/a/index.html", frameGeneration: 1, bridgeHandle: "a", capabilities: { storage: true }, app: app(90) };
+  const next = () => vi.waitFor(() => { expect(answers).not.toHaveLength(0); return answers.pop()!; });
+  mount(createElement(GoatAppDockSurface, { appId: manifest.id, title: "", threadId: null }));
+  (await next())(opened);
+  (await next())({ code: "forbidden" }, 403);
+  const renewed = await next();
+  act(() => goatAppsStore.reset());
+  await refresh()(list(5, app(5)));
+  answers.length = 0;
+  renewed(opened);
+  await next();
+  expect(shown()).toEqual([5]);
 });
 
 it("never reflects a sidecar refusal body in the import result or store", async () => {

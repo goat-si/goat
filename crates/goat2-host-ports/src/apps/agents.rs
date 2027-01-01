@@ -48,8 +48,9 @@ fn brief(mut app: Value) -> Value {
         .map(|t| t["name"].clone())
         .collect();
     if let Some(app) = app.as_object_mut() {
-        app.remove("manifest");
-        app.remove("sidebarItems");
+        for for_windows in ["manifest", "sidebarItems", "revision"] {
+            app.remove(for_windows);
+        }
     }
     app
 }
@@ -115,11 +116,11 @@ impl AppsHub {
         if let Some(app_id) = app_id {
             return self.rpc("get", json!({ "appId": app_id })).await;
         }
-        let mut listed = self.rpc("list", json!({})).await?;
-        for app in listed["apps"].as_array_mut().into_iter().flatten() {
+        let mut apps = self.rpc("list", json!({})).await?["apps"].take();
+        for app in apps.as_array_mut().into_iter().flatten() {
             *app = brief(app.take());
         }
-        Ok(listed)
+        Ok(json!({ "apps": apps }))
     }
 
     /// Carries `call` out. `change` is what [Self::describe] said about it when it was allowed.

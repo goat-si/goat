@@ -1627,11 +1627,7 @@ async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_return
     let own_phone_only = "machine_check secret_providers update_secret_metadata vault_totp_code \
         hold_composer_secret list_vault_audit lock_vault scrub_thread_secret create_vault_item change_vault_password";
     for kind in own_phone_only.split_whitespace() {
-        let op = if kind == "machine_check" {
-            "start"
-        } else {
-            "list"
-        };
+        let op = ["list", "start"][usize::from(kind == "machine_check")];
         let frame: ClientFrame = serde_json::from_value(json!({
             "type": kind, "reqId": "r1", "clientRequestId": "c1", "request": { "op": op },
             "id": "sec_1", "patch": {}, "threadId": "t", "value": "v", "password": "p",
@@ -1642,6 +1638,8 @@ async fn account_verified_client_admitted_on_ws_while_unlisted_unverified_return
         assert!(!own_phone.frame_allowed(&frame), "{kind} before pairing");
         phones.add_phone_for_test("paired", PAIRED_KEY);
         assert!(own_phone.frame_allowed(&frame), "{kind}");
+        let offers = |s| crate::ws::feeds_status::takes_vault_items(Some(s), false);
+        assert!(offers(&own_phone) && !offers(&session));
         let _ = phones.remove(&["paired".to_owned()]).await;
     }
 

@@ -219,10 +219,10 @@ impl AppsHub {
     ) -> Result<Value, Box<SurfaceError>> {
         match op {
             "list" => {
-                let apps = |hub: &Self| hub.store.list().map_err(store_refusal);
-                let apps = self.blocking(apps).await?;
+                let list = |hub: &Self| hub.store.list().map_err(store_refusal);
+                let (apps, revision) = self.blocking(list).await?;
                 let apps: Vec<_> = apps.iter().map(AppRecord::info).collect();
-                Ok(json!({ "apps": apps }))
+                Ok(json!({ "apps": apps, "revision": revision }))
             }
             "get" => {
                 let AppRef { app_id } = read(body)?;
@@ -289,14 +289,18 @@ impl AppsHub {
         })?;
         let lock = self.lock(&app_id);
         let _unchanged = lock.read().await;
-        let open = move |_: &Self| {
-            render.open_app(&app_id, &shell, sidebar).map_err(|e| {
+        let open = move |hub: &Self| {
+            let app = hub.store.get(&app_id).map_err(store_refusal)?;
+            let frame = render.open_app(&app_id, &shell, sidebar).map_err(|e| {
                 let refused = crate::artifact_host::render_error(e);
                 refusal(refused.code, &refused.reason, &refused.message)
-            })
+            })?;
+            Ok((app, frame))
         };
-        let frame = self.blocking(open).await?;
+        let (app, frame) = self.blocking(open).await?;
         let mut answer = json!(frame);
+        // With these rights the page was opened, and the window cannot know them from anywhere else.
+        answer["app"] = json!(app.info());
         // A shell reads all rights of a frame in one place.
         answer["capabilities"]["composerChip"] = json!(frame.composer_chip);
         answer["capabilities"]["tools"] = json!(frame.tools);

@@ -1,6 +1,7 @@
 import { deriveThread, type HostState } from "../host/store.ts";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { handBackRequest } from "../browser/handoffCompletion.ts";
 import {
   clearDesktopExplicitHumanTakeover,
   noteExplicitBrowserTakeover,
@@ -169,8 +170,7 @@ export function resumeBrowserCard(
     noteExplicitBrowserTakeover(threadId, `${CARD_TAKEOVER_PREFIX}${card.id}`, false);
   }
   if (client && card.threadId && typeof client.getSnapshot === "function" && typeof client.command === "function") {
-    const threadView = client.getSnapshot().state.threads[card.threadId];
-    const openHandoff = deriveThread(threadView).openRequests.find((req) => req.kind === "handoff");
+    const openHandoff = handBackRequest(client.getSnapshot().state.threads[card.threadId]);
     if (openHandoff) {
       void Promise.resolve(
         client.command({

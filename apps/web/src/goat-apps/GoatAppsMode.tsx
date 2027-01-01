@@ -86,11 +86,18 @@ export function GoatAppsMode(props: GoatAppsModeProps) {
     <main className="goat-apps-well" data-goat-apps-mode="" aria-label={t("goatApps.nav")}>
       <GoatAppsTabBar openTabIds={snap.openTabIds} activeTabId={snap.activeTabId} installedById={installedById} />
 
-      {activeTabApp?.manifest.ui ? (
+      {activeTabApp ? (
         <div className="goat-apps-fulltab-stage" data-fulltab-stage={activeTabApp.manifest.id}>
           <GoatAppFrame
+            key={activeTabApp.manifest.id}
             app={activeTabApp}
             slot="tab"
+            noPage={(
+              <div className="goat-app-dock-empty">
+                <p className="goat-app-dock-empty-title">{activeTabApp.manifest.name}</p>
+                <p className="goat-app-dock-empty-body">{t("goatApps.headless")}</p>
+              </div>
+            )}
             onOpenPermissions={() => setPermissionsAppId(activeTabApp.manifest.id)}
             onOpenInRightDock={() => openInRightDock(activeTabApp)}
           />

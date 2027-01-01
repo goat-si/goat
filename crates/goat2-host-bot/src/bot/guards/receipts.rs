@@ -208,14 +208,15 @@ fn progress(host: &Host, p: &Pending) -> Progress {
     Progress::Working(steps.split_off(skip))
 }
 
-/// A person's message to a bot was accepted: start its guard.
-pub fn watch(host: &Host, thread: &ThreadId, input: &InputId, lang: ReceiptLang) {
+/// A person's message to a bot was accepted and stands at seq in the log: start its guard.
+pub fn watch(host: &Host, thread: &ThreadId, input: &InputId, seq: u64, lang: ReceiptLang) {
     reset_promise_chain(&mut guards(host), thread, input.clone());
     guards(host).pending.insert(
         input.clone(),
         Pending {
             thread: thread.clone(),
             accepted: Instant::now(),
+            seq,
             run: None,
             receipt: None,
             covered: false,
@@ -354,9 +355,9 @@ pub(super) fn commit_at(
         forget_cancelled(host, &mut guards, input);
         return Committed::Cancelled;
     }
-    match appended {
+    let line = match appended {
         Ok(None) if stale => return Committed::Stale,
-        Ok(Some(_)) => {}
+        Ok(Some(written)) => written.lines.last().map_or(0, |line| line.seq),
         Ok(None) => {
             tracing::warn!(target: "goat2_host_core::bot::guards", thread = %p.thread, "bot receipt not written: thread missing");
             return Committed::Failed;
@@ -365,13 +366,21 @@ pub(super) fn commit_at(
             tracing::warn!(target: "goat2_host_core::bot::guards", thread = %p.thread, %err, "bot receipt not written");
             return Committed::Failed;
         }
-    }
-    let Guards { pending, runs, .. } = &mut *guards;
+    };
+    let Guards {
+        pending,
+        runs,
+        told,
+        ..
+    } = &mut *guards;
     if let Some(p) = pending.get_mut(input) {
         p.receipt = Some(source);
     }
-    if let Some(state) = p.run.as_ref().and_then(|run| runs.get(run)) {
-        cover_run(pending, &state.inputs);
+    if let Some(run) = &p.run {
+        told.insert(p.thread.clone(), (run.clone(), line));
+        if let Some(state) = runs.get(run) {
+            cover_run(pending, &state.inputs);
+        }
     }
     Committed::Written
 }

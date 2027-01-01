@@ -57,10 +57,10 @@ function NetworkSettings({ app, submit }: Settings) {
 }
 
 export function BridgeSettings({ app, busy, save }: {
-  app: InstalledGoatApp; busy: boolean; save: (request: () => Promise<{ ok: boolean }>, reloads: boolean) => Promise<void>;
+  app: InstalledGoatApp; busy: boolean; save: (request: (agreed: boolean) => Promise<{ ok: boolean }>, reloads: boolean) => Promise<void>;
 }) {
   const t = useWebT();
-  const submit = (change: BridgeChange) => save(() => goatAppsStore.configure(app.manifest.id, change), true);
+  const submit = (change: BridgeChange) => save((agreed) => goatAppsStore.configure(app.manifest.id, change, agreed), true);
   const { runtime, network } = app.manifest;
   const partsMissing = needsUnsupported(app.manifest);
   if (!runtime.remoteMcp && !network && !partsMissing) return null;

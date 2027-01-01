@@ -20,12 +20,17 @@ enum SecretFlowNotice: Sendable, Equatable {
     case referenceRefused
     /// A sealed answer went out without a clear reply. It is never sent again.
     case sealedUnclear
+    /// The picked card is not offered any more, or not as the person saw it.
+    case cardGone
 }
 
 struct SecretRouteCheck {
     let state: SecretRouteState
     var pin: SecretRoutePin?
     var ticket: SealedAnswerTicket?
+    var cards = SavedCards()
+    /// A newer check has begun, and what it finds may be stricter.
+    var isOutdated = false
 }
 
 /// The host calls of one request, bound to its thread and request when the sheet opens. A call with a pin goes over the
@@ -42,6 +47,11 @@ struct SecretRequestActions {
     /// Sends one envelope. The last argument runs right before it leaves the phone.
     var answerSealed: (InboxSecretSubmission, SealedAnswerTicket, SecretRoutePin, @escaping @MainActor @Sendable () -> Void) async throws -> Void
         = { _, _, _, _ in throw SealedAnswerError.notSealed }
+    /// Asks for Face ID, Touch ID or the passcode, and names the card, the site and the machine.
+    var confirmCard: (VaultChoiceItem) async -> BiometricAuthorizationOutcome = { _ in .unavailable("") }
+    /// Sends the picked card with the typed security code.
+    var answerCard: (VaultChoiceItem, String, SecretRoutePin) async throws -> Void
+        = { _, _, _ in throw GoatCoreError.coreBindingNotAttached(operation: "secret vault") }
 }
 
 /// The vault save and the answers of each request. It outlives the sheet, so closing and opening it again cannot save twice,
@@ -144,6 +154,35 @@ final class SecretRequestFlow {
             return false
         }
         return await run(seen: route) { check in await self.deliver { try await self.actions.answerChoice(choice, check.pin) } }
+    }
+
+    /// The question can stay open for long, so everything is checked again after it. The answer takes the connection of that check.
+    /// A newer check or another window can change the pick or the code meanwhile. That ends this attempt, also when the card comes back.
+    func send(card: VaultChoiceItem, code: String, seen route: SecretRouteState, isStillPicked: @escaping () -> Bool) async -> Bool {
+        func isUsable(_ check: SecretRouteCheck) -> Bool {
+            if check.state != route || check.isOutdated || check.pin == nil {
+                notice = .routeChanged
+            } else if !check.cards.items.contains(card) || !isStillPicked() {
+                notice = .cardGone
+            } else { return true }
+            return false
+        }
+        return await run(seen: route) { check in
+            guard isUsable(check) else { return false }
+            switch await self.actions.confirmCard(card) {
+            case .authorized: break
+            case .cancelled:
+                self.notice = .approvalCancelled
+                return false
+            case .denied, .unavailable:
+                self.notice = .ownerNotConfirmed
+                return false
+            }
+            guard self.mayContinue() else { return false }
+            let current = await self.actions.checkRoute()
+            guard self.mayContinue(), isUsable(current), let pin = current.pin else { return false }
+            return await self.deliver { try await self.actions.answerCard(card, code, pin) }
+        }
     }
 
     private func sendSealed(_ submission: InboxSecretSubmission, seen route: SecretRouteState) async -> Bool {

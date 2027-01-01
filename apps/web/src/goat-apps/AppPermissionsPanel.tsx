@@ -38,15 +38,15 @@ export function AppPermissionsPanel(props: {
   const sidecarSpec = isLevel2Runtime(props.app.manifest.runtime) ? props.app.manifest.runtime.sidecar : null;
 
   /** An open page of the app has to load again when it gets other rights, and keeps only what it saved. */
-  const save = async (request: () => Promise<{ readonly ok: boolean }>, reloads: boolean) => {
+  const save = async (request: (agreed: boolean) => Promise<{ readonly ok: boolean }>, reloads: boolean) => {
     setBusy(true);
     setFailed(false);
     try {
-      const isOpen = document.querySelector(`iframe[data-goat-app-frame="${CSS.escape(app.manifest.id)}"]`) !== null;
-      if (reloads && isOpen && !await confirmWithDialogFallback(t("goatApps.permissions.confirmReload", { name: app.manifest.name }), { initialFocus: "cancel" })) {
+      const asks = reloads && document.querySelector(`iframe[data-goat-app-frame="${CSS.escape(app.manifest.id)}"]`) !== null;
+      if (asks && !await confirmWithDialogFallback(t("goatApps.permissions.confirmReload", { name: app.manifest.name }), { initialFocus: "cancel" })) {
         return setBusy(false);
       }
-      const result = await request();
+      const result = await request(asks);
       setFailed(!result.ok);
     } catch {
       setFailed(true);
@@ -62,7 +62,7 @@ export function AppPermissionsPanel(props: {
     const patch = key === "owner"
       ? { localAgent: enable, bots: enable }
       : { [key]: !app.permissions[key] };
-    return save(() => goatAppsStore.updatePermissions(app.manifest.id, patch), key !== "owner" && key !== "externalAcp");
+    return save((agreed) => goatAppsStore.updatePermissions(app.manifest.id, patch, agreed), key !== "owner" && key !== "externalAcp");
   };
 
   return (
@@ -124,7 +124,7 @@ export function AppPermissionsPanel(props: {
           <div>
             <button type="button" className="goat-app-btn-primary" data-approve-sidecar-consent=""
               disabled={busy || !app.bundleId}
-              onClick={() => void save(() => goatAppsStore.approveSidecarConsent(app.manifest.id, app.bundleId), true)}>
+              onClick={() => void save((agreed) => goatAppsStore.approveSidecarConsent(app.manifest.id, app.bundleId, agreed), true)}>
               {t("goatApps.permissions.approveSidecarAction")}
             </button>
           </div>

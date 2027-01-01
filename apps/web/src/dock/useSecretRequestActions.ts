@@ -1,7 +1,7 @@
 // What a secret request card can do: check how the value would travel, save it to the vault of the machine that asked, and
 // answer. A value is never logged, returned or put in an error here.
 import { useRef, useState, useSyncExternalStore } from "react";
-import type { MachineRef, SecretRequestAnswer } from "@goat2/contracts-rs";
+import type { MachineRef, NewVaultItemContent, SecretRequestAnswer } from "@goat2/contracts-rs";
 import { threadKey, threadKeyParts } from "@goat2/client";
 import {
   readSecretRequestExtras,
@@ -29,9 +29,11 @@ interface SecretHostSupport {
   readonly intake: boolean;
   readonly vault: boolean;
   readonly remoteVault: boolean;
+  /** The vault takes logins and cards. */
+  readonly vaultItems: boolean;
 }
 
-const NO_SUPPORT: SecretHostSupport = { intake: false, vault: false, remoteVault: false };
+const NO_SUPPORT: SecretHostSupport = { intake: false, vault: false, remoteVault: false, vaultItems: false };
 const supportByClient = new WeakMap<object, SecretHostSupport | null>();
 
 function readSupport(status: unknown): SecretHostSupport | null {
@@ -40,12 +42,13 @@ function readSupport(status: unknown): SecretHostSupport | null {
     intake: status.secretIntake === true,
     vault: status.secrets === true,
     remoteVault: status.remoteSecrets === true,
+    vaultItems: status.vaultItems === true,
   };
 }
 
 function sameSupport(a: SecretHostSupport | null | undefined, b: SecretHostSupport | null): boolean {
   if (!a || !b) return a === b;
-  return a.intake === b.intake && a.vault === b.vault && a.remoteVault === b.remoteVault;
+  return a.intake === b.intake && a.vault === b.vault && a.remoteVault === b.remoteVault && a.vaultItems === b.vaultItems;
 }
 
 type Subscribe = (onChange: () => void) => () => void;
@@ -236,6 +239,10 @@ export type SecretSendError =
   | "route_changed_after_save"
   | "name_taken"
   | "save_failed"
+  | "vault_locked"
+  | "login_taken"
+  | "details_refused"
+  | "save_not_allowed"
   | "decline_failed"
   | "answer_failed"
   | "answer_failed_after_save";
@@ -264,17 +271,60 @@ function vaultDomain(origin: string | null): string | undefined {
   return url.protocol === "https:" && url.port === "" ? url.hostname : origin;
 }
 
-async function saveToVault(context: SendContext, save: SecretVaultSave, value: string): Promise<SecretSendError | null> {
+/** SIGN_IN_SECRET_MIN_LENGTH of the host. */
+const SHORTEST_PASSWORD = 4;
+
+const SAVE_ERRORS: Readonly<Partial<Record<string, SecretSendError>>> = {
+  vault_locked: "vault_locked",
+  invalid_request: "details_refused",
+  not_allowed: "save_not_allowed",
+  not_authorized: "save_not_allowed",
+};
+
+/** What the vault keeps of a typed login or card. It has no place for a security code. */
+function vaultItemContent(answer: SecretRequestAnswer): NewVaultItemContent | null {
+  if (answer.type === "save_login") {
+    const { username, password, authenticatorSetupKey } = answer;
+    return { type: "login", username, password, ...(authenticatorSetupKey ? { authenticatorSetupKey } : {}) };
+  }
+  if (answer.type === "save_card") {
+    const { number, expiryMonth, expiryYear, name } = answer;
+    return { type: "payment_card", number, expiryMonth, expiryYear, name };
+  }
+  return null;
+}
+
+async function saveToVault(context: SendContext, save: SecretVaultSave, answer: SecretRequestAnswer): Promise<SecretSendError | null> {
   const { client, target, saved } = context;
+  const content = vaultItemContent(answer);
+  const value = answer.type === "save" ? answer.secret : JSON.stringify(content);
   // The vault copy exists already when only the answer failed last time.
   if (saved.current?.name === save.name && saved.current.value === value) return null;
   if (!client) return "save_failed";
+  const domain = vaultDomain(context.origin);
+  if (content) {
+    // The command cannot name another machine, so it would save on this one.
+    if (target.machine) return "save_failed";
+    // The request refuses a shorter password, and then the vault would keep it.
+    if (content.type === "login" && content.password.length < SHORTEST_PASSWORD) return "details_refused";
+    const result = await client.command({
+      type: "create_vault_item",
+      item: { name: save.name, description: save.description, content, ...(domain ? { domain } : {}) },
+    });
+    if (!result.ok) {
+      const reason = result.error?.reason;
+      // The vault tells logins of a site apart by the user name, so another name for the item does not help.
+      if (reason === "already_exists") return content.type === "login" && domain ? "login_taken" : "name_taken";
+      return SAVE_ERRORS[reason ?? ""] ?? "save_failed";
+    }
+    saved.current = { name: save.name, value };
+    return null;
+  }
   const [{ createHostSecretsStore }, { machineScopedClient }] = await Promise.all([
     import("../settings/secrets/hostAdapter.ts"),
     import("../host/machineScopedClient.ts"),
   ]);
   const scoped = target.machine ? machineScopedClient(client, target.machine, new Set(["create_secret"])) : client;
-  const domain = vaultDomain(context.origin);
   const result = await createHostSecretsStore(scoped).createSecret({
     name: save.name,
     scope: "global",
@@ -309,9 +359,9 @@ async function sendSecret(
     return !routeNeedsReview(context.seen, route) && !secretRouteBadge(route).inputLocked;
   };
   if (!(await routeHolds())) return { ok: false, error: "route_changed" };
-  const save = answer.type === "save" ? options.save : undefined;
-  if (save && answer.type === "save") {
-    const failed = await saveToVault(context, save, answer.secret).catch(() => "save_failed" as const);
+  const save = answer.type === "save" || vaultItemContent(answer) ? options.save : undefined;
+  if (save) {
+    const failed = await saveToVault(context, save, answer).catch(() => "save_failed" as const);
     if (failed) return { ok: false, error: failed };
     // Saving takes time, and the connection can change meanwhile.
     if (!(await routeHolds())) return { ok: false, error: "route_changed_after_save" };
@@ -354,6 +404,8 @@ export interface SecretRequestActions {
   readonly originConflict: boolean;
   /** The vault of the machine that asked can take a new value. */
   readonly canSave: boolean;
+  /** It can also take a login or a card. */
+  readonly canSaveItems: boolean;
   /** Saved items for this request. Null while the host has not said. */
   readonly vaultItems: OfferedVaultItems | null;
   readonly trustHub: () => void;
@@ -454,6 +506,7 @@ export function useSecretRequestActions(input: {
     connectedHost,
     originConflict,
     canSave: support !== null && support.vault && (machine === undefined || support.remoteVault),
+    canSaveItems: support !== null && support.vaultItems && machine === undefined,
     vaultItems,
     trustHub: () => setTrustedKey(checkKey),
     retryRoute: check && !originConflict && route.type === "failed" ? () => void check.run() : null,

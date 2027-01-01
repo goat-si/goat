@@ -146,8 +146,8 @@ const preview: DesktopPreviewBridge = Object.freeze({
     ipcRenderer.invoke(C.PREVIEW_SET_AUDIO_MUTED_CHANNEL, { tabId, audioMuted }),
   setColorScheme: (tabId, colorScheme) =>
     ipcRenderer.invoke(C.PREVIEW_SET_COLOR_SCHEME_CHANNEL, { tabId, colorScheme }),
-  setExplicitHumanTakeover: (tabId, active) =>
-    ipcRenderer.invoke(C.PREVIEW_SET_EXPLICIT_HUMAN_TAKEOVER_CHANNEL, { tabId, active }),
+  setExplicitHumanTakeover: (tabId, active, handedBack) =>
+    ipcRenderer.invoke(C.PREVIEW_SET_EXPLICIT_HUMAN_TAKEOVER_CHANNEL, { tabId, active, ...(handedBack ? { handedBack } : {}) }),
   openDevTools: (tabId) => ipcRenderer.invoke(C.PREVIEW_OPEN_DEVTOOLS_CHANNEL, { tabId }),
   findInPage: (input: DesktopPreviewFindInput) =>
     ipcRenderer.invoke(C.PREVIEW_FIND_IN_PAGE_CHANNEL, {

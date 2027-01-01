@@ -167,7 +167,7 @@ it("renders host sessions, stops each surface without killing the thread, and ta
   expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).isOpen).toBe(false);
 
   await act(async () => tab.querySelector<HTMLButtonElement>('[aria-label="Resume"]')!.click());
-  expect(setExplicitHumanTakeover).toHaveBeenLastCalledWith(tabRuntimeId, false);
+  expect(setExplicitHumanTakeover).toHaveBeenLastCalledWith(tabRuntimeId, false, true);
   expect(usePersonHeldBrowserTabs.getState().explicitTakeovers[tabRuntimeId]).toBeUndefined();
 
   client.stopComputerUse.mockClear();
@@ -477,7 +477,7 @@ it("BR-PAUSE-02: browser Take over sets sticky takeover, flips to Resume, and Re
   const resumeBtn = container.querySelector<HTMLButtonElement>('[aria-label="Resume"]');
   expect(resumeBtn).not.toBeNull();
   await act(async () => { resumeBtn?.click(); await flush(); });
-  expect(setExplicitHumanTakeover).toHaveBeenLastCalledWith(expectedRuntimeTabId, false);
+  expect(setExplicitHumanTakeover).toHaveBeenLastCalledWith(expectedRuntimeTabId, false, true);
   expect(usePersonHeldBrowserTabs.getState().local[expectedRuntimeTabId]).toBeUndefined();
   expect(usePersonHeldBrowserTabs.getState().explicitTakeovers[expectedRuntimeTabId]).toBeUndefined();
   expect(client.command).toHaveBeenCalledWith({ type: "resolve_request", threadId: "t", requestId: "ho-1", outcome: "accept" });

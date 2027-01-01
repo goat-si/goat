@@ -131,10 +131,10 @@ describe("secretReceipt", () => {
     expect(secretReceipt({ ...file, fileTtlSeconds: 3600 })).toEqual({ type: "file", maxHours: 1 });
   });
 
-  it("offers saving for single values only", () => {
-    expect([undefined, "secret", "login", "card", "code", "future"].map(canSaveSecretToVault)).toEqual([
-      true, true, false, false, false, false,
-    ]);
+  it("never offers to save a code, and a login or card only where the host can", () => {
+    const kinds = [undefined, "secret", "login", "card", "code", "future"];
+    expect(kinds.map((kind) => canSaveSecretToVault(kind, false))).toEqual([true, true, false, false, false, false]);
+    expect(kinds.map((kind) => canSaveSecretToVault(kind, true))).toEqual([true, true, true, true, false, false]);
   });
 });
 

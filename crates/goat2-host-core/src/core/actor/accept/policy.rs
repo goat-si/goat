@@ -177,7 +177,7 @@ impl Actor {
         title_candidate: bool,
         runtime_mode_ceiling: Option<&goat2_contracts::RuntimeMode>,
         on_refused: OnRefused,
-    ) -> Result<(), Refusal> {
+    ) -> Result<u64, Refusal> {
         if self.is_fenced() {
             return Err(fenced_refusal());
         }
@@ -358,6 +358,13 @@ impl Actor {
                 start_seq,
             );
         }
-        Ok(())
+        Ok(input_seq(&appended))
     }
+}
+
+/// Where an input stands in the log, by the batch that wrote it.
+pub(super) fn input_seq(appended: &crate::store::Appended) -> u64 {
+    let mut lines = appended.lines.iter();
+    let input = lines.find(|line| matches!(line.event, LogEvent::InputAccepted(_)));
+    input.map_or(u64::MAX, |line| line.seq)
 }

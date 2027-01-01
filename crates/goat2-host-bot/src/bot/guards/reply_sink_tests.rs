@@ -64,7 +64,7 @@ async fn an_internal_run_reaches_no_person_and_the_owed_reply_is_delivered_once(
         RunId::new("run-internal"),
     );
     mark_input(&host, &board, ExecutionOrigin::InternalBoard).unwrap();
-    watch(&host, &thread, &person, ReceiptLang::Ko);
+    watch(&host, &thread, &person, 1, ReceiptLang::Ko);
     // The person's message was steered into the internal run.
     bind(&host, &run, &[board.clone(), person.clone()]);
     assert_eq!(run_sink(&host, &run), ReplySink::InternalBoard);
@@ -186,7 +186,7 @@ async fn an_unrelated_reply_does_not_settle_an_owed_one() {
     });
     // A person's new message is answered by its own run.
     let (person, run) = (InputId::new("in-new"), RunId::new("run-new"));
-    watch(&host, &thread, &person, ReceiptLang::En);
+    watch(&host, &thread, &person, 1, ReceiptLang::En);
     bind(&host, &run, &[person]);
     run_finished(
         &host,

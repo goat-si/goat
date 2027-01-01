@@ -273,10 +273,11 @@ impl BotRuntime for BotService {
         host: &Host,
         card: &ThreadCard,
         input: &InputId,
+        seq: u64,
         from: &InputSource,
         text: &str,
     ) {
-        super::input_accepted(host, card, input, from, text);
+        super::input_accepted(host, card, input, seq, from, text);
         super::cache_lifecycle::activity(host, card);
         if card.kind == ThreadKind::Bot
             && *from == InputSource::System
