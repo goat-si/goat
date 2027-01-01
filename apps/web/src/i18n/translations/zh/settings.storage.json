@@ -114,6 +114,7 @@
   "settings.storage.worktrees.refusal.notAWorktree": "此文件夹已不再是工作树。",
   "settings.storage.worktrees.refusal.projectFolder": "无法移除项目文件夹。",
   "settings.storage.worktrees.refusal.unsavedWork": "此工作树有未保存的工作。",
+  "settings.storage.worktrees.remoteOnly": "{environment} 上的工作树只能在该机器上查看和移除。",
   "settings.storage.worktrees.removalUnavailable": "此主机暂不支持移除工作树。",
   "settings.storage.worktrees.restore": "恢复",
   "settings.storage.worktrees.snapshotRestored": "恢复于 {time}",

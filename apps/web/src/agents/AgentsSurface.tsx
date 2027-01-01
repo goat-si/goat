@@ -3,6 +3,10 @@ import type { BotProfile, ServerProviderEntry } from '@goat2/contracts-rs'
 import { useWebT, webT } from '../i18n/index.ts'
 import { WorkerGraph, HistoryPages, AgentStopButton, type useWorkerGraph } from './WorkerGraph.tsx'
 import { AgentDetail, type LoadAgentDetail } from './AgentDetail'
+
+function agentDetailReactKey(agent: AgentEntry): string {
+  return agent.origin === 'app_owned' ? agent.key : JSON.stringify([agent.key, agent.runId])
+}
 import { AgentsVirtualList, orderAgentsForList } from './AgentsVirtualList'
 import type { AgentEntry, AgentProjection } from './model'
 import { findAgentEntry, workflowSiblings } from './workflowAgents.ts'
@@ -180,7 +184,7 @@ export function AgentsSurface(props: AgentsSurfaceProps) {
       </div>
       {active && (
         <AgentDetail
-          key={JSON.stringify([active.key, active.runId])}
+          key={agentDetailReactKey(active)}
           agent={active}
           provider={activeProvider}
           agentCount={steps.length}

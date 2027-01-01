@@ -114,6 +114,7 @@
   "settings.storage.worktrees.refusal.notAWorktree": "Esta carpeta ya no es un árbol de trabajo.",
   "settings.storage.worktrees.refusal.projectFolder": "No se puede quitar la carpeta del proyecto.",
   "settings.storage.worktrees.refusal.unsavedWork": "Este árbol de trabajo tiene trabajo sin guardar.",
+  "settings.storage.worktrees.remoteOnly": "Los worktrees en {environment} solo se pueden inspeccionar y eliminar en esa máquina.",
   "settings.storage.worktrees.removalUnavailable": "Quitar árboles de trabajo aún no está disponible en este host.",
   "settings.storage.worktrees.restore": "Restaurar",
   "settings.storage.worktrees.snapshotRestored": "Restaurada {time}",

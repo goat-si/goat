@@ -726,3 +726,41 @@ describe("ModelChip cross-provider handoff (G16)", () => {
     expect(hint?.textContent).toBe("Applies on next turn · Context carries on next message");
   });
 });
+
+describe("ModelChip keyboard open focus & Escape restoration", () => {
+  const entries = demoProviderEntries("2026-11-30T11:55:00.000Z");
+  it("focuses selected row on keyboard open, keeps panel direct child of popup, and restores composer or trigger focus on Escape", () => {
+    let bumpNonce!: () => void;
+    const composerEnters = vi.fn();
+    const port = makePort(entries);
+    function Harness() {
+      const [nonce, setNonce] = useState(0);
+      bumpNonce = () => setNonce((n) => n + 1);
+      return (
+        <ProvidersProvider port={port}>
+          <textarea data-test-composer="" onKeyDown={(e) => { if (e.key === "Enter") composerEnters(); }} />
+          <ModelChip selection={codexSelection()} onChange={vi.fn()} label="Thread" openRequestNonce={nonce} />
+        </ProvidersProvider>
+      );
+    }
+    const host = render(<Harness />);
+    const composer = host.querySelector<HTMLTextAreaElement>("[data-test-composer]")!;
+    const trigger = host.querySelector<HTMLButtonElement>("button[data-model-chip-trigger]")!;
+    composer.focus();
+    act(() => { bumpNonce(); });
+    expect(document.querySelector<HTMLElement>("[data-model-panel]")?.parentElement).toBe(document.querySelector<HTMLElement>("[data-model-chip-popup]"));
+    expect((document.activeElement as HTMLElement).matches('button[data-model-row][aria-pressed="true"]')).toBe(true);
+    dispatchKey(document.activeElement, "Enter");
+    expect(composerEnters).not.toHaveBeenCalled();
+    dispatchKey(document, "Escape");
+    expect(document.querySelector("[data-model-panel]")).toBeNull();
+    expect(document.activeElement).toBe(composer);
+    composer.blur();
+    expect(document.activeElement).toBe(document.body);
+    act(() => { trigger.click(); });
+    act(() => { bumpNonce(); });
+    expect((document.activeElement as HTMLElement).matches('button[data-model-row][aria-pressed="true"]')).toBe(true);
+    dispatchKey(document, "Escape");
+    expect(document.activeElement).toBe(trigger);
+  });
+});
