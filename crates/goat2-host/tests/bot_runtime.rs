@@ -6274,9 +6274,10 @@ async fn a_bots_skill_limits_run_on_a_driver_that_keeps_to_them_and_reach_its_se
     }
 }
 
-/// B-14: an idle session of the bot's work started under other skill limits is not used again:
-/// the worker's next run starts a session with the bot's current limits (here a change that
-/// narrows nothing, so nothing was stopped). The bot's own session is replaced by its brief.
+/// B-14: a session of the bot's work started under other skill limits is not used again, also
+/// when they changed while the worker was at work: its next run starts a session with the bot's
+/// current limits (here a change that narrows nothing, so nothing was stopped). The bot's own
+/// session is replaced by its brief.
 #[tokio::test]
 async fn a_bots_idle_worker_session_is_replaced_when_its_skill_limits_change() {
     let t = setup_opts(tools_on).await;
@@ -6298,6 +6299,7 @@ async fn a_bots_idle_worker_session_is_replaced_when_its_skill_limits_change() {
     let me = caller(&t, &id).await;
     let worker = start_worker(&t, &me, "Fix the failing tests in /tmp/repo").await;
     eventually("worker running", || running(&t, &worker)).await;
+    set_skills("idle-except", serde_json::json!({ "except": ["beta"] })).await;
     t.fake.finish_turn(&worker, "done");
     eventually("worker idle", || !running(&t, &worker)).await;
     let worker_starts = |t: &T| {
@@ -6309,7 +6311,6 @@ async fn a_bots_idle_worker_session_is_replaced_when_its_skill_limits_change() {
     let only = goat2_host::engine::SkillScope::Only(["alpha".to_owned()].into());
     assert_eq!(worker_starts(&t), vec![only.clone()]);
 
-    set_skills("idle-except", serde_json::json!({ "except": ["beta"] })).await;
     say(&t, &worker, "idle-say-2", "again").await;
     eventually("worker running again", || running(&t, &worker)).await;
     let except = goat2_host::engine::SkillScope::Except(["beta".to_owned()].into());
