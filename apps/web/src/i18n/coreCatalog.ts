@@ -65,6 +65,7 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/routines.json",
     "!./translations/en/sourceControl.json",
     // groups/providers.ts
+    "!./translations/en/providers.aside.json",
     "!./translations/en/providers.account.json",
     "!./translations/en/providers.addAccount.json",
     "!./translations/en/providers.policy.json",
