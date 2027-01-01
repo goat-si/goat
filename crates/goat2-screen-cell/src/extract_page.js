@@ -75,17 +75,18 @@
   };
   if (!spec.list) return readFrom(shownRows(), 0);
   // A list that scrolls. Its rows can change at any time, so the text and links of all rows before a place make a print.
-  const { known, print, before, waitMs, expected, box: boxSelector, kept, stay } = spec.list;
-  const printOf = (rows) => {
+  const { known, print, before, waitMs, expected, box: boxSelector, kept, first, drops } = spec.list;
+  const lettersOf = (text) => {
     let [a, b] = [5381, 52711];
-    for (const row of rows) {
-      const links = [row, ...row.querySelectorAll('a[href], img, [aria-label], [title]')]
-        .map((el) => [el.href, el.currentSrc, ...['alt', 'aria-label', 'title'].map((key) => el.getAttribute(key))].join(' '));
-      for (const char of [row.textContent, ...links, '\n'].join('\n')) [a, b] = [(a * 33 ^ char.codePointAt(0)) | 0, (b * 31 + char.codePointAt(0)) | 0];
-    }
+    for (const char of text) [a, b] = [(a * 33 ^ char.codePointAt(0)) | 0, (b * 31 + char.codePointAt(0)) | 0];
     // Letters, because masks take digits for a part of a secret.
     return [a, b].map((n) => (n >>> 0).toString(26).replace(/\d/g, (digit) => 'qrstuvwxyz'[digit])).join(' ');
   };
+  const printOf = (rows) => lettersOf(rows.map((row) => {
+    const links = [row, ...row.querySelectorAll('a[href], img, [aria-label], [title]')]
+      .map((el) => [el.href, el.currentSrc, ...['alt', 'aria-label', 'title'].map((key) => el.getAttribute(key))].join(' '));
+    return [row.textContent, ...links, '\n'].join('\n');
+  }).join(''));
   const scrolls = (el) => el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(el).overflowY);
   const root = document.scrollingElement ?? document.documentElement;
   const isFilled = (row) => row.textContent.trim() !== '' || row.querySelector('img, svg, video, canvas, input') !== null;
@@ -190,8 +191,7 @@
   };
   // The empty places between the rows and above the first one. Rows can load in any order.
   const gapsIn = (rows, start, { others, loose, wrapped, most, half }) => {
-    // Some stay empty, such as the place of an advertisement. They are waited for once.
-    if (stay || (loose && rows.length > 1)) return [];
+    if (loose && rows.length > 1) return [];
     const boxes = rows.map(boxOf);
     return others.filter((other) => {
       const { el, box } = other;
@@ -199,13 +199,13 @@
       if (!isEmpty(el) || getComputedStyle(el).visibility === 'hidden') return false;
       if (!boxes.some((row) => row.top >= box.bottom - 2)) return false;
       return !boxes.some((row) => row.top < box.bottom - 2 && row.bottom > box.top + 2 && row.left < box.right - 2 && row.right > box.left + 2);
-    }).map(({ box }) => box);
+    });
   };
   // Whether something stands in the place of rows below the last one in view. Placeholders have no common form: each can have a
   // wrapper, one can stand for many rows, some have words, and they can come before the rows in the document or inside the wrapper of
   // one. So all that is no row counts, by where it shows, except a heading right above rows and what most other rows have as well. What
   // is the same in all of them says nothing, such as "Loading", unless a person can use it.
-  const standsIn = (rows, { edge, low, usual }, { others, loose, kinds, most, half }) => {
+  const standsIn = (rows, { edge, low, usual }, { others, loose, kinds, most, half }, gaps) => {
     if (low >= edge - 1) return false;
     const used = new Set();
     const belongs = (other) => {
@@ -220,7 +220,7 @@
     let end = low;
     const left = others.filter((other) => {
       const { el, box } = other;
-      if (box.top >= edge - 1 || box.height < 1 || box.bottom <= low + 2) return false;
+      if (box.top >= edge - 1 || box.height < 1 || box.bottom <= low + 2 || gaps.includes(other)) return false;
       if ((loose && box.height >= usual * 2 && whatOf(el) !== '') || getComputedStyle(el).visibility === 'hidden') return false;
       if (!belongs(other) && !isHeading(other)) return true;
       end = Math.max(end, box.bottom);
@@ -230,7 +230,7 @@
     return left.some(({ box }) => (box.top >= low && box.height > half) || Math.min(box.bottom, edge) - (box.top >= end - 2 ? end : low) > half);
   };
   const repeated = new Set();
-  const placeOf = (shown) => {
+  const placeOf = (shown, lossy) => {
     const [scroller, kind, early] = scrollerOf(shown);
     const inner = kind !== 'page';
     const rows = inner ? shown.filter((row) => scroller.contains(row)) : shown;
@@ -275,10 +275,14 @@
       const view = { start, edge, low, usual, scroller, inner, inView };
       const beside = besides(rows, view);
       const gaps = gapsIn(rows, start, beside);
-      gapped = gaps.some((box) => box.top < edge - 1);
-      if (gapped || standsIn(rows, view, beside)) loading = true;
-      // The next scroll brings one that is further down into view.
-      reach = Math.min(reach, ...gaps.map((box) => box.top).filter((from) => from >= edge - 1));
+      gapped = gaps.length > 0;
+      if (standsIn(rows, view, beside, gaps)) loading = true;
+      // A list that keeps its rows in the page shows a late one to a later read. Many pages leave room for advertisements there.
+      if (lossy) {
+        if (gaps.some(({ box }) => box.top < edge - 1)) loading = true;
+        // The next scroll brings one that is further down into view.
+        reach = Math.min(reach, ...gaps.map(({ box }) => box.top).filter((from) => from >= edge - 1));
+      }
     }
     // A field that is empty in every row can be one that loads later. Waited for once, because it can be really empty.
     const blank = before === null && (early || (all.length > 1 && spec.fields.some((_, index) => all.every((values) => values[index] === ''))));
@@ -293,7 +297,9 @@
     let was;
     for (;;) {
       const shown = shownRows();
-      const place = placeOf(shown);
+      const head = shown.length > 0 ? lettersOf(flat(raw(shown[0].textContent))) : '';
+      const gone = drops || (known > 0 && (shown.length < known || head !== first));
+      const place = placeOf(shown, before === null || gone);
       const same = known === 0 || (shown.length >= known && printOf(shown.slice(0, known)) === print);
       const changed = !same || shown.length > known;
       // Rows below the edge are read already. Without them, rows may still come.
@@ -303,7 +309,7 @@
         const read = readFrom(shown, from);
         const { below, height, inner, offset, room, loading, kind, gapped } = place;
         // The break keeps Desktop from masking the rest after a row that ends in "password=".
-        return [...read, '\n', [below, height, inner, offset, room, loading, kind, gapped], from, printOf(shown.slice(0, from + read[3].length))];
+        return [...read, '\n', [below, height, inner, offset, room, loading, kind, gapped, gone, head], from, printOf(shown.slice(0, from + read[3].length))];
       }
       was = place.offset;
       await pause();
