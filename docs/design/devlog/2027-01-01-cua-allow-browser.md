@@ -33,9 +33,13 @@ Baseline `aee688e6c9e`. `cargo test -p goat2-host-cua --lib`: 841 passed, 8 igno
 
 - The person's blocked sites apply to tabs. The host does not know the address in a desktop browser window, so only the
   guidance tells agents to stay away from them there.
+- Private windows stay refused. So does a minimized or off-screen browser window while private mode protection is on,
+  because its title cannot be checked.
 - Background input can drop Korean composition and the Return that loads an address. The guidance asks for a read-back.
 
 ## Verification
 
 - Red first: 7 of the changed tests failed on the baseline code.
+- Linux: `cargo test -p goat2-host-cua` 829 passed, 8 ignored. The skills, contracts, client-core, MCP catalog and
+  engine-sdk suites, clippy, fmt, discipline, ratchets, client parity and the web composer tests pass.
 - NOT RUN: Chrome, Edge or Safari on a real macOS or Windows desktop.
