@@ -1367,19 +1367,19 @@ const MOVING: &str = r#"<!doctype html><body style="margin:0;height:4000px"><sty
 @keyframes slide { from { transform: translateX(-8000px) } }
 @keyframes jump { to { transform: translateX(900px) } }
 @keyframes pulse { to { transform: scale(1.4) } } @keyframes rise { to { transform: translateY(40px) } }
-@keyframes push { to { transform: translateX(280px) } }
+@keyframes push { to { transform: translateX(900px) } }
 @keyframes toast { 0%, 100% { transform: translateX(-3000px) } 10%, 90% { transform: none } }
 button, a { position: absolute; left: 300px } #drawer.open { animation: slide 1s linear } #drawer button { width: 10px; padding: 0 }
 #jumps { top: 100px; left: 0; animation: jump 150ms linear infinite alternate }
 #pulses { top: 200px; animation: pulse 300ms infinite alternate } #flat { top: 300px; width: 90px; animation: rise 20s }
-.open ~ #toasts { top: 400px; animation: toast 6s } #pushed.open { animation: push 300ms cubic-bezier(.4,0,.2,1) both } #pushed button { width: 32px; padding: 0 } #streams { top: 0; left: 600px; width: 200px; transition: height .3s }
+.open ~ #toasts { top: 400px; animation: toast 6s } #pushed.open { animation: push 600ms cubic-bezier(.4,0,.2,1) both } #pushed button { width: 24px; padding: 0 } #streams { top: 0; left: 600px; width: 200px; transition: height .3s }
 </style>
 <div id="drawer"></div><div id="pushed"></div><button id="jumps">Jumps</button><button id="pulses">Pulses</button><button id="toasts">Undo</button>
 <a id="flat"><i style="position:absolute;width:90px;height:40px;background:#ccc"></i></a>
 <form><input name="parentElement" hidden><input name="getRootNode" hidden></form>
 <div id="streams" style="position:absolute;height:60px"><button type="button" id="stops" style="left:0">Stop</button></div><p id="out" style="position:fixed;top:0">log:</p><script>
 for (let i = 0; i < 60; i++) drawer.innerHTML += '<button id="d' + i + '" style="left:' + i * 10 + 'px">.</button>';
-for (let i = 0; i < 9; i++) pushed.innerHTML += '<button id="p' + i + '" style="top:500px;left:' + i * 32 + 'px">.</button>';
+for (let i = 0; i < 9; i++) pushed.innerHTML += '<button id="p' + i + '" style="top:500px;left:' + i * 24 + 'px">.</button>';
 onclick = (e) => { out.textContent += ' ' + (e.target.closest('[id]')?.id || 'page'); };
 let height = 60; const stream = () => { streams.style.height = (height += 0.2) + 'px'; requestAnimationFrame(stream); }; stream();
 </script></body>"#;
@@ -1411,9 +1411,10 @@ async fn a_moving_target_is_clicked_where_it_stops_or_not_at_all() {
 }
 
 /// Rows in a list, the first under a layer. The page behind ?next has no layer.
-const COVERED_ROWS: &str = r#"<!doctype html><body><div id="list"><div><b>Ann</b> <button id="ann">Drop</button></div></div>
+const COVERED_ROWS: &str = r#"<!doctype html><body><div id="list"><div><b>Ann</b> <button id="ann">Drop</button><span id="host"></span></div></div>
 <p id="out">log:</p><div id="cover" style="position:fixed;inset:0;background:#ccc"></div><script>if (location.search) cover.remove();
 onclick = (e) => { out.textContent += ' ' + e.target.closest('div').firstChild.textContent; };
+host.attachShadow({ mode: 'open' }).innerHTML = '<u>Lee</u>';
 const then = (change) => { out.animate([], 700).onfinish = change; };
 const slide = (ms = 1500) => { cover.remove(); list.animate([{ translate: '-9000px' }, {}], ms); };
 // The layer leaves once the page was scrolled to the button, which then slides in for longer than one try waits.
@@ -1427,39 +1428,33 @@ const lower = () => { list.style.marginTop = '3000px'; cover.style.pointerEvents
 #[tokio::test]
 async fn a_waiting_click_reaches_its_target_and_by_ref_no_other_content_or_document() {
     let Some(port) = port_or_skip() else { return };
-    for (change, by_ref, expected, log) in [
-        ("0", false, "occluded", "log:\""),
-        ("then(() => cover.remove())", true, "ok", "log: Ann"),
-        ("lower()", true, "ok", "log: Ann"),
+    let drop = || selector(r#"role=button[name="Drop"]"#);
+    let renamed = "slide(); then(() => { list.querySelector('b').textContent = 'Eve' })";
+    let inside = "slide(); then(() => { host.shadowRoot.firstChild.textContent = 'Kim' })";
+    for (change, target, expected, log) in [
+        ("0", selector("#ann"), "occluded", "log:\""),
+        ("lower()", Value::Null, "ok", "log: Ann"),
         (
             "slide(); then(() => list.append('More'))",
-            true,
+            Value::Null,
             "ok",
             "log: Ann",
         ),
-        (
-            "slide(); then(() => { list.querySelector('b').textContent = 'Eve' })",
-            true,
-            "stale_reference",
-            "log:\"",
-        ),
-        (
-            "slide(); then(() => { list.querySelector('b').textContent = 'Eve' })",
-            false,
-            "ok",
-            "log: Eve",
-        ),
+        (renamed, Value::Null, "stale_reference", "log:\""),
+        (renamed, drop(), "stale_reference", "log:\""),
+        (renamed, selector("#ann"), "ok", "log: Eve"),
+        (inside, Value::Null, "stale_reference", "log:\""),
         (
             "then(() => { location.search = 'next' })",
-            true,
+            Value::Null,
             "stale_reference",
             "log:\"",
         ),
     ] {
         let (_server, tab) = open_page(&port, COVERED_ROWS).await;
-        let target = match by_ref {
-            true => ref_to(&port, &tab, "Drop").await,
-            false => selector("#ann"),
+        let target = match target {
+            Value::Null => ref_to(&port, &tab, "Drop").await,
+            named => named,
         };
         let later = json!({"op": "evaluate", "expression": format!("void ({{ go() {{ {change} }} }}).go()")});
         ok_parts(run_op(&port, &tab, later).await);
@@ -1476,7 +1471,7 @@ async fn a_waiting_click_reaches_its_target_and_by_ref_no_other_content_or_docum
 async fn a_click_reaches_a_frame_whose_animation_has_not_begun() {
     let Some(port) = port_or_skip() else { return };
     let holder = r#"<body style="height:9000px"><iframe src="__CROSS__/frame" style="margin-top:4000px"></iframe></body>"#;
-    let inside = r#"<style>@keyframes in { from { translate: 0 20px } }</style><button style="animation: in .4s infinite" onclick="textContent='Paid'">Pay</button>"#;
+    let inside = r#"<style>@keyframes in { 1%, to { translate: 45% } }</style><button style="width:200px;animation:in 1s infinite" onclick="textContent='Paid'">Pay</button>"#;
     let (_servers, address) = framed(Some("localhost"), holder, inside).await;
     let tab = open(&port, &address).await;
     let target = ref_to(&port, &tab, "Pay").await;

@@ -45,9 +45,9 @@ pub(super) struct HitTest<'a> {
     pub(super) button: &'a str,
     /// The click opens a file chooser: a file input laid over its styled button counts as the button.
     pub(super) file_input: bool,
-    /// The agent named this very element by its ref, for what the page said there. After a wait for a moving target the
-    /// page must still say so. A selector may name an element whose words change meanwhile.
-    pub(super) by_ref: bool,
+    /// The agent chose the element by what the page says, so after a wait for a moving target the page must still say so.
+    /// A CSS selector may name an element whose words change meanwhile.
+    pub(super) pinned: bool,
     /// When the caller's own timeout ends, before which the target has to slow down.
     pub(super) until: Option<Instant>,
 }
@@ -55,7 +55,7 @@ pub(super) struct HitTest<'a> {
 const LEFT: HitTest<'static> = HitTest {
     button: "left",
     file_input: false,
-    by_ref: false,
+    pinned: false,
     until: None,
 };
 
@@ -383,14 +383,14 @@ async fn closed_verdict(
 pub(super) async fn resolve_typed(
     handle: &TabHandle,
     target: &Target,
-    by_ref: bool,
+    pinned: bool,
     effect: &mut Effect,
 ) -> Result<Landing, Value> {
     if matches!(target, Target::Point(..) | Target::ScreenshotPoint(..)) {
         return resolve_point(handle, target, None, effect).await;
     }
     let (on, id) = resolve_element(handle, target).await?;
-    let hit = HitTest { by_ref, ..LEFT };
+    let hit = HitTest { pinned, ..LEFT };
     resolve_point(&on, &Target::Ref(id), Some(hit), effect).await
 }
 
@@ -456,10 +456,8 @@ pub(super) async fn resolve_point(
     Ok(landing)
 }
 
-/// How long a target may move too fast to hit before its click is given up.
+/// How long a click without a timeout of its own waits for a moving target.
 const SETTLE_LIMIT: Duration = Duration::from_secs(3);
-/// What is left to look at the target when the caller's own timeout is used up.
-const SETTLE_LOOK: Duration = Duration::from_millis(150);
 /// What the page may take on top of that to answer.
 const SETTLE_GRACE: Duration = Duration::from_secs(1);
 
@@ -481,13 +479,14 @@ async fn settle(
     effect: &Effect,
 ) -> Result<(), Value> {
     let now = Instant::now();
-    let limit = SETTLE_LIMIT.min(on.deadline.saturating_duration_since(now) / 2);
-    let own = hit
+    let limit = now + SETTLE_LIMIT.min(on.deadline.saturating_duration_since(now) / 2);
+    // With a timeout of its own the click is tried again, but what the page said must be watched in one go.
+    let until = hit
         .until
-        .map_or(limit, |until| until.saturating_duration_since(now));
-    let wait = limit.min(own.max(SETTLE_LOOK));
+        .map_or(limit, |until| until.min(on.deadline - SETTLE_GRACE));
+    let wait = until.saturating_duration_since(now);
     let args = json!({
-        "pinned": hit.by_ref, "waitMs": wait.as_millis() as u64,
+        "pinned": hit.pinned, "waitMs": wait.as_millis() as u64,
     });
     let asked = race_with_dialog(on, element.call(on, scripts::SETTLE_TARGET_FN, args));
     match tokio::time::timeout(wait + SETTLE_GRACE, asked).await {

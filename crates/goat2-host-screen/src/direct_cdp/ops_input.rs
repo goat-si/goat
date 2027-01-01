@@ -63,7 +63,7 @@ impl Click<'_> {
         HitTest {
             button: self.button,
             file_input: self.opens_chooser,
-            by_ref: false,
+            pinned: false,
             until: None,
         }
     }
@@ -132,7 +132,7 @@ async fn paste(handle: &TabHandle, request: &Map<String, Value>, effect: &mut Ef
             Err(o) => return o,
         },
     };
-    let by_ref = target.as_ref().is_some_and(Target::is_ref);
+    let pinned = target.as_ref().is_some_and(Target::names_words);
     let step = async |phase: &str| {
         let args = json!({
             "key": &handle.request_id, "phase": phase, "text": text, "html": html, "focused": id.is_none(),
@@ -145,7 +145,7 @@ async fn paste(handle: &TabHandle, request: &Map<String, Value>, effect: &mut Ef
         _ => return refused("unavailable"),
     }
     if let Some(id) = id
-        && let Err(o) = actions::focus_by_click(&on, &Target::Ref(id), by_ref, effect).await
+        && let Err(o) = actions::focus_by_click(&on, &Target::Ref(id), pinned, effect).await
     {
         return o;
     }
@@ -216,7 +216,9 @@ async fn replace_field(
         // Judging the field changes nothing in the page.
         _ => return refused("unavailable"),
     }
-    if let Err(o) = actions::focus_by_click(&on, &Target::Ref(id), target.is_ref(), effect).await {
+    if let Err(o) =
+        actions::focus_by_click(&on, &Target::Ref(id), target.names_words(), effect).await
+    {
         return o;
     }
     match step("marks").await.as_str() {
