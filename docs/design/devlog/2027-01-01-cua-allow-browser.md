@@ -23,14 +23,18 @@ Baseline `aee688e6c9e`. `cargo test -p goat2-host-cua --lib`: 841 passed, 8 igno
 2. Saved secrets still never reach a browser window. A desktop window has no verified site, so a fill there could hand a
    password to any page. The refusal now covers the whole window, a browser's own dialogs included, which the guard allowed.
    It also covers windows known only by a name or a pid. It runs before the vault is read.
-3. `desktop/browser_identity.rs` names the browsers, by bundle, program path, app id or name. A browser missing from its
-   lists is treated as an ordinary app, secrets included.
+3. `desktop/browser_identity.rs` names the browsers, by bundle, program path, app id or name. Its bundles are Apple's
+   published browser list plus Aside. A browser missing from its lists is treated as an ordinary app, secrets included.
 4. Browser windows are still read whole, because a quiet answer has no fresh title for the private window check. Their
    batches still go one step at a time, because focus can move into a password field between keys.
 5. Guidance prefers `screen.tab()` for web pages. The Browser chip still asks for GOAT's built-in browser only.
 
 6. The retired code is also gone from `packages/contracts/src/screenCode.ts`, a schema only its own test decodes. Rust
    keeps unknown codes as text, so stored results and answers from older machines still read.
+
+7. Found in review: the old guard was also what kept keys without a target out of a private window that was never read.
+   While private mode protection is on, a browser window now takes input only after an admitted read, and a private
+   refusal ends that admission (`engine/wave90b.rs`).
 
 ## Known limits
 
@@ -43,6 +47,6 @@ Baseline `aee688e6c9e`. `cargo test -p goat2-host-cua --lib`: 841 passed, 8 igno
 ## Verification
 
 - Red first: 7 of the changed tests failed on the baseline code.
-- Linux: `cargo test -p goat2-host-cua` 829 passed, 8 ignored. The skills, contracts, client-core, MCP catalog and
+- Linux: `cargo test -p goat2-host-cua` 831 passed, 8 ignored. The skills, contracts, client-core, MCP catalog and
   engine-sdk suites, clippy, fmt, discipline, ratchets, client parity and the web composer tests pass.
 - NOT RUN: Chrome, Edge or Safari on a real macOS or Windows desktop.

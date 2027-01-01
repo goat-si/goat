@@ -125,7 +125,8 @@ impl CuaAppEngine {
             return Err(error);
         }
         // Admitted: a window a refusal took out of live view comes back.
-        if let Some(b) = inner.bound.get(&read.key) {
+        if let Some(b) = inner.bound.get_mut(&read.key) {
+            b.admitted_window = Some(b.window_id);
             self.restore_live_target_if_missing(&ctx.thread, b, title.as_deref());
         }
         let (_, basis) = self.note_read_window(inner, read, title.as_deref());

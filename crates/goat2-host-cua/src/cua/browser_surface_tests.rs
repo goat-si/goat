@@ -214,6 +214,25 @@ async fn browser_groups_may_mix_page_and_native_elements() {
     assert_eq!(clicks, 2);
 }
 
+/// A page can move the focus after any key, so only an ordinary app's keys go out as one driver call.
+#[cfg(unix)]
+#[tokio::test]
+async fn browser_keys_are_never_combined_into_one_call() {
+    for (bundle, combined) in [("com.google.Chrome", false), ("com.apple.TextEdit", true)] {
+        let (engine, _dir, _) = browser_fixture(bundle).await;
+        let calls: Vec<_> = [11, 12]
+            .into_iter()
+            .map(|call_id| {
+                let mut ctx = bound_ctx();
+                ctx.call_id = call_id;
+                (ctx, json!({"key": "a"}))
+            })
+            .collect();
+        let answer = engine.call_press_key_batch(&calls).await;
+        assert_eq!(answer.is_some(), combined, "{bundle}");
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn browser_hover_with_an_element_and_coordinates_sends_nothing() {

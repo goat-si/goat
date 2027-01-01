@@ -40,6 +40,7 @@ impl CuaAppEngine {
     ) {
         forget_reads(bound, observations);
         bound.forget_last_screenshot();
+        bound.admitted_window = None;
         let window_refused = evaluate_capture_privacy(
             mask_policy,
             bound.pid,

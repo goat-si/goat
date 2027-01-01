@@ -56,7 +56,7 @@ impl CuaAppEngine {
         }
 
         let strict_guards = self.strict_input_guards();
-        // Sync window policies before atomically checking all browser steps.
+        // Sync window policies before atomically checking all steps.
         let mut stripped_batch_args: Vec<(usize, &'static str, Map<String, Value>)> =
             Vec::with_capacity(calls.len());
         let empty_map = Map::new();

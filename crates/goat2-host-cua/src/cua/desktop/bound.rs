@@ -109,6 +109,8 @@ pub struct BoundWindow {
     pub last_screenshot_plan: Option<super::shot_delivery::ShotPlan>,
     /// The run that took that picture, whose end forgets it, and when.
     pub last_screenshot_by: Option<(String, std::time::Instant)>,
+    /// The window the last admitted read was of. A private window never gets here ([super::browser_identity]).
+    pub admitted_window: Option<u64>,
     /// Live macOS AX shortcuts supplement the static destructive shortcut guards.
     pub menubar_shortcuts: Option<super::menubar_shortcuts::MenubarShortcutCache>,
 }
@@ -179,6 +181,7 @@ impl BoundWindow {
             last_screenshot_hash: None,
             last_screenshot_plan: None,
             last_screenshot_by: None,
+            admitted_window: None,
             menubar_shortcuts: None,
         }
     }

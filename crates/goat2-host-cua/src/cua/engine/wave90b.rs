@@ -42,6 +42,19 @@ impl CuaAppEngine {
         let Some(bound) = inner.bound.get(key) else {
             return Ok(());
         };
+        // Only an admitted read proves that a browser window is not private. Menus and raising the window put
+        // nothing into a page.
+        if is_private_mode_enabled_from_env()
+            && !matches!(tool, "invoke_menu" | "bring_to_front")
+            && bound.admitted_window != Some(bound.window_id)
+            && crate::cua::desktop::browser_identity::is_browser(bound)
+        {
+            return Err(not_sent(
+                "stale_reference",
+                "GOAT has not read this browser window, so it may be private; nothing was sent.",
+                "Call app.observe(), then send the input again. A private window stays refused.",
+            ));
+        }
         let Ok(pid32) = u32::try_from(bound.pid) else {
             return Err(not_sent(
                 "window_stack_unverified",

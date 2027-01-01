@@ -192,7 +192,8 @@ impl CuaAppEngine {
             return Err(error);
         }
         // Admitted: a window a refused tree read took out of live view comes back.
-        if let Some(b) = pending.inner.bound.get(&read.key) {
+        if let Some(b) = pending.inner.bound.get_mut(&read.key) {
+            b.admitted_window = Some(b.window_id);
             self.restore_live_target_if_missing(&ctx.thread, b, title.as_deref());
         }
         let redacted = match outcome.image.as_ref() {

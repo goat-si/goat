@@ -414,3 +414,37 @@ async fn ax_read_of_a_normal_window_still_returns_its_tree() {
     assert!(ax_reply_has_rows(&reply), "tree: {}", reply.value);
     assert_eq!(reply.effect, Effect::NotSent);
 }
+
+/// Input that names no element needs no read of its own, so a browser window takes none until a read was admitted.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_browser_window_takes_no_input_before_an_admitted_read() {
+    let rig = ax_privacy_rig("Account", AX_PRIVATE_TITLE, 2, false).await;
+    for binding in rig.engine.inner.lock().await.bindings.values_mut() {
+        *binding = ("com.google.Chrome".into(), Some("com.google.Chrome".into()));
+    }
+    let press = || {
+        rig.engine
+            .call(bound_ctx(), AppMethod::PressKey, json!({"key": "a"}))
+    };
+    let sent = || {
+        let log = std::fs::read_to_string(&rig.log).unwrap();
+        log.lines().filter(|line| line.contains("press_key")).count()
+    };
+    let unread = press().await.expect_err("never read");
+    assert_eq!(unread.code(), "stale_reference");
+    assert!(unread.nothing_sent());
+    ax_tree_read(&rig, json!({})).await.expect_err("private");
+    press().await.expect_err("refused as private");
+    assert_eq!(sent(), 0);
+
+    std::fs::write(&rig.title, "Account").unwrap();
+    ax_tree_read(&rig, json!({})).await.expect("ordinary window");
+    press().await.expect("an ordinary browser window takes keys");
+    assert_eq!(sent(), 1);
+
+    std::fs::write(&rig.title, AX_PRIVATE_TITLE).unwrap();
+    ax_tree_read(&rig, json!({})).await.expect_err("private again");
+    press().await.expect_err("the refusal ends the admission");
+    assert_eq!(sent(), 1);
+}
