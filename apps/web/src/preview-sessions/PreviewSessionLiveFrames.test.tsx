@@ -9,6 +9,7 @@ import { memoryStorage } from "../host/outbox.ts";
 import { HostProvider, type HostContextValue } from "../host/HostProvider.tsx";
 import type { PreviewFrameNoPicture } from "@goat2/contracts-rs";
 import { PreviewSessionPicture } from "./PreviewSessionPicture.tsx";
+import { noteExplicitBrowserTakeover, reloadPersonHoldsForTests } from "../browser/personHold.ts";
 import { PreviewSessionCards, type PreviewCard } from "./PreviewSessionStack.tsx";
 import { resetLiveDeviceFramesForTests } from "./livePictureSource.ts";
 import { noteBrowserOwner } from "../browser/personHold.ts";
@@ -504,6 +505,18 @@ describe("PreviewSessionPicture live computer-use frames", () => {
     await rerender({ cards: [{ ...activeUnscopedCard, status: "stopped", keepLive: true }] });
     expect(fake.getPreviewFrameSubscriptions()).toHaveLength(0);
     expect(container.querySelectorAll("img")).toHaveLength(0);
+  });
+
+  it("never fades the card of a browser tab the person holds", async () => {
+    vi.useFakeTimers();
+    const tab = (id: string): PreviewCard => ({ id, threadId: "t-1", runId: "run-1", target: id, thread: "Browse", status: "stopped", keepLive: true, kind: "browser", tabId: id, runtimeTabId: id });
+    noteExplicitBrowserTakeover("t-1", "held.test", true);
+    const { fake, container } = await mountWithFakeHost([tab("held.test"), tab("ended.test")]);
+    await emitUnavailable(fake, "windowGone");
+    await advance(1_600);
+    const left = [...container.querySelectorAll("article")];
+    reloadPersonHoldsForTests();
+    expect(left.map((article) => article.getAttribute("aria-label"))).toEqual([expect.stringContaining("held.test")]);
   });
 
   it("UI-P2: retains dimmed last frame and auto-dismisses unpinned stopped desktop cards 1.5s after windowGone, while keeping pinned cards with App closed", async () => {

@@ -23,13 +23,19 @@ host therefore refused Done on a CAPTCHA every time (`crates/goat2-host-screen/s
 
 ## Follow-up
 
-- "Resume" on the card of a desktop app, after everything on this machine was stopped, also ends the takeovers of browser tabs in that
-  thread. It no longer reports those tabs as handed back, so the agent has to claim them.
-- Known limit: when such a tab shows a CAPTCHA, the host still refuses Done, and the tab has no "Resume" any more. The person presses "Take
-  over" and "Resume" on the card of the tab, or the agent claims the tab.
-- Leaving those tabs with the person was tried and dropped. The card of a stopped popup has no "Resume", so the popup stayed blocked.
-- The type in `packages/contracts/src/ipc.ts` knows `handedBack`.
-- The test of the preview cards fails when "Resume" on a desktop card reports the tabs as handed back. Based on goat2 `aee688e6c9`.
+Resuming a desktop app, based on #8232:
+
+- "Resume" on the card of a desktop app leaves the browser tabs the person took over with the person. #8232 still ended those takeovers
+  without a hand-back. A tab with a CAPTCHA then had no "Resume", and Done stayed refused.
+- Every browser card shows "Resume" while the person holds its tab, also after the call of the agent ended. Stage Mode does the same.
+  Before, such a card read "Stopped" and had no way to hand the tab back.
+- The card of a held tab does not fade.
+- A held popup gets a plain card when its own card has expired. The bar above a page knows only the tabs of the panel, so a popup has no
+  other "Resume". The card ends when the popup closes.
+- "Stop all" holds every browser tab. Each tab then needs its own "Resume".
+- Known limit: Stage Mode does not show the plain card of an expired popup. It is in the card stack.
+- The type in `packages/contracts/src/ipc.ts` knows `handedBack` since #8232.
+- Five changes were removed one at a time. Each time a test of the preview cards failed.
 - NOT RUN: the packaged desktop app, a real popup, the whole web suite.
 
 ## Proof

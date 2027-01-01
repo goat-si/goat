@@ -58,10 +58,6 @@ export function runtimeTabIdForCard(card: Pick<PreviewCard, "tabId" | "runtimeTa
   return JSON.stringify([GOAT2_ENVIRONMENT_ID, card.threadId, null, card.tabId]);
 }
 
-export function isRealRuntimeTabId(id: string): boolean {
-  return !id.startsWith(CARD_TAKEOVER_PREFIX);
-}
-
 export function isBrowserCardTakenOver(
   card: Pick<PreviewCard, "id" | "kind" | "tabId" | "threadId" | "target">,
   explicitTakeovers: Readonly<Record<string, string>>,
