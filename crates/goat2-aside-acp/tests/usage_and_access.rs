@@ -124,78 +124,59 @@ echo '{{"plan":{{"slug":"pro","name":"Pro"}},"weekly":{{"remainingPercent":64}}}
     assert_eq!(meta["usage"]["remainingPercent"], 64);
 }
 
-/// Its models are those of the account Aside named, not of the one `accounts.json` calls current.
+/// A switch in the app during a check is seen by the next session. The account Aside then names stays, with
+/// its models, when its plan comes too late and `accounts.json` says something else by then.
 #[cfg(unix)]
 #[tokio::test]
-async fn an_account_named_before_a_reply_that_comes_too_late_is_kept() {
+async fn each_session_uses_the_account_aside_names_for_it() {
     let health = Json(json!({"service": "aside-daemon", "ready": true}));
     let (app, server) = serve(Router::new().route("/health", get(|| async { health }))).await;
     let dir = tempfile::tempdir().expect("tempdir");
-    let started = dir.path().join("started");
-    let body = format!(
-        r#"case "$1" in
-  account) echo '{{"currentAccountId":1,"accounts":[{{"id":0}},{{"id":1}}]}}' ;;
-  usage) : > "{}"; exec sleep 30 ;;
-esac"#,
-        started.display()
-    );
-    let home = dir.path().join("aside-home");
-    for (account, provider) in [("0", "signed-out"), ("1", "in-use")] {
-        let folder = home.join("u").join(account);
+    let (home, started) = (dir.path().join("aside-home"), dir.path().join("started"));
+    for id in ["0", "1"] {
+        let folder = home.join("u").join(id);
         std::fs::create_dir_all(&folder).expect("account");
-        let models = json!({"providers": {provider: {"models": [{"id": "m"}]}}});
+        let models = json!({"providers": {format!("of-u{id}"): {"models": [{"id": "m"}]}}});
         std::fs::write(folder.join("models.json"), models.to_string()).expect("models");
     }
-    std::fs::write(home.join("accounts.json"), r#"{"currentAccountId":0}"#).expect("accounts");
-    let config = AsideAcpConfig {
-        aside_home: Some(home),
-        local_app: Some(app),
-        ..cli_config(dir.path(), fake_cli(dir.path(), &body))
-    };
-    let session = tokio::spawn(new_session_answer(config));
-    wait_for_file(started).await;
-    let (hold, holder) = move_clock(19_100).await;
-    let meta = model_meta(&session.await.expect("session"));
-    drop(hold);
-    holder.await.expect("holder");
-    assert_eq!(meta["diagnostic"]["kind"], "internal", "{meta}");
-    assert_eq!(meta["account"], "u1", "{meta}");
-    let sources = meta["providerSources"].to_string();
-    assert!(sources.contains("in-use") && !sources.contains("signed-out"));
-    server.abort();
-}
-
-/// A switch in the app while the CLI answers belongs to the next check, not to the one that is running.
-#[cfg(unix)]
-#[tokio::test]
-async fn a_switch_of_the_account_during_a_check_is_seen_by_the_next_session() {
-    let health = Json(json!({"service": "aside-daemon", "ready": true}));
-    let (app, server) = serve(Router::new().route("/health", get(|| async { health }))).await;
-    let dir = tempfile::tempdir().expect("tempdir");
-    let home = dir.path().join("aside-home");
-    std::fs::create_dir_all(&home).expect("home");
     let file = home.join("accounts.json");
-    let accounts =
-        |id: u8| format!(r#"{{"currentAccountId":{id},"accounts":[{{"id":0}},{{"id":1}}]}}"#);
-    std::fs::write(&file, accounts(0)).expect("accounts");
+    let current = |id: u8| json!({"currentAccountId": id, "accounts": [{"id": 0}, {"id": 1}]});
+    std::fs::write(&file, current(0).to_string()).expect("accounts");
+    let (path, first, second) = (file.display(), current(0), current(1));
     let body = format!(
-        r#"case "$1" in
-  account) cat "{0}" ;;
-  usage) echo '{1}' > "{0}"; echo '{{"plan":{{"name":"Pro"}}}}' ;;
+        r#"case "$*" in
+  account*) cat "{path}" ;;
+  usage*u0) echo '{second}' > "{path}"; echo '{{"plan":{{"name":"Pro"}}}}' ;;
+  usage*u1) echo '{first}' > "{path}"; : > "{}"; exec sleep 30 ;;
 esac"#,
-        file.display(),
-        accounts(1)
+        started.display()
     );
     let mut client = TestClient::start(AsideAcpConfig {
         aside_home: Some(home),
         local_app: Some(app),
         ..cli_config(dir.path(), fake_cli(dir.path(), &body))
     });
-    for account in ["u0", "u1"] {
-        let (answer, _) = client.call("session/new", json!({"cwd": ""})).await;
-        assert_eq!(model_meta(&answer)["account"], account, "{answer}");
-    }
-    client.shutdown().await;
+    let (answer, _) = client.call("session/new", json!({"cwd": ""})).await;
+    assert_eq!(model_meta(&answer)["account"], "u0", "{answer}");
+
+    client.send_request("session/new", json!({"cwd": ""})).await;
+    wait_for_file(started).await;
+    let (hold, holder) = move_clock(19_100).await;
+    let answer = loop {
+        // Without a time limit, as the test moved the clock.
+        let line = client.reader.next_line().await.expect("read");
+        let message: Value = serde_json::from_str(&line.expect("a line")).expect("json");
+        if message.get("method").is_none() {
+            break message;
+        }
+    };
+    drop(hold);
+    holder.await.expect("holder");
+    let meta = model_meta(&answer);
+    assert_eq!(meta["diagnostic"]["kind"], "internal", "{meta}");
+    assert_eq!(meta["account"], "u1", "{meta}");
+    let sources = meta["providerSources"].to_string();
+    assert!(sources.contains("of-u1") && !sources.contains("of-u0"));
     server.abort();
 }
 
