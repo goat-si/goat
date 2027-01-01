@@ -34,7 +34,11 @@ async fn an_owner_connects_an_app_that_has_no_page() {
     let bind = json!({"slot": "token", "vaultKeyRef": "BRIDGE_TOKEN"});
     let bound = set("bind_secret", bind.clone()).await;
     assert_eq!(bound, refused("secret_not_found"));
-    let entry = r.secret("BRIDGE_TOKEN", "canary-of-the-bridge");
+    r.secret("ANYWHERE", &[], BEARER);
+    let anywhere = json!({"slot": "token", "vaultKeyRef": "ANYWHERE"});
+    let bound = set("bind_secret", anywhere).await;
+    assert_eq!(bound, refused("secret_no_site"));
+    let entry = r.secret("BRIDGE_TOKEN", &["a.example.com"], BEARER);
     // By its name. The answer has its id, as a window lists it.
     let bound = set("bind_secret", bind).await;
     assert_eq!(bound.unwrap()["secretBindings"], json!({"token": entry}));

@@ -27,6 +27,10 @@ pub fn needs_person(error: &str) -> Option<String> {
             "This user cannot write {folder} (EACCES): update it as that folder's owner, or reinstall it in a folder this user owns, then update it again"
         ));
     }
+    let asks = super::runtime_install::MACOS_ASKS;
+    if error.contains(asks) {
+        return Some(asks.to_owned());
+    }
     // Codex's npm wrapper when npm left out its platform package (codex-cli/bin/codex.js).
     if let Some(rest) = error.split("Missing optional dependency ").nth(1) {
         let package = rest
@@ -112,6 +116,8 @@ mod tests {
             assert_eq!(needs_person(retryable), None, "{retryable}");
             assert_eq!(explain(retryable.to_owned()), retryable);
         }
+        let asks = crate::service::runtime_install::MACOS_ASKS;
+        assert_eq!(needs_person(&format!("exited: {asks}")).unwrap(), asks);
         let once = explain(unauth.to_owned());
         assert!(once.ends_with(&format!("({unauth})")), "{once}");
         assert_eq!(explain(once.clone()), once);

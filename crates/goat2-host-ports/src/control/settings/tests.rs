@@ -11,16 +11,11 @@ mod registry_tests {
     use super::*;
     use crate::mcp::control_extended::SETTINGS_SCHEMA;
 
-    /// The two text tables say the same about every setting as the control registry.
+    /// The settings schema says the same about every setting as the control registry.
     #[test]
     fn descriptions_agree_with_the_control_registry() {
         let keys: Vec<&str> = known_setting_keys().collect();
-        assert_eq!(keys.len(), ALL_SETTING_DESCRIPTORS.len());
         assert_eq!(keys.len(), SETTINGS_SCHEMA.len());
-        for descriptor in &ALL_SETTING_DESCRIPTORS {
-            assert!(keys.contains(&descriptor.key), "{}", descriptor.key);
-            assert_eq!(descriptor.agent_writable, is_agent_writable(descriptor.key));
-        }
         for spec in &SETTINGS_SCHEMA {
             assert!(keys.contains(&spec.key), "{}", spec.key);
             assert_eq!(spec.writable_by == "agent", is_agent_writable(spec.key));
@@ -29,24 +24,28 @@ mod registry_tests {
         assert!(!is_known_key("delete_thread"));
     }
 
-    /// A setting agents may write shows its value: a missing arm would read as null.
+    /// Every change of the Vault fence goes to the card of control.run. Everything else is left to the runtime mode.
     #[test]
-    fn every_agent_setting_can_be_read() {
-        let settings = HostSettings::default();
-        for key in known_setting_keys().filter(|key| is_agent_writable(key)) {
-            assert!(agent_setting_value(&settings, key).is_some(), "{key}");
+    fn only_what_always_asks_is_refused_whatever_the_mode() {
+        for (key, value) in [
+            ("computerUseEnabled", json!(true)),
+            ("finalConfirm", json!(false)),
+            ("cliProxyEnabled", json!(true)),
+        ] {
+            assert!(
+                validate_patch(&Map::from_iter([(key.to_owned(), value)])).is_ok(),
+                "{key}"
+            );
         }
-    }
-
-    /// What an agent is refused today is what the registry calls more than routine.
-    #[test]
-    fn refused_agent_values_are_never_routine() {
-        for value in [json!(true), json!(false)] {
-            let refused = agent_value_refusal("computerUseEnabled", &value).is_err();
-            let (risk, _) = goat2_contracts::control("computerUseEnabled")
-                .unwrap()
-                .risk_for(&value);
-            assert_eq!(risk > goat2_contracts::ControlRiskClass::R0Routine, refused);
+        for on in [true, false] {
+            let patch = Map::from_iter([("vaultFenceEnabled".to_owned(), json!(on))]);
+            let refused = validate_patch(&patch).unwrap_err();
+            assert_eq!(refused.code, ErrorCode::PermissionDenied);
+            assert!(
+                refused.message.contains("control.run"),
+                "{}",
+                refused.message
+            );
         }
     }
 }
@@ -61,7 +60,7 @@ mod storage_cleanup_tests {
         for (hours, gib) in [(Some(24), Some(50)), (Some(48), Some(7)), (None, None)] {
             settings.storage_cleanup.worktree_build_output_hours = hours;
             settings.storage_cleanup.worktree_build_output_budget_gib = gib;
-            let value = agent_setting_value(&settings, "storageCleanup").unwrap();
+            let value = setting_value(&settings, "storageCleanup").unwrap();
             assert_eq!(value.get("worktreeBuildOutputHours"), Some(&json!(hours)));
             assert_eq!(value.get("worktreeBuildOutputBudgetGib"), Some(&json!(gib)));
             assert_eq!(value["worktreeAfterDays"], json!(7));
@@ -71,7 +70,7 @@ mod storage_cleanup_tests {
 
 mod model_favorites_tests {
     //! goat-si/goat#6330: stars are a person's setting that changes one star at a time
-    //! (update_settings.setModelFavorites); no settings patch, agent or person, replaces the list.
+    //! (update_settings.setModelFavorites); the frame never carries the whole list.
     use super::*;
 
     #[test]
@@ -215,7 +214,7 @@ fn external_disabled_with_redacted_secret_slots_keeps_the_secret_and_opt_out() {
 }
 
 #[test]
-fn default_execution_machine_is_a_person_only_string() {
+fn default_execution_machine_is_a_string() {
     let key = "defaultExecutionMachine";
     for raw in ["last", "hub", "desk.1"] {
         let value = parse_human_cli_value(key, raw).unwrap();
@@ -223,14 +222,6 @@ fn default_execution_machine_is_a_person_only_string() {
         let patch = Map::from_iter([(key.to_owned(), value)]);
         let frame = build_human_update_frame("r".into(), "c".into(), &patch).unwrap();
         assert_eq!(serde_json::to_value(frame).unwrap()[key], raw);
-        assert_eq!(
-            parse_cli_value(key, raw).unwrap_err().code,
-            ErrorCode::PermissionDenied
-        );
-        assert_eq!(
-            validate_patch(&patch).unwrap_err().code,
-            ErrorCode::PermissionDenied
-        );
     }
     for bad in [json!(""), json!("not a machine"), Value::Null, json!(true)] {
         assert!(validate_human_value_for_key(key, &bad).is_err());

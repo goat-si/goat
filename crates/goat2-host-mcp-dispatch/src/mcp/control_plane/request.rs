@@ -72,6 +72,42 @@ fn base_id(thread: &ThreadId, run: &RunId, plan_hash: &str) -> String {
     format!("{CONTROL_APPROVAL_PREFIX}{id}")
 }
 
+/// How often this run asked about the plan, and whether the person declined the last time.
+async fn earlier(host: &Host, caller: &Caller, base: &str) -> Result<(u32, bool), Refused> {
+    let base = base.to_owned();
+    read(host, &caller.thread_id, move |events| {
+        let mut asked = 0_u32;
+        let mut declined = false;
+        for event in events {
+            match event {
+                LogEvent::RequestOpened(opened)
+                    if opened.request_id.as_str().starts_with(&base) =>
+                {
+                    asked += 1;
+                }
+                LogEvent::RequestResolved(done) if done.request_id.as_str().starts_with(&base) => {
+                    declined = done.outcome == RequestOutcome::Decline;
+                }
+                _ => {}
+            }
+        }
+        (asked, declined)
+    })
+    .await
+}
+
+/// Whether the person declined this plan earlier in the run. Full access does not lift that.
+pub(super) async fn was_declined(
+    host: &Host,
+    caller: &Caller,
+    plan_hash: &str,
+) -> Result<bool, Refused> {
+    let base = base_id(&caller.thread_id, &caller.run_id, plan_hash);
+    earlier(host, caller, &base)
+        .await
+        .map(|(_, declined)| declined)
+}
+
 /// Opens the card in the caller's thread. The run fence is held until it is in the log, so the run cannot end in between
 /// and leave it open.
 pub(super) async fn open(
@@ -86,31 +122,7 @@ pub(super) async fn open(
         .await
         .map_err(Box::new)?;
     let base = base_id(&caller.thread_id, &caller.run_id, &card.plan_hash);
-    let earlier = {
-        let base = base.clone();
-        read(host, &caller.thread_id, move |events| {
-            let mut asked = 0_u32;
-            let mut declined = false;
-            for event in events {
-                match event {
-                    LogEvent::RequestOpened(opened)
-                        if opened.request_id.as_str().starts_with(&base) =>
-                    {
-                        asked += 1;
-                    }
-                    LogEvent::RequestResolved(done)
-                        if done.request_id.as_str().starts_with(&base) =>
-                    {
-                        declined = done.outcome == RequestOutcome::Decline;
-                    }
-                    _ => {}
-                }
-            }
-            (asked, declined)
-        })
-        .await?
-    };
-    let (asked, declined) = earlier;
+    let (asked, declined) = earlier(host, caller, &base).await?;
     if declined {
         return Ok(Standing::Declined);
     }

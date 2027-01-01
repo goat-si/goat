@@ -27,9 +27,12 @@ it("bridges the live preview, permissions and both v1 commands", async () => {
   expect(registry.get(cleanupReadyAtom)).toBe(true);
   expect(registry.get(cleanupReportAtom)).toMatchObject({ _tag: "Success", value: { worktreePreview: preview } });
   expect(registry.get(serverEnvironment.respondWorktreeCleanupPreview.permissionAtom(GOAT2_ENVIRONMENT_ID))).toBe(true);
+  for (const previewId of ["replaced", "p"]) {
+    await serverEnvironment.respondWorktreeCleanupPreview.run(registry, { environmentId: GOAT2_ENVIRONMENT_ID, input: { previewId, response: "seen" } });
+  }
   expect((await serverEnvironment.respondWorktreeCleanupPreview.run(registry, { environmentId: GOAT2_ENVIRONMENT_ID, input: { previewId: "p", response: "confirm" } }))._tag).toBe("Success");
   expect((await serverEnvironment.updateSettings.run(registry, { environmentId: GOAT2_ENVIRONMENT_ID, input: { patch: { storageCleanup: WORKTREE_CLEANUP_OFF } } }))._tag).toBe("Success");
-  expect(calls).toEqual([{ previewId: "p", response: "confirm" }, WORKTREE_CLEANUP_OFF]);
+  expect(calls).toEqual([{ previewId: "p", response: "seen" }, { previewId: "p", response: "confirm" }, WORKTREE_CLEANUP_OFF]);
   emit?.({ ready: true, report: null });
   expect(registry.get(cleanupReportAtom)).toMatchObject({ _tag: "Success", value: null });
   stop();

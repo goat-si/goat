@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use goat2_contracts::human_approval::ApprovalRiskClass;
 use goat2_contracts::{
     AccountSelector, ActionPlan, ActionRisk, ActionStep, BotId, ControlAction, ControlFrame,
-    ControlRiskClass, ExpectedAccount, MachineRef, PlanError, ThreadId,
+    ControlRiskClass, ControlScope, ExpectedAccount, MachineRef, PlanError, ThreadId,
 };
 
 use super::{Refused, invalid};
@@ -25,6 +25,7 @@ pub(super) struct Resolved {
     pub risks: Vec<ActionRisk>,
     /// What each step acts on by its own name, where it has one: a bot, a thread, a machine, an account.
     pub names: Vec<Option<String>>,
+    full_access: bool,
 }
 
 struct PlanRefused(Refused);
@@ -36,7 +37,12 @@ impl From<PlanError> for PlanRefused {
 }
 
 impl Resolved {
-    pub fn new(host: &Host, plan: &ActionPlan) -> Result<Self, Refused> {
+    /// caller is None for a person's own Undo.
+    pub async fn new(
+        host: &Host,
+        caller: Option<&Caller>,
+        plan: &ActionPlan,
+    ) -> Result<Self, Refused> {
         let mut machines = BTreeMap::new();
         let plan = plan
             .with_hosts(|name| {
@@ -60,18 +66,43 @@ impl Resolved {
         for step in plan.steps() {
             risks.push(step.action.classify().map_err(|e| PlanRefused::from(e).0)?);
             check_value(&step.action)?;
+            if step.host.is_some() && risks.last().is_some_and(|class| class.control.here_only) {
+                return Err(invalid(
+                    "one of the steps is for the machine it runs on only; leave out its host",
+                ));
+            }
+            let sent = step.host.as_ref().and_then(|_| step.action.sent());
+            if sent.is_some_and(|value| rules::holds_secret(host, &value)) {
+                return Err(Box::new(rules::secret_for_another_machine()));
+            }
             names.push(name_of(host, step)?);
         }
+        let full_access = match caller {
+            Some(caller) => rules::full_access_now(host, caller).await,
+            None => false,
+        };
         Ok(Self {
             plan,
             machines,
             risks,
             names,
+            full_access,
         })
     }
 
+    /// In full access only the changes that always ask do.
     pub fn needs_human(&self) -> bool {
-        (self.risks.iter()).any(|class| class.risk > ControlRiskClass::R0Routine)
+        (self.risks.iter()).any(|class| {
+            class.control.always_asks()
+                || !self.full_access && class.risk > ControlRiskClass::R0Routine
+        })
+    }
+
+    /// Whether every step is an action agents take without asking in any mode, which is saving a secret.
+    pub fn asks_nobody(&self) -> bool {
+        (self.risks.iter()).all(|class| {
+            class.control.scope == ControlScope::Secret && class.risk == ControlRiskClass::R0Routine
+        })
     }
 
     /// The class a person approves the whole plan as.
@@ -92,6 +123,15 @@ impl Resolved {
             .collect()
     }
 
+    /// Refuses a plan that no longer runs without a person because the thread left full access.
+    pub async fn check_mode(&self, host: &Host, caller: &Caller) -> Result<(), Refused> {
+        let is_above = self.plan.highest_risk() > ControlRiskClass::R0Routine;
+        if is_above && !rules::full_access_now(host, caller).await {
+            return Err(Box::new(crate::grants::mode_changed()));
+        }
+        Ok(())
+    }
+
     pub fn check_hash(&self, expected: Option<&str>) -> Result<(), Refused> {
         let hash = self.plan.plan_hash_hex();
         if expected.is_none_or(|expected| expected == hash) {
@@ -103,8 +143,22 @@ impl Resolved {
         )))
     }
 
-    /// The thread that asks cannot be deleted by its own plan: its run would have to end first.
-    pub fn check_caller(&self, caller: &Caller) -> Result<(), Refused> {
+    /// The thread that asks cannot be deleted by its own plan: its run would have to end first. Only an agent of this
+    /// machine that may use the person's Vault changes a saved secret.
+    pub fn check_caller(&self, host: &Host, caller: &Caller) -> Result<(), Refused> {
+        let is_secret = |class: &ActionRisk| class.control.scope == ControlScope::Secret;
+        if self.risks.iter().any(is_secret) {
+            let from_outside = crate::auth::active_outside_client().is_some()
+                || crate::auth::active_remote_mcp().is_some();
+            let caps =
+                crate::bot::capabilities::effective_thread_capabilities(host, &caller.thread_id);
+            if from_outside || !caps.personal_vaults {
+                return Err(Box::new(refusal::denied(
+                    "capability_denied",
+                    "This caller cannot change the person's saved secrets.",
+                )));
+            }
+        }
         let own = |step: &ActionStep| {
             matches!(&step.action, ControlAction::InvokeControlFrame {
                 frame: ControlFrame::DeleteThread { thread_id },
@@ -126,26 +180,17 @@ pub(super) fn approval_class(risk: ControlRiskClass) -> ApprovalRiskClass {
     }
 }
 
-/// The same value rules as environment.settings_update for a setting agents write, and the person's for the rest.
 fn check_value(action: &ControlAction) -> Result<(), Refused> {
+    if action.is_masked() {
+        return Err(invalid(
+            "a plan GOAT returned hides its secrets; send your own plan with the real values",
+        ));
+    }
     let ControlAction::UpdateSetting(update) = action else {
         return Ok(());
     };
-    let (key, value) = (update.key(), update.value());
-    // GOAT takes this one only from the person's own device, and neither a click on a card nor an Undo proves which
-    // device it came from.
-    if key == "vaultFenceEnabled" {
-        return Err(Box::new(refusal::denied(
-            "not_allowed",
-            "A person turns the Vault fence on or off themselves, in Settings on that computer or on a phone paired with it. Nobody was asked and nothing ran.",
-        )));
-    }
-    let checked = if rules::is_agent_writable(key) {
-        rules::validate_value_for_key(key, value)
-    } else {
-        rules::validate_human_value_for_key(key, value)
-    };
-    checked.map_err(|error| Box::new((*error).into()))
+    rules::validate_human_value_for_key(update.key(), update.value())
+        .map_err(|error| Box::new((*error).into()))
 }
 
 /// Compares the account a switch on this machine means with the ones here, and fills in the entry when the step names
@@ -208,14 +253,7 @@ fn name_of(host: &Host, step: &ActionStep) -> Result<Option<String>, Refused> {
         ))
     };
     if step.host.is_some() {
-        return match frame {
-            ControlFrame::SetMachineEnabled { .. }
-            | ControlFrame::ForgetMachine { .. }
-            | ControlFrame::DeleteThread { .. } => Err(invalid(
-                "machines and threads are changed on this machine only; leave out host",
-            )),
-            _ => Ok(None),
-        };
+        return Ok(None);
     }
     match frame {
         ControlFrame::SetMachineEnabled { node_id, .. }
@@ -239,6 +277,17 @@ fn name_of(host: &Host, step: &ActionStep) -> Result<Option<String>, Refused> {
                 .map(|card| Some(card.title.to_string()))
                 .ok_or_else(|| missing("thread"))
         }
+        // The person compares the code with the one on the phone.
+        ControlFrame::Listed(listed) if listed.id() == "answer_phone_pairing" => {
+            let phones = host.mesh_state().phones().get();
+            let waiting = phones.map(|phones| phones.waiting()).unwrap_or_default();
+            (waiting
+                .into_iter()
+                .find(|phone| phone.pairing_id == listed.subject()))
+            .map(|phone| Some(format!("{}, code {}", phone.name, phone.code)))
+            .ok_or_else(|| missing("phone waiting to pair"))
+        }
+        ControlFrame::Listed(_) => Ok(None),
     }
 }
 

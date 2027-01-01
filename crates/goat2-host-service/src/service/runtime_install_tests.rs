@@ -89,7 +89,8 @@ pub(crate) fn fixture_tools(root: &Path) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     for tool in [
         "sh", "head", "awk", "sed", "grep", "tr", "realpath", "readlink", "cat", "cut", "uname",
-        "sleep", "mktemp", "mkdir", "chmod", "rm", "ln", "mv", "ls", "wc",
+        "sleep", "mktemp", "mkdir", "chmod", "rm", "ln", "mv", "ls", "wc", "pgrep", "cksum", "id",
+        "date",
     ] {
         if let Some(found) = ["/bin", "/usr/bin"]
             .iter()
@@ -186,12 +187,14 @@ impl Machine {
         )
     }
 
+    /// The probe, in which every program has `secs` to answer.
+    fn probe_text(&self, secs: u8) -> String {
+        let script = probe_script(Some(&self.data.join(RECORD_FILE)), true, Some(&self.apps()));
+        format!("GOAT2_PROVIDER_PROBE_SECS={secs}\n{script}")
+    }
+
     fn probe(&self) -> ProbeFacts {
-        let (code, stdout, stderr) = self.run(&probe_script(
-            Some(&self.data.join(RECORD_FILE)),
-            true,
-            Some(&self.apps()),
-        ));
+        let (code, stdout, stderr) = self.run(&self.probe_text(60));
         assert_eq!(code, 0, "probe failed: {stderr}");
         parse_probe(&stdout)
     }
@@ -421,7 +424,7 @@ fn opencodex_versions_gate_the_pinned_update() {
         command: "/p/bin/ocx".into(),
         real: "/p/lib/node_modules/@bitkyc08/opencodex/bin/ocx.mjs".into(),
         version_text: version.into(),
-        empty_version_exit_zero: false,
+        no_version: NoVersion::Unsaid,
         kind: InstallKind::OpenCodexPackage {
             installer: "pnpm",
             npm_prefix: None,
@@ -1169,7 +1172,7 @@ fn posix(runtime: &str, real: &str, npm_prefix: Option<&str>) -> InstallKind {
         bun: None,
         vite_plus: None,
         brew: None,
-        empty_version_exit_zero: false,
+        no_version: NoVersion::Unsaid,
         writable: None,
         windows: false,
     };
@@ -1594,12 +1597,8 @@ fn a_hanging_ocx_child_status_does_not_hold_the_probe() {
     );
     m.record(&[], &[]);
     let started = std::time::Instant::now();
-    let rows = installs(&m.probe());
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(30),
-        "the probe waited {:?}",
-        started.elapsed()
-    );
+    let rows = installs(&parse_probe(&m.run(&m.probe_text(2)).1));
+    assert!(started.elapsed().as_secs() < 30, "the probe waited for it");
     assert_eq!(
         row(&rows, OPENCODEX).kind,
         InstallKind::OpenCodexLinkChild(LinkChildStatus::default())
@@ -1918,7 +1917,7 @@ fn homebrew_rejects_invalid_names_and_keeps_opencodex_refused() {
         bun: None,
         vite_plus: None,
         brew: Some("/opt/homebrew/bin/brew".to_owned()),
-        empty_version_exit_zero: false,
+        no_version: NoVersion::Unsaid,
         link_child: None,
         writable: None,
         windows: false,
@@ -1931,7 +1930,7 @@ fn homebrew_rejects_invalid_names_and_keeps_opencodex_refused() {
 }
 
 /// Gap 7B (macmini): when `opencode --version` exits 0 with empty stdout and stderr (e.g. a Node
-/// wrapper swallowing SIGKILL of an unsigned binary), the probe records `empty_version_exit_zero`.
+/// wrapper swallowing SIGKILL of an unsigned binary), the probe records [NoVersion::Empty].
 #[cfg(unix)]
 #[test]
 fn opencode_exit_zero_empty_stdout_is_flagged_by_probe() {
@@ -1941,7 +1940,7 @@ fn opencode_exit_zero_empty_stdout_is_flagged_by_probe() {
     let rows = m.recorded_installs(&[&local_bin], &[]);
     let opencode = row(&rows, "opencode");
     assert_eq!(opencode.version_text, "");
-    assert!(opencode.empty_version_exit_zero);
+    assert_eq!(opencode.no_version, NoVersion::Empty);
 }
 
 /// Anthropic's native macOS Claude Code installer unpacks releases into
@@ -2137,3 +2136,7 @@ fn standalone_opencodex_classifies_writable_and_refuses_unwritable_honestly() {
         "source checkout",
     );
 }
+
+#[cfg(unix)]
+#[path = "runtime_install_probe_tests.rs"]
+mod version_limits;

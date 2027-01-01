@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio the policy of what runs without a person and which Vault items agents never touch has no other proof on a whole host
 //! A person's approval of a control plan on a whole host: the card, the click, the lease and the person's own Undo.
 
 use goat2_contracts::{ApprovalDecision, ControlReceiptStatus, ControlUndoState, TurnItemBody};
@@ -8,7 +9,7 @@ use super::control_plane::{call, person_run, person_sets, plan, run, run_args, s
 use super::*;
 
 /// A thread nobody works in.
-fn idle_thread(host: &Host, like: &ThreadId) -> ThreadId {
+pub(super) fn idle_thread(host: &Host, like: &ThreadId) -> ThreadId {
     let thread = crate::core::commands::NewThread {
         kind: ThreadKind::User,
         title: "old notes".into(),
@@ -25,7 +26,7 @@ fn idle_thread(host: &Host, like: &ThreadId) -> ThreadId {
 }
 
 /// Calls control.run in a task of its own and waits until the thread has count cards.
-async fn asks(
+pub(super) async fn asks(
     host: &Host,
     caller: &Caller,
     args: Value,
@@ -50,7 +51,7 @@ async fn asks(
     (task, id.expect("a card opens"))
 }
 
-async fn answered(task: JoinHandle<SurfaceResult>) -> SurfaceResult {
+pub(super) async fn answered(task: JoinHandle<SurfaceResult>) -> SurfaceResult {
     let limit = Duration::from_secs(20);
     tokio::time::timeout(limit, task)
         .await
@@ -82,17 +83,17 @@ fn card(host: &Host, caller: &Caller, id: &str) -> (String, Vec<ApprovalDecision
     }
 }
 
-async fn click(host: &Host, caller: &Caller, id: &str, outcome: RequestOutcome) {
+pub(super) async fn click(host: &Host, caller: &Caller, id: &str, outcome: RequestOutcome) {
     resolve_request(host, &caller.thread_id, id, outcome).await;
 }
 
-fn frame(id: &str, frame: Value) -> Value {
+pub(super) fn frame(id: &str, frame: Value) -> Value {
     json!({"id": id, "action": {"type": "invoke_control_frame", "frame": frame}})
 }
 
 #[tokio::test]
 async fn one_click_applies_the_whole_plan_once() {
-    let (host, _codex, dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    let (host, _codex, dir, caller) = person_run(RuntimeMode::ApprovalRequired).await;
     person_sets(
         &host,
         "publicWebhookBaseUrl",
@@ -137,10 +138,7 @@ async fn one_click_applies_the_whole_plan_once() {
     ] {
         assert!(text.contains(shown), "{shown} in {text}");
     }
-    assert!(
-        text.contains("(value hidden from agents)") && !text.contains("old.example.com"),
-        "{text}"
-    );
+    assert!(text.contains("https://old.example.com"), "{text}");
     assert_eq!(decisions.first(), Some(&ApprovalDecision::Accept));
     assert_eq!(decisions.last(), Some(&ApprovalDecision::Decline));
 
@@ -156,8 +154,6 @@ async fn one_click_applies_the_whole_plan_once() {
         now.public_webhook_base_url.as_deref(),
         Some("https://new.example.com")
     );
-    let saved = std::fs::read_to_string(dir.path().join("control-runs.json")).unwrap();
-    assert!(!saved.contains("old.example.com"), "{saved}");
 
     // The same call again reads the receipt. Another plan under the same id is refused. Neither asks or runs.
     person_sets(&host, "promptSuggestions", json!(true)).await;
@@ -182,7 +178,7 @@ async fn one_click_applies_the_whole_plan_once() {
 
 #[tokio::test]
 async fn a_click_applies_the_plan_when_the_call_is_gone() {
-    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    let (host, _codex, _dir, caller) = person_run(RuntimeMode::ApprovalRequired).await;
     let args = run_args(&[set("a", "finalConfirm", json!(false))], "gone");
     person_sets(&host, "finalConfirm", json!(true)).await;
     let (task, id) = asks(&host, &caller, args.clone(), 1).await;
@@ -198,7 +194,7 @@ async fn a_click_applies_the_plan_when_the_call_is_gone() {
 
 #[tokio::test]
 async fn a_declined_plan_never_runs_and_is_not_asked_again_in_the_run() {
-    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    let (host, _codex, _dir, caller) = person_run(RuntimeMode::ApprovalRequired).await;
     let before = host.settings_store().get();
     let steps = [
         set(
@@ -227,7 +223,7 @@ async fn a_declined_plan_never_runs_and_is_not_asked_again_in_the_run() {
 /// The person approved what the card said. A hidden value that changed since makes it another change.
 #[tokio::test]
 async fn a_value_that_changed_after_the_card_opened_voids_the_click() {
-    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    let (host, _codex, _dir, caller) = person_run(RuntimeMode::ApprovalRequired).await;
     let steps = [set(
         "a",
         "publicWebhookBaseUrl",
@@ -256,7 +252,7 @@ async fn a_value_that_changed_after_the_card_opened_voids_the_click() {
 
 #[tokio::test]
 async fn a_lease_covers_the_same_personal_setting_in_the_same_run_until_it_is_revoked() {
-    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    let (host, _codex, _dir, caller) = person_run(RuntimeMode::ApprovalRequired).await;
     let width = |minutes: u32| [set("a", "projectServerIdleMinutes", json!(minutes))];
     let now = || host.settings_store().get().project_server_idle_minutes;
     let (task, id) = asks(&host, &caller, run_args(&width(11), "one"), 1).await;
@@ -329,7 +325,7 @@ async fn a_lease_covers_the_same_personal_setting_in_the_same_run_until_it_is_re
 /// A sensitive change is leased only as the exact change. One that deletes or widens access never is.
 #[tokio::test]
 async fn what_cannot_be_leased_offers_no_lease() {
-    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    let (host, _codex, _dir, caller) = person_run(RuntimeMode::ApprovalRequired).await;
     let other = unattended_run(&host, &caller.thread_id).await.thread_id;
     let steps = [
         (
@@ -376,7 +372,7 @@ async fn what_cannot_be_leased_offers_no_lease() {
 
 #[tokio::test]
 async fn an_approved_delete_runs_and_a_step_that_cannot_run_asks_nobody() {
-    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    let (host, _codex, _dir, caller) = person_run(RuntimeMode::ApprovalRequired).await;
     let delete = |id: &str| [frame("d", json!({"type": "delete_thread", "threadId": id}))];
     for id in ["thr_missing", caller.thread_id.as_str()] {
         assert!(
@@ -428,7 +424,7 @@ async fn an_approved_delete_runs_and_a_step_that_cannot_run_asks_nobody() {
 
 #[tokio::test]
 async fn only_an_approval_turns_computer_use_on() {
-    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    let (host, _codex, _dir, caller) = person_run(RuntimeMode::ApprovalRequired).await;
     person_sets(&host, "computerUseEnabled", json!(false)).await;
     let on = [set("on", "computerUseEnabled", json!(true))];
     let (task, id) = asks(&host, &caller, run_args(&on, "on"), 1).await;
@@ -441,7 +437,7 @@ async fn only_an_approval_turns_computer_use_on() {
 
 #[tokio::test]
 async fn the_person_takes_a_run_back_with_one_click() {
-    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    let (host, _codex, _dir, caller) = person_run(RuntimeMode::ApprovalRequired).await;
     person_sets(
         &host,
         "publicWebhookBaseUrl",
@@ -462,18 +458,9 @@ async fn the_person_takes_a_run_back_with_one_click() {
     let out = ok_val(answered(task).await);
     let receipt = out["receiptId"].as_str().unwrap().to_owned();
 
-    // The agent learns that there is a value it may not see, and not the value.
-    let undo = ok_val(call(&host, &caller, "control.undo", json!({"runId": receipt})).await);
-    assert_eq!(
-        undo["skipped"],
-        json!([{"id": "url", "reason": "belongs_to_person"}])
-    );
-    assert!(!undo.to_string().contains("old.example.com"));
-
     let page = host.mcp().control_approvals().await.unwrap();
     assert_eq!(page.receipts[0].status, ControlReceiptStatus::Accepted);
     assert_eq!(page.receipts[0].undo, Some(ControlUndoState::Available));
-    assert!(!json!(page).to_string().contains("old.example.com"));
     host.mcp().undo_control_run(receipt.clone()).await.unwrap();
     assert_eq!(host.settings_store().get(), before);
     assert_eq!(
@@ -496,7 +483,7 @@ async fn the_person_takes_a_run_back_with_one_click() {
 
 #[tokio::test]
 async fn an_undo_leaves_alone_what_changed_since_and_says_so() {
-    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    let (host, _codex, _dir, caller) = person_run(RuntimeMode::ApprovalRequired).await;
     let steps = [
         set(
             "url",
@@ -530,7 +517,7 @@ async fn an_undo_leaves_alone_what_changed_since_and_says_so() {
 
 #[tokio::test]
 async fn a_switch_to_an_account_nobody_is_signed_in_to_asks_nobody() {
-    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    let (host, _codex, _dir, caller) = person_run(RuntimeMode::ApprovalRequired).await;
     let switch = |expected: Value| {
         let action = json!({"type": "set_default_account", "driver": "codex", "instanceId": "codex", "expected": expected});
         [json!({"id": "s", "action": action})]
@@ -553,7 +540,7 @@ async fn a_switch_to_an_account_nobody_is_signed_in_to_asks_nobody() {
 /// An unanswered card closes with its offer, and nothing runs.
 #[tokio::test]
 async fn an_unanswered_card_closes_with_its_offer() {
-    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    let (host, _codex, _dir, caller) = person_run(RuntimeMode::ApprovalRequired).await;
     let before = host.settings_store().get();
     let (task, id) = asks(
         &host,
@@ -582,31 +569,211 @@ async fn an_unanswered_card_closes_with_its_offer() {
     host.shutdown().await;
 }
 
-/// The Vault fence is changed only from the person's own device, which a click on a card does not prove.
+/// The owner's rule of 2026-12-31: full access runs every change, except the ones that always ask.
 #[tokio::test]
-async fn a_plan_never_touches_the_vault_fence() {
+async fn full_access_asks_only_about_what_always_asks() {
     let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
-    let before = host.settings_store().get();
-    for on in [true, false] {
-        let steps = [
-            set("a", "promptSuggestions", json!(false)),
-            set("b", "vaultFenceEnabled", json!(on)),
-        ];
-        let args = run_args(&steps, "fence");
-        let plan = json!({ "plan": args["plan"] });
-        for result in [
-            call(&host, &caller, "control.plan", plan).await,
-            run(&host, &caller, args).await,
-        ] {
-            let (code, reason, _) = err_parts(result);
-            assert_eq!(
-                (code, reason.as_str()),
-                (ErrorCode::PermissionDenied, "not_allowed")
-            );
-        }
-    }
+    let other = idle_thread(&host, &caller.thread_id);
+    let steps = [
+        set("widen", "finalConfirm", json!(false)),
+        set("money", "codexAllowExtraCredits", json!(true)),
+        frame("gone", json!({"type": "delete_thread", "threadId": other})),
+    ];
+    let out = ok_val(run(&host, &caller, run_args(&steps, "direct")).await);
+    assert_eq!(out["state"], "applied", "{out}");
+    assert!(host.settings_store().get().codex_allow_extra_credits);
+    assert!(host.store().card(&other).is_none());
     assert!(opened_grant_requests(&host, &caller.thread_id).is_empty());
-    assert_eq!(host.settings_store().get(), before);
+
+    let identity = json!({"type": "identity_set", "machineName": "desk"});
+    let asking = [
+        set("fence", "vaultFenceEnabled", json!(true)),
+        set("fence", "vaultFenceEnabled", json!(false)),
+        frame("identity", identity),
+    ];
+    for (n, step) in asking.into_iter().enumerate() {
+        let steps = [set("tips", "promptSuggestions", json!(false)), step];
+        let args = run_args(&steps, &format!("ask{n}"));
+        let (task, id) = asks(&host, &caller, args, n + 1).await;
+        let (_, decisions) = card(&host, &caller, &id);
+        assert!(!decisions.contains(&ApprovalDecision::AcceptForSession));
+        click(&host, &caller, &id, RequestOutcome::Decline).await;
+        assert!(answered(task).await.is_error());
+    }
+    assert!(host.settings_store().get().prompt_suggestions);
+    let on = [set("fence", "vaultFenceEnabled", json!(true))];
+    let (task, id) = asks(&host, &caller, run_args(&on, "yes"), 4).await;
+    assert!(!host.settings_store().get().vault_fence_enabled);
+    click(&host, &caller, &id, RequestOutcome::Accept).await;
+    assert_eq!(ok_val(answered(task).await)["state"], "applied");
+    assert!(host.settings_store().get().vault_fence_enabled);
+
+    let gate = crate::control::exec_approval::global_control_exec_policy_gate();
+    let turn = format!("{}:{}", caller.thread_id, caller.run_id);
+    gate.start_turn(
+        &turn,
+        &RuntimeMode::ApprovalRequired,
+        &RuntimeMode::FullAccess,
+    );
+    let widen = json!({"patch": {"finalConfirm": false}, "clientRequestId": "narrow"});
+    let widen = serde_json::from_value(widen).unwrap();
+    let refused = super::super::settings::update(&host, &caller, widen).await;
+    assert_eq!(err_parts(refused).1, "setting_not_allowed");
+    let steps = [set("widen", "finalConfirm", json!(false))];
+    let (task, id) = asks(&host, &caller, run_args(&steps, "narrow"), 5).await;
+    click(&host, &caller, &id, RequestOutcome::Decline).await;
+    assert!(answered(task).await.is_error());
+    gate.finish_turn(&turn);
+    host.shutdown().await;
+}
+
+/// Saving a secret asks nobody in any mode. Its value is in no answer and no file, and what the owner keeps from agents
+/// stays as it is.
+#[tokio::test]
+async fn an_agent_saves_secrets_and_never_shows_or_takes_what_is_not_shared() {
+    let (host, _codex, dir, caller) = person_run(RuntimeMode::ApprovalRequired).await;
+    let create = json!({"type": "create_secret", "name": "speech key", "scope": "global", "value": "hunter2-hunter2"});
+    let args = run_args(&[frame("s", create.clone())], "create");
+    let out = ok_val(run(&host, &caller, args.clone()).await);
+    assert_eq!(out["state"], "applied", "{out}");
+    let id = out["steps"][0]["result"]["secret"]["id"].clone();
+    assert!(id.is_string(), "{out}");
+    let again = ok_val(run(&host, &caller, args).await);
+    assert!(again["steps"][0].get("result").is_none(), "{again}");
+    let status = ok_val(call(&host, &caller, "control.status", json!({})).await);
+    let twice = err_parts(run(&host, &caller, run_args(&[frame("s", create)], "twice")).await);
+    assert_eq!(twice.1, "already_exists");
+    let rotate = [frame(
+        "r",
+        json!({"type": "rotate_secret", "id": id, "value": "hunter2-hunter3"}),
+    )];
+    let rotated = ok_val(run(&host, &caller, run_args(&rotate, "rotate")).await);
+    assert_eq!(rotated["state"], "applied", "{rotated}");
+    assert!(opened_grant_requests(&host, &caller.thread_id).is_empty());
+    let saved = std::fs::read_to_string(dir.path().join("control-runs.json")).unwrap();
+    for shown in [&out, &again, &status, &rotated, &json!(saved)] {
+        assert!(!shown.to_string().contains("hunter2"), "{shown}");
+    }
+
+    let index = dir.path().join("secrets/managed-secrets.json");
+    let listed: Value = serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+    for (item, reason) in [
+        (
+            json!({"itemKind": "secret", "agentAccess": "never_share"}),
+            "secret_never_shared",
+        ),
+        (json!({"itemKind": "login"}), "not_allowed"),
+        (json!({"itemKind": "payment_card"}), "not_allowed"),
+        (json!({"itemKind": "totp_only"}), "not_allowed"),
+    ] {
+        let mut kept = listed.clone();
+        kept["entries"][0]["vault"] = item;
+        std::fs::write(&index, kept.to_string()).unwrap();
+        let refused = err_parts(run(&host, &caller, run_args(&rotate, reason)).await);
+        assert_eq!(refused.1, reason);
+        let revoke = [frame("d", json!({"type": "revoke_secret", "id": id}))];
+        let count = opened_grant_requests(&host, &caller.thread_id).len();
+        let key = format!("revoke{count}");
+        let (task, card) = asks(&host, &caller, run_args(&revoke, &key), count + 1).await;
+        click(&host, &caller, &card, RequestOutcome::Accept).await;
+        assert_eq!(err_parts(answered(task).await).1, reason);
+        let now: Value = serde_json::from_slice(&std::fs::read(&index).unwrap()).unwrap();
+        assert_eq!(now, kept);
+    }
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn settings_with_their_own_frames_take_effect() {
+    let (host, _codex, dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    let star = |model: &str| json!({"provider": "codex", "model": model});
+    let env = json!({"KEY": {"kind": "value", "value": "hunter2-hunter2"}});
+    let server = json!({"transport": "stdio", "command": "docs", "env": env});
+    let steps = [
+        set("proxy", "cliProxyEnabled", json!(true)),
+        set("at", "cliProxyEndpoint", json!("http://127.0.0.1:8317")),
+        set(
+            "stars",
+            "modelFavorites",
+            json!([star("a"), star("b"), star("c")]),
+        ),
+        set("mcp", "mcpServers", json!({"docs": server})),
+    ];
+    let out = ok_val(run(&host, &caller, run_args(&steps, "on")).await);
+    assert_eq!(out["state"], "applied", "{out}");
+    let now = host.settings_store().get();
+    assert!(now.cli_proxy_enabled && now.mcp_servers.contains_key("docs"));
+    assert_eq!(
+        now.cli_proxy_endpoint.as_deref(),
+        Some("http://127.0.0.1:8317")
+    );
+    let patch = json!({"cliProxyEndpoint": null, "modelFavorites": [star("c"), star("a")], "mcpServers": {}});
+    let args = json!({"patch": patch, "clientRequestId": "off"});
+    let args = serde_json::from_value(args).unwrap();
+    let out = ok_val(super::super::settings::update(&host, &caller, args).await);
+    assert!(!out.to_string().contains("hunter2"), "{out}");
+    let now = host.settings_store().get();
+    assert!(now.mcp_servers.is_empty() && now.cli_proxy_endpoint.is_none());
+    assert_eq!(json!(now.model_favorites), json!([star("c"), star("a")]));
+    let refused = run(
+        &host,
+        &caller,
+        run_args(
+            &[set("a", "cliProxyEndpoint", json!("http://example.com"))],
+            "bad",
+        ),
+    )
+    .await;
+    assert!(refused.is_error());
+
+    let web = json!({"transport": "http", "url": "https://h.example/mcp"});
+    let tool =
+        json!({"transport": "stdio", "command": "docs", "args": ["--api-key", "hunter2-hunter2"]});
+    let steps = [set("mcp", "mcpServers", json!({"web": web, "tool": tool}))];
+    let out = ok_val(run(&host, &caller, run_args(&steps, "address")).await);
+    assert_eq!(out["state"], "applied", "{out}");
+    let found = call(
+        &host,
+        &caller,
+        "control.find",
+        json!({"ids": ["mcpServers"]}),
+    )
+    .await;
+    let read = json!({"keys": ["mcpServers"]});
+    let read = serde_json::from_value(read).unwrap();
+    let read = super::super::settings::read(&host, &caller, read).await;
+    let saved = std::fs::read_to_string(dir.path().join("control-runs.json")).unwrap();
+    assert!(!out.to_string().contains("hunter2"), "{out}");
+    for shown in [ok_val(found), ok_val(read), json!(saved)] {
+        let shown = shown.to_string();
+        assert!(
+            !shown.contains("--api-key")
+                && !shown.contains("hunter2")
+                && shown.contains("[hidden:")
+                && shown.contains("https://h.example/[hidden:")
+                && !shown.contains("https://h.example/mcp"),
+            "{shown}"
+        );
+    }
+
+    let before = host
+        .settings_store()
+        .get()
+        .source_control_custom_instructions;
+    let noted = json!("Sign in with api_key=hunter2-hunter2");
+    let steps = [set("text", "sourceControlCustomInstructions", noted)];
+    let out = ok_val(run(&host, &caller, run_args(&steps, "text")).await);
+    let saved = std::fs::read_to_string(dir.path().join("control-runs.json")).unwrap();
+    assert!(!saved.contains("hunter2"), "{saved}");
+    let receipt = out["receiptId"].as_str().unwrap().to_owned();
+    let undo = call(&host, &caller, "control.undo", json!({"runId": receipt})).await;
+    assert_eq!(err_parts(undo).1, "nothing_to_undo");
+    host.mcp().undo_control_run(receipt).await.unwrap();
+    let now = host
+        .settings_store()
+        .get()
+        .source_control_custom_instructions;
+    assert_eq!(now, before);
     host.shutdown().await;
 }
 
@@ -614,7 +781,7 @@ async fn a_plan_never_touches_the_vault_fence() {
 #[tokio::test]
 async fn a_messenger_button_never_approves_a_plan() {
     use crate::core::actor::{Msg, Resolution};
-    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    let (host, _codex, _dir, caller) = person_run(RuntimeMode::ApprovalRequired).await;
     let steps = [set("a", "goatBotAlerts", json!("off"))];
     let before = host.settings_store().get();
     let (task, id) = asks(&host, &caller, run_args(&steps, "slack"), 1).await;
@@ -675,12 +842,43 @@ async fn a_run_that_waits_for_a_command_holds_no_lock_of_its_thread_and_has_no_o
     assert_eq!(out["state"], "applied", "{out}");
     let again = ok_val(run(&host, &caller, args).await);
     assert_eq!(again, out);
+
+    // A turn that is narrowed while a step is out gets no further step above routine.
+    let held = host.command_lock().lock("test").await;
+    let steps = [
+        set("a", "promptSuggestions", json!(true)),
+        set("b", "codexAllowExtraCredits", json!(true)),
+    ];
+    let mut args = run_args(&steps, "narrowed");
+    args["plan"]["maxParallel"] = json!(1);
+    let task = {
+        let (host, caller) = (host.clone(), caller.clone());
+        tokio::spawn(async move { run(&host, &caller, args).await })
+    };
+    let saved = || std::fs::read_to_string(&receipts).unwrap();
+    let sending = async {
+        while !saved().contains("codexAllowExtraCredits") {
+            // discipline-allow: test-fixed-sleep bounded poll (20 s below) until the first step is being sent
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(limit, sending).await.unwrap();
+    let gate = crate::control::exec_approval::global_control_exec_policy_gate();
+    let turn = format!("{}:{}", caller.thread_id, caller.run_id);
+    let (asking, full) = (RuntimeMode::ApprovalRequired, RuntimeMode::FullAccess);
+    gate.start_turn(&turn, &asking, &full);
+    drop(held);
+    let out = ok_val(answered(task).await);
+    gate.finish_turn(&turn);
+    let states = [&out["steps"][0]["state"], &out["steps"][1]["state"]];
+    assert_eq!(states, ["applied", "not_run"], "{out}");
+    assert!(!host.settings_store().get().codex_allow_extra_credits);
     host.shutdown().await;
 }
 
 #[tokio::test]
 async fn every_call_of_one_run_gets_its_final_receipt() {
-    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    let (host, _codex, _dir, caller) = person_run(RuntimeMode::ApprovalRequired).await;
     for n in 0..8_u32 {
         let steps = [
             set("a", "projectServerIdleMinutes", json!(40 + n)),
@@ -724,7 +922,7 @@ async fn a_lease_does_not_carry_a_routine_step_along() {
 
 #[tokio::test]
 async fn the_id_of_an_approved_run_is_never_given_to_another_plan() {
-    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    let (host, _codex, _dir, caller) = person_run(RuntimeMode::ApprovalRequired).await;
     let approved = [set("a", "goatBotAlerts", json!("off"))];
     let (task, id) = asks(&host, &caller, run_args(&approved, "same"), 1).await;
     click(&host, &caller, &id, RequestOutcome::Accept).await;
@@ -740,11 +938,10 @@ async fn the_id_of_an_approved_run_is_never_given_to_another_plan() {
     host.shutdown().await;
 }
 
-/// What a person's setting was before is kept in memory. Once that is gone, nobody guesses it.
+/// The receipt holds the value, so an Undo works after a restart, also back to a default the settings file leaves out.
 #[tokio::test]
-async fn an_undo_needs_the_value_that_was_there_before() {
-    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
-    // From a default that the settings file leaves out.
+async fn an_undo_needs_only_the_receipt() {
+    let (host, _codex, _dir, caller) = person_run(RuntimeMode::ApprovalRequired).await;
     let steps = [
         set("a", "projectServerIdleMinutes", json!(45)),
         set("b", "finalConfirm", json!(true)),
@@ -759,18 +956,14 @@ async fn an_undo_needs_the_value_that_was_there_before() {
     let receipt = ok_val(answered(task).await)["receiptId"].clone();
     let receipt = receipt.as_str().unwrap();
 
-    // Another start knows the receipt and not the values. Here the receipt gets an id nothing was kept for.
+    // Another start knows the receipt only. Here it gets an id nothing was kept for.
     let file = host.options().data_dir.join("control-runs.json");
     let saved = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, saved.replace(receipt, "ctl_restarted")).unwrap();
-    let page = host.mcp().control_approvals().await.unwrap();
-    assert_eq!(page.receipts[0].undo, None);
-    let refused = host.mcp().undo_control_run("ctl_restarted".into()).await;
-    assert_eq!(refused.unwrap_err().reason, "nothing_to_undo");
-    assert!(host.settings_store().get().final_confirm);
-
-    std::fs::write(&file, saved).unwrap();
-    host.mcp().undo_control_run(receipt.into()).await.unwrap();
+    host.mcp()
+        .undo_control_run("ctl_restarted".into())
+        .await
+        .unwrap();
     let now = host.settings_store().get();
     assert_eq!(now.project_server_idle_minutes, 30);
     assert!(!now.final_confirm);
@@ -780,7 +973,7 @@ async fn an_undo_needs_the_value_that_was_there_before() {
 
 #[tokio::test]
 async fn an_open_card_keeps_its_id_from_another_plan() {
-    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    let (host, _codex, _dir, caller) = person_run(RuntimeMode::ApprovalRequired).await;
     let asked = [set("a", "goatBotAlerts", json!("off"))];
     let (task, id) = asks(&host, &caller, run_args(&asked, "open"), 1).await;
     let routine = [set("a", "promptSuggestions", json!(false))];

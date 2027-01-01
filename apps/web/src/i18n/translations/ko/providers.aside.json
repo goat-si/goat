@@ -47,6 +47,7 @@
   "providers.aside.goatTools.keyEndsSoon": "Aside가 이 GOAT에 쓰는 키가 곧 만료돼요. 새 키를 만들어 Aside의 GOAT 항목에 넣으세요. 그때까지는 이전 키를 쓸 수 있어요.",
   "providers.aside.goatTools.keyInUse": "Aside가 이 계정의 GOAT용 키를 사용했어요. 에이전트에 아직 GOAT 도구가 없다면 항목이 다른 Aside 계정에 있을 수 있어요.",
   "providers.aside.goatTools.keyNoAccount": "Aside 계정이 없는 키",
+  "providers.aside.goatTools.keyOldToken": "이전 API 토큰 설정의 키 ({provider})",
   "providers.aside.goatTools.keyOther": "Aside 계정 {account}용 키",
   "providers.aside.goatTools.keyRefused": "Aside가 이 GOAT에 쓰던 키는 더 이상 유효하지 않아요. Aside의 GOAT 항목에 아직 그 키가 있다면 새 키를 만들어 거기에 넣으세요.",
   "providers.aside.goatTools.keyUnused": "{made}에 만듦, 아직 사용 안 함",

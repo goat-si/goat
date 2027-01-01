@@ -2,9 +2,10 @@
 //! arguments are in goat2-host-ports mcp/control_plane.rs; what may change comes from the control registry
 //! (goat2-contracts control_registry.rs).
 //!
-//! A plan of routine steps (R0) runs with the settings.write authorization of every machine it touches. Any other plan
-//! needs a person's approval of exactly that plan, or a lease a person gave this run ([approval]). Whoever the call came
-//! from counts as an agent.
+//! In full access a plan runs with the settings.write authorization of every machine it touches, except the changes of
+//! [goat2_contracts::ALWAYS_ASK]. In any other mode so does a plan of routine steps (R0). Every other plan needs a
+//! person's approval of exactly that plan, or a lease a person gave this run ([approval]). Whoever the call came from
+//! counts as an agent.
 
 mod approval;
 mod card;
@@ -20,8 +21,8 @@ mod undo;
 use std::collections::BTreeMap;
 
 use goat2_contracts::{
-    CONTROL_REGISTRY, ControlAccess, ControlDescriptor, ControlDirectionSensitivity, ControlWrite,
-    HostSettings, MachineRef, PLANNABLE_ACTIONS,
+    CONTROL_REGISTRY, ControlDescriptor, ControlDirectionSensitivity, ControlRiskClass,
+    ControlWrite, HostSettings, MachineRef,
 };
 use goat2_host_ports::mcp::control_extended::{find_schema_spec, invalid_params};
 use goat2_host_ports::mcp::control_plane::{
@@ -33,9 +34,10 @@ use serde_json::{Value, json};
 use self::execute::{Finished, new_receipt, run_steps};
 use self::receipts::{Receipt, ReceiptStep, StepState};
 use self::resolve::Resolved;
-use self::review::{Look, review, settings_of, shown_value, snapshots};
+use self::review::{Look, review, shown_value, snapshots};
 use crate::api::{Caller, ErrorCode, NextCall, SurfaceError, SurfaceResult};
 use crate::control::remote_settings;
+use crate::control::settings::settings_of;
 use crate::core::Host;
 
 const RUN: &str = "control.run";
@@ -60,7 +62,7 @@ pub(crate) async fn handle_host(
 ) -> Option<SurfaceResult> {
     let answer = match path {
         "control.find" => find(host, args).await,
-        "control.plan" => plan(host, args).await,
+        "control.plan" => plan(host, caller, args).await,
         RUN => Box::pin(run(host, caller, args)).await,
         "control.status" => status(host, caller, args).await,
         "control.undo" => undo(host, caller, args).await,
@@ -128,19 +130,21 @@ fn entry(control: &ControlDescriptor, settings: Option<&HostSettings>) -> Value 
         "previewable": control.previewable,
         "verifiable": control.verifiable,
         "undoable": control.undoable,
-        "inPlan": control.write == ControlWrite::UpdateSettings
-            || PLANNABLE_ACTIONS.contains(&control.id),
+        "inPlan": control.write != ControlWrite::Never,
     });
     match control.direction {
         ControlDirectionSensitivity::Fixed => {}
         ControlDirectionSensitivity::OnExpands(risk) => out["riskWhenOn"] = json!(risk),
         ControlDirectionSensitivity::OffExpands(risk) => out["riskWhenOff"] = json!(risk),
     }
-    if let ControlWrite::Dedicated(how) = control.write {
-        out["changedWith"] = json!(how);
+    if control.always_asks() {
+        out["alwaysAsks"] = json!(true);
     }
-    if let Some(reason) = control.local_only_reason {
-        out["localOnlyReason"] = json!(reason);
+    if control.here_only {
+        out["hereOnly"] = json!(true);
+    }
+    if let Some(args) = control.args {
+        out["args"] = json!(args);
     }
     if let Some(spec) = find_schema_spec(control.id) {
         out["type"] = json!(spec.value_type);
@@ -152,20 +156,17 @@ fn entry(control: &ControlDescriptor, settings: Option<&HostSettings>) -> Value 
         }
     }
     if let Some(settings) = settings.filter(|_| control.is_setting()) {
-        match shown_value(settings, control.id, None) {
-            Some(value) => out["value"] = value,
-            None if control.access == ControlAccess::Person => out["valueHidden"] = json!(true),
-            None => {}
-        }
+        let value = shown_value(settings, control.id, None).unwrap_or(Value::Null);
+        out["value"] = crate::control::settings::masked_setting(control.id, value);
     }
     out
 }
 
 // ------------------------------------------------------------------ control.plan and control.run
 
-async fn plan(host: &Host, args: Value) -> Result<SurfaceResult, Refused> {
+async fn plan(host: &Host, caller: &Caller, args: Value) -> Result<SurfaceResult, Refused> {
     let args: ControlPlanArgs = decode(args)?;
-    let resolved = Resolved::new(host, &args.plan)?;
+    let resolved = Resolved::new(host, Some(caller), &args.plan).await?;
     let look = Look::take(host, &resolved).await;
     let mut out = json!(review(host, &resolved, &look));
     if let Some(fleet) = &look.fleet {
@@ -218,14 +219,19 @@ pub(crate) async fn precheck_run(
         if finished_run(host, &run_id, &args).await?.is_some() {
             return Ok(());
         }
-        let resolved = Resolved::new(host, &args.plan)?;
+        let resolved = Resolved::new(host, Some(caller), &args.plan).await?;
         resolved.check_hash(args.plan_hash.as_deref())?;
-        resolved.check_caller(caller)?;
+        resolved.check_caller(host, caller)?;
         if resolved.needs_human() {
             return approval::ensure(host, caller, &resolved, asked, &run_id).await;
         }
         if approval::already_ran(host, &resolved, &run_id).await? {
             return Ok(());
+        }
+        if resolved.plan.highest_risk() > ControlRiskClass::R0Routine
+            && request::was_declined(host, caller, &resolved.plan.plan_hash_hex()).await?
+        {
+            return Err(approval::declined());
         }
         fleet::refuse_blocked(fleet::check(host, &resolved).await.as_ref())?;
         authorize(host, caller, &resolved).await
@@ -236,14 +242,20 @@ pub(crate) async fn precheck_run(
 /// Checks settings.write for every machine of the plan, one after the other. The lock of the calling thread is let go
 /// after each check, because the steps that follow wait for commands and for other machines.
 async fn authorize(host: &Host, caller: &Caller, resolved: &Resolved) -> Result<(), Refused> {
+    if resolved.asks_nobody() {
+        return (crate::control::gate::check_live_write(host, caller, RUN).await)
+            .map(drop)
+            .map_err(Box::new);
+    }
     for machine in resolved.targets() {
+        resolved.check_mode(host, caller).await?;
         let target = machine.map(remote_settings::gate_target);
         crate::control::gate::fence_and_authorize_write(host, caller, RUN, target.as_deref())
             .await
             .map(drop)
             .map_err(Box::new)?;
     }
-    Ok(())
+    resolved.check_mode(host, caller).await
 }
 
 fn still_running() -> Refused {
@@ -270,8 +282,10 @@ async fn run(host: &Host, caller: &Caller, args: Value) -> Result<SurfaceResult,
     if let Some(receipt) = finished_run(host, &run_id, &args).await? {
         return Ok(answer(host, &receipt, None, true));
     }
-    let resolved = Resolved::new(host, &args.plan)?;
+    let resolved = Resolved::new(host, Some(caller), &args.plan).await?;
     resolved.check_hash(args.plan_hash.as_deref())?;
+    resolved.check_caller(host, caller)?;
+    let running = (approval::service(host).claim(&run_id)).ok_or_else(still_running)?;
     if approval::already_ran(host, &resolved, &run_id).await? {
         let receipt = receipts::find(host, &run_id).await?;
         return receipt
@@ -284,20 +298,41 @@ async fn run(host: &Host, caller: &Caller, args: Value) -> Result<SurfaceResult,
     }
     match authorize(host, caller, &resolved).await {
         Ok(()) => {}
-        // The key is reserved by now, and a kept needs_human would be replayed after the person approved.
+        // The card is open now. The next call finds the answer in the precheck.
         Err(refused) if refused.is_needs_human() => return Err(approval_ended()),
         Err(refused) => return Err(refused),
     }
-    let approvals = approval::service(host);
-    let mut receipt = new_receipt(&resolved, run_id, caller.thread_id.to_string());
+    let mut receipt = new_receipt(host, &resolved, run_id, caller.thread_id.to_string());
     receipt.asked_hash = Some(args.plan.plan_hash_hex());
-    let order = resolved.plan.batches();
-    let stop = || approval::run_ended(host, caller);
+    let order = fleet::order(&resolved.plan, fleet::check(host, &resolved).await.as_ref());
+    let (task_host, caller) = (host.clone(), caller.clone());
+    // In a task of its own, so a call that is cut off leaves no plan half sent.
+    let sent = tokio::spawn(async move {
+        let stop = || {
+            let task_host = task_host.clone();
+            let caller = caller.clone();
+            let resolved = resolved.clone();
+            async move {
+                if let Some(ended) = approval::run_ended(&task_host, &caller) {
+                    return Some(ended);
+                }
+                resolved
+                    .check_mode(&task_host, &caller)
+                    .await
+                    .is_err()
+                    .then(approval::left_full_access)
+            }
+        };
+        Box::pin(run_steps(
+            &task_host, &running, &resolved, &order, receipt, stop,
+        ))
+        .await
+    });
     let Finished {
         receipt,
         error,
         saved,
-    } = run_steps(host, &approvals, &resolved, &order, receipt, stop).await;
+    } = sent.await.map_err(|_| request::unavailable())?;
     match error {
         Some(error) if !receipt.did_something() => Err(Box::new(error.into())),
         error => Ok(answer(host, &receipt, error.as_ref(), saved)),
@@ -329,6 +364,12 @@ fn answer(
         out["receiptSaved"] = json!(false);
     }
     crate::control::redact_host_value(host, &mut out);
+    for (id, answer) in approval::service(host).take_answers(&receipt.run_id) {
+        let steps = out["steps"].as_array_mut().into_iter().flatten();
+        if let Some(step) = steps.into_iter().find(|step| step["id"] == json!(id)) {
+            step["result"] = answer;
+        }
+    }
     SurfaceResult::ok(out)
 }
 
@@ -443,7 +484,7 @@ async fn undo(host: &Host, caller: &Caller, args: Value) -> Result<SurfaceResult
     let receipt = receipts.first().ok_or_else(run_not_found)?;
     let now = snapshots(host, machines_of(&receipts)).await;
     let (plan, skipped) = undo::plan(receipt, |step| undo::for_agent(host, step, &now))?;
-    let resolved = Resolved::new(host, &plan)?;
+    let resolved = Resolved::new(host, Some(caller), &plan).await?;
     let look = Look::take(host, &resolved).await;
     let mut review = review(host, &resolved, &look);
     review.skipped = skipped;

@@ -84,8 +84,24 @@ export function palettePortGeneration(): number {
 
 export const subscribePalettePort = subscribeToSet(listeners);
 
+const NO_SUBSCRIBE = () => () => {};
+const READ_NULL = () => null;
+
+function currentPalettePortConnected(): boolean | null {
+  return installedPort === null ? null : installedPort.connected;
+}
+
 export function usePalettePort(): PaletteHostPort | null {
-  return useSyncExternalStore(subscribePalettePort, currentPalettePort, () => null);
+  return useSyncExternalStore(subscribePalettePort, currentPalettePort, READ_NULL);
+}
+
+// Subscribe only to `connected` so callers like useLocal() do not re-render when V1CommandPalette republishes snapshots.
+export function usePalettePortConnected(enabled = true): boolean | null {
+  return useSyncExternalStore(
+    enabled ? subscribePalettePort : NO_SUBSCRIBE,
+    enabled ? currentPalettePortConnected : READ_NULL,
+    READ_NULL,
+  );
 }
 
 /** Records a client-generated v1 projectId against the host's open_project_folder reply so

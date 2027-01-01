@@ -1,3 +1,4 @@
+import { DiskPressureBanner } from "../threads/StatusBanners.tsx";
 import { useWebT } from "../i18n/index";
 import { useSleepingBrowserTabIds } from "../browser/shownBrowserTabs";
 import { useRightPanelNewShortcut } from "./useRightPanelNewShortcut";
@@ -90,6 +91,11 @@ import {
 
 export { surfaceShortcutActionForKey, surfaceShortcutTargetsTypingContext };
 
+const nativeControlsSpace = <>
+  <span aria-hidden className="hidden w-24 shrink-0 wco:block" />
+  <span aria-hidden className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]" />
+</>;
+
 export interface RightPanelTabsProps {
   readonly leadingControl?: ReactNode;
   mode: PreviewPanelMode;
@@ -169,6 +175,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
   // from native Electron titlebar chrome (drag-region, WCO right inset, no-drag hit regions).
   const claimsTitleBarRow = props.mode === "inline" && props.ownsDesktopTitleBar !== false;
   const ownsDesktopTitleBar = isElectronRenderer() && claimsTitleBarRow;
+  const maximizedTitleBar = claimsTitleBarRow && props.maximized;
   const browserProfiles = useBrowserDefaults().profiles;
   const { resolvedTheme } = useTheme();
   const sleepingBrowserTabIds = useSleepingBrowserTabIds();
@@ -464,7 +471,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
       workspaceArea
       workspaceFocusKey={`panel:${props.environmentId}:${props.activeSurfaceId ?? "empty"}`}
       mode={props.mode}
-      {...(props.maximized !== undefined ? { maximized: props.maximized } : {})}
+      maximized={Boolean(props.maximized)}
       {...(props.open !== undefined ? { open: props.open } : {})}
       {...(props.widthStorageKey !== undefined ? { widthStorageKey: props.widthStorageKey } : {})}
       {...(props.defaultWidth !== undefined ? { defaultWidth: props.defaultWidth } : {})}
@@ -485,7 +492,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
           props.mode === "inline" && !props.layoutControls ? "pr-28" : "pr-3",
           ownsDesktopTitleBar && "drag-region",
           ownsDesktopTitleBar && "wco:pr-(--workspace-native-controls-inset)",
-          claimsTitleBarRow && props.maximized && COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+          maximizedTitleBar && COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
         )}
         data-right-panel-tabbar
         data-right-panel-titlebar-owner={ownsDesktopTitleBar ? "true" : "false"}
@@ -749,16 +756,9 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
           </div>
         ) : null}
         {props.layoutControls}
-        {ownsDesktopTitleBar && !props.layoutControls ? (
-          <>
-            <span aria-hidden className="hidden w-24 shrink-0 wco:block" />
-            <span
-              aria-hidden
-              className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"
-            />
-          </>
-        ) : null}
+        {ownsDesktopTitleBar && !props.layoutControls ? nativeControlsSpace : null}
       </div>
+      {maximizedTitleBar && <DiskPressureBanner />}
       <div
         className="relative flex min-h-0 min-w-0 flex-1 flex-col"
         data-right-panel-surface-content

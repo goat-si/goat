@@ -9,7 +9,8 @@
 //!   `GetProcessTimes`, `QueryFullProcessImageNameW`, and fail-closed
 //!   `uipi::is_handle_same_or_lower_privilege`).
 //! - Fails closed to `Unresolved` (ephemeral `pid <N>`) on access denied, elevated/UIPI targets,
-//!   exited processes, shared UWP container `ApplicationFrameHost.exe`, or path/image mismatch.
+//!   exited processes, or path/image mismatch. A window of the shared UWP container
+//!   `ApplicationFrameHost.exe` is identified by [super::windows_hosted], one window at a time.
 //! - Always enforces `approvals::is_excluded` on all reported fields and on any readable live
 //!   kernel image path, and never promotes a bare process name (`name` / `app_name`) to a stable
 //!   approval identity.
@@ -18,6 +19,7 @@ use serde_json::{Map, Value};
 
 use super::approvals::{is_ephemeral_pid_key, is_excluded};
 use super::manifest::{app_key, is_executable_path};
+use super::windows_hosted::{names_packaged_app, packaged_app_id, resolve_hosted_window};
 
 /// Shared Windows UWP container executable. Never promoted to a persistent executable identity
 /// because it hosts unrelated apps (Calculator, Photos, Windows Settings, Windows Security).
@@ -48,6 +50,9 @@ pub enum LiveProbeOutcome {
 pub enum WindowsRowIdentity {
     /// Stable, canonical app identifier (AUMID, bundle id, or normalized Windows executable path).
     Stable(String),
+    /// One window of `ApplicationFrameHost.exe`: the app it shows, when Windows names it, and the
+    /// admission key of that window alone.
+    HostedWindow { app: Option<String>, window: String },
     /// Proven excluded app (GOAT itself, credential manager, security/settings tool).
     Excluded,
     /// No stable identity could be safely proven (elevated/UIPI, access denied, exited, or UWP
@@ -203,6 +208,14 @@ fn non_empty_field<'a>(row: Option<&'a Map<String, Value>>, key: &str) -> Option
 /// Never falls back to bare `name` and never promotes `ApplicationFrameHost.exe` or malformed
 /// Windows paths.
 pub fn bundle_of_row(row: &Map<String, Value>) -> Option<String> {
+    // A package's launch path names the app, its bundle id only the package.
+    if let Some(id) = ["launch_path", "bundle_id"]
+        .into_iter()
+        .filter_map(|key| non_empty_field(Some(row), key))
+        .find_map(packaged_app_id)
+    {
+        return Some(id.to_owned());
+    }
     if let Some(b) = non_empty_field(Some(row), "bundle_id") {
         if is_shared_uwp_host_executable(b) {
             return None;
@@ -272,16 +285,26 @@ pub fn resolve_windows_row_identity_with(
         return WindowsRowIdentity::Excluded;
     }
 
-    let bundle_id = non_empty_field(row, "bundle_id");
     let executable = non_empty_field(row, "executable");
     let launch_path = non_empty_field(row, "launch_path");
+    let package = launch_path
+        .and_then(packaged_app_id)
+        .or_else(|| non_empty_field(row, "bundle_id").and_then(packaged_app_id));
+    let bundle_id = package.or_else(|| non_empty_field(row, "bundle_id"));
+    let launch_path = launch_path.filter(|path| packaged_app_id(path).is_none());
     let row_name = non_empty_field(row, "name");
 
-    if [bundle_id, executable, launch_path, row_name]
-        .into_iter()
-        .flatten()
-        .chain(extra_names.iter().copied())
-        .any(is_excluded)
+    if [
+        bundle_id,
+        non_empty_field(row, "bundle_id"),
+        executable,
+        non_empty_field(row, "launch_path"),
+        row_name,
+    ]
+    .into_iter()
+    .flatten()
+    .chain(extra_names.iter().copied())
+    .any(is_excluded)
     {
         return WindowsRowIdentity::Excluded;
     }
@@ -320,22 +343,19 @@ pub fn resolve_windows_row_identity_with(
         LiveProbeOutcome::Unavailable => None,
     };
 
-    let has_non_path_aumid = bundle_id.is_some_and(|b| {
-        !is_ephemeral_pid_key(b) && !is_shared_uwp_host_executable(b) && !looks_like_windows_path(b)
-    });
+    // The driver authorizes a running process by its image path, so a known path is the identity of
+    // a packaged app too.
+    let bundle_id = bundle_id.filter(|_| package.is_none() || live_norm.is_none());
 
     // If the live kernel image path is known, verify any Windows-path row field agrees with it.
-    // For shared UWP host `ApplicationFrameHost.exe`, only allow a valid non-path UWP AUMID;
-    // never promote a Windows-path field or missing AUMID to `Stable`.
+    // A row of the shared UWP host names the process, never one of its windows.
     if let Some(ref live_path) = live_norm {
-        let live_is_uwp_host = is_shared_uwp_host_executable(live_path);
-        if live_is_uwp_host && !has_non_path_aumid {
+        if is_shared_uwp_host_executable(live_path) {
             return WindowsRowIdentity::Unresolved;
         }
-        let waive_for_uwp_aumid = live_is_uwp_host && has_non_path_aumid;
         for candidate in [executable, launch_path].into_iter().flatten() {
             match normalize_windows_executable_path(candidate) {
-                Some(norm) if waive_for_uwp_aumid || norm == *live_path => {}
+                Some(norm) if norm == *live_path => {}
                 _ => return WindowsRowIdentity::Unresolved,
             }
         }
@@ -379,7 +399,7 @@ pub fn resolve_windows_row_identity_live(
     requested_window: u64,
     extra_names: &[&str],
 ) -> WindowsRowIdentity {
-    resolve_windows_row_identity_with(
+    let identity = resolve_windows_row_identity_with(
         row,
         pid,
         requested_window,
@@ -387,7 +407,11 @@ pub fn resolve_windows_row_identity_live(
         &live_window_owner,
         &probe_windows_process,
         &super::pid_ownership::is_host_owned_pid,
-    )
+    );
+    match identity {
+        WindowsRowIdentity::Excluded | WindowsRowIdentity::StaleWindowOwner => identity,
+        _ => resolve_hosted_window(pid, requested_window).unwrap_or(identity),
+    }
 }
 
 /// Pure, field-only row matcher (zero Win32 syscalls) checking `bundle_id`, `executable`, and
@@ -400,6 +424,10 @@ pub fn row_matches_app_id_fields(row: &Map<String, Value>, wanted: &str) -> bool
         || row.get("executable").and_then(Value::as_str) == Some(wanted)
     {
         return true;
+    }
+    if let Some(wanted) = packaged_app_id(wanted) {
+        return bundle_of_row(row)
+            .is_some_and(|id| id.eq_ignore_ascii_case(wanted) || names_packaged_app(wanted, &id));
     }
     let Some(wanted_norm) = normalize_windows_executable_path(wanted) else {
         return false;
@@ -504,7 +532,7 @@ pub fn query_process_image_path_raw(pid: u32) -> Option<String> {
     }
 }
 
-fn live_window_owner(window_id: u64) -> Option<u32> {
+pub(super) fn live_window_owner(window_id: u64) -> Option<u32> {
     #[cfg(windows)]
     {
         super::uipi::window_owner_pid(window_id)

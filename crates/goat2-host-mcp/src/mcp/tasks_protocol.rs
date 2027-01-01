@@ -62,22 +62,23 @@ fn validate_task_id(raw: &str) -> Result<goat2_contracts::ThreadId, ErrorData> {
     Ok(goat2_contracts::ThreadId::from(trimmed.to_owned()))
 }
 
+fn redact_task_text(text: &str) -> String {
+    crate::auth::redact_remote_mcp_tokens(&crate::auth::redact_client_tokens(
+        &goat2_host_secrets::redact::redact_text(text),
+    ))
+}
+
 fn redact_value(host: &dyn McpHost, value: &mut Value) {
     host.redact_untrusted_value(value);
-    let mut wrapped = SurfaceResult::ok(std::mem::take(value));
-    redact_surface_result_client_tokens(&mut wrapped);
-    remote_mcp_policy::redact_surface_result_remote_tokens(&mut wrapped);
-    if let SurfaceResult::Ok { value: cleaned, .. } = wrapped {
-        *value = cleaned;
-    }
+    goat2_host_secrets::redact::redact_value_with(value, redact_task_text);
 }
 
 fn redact_error_message(host: &dyn McpHost, message: &str) -> String {
-    let mut v = json!(message);
+    let mut v = Value::String(message.to_owned());
     redact_value(host, &mut v);
     v.as_str()
         .map(str::to_owned)
-        .unwrap_or_else(|| crate::auth::redact_client_tokens(message))
+        .unwrap_or_else(|| redact_task_text(message))
 }
 
 fn clamp_chars(s: &str, max_chars: usize) -> String {

@@ -44,6 +44,49 @@ pub fn clean_started_item(
     }
 }
 
+fn redact_screen_run_meta(
+    sr: &mut goat2_contracts::ScreenRunMeta,
+    scrub: &impl Fn(&str) -> String,
+) -> (Option<goat2_contracts::ScreenRunMeta>, bool) {
+    let mut title_redacted = false;
+    if let Some(title) = sr.title.as_deref()
+        && scrub(title) != title
+    {
+        sr.title = None;
+        title_redacted = true;
+    }
+    if let Some(targets) = sr.targets.as_mut() {
+        targets.retain(|t| {
+            scrub(&t.label) == t.label && t.bundle_id.as_deref().is_none_or(|b| scrub(b) == b)
+        });
+        if targets.is_empty() {
+            sr.targets = None;
+        }
+    }
+    if let Some(calls) = sr.calls.as_mut() {
+        for call in calls {
+            if call
+                .subject
+                .as_ref()
+                .is_some_and(|subject| scrub(&subject.label) != subject.label)
+            {
+                call.subject = None;
+            }
+            if call
+                .error_code
+                .as_ref()
+                .is_some_and(|code| scrub(code) != *code)
+            {
+                call.error_code = None;
+            }
+        }
+    }
+    (
+        goat2_contracts::sanitize_screen_run_meta(sr),
+        title_redacted,
+    )
+}
+
 fn visible_text(values: &ApprovalValues, text: &str) -> String {
     let clean = values.redact(text);
     let marker = goat2_secret_redaction::replacement().as_bytes();
@@ -184,9 +227,11 @@ pub fn redact_approval_item(values: &ApprovalValues, item: &mut TurnItem) {
                 if let Some(name) = tool_name {
                     *name = visible_text(values, name);
                 }
-                redact_json_values(values, input);
+                crate::secrets::redact::redact_value_with(input, |text| visible_text(values, text));
                 if let Some(output) = output {
-                    redact_json_values(values, output);
+                    crate::secrets::redact::redact_value_with(output, |text| {
+                        visible_text(values, text)
+                    });
                 }
             }
             let is_screen = goat2_contracts::is_screen_tool_call(tool_name.as_deref(), input);
@@ -199,40 +244,12 @@ pub fn redact_approval_item(values: &ApprovalValues, item: &mut TurnItem) {
                 let mut drop_empty_meta = false;
                 if let Some(meta) = output_meta.as_deref_mut() {
                     if let Some(sr) = meta.screen_run.as_mut() {
-                        if let Some(title) = sr.title.as_deref()
-                            && scrub_live_and_pattern(title) != title
-                        {
-                            sr.title = None;
+                        let (sanitized, title_redacted) =
+                            redact_screen_run_meta(sr, &scrub_live_and_pattern);
+                        if title_redacted {
                             item.title = Some("Screen tool".to_owned());
                         }
-                        if let Some(targets) = sr.targets.as_mut() {
-                            targets.retain(|t| {
-                                scrub_live_and_pattern(&t.label) == t.label
-                                    && t.bundle_id
-                                        .as_deref()
-                                        .is_none_or(|b| scrub_live_and_pattern(b) == b)
-                            });
-                            if targets.is_empty() {
-                                sr.targets = None;
-                            }
-                        }
-                        if let Some(calls) = sr.calls.as_mut() {
-                            for call in calls {
-                                if call.subject.as_ref().is_some_and(|subject| {
-                                    scrub_live_and_pattern(&subject.label) != subject.label
-                                }) {
-                                    call.subject = None;
-                                }
-                                if call
-                                    .error_code
-                                    .as_ref()
-                                    .is_some_and(|code| scrub_live_and_pattern(code) != *code)
-                                {
-                                    call.error_code = None;
-                                }
-                            }
-                        }
-                        meta.screen_run = goat2_contracts::sanitize_screen_run_meta(sr);
+                        meta.screen_run = sanitized;
                         *tool_summary = meta
                             .screen_run
                             .as_ref()
@@ -278,39 +295,8 @@ pub fn redact_approval_item(values: &ApprovalValues, item: &mut TurnItem) {
                         }
                     }
                     if let Some(sr) = meta.screen_run.as_mut() {
-                        if let Some(title) = sr.title.as_deref()
-                            && scrub_live_and_pattern(title) != title
-                        {
-                            sr.title = None;
-                        }
-                        if let Some(targets) = sr.targets.as_mut() {
-                            targets.retain(|t| {
-                                scrub_live_and_pattern(&t.label) == t.label
-                                    && t.bundle_id
-                                        .as_deref()
-                                        .is_none_or(|b| scrub_live_and_pattern(b) == b)
-                            });
-                            if targets.is_empty() {
-                                sr.targets = None;
-                            }
-                        }
-                        if let Some(calls) = sr.calls.as_mut() {
-                            for call in calls {
-                                if call.subject.as_ref().is_some_and(|subject| {
-                                    scrub_live_and_pattern(&subject.label) != subject.label
-                                }) {
-                                    call.subject = None;
-                                }
-                                if call
-                                    .error_code
-                                    .as_ref()
-                                    .is_some_and(|code| scrub_live_and_pattern(code) != *code)
-                                {
-                                    call.error_code = None;
-                                }
-                            }
-                        }
-                        meta.screen_run = goat2_contracts::sanitize_screen_run_meta(sr);
+                        let (sanitized, _) = redact_screen_run_meta(sr, &scrub_live_and_pattern);
+                        meta.screen_run = sanitized;
                     }
                     ensure_compact_output_writable(meta);
                 }
@@ -346,7 +332,7 @@ pub fn redact_tool_output_values(values: &ApprovalValues, body: &mut TurnItemBod
         TurnItemBody::DynamicTool {
             output: Some(output),
             ..
-        } => redact_json_values(values, output),
+        } => crate::secrets::redact::redact_value_with(output, |text| visible_text(values, text)),
         TurnItemBody::FileChange {
             patch, diff_str, ..
         } if !values.is_empty() => {
@@ -366,45 +352,18 @@ pub fn redact_tool_output_values(values: &ApprovalValues, body: &mut TurnItemBod
     }
 }
 
-fn redact_json_values(values: &ApprovalValues, value: &mut serde_json::Value) {
-    use serde_json::Value;
-    match value {
-        Value::String(s) => *s = visible_text(values, s),
-        Value::Array(items) => items
-            .iter_mut()
-            .for_each(|item| redact_json_values(values, item)),
-        Value::Object(map) => {
-            for (key, mut v) in std::mem::take(map) {
-                redact_json_values(values, &mut v);
-                goat2_secret_redaction::insert_apart(map, visible_text(values, &key), v);
-            }
-        }
-        _ => {}
-    }
-}
-
 /// Whether a live MCP secret value occurs in any string or key of a tool's output.
 pub fn json_values_occur(values: &ApprovalValues, value: &serde_json::Value) -> bool {
-    use serde_json::Value;
-    match value {
-        Value::String(s) => values.occurs_in(s),
-        Value::Array(items) => items.iter().any(|item| json_values_occur(values, item)),
-        Value::Object(map) => map
-            .iter()
-            .any(|(key, v)| values.occurs_in(key) || json_values_occur(values, v)),
-        _ => false,
-    }
+    crate::secrets::redact::any_json_string(value, |text| values.occurs_in(text))
 }
 
-/// [redact_json_values] into a new value, the original left as it is (the host keeps a cut
-/// output's original for its reseal).
+/// Redacts every string and object key of `value` against `values` into a new value, leaving the
+/// original untouched (the host keeps a cut output's original for its reseal).
 pub fn json_values_redacted(
     values: &ApprovalValues,
     value: &serde_json::Value,
 ) -> serde_json::Value {
-    let mut clean = value.clone();
-    redact_json_values(values, &mut clean);
-    clean
+    crate::secrets::redact::redact_value_cloned_with(value, |text| visible_text(values, text))
 }
 
 /// Redact approval requests, completed items, and tool output values against live MCP approval

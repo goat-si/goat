@@ -349,7 +349,16 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
             ));
         };
         let live_key = app_key(live_info.bundle_id.as_deref().unwrap_or(&live_info.app_id));
-        if !live_info.owner_target_allowed() || live_key != target.app_key {
+        let shows_bound_app = !cfg!(windows)
+            || crate::cua::windows_hosted::binding_holds(
+                &target.driver_app_id,
+                crate::cua::windows_hosted::resolve_hosted_window(
+                    u64::from(target.pid),
+                    target.window_id,
+                )
+                .as_ref(),
+            );
+        if !live_info.owner_target_allowed() || live_key != target.app_key || !shows_bound_app {
             return Err(LiveViewControlError::new(
                 "not_allowed",
                 "The controlled window no longer belongs to the admitted app.",

@@ -19,7 +19,7 @@ use goat2_fleet::auto_update::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::fleet_updater::FleetUpdater;
+use super::fleet_updater::{FleetUpdater, SILENT_OPENCODEX};
 use super::updater_fence::{Containment, containment, unix_ms_now};
 
 /// A round's updates may run this long before the round reports them failed and backs off.

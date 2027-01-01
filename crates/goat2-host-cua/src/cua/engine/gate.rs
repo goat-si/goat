@@ -775,8 +775,11 @@ impl CuaAppEngine {
                 matches!(raw_code, Some("window_not_key" | "window_id_not_found"))
                     || error.detail.as_deref() == Some("window_gone");
             if ghost_mutation_candidate
-                && let Some((bound_pid, bound_wid)) =
-                    inner.bound.get(key).map(|b| (b.pid, b.window_id))
+                && let Some((bound_pid, bound_wid)) = inner
+                    .bound
+                    .get(key)
+                    .filter(|b| !b.pinned)
+                    .map(|b| (b.pid, b.window_id))
                 && let Some(live_driver) = inner.driver.as_ref()
                 && !live_driver.is_connection_lost()
                 && !self.is_emergency_stopped()

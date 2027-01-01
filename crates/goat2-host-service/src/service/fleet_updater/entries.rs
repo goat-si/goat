@@ -120,7 +120,7 @@ pub(super) fn build_runtime_entry(
         machine_label: target.machine_label.clone(),
         runtime: snap.runtime,
         kind: snap.kind,
-        open_codex_role: snap.open_codex_role,
+        open_codex_role: snap.open_codex_role.and_then(|role| role.role()),
         current_version: snap.current_version,
         available_version: snap.available_version,
         update_available,

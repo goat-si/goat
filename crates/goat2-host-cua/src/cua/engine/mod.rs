@@ -53,7 +53,7 @@ use super::desktop::window_closure::{WindowClosure, window_closure};
 use super::desktop::window_intent::hit_close_button;
 use super::desktop::windows::{
     CellWindowTracker, CellWindowsOutcome, WindowEntry, diff_input_windows, listing_proves_absent,
-    match_bind_window, parse_window_list,
+    match_bind_window, own_windows, parse_window_list,
 };
 use super::driver::{
     CuaDriver, DriverCallbacks, DriverKillHandle, DriverLaunch, DriverStartupPhase,

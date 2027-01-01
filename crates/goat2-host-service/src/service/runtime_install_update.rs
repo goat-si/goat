@@ -206,13 +206,17 @@ pub fn update_command(
     }
 }
 
-/// Reads `install`'s version again, under the same PATH its update used.
+/// What GOAT says about a program with [NoVersion::Held]. Shell scripts print it between single quotes.
+pub const MACOS_ASKS: &str = "macOS asks before it opens this program. Start it once on that Mac and press Open. Without an Open button, allow it in System Settings under Privacy & Security.";
+
+/// Reads `install`'s version again, under the same PATH its update used. An update can bring a file that macOS asks about first.
 #[must_use]
 pub fn version_command(install: &RuntimeInstall, login_path: &str) -> String {
+    let command = sh_quote(&install.command);
     format!(
-        "{}exec {} --version </dev/null\n",
+        "{}{WITHIN_SH}goat_held {command} && {{ echo '{MACOS_ASKS}' >&2; exit 1; }}\n\
+exec {command} --version </dev/null\n",
         path_line(bin_dir(&install.kind).as_deref(), login_path),
-        sh_quote(&install.command)
     )
 }
 

@@ -11,7 +11,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::cua::manifest::is_excluded_application;
+use crate::cua::manifest::is_sensitive_application;
 use crate::cua::pid_ownership::is_host_owned_pid;
 
 pub const HARD_MAX_DURATION_SEC: u32 = 300;
@@ -79,7 +79,7 @@ pub fn validate_start_request(
     if req
         .bundle_id
         .as_deref()
-        .is_some_and(is_excluded_application)
+        .is_some_and(is_sensitive_application)
     {
         return Err(NativeRecordingPolicyError {
             code: "app_excluded",

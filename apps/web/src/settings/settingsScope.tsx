@@ -158,25 +158,19 @@ export function resolveSettingsMachineScope(input: {
   }
 
   const trimmedSelection = input.selectedMachineId?.trim() || null;
+  const matched = trimmedSelection ? input.machines.find((machine) => machine.nodeId === trimmedSelection) : null;
+  // Storage links can explicitly target this host even when the fleet contains only peers.
+  const localStorageLink = input.pathname === "/settings/memory-storage" && input.tab === "storage" && input.selectedMachineId === "";
+  if (localStorageLink || matched?.isLocal) {
+    return {
+      visible: input.remoteSettingsSupported === true && input.machines.length >= 2,
+      singleEnvironment,
+      deviceOnly,
+      scope: matched?.isLocal && localScope.kind === "environment" ? { ...localScope, online: matched.online } : localScope,
+    };
+  }
 
   if (trimmedSelection !== null) {
-    const matched = input.machines.find((machine) => machine.nodeId === trimmedSelection) ?? null;
-    if (matched && matched.isLocal) {
-      return {
-        visible: input.remoteSettingsSupported === true && input.machines.length >= 2,
-        singleEnvironment,
-        deviceOnly,
-        scope: {
-          kind: "environment",
-          label: matched.name,
-          machine: matched,
-          isLocal: true,
-          online: matched.online,
-          remoteMachine: null,
-        },
-      };
-    }
-
     // Non-local or not-yet-resolved explicit selection: NEVER silently fall back to the local host.
     if (input.remoteSettingsSupported === false) {
       return {

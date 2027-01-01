@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio end-to-end host security regressions for goat2-host-control-runtime settings provenance and fail-closed mcpServers readback
 //! control.find, control.plan, control.run, control.status and control.undo on a whole host.
 
 use goat2_contracts::{ControlPlanReview, ControlRiskClass};
@@ -48,7 +49,7 @@ pub(super) async fn person_sets(host: &Host, key: &str, value: Value) {
 }
 
 #[tokio::test]
-async fn find_shows_what_agents_may_see_and_hides_the_rest() {
+async fn find_shows_every_value_and_what_an_action_takes() {
     let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
     person_sets(
         &host,
@@ -66,14 +67,15 @@ async fn find_shows_what_agents_may_see_and_hides_the_rest() {
     };
     assert_eq!(entry("promptSuggestions")["value"], json!(true));
     let confirm = entry("finalConfirm");
-    assert_eq!(confirm["valueHidden"], json!(true));
-    assert!(confirm.get("value").is_none());
+    assert_eq!(confirm["value"], json!(false));
     assert_eq!(
         (&confirm["risk"], &confirm["riskWhenOff"]),
         (&json!("R0Routine"), &json!("R2Sensitive"))
     );
     assert_eq!(entry("delete_bot")["risk"], json!("R3Destructive"));
-    assert!(!found.to_string().contains("hooks.example.com"));
+    assert_eq!(entry("delete_bot")["args"], json!("botId"));
+    let url = &entry("publicWebhookBaseUrl")["value"];
+    assert_eq!(url, &json!("https://hooks.example.com"));
 
     let search = json!({"query": "computer use", "scope": "setting", "limit": 1});
     let found = ok_val(call(&host, &caller, "control.find", search).await);
@@ -101,7 +103,7 @@ async fn plan_shows_the_difference_and_changes_nothing() {
         .await,
     );
     let review: ControlPlanReview = serde_json::from_value(out).unwrap();
-    assert!(review.needs_human);
+    assert!(!review.needs_human);
     assert_eq!(review.highest_risk, ControlRiskClass::R2Sensitive);
     assert_eq!(review.batches, [vec!["a"], vec!["b"], vec!["c"]]);
     assert_eq!(review.plan_hash, review.plan.plan_hash_hex());
@@ -112,8 +114,8 @@ async fn plan_shows_the_difference_and_changes_nothing() {
         (&a.diff.before, a.diff.changes),
         (&Some(json!(true)), Some(true))
     );
-    assert!(b.diff.before_hidden && b.expands_access && b.available);
-    assert_eq!((&b.diff.before, b.diff.changes), (&None, None));
+    assert!(!b.diff.before_hidden && b.expands_access && b.available);
+    assert_eq!(b.diff.before, Some(json!(false)));
     assert_eq!(c.diff.before, Some(json!({"worktreeAfterDays": 7})));
     assert_eq!(c.diff.changes, Some(false));
     assert_eq!(host.settings_store().get(), before);
@@ -238,23 +240,12 @@ async fn every_routine_setting_can_be_taken_back() {
         json!({"runId": out["runId"]}),
     )
     .await;
-    // Computer use back on widens access, so a person decides about the whole reverse.
     let review: ControlPlanReview = serde_json::from_value(ok_val(undo)).unwrap();
-    assert!(review.needs_human);
     assert_eq!(review.skipped, []);
-    assert_eq!(review.steps.len(), steps.len());
-    let widening: Vec<&str> = (review.steps.iter())
-        .filter(|step| step.expands_access)
-        .map(|step| step.id.as_str())
-        .collect();
-    assert_eq!(widening, ["computerUseEnabled"]);
-    let routine: Vec<Value> = (review.plan.steps().iter())
-        .filter(|step| step.id != "computerUseEnabled")
-        .map(|step| json!(step))
-        .collect();
-    let out = ok_val(run(&host, &caller, run_args(&routine, "back")).await);
+    let args =
+        json!({"plan": review.plan, "planHash": review.plan_hash, "clientRequestId": "back"});
+    let out = ok_val(run(&host, &caller, args).await);
     assert_eq!(out["state"], "applied", "{out}");
-    person_sets(&host, "computerUseEnabled", json!(true)).await;
     assert_eq!(host.settings_store().get(), before);
     host.shutdown().await;
 }
@@ -353,19 +344,13 @@ async fn asking_before_outside_actions_goes_on_alone() {
     let out = ok_val(run(&host, &caller, run_args(&on, "on")).await);
     assert_eq!(out["steps"][0]["state"], "applied");
     assert!(host.settings_store().get().final_confirm);
-    // What it was before is not kept anywhere an agent could read it.
     let saved = std::fs::read_to_string(dir.path().join("control-runs.json")).unwrap();
-    assert!(
-        !saved.contains("before") && !saved.contains("result"),
-        "{saved}"
-    );
+    assert!(saved.contains("\"before\":false"), "{saved}");
     let again = ok_val(run(&host, &caller, run_args(&on, "again")).await);
-    assert_eq!(
-        again["steps"][0]["state"], "applied",
-        "it does not say it was on"
-    );
-    let status = ok_val(call(&host, &caller, "control.status", json!({})).await);
-    assert!(status["runs"][0]["steps"][0].get("holds").is_none());
+    assert_eq!(again["steps"][0]["state"], "unchanged");
+    let status = json!({"runId": out["runId"]});
+    let status = ok_val(call(&host, &caller, "control.status", status).await);
+    assert_eq!(status["runs"][0]["steps"][0]["holds"], json!(true));
 
     let undo = call(
         &host,
@@ -375,9 +360,8 @@ async fn asking_before_outside_actions_goes_on_alone() {
     )
     .await;
     let review: ControlPlanReview = serde_json::from_value(ok_val(undo)).unwrap();
-    assert!(review.needs_human);
     assert_eq!(review.highest_risk, ControlRiskClass::R2Sensitive);
-    assert!(review.steps[0].expands_access && review.steps[0].diff.before_hidden);
+    assert!(review.steps[0].expands_access);
     host.shutdown().await;
 }
 
@@ -460,5 +444,534 @@ async fn a_damaged_record_stops_a_run_before_it_changes_anything() {
     assert_eq!(reason, "receipt_store_unavailable");
     assert!(host.settings_store().get().prompt_suggestions);
     assert_eq!(std::fs::read(&path).unwrap(), b"{ broken");
+    host.shutdown().await;
+}
+
+/// An unattended full-access run (scheduled/system trigger without verified person provenance) must
+/// still ask a person for R1/R2/R3 settings and actions, while a person-backed full-access run runs
+/// them directly (except `ALWAYS_ASK`).
+#[tokio::test]
+async fn unattended_full_access_requires_approval_for_sensitive_settings_and_actions() {
+    use super::control_approval::{answered, asks, click, frame, idle_thread};
+
+    let (host, _codex, _dir, person) = person_run(RuntimeMode::FullAccess).await;
+    let unattended = unattended_run(&host, &person.thread_id).await;
+    assert_eq!(
+        host.store()
+            .card(&unattended.thread_id)
+            .unwrap()
+            .engine
+            .runtime_mode,
+        RuntimeMode::FullAccess
+    );
+    let before = host.settings_store().get();
+
+    for (idx, patch) in [
+        json!({"goatBotAlerts": "off"}),
+        json!({"finalConfirm": false}),
+        json!({"memoryEpisodicRetention": "30d"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let args = json!({"patch": patch, "clientRequestId": format!("unatt-{idx}")});
+        let prechecked = super::super::settings::precheck_update(&host, &unattended, &args).await;
+        assert_eq!(
+            err_parts(prechecked.unwrap_err()).1,
+            "setting_not_allowed",
+            "precheck must refuse unattended full-access update: {args}"
+        );
+        let parsed = serde_json::from_value(args.clone()).unwrap();
+        let updated = super::super::settings::update(&host, &unattended, parsed).await;
+        assert_eq!(
+            err_parts(updated).1,
+            "setting_not_allowed",
+            "update must refuse unattended full-access update: {args}"
+        );
+    }
+    assert_eq!(host.settings_store().get(), before);
+
+    let other = idle_thread(&host, &person.thread_id);
+    let steps = [
+        set("r1", "goatBotAlerts", json!("off")),
+        set("r2", "finalConfirm", json!(false)),
+        set("r3", "memoryEpisodicRetention", json!("30d")),
+        frame("del", json!({"type": "delete_thread", "threadId": other})),
+    ];
+    let preview = ok_val(
+        call(
+            &host,
+            &unattended,
+            "control.plan",
+            json!({"plan": plan(&steps)}),
+        )
+        .await,
+    );
+    assert_eq!(preview["needsHuman"], json!(true), "{preview}");
+
+    let (task, id) = asks(&host, &unattended, run_args(&steps, "unatt-run"), 1).await;
+    assert_eq!(host.settings_store().get(), before);
+    assert!(host.store().card(&other).is_some());
+    click(&host, &unattended, &id, RequestOutcome::Decline).await;
+    assert!(answered(task).await.is_error());
+    assert_eq!(host.settings_store().get(), before);
+    assert!(host.store().card(&other).is_some());
+
+    let person_patch = json!({
+        "patch": {
+            "goatBotAlerts": "off",
+            "finalConfirm": false,
+            "memoryEpisodicRetention": "30d"
+        },
+        "clientRequestId": "person-direct"
+    });
+    assert!(
+        super::super::settings::precheck_update(&host, &person, &person_patch)
+            .await
+            .is_ok(),
+        "person-backed full-access must pass precheck"
+    );
+    let parsed = serde_json::from_value(person_patch).unwrap();
+    ok_val(super::super::settings::update(&host, &person, parsed).await);
+    let out = ok_val(run(&host, &person, run_args(&steps, "person-run")).await);
+    assert_eq!(out["state"], "applied", "{out}");
+    assert!(host.store().card(&other).is_none());
+    assert!(opened_grant_requests(&host, &person.thread_id).is_empty());
+
+    let always_ask = [set("fence", "vaultFenceEnabled", json!(true))];
+    let (task, id) = asks(&host, &person, run_args(&always_ask, "person-fence"), 1).await;
+    click(&host, &person, &id, RequestOutcome::Decline).await;
+    assert!(answered(task).await.is_error());
+    host.shutdown().await;
+}
+
+/// Fail-closed MCP server readback: every Stdio argument (including flag-shaped credential values
+/// and combined short flags), every HTTP bearer URL path/query/fragment/userinfo, and malformed
+/// URLs must never leak raw values via `environment.settings_read`, `control.find`, `control.plan`,
+/// or `control.run` (`upsert_mcp_server` answers and receipts).
+#[tokio::test]
+async fn mcp_servers_readback_never_leaks_unrecognized_flags_or_query_params() {
+    use super::control_approval::frame;
+
+    let (host, _codex, dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    host.settings_store()
+        .update(|s| {
+            s.mcp_servers.insert(
+                "custom-stdio".into(),
+                goat2_contracts::McpServerConfig::Stdio {
+                    enabled: true,
+                    command: "custom-mcp".into(),
+                    args: vec![
+                        "--token".into(),
+                        "-secret-starting-with-dash".into(),
+                        "--custom".into(),
+                        "--secret-token".into(),
+                        "-pMYSECRET".into(),
+                        "-uuser:pass".into(),
+                        "-H".into(),
+                        "X-Custom: raw-secret".into(),
+                        "--custom=inline-secret".into(),
+                        "bare-secret".into(),
+                    ],
+                    env: std::collections::BTreeMap::new(),
+                },
+            );
+            s.mcp_servers.insert(
+                "slack-http".into(),
+                goat2_contracts::McpServerConfig::Http {
+                    enabled: true,
+                    url: "https://hooks.slack.com/services/T00/B00/SECRET_TOKEN".into(),
+                    headers: std::collections::BTreeMap::new(),
+                },
+            );
+            s.mcp_servers.insert(
+                "bot-http".into(),
+                goat2_contracts::McpServerConfig::Http {
+                    enabled: true,
+                    url: "https://mcp.example.com/bot123:SECRET/mcp".into(),
+                    headers: std::collections::BTreeMap::new(),
+                },
+            );
+            s.mcp_servers.insert(
+                "custom-http".into(),
+                goat2_contracts::McpServerConfig::Http {
+                    enabled: true,
+                    url: "https://mcp.example/v1?x=raw-query-secret&pat=raw-pat-secret#frag-secret"
+                        .into(),
+                    headers: std::collections::BTreeMap::new(),
+                },
+            );
+            s.mcp_servers.insert(
+                "malformed-http".into(),
+                goat2_contracts::McpServerConfig::Http {
+                    enabled: true,
+                    url: "https://bad.example:notaport/MALFORMED_SECRET".into(),
+                    headers: std::collections::BTreeMap::new(),
+                },
+            );
+        })
+        .unwrap();
+
+    let read_args = serde_json::from_value(json!({"keys": ["mcpServers"]})).unwrap();
+    let read_out = ok_val(super::super::settings::read(&host, &caller, read_args).await);
+    let find_out = ok_val(
+        call(
+            &host,
+            &caller,
+            "control.find",
+            json!({"ids": ["mcpServers"]}),
+        )
+        .await,
+    );
+    let plan_out = ok_val(
+        call(
+            &host,
+            &caller,
+            "control.plan",
+            json!({"plan": plan(&[set("clear", "mcpServers", json!({}))])}),
+        )
+        .await,
+    );
+    let upsert_step = frame(
+        "upsert",
+        json!({
+            "type": "upsert_mcp_server",
+            "name": "upsert-slack",
+            "server": {
+                "transport": "http",
+                "url": "https://hooks.slack.com/services/T00/B00/SECRET_TOKEN"
+            }
+        }),
+    );
+    let upsert_plan_out = ok_val(
+        call(
+            &host,
+            &caller,
+            "control.plan",
+            json!({"plan": plan(std::slice::from_ref(&upsert_step))}),
+        )
+        .await,
+    );
+    let upsert_run_out =
+        ok_val(run(&host, &caller, run_args(&[upsert_step], "upsert-slack")).await);
+    let saved_receipts = std::fs::read_to_string(dir.path().join("control-runs.json")).unwrap();
+
+    let secrets = [
+        "--token",
+        "-secret-starting-with-dash",
+        "--custom",
+        "--secret-token",
+        "-pMYSECRET",
+        "MYSECRET",
+        "-uuser:pass",
+        "user:pass",
+        "raw-secret",
+        "inline-secret",
+        "bare-secret",
+        "services",
+        "T00",
+        "B00",
+        "SECRET_TOKEN",
+        "bot123",
+        "SECRET",
+        "SECRET/mcp",
+        "/v1",
+        "raw-query-secret",
+        "raw-pat-secret",
+        "frag-secret",
+        "notaport",
+        "MALFORMED_SECRET",
+        "bad.example",
+    ];
+    for (label, payload) in [
+        ("environment.settings_read", &read_out),
+        ("control.find", &find_out),
+        ("control.plan", &plan_out),
+    ] {
+        let text = payload.to_string();
+        for secret in secrets {
+            assert!(
+                !text.contains(secret),
+                "raw secret '{secret}' leaked via {label}: {text}"
+            );
+        }
+        assert!(
+            text.contains("custom-mcp")
+                && text.contains("https://hooks.slack.com/[hidden:")
+                && text.contains("https://mcp.example.com/[hidden:")
+                && text.contains("https://mcp.example/[hidden:")
+                && text.contains("[hidden:"),
+            "expected safe origin and [hidden:] markers in {label}: {text}"
+        );
+    }
+    for (label, text) in [
+        (
+            "upsert_mcp_server control.plan",
+            upsert_plan_out.to_string(),
+        ),
+        ("upsert_mcp_server control.run", upsert_run_out.to_string()),
+        ("upsert_mcp_server receipt", saved_receipts),
+    ] {
+        for secret in ["services", "T00", "B00", "SECRET_TOKEN"] {
+            assert!(
+                !text.contains(secret),
+                "raw bearer path segment '{secret}' leaked via {label}: {text}"
+            );
+        }
+        assert!(
+            text.contains("https://hooks.slack.com/[hidden:"),
+            "expected masked origin in {label}: {text}"
+        );
+    }
+    host.shutdown().await;
+}
+
+/// MCP `SecretReference` (`op://...`) entries in `env` and `headers` must never leak into
+/// `control.plan` previews, `control.run` answers or persisted `control-runs.json` receipts, or
+/// `environment.settings_read` / `control.find` readbacks, while structural metadata (`kind`,
+/// `provider`, `source`, `referenceProvider`) stays intact.
+#[tokio::test]
+async fn mcp_secret_references_never_leak_in_plans_receipts_or_readback() {
+    use super::control_approval::frame;
+
+    let (host, _codex, dir, caller) = person_run(RuntimeMode::FullAccess).await;
+
+    let stdio_server = json!({
+        "transport": "stdio",
+        "command": "stripe-mcp",
+        "env": {
+            "OP_SECRET": {
+                "kind": "reference",
+                "reference": {
+                    "provider": "1password",
+                    "reference": "op://Private/Stripe/api_key"
+                }
+            }
+        }
+    });
+    let http_server = json!({
+        "transport": "http",
+        "url": "https://mcp.example.com",
+        "headers": {
+            "X-Auth": {
+                "kind": "reference",
+                "reference": {
+                    "provider": "1password",
+                    "reference": "op://Corp/MCP/bearer"
+                }
+            }
+        }
+    });
+
+    let update_step = set(
+        "mcp-set",
+        "mcpServers",
+        json!({"stripe": stdio_server.clone(), "corp": http_server.clone()}),
+    );
+    let update_plan = ok_val(
+        call(
+            &host,
+            &caller,
+            "control.plan",
+            json!({"plan": plan(std::slice::from_ref(&update_step))}),
+        )
+        .await,
+    );
+    let update_run = ok_val(run(&host, &caller, run_args(&[update_step], "mcp-ref-set")).await);
+    assert_eq!(update_run["state"], "applied", "{update_run}");
+
+    let upsert_stdio = frame(
+        "upsert-stdio",
+        json!({"type": "upsert_mcp_server", "name": "stripe-upsert", "server": stdio_server}),
+    );
+    let upsert_http = frame(
+        "upsert-http",
+        json!({"type": "upsert_mcp_server", "name": "corp-upsert", "server": http_server}),
+    );
+    let upsert_plan_stdio = ok_val(
+        call(
+            &host,
+            &caller,
+            "control.plan",
+            json!({"plan": plan(std::slice::from_ref(&upsert_stdio))}),
+        )
+        .await,
+    );
+    let upsert_plan_http = ok_val(
+        call(
+            &host,
+            &caller,
+            "control.plan",
+            json!({"plan": plan(std::slice::from_ref(&upsert_http))}),
+        )
+        .await,
+    );
+    let upsert_run_stdio =
+        ok_val(run(&host, &caller, run_args(&[upsert_stdio], "mcp-ref-stdio")).await);
+    assert_eq!(upsert_run_stdio["state"], "applied", "{upsert_run_stdio}");
+    let upsert_run_http =
+        ok_val(run(&host, &caller, run_args(&[upsert_http], "mcp-ref-http")).await);
+    assert_eq!(upsert_run_http["state"], "applied", "{upsert_run_http}");
+
+    // Seed a corrupted referenceProvider directly in HostSettings to verify fail-closed readback.
+    host.settings_store()
+        .update(|s| {
+            s.mcp_servers.insert(
+                "corrupt-slot".into(),
+                goat2_contracts::McpServerConfig::Http {
+                    enabled: true,
+                    url: "https://mcp.example.com".into(),
+                    headers: std::collections::BTreeMap::from([(
+                        "X-Auth".into(),
+                        goat2_contracts::McpSecretSlot {
+                            has_value: true,
+                            source: goat2_contracts::McpSecretSource::Reference,
+                            reference_provider: Some("op://Corp/Corrupt/bearer".into()),
+                        },
+                    )]),
+                },
+            );
+        })
+        .unwrap();
+
+    let read_args = serde_json::from_value(json!({"keys": ["mcpServers"]})).unwrap();
+    let read_out = ok_val(super::super::settings::read(&host, &caller, read_args).await);
+    let find_out = ok_val(
+        call(
+            &host,
+            &caller,
+            "control.find",
+            json!({"ids": ["mcpServers"]}),
+        )
+        .await,
+    );
+    let saved_receipts = std::fs::read_to_string(dir.path().join("control-runs.json")).unwrap();
+
+    let leaked = [
+        "op://Private/Stripe/api_key",
+        "Private/Stripe",
+        "op://Corp/MCP/bearer",
+        "Corp/MCP",
+        "op://Corp/Corrupt/bearer",
+        "Corp/Corrupt",
+    ];
+    for (label, text) in [
+        ("update_setting control.plan", update_plan.to_string()),
+        ("update_setting control.run", update_run.to_string()),
+        (
+            "upsert_mcp_server stdio control.plan",
+            upsert_plan_stdio.to_string(),
+        ),
+        (
+            "upsert_mcp_server http control.plan",
+            upsert_plan_http.to_string(),
+        ),
+        (
+            "upsert_mcp_server stdio control.run",
+            upsert_run_stdio.to_string(),
+        ),
+        (
+            "upsert_mcp_server http control.run",
+            upsert_run_http.to_string(),
+        ),
+        ("control-runs.json receipts", saved_receipts),
+        ("environment.settings_read", read_out.to_string()),
+        ("control.find", find_out.to_string()),
+    ] {
+        for secret in leaked {
+            assert!(
+                !text.contains(secret),
+                "secret reference '{secret}' leaked via {label}: {text}"
+            );
+        }
+    }
+
+    for (label, plan_payload) in [
+        ("update_setting control.plan", &update_plan),
+        ("upsert_mcp_server stdio control.plan", &upsert_plan_stdio),
+        ("upsert_mcp_server http control.plan", &upsert_plan_http),
+    ] {
+        let text = plan_payload.to_string();
+        assert!(
+            text.contains("[hidden:")
+                && text.contains("\"kind\":\"reference\"")
+                && text.contains("\"provider\":\"1password\""),
+            "expected masked reference and preserved metadata in {label}: {text}"
+        );
+    }
+
+    for (label, payload) in [
+        ("environment.settings_read", &read_out),
+        ("control.find", &find_out),
+    ] {
+        let text = payload.to_string();
+        assert!(
+            text.contains("\"source\":\"reference\"")
+                && text.contains("\"referenceProvider\":\"1password\"")
+                && text.contains("[hidden:"),
+            "expected clean persisted McpSecretSlot metadata and masked corrupt slot in {label}: {text}"
+        );
+    }
+
+    // In-flight Unknown (held on command_lock) and Failed control.run receipts must never persist raw secrets.
+    let held = host.command_lock().lock("test").await;
+    let unknown_step = set(
+        "mcp-unknown",
+        "mcpServers",
+        json!({"inflight": {
+            "transport": "http",
+            "url": "https://inflight.example/token/INFLIGHT_SECRET_42",
+            "headers": {"Authorization": {"kind": "value", "value": "Bearer INFLIGHT_BEARER_99"}}
+        }}),
+    );
+    let pending = tokio::spawn({
+        let (host, caller) = (host.clone(), caller.clone());
+        async move { run(&host, &caller, run_args(&[unknown_step], "unknown-mcp")).await }
+    });
+    let receipts_file = dir.path().join("control-runs.json");
+    let wait_unknown = async {
+        while !std::fs::read_to_string(&receipts_file)
+            .is_ok_and(|text| text.contains("\"state\":\"unknown\""))
+        {
+            // discipline-allow: test-fixed-sleep bounded poll (20 s below) until the in-flight unknown receipt is persisted
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), wait_unknown)
+        .await
+        .unwrap();
+    let saved_unknown = std::fs::read_to_string(&receipts_file).unwrap();
+    assert!(
+        saved_unknown.contains("\"state\":\"unknown\"")
+            && !saved_unknown.contains("INFLIGHT_SECRET_42")
+            && !saved_unknown.contains("INFLIGHT_BEARER_99"),
+        "{saved_unknown}"
+    );
+    drop(held);
+    ok_val(
+        tokio::time::timeout(Duration::from_secs(20), pending)
+            .await
+            .unwrap()
+            .unwrap(),
+    );
+
+    let seed = frame(
+        "seed",
+        json!({"type": "create_secret", "name": "dup-check", "scope": "global", "value": "seed-secret-1"}),
+    );
+    ok_val(run(&host, &caller, run_args(&[seed], "seed-secret")).await);
+    let dup = frame(
+        "dup",
+        json!({"type": "create_secret", "name": "dup-check", "scope": "global", "value": "FAILED_SECRET_42"}),
+    );
+    assert_eq!(
+        err_parts(run(&host, &caller, run_args(&[dup], "dup-fail")).await).1,
+        "already_exists"
+    );
+    let saved_failed = std::fs::read_to_string(&receipts_file).unwrap();
+    assert!(
+        saved_failed.contains("\"state\":\"failed\"") && !saved_failed.contains("FAILED_SECRET_42"),
+        "{saved_failed}"
+    );
     host.shutdown().await;
 }

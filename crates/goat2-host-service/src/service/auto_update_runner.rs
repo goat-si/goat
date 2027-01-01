@@ -864,10 +864,13 @@ impl AutoUpdateRunner {
             .providers()
             .map(|list| super::super::runtime_providers::automatic_update_holds(&list))
             .unwrap_or_default();
+        // A machine with a silent OpenCodex may be a Child, whose Home decides about these updates.
+        let silent =
+            (check.errors.iter()).any(|e| e.host == "local" && e.error == SILENT_OPENCODEX);
         let mut out: Vec<Candidate> = check
             .runtimes
             .iter()
-            .filter(|e| e.host == "local" && e.selectable && e.update_available)
+            .filter(|e| !silent && e.host == "local" && e.selectable && e.update_available)
             .filter(|e| !holds.contains_key(e.runtime.as_str()))
             .filter_map(|e| {
                 Some(Candidate {

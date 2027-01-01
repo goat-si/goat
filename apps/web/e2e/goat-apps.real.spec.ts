@@ -85,7 +85,8 @@ test.describe("places", () => {
   test("an app survives closing, opening again, another thread, a reload, a narrow window and Korean", async ({ browser, rig }) => {
     await install(rig, NOVEL);
     const threads = ["First thread", "Second thread"];
-    for (const title of threads) await rig.agent([], { title });
+    // With an answer to read both are under Priority, whether their runs have ended when the window opens or not.
+    for (const title of threads) await rig.agent([{ path: "goat_apps.list" }], { title });
     const page = await newWindow(browser, rig, { locale: "ko-KR" });
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
@@ -96,7 +97,6 @@ test.describe("places", () => {
     await ready(await frameOf(page, NOVEL), NOVEL);
     const dock = page.locator('[data-goat-app-slot="right_dock"]');
     await page.locator('[data-right-panel-tab] button, [data-right-panel-tabbar] [aria-label*="GOAT Novel"]').last().click();
-    await page.getByRole("button", { name: "스레드 2" }).click();
     for (const title of threads) {
       await page.getByText(title, { exact: true }).first().click();
       await expect(dock).toHaveCount(0);
@@ -628,8 +628,12 @@ test.describe("refusals that say what to do next", () => {
       expect((await rig.rpc(op, body)).json.code, op).toBe("app_secrets_not_available");
       expect(said(answers[n])).toContain("does not support either for apps yet");
     }
-    const hook = await fetch(rig.base + "/api/apps/webhooks/goat-novel/inbox", { method: "POST", body: "{}" });
-    expect(hook.status).toBe(404);
+    // The listener for webhooks from elsewhere opens once the host has recovered.
+    for (const base of [rig.base, rig.webhookBase]) {
+      const hook = () => fetch(base + "/v1/apps/goat-novel/inbox", { method: "POST", body: "{}" })
+        .then(async answer => [answer.status, (await answer.json()).code], () => "closed");
+      await expect.poll(hook).toEqual([404, "unknown_webhook"]);
+    }
     await goat(page, rig);
     await toHub(page);
     await page.locator("[data-open-github-import-main]").click();

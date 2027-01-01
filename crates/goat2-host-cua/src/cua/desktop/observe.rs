@@ -255,7 +255,7 @@ async fn sheet_return_target(
 ) -> Result<Option<u64>, Box<ScreenRunError>> {
     let Some(origin) = bound
         .sheet_origin_window_id
-        .filter(|o| *o != bound.window_id)
+        .filter(|o| !bound.pinned && *o != bound.window_id)
     else {
         return Ok(None);
     };

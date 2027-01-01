@@ -226,11 +226,9 @@ function makeFleetSubscribe(
               if (!sameSnapshot(state.snapshot, feed.snapshot)) {
                 state.snapshot = feed.snapshot;
               }
-            } else if (replaying) {
+            } else {
               state.feedGeneration = -1;
               state.snapshot = feed.snapshot;
-            } else if (feed.snapshot === null) {
-              state.snapshot = null;
             }
             state.feed = feed;
           }

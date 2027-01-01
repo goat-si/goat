@@ -8,17 +8,17 @@ use crate::service::{MARKER, account_suffix, windows, windows_data_dir};
 
 /// A task and its definition.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Task {
+pub(crate) struct Task {
     /// `\GOAT 2\goat2-host`.
-    pub(super) path: String,
-    pub(super) xml: String,
+    pub(crate) path: String,
+    pub(crate) xml: String,
 }
 
 /// Prints every task with "goat2-" in its name as [windows_data_dir::parse_descriptions] reads it: its path, NUL and
 /// its XML. Through the COM API, whose answers do not depend on the console's language or code page.
 const SCRIPT: &str = "$ErrorActionPreference='Stop'; $s=New-Object -ComObject Schedule.Service; $s.Connect(); foreach ($p in '\\','\\GOAT 2') { try { $f=$s.GetFolder($p) } catch { $e=$_.Exception; while ($e.InnerException) { $e=$e.InnerException }; if ($e.HResult -eq -2147024894 -or $e.HResult -eq -2147024893) { continue } else { throw } }; foreach ($t in $f.GetTasks(1)) { if ($t.Name -like '*goat2-*') { 'd:' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(($t.Path + [char]0 + [string]$t.Xml))) } } }";
 
-pub(super) fn all() -> Result<Vec<Task>, String> {
+pub(crate) fn all() -> Result<Vec<Task>, String> {
     let out = ProcessRunner.run(
         "powershell.exe",
         &[

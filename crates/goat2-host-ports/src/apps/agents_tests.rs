@@ -101,12 +101,13 @@ async fn only_what_was_agreed_to_happens() {
     };
     let refused = |reason: &str| Err(reason.to_owned());
 
-    // Agreed to for the server the app has, while another call connects it to a second one.
+    // Agreed to for the server the app has, while another call connects it to a second one. The key may go to both.
+    r.secret("BOTH", &["a.example.com", "b.example.com"], BEARER);
     let to = |url: &str| json!({"remoteMcp": {"url": url, "auth": "bearer_secret"}});
     r.set("set_bridge", to("https://a.example.com/mcp"))
         .await
         .unwrap();
-    let bind = json!({"appId": "bridge", "slot": "token", "vaultKeyRef": "TOKEN"});
+    let bind = json!({"appId": "bridge", "slot": "token", "vaultKeyRef": "BOTH"});
     let for_a = agree("bind_secret", bind).await;
     let app = r.set("set_bridge", to("https://b.example.com/mcp")).await;
     assert_eq!(app.unwrap()["secretBindings"].get("token"), None);

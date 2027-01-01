@@ -12,6 +12,94 @@ pub fn sh_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// Shell functions for scripts that start a program which may never answer.
+///
+/// `goat_within SECONDS COMMAND` runs a command without input. When the time is over it ends the command and everything below it,
+/// politely first, and answers 124 with `late` in `gw_c`. macOS has no timeout(1). A child whose own parent has ended before is not
+/// found and stays.
+///
+/// `goat_ask FOLDER COMMAND` asks a program something that way, once, and `wait` waits for all answers. It comes back with the answer or
+/// after a moment, so that silent programs do not add up. The answer is in `$ga_f.out`, `$ga_f.err` and `$ga_f.code`: the exit code,
+/// `late`, or `busy` when this user already runs the same command and it does not end, also from another GOAT. Nothing is asked without
+/// FOLDER. `goat_round SECONDS` says when all questions that follow it have to be answered, in seconds since the first round began.
+/// No question gets more than these seconds, also when the clock is set back meanwhile.
+///
+/// `goat_held COMMAND` says whether macOS asks a person before it starts a downloaded program. It only reads the mark that macOS puts on
+/// such a file. 0x40 in its first field means that a person has allowed it (Homebrew's USER_APPROVED_FLAG). In an app the answer can be on
+/// the app or on the program. A script runs without a question and keeps its mark as it is, and so does everything while Gatekeeper is off.
+/// `goat_ask` leaves such a program alone and answers `held`, because every start of it brings the question up and waits.
+///
+/// `goat_secs DEFAULT` is the limit. GOAT2_PROVIDER_PROBE_SECS (digits only) overrides it for tests, whose freshly written fake
+/// CLIs can wait on macOS's first-run scan under CI load (exit 124 in ci:full 49013330795).
+pub(crate) const WITHIN_SH: &str = r#"goat_secs() {
+  case "${GOAT2_PROVIDER_PROBE_SECS:-}" in ''|*[!0-9]*) echo "$1" ;; *) echo "$GOAT2_PROVIDER_PROBE_SECS" ;; esac
+}
+goat_family() {
+  for gf in "$@"; do echo "$gf"; done
+  [ $# -eq 0 ] || goat_family $(for gf in "$@"; do pgrep -P "$gf"; done)
+}
+goat_within() {
+  gw_s=$1; shift
+  "$@" </dev/null &
+  gw_p=$!
+  (
+    unset IFS
+    while [ "$gw_s" -gt 0 ]; do sleep 1; gw_s=$((gw_s - 1)); done
+    trap '' TERM
+    set -- $(goat_family "$gw_p")
+    kill "$@"; sleep 1; kill -9 "$@" $(goat_family "$@")
+    exit 0
+  ) </dev/null >/dev/null 2>&1 &
+  gw_d=$!
+  gw_c=0; wait "$gw_p" 2>/dev/null || gw_c=$?
+  kill "$gw_d" 2>/dev/null
+  wait "$gw_d" 2>/dev/null && { gw_c=late; return 124; }
+  return "$gw_c"
+}
+goat_mark() {
+  gh_q=$(xattr -p com.apple.quarantine "$1" 2>/dev/null) || :
+  gh_q=${gh_q%%;*}
+  case "$gh_q" in ''|*[!0-9a-fA-F]*) return 0 ;; esac
+  [ $((0x$gh_q & 64)) -eq 0 ] && echo open || echo answered
+}
+goat_held() {
+  gh_p=$(realpath "$1" 2>/dev/null || readlink -f "$1" 2>/dev/null) || gh_p=$1
+  case "$gh_p" in *.app/*) gh_f=${gh_p%%.app/*}.app ;; *) gh_f=$gh_p ;; esac
+  [ "$(goat_mark "$gh_f")" = open ] && [ "$(goat_mark "$gh_p")" != answered ] &&
+    [ "$(head -c 2 "$gh_p" 2>/dev/null)" != '#!' ] && ! (PATH=$PATH:/usr/sbin; goat_within 2 spctl --status) 2>&1 | grep -q disabled
+}
+goat_round() { ga_most=$1; [ -n "$ga_0" ] || ga_0=$(date +%s); ga_end=$((ga_0 + $1)); }
+goat_ask() {
+  ga_f=$1/$(shift; printf '%s ' "$@" | cksum | tr ' ' _)
+  [ -n "$1" ] && [ ! -e "$ga_f.asked" ] || return 0
+  echo >"$ga_f.asked"; shift
+  if goat_held "$1"; then echo held >"$ga_f.code"; return 0; fi
+  (
+    unset IFS; ga_c=late
+    ga_e=$(printf %s "$*" | sed 's/[][\.*^$+?(){}|]/\\&/g')
+    ga_s=$((ga_end - $(date +%s))); [ "$ga_s" -le "$ga_most" ] || ga_s=$ga_most
+    while [ "$ga_s" -gt 0 ]; do
+      if pgrep -U "$(id -u)" -f "^([^ ]+ (-[^ ]* )*)?$ga_e\$"; then ga_c=busy; ga_s=$((ga_s - 1)); sleep 1; continue; fi
+      goat_within "$ga_s" "$@" >"$ga_f.out" 2>"$ga_f.err"
+      ga_c=$gw_c; break
+    done
+    echo "$ga_c" >"$ga_f.code"
+  ) </dev/null >/dev/null 2>&1 &
+  ga_n=0
+  until [ -s "$ga_f.code" ] || [ "$ga_n" -eq 3 ]; do sleep 0.1; ga_n=$((ga_n + 1)); done
+}
+"#;
+
+/// `script` for another machine, where it ends itself soon after `limit`. When a connection breaks or GOAT stops waiting, nobody else
+/// ends it there. Only for a script that changes nothing. The `exit` is for the sh of macOS, which leaves out its EXIT trap otherwise.
+#[must_use]
+pub fn ends_itself(script: &str, limit: std::time::Duration) -> String {
+    format!(
+        "{WITHIN_SH}goat_main() {{\n{script}\nexit\n}}\ngoat_within {} goat_main\n",
+        limit.as_secs() + 2
+    )
+}
+
 /// awk reading a `#!/bin/sh` wrapper cmd-shim writes (pnpm `add -g` puts one per program in
 /// `PNPM_HOME`, @zkochan/cmd-shim `generateShShim`). The wrapper counts only in cmd-shim's own shape:
 /// `basedir` set only by cmd-shim's lines (`dirname "$0"`, or `$link` then `${basedir%/*}`), and
@@ -73,8 +161,8 @@ pub fn probe_script(
 #[must_use]
 pub fn fenced_probe_script(record: &str, app_dirs: Option<&[std::path::PathBuf]>) -> String {
     let record_line = format!(
-        "rec_file=$(mktemp) || exit 1\n\
-trap 'rm -f \"$rec_file\" ${{verr:+\"$verr\"}}' EXIT\n\
+        "[ -n \"$tmp\" ] || exit 1\n\
+rec_file=$tmp/record\n\
 printf '%s' {} > \"$rec_file\" || exit 1\n",
         sh_quote(record)
     );
@@ -91,11 +179,15 @@ fn script_with(record_line: &str, local: bool, apps: &str) -> String {
         .iter()
         .map(|(runtime, program)| format!("{runtime}:{program} "))
         .collect();
+    let names = (RUNTIME_PROGRAMS.iter().map(|(_, program)| *program))
+        .collect::<Vec<_>>()
+        .join("|");
     format!(
         "LC_ALL=C; export LC_ALL\n\
 tab=$(printf '\\t')\n\
-verr=$(mktemp 2>/dev/null) || verr=\n\
-trap '[ -z \"$verr\" ] || rm -f \"$verr\"' EXIT\n\
+tmp=$(mktemp -d 2>/dev/null) && trap 'rm -rf \"$tmp\"' EXIT || tmp=\n\
+trap 'exit 1' HUP INT PIPE TERM\n\
+{WITHIN_SH}\
 {record_line}\
 login_path=\n\
 if [ -n \"$rec_file\" ] && [ -f \"$rec_file\" ] && [ \"$(head -n 1 \"$rec_file\")\" = '{RECORD_HEADER}' ]; then\n\
@@ -114,11 +206,8 @@ resolve() {{\n\
   r=$(readlink -f \"$1\" 2>/dev/null) && [ -n \"$r\" ] && {{ printf '%s' \"$r\"; return 0; }}\n\
   return 1\n\
 }}\n\
-emit() {{\n\
-  rt=$1; src=$2; cmd=$3; prog=$4\n\
-  case \"$cmd\" in /*) ;; *) return 0 ;; esac\n\
-  [ -f \"$cmd\" ] || return 0\n\
-  real=$(resolve \"$cmd\") || real=\n\
+real_of() {{\n\
+  real=$(resolve \"$1\") || real=\n\
   if [ -n \"$real\" ] && [ -f \"$real\" ] && [ \"$(head -c 2 \"$real\" 2>/dev/null)\" = '#!' ]; then\n\
     pt=$(head -c 16384 \"$real\" 2>/dev/null | awk {CMD_SHIM_AWK})\n\
     case \"$pt\" in\n\
@@ -130,22 +219,88 @@ emit() {{\n\
       case \"$pr\" in */node_modules/*) real=$pr ;; esac\n\
     fi\n\
   fi\n\
-  v=; vempty=0\n\
-  base=${{cmd##*/}}\n\
-  case \"$prog\" in\n\
-    \"$base\") if [ -x \"$cmd\" ] && vo=$(\"$cmd\" --version </dev/null 2>\"${{verr:-/dev/null}}\"); then\n\
-      [ -n \"$vo\" ] || [ -z \"$verr\" ] || vo=$(head -c 4096 \"$verr\" | grep -E '[0-9]+[.][0-9]+[.][0-9]+' | head -n 1)\n\
-      if [ -z \"$vo\" ]; then vempty=1; else v=$(printf '%s\\n' \"$vo\" | head -n 5 | tr '\\t\\r\\n' '   '); fi; fi ;;\n\
+}}\n\
+npm_ask() {{ goat_ask \"$tmp\" /usr/bin/env \"PATH=$1$PATH\" \"$2\" prefix -g; }}\n\
+copy_ask() {{\n\
+  [ -f \"$1\" ] && [ -x \"$1\" ] || return 0\n\
+  goat_ask \"$tmp\" \"$1\" --version\n\
+  real_of \"$1\"; pre=${{real%%/lib/node_modules/*}}\n\
+  [ \"$pre\" = \"$real\" ] || [ ! -x \"$pre/bin/npm\" ] || npm_ask \"$pre/bin:\" \"$pre/bin/npm\"\n\
+}}\n\
+version_of() {{\n\
+  goat_ask \"$tmp\" \"$1\" --version\n\
+  v=; miss=$(cat \"$ga_f.code\" 2>/dev/null)\n\
+  case \"$miss\" in\n\
+    0)\n\
+      vo=$(cat \"$ga_f.out\")\n\
+      [ -n \"$vo\" ] || vo=$(head -c 4096 \"$ga_f.err\" | grep -E '[0-9]+[.][0-9]+[.][0-9]+' | head -n 1)\n\
+      if [ -z \"$vo\" ]; then miss=empty; else miss=; v=$(printf '%s\\n' \"$vo\" | head -n 5 | tr '\\t\\r\\n' '   '); fi ;;\n\
+    late|busy|held) ;;\n\
+    *) miss= ;;\n\
   esac\n\
+}}\n\
+npm_prefix() {{\n\
+  npre=; npm_cmd=$(command -v npm 2>/dev/null) || return 0\n\
+  npm_ask '' \"$npm_cmd\"\n\
+  npre=$(head -n 1 \"$ga_f.out\" 2>/dev/null)\n\
+  case \"$npre\" in /*) ;; *) npre= ;; esac\n\
+  if [ -z \"$npre\" ]; then\n\
+    nreal=$(resolve \"$npm_cmd\") || nreal=\n\
+    case \"$nreal\" in\n\
+      */lib/node_modules/npm/bin/npm-cli.js) npre=${{nreal%/lib/node_modules/npm/bin/npm-cli.js}} ;;\n\
+      */bin/npm) npre=${{nreal%/bin/npm}} ;;\n\
+    esac\n\
+  fi\n\
+  [ -n \"$npre\" ] && [ -f \"$npre/lib/node_modules/{OPENCODEX_PACKAGE}/package.json\" ] || npre=\n\
+}}\n\
+lc_skip=\n\
+case \"$(command -v ocx 2>/dev/null || true)\" in /*) lc_skip=1 ;; esac\n\
+[ -f \"$HOME/.opencodex-desktop/bin/ocx\" ] && lc_skip=1\n\
+for app in {apps}; do [ -d \"$app\" ] && lc_skip=1; done\n\
+children() {{\n\
+  [ -n \"$lc_skip\" ] || printf '%s\\n' \"$HOME/.local/bin/ocx-child\" \"$HOME/.cache/opencodex/bin/ocx-child\" \"$(command -v ocx-child 2>/dev/null || true)\"\n\
+}}\n\
+if [ -n \"$tmp\" ]; then\n\
+  goat_round \"$(goat_secs 10)\"\n\
+  {{ [ -z \"$login_path\" ] || awk -F'\\t' 'NR>1 && $1==\"BIN\"{{print $3}}' \"$rec_file\"\n\
+    for pair in {programs}; do command -v \"${{pair#*:}}\"; done\n\
+    echo \"$HOME/.opencodex-desktop/bin/ocx\"; children; }} 2>/dev/null | grep -E '^/(.*/)?({names}|ocx-child)$' >\"$tmp/first\"\n\
+  while IFS= read -r p; do\n\
+    copy_ask \"$p\"\n\
+    case \"$p\" in */ocx-child) [ ! -x \"$p\" ] || goat_ask \"$tmp\" \"$p\" status --json ;; esac\n\
+  done <\"$tmp/first\"\n\
+  npm_prefix\n\
+  wait\n\
+  goat_round \"$(goat_secs 15)\"\n\
+  for pair in {programs}; do\n\
+    prog=${{pair#*:}}\n\
+    p=$(command -v \"$prog\" 2>/dev/null || true)\n\
+    case \"$p\" in /*) version_of \"$p\" ;; *) continue ;; esac\n\
+    [ -z \"$v${{miss#empty}}\" ] || continue\n\
+    set -f; old_ifs=$IFS; IFS=:\n\
+    for d in $PATH; do [ \"$d/$prog\" = \"$p\" ] || copy_ask \"$d/$prog\"; done\n\
+    IFS=$old_ifs; set +f\n\
+  done\n\
+  npm_prefix; copy_ask \"$npre/bin/ocx\"\n\
+  wait\n\
+  goat_round 0\n\
+fi\n\
+emit() {{\n\
+  rt=$1; src=$2; cmd=$3; prog=$4; v=; miss=\n\
+  case \"$cmd\" in /*) ;; *) return 0 ;; esac\n\
+  [ -f \"$cmd\" ] || return 0\n\
+  real_of \"$cmd\"\n\
+  [ \"$prog\" != \"${{cmd##*/}}\" ] || [ ! -x \"$cmd\" ] || version_of \"$cmd\"\n\
   printf 'CAND\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$rt\" \"$src\" \"$cmd\" \"$real\" \"$v\"\n\
-  [ \"$vempty\" = 1 ] && printf 'VEMPTY\\t%s\\n' \"$cmd\"\n\
+  [ -z \"$miss\" ] || printf 'MISS\\t%s\\t%s\\n' \"$cmd\" \"$miss\"\n\
   case \"$real\" in\n\
     */lib/node_modules/*)\n\
       pre=${{real%%/lib/node_modules/*}}\n\
       npm_ok=0; rep=; w=0\n\
       if [ -x \"$pre/bin/npm\" ]; then\n\
         npm_ok=1\n\
-        rep=$(PATH=\"$pre/bin:$PATH\" \"$pre/bin/npm\" prefix -g </dev/null 2>/dev/null | head -n 1)\n\
+        npm_ask \"$pre/bin:\" \"$pre/bin/npm\"\n\
+        rep=$(head -n 1 \"$ga_f.out\" 2>/dev/null)\n\
         rep_real=$(resolve \"$rep\") && rep=$rep_real\n\
       fi\n\
       path_npm=$(command -v npm 2>/dev/null || true)\n\
@@ -250,11 +405,11 @@ if [ -n \"$login_path\" ]; then\n\
   done\n\
 fi\n\
 for pair in {programs}; do\n\
-  rt=${{pair%%:*}}; prog=${{pair#*:}}; v=\n\
+  rt=${{pair%%:*}}; prog=${{pair#*:}}\n\
   p=$(command -v \"$prog\" 2>/dev/null || true)\n\
   case \"$p\" in /*) ;; *) continue ;; esac\n\
   emit \"$rt\" path \"$p\" \"$prog\"\n\
-  path_v=$v; tries=0; seen=0\n\
+  path_v=$v${{miss#empty}}; tries=0; seen=0\n\
   set -f; old_ifs=$IFS; IFS=:\n\
   for d in $PATH; do\n\
     c=\"$d/$prog\"\n\
@@ -263,8 +418,7 @@ for pair in {programs}; do\n\
       cr=$(resolve \"$c\") || cr=\n\
       printf 'ALSO\\t%s\\t%s\\t%s\\n' \"$rt\" \"$c\" \"$cr\"\n\
       if [ \"$seen\" = 1 ] && [ \"$tries\" -lt 4 ] && [ -z \"$path_v\" ]; then\n\
-        v=\n\
-        emit \"$rt\" next \"$c\" \"$prog\"; tries=$((tries + 1)); path_v=$v\n\
+        emit \"$rt\" next \"$c\" \"$prog\"; tries=$((tries + 1)); path_v=$v${{miss#empty}}\n\
       fi\n\
     fi\n\
   done\n\
@@ -272,25 +426,14 @@ for pair in {programs}; do\n\
 done\n\
 emit {OPENCODEX} desktop \"$HOME/.opencodex-desktop/bin/ocx\" ocx\n\
 lc_seen=\n\
-lc_skip=\n\
-case \"$(command -v ocx 2>/dev/null || true)\" in /*) lc_skip=1 ;; esac\n\
-[ -f \"$HOME/.opencodex-desktop/bin/ocx\" ] && lc_skip=1\n\
-for app in {apps}; do [ -d \"$app\" ] && lc_skip=1; done\n\
-[ -n \"$lc_skip\" ] || for lc in \"$HOME/.local/bin/ocx-child\" \"$HOME/.cache/opencodex/bin/ocx-child\" \"$(command -v ocx-child 2>/dev/null || true)\"; do\n\
+children | while IFS= read -r lc; do\n\
   case \"$lc\" in /*) ;; *) continue ;; esac\n\
   [ -f \"$lc\" ] && [ -x \"$lc\" ] || continue\n\
   case \"$lc_seen\" in *\"|$lc|\"*) continue ;; esac\n\
   lc_seen=\"$lc_seen|$lc|\"\n\
   emit {OPENCODEX} child \"$lc\" ocx-child\n\
-  lc_out=$(mktemp 2>/dev/null) || continue\n\
-  \"$lc\" status --json </dev/null >\"$lc_out\" 2>/dev/null &\n\
-  lc_pid=$!\n\
-  ( sleep 5; kill \"$lc_pid\" 2>/dev/null; sleep 1; kill -9 \"$lc_pid\" 2>/dev/null ) >/dev/null 2>&1 &\n\
-  lc_dog=$!\n\
-  wait \"$lc_pid\" 2>/dev/null\n\
-  kill \"$lc_dog\" 2>/dev/null\n\
-  st=$(head -c 8192 \"$lc_out\" | tr '\\t\\r\\n' '   ')\n\
-  rm -f \"$lc_out\"\n\
+  goat_ask \"$tmp\" \"$lc\" status --json\n\
+  st=$(head -c 8192 \"$ga_f.out\" 2>/dev/null | tr '\\t\\r\\n' '   ')\n\
   printf 'CHILD\\t%s\\t%s\\n' \"$lc\" \"$st\"\n\
 done\n\
 for app in {apps}; do\n\
@@ -299,21 +442,8 @@ for app in {apps}; do\n\
     printf 'APP\\t{OPENCODEX}\\t%s\\t%s\\n' \"$app\" \"$av\"\n\
   fi\n\
 done\n\
-npm_cmd=$(command -v npm 2>/dev/null || true)\n\
-if [ -n \"$npm_cmd\" ]; then\n\
-  npre=$(\"$npm_cmd\" prefix -g </dev/null 2>/dev/null | head -n 1)\n\
-  case \"$npre\" in /*) ;; *) npre= ;; esac\n\
-  if [ -z \"$npre\" ]; then\n\
-    nreal=$(resolve \"$npm_cmd\") || nreal=\n\
-    case \"$nreal\" in\n\
-      */lib/node_modules/npm/bin/npm-cli.js) npre=${{nreal%/lib/node_modules/npm/bin/npm-cli.js}} ;;\n\
-      */bin/npm) npre=${{nreal%/bin/npm}} ;;\n\
-    esac\n\
-  fi\n\
-  if [ -n \"$npre\" ] && [ -f \"$npre/lib/node_modules/{OPENCODEX_PACKAGE}/package.json\" ]; then\n\
-    emit {OPENCODEX} npm \"$npre/bin/ocx\" ocx\n\
-  fi\n\
-fi\n\
+npm_prefix\n\
+[ -z \"$npre\" ] || emit {OPENCODEX} npm \"$npre/bin/ocx\" ocx\n\
 {platform}\n",
         platform = super::super::fleet_latest::REMOTE_PLATFORM_PROBE,
     )

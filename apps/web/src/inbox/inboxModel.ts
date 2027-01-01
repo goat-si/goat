@@ -34,6 +34,7 @@ export type WebTranslate = (
 ) => string;
 
 export type InboxEntry =
+  | { readonly kind: "cleanup"; readonly key: string; readonly previewId: string; readonly title: string }
   | { readonly kind: "item"; readonly key: string; readonly item: DecisionItem }
   | { readonly kind: "card"; readonly key: string; readonly row: InboxCardRow };
 
@@ -218,6 +219,7 @@ export function buildInboxEntries(
   filter: InboxFilter,
   query: string,
   t: WebTranslate,
+  cleanup: { readonly key: string; readonly id: string; readonly plannedCount: number } | null,
 ): {
   readonly entries: ReadonlyArray<InboxEntry>;
   readonly counts: InboxFilterCounts;
@@ -226,8 +228,9 @@ export function buildInboxEntries(
   let decisions = 0;
   let approvals = 0;
   let questions = 0;
+  const extra = cleanup ? 1 : 0;
   const totalRequests =
-    items.length + cardRows.reduce((sum, row) => sum + row.asks, 0);
+    extra + items.length + cardRows.reduce((sum, row) => sum + row.asks, 0);
 
   for (const item of items) {
     const cat = classifyInboxItemCategory(item);
@@ -244,7 +247,6 @@ export function buildInboxEntries(
 
   const normalizedQuery = query.trim().toLowerCase();
   const entries: InboxEntry[] = [];
-
   for (const item of items) {
     const category = classifyInboxItemCategory(item);
     if (filter !== "all" && category !== filter) continue;
@@ -282,10 +284,19 @@ export function buildInboxEntries(
     entries.push({ kind: "card", key: `card:${row.key}`, row });
   }
 
+  if (cleanup && filter === "all") {
+    const title = cleanup.plannedCount === 1
+      ? t("appError.cleanupPlannedOne")
+      : t("appError.cleanupPlannedOther", { count: cleanup.plannedCount });
+    if (title.toLowerCase().includes(normalizedQuery)) {
+      entries.push({ kind: "cleanup", key: cleanup.key, previewId: cleanup.id, title });
+    }
+  }
+
   return {
     entries,
     counts: {
-      all: items.length + cardRows.length,
+      all: items.length + cardRows.length + extra,
       decisions,
       approvals,
       questions,

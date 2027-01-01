@@ -192,22 +192,21 @@ impl LiveFleetBackend {
             )
             .await
             .unwrap_or_else(|_| RoleRead::Unknown(budget.spent("reading its role")));
-            match role {
-                RoleRead::Unknown(why) => return Err(unknown_role_reason(&why)),
-                now if now.role() != entry.open_codex_role => {
-                    let name = |role: Option<OpenCodexRole>| match role {
-                        Some(OpenCodexRole::Home) => "Home",
-                        Some(OpenCodexRole::Child) => "Child",
-                        None => "standalone",
-                    };
-                    return Err(format!(
-                        "OpenCodex's role on {} changed from {} to {} since the check; check again",
-                        where_label(target),
-                        name(entry.open_codex_role),
-                        name(now.role())
-                    ));
-                }
-                _ => {}
+            if let Some(why) = role.unknown() {
+                return Err(unknown_role_reason(why));
+            }
+            if role.role() != entry.open_codex_role {
+                let name = |role: Option<OpenCodexRole>| match role {
+                    Some(OpenCodexRole::Home) => "Home",
+                    Some(OpenCodexRole::Child) => "Child",
+                    None => "standalone",
+                };
+                return Err(format!(
+                    "OpenCodex's role on {} changed from {} to {} since the check; check again",
+                    where_label(target),
+                    name(entry.open_codex_role),
+                    name(role.role())
+                ));
             }
         }
         let Some(login_path) = login_path else {

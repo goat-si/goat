@@ -485,8 +485,8 @@ describe("Aside diagnostics & folder grants panel", () => {
     await revoke();
     await press("Connect GOAT tools");
     // A key for another account has no place here.
-    await tick({ keys: [{ ...key, isOwn: false }] });
-    expect(section()?.querySelector("code")).toBeNull();
+    await tick({ keys: [{ ...key, account: "provider:old", isOwn: false }] });
+    expect([section()?.querySelector("code"), container.textContent]).toEqual([null, expect.stringContaining("Key from an earlier API token setup (old)")]);
     await press("Connect GOAT tools");
     goatTools.state = "key_used";
     await press("Cancel");

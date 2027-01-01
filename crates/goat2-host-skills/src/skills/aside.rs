@@ -4,7 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use goat2_contracts::{GOAT_SKILL_SCOPE, SkillSource};
-use goat2_engine_api::aside_skills::{is_aside_hidden_frontmatter, selected_account_id};
+use goat2_engine_api::aside_skills::{
+    is_aside_hidden_frontmatter, named_account, selected_account_id,
+};
 use goat2_engine_api::private_fs::is_real_dir_no_follow;
 use serde_json::Value;
 
@@ -137,14 +139,10 @@ pub(super) fn configured_account(data_dir: Option<&Path>) -> ConfiguredAccount {
 fn resolve_account(aside_home: &Path, configured: &ConfiguredAccount) -> Option<u64> {
     match configured {
         ConfiguredAccount::Invalid => None,
-        ConfiguredAccount::Selected(selector) => {
-            let selector = selector.trim();
-            if selector.is_empty() || selector.eq_ignore_ascii_case("default") {
-                current_account(aside_home)
-            } else {
-                selected_account_id(selector)
-            }
-        }
+        ConfiguredAccount::Selected(selector) => match named_account(Some(selector)) {
+            Some(named) => selected_account_id(named),
+            None => current_account(aside_home),
+        },
         ConfiguredAccount::Unset => current_account(aside_home),
     }
 }

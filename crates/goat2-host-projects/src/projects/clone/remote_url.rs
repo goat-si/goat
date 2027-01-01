@@ -185,43 +185,11 @@ pub fn redact_remote_url(remote_url: &str) -> String {
     }
 }
 
-/// v1 redactUrlCredentials (SourceControlRepositoryService.ts:138-149) for git's own text, made stricter and
-/// parse-free. Each whitespace-delimited token that holds a URL scheme is cut twice:
-/// 1. everything from the first `?` or `#` after that scheme to the end of the token goes (a query or fragment may
-///    hold a token and may contain anything: slashes, quotes, further URLs);
-/// 2. in what is left, everything between the first `://` and the last `@` goes, so no userinfo of any URL in the
-///    token survives, also when several URLs are glued together.
-///
-/// Then the shared `goat2-secret-redaction` ruleset runs over the result so non-URL secrets in git stderr
-/// (headers, tokens, CLI flags, etc.) are redacted too.
-///
-/// Rare tokens lose some harmless text that way (an `@` in a path); none keeps a credential.
+/// Strips URL credentials (`goat2_host_kit::util::redact_url_credentials`) and runs the shared
+/// `goat2-secret-redaction` ruleset so non-URL secrets in git stderr (headers, tokens, CLI flags,
+/// etc.) are redacted too.
 pub fn redact_url_credentials(text: &str) -> String {
-    static TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\S+").expect("valid pattern"));
-    let stripped = TOKEN
-        .replace_all(text, |c: &regex::Captures| redact_token(&c[0]))
-        .into_owned();
-    goat2_secret_redaction::redact_text(&stripped)
-}
-
-fn redact_token(token: &str) -> String {
-    static SCHEME: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?i)[a-z][a-z0-9+.-]*://").expect("valid pattern"));
-    let Some(scheme) = SCHEME.find(token) else {
-        return token.to_owned();
-    };
-    let cut = token[scheme.end()..]
-        .find(['?', '#'])
-        .map_or(token.len(), |i| scheme.end() + i);
-    let kept = &token[..cut];
-    match kept[scheme.end()..].rfind('@') {
-        Some(at) => format!(
-            "{}{}",
-            &kept[..scheme.end()],
-            &kept[scheme.end() + at + 1..]
-        ),
-        None => kept.to_owned(),
-    }
+    goat2_secret_redaction::redact_text(&goat2_host_kit::util::redact_url_credentials(text))
 }
 
 /// Git writes its argument into remote.origin.url. Authentication belongs in Git's credential

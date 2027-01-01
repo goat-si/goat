@@ -271,18 +271,17 @@ fn goat13_missing_bundle_and_launch_path_resolves_non_elevated_and_fails_closed_
 
 #[test]
 fn security_exclusions_uwp_host_mismatch_and_toctou_cannot_be_bypassed() {
-    // 1. ADS, trailing-dot & trailing-separator exclusion bypass defense-in-depth + Windows GOAT + Settings AUMID.
+    // 1. ADS, trailing-dot & trailing-separator exclusion bypass defense-in-depth + Windows GOAT.
     for excluded_id in [
-        r"C:\Windows\System32\taskmgr.exe::$DATA",
-        r"C:\Windows\regedit.exe.",
-        r"C:\Windows\regedit.exe\",
+        r"C:\Windows\System32\LogonUI.exe::$DATA",
+        r"C:\Windows\System32\mmc.exe.",
+        r"C:\Windows\System32\mmc.exe\",
         r"C:\Program Files\GOAT 2\GOAT 2.exe",
         r"C:\Program Files\GOAT 2\GOAT 2 (Dev).exe",
         r"C:\Program Files\GOAT 2\GOAT 2 (Nightly).exe",
         r"C:\Program Files\GOAT 2\resources\bin\goat2-host.exe",
         r"C:\Program Files\GOAT 2\resources\bin\cua-driver-uia.exe",
         r"C:\Program Files\GOAT 2\resources\bin\goat2-pen.exe",
-        "Windows.ImmersiveControlPanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
     ] {
         assert!(
             is_excluded_application(excluded_id),
@@ -305,7 +304,7 @@ fn security_exclusions_uwp_host_mismatch_and_toctou_cannot_be_bypassed() {
         &|_| Some(9001),
         &|_| {
             LiveProbeOutcome::Alive(LiveProcessProbe {
-                image_path: r"C:\Windows\regedit.exe".into(),
+                image_path: r"C:\Windows\System32\mmc.exe".into(),
                 same_or_lower_privilege: false,
                 start_time_us: 500,
             })
@@ -316,7 +315,7 @@ fn security_exclusions_uwp_host_mismatch_and_toctou_cannot_be_bypassed() {
 
     // 3. Long path (> 256 UTF-16 code units) ending in an excluded binary is still Excluded.
     let deep_dir = "sub\\".repeat(70);
-    let long_excluded = format!(r"C:\{deep_dir}regedit.exe");
+    let long_excluded = format!(r"C:\{deep_dir}goat2-host.exe");
     assert!(long_excluded.encode_utf16().count() > 256);
     assert_eq!(
         resolve_windows_row_identity_with(
@@ -471,7 +470,7 @@ fn security_exclusions_uwp_host_mismatch_and_toctou_cannot_be_bypassed() {
         ),
         WindowsRowIdentity::Unresolved
     );
-    // Valid non-excluded UWP AUMID hosted in ApplicationFrameHost.exe stays Stable.
+    // An app id in the row of the shared host is no proof of which app this window shows.
     let calc_uwp = json!({
         "pid": 7000,
         "name": "Calculator",
@@ -492,7 +491,54 @@ fn security_exclusions_uwp_host_mismatch_and_toctou_cannot_be_bypassed() {
             }),
             &|_| false,
         ),
-        WindowsRowIdentity::Stable("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into())
+        WindowsRowIdentity::Unresolved
+    );
+    // A package's launch path does not hide GOAT's own id beside it.
+    let goat = json!({
+        "pid": 7200,
+        "name": "App",
+        "bundle_id": "si.goat.goat2",
+        "launch_path": r"shell:appsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"
+    });
+    assert_eq!(
+        resolve_windows_row_identity_with(
+            goat.as_object(),
+            7200,
+            80,
+            &[],
+            &|_| Some(7200),
+            &|_| LiveProbeOutcome::Unavailable,
+            &|_| false,
+        ),
+        WindowsRowIdentity::Excluded
+    );
+    // A packaged app with its own window is the program the driver reads from Windows.
+    let notepad = json!({
+        "pid": 7100,
+        "name": "Notepad.exe",
+        "bundle_id": "Microsoft.WindowsNotepad_8wekyb3d8bbwe",
+        "launch_path": r"shell:appsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"
+    });
+    let image = r"C:\Program Files\WindowsApps\Microsoft.WindowsNotepad_1_x64__8wekyb3d8bbwe\Notepad\Notepad.exe";
+    assert_eq!(
+        resolve_windows_row_identity_with(
+            notepad.as_object(),
+            7100,
+            79,
+            &[],
+            &|_| Some(7100),
+            &|_| LiveProbeOutcome::Alive(LiveProcessProbe {
+                image_path: image.into(),
+                same_or_lower_privilege: true,
+                start_time_us: 700,
+            }),
+            &|_| false,
+        ),
+        WindowsRowIdentity::Stable(image.to_lowercase())
+    );
+    assert_eq!(
+        bundle_of(notepad.as_object().unwrap()).as_deref(),
+        Some("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App")
     );
 
     // 7. HWND owner PID TOCTOU change around the probe returns StaleWindowOwner.

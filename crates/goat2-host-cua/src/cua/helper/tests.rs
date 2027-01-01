@@ -1767,7 +1767,7 @@ for line in sys.stdin:
     let noisy_app = bundled_executable(dir.path().join("NoisyHelper.app"), noisy_exe, bundle_id);
     let manager = HelperServiceManager::new();
     let lease = tokio::time::timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(10),
         manager.open_agent_session(&noisy_app, &manifest, &[]),
     )
     .await
@@ -1854,7 +1854,7 @@ for line in sys.stdin:
 
     // Wait deterministically until the helper has entered `openSession` so cancellation
     // always occurs mid-RPC under `ProvisionalClaimGuard` (never during Python startup).
-    let start_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let start_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while !slow_started.exists() {
         assert!(
             tokio::time::Instant::now() < start_deadline,

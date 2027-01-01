@@ -262,6 +262,9 @@ pub fn isolate_git_config() {
 }
 
 extern "C" fn before_main() {
+    // A fake CLI that a test just wrote can wait for macOS's check of new files longer than GOAT lets a version check take.
+    // SAFETY: as in isolate_git_config, the process has one thread.
+    unsafe { std::env::set_var("GOAT2_PROVIDER_PROBE_SECS", "60") };
     // First: the others write below it.
     isolate_home();
     isolate_git_config();

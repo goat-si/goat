@@ -19,7 +19,7 @@ fn server() -> ServerProbeSnapshot {
 fn ocx(role: OpenCodexRole) -> RuntimeProbeSnapshot {
     RuntimeProbeSnapshot {
         kind: FleetRuntimeKind::Opencodex,
-        open_codex_role: Some(role),
+        open_codex_role: Some(RoleRead::Role(role)),
         ..mk_cli("opencodex", "1.0.0", "1.1.0")
     }
 }

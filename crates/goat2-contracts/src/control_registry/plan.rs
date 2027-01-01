@@ -10,7 +10,13 @@ use sha2::{Digest, Sha256};
 
 use super::ControlRiskClass::{R2Sensitive, R3Destructive, R4TrustRoot};
 use super::{ControlDescriptor, ControlRiskClass, ControlWrite, control};
+use crate::skills_mcp::McpServerInput;
 use crate::{ClientFrame, ExpectedAccount, HostSettings, MachineRef};
+
+mod listed;
+pub use listed::{
+    ListedFrame, carries_secret, mask_mcp_server, mask_mcp_servers, masked as mask_secrets,
+};
 
 /// The only plan schema this build reads.
 pub const ACTION_PLAN_SCHEMA: u16 = 1;
@@ -36,10 +42,12 @@ pub enum PlanError {
     Name(&'static str),
     Account,
     UnknownSetting,
-    NotWritable { id: &'static str, how: &'static str },
+    NotWritable(&'static str),
+    UnknownAction,
+    Unreadable,
+    Arguments(&'static str),
     Value(&'static str),
     DuplicateTarget(&'static str),
-    TrustRoot(&'static str),
 }
 
 impl fmt::Display for PlanError {
@@ -63,20 +71,22 @@ impl fmt::Display for PlanError {
                 "set_default_account needs an instanceId, or expected with the full address of the account; a masked address names nobody"
             ),
             Self::UnknownSetting => write!(f, "no such setting; find its key with control.find"),
-            Self::NotWritable { id, how } => {
-                write!(
-                    f,
-                    "'{id}' cannot be part of a plan; it is changed with {how}"
-                )
+            Self::NotWritable(id) => write!(f, "'{id}' is reported by the host; nobody writes it"),
+            Self::UnknownAction => write!(f, "no such action; find its id with control.find"),
+            Self::Unreadable => write!(
+                f,
+                "a step of the plan does not fit; control.find shows what each setting and action takes"
+            ),
+            Self::Arguments(id) => {
+                let args = control(id)
+                    .and_then(|control| control.args)
+                    .unwrap_or_default();
+                write!(f, "'{id}' takes these arguments and no others: {args}")
             }
             Self::Value(id) => write!(f, "the value for '{id}' does not fit that setting"),
             Self::DuplicateTarget(id) => write!(
                 f,
                 "two steps change '{id}' on the same machine; keep one of them"
-            ),
-            Self::TrustRoot(id) => write!(
-                f,
-                "'{id}' decides whom this machine trusts; only a person does it, in GOAT itself"
             ),
         }
     }
@@ -84,12 +94,24 @@ impl fmt::Display for PlanError {
 
 impl std::error::Error for PlanError {}
 
-/// A setting and a value that setting accepts. It can only be made by decoding the value as the field of
-/// `ClientFrame::UpdateSettings` with that name, so no other JSON gets through.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// A setting and a value that setting accepts. It can only be made by decoding the value as the type the setting is
+/// written with, so no other JSON gets through. Its JSON and its `Debug` text hide every secret.
+#[derive(Clone, PartialEq, Eq)]
 pub struct SettingUpdate {
     key: &'static str,
     value: Value,
+}
+
+impl Serialize for SettingUpdate {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        json!({ "key": self.key, "value": self.shown() }).serialize(serializer)
+    }
+}
+
+impl fmt::Debug for SettingUpdate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.key, self.shown())
+    }
 }
 
 #[derive(Deserialize)]
@@ -112,13 +134,14 @@ impl SettingUpdate {
             .filter(|control| control.is_setting())
             .ok_or(PlanError::UnknownSetting)?;
         let id = control.id;
-        match control.write {
-            ControlWrite::UpdateSettings => {}
-            ControlWrite::Dedicated(how) => return Err(PlanError::NotWritable { id, how }),
-            ControlWrite::Frame | ControlWrite::Never => {
-                let how = "nothing: the host reports it";
-                return Err(PlanError::NotWritable { id, how });
-            }
+        if matches!(control.write, ControlWrite::Frame | ControlWrite::Never) {
+            return Err(PlanError::NotWritable(id));
+        }
+        if id == "mcpServers" {
+            let servers: BTreeMap<String, McpServerInput> =
+                serde_json::from_value(value).map_err(|_| PlanError::Value(id))?;
+            let value = json!(servers);
+            return Ok(Self { key: id, value });
         }
         let frame: ClientFrame = serde_json::from_value(json!({
             "type": "update_settings", "reqId": "plan", "clientRequestId": "plan", id: value.clone(),
@@ -127,9 +150,14 @@ impl SettingUpdate {
         // Unlike the file, the frame may pass over a field it does not know inside a value. A plan must not.
         let mut unknown = false;
         let as_setting: Result<HostSettings, _> =
-            serde_ignored::deserialize(json!({ id: value }), |_| unknown = true);
+            serde_ignored::deserialize(json!({ id: value.clone() }), |_| unknown = true);
         if as_setting.is_ok() && unknown {
             return Err(PlanError::Value(id));
+        }
+        if control.write == ControlWrite::Dedicated {
+            return as_setting
+                .map(|_| Self { key: id, value })
+                .map_err(|_| PlanError::Value(id));
         }
         let value = serde_json::to_value(frame)
             .ok()
@@ -145,23 +173,74 @@ impl SettingUpdate {
     pub fn value(&self) -> &Value {
         &self.value
     }
+
+    fn shown(&self) -> Value {
+        match self.key {
+            "mcpServers" => mask_mcp_servers(self.value.clone()),
+            _ => self.value.clone(),
+        }
+    }
 }
 
 /// A control action with its own typed arguments. Each `type` is the `ClientFrame` it stands for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
+    remote = "Self",
     tag = "type",
     rename_all = "snake_case",
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
 pub enum ControlFrame {
-    SetMachineEnabled { node_id: String, enabled: bool },
-    ForgetMachine { node_id: String },
-    RemoveMcpServer { name: String },
-    DeleteProviderInstance { instance_id: String },
-    DeleteBot { bot_id: String },
-    DeleteThread { thread_id: String },
+    SetMachineEnabled {
+        node_id: String,
+        enabled: bool,
+    },
+    ForgetMachine {
+        node_id: String,
+    },
+    RemoveMcpServer {
+        name: String,
+    },
+    DeleteProviderInstance {
+        instance_id: String,
+    },
+    DeleteBot {
+        bot_id: String,
+    },
+    DeleteThread {
+        thread_id: String,
+    },
+    #[serde(skip)]
+    Listed(ListedFrame),
+}
+
+impl Serialize for ControlFrame {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Listed(frame) => frame.serialize(serializer),
+            typed => Self::serialize(typed, serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ControlFrame {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let args = Value::deserialize(deserializer)?;
+        match args["type"].as_str() {
+            Some(
+                "set_machine_enabled"
+                | "forget_machine"
+                | "remove_mcp_server"
+                | "delete_provider_instance"
+                | "delete_bot"
+                | "delete_thread",
+            ) => Self::deserialize(args).map_err(serde::de::Error::custom),
+            _ => ListedFrame::new(args)
+                .map(Self::Listed)
+                .map_err(serde::de::Error::custom),
+        }
+    }
 }
 
 impl ControlFrame {
@@ -175,6 +254,7 @@ impl ControlFrame {
             }
             Self::DeleteBot { bot_id } => ("delete_bot", "botId", bot_id),
             Self::DeleteThread { thread_id } => ("delete_thread", "threadId", thread_id),
+            Self::Listed(frame) => (frame.id(), "", frame.subject()),
         }
     }
 }
@@ -223,10 +303,10 @@ impl ControlAction {
         }
     }
 
-    /// The new value a dry run shows. An address is masked.
+    /// The new value a dry run shows. Addresses and secrets are masked.
     pub fn after(&self) -> Value {
         match self {
-            Self::UpdateSetting(update) => update.value().clone(),
+            Self::UpdateSetting(update) => update.shown(),
             Self::EnsureProviderAccount {
                 driver,
                 instance_id,
@@ -255,14 +335,27 @@ impl ControlAction {
     pub fn classify(&self) -> Result<ActionRisk, PlanError> {
         let control = control(self.control_id()).ok_or(PlanError::UnknownSetting)?;
         let (risk, expands_access) = control.risk_for(&self.after());
-        if risk >= R4TrustRoot {
-            return Err(PlanError::TrustRoot(control.id));
-        }
         Ok(ActionRisk {
             control,
             risk,
             expands_access,
         })
+    }
+
+    /// The value as it is sent, where one can hold a secret.
+    pub fn sent(&self) -> Option<Value> {
+        match self {
+            Self::UpdateSetting(update) if update.key == "mcpServers" => Some(update.value.clone()),
+            Self::InvokeControlFrame {
+                frame: ControlFrame::Listed(frame),
+            } => Some(frame.sent()),
+            _ => None,
+        }
+    }
+
+    /// Whether it carries a mark that stands for a secret, as a plan that was read back does. It cannot run.
+    pub fn is_masked(&self) -> bool {
+        self.sent().is_some_and(|value| listed::is_masked(&value))
     }
 
     /// What the step changes, so two steps never race for it.
@@ -300,6 +393,9 @@ impl ControlAction {
                 }
             }
             Self::UpdateSetting(_) => Ok(()),
+            Self::InvokeControlFrame {
+                frame: ControlFrame::Listed(_),
+            } => Ok(()),
             Self::InvokeControlFrame { frame } => {
                 let (_, field, name) = frame.parts();
                 check_name(field, name)
@@ -331,8 +427,8 @@ pub struct ActionStep {
 }
 
 /// A checked plan. It cannot be made or decoded with a wrong schema, step count or parallelism.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", try_from = "RawActionPlan")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ActionPlan {
     schema: u16,
     steps: Vec<ActionStep>,
@@ -345,6 +441,24 @@ struct RawActionPlan {
     schema: u16,
     steps: Vec<ActionStep>,
     max_parallel: u8,
+}
+
+impl<'de> Deserialize<'de> for ActionPlan {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let raw = Value::deserialize(deserializer)?;
+        let error = match RawActionPlan::deserialize(&raw) {
+            Ok(raw) => return Self::try_from(raw).map_err(D::Error::custom),
+            Err(error) => error.to_string(),
+        };
+        // serde quotes a text that is in the wrong place.
+        let is_quoting = error.contains("string \"") || error.contains("unknown variant");
+        Err(if is_quoting || listed::may_hold_secret(&raw) {
+            D::Error::custom(PlanError::Unreadable)
+        } else {
+            D::Error::custom(error)
+        })
+    }
 }
 
 impl TryFrom<RawActionPlan> for ActionPlan {
