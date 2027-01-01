@@ -17,6 +17,7 @@ mod checked;
 mod dispatch;
 mod drag;
 mod landing;
+mod set_value;
 mod target;
 
 pub(crate) use {
@@ -24,7 +25,7 @@ pub(crate) use {
     landing::HOLDS_FOCUS_FN, target::FRAMES_OF_ELEMENT_FN,
 };
 
-use dispatch::{click_at, dispatch, expired, mouse, press_combo};
+use dispatch::{check_focus, click_at, dispatch, expired, mouse, press_combo};
 use landing::{Element, HitTest, Landing, resolve_point};
 #[cfg(test)]
 pub(crate) use target::parse_role_selector;
@@ -187,11 +188,13 @@ fn one_newline(text: &str) -> String {
 }
 
 /// Replaces the text of a field with one insert, and says ok only when the field then holds something new. Until the
-/// click nothing is sent. After it, text goes out only while the same field has the focus and is no secret.
+/// click nothing is sent. After it, text goes out only while the same field has the focus and, but for a set_value, is
+/// no secret.
 async fn replace_field(
     handle: &TabHandle,
     target: Option<Target>,
     text: &str,
+    set: Option<set_value::Write>,
     effect: &mut Effect,
 ) -> Value {
     let Some(target) =
@@ -199,12 +202,19 @@ async fn replace_field(
     else {
         return refused("params_not_allowed");
     };
+    let keys = set.is_some_and(|set| set.keys);
+    let text = one_newline(text);
+    // An editor takes the text up to its first line break or tab, or a delete, and then the rest as it is typed.
+    let head = text.find(['\n', '\t']).filter(|_| keys);
+    let (first, rest) = text.split_at(head.unwrap_or(text.len()));
     let (on, id, element) = match actions::admitted_element(handle, &target).await {
         Ok(found) => found,
         Err(o) => return o,
     };
     let step = async |phase: &str| {
-        let args = json!({"key": &handle.request_id, "phase": phase, "text": text});
+        let args = json!({
+            "key": &handle.request_id, "phase": phase, "text": text, "first": first, "set": set.is_some(),
+        });
         field_step(&on, Some(element), super::scripts::REPLACE_FIELD_FN, args).await
     };
     match step("looks").await.as_str() {
@@ -213,28 +223,54 @@ async fn replace_field(
         // Judging the field changes nothing in the page.
         _ => return refused("unavailable"),
     }
-    if let Err(o) = actions::focus_by_click(&on, &Target::Ref(id), effect).await {
-        return o;
-    }
+    let documents = actions::documents_of(&on);
+    let mut keyboard = match actions::focus_by_click(&on, &Target::Ref(id), effect).await {
+        Ok(focused) => focused,
+        Err(o) => return o,
+    };
     match step("marks").await.as_str() {
         "ok" if !expired(&on) => {}
         "focus_mismatch" => return refused("focus_mismatch"),
         "redaction_refused" => return json!({"kind": "unknown", "reason": "redaction_refused"}),
         _ => return lost_channel(),
     }
-    let text = one_newline(text);
-    let sent = async {
-        // Some editors cancel an insert of nothing.
-        if text.is_empty() {
-            press_combo(&on, "Backspace", &[], Some(element)).await
-        } else {
-            dispatch(&on, "Input.insertText", json!({"text": text})).await
-        }
-    };
-    if !matches!(race_with_dialog(&on, sent).await, Ok(Some(_))) {
+    let hidden = || on.with_tab(|t| t.dialog.is_some()) == Some(true);
+    if hidden() {
         return lost_channel();
     }
-    took(handle, &step("took").await)
+    let sent = async {
+        // Some editors cancel an insert of nothing.
+        if first.is_empty() {
+            press_combo(&on, "Backspace", &[], Some(element)).await
+        } else {
+            dispatch(&on, "Input.insertText", json!({"text": first})).await
+        }
+    };
+    let sent = race_with_dialog(&on, sent).await;
+    if set.is_none() {
+        return match sent {
+            Ok(Some(())) => took(handle, &step("took").await),
+            _ => lost_channel(),
+        };
+    }
+    if sent.is_err() {
+        return lost_channel();
+    }
+    if !rest.is_empty() {
+        keyboard.translation = Some((true, true));
+        // A dialog that one of the lines opens keeps the ones after it out.
+        if step("going").await != "ok"
+            || check_focus(&on, Some(element)).await.is_err()
+            || !matches!(
+                race_with_dialog(&on, keyboard.insert(rest)).await,
+                Ok(Some(()))
+            )
+            || hidden()
+        {
+            return lost_channel();
+        }
+    }
+    set_value::outcome(handle, &on, element, &text, &documents).await
 }
 
 /// Resolves and clicks a trigger target for `Page.fileChooserOpened` interception.
@@ -272,7 +308,7 @@ pub(crate) async fn run(
         "paste" => paste(handle, request, &mut effect).await,
         "press_key" => actions::run_press_key(handle, request, &mut effect).await,
         "scroll" => actions::run_scroll(handle, request, &mut effect).await,
-        "set_value" => actions::run_set_value(handle, request, &mut effect).await,
+        "set_value" => set_value::run(handle, request, &mut effect).await,
         "select" => actions::run_select(handle, request).await,
         "select_text" => actions::run_select_text(handle, request).await,
         "drag" => drag::run(handle, request).await,

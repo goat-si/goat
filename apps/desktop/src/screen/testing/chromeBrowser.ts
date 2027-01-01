@@ -62,7 +62,8 @@ export async function launchChrome(dir: string): Promise<{ child: ChildProcess; 
   const executable = CHROME as string;
   const child = spawn(
     executable,
-    ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${dir}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--disable-extensions", "about:blank"],
+    // Without a basic password store the first request on Linux waits for the desktop's keyring, which may never answer.
+    ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${dir}`, "--no-first-run", "--no-default-browser-check", "--password-store=basic", "--disable-gpu", "--disable-extensions", "about:blank"],
     { stdio: ["ignore", "ignore", "pipe"], env: cleanHostTestEnv() },
   );
   // The child proves it started with its DevTools line before anything is timed.
