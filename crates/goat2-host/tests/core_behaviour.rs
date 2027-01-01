@@ -2885,12 +2885,10 @@ async fn an_engine_sign_in_need_becomes_a_signin_request() {
         },
     );
     eventually("needs you: signin", || {
-        t.host
-            .store()
-            .card(&id)
-            .and_then(|c| c.needs_you)
-            .is_some_and(|n| n.kind == RequestKind::Signin)
-            && !t.host.signin_links().is_empty() // kept right after the request is saved
+        // The link is kept right after the request is saved.
+        let needs_you = t.host.store().card(&id).and_then(|c| c.needs_you);
+        needs_you.is_some_and(|n| n.kind == RequestKind::Signin)
+            && !t.host.signin_links().is_empty()
     })
     .await;
     let opened = signins(&t, &id);
