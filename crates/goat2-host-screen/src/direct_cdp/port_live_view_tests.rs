@@ -164,6 +164,7 @@ async fn a_remote_viewer_watches_in_hd_navigates_in_place_and_closes_the_tab() {
             thread_id: thread.clone(),
             tab_id: None,
             ask: BrowserViewerAsk::negotiated(Some(1920), None, Some(cap)),
+            local_owner: false,
         });
         let size = tokio::time::timeout(Duration::from_secs(20), async {
             while let Some((event, ..)) = viewer.next_stamped().await {

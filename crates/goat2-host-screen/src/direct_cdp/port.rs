@@ -32,6 +32,8 @@ pub use receipts::DirectCdpConfig;
 use receipts::{Receipts, agent_policy, open_tab_request};
 
 const MAX_FILL_DIAGNOSTICS_ENTRIES: usize = 128;
+/// Bound polling `live_frame` lock wait so live frames never stall 2.5s behind a slow agent op.
+const LIVE_FRAME_LOCK_WAIT: Duration = Duration::from_millis(200);
 
 #[derive(Default)]
 struct FillDiagnosticsCache {
@@ -699,7 +701,12 @@ impl DirectCdpTabPort {
             Ok(found) => found,
             Err(refusal) => return refusal,
         };
-        let Ok(guard) = tokio::time::timeout_at(deadline, op_lock.lock()).await else {
+        let lock_deadline = if op == "live_frame" {
+            deadline.min(Instant::now() + LIVE_FRAME_LOCK_WAIT)
+        } else {
+            deadline
+        };
+        let Ok(guard) = tokio::time::timeout_at(lock_deadline, op_lock.lock()).await else {
             return refused("expired");
         };
         let (
@@ -785,11 +792,13 @@ impl DirectCdpTabPort {
             return refused("devtools_open");
         }
         // External Chrome MV3 user yield (`canceled_by_user`, trusted input, Take over, drag-out)
-        // blocks ALL ops (reads, claim, close, mutations) until explicit `HumanResume`.
-        if matches!(
-            lifecycle_state,
-            super::tab::TabLifecycleState::UserInControl { .. }
-        ) {
+        // blocks ALL ops (reads, claim, close, mutations) until explicit `HumanResume`,
+        // except an authenticated local-owner passive mirror `live_frame` when not `canceled_by_user`.
+        if let super::tab::TabLifecycleState::UserInControl { ref reason } = lifecycle_state
+            && !(op == "live_frame"
+                && super::script_effect::is_local_owner_view()
+                && reason != "canceled_by_user")
+        {
             return refused("user_in_control");
         }
         // While a paired person holds the tab, every agent op waits, the close included

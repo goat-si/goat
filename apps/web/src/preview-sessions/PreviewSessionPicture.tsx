@@ -48,6 +48,13 @@ import {
 } from "./livePictureSource.ts";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
 import { browserLiveTabId } from "./browserLiveTabId.ts";
+import {
+  extractLivePictureState,
+  LivePictureCanvas,
+  matchCardPictureMemory,
+  resolveLiveViewportSize,
+  shouldClearRetainedPicture,
+} from "./browserPictureFrame.tsx";
 import { shownCardTarget } from "./shownCardTarget.ts";
 import "../i18n/groups/surfaceView.ts";
 
@@ -234,7 +241,7 @@ export function PreviewSessionPicture({
         target: card.target,
       }
     : null;
-  const event = useLiveDesktopFrame(client, liveTarget, watching);
+  const event = useLiveDesktopFrame(client, liveTarget, watching, surface === "browser" ? { browserEpoch: connectionEpoch } : {});
   const reportedStopped = event?.type === "unavailable" && event.reason === "stopped";
   if (reportedStopped && !hostStopped) {
     markPreviewRunStopped(card.id, card.runId);
@@ -272,17 +279,9 @@ export function PreviewSessionPicture({
   const imeInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const [memory, setMemory] = useState<CardPictureMemory | null>(null);
-  const liveFrame = event?.type === "frame" ? event : null;
-  const liveSrc = liveFrame ? sanitizeMediaUrl(`data:${liveFrame.mime};base64,${liveFrame.data}`) : null;
-  const currentLive = liveFrame && liveSrc
-    ? {
-        src: liveSrc,
-        aspect: liveFrame.width > 0 && liveFrame.height > 0 ? liveFrame.width / liveFrame.height : DEFAULT_ASPECT,
-      }
-    : null;
-  const reason = event?.type === "unavailable" ? event.reason : undefined;
+  const { presentedFrame, liveFrame, presentedAspect, currentLive, reason } = extractLivePictureState(event);
   const reportedReason: PreviewFrameNoPicture | undefined = hostStopped || reportedStopped ? "stopped" : reason;
-  const hasLiveFrame = liveFrame !== null;
+  const hasLiveFrame = liveFrame !== null || presentedFrame !== null;
   const onUnavailableReasonRef = useLatestRef(onUnavailableReason);
   // oxlint-disable-next-line goat/react-effect-budget -- reports live-frame unavailable reasons (e.g. windowGone) to PreviewSessionCards for unpinned auto-dismiss
   useEffect(() => {
@@ -291,12 +290,12 @@ export function PreviewSessionPicture({
     return () => onUnavailableReasonRef.current?.(card.id, undefined);
   }, [card.id, reportedReason, hasLiveFrame]);
 
-  const sameCardMemory = memory?.cardId === card.id ? memory : null;
+  const sameCardMemory = matchCardPictureMemory(memory, card.id, card.priorId);
   // A stream that failed for this card (its machine's link lost, livePictureSource onDisconnect)
   // counts as a disconnect until a fresh frame: retained pixels are dropped, never shown on stop.
   const disconnected = !connected
     || (sameCardMemory !== null && sameCardMemory.disconnectEpoch !== disconnectEpoch)
-    || (currentLive === null && liveDeviceFrame === null && wasPreviewCardDisconnected(card.id));
+    || (currentLive === null && presentedFrame === null && liveDeviceFrame === null && wasPreviewCardDisconnected(card.id));
   const safeDevice = watchingDevice && !disconnected && reason !== "private" && reason !== "screenRecordingNotGranted" && reason !== "appNotApproved";
   const currentDevice = safeDevice ? liveDeviceFrame : null;
   const retainedDevice = safeDevice && deviceMemory?.cardId === card.id ? deviceMemory : null;
@@ -309,23 +308,14 @@ export function PreviewSessionPicture({
     return () => window.clearTimeout(timer);
   }, [shownDevice?.capturedAt]);
   const liveNow = disconnected || !canWatch || reportedStopped ? null : currentLive;
+  const liveNowPresented = disconnected || !canWatch || reportedStopped ? null : presentedFrame;
+  const hasActiveLiveNow = liveNow !== null || liveNowPresented !== null;
   const shouldMarkPrivate = reason === "private";
-  const shouldMarkDisconnected =
-    !shouldMarkPrivate && disconnected && (sameCardMemory?.lastLive !== null || currentLive !== null);
-  const shouldClearMarkers = !shouldMarkPrivate && !shouldMarkDisconnected && (liveNow !== null || currentDevice !== null);
-  // Clear retained JPEGs on document hide, WS disconnect/teardown, or Private lock so pre-hide
-  // or pre-disconnect pixels never resurrect when a card stops or reconnects before a fresh frame.
-  const nextLastLive = !canWatch || reportedStopped || reason === "private" || reason === "screenRecordingNotGranted" || reason === "appNotApproved" || disconnected
-    ? null
-    : (liveNow ?? sameCardMemory?.lastLive ?? null);
-  const nextHadPrivate = liveNow !== null
-    ? false
-    : reason === "private"
-      ? true
-      : (sameCardMemory?.hadPrivate || wasPreviewCardPrivate(card.id));
-  const nextDisconnected = liveNow !== null
-    ? false
-    : disconnected || wasPreviewCardDisconnected(card.id);
+  const shouldMarkDisconnected = !shouldMarkPrivate && disconnected && (sameCardMemory?.lastLive !== null || currentLive !== null || presentedFrame !== null);
+  const shouldClearMarkers = !shouldMarkPrivate && !shouldMarkDisconnected && (hasActiveLiveNow || currentDevice !== null);
+  const nextLastLive = shouldClearRetainedPicture(surface, canWatch, reportedStopped, disconnected, reason) ? null : (liveNow ?? sameCardMemory?.lastLive ?? null);
+  const nextHadPrivate = hasActiveLiveNow ? false : reason === "private" ? true : (sameCardMemory?.hadPrivate || wasPreviewCardPrivate(card.id));
+  const nextDisconnected = hasActiveLiveNow ? false : disconnected || wasPreviewCardDisconnected(card.id);
   const hasNextMemory = nextLastLive !== null || nextHadPrivate || disconnectEpoch > 0;
   const nextLastSrc = nextLastLive?.src ?? null;
   const nextLastAspect = nextLastLive?.aspect ?? null;
@@ -397,9 +387,8 @@ export function PreviewSessionPicture({
   }
 
   const shownLive = liveNow ?? nextLastLive;
-  if (shownLive) {
-    const viewportWidth = liveControl?.viewportWidth ?? liveFrame?.viewportWidth ?? liveFrame?.width ?? 1280;
-    const viewportHeight = liveControl?.viewportHeight ?? liveFrame?.viewportHeight ?? liveFrame?.height ?? 800;
+  if (liveNowPresented || shownLive) {
+    const { viewportWidth, viewportHeight } = resolveLiveViewportSize(liveControl, liveNowPresented, liveFrame);
     const canToggleLiveControl = Boolean(
       interactiveLiveView &&
         !isStopped &&
@@ -547,9 +536,13 @@ export function PreviewSessionPicture({
       };
     };
 
+    const shownAspect = liveNowPresented ? presentedAspect : (shownLive?.aspect ?? DEFAULT_ASPECT);
+    const liveImgClassName = `size-full select-none object-contain ${isStopped ? "opacity-50 grayscale" : ""}`;
+    const cardAlt = shownCardTarget(card, t);
+
     return (
       <div className="relative size-full">
-        <FittedScreen aspect={shownLive.aspect}>
+        <FittedScreen aspect={shownAspect}>
           <div
             ref={attachLiveWheelRef}
             tabIndex={inLiveControl ? 0 : undefined}
@@ -591,13 +584,7 @@ export function PreviewSessionPicture({
                 keys="bubble"
               />
             ) : null}
-            <img
-              src={shownLive.src}
-              alt={shownCardTarget(card, t)}
-              data-live-frame="true"
-              draggable={false}
-              className={`size-full select-none object-contain ${isStopped ? "opacity-50 grayscale" : ""}`}
-            />
+            <LivePictureCanvas presented={liveNowPresented} shownLive={shownLive} alt={cardAlt} control={liveControl} imgClassName={liveImgClassName} />
             {agentCursor &&
             liveNow !== null &&
             !isStopped &&
@@ -612,7 +599,7 @@ export function PreviewSessionPicture({
               />
             ) : null}
             {agentCursor &&
-            liveNow !== null &&
+            hasActiveLiveNow &&
             !isStopped &&
             card.kind === "browser" &&
             card.threadId ? (

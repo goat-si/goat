@@ -162,7 +162,10 @@ export type LifecycleOp =
   | "authorize_vault_session"
   | "revoke_vault_session"
   | "open_panel_fallback"
-  | "upload_parts";
+  | "upload_parts"
+  | "preview.start"
+  | "preview.stop"
+  | "preview.follow_active";
 
 export const MAX_UPLOAD_PARTS = 132;
 /** 255 KiB in base64, with room to spare. */
@@ -200,11 +203,21 @@ export interface CallTerms {
 }
 
 /** Only the host's own scripts are ever declared; anything unknown is an act. */
+const PASSIVE_READ_METHODS: ReadonlySet<string> = new Set([
+  "Runtime.callFunctionOn",
+  "Page.captureScreenshot",
+  "Page.startScreencast",
+  "Page.stopScreencast",
+  "Page.screencastFrameAck",
+  "Page.getLayoutMetrics",
+  "Page.getFrameTree",
+]);
+
 export function parseScriptCall(
   method: string,
   { effect, scriptId, scriptSha256, actor, loaderId }: Record<string, unknown>,
 ): CallTerms & Pick<CdpCallFrame, "effect" | "scriptId" | "scriptSha256"> {
-  const isRead = effect === "read" && (method === "Runtime.callFunctionOn" || method === "Page.captureScreenshot");
+  const isRead = effect === "read" && PASSIVE_READ_METHODS.has(method);
   const declared = isRead || (method === "Runtime.callFunctionOn" && (effect === "observe" || effect === "hit_test"));
   return {
     effect: declared ? effect : "act",
@@ -289,6 +302,7 @@ export interface TabUpdatedFrame {
   readonly title?: string;
   readonly status?: string;
   readonly discarded: boolean;
+  readonly sensitive?: boolean;
   /** Absent when the browser does not say. */
   readonly minimized?: boolean;
 }
@@ -297,6 +311,17 @@ export interface TabRemovedFrame {
   readonly v: number;
   readonly t: "tab.removed";
   readonly tabId: number;
+}
+
+export interface ActiveTabChangedFrame {
+  readonly v: number;
+  readonly t: "active_tab.changed";
+  readonly tabId: number;
+  readonly windowId: number;
+  readonly url?: string;
+  readonly status?: string;
+  readonly sensitive?: boolean;
+  readonly incognito?: boolean;
 }
 
 export interface ExternalTabSummary {
@@ -329,7 +354,8 @@ export type OutboundBridgeFrame =
   | HumanResumeFrame
   | DownloadEventFrame
   | TabUpdatedFrame
-  | TabRemovedFrame;
+  | TabRemovedFrame
+  | ActiveTabChangedFrame;
 
 export interface ControlledTabUiInfo {
   readonly tabId: number;

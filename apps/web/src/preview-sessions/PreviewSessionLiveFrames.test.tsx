@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// discipline-allow: test-bloat-ratio integration tests covering PreviewSessionPicture.tsx, browserPictureFrame.tsx, PreviewSessionStack.tsx, and extensionTabs.ts
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -15,6 +16,7 @@ import { resetLiveDeviceFramesForTests } from "./livePictureSource.ts";
 import { noteBrowserOwner } from "../browser/personHold.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+HTMLImageElement.prototype.decode = async () => {};
 
 const JPEG_1 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
 const JPEG_2 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=";
@@ -572,5 +574,60 @@ describe("PreviewSessionPicture live computer-use frames", () => {
     await emitUnavailable(fake, "windowGone");
     await advance(5_000);
     expect(container.querySelectorAll("article")).toHaveLength(1);
+  });
+
+  it("keeps a pinned external browser card alive with idle status across run end without 1.5s dismissal", async () => {
+    vi.useFakeTimers();
+    const extCard: PreviewCard = {
+      id: "browser:t-1:chrome:p1:7",
+      threadId: "t-1",
+      runId: "run-1",
+      target: "docs.test",
+      tabId: "chrome:p1:7",
+      engine: "chrome",
+      thread: "Browse",
+      status: "working",
+      keepLive: true,
+      kind: "browser",
+    };
+    const { fake, container, rerender } = await mountWithFakeHost([extCard]);
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Pin"]')?.click());
+    await emitFrame(fake, 1, JPEG_1, { capturedAt: Date.now() });
+    expect(liveSrc(container)).toBe(`data:image/jpeg;base64,${JPEG_1}`);
+
+    // Run ends -> active cards clear, but pinned external browser card transitions to "idle" & stays live.
+    await rerender({ cards: [] });
+    await advance(2_000);
+    expect(container.querySelectorAll("article")).toHaveLength(1);
+    expect(container.querySelector('[data-status-tone="idle"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label="Stop"]')).toBeNull();
+    expect(fake.getPreviewFrameSubscriptions()).toHaveLength(1);
+    expect(liveSrc(container)).toBe(`data:image/jpeg;base64,${JPEG_1}`);
+  });
+
+  it("preserves lastLive frame across priorId merge without blanking", async () => {
+    const domainOnly: PreviewCard = {
+      id: "domain-only-1",
+      threadId: "t-1",
+      runId: "run-1",
+      target: "shop.test",
+      thread: "Browse",
+      status: "working",
+      keepLive: true,
+      kind: "browser",
+    };
+    const { fake, container, render } = await mountPicture(domainOnly);
+    await emitFrame(fake, 1, JPEG_1, { capturedAt: Date.now() });
+    expect(liveSrc(container)).toBe(`data:image/jpeg;base64,${JPEG_1}`);
+
+    // Card merges into a tabId-scoped card carrying priorId; lastLive remains visible before new frame arrives.
+    const merged: PreviewCard = {
+      ...domainOnly,
+      id: "browser:t-1:chrome:p1:7",
+      priorId: "domain-only-1",
+      tabId: "chrome:p1:7",
+    };
+    await render(merged);
+    expect(liveSrc(container)).toBe(`data:image/jpeg;base64,${JPEG_1}`);
   });
 });

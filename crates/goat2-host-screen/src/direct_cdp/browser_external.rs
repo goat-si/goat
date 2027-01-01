@@ -9,12 +9,104 @@ use std::sync::Arc;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
+/// Synthetic thread key used for passive local-owner sidebar mirror entries that are not owned by
+/// any agent thread. Never returned by agent tab listings or remote viewer lookups. Uses
+/// `<scope>:<id>` shape so it is a valid [`ScreenRelayThreadKey`].
+pub(crate) const PASSIVE_PREVIEW_THREAD_KEY: &str = "preview:passive";
+
 impl Browser {
+    /// Drops passive local-owner mirror entries whose external tab id is not in `keep_external_ids`.
+    /// Never removes agent-owned or claimed thread tabs. Returns dropped tab ids.
+    pub(crate) fn prune_passive_mirror_tabs(&self, keep_external_ids: &[i64]) -> Vec<String> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let drop_ids: Vec<String> = state
+            .tabs
+            .values()
+            .filter(|t| {
+                t.thread_key == PASSIVE_PREVIEW_THREAD_KEY
+                    && t.external_tab_id
+                        .is_none_or(|ext_id| !keep_external_ids.contains(&ext_id))
+            })
+            .map(|t| t.tab_id.clone())
+            .collect();
+        for id in &drop_ids {
+            state.drop_tab(id);
+        }
+        drop_ids
+    }
+
+    /// Ensures a tracked or passive-mirror `TabEntry` exists for `external_tab_id` so local-owner
+    /// sidebar previews can stream it without claiming agent ownership or consuming agent tab limits.
+    pub(crate) fn ensure_passive_mirror_tab(
+        &self,
+        tab_id: String,
+        summary: &ExternalTabSummary,
+        keep_external_ids: &[i64],
+    ) -> (
+        Option<goat2_contracts::screen_relay::ScreenTabRef>,
+        Vec<String>,
+    ) {
+        let mut keep = Vec::with_capacity(keep_external_ids.len() + 1);
+        keep.extend_from_slice(keep_external_ids);
+        keep.push(summary.external_tab_id);
+        let dropped = self.prune_passive_mirror_tabs(&keep);
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = state
+                .tabs
+                .values_mut()
+                .find(|t| t.external_tab_id == Some(summary.external_tab_id))
+            {
+                if !summary.url.is_empty() {
+                    existing.url = summary.url.clone();
+                }
+                let Some(relay_id) =
+                    goat2_contracts::screen_relay::ScreenRelayTabId::new(&existing.tab_id)
+                else {
+                    return (None, dropped);
+                };
+                return (
+                    Some(goat2_contracts::screen_relay::ScreenTabRef {
+                        thread_id: goat2_contracts::ThreadId::new(&existing.thread_key),
+                        tab_id: relay_id,
+                        generation: existing.generation,
+                    }),
+                    dropped,
+                );
+            }
+        }
+        let Ok((generation, minted)) =
+            self.register_external_tab(PASSIVE_PREVIEW_THREAD_KEY, tab_id, summary, false)
+        else {
+            return (None, dropped);
+        };
+        let Some(relay_id) = goat2_contracts::screen_relay::ScreenRelayTabId::new(&minted) else {
+            return (None, dropped);
+        };
+        (
+            Some(goat2_contracts::screen_relay::ScreenTabRef {
+                thread_id: goat2_contracts::ThreadId::new(PASSIVE_PREVIEW_THREAD_KEY),
+                tab_id: relay_id,
+                generation,
+            }),
+            dropped,
+        )
+    }
+
     /// Whether `thread_key` may take one more tab, asked before the extension opens it.
     pub(crate) fn has_room_for_tab(&self, thread_key: &str) -> bool {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let (of_thread, total) = state.tab_counts(thread_key);
-        of_thread < self.tab_limits.0 && total < self.tab_limits.1
+        let of_thread = state
+            .tabs
+            .values()
+            .filter(|t| t.thread_key == thread_key)
+            .count();
+        let non_passive_total = state
+            .tabs
+            .values()
+            .filter(|t| t.thread_key != PASSIVE_PREVIEW_THREAD_KEY)
+            .count();
+        of_thread < self.tab_limits.0 && non_passive_total < self.tab_limits.1
     }
 
     /// Registers an external Chrome MV3 tab (opened via `open_tab` or claimed in-place via
@@ -37,13 +129,20 @@ impl Browser {
             }) {
                 return Ok((existing.generation, existing.tab_id.clone()));
             }
-            let thread_tabs = state
-                .tabs
-                .values()
-                .filter(|t| t.thread_key == thread_key)
-                .count();
-            if thread_tabs >= self.tab_limits.0 || state.tabs.len() >= self.tab_limits.1 {
-                return Err("tab_limit");
+            if thread_key != PASSIVE_PREVIEW_THREAD_KEY {
+                let thread_tabs = state
+                    .tabs
+                    .values()
+                    .filter(|t| t.thread_key == thread_key)
+                    .count();
+                let non_passive_total = state
+                    .tabs
+                    .values()
+                    .filter(|t| t.thread_key != PASSIVE_PREVIEW_THREAD_KEY)
+                    .count();
+                if thread_tabs >= self.tab_limits.0 || non_passive_total >= self.tab_limits.1 {
+                    return Err("tab_limit");
+                }
             }
             state
                 .contexts

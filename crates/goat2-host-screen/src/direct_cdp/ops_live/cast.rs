@@ -2,9 +2,11 @@
 //! docs/PROVENANCE.md). One task owns it. It runs while somebody holds a [CastFeed], so a page nobody looks at
 //! sends nothing, and ends when the tab closes, gets another session, goes behind another tab or is refused.
 
-use super::{LIVE_FRAME_MAX_BYTES, encode_live_jpeg_with_cap};
+use super::{LIVE_FRAME_MAX_BYTES, attached, encode_live_jpeg_with_cap};
 use crate::direct_cdp::browser::{Browser, State};
+use crate::direct_cdp::script_effect::watching;
 use crate::direct_cdp::tab::{DEFAULT_VIEWPORT, TabEntry, TabLifecycleState, call_while};
+use crate::direct_cdp::transport::CdpTarget;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use goat2_contracts::PreviewFrameMime;
@@ -104,6 +106,7 @@ pub(crate) struct CastSlot {
     pictures: watch::Receiver<Option<Arc<CastPicture>>>,
     line: Weak<()>,
     width: u32,
+    local_owner: bool,
 }
 
 impl CastSlot {
@@ -129,15 +132,25 @@ impl CastSlot {
 /// The pictures of `tab`, at most `width` pixels wide. None when it cannot be cast, or is being cast at another
 /// width: its viewer polls then.
 pub(crate) fn open(browser: &Arc<Browser>, tab: &ScreenTabRef, width: u32) -> Option<CastFeed> {
+    open_with_options(browser, tab, width, false)
+}
+
+pub(crate) fn open_with_options(
+    browser: &Arc<Browser>,
+    tab: &ScreenTabRef,
+    width: u32,
+    local_owner: bool,
+) -> Option<CastFeed> {
     let (feed, task) = browser.with_tab(tab.tab_id.as_str(), |entry| {
         if entry.thread_key != tab.thread_id.as_str() || entry.generation != tab.generation {
             return None;
         }
-        TabNow::of(browser, entry)?;
+        let tab_now = TabNow::of(browser, entry, local_owner)?;
         if let Some(slot) = &entry.live.cast
             && let Some(asks) = slot.asks.upgrade()
         {
-            return (slot.width == width).then(|| (slot.feed(asks), None));
+            return (slot.width == width && slot.local_owner == local_owner)
+                .then(|| (slot.feed(asks), None));
         }
         let (events_tx, events) = mpsc::unbounded_channel();
         let (asks_tx, asks) = mpsc::unbounded_channel();
@@ -150,11 +163,15 @@ pub(crate) fn open(browser: &Arc<Browser>, tab: &ScreenTabRef, width: u32) -> Op
             pictures,
             line: Arc::downgrade(&line),
             width,
+            local_owner,
         };
         let task = CastTask {
             browser: Arc::downgrade(browser),
             tab_id: entry.tab_id.clone(),
             session: entry.session_id.clone(),
+            external_tab_id: tab_now.external_tab_id,
+            local_owner,
+            last_size: None,
             slot: slot.events.downgrade(),
             events,
             asks,
@@ -184,6 +201,7 @@ pub(crate) fn open(browser: &Arc<Browser>, tab: &ScreenTabRef, width: u32) -> Op
 /// What the tab is while a picture of it arrives.
 struct TabNow {
     session: String,
+    external_tab_id: Option<i64>,
     /// The CSS size the page was given.
     size: (u32, u32),
     held: bool,
@@ -196,14 +214,20 @@ struct TabNow {
 
 impl TabNow {
     /// None for a tab that may not be shown this way.
-    fn of(browser: &Browser, tab: &TabEntry) -> Option<Self> {
+    fn of(browser: &Browser, tab: &TabEntry, local_owner: bool) -> Option<Self> {
         let grants = browser.grant_session_for(&tab.thread_key);
         let is_open = matches!(
             tab.lifecycle_state,
             TabLifecycleState::Attached | TabLifecycleState::DetachedIdle
-        );
+        ) || (local_owner
+            && tab.external_tab_id.is_some()
+            && matches!(
+                &tab.lifecycle_state,
+                TabLifecycleState::UserInControl { reason } if reason != "canceled_by_user"
+            ));
         if !is_open
-            || tab.external_tab_id.is_some()
+            || (tab.external_tab_id.is_some() && !local_owner)
+            || (tab.external_tab_id.is_some() && attached::is_internal_or_private_url(&tab.url))
             || (browser.policy)().refusal(&tab.url).is_some()
             || browser
                 .origin_grants
@@ -220,6 +244,7 @@ impl TabNow {
         };
         Some(Self {
             session: tab.session_id.clone(),
+            external_tab_id: tab.external_tab_id,
             size: edge("width")
                 .zip(edge("height"))
                 .unwrap_or(DEFAULT_VIEWPORT),
@@ -236,6 +261,9 @@ struct CastTask {
     browser: Weak<Browser>,
     tab_id: String,
     session: String,
+    external_tab_id: Option<i64>,
+    local_owner: bool,
+    last_size: Option<(u32, u32)>,
     slot: mpsc::WeakUnboundedSender<Option<Value>>,
     events: mpsc::UnboundedReceiver<Option<Value>>,
     asks: mpsc::UnboundedReceiver<u64>,
@@ -300,10 +328,24 @@ impl CastTask {
             .is_some_and(|(own, slot)| slot.events.same_channel(&own))
     }
 
+    fn target(&self) -> CdpTarget {
+        match self.external_tab_id {
+            Some(id) => CdpTarget::chrome_tab(id, None),
+            None => CdpTarget::session(self.session.clone()),
+        }
+    }
+
     /// A call for this cast's own screencast, never sent into the one that came after it.
     async fn call(&self, method: &str, params: Value) -> Option<Value> {
         let (browser, until) = (self.browser.upgrade()?, Instant::now() + CALL_BUDGET);
-        let call = browser.call_session(Some(&self.session), method, params, until);
+        let target = self.target();
+        let call = async {
+            if self.external_tab_id.is_some() {
+                watching(browser.call_target(&target, method, params, until)).await
+            } else {
+                browser.call_target(&target, method, params, until).await
+            }
+        };
         let is_own = |state: &mut State| {
             let tab = state.tabs.get(&self.tab_id);
             tab.is_some_and(|tab| self.owns(tab))
@@ -315,7 +357,9 @@ impl CastTask {
     fn now(&self) -> Option<TabNow> {
         let browser = self.browser.upgrade()?;
         browser
-            .with_tab(&self.tab_id, |tab| TabNow::of(&browser, tab))
+            .with_tab(&self.tab_id, |tab| {
+                TabNow::of(&browser, tab, self.local_owner)
+            })
             .flatten()
             .filter(|now| now.session == self.session)
     }
@@ -378,13 +422,19 @@ impl CastTask {
 
     fn acknowledge(&mut self) {
         if let Some((_, number)) = self.acks.pop_front() {
-            let (browser, session) = (self.browser.clone(), self.session.clone());
+            let browser = self.browser.clone();
+            let target = self.target();
+            let external = self.external_tab_id.is_some();
             tokio::spawn(async move {
                 let (browser, until) = (browser.upgrade()?, Instant::now() + CALL_BUDGET);
                 let params = json!({"sessionId": number});
                 let ack = "Page.screencastFrameAck";
-                let sent = browser.call_session(Some(&session), ack, params, until);
-                sent.await.ok()
+                let sent = if external {
+                    watching(browser.call_target(&target, ack, params, until)).await
+                } else {
+                    browser.call_target(&target, ack, params, until).await
+                };
+                sent.ok()
             });
         }
     }
@@ -415,12 +465,21 @@ impl CastTask {
             return now_micros() + DISPLAY_LEAD.as_micros() as u64 >= self.drawn_since;
         }
         self.drawn_since = drawn_at;
-        if size != tab.size {
-            // Chrome on macOS can draw a new page in the size of its window. Taking a picture sets that right.
-            let since = *self.stray_since.get_or_insert(now);
-            self.settle_at.get_or_insert(now + REST);
-            return now.duration_since(since) <= STRAYS_LAST;
-        }
+        let effective_size = if self.external_tab_id.is_some() {
+            if size.0 == 0 || size.1 == 0 {
+                return true;
+            }
+            self.last_size = Some(size);
+            size
+        } else {
+            if size != tab.size {
+                // Chrome on macOS can draw a new page in the size of its window. Taking a picture sets that right.
+                let since = *self.stray_since.get_or_insert(now);
+                self.settle_at.get_or_insert(now + REST);
+                return now.duration_since(since) <= STRAYS_LAST;
+            }
+            tab.size
+        };
         self.stray_since = None;
         // A capture makes Chrome send the page once more: the sharp picture stays then.
         if data == self.last {
@@ -431,7 +490,8 @@ impl CastTask {
         }
         self.settle_at = Some(now + self.patience);
         self.last.clone_from(&data);
-        self.show(data, ImageFormat::Jpeg, &tab, drawn_at).await;
+        self.show(data, ImageFormat::Jpeg, &tab, effective_size, drawn_at)
+            .await;
         self.suit_line(&tab).await
     }
 
@@ -466,13 +526,26 @@ impl CastTask {
         if self.settle_at.is_none()
             && let Some(Value::String(data)) = shot.map(|mut shot| shot["data"].take())
         {
-            self.show(data, ImageFormat::WebP, &tab, taken_at).await;
+            let size = if self.external_tab_id.is_some() {
+                self.last_size.unwrap_or(tab.size)
+            } else {
+                tab.size
+            };
+            self.show(data, ImageFormat::WebP, &tab, size, taken_at)
+                .await;
         }
         true
     }
 
-    async fn show(&self, base64: String, format: ImageFormat, tab: &TabNow, drawn_at: u64) {
-        let (size, width) = (tab.size, self.width);
+    async fn show(
+        &self,
+        base64: String,
+        format: ImageFormat,
+        tab: &TabNow,
+        size: (u32, u32),
+        drawn_at: u64,
+    ) {
+        let width = self.width;
         let Some(image) = fitted(base64, format, size, width).await else {
             return;
         };

@@ -7,6 +7,7 @@ import { useWebT } from "../i18n/index";
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
+  EyeIcon,
   MousePointerClickIcon,
   PlusIcon,
 } from "../components/solar/index";
@@ -35,6 +36,9 @@ interface RemoteBrowserToolbarProps {
   readonly anotherViewer: boolean;
   readonly controlBusy: boolean;
   readonly navButtonsDisabled: boolean;
+  readonly canFollowActive?: boolean;
+  readonly followActive?: boolean;
+  readonly onToggleFollowActive?: () => void;
   readonly addressInputRef: RefObject<HTMLInputElement | null>;
   readonly takeControlBtnRef: RefObject<HTMLButtonElement | null>;
   readonly onAddressDraftChange: (value: string | null) => void;
@@ -63,6 +67,9 @@ export function RemoteBrowserToolbar({
   anotherViewer,
   controlBusy,
   navButtonsDisabled,
+  canFollowActive = false,
+  followActive = false,
+  onToggleFollowActive,
   addressInputRef,
   takeControlBtnRef,
   onAddressDraftChange,
@@ -180,6 +187,28 @@ export function RemoteBrowserToolbar({
           </TooltipTrigger>
           <TooltipPopup>{t("browser.remote.newTab", { machine: machineName })}</TooltipPopup>
         </Tooltip>
+
+        {canFollowActive && onToggleFollowActive ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant={followActive ? "secondary" : "ghost"}
+                  size="xs"
+                  type="button"
+                  aria-pressed={followActive}
+                  data-remote-browser-follow-active={followActive ? "true" : "false"}
+                  onClick={onToggleFollowActive}
+                  className="shrink-0 gap-1"
+                />
+              }
+            >
+              <EyeIcon className="size-3" />
+              <span>{t("browser.remote.followActive")}</span>
+            </TooltipTrigger>
+            <TooltipPopup>{t("browser.remote.followActiveTooltip")}</TooltipPopup>
+          </Tooltip>
+        ) : null}
 
         <span className="sr-only">{t("browser.remote.title", { machine: machineName })}</span>
 

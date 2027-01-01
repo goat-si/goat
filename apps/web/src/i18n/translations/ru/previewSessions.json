@@ -9,6 +9,7 @@
   "previewSessions.finalScreenshot": "Экран агента, последний вид",
   "previewSessions.finalScreenshotAlt": "Окно приложения, когда агент закончил",
   "previewSessions.hide": "Скрыть агентов на экране",
+  "previewSessions.idle": "Ожидание",
   "previewSessions.inControl": "На паузе, управление у вас",
   "previewSessions.liveView.giveBack": "Вернуть управление",
   "previewSessions.liveView.takeControl": "Перехватить управление",

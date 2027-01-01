@@ -8,6 +8,7 @@ import type { DebuggerManager } from "./debugger.ts";
 import type { DownloadGuardManager } from "./downloads.ts";
 import type { HumanYieldManager } from "./humanYield.ts";
 import type { NativePortManager } from "./nativePort.ts";
+import { handlePreviewLifecycleOp } from "./passivePreviewLease.ts";
 import {
   BridgeOperationError,
   MAX_UPLOAD_CHUNK_CHARS,
@@ -41,6 +42,7 @@ export interface BridgeRoutesDeps {
   readonly persistSessionState: () => Promise<void>;
   readonly buildUiSnapshot: () => Promise<BridgeUiSnapshot>;
   readonly setCachedIdentity: (identity: ProfileIdentity) => void;
+  readonly setPreviewFollowActive?: (enabled: boolean) => Promise<Record<string, unknown>>;
 }
 
 export function unsupportedDebuggerError(op: string): BridgeOperationError {
@@ -161,6 +163,18 @@ export async function handleLifecycleReqHelper(
   deps: BridgeRoutesDeps,
   req: LifecycleReqFrame,
 ): Promise<unknown> {
+  const preview = await handlePreviewLifecycleOp(
+    {
+      hasDebugger: deps.capabilities?.hasDebugger === true,
+      unsupportedDebuggerError,
+      startPassivePreview: (id) => deps.debuggerManager.startPassivePreview(id),
+      stopPassivePreview: (id) => deps.debuggerManager.stopPassivePreview(id),
+      setPreviewFollowActive: deps.setPreviewFollowActive,
+      setFollowActiveFallback: (enabled) => deps.debuggerManager.setFollowActivePreview(enabled),
+    },
+    req,
+  );
+  if (preview.handled) return preview.result;
   const payload = req.payload ?? {};
   switch (req.op) {
     case "open_tab": {

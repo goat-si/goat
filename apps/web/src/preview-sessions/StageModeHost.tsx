@@ -237,6 +237,14 @@ async function applyDesktopTilePreset(preset: "split-left" | "split-right" | "fo
   return false;
 }
 
+function toStageSurfaceStatus(
+  status: PreviewCard["status"],
+  yielded: boolean,
+): StageSurface["status"] {
+  if (yielded && status !== "stopped") return "paused";
+  return status === "idle" ? "stopped" : status;
+}
+
 export function StageModeSurface({ threadId }: { readonly threadId: string }) {
   const t = useWebT();
   const copy = useStageCopy();
@@ -300,7 +308,7 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
       id: card.id,
       kind: card.kind === "desktop" || card.kind === "browser" ? card.kind : "device",
       title: shownCardTarget(card, t),
-      status: yielded && card.status !== "stopped" ? "paused" : card.status,
+      status: toStageSurfaceStatus(card.status, yielded),
       yielded,
       // A physical phone is co-driven: pausing it would also refuse the person's own touches (the physical-iOS stream
       // refuses input while paused), and the host already yields the agent on the person's touch (hub_human_input.rs,

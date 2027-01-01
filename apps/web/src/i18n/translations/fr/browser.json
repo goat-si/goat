@@ -110,6 +110,8 @@
   "browser.remote.closed": "Cet onglet a été fermé sur {machine}",
   "browser.remote.connecting": "Connexion à la vue du navigateur en direct sur {machine}…",
   "browser.remote.controllingBanner": "Contrôle de {machine}",
+  "browser.remote.followActive": "Suivre l’onglet actif",
+  "browser.remote.followActiveTooltip": "Suit automatiquement l’onglet actif dans votre navigateur",
   "browser.remote.forward": "Suivant",
   "browser.remote.frameAlt": "Vue en direct de l’onglet du navigateur de l’agent sur {machine}",
   "browser.remote.live": "En direct",

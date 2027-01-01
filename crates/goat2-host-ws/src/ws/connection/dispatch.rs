@@ -473,6 +473,7 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                 max_width,
                 frame_interval_ms,
                 frame_cap,
+                phone.is_none(),
             ) {
                 *preview_sub_counts
                     .lock()

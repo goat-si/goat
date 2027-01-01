@@ -179,6 +179,9 @@ pub struct BrowserPreviewWatch {
     pub thread_id: ThreadId,
     pub tab_id: Option<String>,
     pub ask: BrowserViewerAsk,
+    /// True only for authenticated local-owner sidebar UI sockets on this host; always false for
+    /// paired phones, remote peers, and agents.
+    pub local_owner: bool,
 }
 
 /// Sanitizes a raw display DPR into `MIN_BROWSER_DPR..=MAX_BROWSER_DPR`.

@@ -1,13 +1,14 @@
+// discipline-allow: test-bloat-ratio integration test covering ops_live/cast.rs, events_transport.rs, and script_effect.rs
 //! A cast against a scripted Chrome: pictures a real one sends too rarely to wait for.
 use super::cast::{self, CastFeed, CastPicture};
 use crate::direct_cdp::browser::{Browser, SessionRole};
 use crate::direct_cdp::egress::AgentPolicy;
-use crate::direct_cdp::events::handle_with_target;
+use crate::direct_cdp::events::{handle_transport_event, handle_with_target};
 use crate::direct_cdp::guard::LoopbackGrants;
 use crate::direct_cdp::lifecycle::HeadlessChromiumLifecycle;
 use crate::direct_cdp::stability_transport_tests::attached_tab;
 use crate::direct_cdp::tab::Context;
-use crate::direct_cdp::transport::{CdpError, CdpEvent, CdpTarget, CdpTransport};
+use crate::direct_cdp::transport::{CdpError, CdpEvent, CdpTarget, CdpTransport, TransportEvent};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use goat2_contracts::PreviewFrameMime;
@@ -219,4 +220,122 @@ async fn a_cast_never_shows_a_picture_of_an_older_look_or_of_a_wrong_size() {
     // Another session took the tab over: what runs on the old one is over too.
     browser.with_tab(&id, |tab| tab.session_id = "other".to_owned());
     assert!(!feed.changed().await, "the cast ended");
+}
+
+#[tokio::test]
+async fn external_tab_screencast_runs_for_local_owner_with_dynamic_viewport_and_stays_blocked_for_remote()
+ {
+    let (starts, mut started) = watch::channel(Vec::new());
+    let (acks_tx, mut acks_rx) = watch::channel(0usize);
+    struct ExtChrome {
+        starts: watch::Sender<Vec<u64>>,
+        acks: watch::Sender<usize>,
+    }
+    #[async_trait::async_trait]
+    impl CdpTransport for ExtChrome {
+        async fn call(
+            &self,
+            _: &CdpTarget,
+            method: &str,
+            params: Value,
+            _: Instant,
+        ) -> Result<Value, CdpError> {
+            match method {
+                "Page.startScreencast" => {
+                    self.starts
+                        .send_modify(|s| s.push(params["quality"].as_u64().unwrap_or(0)));
+                    Ok(json!({}))
+                }
+                "Page.screencastFrameAck" => {
+                    self.acks.send_modify(|n| *n += 1);
+                    Ok(json!({}))
+                }
+                _ => Ok(json!({})),
+            }
+        }
+        fn is_closed(&self) -> bool {
+            false
+        }
+        async fn close(&self) {}
+    }
+
+    let chrome = Arc::new(ExtChrome {
+        starts,
+        acks: acks_tx,
+    });
+    let (_events, events) = tokio::sync::mpsc::unbounded_channel();
+    let lifecycle = Arc::new(HeadlessChromiumLifecycle::new(chrome.clone()));
+    let browser = Browser::from_external_transport(
+        chrome,
+        lifecycle,
+        events,
+        Arc::new(|| AgentPolicy {
+            agent_access: true,
+            ..AgentPolicy::default()
+        }),
+        false,
+        "test".to_owned(),
+        (8, 32),
+    );
+    let context = Arc::new(Context {
+        id: "context".to_owned(),
+        thread_key: "t".to_owned(),
+        ephemeral: false,
+        grants: LoopbackGrants::default(),
+        _proxy: None,
+    });
+    let mut tab = attached_tab(context, "page");
+    tab.external_tab_id = Some(7);
+    let tab_ref = serde_json::from_value(tab.tab_ref()).unwrap();
+    let id = tab.tab_id.clone();
+    {
+        let mut state = browser.state.lock().unwrap();
+        state
+            .sessions
+            .insert("page".to_owned(), SessionRole::Tab(id.clone()));
+        state.tabs.insert(id, tab);
+    }
+
+    // Remote / non-owner viewers keep redacted polling (no external screencast).
+    assert!(cast::open_with_options(&browser, &tab_ref, 1440, false).is_none());
+
+    // Local owner gets external Page.startScreencast and accepts dynamic non-1440x900 viewport frames.
+    let mut feed =
+        cast::open_with_options(&browser, &tab_ref, 1440, true).expect("local owner cast");
+    let first = feed.look_again();
+    tokio::time::timeout(Duration::from_secs(5), started.wait_for(|s| !s.is_empty()))
+        .await
+        .expect("startScreencast sent")
+        .unwrap();
+
+    // Send frame with dynamic viewport (1280x720) — would be rejected as stray on headless 1440x900!
+    let dynamic_size = (1280, 720);
+    let params = json!({
+        "data": picture(ImageFormat::Jpeg, (128, 72), 42),
+        "sessionId": 1,
+        "metadata": {
+            "deviceWidth": dynamic_size.0,
+            "deviceHeight": dynamic_size.1,
+            "timestamp": cast::now_micros() as f64 / 1_000_000.0
+        },
+    });
+    let target = CdpTarget::chrome_tab(7, None);
+    handle_transport_event(
+        &browser,
+        TransportEvent::Cdp {
+            target,
+            method: "Page.screencastFrame".to_owned(),
+            params,
+        },
+    );
+    let shown = next(&mut feed)
+        .await
+        .expect("dynamic external frame delivered");
+    assert_eq!(shown.look, first);
+    assert_eq!(shown.viewport, dynamic_size);
+
+    tokio::time::timeout(Duration::from_secs(2), acks_rx.wait_for(|&n| n > 0))
+        .await
+        .expect("screencastFrameAck sent")
+        .unwrap();
 }

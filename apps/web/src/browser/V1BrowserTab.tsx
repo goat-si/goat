@@ -130,8 +130,9 @@ interface V1BrowserTabProps {
 export function V1BrowserTab(props: V1BrowserTabProps) {
   // A thread on another machine opens its tabs there: show that machine's live view, never a local <webview>.
   const remote = useRemoteBrowserThread(props.threadRef);
-  // Without the desktop preview bridge (hosted web over WS) the host's own threads show the host's live view too.
-  const hosted = useHostBrowserThread(props.threadRef);
+  // Without the desktop preview bridge (hosted web over WS) or for connected external browser tabs (chrome:*),
+  // show the host's live view in the right panel.
+  const hosted = useHostBrowserThread(props.threadRef, props.tabId);
   if (remote) {
     return <RemoteBrowserLiveView threadRef={props.threadRef} tabId={props.tabId} visible={props.visible} thread={remote} />;
   }

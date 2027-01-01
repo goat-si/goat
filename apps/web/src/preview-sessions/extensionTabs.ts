@@ -16,7 +16,24 @@ export const isTabCursor = (targetId: string): boolean => isBrowserTabCursorTarg
 
 /** GOAT can bring its own browser tab or an app to the person, not a tab of another browser. */
 export const canTakeOver = (card: PreviewCard): boolean =>
-  card.status !== "stopped" && (card.kind === "desktop" || (card.kind === "browser" && !card.tabId?.startsWith("chrome:")));
+  card.status !== "stopped" &&
+  card.status !== "idle" &&
+  (card.kind === "desktop" || (card.kind === "browser" && !card.tabId?.startsWith("chrome:")));
+
+/** Pinned external browser cards stay live in `idle` state after a run ends; other pinned cards stop. */
+export function toDetachedPinnedCard(card: PreviewCard): PreviewCard {
+  const external =
+    card.kind === "browser" &&
+    Boolean(card.tabId) &&
+    (Boolean(card.tabId?.startsWith("chrome:")) || card.engine === "chrome" || card.engine === "aside");
+  return external
+    ? { ...card, status: "idle", keepLive: true }
+    : { ...card, status: "stopped", keepLive: false };
+}
+
+export function isCardStoppable(status: PreviewCard["status"]): boolean {
+  return status !== "stopped" && status !== "paused" && status !== "idle";
+}
 
 export const extensionTabsOf = (cursors: readonly Cursor[], threadId: string, runId: string): readonly Cursor[] =>
   cursors.filter((cursor) => cursor.threadId === threadId && cursor.runId === runId && extensionTabId(cursor.targetId) !== null);

@@ -110,6 +110,8 @@
   "browser.remote.closed": "此标签页已在 {machine} 上关闭",
   "browser.remote.connecting": "正在连接 {machine} 上的实时浏览器视图…",
   "browser.remote.controllingBanner": "正在控制 {machine}",
+  "browser.remote.followActive": "跟随活动标签页",
+  "browser.remote.followActiveTooltip": "自动跟随浏览器中当前活动的标签页",
   "browser.remote.forward": "前进",
   "browser.remote.frameAlt": "{machine} 上智能体浏览器标签页的实时视图",
   "browser.remote.live": "实时",

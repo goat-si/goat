@@ -117,10 +117,20 @@ pub enum ChromeBridgeEvent {
         discarded: bool,
         /// None when the browser did not say.
         minimized: Option<bool>,
+        sensitive: bool,
     },
     TabRemoved {
         profile_key: String,
         tab_id: i64,
+    },
+    ActiveTabChanged {
+        profile_key: String,
+        tab_id: i64,
+        window_id: i64,
+        url: Option<String>,
+        status: Option<String>,
+        sensitive: bool,
+        incognito: bool,
     },
 }
 

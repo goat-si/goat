@@ -3,6 +3,7 @@
 
 import { redactAxTreePasswords } from "@goat2/browser-core/passwordAxMask";
 import { guardPage, isAllowedCdpMethod, touchesClipboard } from "./cdpAllowlist.ts";
+import { assertAgentCommandIfNotPassive, assertLiveViewAttachAllowed, assertPassiveAttachSafe, assertPassiveCaptureAllowed, attachWithAgentLease, classifyPassiveReadSend, judgeTabUrls, recordAgentObservation } from "./passivePreviewLease.ts";
 import {
   mapCdpCommandError,
   type AttachedTabRuntime,
@@ -45,7 +46,11 @@ export interface CommandExecContext {
   readonly getTabState: (tabId: number) => TabDebuggerState;
   readonly setTabState: (tabId: number, state: TabDebuggerState) => void;
   readonly getSurfaceGeneration: (tabId: number) => number;
-  readonly attachAndRearmDomains: (tabId: number) => Promise<void>;
+  readonly isPassiveMirrored?: (tabId: number) => boolean;
+  readonly isAgentLeased?: (tabId: number) => boolean;
+  readonly ensureAgentLease?: (tabId: number, armWatch?: boolean) => Promise<void>;
+  readonly rollbackAgentLease?: (tabId: number) => void;
+  readonly attachAndRearmDomains: (tabId: number, passiveOnly?: boolean) => Promise<void>;
   readonly resetIdleTimer: (runtime: AttachedTabRuntime) => void;
   readonly purgePerTabMaps: (tabId: number) => void;
   readonly notifyAttachedChanged: () => void;
@@ -67,10 +72,12 @@ function normalizeTrackUrl(rawUrl: string | undefined): string | undefined {
 export async function attachTabLockedHelper(
   ctx: CommandExecContext,
   tabId: number,
+  options: { readonly passiveOnly?: boolean } = {},
 ): Promise<{ readonly externalTabId: number; readonly surfaceGeneration: number }> {
+  const passiveOnly = options.passiveOnly === true;
   await waitForReattach(ctx, tabId);
   const state = ctx.getTabState(tabId);
-  if (state === "user_in_control") {
+  if (state === "user_in_control" && (!passiveOnly || ctx.userCanceledTabs.has(tabId))) {
     throw new BridgeOperationError({
       code: "user_in_control",
       message: "User took control of this tab. Wait for Hand back before reattaching.",
@@ -101,7 +108,10 @@ export async function attachTabLockedHelper(
 
   const existing = ctx.attachedTabs.get(tabId);
   if (existing) {
-    ctx.resetIdleTimer(existing);
+    if (!passiveOnly) {
+      await ctx.ensureAgentLease?.(tabId);
+      ctx.resetIdleTimer(existing);
+    }
     return { externalTabId: tabId, surfaceGeneration: ctx.getSurfaceGeneration(tabId) };
   }
 
@@ -135,7 +145,8 @@ export async function attachTabLockedHelper(
     });
   }
 
-  await ctx.attachAndRearmDomains(tabId);
+  if (passiveOnly) assertPassiveAttachSafe(tab);
+  await attachWithAgentLease(ctx, tabId, passiveOnly);
   return { externalTabId: tabId, surfaceGeneration: ctx.getSurfaceGeneration(tabId) };
 }
 
@@ -145,9 +156,12 @@ export async function handleTabUrlChangedLocked(
   tab: chrome.tabs.Tab,
   mimeType?: string,
 ): Promise<void> {
+  const passiveMirror = ctx.isPassiveMirrored?.(tabId) === true;
+  const attachedRuntime = ctx.attachedTabs.get(tabId);
+  if (attachedRuntime) judgeTabUrls(attachedRuntime, tab, ctx.clock.wallNow());
   if (
     ctx.userCanceledTabs.has(tabId) ||
-    ctx.humanYield.isPaused(tabId) ||
+    (!passiveMirror && ctx.humanYield.isPaused(tabId)) ||
     ctx.getTabState(tabId) === "closed" ||
     ctx.getTabState(tabId) === "devtools_open"
   ) {
@@ -195,7 +209,9 @@ export async function handleTabUrlChangedLocked(
     ctx.setTabState(tabId, "detached_idle");
   }
   try {
-    await attachTabLockedHelper(ctx, tabId);
+    await attachTabLockedHelper(ctx, tabId, {
+      passiveOnly: passiveMirror && ctx.isAgentLeased?.(tabId) !== true,
+    });
     ctx.bumpSurfaceGeneration(tabId);
   } catch {
     // Leave fail-closed if re-attach fails (e.g. tab closed or navigated away).
@@ -315,9 +331,20 @@ function assertCommandShape(method: string, params: Record<string, unknown> | un
   }
 }
 
-async function sendToPage(ctx: CommandExecContext, target: ChromeDebuggee, tabId: number, method: string, params: Record<string, unknown> | undefined, effect: CommandEffect) {
+async function ensureAttachedForSend(ctx: CommandExecContext, tabId: number, passiveRead: boolean, liveViewRead: boolean): Promise<AttachedTabRuntime> {
+  if (!ctx.attachedTabs.has(tabId)) {
+    assertLiveViewAttachAllowed(liveViewRead, passiveRead);
+    await attachTabLockedHelper(ctx, tabId, { passiveOnly: passiveRead });
+  } else if (!passiveRead && !liveViewRead) await ctx.ensureAgentLease?.(tabId);
+  const runtime = ctx.attachedTabs.get(tabId);
+  if (!runtime) throw new BridgeOperationError({ code: "tab_closed", message: `Tab ${tabId} is not attached.`, nothingSent: true });
+  if (!liveViewRead || ctx.isAgentLeased?.(tabId) === true) ctx.resetIdleTimer(runtime);
+  return runtime;
+}
+
+async function sendToPage(ctx: CommandExecContext, target: ChromeDebuggee, tabId: number, method: string, params: Record<string, unknown> | undefined, effect: CommandEffect, passiveRead: boolean) {
   const send = () => {
-    ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
+    assertAgentCommandIfNotPassive(ctx.humanYield, tabId, method, params, effect, passiveRead);
     return ctx.api.sendCommand(target, method, params);
   };
   const result = effect === "hit_test" && target.sessionId === undefined ? await ctx.humanYield.runThroughOverlay(tabId, send) : await send();
@@ -337,6 +364,8 @@ export async function executeSendCommandLocked(
   assertWanted: AssertWanted = () => {},
 ): Promise<Record<string, unknown>> {
   assertCommandShape(method, params, actor);
+  const { lateCleanup, liveViewRead, skipDetached, passiveRead } = classifyPassiveReadSend(ctx, tabId, method, effect, sessionId);
+  if (skipDetached) return {};
 
   if (ctx.userCanceledTabs.has(tabId)) {
     throw new BridgeOperationError({
@@ -346,10 +375,10 @@ export async function executeSendCommandLocked(
     });
   }
 
-  ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
-
+  assertAgentCommandIfNotPassive(ctx.humanYield, tabId, method, params, effect, passiveRead);
   await waitForReattach(ctx, tabId);
-  ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
+  if (lateCleanup && !ctx.attachedTabs.has(tabId)) return {};
+  assertAgentCommandIfNotPassive(ctx.humanYield, tabId, method, params, effect, passiveRead);
 
   const state = ctx.getTabState(tabId);
   if (state === "withheld") {
@@ -399,20 +428,7 @@ export async function executeSendCommandLocked(
     }
   }
 
-  if (!ctx.attachedTabs.has(tabId)) {
-    await attachTabLockedHelper(ctx, tabId);
-  }
-
-  const runtime = ctx.attachedTabs.get(tabId);
-  if (!runtime) {
-    throw new BridgeOperationError({
-      code: "tab_closed",
-      message: `Tab ${tabId} is not attached.`,
-      nothingSent: true,
-    });
-  }
-
-  ctx.resetIdleTimer(runtime);
+  const runtime = await ensureAttachedForSend(ctx, tabId, passiveRead, liveViewRead);
 
   const tab = await ctx.api.getTab(tabId);
   if (ctx.userCanceledTabs.has(tabId)) {
@@ -422,7 +438,7 @@ export async function executeSendCommandLocked(
       nothingSent: true,
     });
   }
-  ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
+  if (!passiveRead) ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
   if (!tab) {
     ctx.setTabState(tabId, "closed");
     throw new BridgeOperationError({
@@ -450,6 +466,7 @@ export async function executeSendCommandLocked(
       nothingSent: true,
     });
   }
+  assertPassiveCaptureAllowed(passiveRead, method, tab);
 
   if (sessionId !== undefined && sessionId.length > 0 && !runtime.childSessions.has(sessionId)) {
     throw new BridgeOperationError({
@@ -512,18 +529,13 @@ export async function executeSendCommandLocked(
   }
 
   try {
-    // Everything above may have waited for the page while the person took the tab, and so may another look.
-    ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
+    assertAgentCommandIfNotPassive(ctx.humanYield, tabId, method, params, effect, passiveRead);
     await lookAtPage();
     assertWanted();
-    ctx.humanYield.assertCommandAllowed(tabId, method, params, effect);
-    const result = await sendToPage(ctx, target, tabId, method, params, effect);
-    if (method === "Network.enable") {
-      runtime.hostEnabledNetwork = true;
-    }
-    if (!sessionId && result?.["exceptionDetails"] === undefined) {
-      ctx.humanYield.recordObservationCompleted(tabId, method, effect);
-    }
+    assertAgentCommandIfNotPassive(ctx.humanYield, tabId, method, params, effect, passiveRead);
+    const result = await sendToPage(ctx, target, tabId, method, params, effect, passiveRead);
+    if (method === "Network.enable") runtime.hostEnabledNetwork = true;
+    recordAgentObservation(ctx.humanYield, tabId, method, effect, sessionId, passiveRead, result);
     if (method === "Page.getNavigationHistory") return withoutTitles(result);
     return method.startsWith("Accessibility.") ? redactAxTreePasswords(result ?? {}) : (result ?? {});
   } catch (err) {

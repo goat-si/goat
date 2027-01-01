@@ -7,7 +7,15 @@ type Picture = Viewport & {
   height: number;
   mime: PreviewFrameMime;
   data: string | Uint8Array;
+  capturedAt?: number | undefined;
+  ageMs?: number | undefined;
 };
+
+interface MountOptions {
+  readonly imgClassName?: string | undefined;
+}
+
+const DEFAULT_IMG_CLASS = "h-full w-full select-none object-contain";
 
 function viewportOf(source: Viewport | null) {
   if (!source?.viewportWidth || !source.viewportHeight) return null;
@@ -17,6 +25,10 @@ function viewportOf(source: Viewport | null) {
 function release(image: HTMLImageElement | null) {
   const src = image?.getAttribute("src");
   if (src?.startsWith("blob:")) URL.revokeObjectURL(src);
+}
+
+function hasNonEmptyPayload(data: string | Uint8Array): boolean {
+  return typeof data === "string" ? data.length > 0 : data.byteLength > 0;
 }
 
 async function decode(image: HTMLImageElement, frame: Picture): Promise<void> {
@@ -42,20 +54,37 @@ function createDisplay(width: number, height: number, streamReady: () => boolean
   let control: ReturnType<typeof viewportOf> = null;
   let viewport: ReturnType<typeof viewportOf> = null;
   let container: HTMLElement | null = null;
+  let imgClassName = DEFAULT_IMG_CLASS;
+  let capturedAt: number | undefined;
+  let ageMs: number | undefined;
+  let interrupted = false;
+  const interruptedListeners = new Set<() => void>();
   const display = {
     type: "frame" as const,
     width,
     height,
     streamReady,
-    ready: () => image !== null && container !== null,
-    mount(node: HTMLElement | null, alt: string, fallback: Viewport | null) {
+    ready: () => image !== null && container !== null && !interrupted,
+    getSrc: () => image?.getAttribute("src") ?? null,
+    getViewport: () => viewport,
+    getCapturedAt: () => capturedAt,
+    getAgeMs: () => ageMs,
+    onInterrupted(listener: () => void) {
+      interruptedListeners.add(listener);
+      return () => {
+        interruptedListeners.delete(listener);
+      };
+    },
+    mount(node: HTMLElement | null, alt: string, fallback: Viewport | null, options?: MountOptions) {
       container = node;
+      imgClassName = options?.imgClassName ?? DEFAULT_IMG_CLASS;
       if (!node || !image) return;
       control = viewportOf(fallback);
       // A late takeover may supply missing CSS dimensions once. Later control updates
       // belong to the next picture, never to pixels already mapped to a viewport.
       viewport ??= control;
       image.alt = alt;
+      image.className = imgClassName;
       if (image.parentNode !== node) node.replaceChildren(image);
     },
     point(x: number, y: number, clampToImage: boolean) {
@@ -79,14 +108,24 @@ function createDisplay(width: number, height: number, streamReady: () => boolean
       next.height = height;
       next.draggable = false;
       next.dataset.remoteBrowserFrame = "";
-      next.className = "h-full w-full select-none object-contain";
+      next.dataset.liveFrame = "true";
+      next.className = imgClassName;
       next.alt = image?.alt ?? "";
       viewport = viewportOf(frame) ?? control;
+      capturedAt = frame.capturedAt;
+      ageMs = frame.ageMs;
+      interrupted = false;
       container?.replaceChildren(next);
       release(image);
       image = next;
     },
+    interrupt() {
+      interrupted = true;
+      for (const listener of interruptedListeners) listener();
+    },
     clear() {
+      interrupted = true;
+      interruptedListeners.clear();
       image?.remove();
       release(image);
       image = null;
@@ -104,6 +143,8 @@ export function createBrowserFramePainter(publish: (frame: PresentedFrame) => vo
   let waiting: Picture | null = null;
   function paint(frame: Picture) {
     if (frame.mime !== "image/jpeg" && frame.mime !== "image/webp") return;
+    // Non-blank first-frame gate: ignore empty or zero-dimension frames before decoding.
+    if (frame.width <= 0 || frame.height <= 0 || !hasNonEmptyPayload(frame.data)) return;
     if (decoding) {
       waiting = frame;
       return;
@@ -113,7 +154,8 @@ export function createBrowserFramePainter(publish: (frame: PresentedFrame) => vo
     const finish = (ok: boolean) => {
       if (decoding !== image) return;
       decoding = null;
-      if (!ok) {
+      const decodedBlank = ok && image.complete && (image.naturalWidth === 0 || image.naturalHeight === 0);
+      if (!ok || decodedBlank) {
         release(image);
       } else if (current?.display.width === frame.width && current.display.height === frame.height) {
         current.show(image, frame);
@@ -134,6 +176,13 @@ export function createBrowserFramePainter(publish: (frame: PresentedFrame) => vo
   }
   return {
     paint,
+    hasFrame() {
+      return current !== null;
+    },
+    markInterrupted() {
+      generation++;
+      current?.interrupt();
+    },
     clear() {
       generation++;
       waiting = null;

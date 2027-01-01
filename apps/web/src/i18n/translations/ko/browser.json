@@ -110,6 +110,8 @@
   "browser.remote.closed": "{machine}에서 이 탭이 닫혔어요",
   "browser.remote.connecting": "{machine}의 라이브 브라우저 뷰에 연결하는 중…",
   "browser.remote.controllingBanner": "{machine} 제어 중",
+  "browser.remote.followActive": "활성 탭 따라가기",
+  "browser.remote.followActiveTooltip": "브라우저에서 현재 활성화된 탭을 자동으로 따라갑니다",
   "browser.remote.forward": "앞으로",
   "browser.remote.frameAlt": "{machine}에서 에이전트가 연 브라우저 탭의 라이브 뷰",
   "browser.remote.live": "라이브",

@@ -337,7 +337,7 @@ interface ChromeGlobalApi {
     query(queryInfo: chrome.tabs.QueryInfo): Promise<chrome.tabs.Tab[]>;
     update(tabId: number, changes: { active: boolean }): Promise<chrome.tabs.Tab>;
     readonly onCreated: ChromeEvent<chrome.tabs.Tab>;
-    readonly onActivated: ChromeEvent<{ tabId: number }>;
+    readonly onActivated: ChromeEvent<{ readonly tabId: number; readonly windowId?: number }>;
     create(createProperties: chrome.tabs.CreateProperties): Promise<chrome.tabs.Tab>;
     remove(tabIds: number | number[]): Promise<void>;
     discard(tabId: number): Promise<chrome.tabs.Tab | undefined>;

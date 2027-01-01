@@ -58,6 +58,17 @@ fn event_frame(event: ChromeBridgeEvent) -> Value {
             json!({"t": "tab.updated", "tabId": tab_id, "url": url, "status": status})
         }
         E::TabRemoved { tab_id, .. } => json!({"t": "tab.removed", "tabId": tab_id}),
+        E::ActiveTabChanged {
+            tab_id,
+            window_id,
+            url,
+            status,
+            sensitive,
+            incognito,
+            ..
+        } => {
+            json!({"t": "active_tab.changed", "tabId": tab_id, "windowId": window_id, "url": url, "status": status, "sensitive": sensitive, "incognito": incognito})
+        }
     }
 }
 

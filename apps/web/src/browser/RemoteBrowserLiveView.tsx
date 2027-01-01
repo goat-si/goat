@@ -31,6 +31,7 @@ import {
   type RemoteBrowserFrameCapRequest,
 } from "./remoteBrowserFrameCap";
 import {
+  useFollowActiveBrowserTab,
   useHostBrowserThread,
   useHostRelaysRemotePreview,
   usePanelThreadLines,
@@ -106,6 +107,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
   );
   const lines = usePanelThreadLines(client, threadRef.threadId);
   const engineInfo = latestBrowserEngineForTab(lines, tabId) ?? latestThreadBrowserEngine(lines);
+  const follow = useFollowActiveBrowserTab(tabId, engineInfo?.engine, isRemote);
   const displayDpr = useDevicePixelRatio();
   // Quantized DPR-aware HD frameCap (constant across take/release so subKey never churns or revokes control).
   const { frameIntervalMs, ...cap } = negotiateRemoteBrowserFrameCap(frameCap, { displayDpr, isRemote });
@@ -114,7 +116,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
     threadId: thread.threadId,
     ...(thread.machine ? { machine: thread.machine } : {}),
     surface: "browser" as const,
-    ...(tabId ? { tabId } : {}),
+    ...(follow.effectiveTabId ? { tabId: follow.effectiveTabId } : {}),
   };
   const event = useLiveDesktopFrame(client, target, watching, {
     browserEpoch,
@@ -255,14 +257,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
     activeDragRef.current = null;
     inputCoalescer.clear();
     resetLiveImeGuard(imeGuard);
-    return executeTakeControlRpc({
-      client,
-      liveControlTarget,
-      machineName,
-      t,
-      onFocused: focusInteractiveSink,
-      setControlBusy,
-    });
+    return executeTakeControlRpc({ client, liveControlTarget, machineName, t, onFocused: focusInteractiveSink, setControlBusy });
   };
 
   const handleReleaseControl = () => {
@@ -271,14 +266,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
     draggingRef.current = false;
     activeDragRef.current = null;
     resetLiveImeGuard(imeGuard);
-    executeReleaseControlRpc({
-      client,
-      liveControlTarget,
-      liveControl,
-      machineName,
-      t,
-      setControlBusy,
-    });
+    executeReleaseControlRpc({ client, liveControlTarget, liveControl, machineName, t, setControlBusy });
   };
 
   const dispatchToolbarInput = (inputEvent: LiveViewInputEvent) => {
@@ -356,6 +344,9 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
         anotherViewer={anotherViewer}
         controlBusy={controlBusy}
         navButtonsDisabled={navButtonsDisabled}
+        canFollowActive={follow.canFollowActive}
+        followActive={follow.followActive}
+        onToggleFollowActive={follow.toggleFollowActive}
         addressInputRef={addressInputRef}
         takeControlBtnRef={takeControlBtnRef}
         onAddressDraftChange={setAddressDraft}

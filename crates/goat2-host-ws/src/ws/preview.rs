@@ -58,6 +58,7 @@ pub(super) fn subscribe_preview_frames(
     max_width: Option<u32>,
     frame_interval_ms: Option<u32>,
     frame_cap: Option<goat2_contracts::PreviewFrameCap>,
+    local_owner: bool,
 ) -> Option<Sub> {
     if max_width == Some(0) || frame_interval_ms == Some(0) {
         error(
@@ -92,6 +93,7 @@ pub(super) fn subscribe_preview_frames(
                     frame_interval_ms,
                     frame_cap,
                 ),
+                local_owner,
             };
             let mut rx = hub.subscribe(watch);
             let slot = PreviewFrameSlot::new(rx.state_signal(), sub_id.clone(), thread_id.clone());

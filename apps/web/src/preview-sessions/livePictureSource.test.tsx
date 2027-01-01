@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// discipline-allow: test-bloat-ratio integration tests covering livePictureSource.ts, browserPictureFrame.tsx, and browserFramePainter.ts
 import { act, Component, StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
@@ -623,6 +624,77 @@ describe("useLiveDeviceFrame render purity & pollDeviceOnce fetch timeout (W9 P2
       HTMLImageElement.prototype.decode = originalDecode;
       vi.unstubAllGlobals();
       restore();
+    }
+  });
+
+  it("keeps browser preview subscription open across cross-domain target changes and retains painted frame on transient captureFailed while wiping on private/windowGone/paused", async () => {
+    const originalDecode = HTMLImageElement.prototype.decode;
+    HTMLImageElement.prototype.decode = async () => {};
+    let subCount = 0;
+    let unsubCount = 0;
+    let emit: ((ev: PreviewFrameEvent) => void) | null = null;
+    const client = {
+      subscribePreviewFrames: (_input: unknown, cb: (ev: PreviewFrameEvent) => void) => {
+        subCount += 1;
+        emit = cb;
+        return () => {
+          unsubCount += 1;
+        };
+      },
+    } as unknown as HostClient;
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    function Harness({ targetLabel, cardId }: { readonly targetLabel: string; readonly cardId: string }) {
+      const event = useLiveDesktopFrame(
+        client,
+        { cardId, threadId: "t-nav", surface: "browser", tabId: "chrome:p1:7", target: targetLabel },
+        true,
+        { browserEpoch: "1:0" },
+      );
+      if (event?.type === "frame") {
+        return <div ref={(node) => event.mount(node, targetLabel, null)} />;
+      }
+      return <span>{event?.type === "unavailable" ? event.reason : "empty"}</span>;
+    }
+
+    try {
+      await act(async () => root.render(<Harness targetLabel="alpha.example" cardId="card-a" />));
+      expect(subCount).toBe(1);
+      expect(unsubCount).toBe(0);
+
+      await act(async () => {
+        emit?.({ type: "frame", seq: 1, width: 640, height: 400, mime: "image/jpeg", data: "/9j/4AAQ" });
+      });
+      expect(container.querySelector("img[data-live-frame='true']")).not.toBeNull();
+
+      // Cross-domain navigation changes `target` (and even cardId) — zero WS teardown or resubscribe.
+      await act(async () => root.render(<Harness targetLabel="beta.example" cardId="card-b" />));
+      expect(subCount).toBe(1);
+      expect(unsubCount).toBe(0);
+      expect(container.querySelector("img[data-live-frame='true']")).not.toBeNull();
+
+      // Single transient captureFailed must NOT clear the painted browser image.
+      await act(async () => {
+        emit?.({ type: "unavailable", reason: "captureFailed" });
+      });
+      expect(container.querySelector("img[data-live-frame='true']")).not.toBeNull();
+
+      // Private, paused, and windowGone wipe pixels immediately.
+      for (const reason of ["private", "paused", "windowGone"] as const) {
+        await act(async () => {
+          emit?.({ type: "frame", seq: 2, width: 640, height: 400, mime: "image/jpeg", data: "/9j/4AAQ" });
+        });
+        expect(container.querySelector("img[data-live-frame='true']")).not.toBeNull();
+        await act(async () => {
+          emit?.({ type: "unavailable", reason });
+        });
+        expect(container.querySelector("img[data-live-frame='true']")).toBeNull();
+        expect(container.textContent).toBe(reason);
+      }
+    } finally {
+      await act(async () => root.unmount());
+      HTMLImageElement.prototype.decode = originalDecode;
     }
   });
 });

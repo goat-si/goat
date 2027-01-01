@@ -334,7 +334,7 @@ pub(super) async fn panel_stream_connection(
                                 surface.unwrap_or(goat2_contracts::PreviewFrameSurface::Desktop);
                             let sub_tid = thread_id.clone();
                             if let Some(sub) = crate::ws::subscribe_preview_frames(
-                                &app.host, &tx, sub_id.clone(), thread_id, surface, tab_id, bundle_id, target, max_width, frame_interval_ms, frame_cap,
+                                &app.host, &tx, sub_id.clone(), thread_id, surface, tab_id, bundle_id, target, max_width, frame_interval_ms, frame_cap, false,
                             ) {
                                 // Ends when this member loses thread control, like the other panel streams.
                                 subs.insert(sub_id.clone(), (sub, PeerCapability::ControlThreads));

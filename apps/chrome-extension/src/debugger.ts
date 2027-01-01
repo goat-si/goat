@@ -3,41 +3,12 @@
 // withheld PDF/internal ownership preservation, explicit user-cancel persistence),
 // extension origin barrier, and vault permission gate.
 
-import {
-  attachTabLockedHelper,
-  executeSendCommandLocked,
-  handleTabUrlChangedLocked,
-  type CommandExecContext,
-} from "./debuggerCommandExec.ts";
-import {
-  CAPTURE_SCREENSHOT_TIMEOUT_MS,
-  CDP_PROTOCOL_VERSION,
-  FILE_ACCESS_NEXT_STEP,
-  IDLE_DETACH_MS,
-  MAX_IFRAMES_PER_TAB,
-  MAX_OOPIF_DEPTH,
-  ORPHAN_RECONCILE_GRACE_MS,
-  REATTACH_BACKOFF_MS,
-  REATTACH_DEADLINE_MS,
-  isForeignExtensionConflictError,
-  newAttachedTabRuntime,
-  type AttachedTabRuntime,
-  type DebuggerChromeApi,
-  type DebuggerManagerCallbacks,
-  type PendingDialogMeta,
-  type TabDebuggerState,
-} from "./debuggerPolicy.ts";
-import {
-  attachWithForeignIframeMitigationHelper,
-  reconcileOrphanAttachmentsHelper,
-} from "./debuggerRecovery.ts";
-import {
-  evaluateInIsolatedWorldHelper,
-  handleDebuggerDetachHelper,
-  handleDebuggerEventHelper,
-  rearmAttachedDomainsAndOverlayHelper,
-  type SessionHelperContext,
-} from "./debuggerSessions.ts";
+import { attachTabLockedHelper, executeSendCommandLocked, handleTabUrlChangedLocked, type CommandExecContext } from "./debuggerCommandExec.ts";
+import { CAPTURE_SCREENSHOT_TIMEOUT_MS, CDP_PROTOCOL_VERSION, FILE_ACCESS_NEXT_STEP, IDLE_DETACH_MS, MAX_IFRAMES_PER_TAB, MAX_OOPIF_DEPTH, ORPHAN_RECONCILE_GRACE_MS, REATTACH_BACKOFF_MS, REATTACH_DEADLINE_MS, isForeignExtensionConflictError, newAttachedTabRuntime, type AttachedTabRuntime, type DebuggerChromeApi, type DebuggerManagerCallbacks, type PendingDialogMeta, type TabDebuggerState } from "./debuggerPolicy.ts";
+import { attachWithForeignIframeMitigationHelper, reconcileOrphanAttachmentsHelper } from "./debuggerRecovery.ts";
+import { isLatePassiveCleanupCall, isLiveViewReadCall, PassivePreviewLeases, releaseAgentControlOp, startPassivePreviewOp, stopPassivePreviewOp, switchFollowActiveOp, type PassiveLeaseHost } from "./passivePreviewLease.ts";
+import { evaluateInIsolatedWorldHelper, handleDebuggerDetachHelper, handleDebuggerEventHelper, rearmAttachedDomainsAndOverlayHelper, type SessionHelperContext } from "./debuggerSessions.ts";
+import { watchAttachedTab } from "./takeoverGuards.ts";
 import type { HumanYieldManager } from "./humanYield.ts";
 import type { WatchedFrame } from "./takeoverGuards.ts";
 import { SYSTEM_CLOCK, type ClockAdapter } from "./nativePort.ts";
@@ -87,6 +58,7 @@ export class DebuggerManager {
     { readonly promise: Promise<boolean>; readonly resolve: (ok: boolean) => void }
   >();
   private readonly recentLosses = new Map<number, readonly number[]>();
+  private readonly previewLeases = new PassivePreviewLeases();
   private nextDialogSeq = 1;
 
   constructor(
@@ -132,6 +104,18 @@ export class DebuggerManager {
   isAttached(tabId: number): boolean {
     return this.attachedTabs.has(tabId);
   }
+
+  hasActivePreviewViewers(): boolean { return this.previewLeases.hasActivePreviewViewers(); }
+  isFollowActiveEnabled(): boolean { return this.previewLeases.isFollowActiveEnabled(); }
+  isPassiveMirrored(tabId: number): boolean { return !this.userCanceledTabs.has(tabId) && this.previewLeases.isPassiveMirrored(tabId); }
+  isAgentLeased(tabId: number): boolean { return this.previewLeases.isAgentLeased(tabId); }
+  startPassivePreview(tabId: number): Promise<{ readonly externalTabId: number; readonly surfaceGeneration: number }> { return startPassivePreviewOp(this.passiveLeaseHost(), tabId); }
+  stopPassivePreview(tabId?: number): Promise<void> { return stopPassivePreviewOp(this.passiveLeaseHost(), tabId); }
+  async setFollowActivePreview(enabled: boolean, activeTabId?: number | null): Promise<void> {
+    this.previewLeases.followActivePreview = enabled;
+    await this.switchFollowActiveTab(enabled ? (activeTabId ?? this.previewLeases.followActiveTabId) : null);
+  }
+  switchFollowActiveTab(nextTabId: number | null): Promise<void> { return switchFollowActiveOp(this.passiveLeaseHost(), nextTabId); }
 
   isUserCanceled(tabId: number): boolean {
     return this.userCanceledTabs.has(tabId);
@@ -189,6 +173,7 @@ export class DebuggerManager {
 
   clearTab(tabId: number): void {
     this.purgePerTabMaps(tabId);
+    this.previewLeases.clearTab(tabId);
     const canceledChanged = this.userCanceledTabs.delete(tabId);
     const withheldChanged = this.withheldTabs.delete(tabId);
     this.withheldUrlByTab.delete(tabId);
@@ -219,11 +204,14 @@ export class DebuggerManager {
   }
 
   async attachTab(tabId: number): Promise<{ readonly externalTabId: number; readonly surfaceGeneration: number }> {
-    this.humanYield.frames.turnGoesOn(tabId);
+    if (!this.humanYield.isPaused(tabId)) {
+      this.humanYield.frames.turnGoesOn(tabId);
+    }
     return this.queue.run(tabId, () => attachTabLockedHelper(this.commandContext(), tabId));
   }
 
   async detachTab(tabId: number): Promise<void> {
+    this.previewLeases.agentLeasedTabs.delete(tabId);
     // The commands of a page that asks something wait for the answer, and letting go of it must not wait for them.
     if (this.getPendingDialogs(tabId).length > 0) {
       this.queue.dropTabCommands(tabId);
@@ -232,11 +220,37 @@ export class DebuggerManager {
     await this.queue.run(tabId, () => this.detachLocked(tabId));
   }
 
+  releaseAgentControl(tabId: number, options?: { readonly respectDialogs?: boolean }): Promise<void> {
+    return releaseAgentControlOp(this.passiveLeaseHost(), tabId, options);
+  }
+
+  private passiveLeaseHost(): PassiveLeaseHost {
+    return {
+      leases: this.previewLeases, isPassiveMirrored: (id) => this.isPassiveMirrored(id), isWithheld: (id) => this.withheldTabs.has(id),
+      hasAttached: (id) => this.attachedTabs.get(id), pendingDialogCount: (id) => this.getPendingDialogs(id).length,
+      runQueued: (id, op) => this.queue.run(id, op), dropTabCommands: (id) => this.queue.dropTabCommands(id),
+      attachPassiveLocked: (id) => attachTabLockedHelper(this.commandContext(), id, { passiveOnly: true }),
+      detachTab: (id) => this.detachTab(id), detachLocked: (id) => this.detachLocked(id),
+      resetIdleTimer: (r) => this.resetIdleTimer(r), clearIdleTimer: (r) => this.clearIdleTimer(r),
+      revokeVaultForTab: (id) => this.vaultGate?.revokeForTab(id), releaseHumanFrames: (id) => { this.previewLeases.watchedTabs.delete(id); this.humanYield.frames.released(id); this.humanYield.frames.stop(id); },
+      removeOverlay: (id) => this.humanYield.removeOverlay(id),
+    };
+  }
+
+  private async ensureAgentLeaseLocked(tabId: number, armWatch = true): Promise<void> {
+    const alreadyWatched = this.previewLeases.watchedTabs.has(tabId);
+    this.previewLeases.agentLeasedTabs.add(tabId);
+    if (armWatch && this.attachedTabs.has(tabId) && !alreadyWatched) {
+      await watchAttachedTab(this.sessionContext(), tabId);
+    }
+  }
+
   private isHeld(tabId: number): boolean {
     return ["attached", "reattaching"].includes(this.tabStates.get(tabId) ?? "");
   }
 
   private async detachLocked(tabId: number): Promise<void> {
+    this.previewLeases.agentLeasedTabs.delete(tabId);
     this.vaultGate?.revokeForTab(tabId);
     // An attempt to take the tab back ends too, one that begins during the wait below as well.
     const isAttached = this.attachedTabs.has(tabId);
@@ -251,21 +265,11 @@ export class DebuggerManager {
 
   /** An open question keeps the tab, because nobody could answer it otherwise. */
   private async releaseTab(tabId: number): Promise<void> {
-    const kept = (): boolean => {
-      const runtime = this.attachedTabs.get(tabId);
-      if (runtime === undefined || runtime.pendingDialogs.length === 0) return false;
-      this.resetIdleTimer(runtime);
-      return true;
-    };
-    if (kept()) return;
-    await this.queue.run(tabId, async () => {
-      if (kept()) return;
-      if (this.attachedTabs.has(tabId)) this.humanYield.frames.released(tabId);
-      await this.detachLocked(tabId);
-    });
+    await this.releaseAgentControl(tabId, { respectDialogs: true });
   }
 
   async detachAll(): Promise<void> {
+    this.previewLeases.resetAll();
     const tabIds = new Set([...this.attachedTabs.keys(), ...this.reattachWaiters.keys()]);
     await Promise.all([...tabIds].map((id) => this.detachTab(id)));
   }
@@ -289,8 +293,10 @@ export class DebuggerManager {
     effectiveBudgetMs?: number,
     terms?: CallTerms,
   ): Promise<Record<string, unknown>> {
-    // The host sets up each new frame's session by itself, also when no turn goes on.
-    if (!sessionId) this.humanYield.frames.turnGoesOn(tabId);
+    const lateCleanup = isLatePassiveCleanupCall(method, terms?.effect, sessionId);
+    if (lateCleanup && !this.attachedTabs.has(tabId)) return {};
+    const isLiveRead = isLiveViewReadCall(method, terms?.effect, sessionId);
+    if (!sessionId && !isLiveRead && !this.humanYield.isPaused(tabId)) this.humanYield.frames.turnGoesOn(tabId);
     if (method === "Page.handleJavaScriptDialog") {
       return answerDialog(this.commandContext(), tabId, params, sessionId);
     }
@@ -338,7 +344,7 @@ export class DebuggerManager {
     return reconcileOrphanAttachmentsHelper(this.sessionContext(), trackedTabIds, isHostConnected, graceMs);
   }
 
-  private async attachAndRearmDomains(tabId: number): Promise<void> {
+  private async attachAndRearmDomains(tabId: number, passiveOnly = false): Promise<void> {
     const wantedAt = this.tabEpoch(tabId);
     try {
       await attachWithForeignIframeMitigationHelper(this.sessionContext(), tabId);
@@ -356,7 +362,8 @@ export class DebuggerManager {
       throw new BridgeOperationError({ code: "attach_failed", message: msg, nothingSent: true });
     }
 
-    const isTaken = (): boolean => this.userCanceledTabs.has(tabId) || this.humanYield.isPaused(tabId);
+    const isTaken = (): boolean =>
+      this.userCanceledTabs.has(tabId) || (!passiveOnly && this.humanYield.isPaused(tabId));
     const isStale = this.tabEpoch(tabId) !== wantedAt;
     if (isTaken() || this.withheldTabs.has(tabId) || isStale) {
       // Lost once more and held again, the tab is a newer attempt's.
@@ -372,9 +379,11 @@ export class DebuggerManager {
     const epoch = this.bumpTabEpoch(tabId);
     this.attachedTabs.set(tabId, runtime);
     this.tabStates.set(tabId, "attached");
-    this.resetIdleTimer(runtime);
+    if (!passiveOnly || this.previewLeases.agentLeasedTabs.has(tabId)) {
+      this.resetIdleTimer(runtime);
+    }
 
-    await rearmAttachedDomainsAndOverlayHelper(this.sessionContext(), tabId);
+    await rearmAttachedDomainsAndOverlayHelper(this.sessionContext(), tabId, passiveOnly);
 
     // Close cancel/detach race occurring during domain/overlay setup.
     const isOurs = this.attachedTabs.get(tabId) === runtime;
@@ -409,6 +418,8 @@ export class DebuggerManager {
   private recordUserCancel(tabId: number): void {
     const added = !this.userCanceledTabs.has(tabId);
     this.userCanceledTabs.add(tabId);
+    this.previewLeases.agentLeasedTabs.delete(tabId);
+    this.previewLeases.watchedTabs.delete(tabId);
     this.clearWithheldFlag(tabId);
     this.vaultGate?.revokeForTab(tabId);
     if (added) {
@@ -418,6 +429,8 @@ export class DebuggerManager {
 
   private markTabWithheld(tabId: number, withheldUrl?: string): void {
     if (this.userCanceledTabs.has(tabId)) return;
+    this.previewLeases.agentLeasedTabs.delete(tabId);
+    this.previewLeases.watchedTabs.delete(tabId);
     const added = !this.withheldTabs.has(tabId);
     this.withheldTabs.add(tabId);
     if (typeof withheldUrl === "string" && withheldUrl.trim().length > 0) {
@@ -452,60 +465,37 @@ export class DebuggerManager {
 
   private commandContext(): CommandExecContext {
     return {
-      clock: this.clock,
-      api: this.api,
-      urlGuard: this.urlGuard,
-      humanYield: this.humanYield,
-      vaultGate: this.vaultGate,
-      attachedTabs: this.attachedTabs,
-      userCanceledTabs: this.userCanceledTabs,
-      withheldTabs: this.withheldTabs,
-      withheldUrlByTab: this.withheldUrlByTab,
-      reattachWaiters: this.reattachWaiters,
-      getTabState: (id) => this.getTabState(id),
-      setTabState: (id, state) => this.tabStates.set(id, state),
-      getSurfaceGeneration: (id) => this.getSurfaceGeneration(id),
-      attachAndRearmDomains: (id) => this.attachAndRearmDomains(id),
-      resetIdleTimer: (runtime) => this.resetIdleTimer(runtime),
-      purgePerTabMaps: (id) => this.purgePerTabMaps(id),
-      notifyAttachedChanged: () => this.notifyAttachedChanged(),
-      bumpSurfaceGeneration: (id, opts) => this.bumpSurfaceGeneration(id, opts),
-      enterWithheldLocked: (id, url) => this.enterWithheldLocked(id, url),
-      clearWithheldFlag: (id) => this.clearWithheldFlag(id),
+      clock: this.clock, api: this.api, urlGuard: this.urlGuard, humanYield: this.humanYield, vaultGate: this.vaultGate,
+      attachedTabs: this.attachedTabs, userCanceledTabs: this.userCanceledTabs, withheldTabs: this.withheldTabs,
+      withheldUrlByTab: this.withheldUrlByTab, reattachWaiters: this.reattachWaiters,
+      getTabState: (id) => this.getTabState(id), setTabState: (id, state) => this.tabStates.set(id, state),
+      getSurfaceGeneration: (id) => this.getSurfaceGeneration(id), isPassiveMirrored: (id) => this.isPassiveMirrored(id),
+      isAgentLeased: (id) => this.isAgentLeased(id), ensureAgentLease: (id, armWatch) => this.ensureAgentLeaseLocked(id, armWatch),
+      rollbackAgentLease: (id) => { this.previewLeases.agentLeasedTabs.delete(id); this.previewLeases.watchedTabs.delete(id); },
+      attachAndRearmDomains: (id, passiveOnly) => this.attachAndRearmDomains(id, passiveOnly),
+      resetIdleTimer: (runtime) => this.resetIdleTimer(runtime), purgePerTabMaps: (id) => this.purgePerTabMaps(id),
+      notifyAttachedChanged: () => this.notifyAttachedChanged(), bumpSurfaceGeneration: (id, opts) => this.bumpSurfaceGeneration(id, opts),
+      enterWithheldLocked: (id, url) => this.enterWithheldLocked(id, url), clearWithheldFlag: (id) => this.clearWithheldFlag(id),
       sessionContext: () => this.sessionContext(),
     };
   }
 
   private sessionContext(): SessionHelperContext {
     return {
-      api: this.api,
-      urlGuard: this.urlGuard,
-      humanYield: this.humanYield,
-      callbacks: this.callbacks,
-      clock: this.clock,
-      attachedTabs: this.attachedTabs,
-      reattachWaiters: this.reattachWaiters,
-      recentLosses: this.recentLosses,
-      getTabState: (id) => this.getTabState(id),
-      isUserCanceled: (id) => this.userCanceledTabs.has(id),
-      recordUserCancel: (id) => this.recordUserCancel(id),
-      markTabWithheld: (id, url) => this.markTabWithheld(id, url),
-      enterWithheldFromEvent: (id, url) => {
-        this.markTabWithheld(id, url);
-        void this.queue.run(id, () => this.enterWithheldLocked(id, url));
-      },
-      revokeVaultForTab: (id) => this.vaultGate?.revokeForTab(id),
-      revokeVaultForTabExceptUrl: (id, url) => this.revokeVaultForTabExceptUrl(id, url),
-      tabEpoch: (id) => this.tabEpoch(id),
-      bumpTabEpoch: (id) => this.bumpTabEpoch(id),
-      bumpSurfaceGeneration: (id, opts) => this.bumpSurfaceGeneration(id, opts),
-      nextDialogSeq: () => this.nextDialogSeq++,
-      purgePerTabMaps: (id) => this.purgePerTabMaps(id),
-      attachAndRearmDomains: (id) => this.attachAndRearmDomains(id),
-      resetIdleTimer: (runtime) => this.resetIdleTimer(runtime),
-      setTabState: (id, state) => this.tabStates.set(id, state),
-      notifyAttachedChanged: () => this.notifyAttachedChanged(),
-      enqueueTabOp: (id, op) => this.queue.run(id, op),
+      api: this.api, urlGuard: this.urlGuard, humanYield: this.humanYield, callbacks: this.callbacks, clock: this.clock,
+      attachedTabs: this.attachedTabs, reattachWaiters: this.reattachWaiters, recentLosses: this.recentLosses,
+      getTabState: (id) => this.getTabState(id), isUserCanceled: (id) => this.userCanceledTabs.has(id),
+      isPassiveMirrored: (id) => this.isPassiveMirrored(id), isAgentLeased: (id) => this.isAgentLeased(id),
+      markAgentLeased: (id) => { this.previewLeases.agentLeasedTabs.add(id); }, rollbackAgentLease: (id) => { this.previewLeases.agentLeasedTabs.delete(id); this.previewLeases.watchedTabs.delete(id); },
+      markWatched: (id) => { this.previewLeases.watchedTabs.add(id); },
+      recordUserCancel: (id) => this.recordUserCancel(id), markTabWithheld: (id, url) => this.markTabWithheld(id, url),
+      enterWithheldFromEvent: (id, url) => { this.markTabWithheld(id, url); void this.queue.run(id, () => this.enterWithheldLocked(id, url)); },
+      revokeVaultForTab: (id) => this.vaultGate?.revokeForTab(id), revokeVaultForTabExceptUrl: (id, url) => this.revokeVaultForTabExceptUrl(id, url),
+      tabEpoch: (id) => this.tabEpoch(id), bumpTabEpoch: (id) => this.bumpTabEpoch(id),
+      bumpSurfaceGeneration: (id, opts) => this.bumpSurfaceGeneration(id, opts), nextDialogSeq: () => this.nextDialogSeq++,
+      purgePerTabMaps: (id) => this.purgePerTabMaps(id), attachAndRearmDomains: (id, passiveOnly) => this.attachAndRearmDomains(id, passiveOnly),
+      resetIdleTimer: (runtime) => this.resetIdleTimer(runtime), setTabState: (id, state) => this.tabStates.set(id, state),
+      notifyAttachedChanged: () => this.notifyAttachedChanged(), enqueueTabOp: (id, op) => this.queue.run(id, op),
       sleepMs: (ms) => this.sleepMs(ms),
     };
   }
@@ -523,6 +513,7 @@ export class DebuggerManager {
 
   private purgePerTabMaps(tabId: number): void {
     this.bumpTabEpoch(tabId);
+    this.previewLeases.watchedTabs.delete(tabId);
     const runtime = this.attachedTabs.get(tabId);
     if (runtime) {
       this.clearIdleTimer(runtime);

@@ -93,7 +93,8 @@ impl Ledger {
             }
             ChromeBridgeEvent::ProfileConnected(_)
             | ChromeBridgeEvent::ProfileDisconnected { .. }
-            | ChromeBridgeEvent::DownloadEvent { .. } => return,
+            | ChromeBridgeEvent::DownloadEvent { .. }
+            | ChromeBridgeEvent::ActiveTabChanged { .. } => return,
         };
         let key = (profile.clone(), tab, kind);
         let mut latest = event.clone();

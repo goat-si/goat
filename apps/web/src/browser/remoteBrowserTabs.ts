@@ -136,9 +136,10 @@ function registerRemoteBrowserTab(tab: RemoteBrowserTab): void {
  */
 export function watchRemoteBrowserTabs(
   client: Pick<HostClient, "getSnapshot" | "subscribe">,
-  options: { readonly includeHostThreads?: boolean } = {},
+  options: { readonly includeHostThreads?: boolean; readonly includeExternalHostTabs?: boolean } = {},
 ): () => void {
   const includeHostThreads = options.includeHostThreads === true;
+  const includeExternalHostTabs = options.includeExternalHostTabs ?? true;
   const seen = new Set<string>();
   const scanned = new Map<string, { readonly runId: string; readonly lines: Lines; readonly length: number }>();
   let lastCards: unknown;
@@ -162,7 +163,8 @@ export function watchRemoteBrowserTabs(
     for (const threadKey in threads) {
       const view = threads[threadKey];
       const card = cards[threadKey];
-      if (!view || !card || (!card.machine && !includeHostThreads) || !card.activeRunId || card.archivedAt !== null || card.fenced) continue;
+      const externalOnly = !card?.machine && !includeHostThreads && includeExternalHostTabs;
+      if (!view || !card || (!card.machine && !includeHostThreads && !includeExternalHostTabs) || !card.activeRunId || card.archivedAt !== null || card.fenced) continue;
       live.add(threadKey);
       const before = scanned.get(threadKey);
       const lines = view.lines;
@@ -175,6 +177,7 @@ export function watchRemoteBrowserTabs(
         (before.length === 0 || lines[before.length - 1] === before.lines[before.length - 1]);
       scanned.set(threadKey, { runId: card.activeRunId, lines, length: lines.length });
       for (const tab of tabsInLines(threadKey, card.activeRunId, lines, appended ? before.length : 0)) {
+        if (externalOnly && !tab.tabId.startsWith("chrome:")) continue;
         noteRemoteBrowserTabLabel(tab);
         if (remember(threadKey + "\0" + tab.tabId)) registerRemoteBrowserTab(tab);
       }

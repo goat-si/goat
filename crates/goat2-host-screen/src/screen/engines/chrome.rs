@@ -53,7 +53,7 @@ pub(super) mod family;
 #[path = "chrome_handoff.rs"]
 mod handoff;
 #[path = "chrome_live.rs"]
-mod live;
+pub(crate) mod live;
 
 const MAX_TABS_PER_THREAD: usize = 8;
 const MAX_TABS_TOTAL: usize = 32;
@@ -80,8 +80,8 @@ pub struct ChromeExtensionEngine {
     policy: Arc<StdMutex<ScreenBrowserPolicy>>,
     runtimes: AsyncMutex<HashMap<String, Arc<ProfileRuntime>>>,
     /// Maps minted `tab_id` -> `profile_key` so subsequent ops route directly to the right profile.
-    tab_profiles: StdMutex<HashMap<String, String>>,
-    live: live::LiveTabs,
+    tab_profiles: Arc<StdMutex<HashMap<String, String>>>,
+    live: Arc<live::LiveTabs>,
 }
 
 impl std::fmt::Debug for ChromeExtensionEngine {
@@ -110,8 +110,8 @@ impl ChromeExtensionEngine {
                 capture_redaction: None,
             })),
             runtimes: AsyncMutex::new(HashMap::new()),
-            tab_profiles: StdMutex::new(HashMap::new()),
-            live: live::LiveTabs::default(),
+            tab_profiles: Arc::new(StdMutex::new(HashMap::new())),
+            live: Arc::new(live::LiveTabs::default()),
         }
     }
 
@@ -137,14 +137,6 @@ impl ChromeExtensionEngine {
         ));
         let (events_tx, events_rx) = mpsc::unbounded_channel();
         let mut deliveries = broker.subscribe_reconciled(&profile_key);
-        let bridge_profile = profile_key.clone();
-        let event_bridge = tokio::spawn(async move {
-            while let Some(delivery) = deliveries.next().await {
-                if !forward_delivery(&bridge_profile, delivery, &events_tx) {
-                    break;
-                }
-            }
-        });
         let policy_arc = self.policy.clone();
         let policy_fn = Arc::new(move || {
             let p = policy_arc.lock().unwrap_or_else(|e| e.into_inner());
@@ -167,6 +159,26 @@ impl ChromeExtensionEngine {
             Some(broker.state_seal_key_arc()),
             broker.state_consents().clone(),
         );
+        let bridge_profile = profile_key.clone();
+        let bridge_live = self.live.clone();
+        let bridge_browser = browser.clone();
+        let bridge_tab_profiles = self.tab_profiles.clone();
+        let bridge_policy = self.policy.clone();
+        let event_bridge = tokio::spawn(async move {
+            while let Some(delivery) = deliveries.next().await {
+                live::observe_delivery_for_live(
+                    &bridge_profile,
+                    &delivery,
+                    &bridge_live,
+                    &bridge_browser,
+                    &bridge_tab_profiles,
+                    &bridge_policy,
+                );
+                if !forward_delivery(&bridge_profile, delivery, &events_tx) {
+                    break;
+                }
+            }
+        });
         let current_policy = self
             .policy
             .lock()
@@ -199,6 +211,25 @@ impl ChromeExtensionEngine {
                 .lifecycle
                 .sync_blocked_hosts(&blocked_hosts, Instant::now() + Duration::from_secs(2))
                 .await;
+        }
+        if self.live.has_follow_active_viewers()
+            && let Ok(Some(active)) = runtime
+                .lifecycle
+                .preview_follow_active(true, Instant::now() + Duration::from_secs(2))
+                .await
+        {
+            let policy = self
+                .policy
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            self.live.record_active_tab(
+                &profile.profile_key,
+                active,
+                &runtime.browser,
+                &self.tab_profiles,
+                &policy,
+            );
         }
         runtime
     }
@@ -833,6 +864,7 @@ fn map_broker_event(profile_key: &str, event: ChromeBridgeEvent) -> Option<Trans
             status,
             discarded,
             minimized,
+            sensitive: _,
         } if pk == profile_key => Some(TransportEvent::TabUpdated {
             external_tab_id: tab_id,
             url,
