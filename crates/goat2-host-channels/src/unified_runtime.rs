@@ -90,8 +90,8 @@ use runtime_bridge::handle_bridge_frame;
 use runtime_bridge::{resolve_managed_slack_cid, resolve_runtime_creds, spawn_bridge_ws_worker};
 #[path = "unified_flusher.rs"]
 mod flusher;
-pub(crate) use flusher::check_channel_egress;
 use flusher::{FlushCadence, run_periodic_flusher};
+pub(crate) use flusher::{check_channel_egress, filter_whole_replies};
 #[path = "unified_runtime_managed_slack.rs"]
 mod runtime_managed_slack;
 use runtime_managed_slack::{ensure_slack_lease, process_managed_slack_frame};

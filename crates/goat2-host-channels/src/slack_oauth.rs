@@ -544,6 +544,17 @@ pub fn enqueue_planned_slack_replies(
     let lines: Vec<ReplyLine> = replies.iter().map(|(_, l)| l.clone()).collect();
     let (queue, consumed) = unshown(&streamed, &lines);
     for (index, text) in queue {
+        let target = format!("{}:{}", sc.thread_id, replies[index].0);
+        if crate::unified_runtime::check_channel_egress(
+            "slack",
+            &sc.connection_id,
+            &target,
+            &lines[index].text,
+        )
+        .is_err()
+        {
+            continue;
+        }
         let k = format!("notify:{}:{}", sc.thread_id, replies[index].0);
         let a = sc.reply_address.clone();
         mgr.enqueue_reply(&sc.connection_id, holder, seq, k, a, text, now_ms)?;

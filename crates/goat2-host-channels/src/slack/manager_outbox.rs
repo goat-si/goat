@@ -32,6 +32,13 @@ impl SlackChannelManager {
         if text.is_empty() {
             return Ok(outcomes);
         }
+        if let Err(hold) =
+            crate::unified_runtime::check_channel_egress("slack", connection_id, &key, &text)
+        {
+            return Err(SlackManagerError::EgressSecretHeld(
+                hold.confirmation_prompt,
+            ));
+        }
         let cut = |text: &str| VecDeque::from(chunk_slack_message(text, DEFAULT_SLACK_CHUNK_CHARS));
         let mut chunks = cut(&text);
         let mut held = String::new();

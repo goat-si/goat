@@ -98,6 +98,8 @@ pub struct SlackRuntime {
     agent: Arc<agent::AgentState>,
     /// The followed conversations: status, progress message, Stop, streams ([live]).
     live: SlackLiveState,
+    /// Unregisters the outbound secret egress hold observer when the runtime shuts down.
+    egress_observer: Mutex<Option<goat2_host_secrets::EgressHoldObserverGuard>>,
 }
 
 /// One blocking read of the host's thread store in flight. It owns the store handle the read
@@ -367,6 +369,11 @@ pub(crate) async fn shutdown(host: &Host) {
     let Some(rt) = taken else {
         return;
     };
+    // Drop the egress-hold observer immediately so it releases its Host clone before store close.
+    rt.egress_observer
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
     // Its tasks reach the host through the scans they start: they end first and are joined.
     rt.live.shutdown().await;
     // Under the tasks lock, so no task is added after this point; then the owned tasks
@@ -435,6 +442,10 @@ pub(crate) async fn shutdown(host: &Host) {
 
 /// Aborts (retires) every task of the runtime.
 fn abort_all(rt: &SlackRuntime) {
+    rt.egress_observer
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
     rt.live.cancel();
     let owned: Vec<JoinHandle<()>> = rt
         .tasks
@@ -474,6 +485,7 @@ fn open(
     let manager = manager.with_token_verifier(verifier);
     let conversations = SlackConversationStore::open(state_dir.join("state.sqlite"))
         .map_err(|err| err.to_string())?;
+    let (egress_guard, egress_task) = egress_review::spawn(host.clone());
     let rt = Arc::new(SlackRuntime {
         manager: Arc::new(manager),
         conversations: Arc::new(conversations),
@@ -492,13 +504,14 @@ fn open(
         store_reads: Arc::default(),
         agent: Arc::default(),
         live: SlackLiveState::open(&host.options().data_dir),
+        egress_observer: Mutex::new(Some(egress_guard)),
     });
     let events = tokio::spawn(event_loop(host.clone(), rt.clone(), events_rx));
     let outbound = tokio::spawn(outbound_loop(host.clone(), rt.clone()));
     rt.tasks
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .extend([events, outbound]);
+        .extend([events, outbound, egress_task]);
     Ok(rt)
 }
 
@@ -517,6 +530,7 @@ use goat2_host_kit::primitives::now_ms;
 mod agent;
 mod bridge;
 mod command;
+mod egress_review;
 mod flow;
 
 use bridge::*;

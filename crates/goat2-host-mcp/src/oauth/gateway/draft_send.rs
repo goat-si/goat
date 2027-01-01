@@ -289,6 +289,13 @@ impl McpOAuthBroker {
         {
             return sent;
         }
+        let surface = format!("mcp_draft_send:{server}");
+        goat2_host_secrets::scan_outbound_egress(
+            &surface,
+            &dispatch.thread_id,
+            &dispatch.body_bytes,
+        )
+        .map_err(|hold| hold.confirmation_prompt)?;
         let checked = self
             .guard
             .check(&upstream_url, policy)

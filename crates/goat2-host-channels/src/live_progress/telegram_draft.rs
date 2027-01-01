@@ -120,21 +120,30 @@ impl Drafts {
         if draft.text.broken || silence::could_be_no_reply_placeholder_prefix(text) {
             return Some(Duration::ZERO);
         }
+        if goat2_host_secrets::has_outbound_secret(text.as_bytes()) {
+            return None;
+        }
         // An echoed prompt before the answer never shows.
         let start = *draft
             .start
             .get_or_insert_with(|| silence::stream_visible_start(text));
+        let visible_end = if draft.text.ended {
+            text.len()
+        } else {
+            goat2_host_secrets::safe_stream_prefix_len(text)
+        };
+        if visible_end <= start {
+            return Some(Duration::ZERO);
+        }
         // A draft holds one message: a longer answer stays at its first part until it arrives.
-        let part = chunk_telegram_html_safe(text.get(start..)?)
+        let part = chunk_telegram_html_safe(text.get(start..visible_end)?)
             .into_iter()
             .next();
         let html = markdown_to_telegram_html(&part.unwrap_or_default());
         if html.trim().is_empty() || html == draft.shown {
             return Some(Duration::ZERO);
         }
-        if goat2_host_secrets::has_outbound_secret(text.as_bytes())
-            || goat2_host_secrets::has_outbound_secret(html.as_bytes())
-        {
+        if goat2_host_secrets::has_outbound_secret(html.as_bytes()) {
             return None;
         }
         if !self.sink.live_output_allowed(&self.thread) {

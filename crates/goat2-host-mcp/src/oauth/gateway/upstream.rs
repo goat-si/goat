@@ -123,6 +123,13 @@ impl<'a> Upstream<'a> {
                 .await
                 .map(Prepared::Declarative);
         }
+        if !self.body.is_empty() {
+            let surface = format!("mcp:{}", self.grant.server);
+            goat2_host_secrets::scan_outbound_egress(&surface, &self.grant.thread_id, self.body)
+                .map_err(|hold| {
+                    refusal(StatusCode::FORBIDDEN, hold.code, hold.confirmation_prompt)
+                })?;
+        }
         let unsafe_upstream = || {
             refusal(
                 StatusCode::FORBIDDEN,

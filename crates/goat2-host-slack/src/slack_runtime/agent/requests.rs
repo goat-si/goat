@@ -86,6 +86,15 @@ pub(crate) fn reconcile_cards(
         request_resolved(rt, &conversation.connection_id, lease_seq, &id);
     }
     for request in open {
+        // Outbound egress secret holds (`ehld_*`) are confirmed strictly in GOAT, never routed back
+        // out to Slack.
+        if request
+            .request_id
+            .as_str()
+            .starts_with(crate::slack_runtime::egress_review::EGRESS_HOLD_REQUEST_PREFIX)
+        {
+            continue;
+        }
         if matches!(
             request.kind,
             RequestKind::Approval
@@ -367,6 +376,20 @@ async fn post_shared_channel_approval_to_dm(
                 retry_after_ms: None,
             };
         }
+        Err(SlackTransportError::Slack { slack_error, .. })
+            if matches!(
+                slack_error.as_str(),
+                "ratelimited"
+                    | "internal_error"
+                    | "service_unavailable"
+                    | "request_timeout"
+                    | "fatal_error"
+            ) =>
+        {
+            return CardPost::NotSent {
+                retry_after_ms: None,
+            };
+        }
         Err(_) => {
             let (notice_blocks, notice_text) = cards::shared_channel_approval_goat_notice();
             let _ = slack_ops::post_shared_channel_notice(
@@ -411,6 +434,16 @@ async fn post_shared_channel_approval_to_dm(
     match posted {
         CardPost::Posted(mut card) => {
             card.approver_user_id = Some(approver_user_id);
+            // Persist the DM card BEFORE posting the shared-channel notice so early clicks in the
+            // DM are never lost and a crash in this window never leaves dead buttons.
+            rt.agent
+                .card_posted(
+                    rt.conversations.clone(),
+                    thread_id.to_string(),
+                    request.request_id.as_str().to_owned(),
+                    card.clone(),
+                )
+                .await;
             let (notice_blocks, notice_text) = cards::shared_channel_approval_notice();
             if let Some((notice_channel_id, notice_ts)) = slack_ops::post_shared_channel_notice(
                 &rt.slot,
@@ -430,6 +463,23 @@ async fn post_shared_channel_approval_to_dm(
                 card.notice_ts = Some(notice_ts);
             }
             CardPost::Posted(card)
+        }
+        CardPost::Refused => {
+            let (notice_blocks, notice_text) = cards::shared_channel_approval_goat_notice();
+            let _ = slack_ops::post_shared_channel_notice(
+                &rt.slot,
+                &rt.manager,
+                &rt.agent,
+                connection_id,
+                lease_seq,
+                origin_address,
+                bot_name,
+                notice_blocks,
+                notice_text,
+                REQUEST_TIMEOUT,
+            )
+            .await;
+            CardPost::Refused
         }
         other => other,
     }
@@ -547,11 +597,15 @@ pub(crate) async fn interaction(
         live(host, rt).clicked(click).await;
         return;
     }
-    if action_id != ACTION_APPROVE
-        && action_id != ACTION_APPROVE_SESSION
-        && action_id != ACTION_DENY
-        && !is_option_action(action_id)
-    {
+    let is_approval_action = matches!(
+        action_id,
+        ACTION_APPROVE | ACTION_APPROVE_SESSION | ACTION_DENY
+    );
+    if !is_approval_action && !is_option_action(action_id) {
+        return;
+    }
+    if is_approval_action && cards::is_shared_channel(channel) {
+        // Fail closed: execution/tool approval clicks are never accepted from shared channels.
         return;
     }
     let Ok(value) = serde_json::from_str::<Value>(raw) else {

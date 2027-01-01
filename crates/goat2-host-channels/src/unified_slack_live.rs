@@ -95,6 +95,19 @@ pub(super) async fn dispatch(deps: &RuntimeDeps, source: Replies<'_>, tid: &Thre
     let (queue, consumed) = unshown(&records, &lines);
     let (now, mut all_ok) = (now_ms(), true);
     for (index, text) in queue {
+        // Scan the full un-split reply before queueing any remainder or chunks so a broken stream
+        // prefix or multi-chunk boundary can never release the tail of a secret.
+        if let Err(hold) = super::check_channel_egress(
+            "slack",
+            &conv.connection_id,
+            &format!("{tid_str}:{}", keys[index]),
+            &lines[index].text,
+        ) {
+            if let Replies::Local(sink) = source {
+                sink.on_egress_secret_held(&hold);
+            }
+            continue;
+        }
         if deps
             .slack
             .enqueue_reply(

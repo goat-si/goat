@@ -189,6 +189,25 @@ impl VaultItem {
         }
     }
 
+    /// Every sensitive value carried by this item for live outbound-egress fingerprinting (regardless
+    /// of agent-access policy, including `NeverShare` items, logins, cards, and TOTP setup seeds).
+    pub(super) fn fingerprint_values(&self) -> Vec<&str> {
+        match &self.payload {
+            VaultPayload::Login(login) => {
+                let mut vals = vec![login.password.as_str()];
+                vals.extend(login.previous_passwords.iter().map(SecretPlaintext::as_str));
+                if let Some(totp) = &login.totp {
+                    vals.push(totp.secret.as_str());
+                }
+                vals
+            }
+            VaultPayload::PaymentCard(card) => vec![card.number.as_str()],
+            VaultPayload::ApiKey(key) => vec![key.value.as_str()],
+            VaultPayload::TotpOnly(totp) => vec![totp.secret.as_str()],
+            VaultPayload::Secret(value) => vec![value.as_str()],
+        }
+    }
+
     pub(super) fn allowed_hosts(&self) -> &[String] {
         match &self.payload {
             VaultPayload::ApiKey(key) => &key.allowed_hosts,

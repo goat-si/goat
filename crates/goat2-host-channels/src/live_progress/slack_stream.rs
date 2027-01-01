@@ -188,7 +188,16 @@ async fn flush(live: &SlackLive, thread: &ThreadId, item: &mut LiveText) {
         (item.broken, item.skip) = (item.ts.is_some(), item.ts.is_none());
         return;
     }
-    let Some(piece) = stream_piece(&item.text, item.sent, item.ended) else {
+    let stream_text = if item.ended {
+        item.text.as_str()
+    } else {
+        let safe_end = goat2_host_secrets::safe_stream_prefix_len(&item.text);
+        if item.sent >= safe_end {
+            return;
+        }
+        &item.text[..safe_end]
+    };
+    let Some(piece) = stream_piece(stream_text, item.sent, item.ended) else {
         return;
     };
     match item.ts.clone() {

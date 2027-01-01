@@ -109,8 +109,11 @@ pub use otp_handle::{
     OtpApprovalReceipt, OtpHandle, OtpHandleError, OtpHandleStore, OtpSnapshotPin, OtpUseError,
 };
 pub use outbound_egress_guard::{
-    ERR_OUTBOUND_SECRET_EGRESS_HELD, EgressSecretKind, OutboundEgressHold, has_outbound_secret,
-    recent_egress_holds, register_vault_secret_fingerprint, scan_outbound_egress,
+    ERR_OUTBOUND_SECRET_EGRESS_HELD, EgressHoldObserverGuard, EgressHoldStatus, EgressSecretKind,
+    OutboundEgressHold, clear_vault_dir_fingerprints, decide_egress_hold, has_outbound_secret,
+    list_pending_egress_holds, recent_egress_holds, register_egress_hold_observer,
+    register_vault_secret_fingerprint, remove_vault_entry_fingerprint, safe_stream_prefix_len,
+    scan_outbound_egress, sync_vault_entry_fingerprints,
 };
 pub use outbound_upload_guard::{
     ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED, OutboundUploadFindingKind, OutboundUploadLocation,

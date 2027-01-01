@@ -21,6 +21,30 @@ pub(crate) fn check_channel_egress(
     scan_outbound_egress(platform, &target, payload.as_bytes())
 }
 
+/// Scans each full un-chunked reply BEFORE splitting into platform chunks so a multi-chunk secret
+/// (e.g. a private key crossing a 2,000-character Discord boundary) cannot leak its tail chunks.
+pub(crate) fn filter_whole_replies(
+    platform: &str,
+    connection_id: &str,
+    thread_id: &str,
+    replies: Vec<(u64, String)>,
+    mut on_hold: impl FnMut(&OutboundEgressHold),
+) -> Vec<(u64, String)> {
+    replies
+        .into_iter()
+        .filter(|(seq, text)| {
+            match check_channel_egress(platform, connection_id, &format!("{thread_id}:{seq}"), text)
+            {
+                Ok(()) => true,
+                Err(hold) => {
+                    on_hold(&hold);
+                    false
+                }
+            }
+        })
+        .collect()
+}
+
 /// Longest time between two looks at an outbox nobody woke the worker for.
 const FLUSH_DELAY_MAX: Duration = Duration::from_secs(30);
 const LEASE_RENEW_INTERVAL: Duration = Duration::from_secs(5);
@@ -204,9 +228,24 @@ mod tests {
             for (payload, s) in [(format!("k={canary}"), canary), (gh.clone(), gh.as_str())] {
                 let e = check_channel_egress(platform, "c1", "o1", &payload).unwrap_err();
                 assert_eq!(e.code, goat2_host_secrets::ERR_OUTBOUND_SECRET_EGRESS_HELD);
-                assert!(e.confirmation_prompt.contains("confirm in GOAT"));
-                assert!(!e.confirmation_prompt.contains(s) && !e.redacted_excerpt.contains(s));
+                assert!(e.confirmation_prompt.contains("confirm or discard in GOAT"));
+                assert!(!format!("{e:?}").contains(s));
             }
         }
+        // Whole-reply pre-chunk scan drops all chunks when a private key spans > 2,000 chars.
+        let big_key = format!(
+            "-----BEGIN OPENSSH PRIVATE KEY-----\n{}\n-----END OPENSSH PRIVATE KEY-----",
+            "K".repeat(2400)
+        );
+        let mut held = 0;
+        let allowed = filter_whole_replies(
+            "discord",
+            "c1",
+            "thr_1",
+            vec![(1, big_key), (2, "all clear".into())],
+            |_| held += 1,
+        );
+        assert_eq!(held, 1);
+        assert_eq!(allowed, vec![(2, "all clear".into())]);
     }
 }

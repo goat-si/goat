@@ -347,6 +347,13 @@ pub async fn post_request_card(
     question: Option<UserInputQuestion>,
     timeout: Duration,
 ) -> CardPost {
+    let target = format!("{connection_id}/{}", address.channel_id);
+    if goat2_host_secrets::scan_outbound_egress("slack_card", &target, text.as_bytes()).is_err()
+        || goat2_host_secrets::scan_outbound_egress("slack_card", &target, fallback.as_bytes())
+            .is_err()
+    {
+        return CardPost::Refused;
+    }
     let params = |text: String, username: Option<&str>| {
         let mut params = json!({
             "connectionId": connection_id,

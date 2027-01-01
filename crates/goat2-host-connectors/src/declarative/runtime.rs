@@ -208,6 +208,10 @@ impl DeclarativeRuntime {
         };
         if access == Access::Agent {
             let surface = format!("connector:{}", connector.definition.id);
+            if let Ok(raw_args) = serde_json::to_vec(&args) {
+                goat2_host_secrets::scan_outbound_egress(&surface, &tool.name, &raw_args)
+                    .map_err(|hold| hold.confirmation_prompt)?;
+            }
             goat2_host_secrets::scan_outbound_egress(&surface, &tool.name, url.as_str().as_bytes())
                 .map_err(|hold| hold.confirmation_prompt)?;
             if let Some(bytes) = body.as_deref() {
