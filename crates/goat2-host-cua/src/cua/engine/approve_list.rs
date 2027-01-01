@@ -362,9 +362,6 @@ impl CuaAppEngine {
         let Some(bound) = inner.bound.get_mut(&key) else {
             return Err(stale(&inner.stale_targets));
         };
-        if let Some(error) = crate::cua::desktop::webapp_shim::refusal(bound.bundle_id.as_deref()) {
-            return Err(app_error(&error));
-        }
         Self::check_frame_window(bound)?;
         if let Some(target_ref) = &ctx.target_ref
             && incoming_gen.is_none_or(|g| g >= bound.epoch)

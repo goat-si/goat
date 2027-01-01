@@ -162,9 +162,13 @@ it("never asks or releases twice for chips pasted, replaced and sent here", () =
   expect(view.released).toEqual([first!.id]);
   // A send clears the chips, then the caller drops their uploads in the same task (clearSent): nothing to release.
   act(() => {
-    view.state().clearAfterSend("", view.state().largePastes);
+    view.state().setDraft("next message");
+    view.state().clearAfterSend(null, view.state().largePastes);
     view.staged.remove(revision.id);
     view.staged.remove(second!.id);
   });
+  expect(view.state().draft).toBe("next message");
+  expect(view.state().largePastes).toEqual([]);
+  expect(view.uploaded).toEqual([first!.id, second!.id, revision.id]);
   expect(view.released).toEqual([first!.id]);
 });

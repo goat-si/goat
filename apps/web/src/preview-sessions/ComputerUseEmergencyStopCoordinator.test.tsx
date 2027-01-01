@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { ComputerUseEmergencyStopCoordinator } from "./ComputerUseEmergencyStopCoordinator.tsx";
+
+beforeAll(() => ComputerUseEmergencyStopCoordinator.preload());
 
 const s = vi.hoisted(() => ({ desktop: false, browser: false, stop: vi.fn(), pause: vi.fn(), devicePause: vi.fn(), list: vi.fn(), toast: vi.fn(), devices: [] as Array<Record<string, unknown>>, sessions: [] as Array<Record<string, unknown>> }));
 vi.mock("./useComputerUseSessions.ts", () => ({ useComputerUseSessions: () => ({ desktopActive: s.desktop, browserActive: s.browser, client: { stopComputerUse: s.stop } }) }));

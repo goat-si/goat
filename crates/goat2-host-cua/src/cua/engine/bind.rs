@@ -251,9 +251,6 @@ impl CuaAppEngine {
                 (distinct.len() == 1).then_some(single).flatten()
             })
         };
-        if let Some(error) = crate::cua::desktop::webapp_shim::refusal(app_bundle.as_deref()) {
-            return Err(app_error(&error));
-        }
         if let Some(app) = &app_bundle {
             self.approved(inner, ctx, app).await?;
         }
@@ -376,9 +373,6 @@ impl CuaAppEngine {
                 })
                 .map(str::to_owned)
                 .or(bundle_id.clone());
-            if let Some(error) = crate::cua::desktop::webapp_shim::refusal(row_bundle.as_deref()) {
-                return Err(app_error(&error));
-            }
             let app_id = row_bundle
                 .clone()
                 .or(name.clone())
@@ -670,9 +664,6 @@ impl CuaAppEngine {
                 "The window changed to another app after it was listed.",
                 "Call screen.discover() and bind the window again.",
             ));
-        }
-        if let Some(error) = crate::cua::desktop::webapp_shim::refusal(row_bundle.as_deref()) {
-            return Err(app_error(&error));
         }
         if self.live_control_state.is_thread_pid_or_app_controlled(
             &ctx.thread,

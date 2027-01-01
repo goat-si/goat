@@ -67,4 +67,4 @@ mod outcome_tests;
 #[cfg(test)]
 mod policy_tests;
 #[cfg(test)]
-mod shortcut_shim_tests;
+mod shortcut_tests;

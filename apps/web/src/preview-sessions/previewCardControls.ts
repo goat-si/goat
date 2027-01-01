@@ -4,6 +4,7 @@ import type { HostClient } from "../host/client.ts";
 import { toastManager } from "../components/ui/toast";
 import { useWebT } from "../i18n/index.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
+import { requestWorkspaceFocus } from "../lib/workspaceFocus.ts";
 import { deriveThread } from "../host/store.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
 import {
@@ -99,6 +100,7 @@ export function usePreviewCardControls({
             useRightPanelStore.getState().openBrowser(cardRef, null);
           }
         }
+        requestWorkspaceFocus({ area: "panel" });
       }
       return;
     }

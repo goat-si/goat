@@ -2,6 +2,8 @@
 import { memo, useEffect, useInsertionEffect, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { useWebT } from "../../i18n/index.ts";
+import { ClipboardWriteError, useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+import { useLiveRegion } from "../../hooks/useLiveRegion";
 import { useWindowListener } from "../../hooks/useGlobalListener.ts";
 import { isImeComposingEvent } from "../../ui-state/ime.ts";
 import {
@@ -71,7 +73,6 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [retrying, setRetrying] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [saving, setSaving] = useState(false);
 
   if (preview !== prevPreview) {
@@ -81,7 +82,6 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
     setDimensions(null);
     setFailedSrc(null);
     setLoadAttempt(0);
-    setCopied(false);
   }
 
   const imageCount = preview?.images.length ?? 0;
@@ -99,7 +99,6 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   const emptyAreaPressRef = useRef(false);
   const touchSwipeRef = useRef<{ readonly x: number; readonly y: number } | null>(null);
   const revokeTimersRef = useRef<Map<ExpandedImagePreview, ReturnType<typeof setTimeout>>>(new Map());
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // ratchet-allow react-effect-hooks -- records the opener when a preview commits, before any layout effect (the dialog's focus move) runs, so closing returns focus there.
   useInsertionEffect(() => {
@@ -115,10 +114,6 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   });
 
   const closeDialog = () => {
-    if (copyTimerRef.current !== null) {
-      clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
     const { target, focusVisible } = openerRef.current;
     openerRef.current = { target: null, focusVisible: false };
     flushSync(() => onClose());
@@ -136,7 +131,6 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
     setZoomLevel(1);
     setDimensions(null);
     setFailedSrc(null);
-    setCopied(false);
     setImageOffset((cur) => cur + delta);
   };
 
@@ -145,7 +139,6 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
     setZoomLevel(1);
     setDimensions(null);
     setFailedSrc(null);
-    setCopied(false);
     setImageOffset(targetIndex - preview.index);
   };
 
@@ -157,10 +150,6 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
       revokeTimersRef.current.delete(preview);
     }
     return () => {
-      if (copyTimerRef.current !== null) {
-        clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = null;
-      }
       // Defer revocation by one macrotask so React StrictMode's synchronous double-effect
       // cancels the timer on remount instead of revoking a still-mounted blob: URL.
       const timer = setTimeout(() => {
@@ -270,27 +259,6 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
         }
       })
       .finally(() => setRetrying(false));
-  };
-
-  const handleCopyImage = () => {
-    if (!safeSrc || mediaKind !== "image" || !canCopyImageToClipboard()) return;
-    // Start writing before async PNG conversion outlasts the browser's user gesture.
-    const pngPromise = resolveFreshActionUrl().then(readMediaPng);
-    void navigator.clipboard
-      .write([new ClipboardItem({ "image/png": pngPromise })])
-      .then(() => {
-        setCopied(true);
-        if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = setTimeout(() => setCopied(false), 1600);
-        toastManager.add({ type: "success", title: t("chat.mediaImageCopied") });
-      })
-      .catch((error: unknown) => {
-        toastManager.add({
-          type: "error",
-          title: t("chat.mediaCopyImageFailed"),
-          description: error instanceof Error ? error.message : undefined,
-        });
-      });
   };
 
   const handleSave = () => {
@@ -523,19 +491,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
                 </Button>
               </div>
             ) : null}
-            {showCopyButton ? (
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                aria-label={t("chat.mediaCopyImage")}
-                data-expanded-image-copy=""
-                onClick={handleCopyImage}
-              >
-                {copied ? <CheckIcon className="size-3.5" aria-hidden="true" /> : <CopyIcon className="size-3.5" aria-hidden="true" />}
-                <span className="hidden sm:inline">{t(copied ? "chat.mediaImageCopied" : "chat.mediaCopyImage")}</span>
-              </Button>
-            ) : null}
+            {showCopyButton ? <CopyImageButton key={item.src ?? index} resolveUrl={resolveFreshActionUrl} /> : null}
             {showSaveButton ? (
               <Button
                 type="button"
@@ -689,3 +645,44 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
 
   return typeof document !== "undefined" ? createPortal(dialog, v1PortalRoot()) : dialog;
 });
+
+function CopyImageButton({ resolveUrl }: { resolveUrl: () => Promise<string> }) {
+  const t = useWebT();
+  const { regionRef, announce, clear } = useLiveRegion();
+  const { copyPngToClipboard, isCopied } = useCopyToClipboard<HTMLButtonElement>({
+    target: "image",
+    timeout: 1600,
+    latestOnly: true,
+    onCopy: (button) => {
+      const title = t("chat.mediaImageCopied");
+      if (button.isConnected) announce(title);
+      else toastManager.add({ type: "success", title });
+    },
+    onError: (error) => {
+      clear();
+      const cause = error instanceof ClipboardWriteError ? error.cause : error;
+      toastManager.add({
+        type: "error",
+        title: t("chat.mediaCopyImageFailed"),
+        description: cause instanceof Error ? cause.message : undefined,
+      });
+    },
+  });
+  const Icon = isCopied ? CheckIcon : CopyIcon;
+  return (
+    <>
+      <span ref={regionRef} role="status" className="sr-only" />
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        aria-label={t("chat.mediaCopyImage")}
+        data-expanded-image-copy=""
+        onClick={(event) => copyPngToClipboard(() => resolveUrl().then(readMediaPng), event.currentTarget)}
+      >
+        <Icon className="size-3.5" aria-hidden="true" />
+        <span className="hidden sm:inline">{t("chat.mediaCopyImage")}</span>
+      </Button>
+    </>
+  );
+}

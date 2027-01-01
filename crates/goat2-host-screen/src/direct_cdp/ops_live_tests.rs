@@ -283,7 +283,7 @@ async fn a_person_in_control_drives_the_tab_and_the_agent_waits() {
     assert!(read_until(&port, &tab, "typed:hello").await);
     assert!(read_until(&port, &tab, "up:Shift").await);
     let click = json!({"op": "click", "tabRef": tab, "target": {"kind": "point", "point": {"x": 460, "y": 30}}});
-    assert_eq!(refusal(send(&port, click.clone()).await), "user_in_control");
+    assert_eq!(refusal(send(&port, click.clone()).await), "not_in_control");
     ok_parts(send(&port, json!({"op": "claim", "tabRef": tab})).await);
     assert_eq!(
         refusal(send(&port, click.clone()).await),

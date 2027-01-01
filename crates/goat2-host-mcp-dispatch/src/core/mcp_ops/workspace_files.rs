@@ -3,6 +3,7 @@
 use super::*;
 use crate::mcp::fenced_paths;
 use goat2_contracts::workspace_files::{WorkspaceFile, WorkspaceTextFormat};
+use goat2_engine_api::goat_turn::{GOAT_TURN_REMOVED, without_goat_turns};
 use goat2_host_kit::data_folders::Access;
 use goat2_host_kit::fenced_files::{FencedCaller, FencedFolder};
 
@@ -35,7 +36,7 @@ fn fenced_path(
 fn format_of_version(
     read: Result<WorkspaceFile, crate::files::file_io::FileFailure>,
     version: &str,
-    wanted: Option<WorkspaceTextFormat>,
+    args: &WorkspaceWriteArgs,
 ) -> Result<Option<WorkspaceTextFormat>, Box<SurfaceResult>> {
     use crate::files::file_io::FileFailure;
     use goat2_contracts::workspace_files::{WorkspaceLineEnding, WorkspaceTextEncoding};
@@ -51,7 +52,19 @@ fn format_of_version(
                     "This text format cannot be saved safely",
                 )));
             }
-            Ok(wanted.or(file.text_format))
+            // The caller read the file with [goatTurn] in the place of such text, and would save it so. The file may
+            // hold that word too, and nothing says which one is meant.
+            if args.contents.contains(GOAT_TURN_REMOVED)
+                && without_goat_turns(&file.contents) != file.contents
+            {
+                return Err(Box::new(err(
+                    ErrorCode::FailedPrecondition,
+                    "goat_turn_text_not_shown",
+                    "This file holds text with the form of a goatTurn, which workspace.read shows as [goatTurn]. Saving \
+                     that would change the file. Nothing was saved. Change the file with another tool.",
+                )));
+            }
+            Ok(args.text_format.clone().or(file.text_format))
         }
         Ok(_) | Err(FileFailure::DeletedOnDisk) => Err(Box::new(changed_on_disk())),
         Err(failure) => {
@@ -131,7 +144,7 @@ fn write_fenced(
                 length: 32768,
             };
             let read = file_io::read_opened(old, relative, Some(range), 256 * 1024 - 4096);
-            match format_of_version(read, version, args.text_format.clone()) {
+            match format_of_version(read, version, args) {
                 Ok(format) => format,
                 Err(refusal) => return *refusal,
             }
@@ -428,7 +441,7 @@ impl McpSurface {
                     Some(&internal_dir),
                     256 * 1024 - 4096,
                 );
-                match format_of_version(read, version, args.text_format.clone()) {
+                match format_of_version(read, version, &args) {
                     Ok(format) => format,
                     Err(refusal) => return *refusal,
                 }

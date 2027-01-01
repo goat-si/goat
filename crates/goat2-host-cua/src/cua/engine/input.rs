@@ -229,7 +229,6 @@ impl CuaAppEngine {
                     "Observe the window again and use the new references.",
                 ));
             }
-            crate::cua::desktop::browser_surface::guard(bound, tool, args_map, &resolve)?;
             let (bound_pid, bound_window_id) = (bound.pid, bound.window_id);
             let full_rows_baseline = bound
                 .full_rows

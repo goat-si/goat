@@ -384,7 +384,7 @@ export async function checkCondition(
 
   const needsObserve = condition.text !== undefined || condition.target !== undefined || condition.value !== undefined;
   if (met && needsObserve) {
-    const obs = await port.observe(tabRef);
+    const obs = await port.observe(tabRef, { internal: true });
     if (isRefusal(obs)) return refused(obs.reason);
     if (condition.text !== undefined) {
       const needle = condition.text;
@@ -823,7 +823,7 @@ export async function checkPendingDialogOutcome(
 export async function finalizeDialogGuardedInputOutcome(input: {
   readonly port: AutomationPort;
   readonly tabRef: AgentTabRef;
-  readonly op: "click" | "type_text" | "press_key" | "set_value" | "drag";
+  readonly op: "click" | "type_text" | "press_key" | "drag";
   readonly outcome: ScreenTabOutcome;
   readonly hadDialogBefore: boolean;
   readonly before: Awaited<ReturnType<typeof captureActionSnapshot>>;

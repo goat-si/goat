@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { preloadWorkspaceRoutes } from "../app/workspaceRoutes.tsx";
+import { ComputerUseEmergencyStopCoordinator } from "./ComputerUseEmergencyStopCoordinator.tsx";
 import { thread_card__example } from "../../../../packages/contracts-rs/test/fixtures.gen.ts";
 import { App } from "../App.tsx";
 import { HostClient } from "../host/client.ts";
@@ -57,7 +58,9 @@ class StubTransport implements Transport {
 let cleanup: (() => void) | null = null;
 
 // As main.tsx: the bots and threads route chunks (app/workspaceRoutes.tsx) load before the first render.
-beforeAll(() => preloadWorkspaceRoutes());
+beforeAll(async () => {
+  await Promise.all([preloadWorkspaceRoutes(), ComputerUseEmergencyStopCoordinator.preload()]);
+}, 30_000);
 
 beforeEach(() => {
   if (!("fonts" in document)) {

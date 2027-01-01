@@ -127,8 +127,11 @@ fn unavailable_default() -> Value {
 
 pub(super) fn refusal_step(reason: &str) -> &'static str {
     match reason {
-        "user_in_control" | "not_in_control" => {
-            "The person controls this tab; wait until they hand it back, then observe it again."
+        "user_in_control" => {
+            "The person is using this tab. Please wait until they hand it back, then call tab.observe()."
+        }
+        "not_in_control" => {
+            "The tab is no longer under active human control. Call tab.claim() to regain control, then tab.observe() before acting."
         }
         "tab_closed" => "The tab is closed; open a new one with screen.openTab({url}).",
         "blocked_host" => {
@@ -198,7 +201,7 @@ pub(super) fn refusal_step(reason: &str) -> &'static str {
             "Another element covers the target, so the click was not sent. Close or dismiss the covering layer, observe again, then click."
         }
         "extension_not_connected" => {
-            "No Chrome or Aside profile is connected to GOAT. Open that browser with the GOAT Browser Bridge extension enabled. If the bridge was never set up, the person installs the extension and runs `goat2-host chrome-bridge install` (`goat2-host chrome-bridge doctor` shows what is missing), then retry."
+            "The requested browser profile is not connected to GOAT. Open that browser with the GOAT Browser Bridge extension enabled. If the bridge was never set up, the person installs the extension and runs `goat2-host chrome-bridge install` (`goat2-host chrome-bridge doctor` shows what is missing), then retry."
         }
         "profile_selection_required" => {
             "No single connected Chrome or Aside profile fits. Pass `profile: \"<label>\"` with one of the profiles named in engine.attempts."

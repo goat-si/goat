@@ -66,6 +66,14 @@ impl Rig {
         Self::open(Arc::new(tempfile::tempdir_in(root).unwrap())).await
     }
 
+    /// A host whose Aside account shares its threads, and a full token.
+    pub async fn shared() -> (Self, String) {
+        let rig = Self::new().await;
+        let (token, _) = rig.token(ClientTokenMode::FullAccess, None);
+        rig.share(Some("true")).await;
+        (rig, token)
+    }
+
     /// The host again, with what the last one saved.
     pub async fn restart(self) -> Self {
         self.host.shutdown().await;
@@ -116,9 +124,12 @@ impl Rig {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/mcp", listener.local_addr().unwrap());
         host.set_mcp_url(url.clone());
+        // Agents get another address than the programs outside GOAT, and Aside is one of those.
+        host.set_agent_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
         host.sandbox_probe().wait_settled().await; // Windows lists goat_run only after it.
-        let app = goat2_host::mcp::router(Arc::new(McpSurface(host.clone())));
+        let app = goat2_host::mcp::router(Arc::new(McpSurface(host.clone())))
+            .into_make_service_with_connect_info::<std::net::SocketAddr>();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         Self {
             host,
@@ -147,6 +158,25 @@ impl Rig {
             .unwrap()
             .token_id;
         (made.token, id)
+    }
+
+    /// The saved setting that lets Aside act as its thread.
+    pub fn shares(&self) -> Option<String> {
+        let account = self.host.provider_registry().instance("aside").unwrap();
+        account.config.get("shareActiveThreadMcp").cloned()
+    }
+
+    /// Waits until Settings shows it as on or off.
+    pub async fn shown(&self, on: bool) {
+        eventually("the setting is shown", || {
+            let list = self.host.current_providers();
+            let entry = list.and_then(|list| list.into_iter().find(|e| e.driver == "aside"));
+            entry.is_some_and(|entry| {
+                let named = entry.config.iter().any(|key| key == "shareActiveThreadMcp");
+                (entry.share_active_thread_mcp, named) == (on, on)
+            })
+        })
+        .await;
     }
 
     pub async fn share(&self, value: Option<&str>) {
@@ -356,6 +386,18 @@ impl Rig {
     pub async fn call_in(&self, token: &str, goat_turn: &str, path: &str, args: Value) -> Value {
         let arguments = json!({ "path": path, "args": args, "goatTurn": goat_turn });
         self.tool(token, "goat_call", arguments, &[]).await.value
+    }
+
+    /// [Self::call_in] for a call that works.
+    pub async fn ok_in(&self, token: &str, goat_turn: &str, path: &str, args: Value) -> Value {
+        let ok = self.call_in(token, goat_turn, path, args).await;
+        assert_eq!(ok["status"], "ok", "{path}: {ok}");
+        ok
+    }
+
+    pub async fn reports(&self, token: &str, goat_turn: &str, summary: &str) {
+        self.ok_in(token, goat_turn, "thread.report_result", report(summary))
+            .await;
     }
 
     /// Opens a connection as this client and answers the session id GOAT gave it.

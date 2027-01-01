@@ -258,7 +258,7 @@ export class BrowserCdpOracle {
       await waitForCondition(`extension page ready ${pageUrl}`, async () => {
         const res = await this.send(
           "Runtime.evaluate",
-          { expression: "document.readyState", returnByValue: true },
+          { expression: `location.href === ${JSON.stringify(pageUrl)} && document.readyState`, returnByValue: true },
           sessionId,
         );
         const resultObj = isRecord(res["result"]) ? res["result"] : {};

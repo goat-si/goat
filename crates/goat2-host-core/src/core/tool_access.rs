@@ -98,6 +98,14 @@ impl Host {
                 "the calling run has ended, so nothing was written",
             )));
         }
+        let tokens = self.inner.secrets.client_tokens();
+        if crate::auth::active_aside_token().is_some_and(|token| !tokens.is_active(&token)) {
+            return Err(Box::new(err(
+                ErrorCode::Unauthenticated,
+                "token_revoked",
+                "This GOAT MCP client token has been revoked or expired.",
+            )));
+        }
         // The Pool's main bot writes only under this machine's quorum-confirmed brain fence.
         if caller.kind == ThreadKind::Bot
             && let Err(why) = crate::bot::output_allowed(self, &caller.thread_id).await

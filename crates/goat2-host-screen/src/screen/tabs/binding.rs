@@ -53,7 +53,7 @@ pub(super) fn verified_url_of(value: &Value) -> Option<&str> {
                 .and_then(|t| t.get("url"))
                 .and_then(Value::as_str)
         })
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && *s != crate::secrets::redact::replacement())
 }
 
 pub(super) fn attach_site_note<'a>(

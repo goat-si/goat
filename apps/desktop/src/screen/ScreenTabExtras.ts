@@ -42,7 +42,6 @@ export async function serveTablessOp(
     if (typeof tabId !== "string" || optional.some((value) => value !== undefined && typeof value !== "string")) return refused("params_not_allowed");
     const claimed = await port.claimPersonTab(call.id, {
       tabId,
-      mentioned: mentionId !== undefined,
       ...(typeof expectedOrigin === "string" ? { expectedOrigin } : {}),
       ...(typeof expectedUrl === "string" ? { expectedUrl } : {}),
       deadlineAt: call.deadline,

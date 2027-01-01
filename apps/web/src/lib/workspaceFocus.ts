@@ -1,3 +1,4 @@
+import { escapeAttr } from "./cssEscape";
 import { dismissContextMenu } from "../contextMenuFallback";
 import { useRightPanelStore } from "../rightPanelStore";
 
@@ -86,6 +87,29 @@ function revealInScrollers(target: HTMLElement) {
     if (rect.top < box.top) scroller.scrollTop -= box.top - rect.top;
     else if (rect.bottom > box.bottom) scroller.scrollTop += rect.bottom - box.bottom;
   }
+}
+
+/** False waits for a pending mount or hand-back. Undefined leaves the choice to the normal area defaults. */
+function focusSurface(area: HTMLElement, selector?: string): boolean | undefined {
+  const doc = area.ownerDocument;
+  const surface = area.querySelector("[data-right-panel-surface-content]");
+  if (surface && (!surface.hasChildNodes() || surface.querySelector(":scope > [data-route-loading]"))) return false;
+  if (selector) {
+    const target = area.querySelector<HTMLElement>(selector);
+    if (!target || !isWorkspaceElementVisible(target)) return false;
+    target.focus({ preventScroll: true });
+    return doc.activeElement === target;
+  }
+  // The page lives outside its panel, so only the slot identifies which webview to focus.
+  const tab = surface?.querySelector<HTMLElement>("[data-browser-runtime-tab] [data-browser-surface-slot]")?.dataset.browserSurfaceSlot;
+  if (tab) {
+    const guest = doc.querySelector<HTMLElement>(`webview[data-preview-tab="${escapeAttr(tab)}"]`);
+    if (!guest || !isWorkspaceElementVisible(guest) || guest.hasAttribute("data-keyboard-shielded")) return false;
+    if (doc.activeElement instanceof HTMLElement && doc.activeElement.matches("webview") && doc.activeElement !== guest) doc.activeElement.blur();
+    guest.focus();
+    return doc.activeElement === guest;
+  }
+  return surface?.contains(doc.activeElement) || undefined;
 }
 
 /** Keeps area focus local, like VS Code's layout service focusPart/visible-neighbour actions. */
@@ -221,18 +245,7 @@ export function createWorkspaceFocusController(doc: Document) {
           areas.find((element) => element.dataset.workspaceArea === "panel"))
         : areas.find((element) => element.dataset.workspaceArea === name);
     if (!area) return false;
-    const surface = area.querySelector("[data-right-panel-surface-content]");
-    // A lazy surface's Suspense fallback is empty. Wait for its content instead
-    // of claiming focus on the tab strip before the useful controls mount.
-    if (surface && !surface.hasChildNodes()) return false;
-    if (!selector && surface?.contains(doc.activeElement)) return true;
-    if (selector) {
-      const target = area.querySelector<HTMLElement>(selector);
-      if (!target || !isWorkspaceElementVisible(target)) return false;
-      target.focus({ preventScroll: true });
-      return doc.activeElement === target;
-    }
-    return focusArea(area, restore);
+    return focusSurface(area, selector) ?? focusArea(area, restore);
   };
   const move = (direction: 1 | -1, fromArea?: string) => {
     // HTML context menus close on blur, unlike modal dialogs and Base UI popups.
@@ -376,7 +389,7 @@ export function createWorkspaceFocusController(doc: Document) {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["inert", "aria-hidden", "data-workspace-unavailable"],
+      attributeFilter: ["inert", "aria-hidden", "data-keyboard-shielded", "data-workspace-unavailable"],
     });
     deadline = window.setTimeout(cancelRequest, 2000);
     schedule();

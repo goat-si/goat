@@ -67,7 +67,6 @@ crate::open_enum! {
     UserInteracting => "user_interacting",
     ScreenLocked => "screen_locked",
     BlockedUrl => "blocked_url",
-    BrowserSurfaceRequired => "browser_surface_required",
     StoppedByPerson => "stopped_by_person",
     UserIntervened => "user_intervened",
     Stopped => "stopped",

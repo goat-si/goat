@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ComposerAddSecretDialog } from "../composer/ComposerAddSecretDialog.tsx";
 import { HostClient } from "../host/client.ts";
 import { FakeHost } from "../host/fakeHost.ts";
@@ -21,6 +21,7 @@ const WORK = { id: "work", label: "Work", account: "team.1password.com", vault: 
 const HOME = { id: "home", account: "my.1password.com" };
 
 let unmount: (() => void) | null = null;
+beforeAll(() => MachineCheckDialog.preload());
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
 });

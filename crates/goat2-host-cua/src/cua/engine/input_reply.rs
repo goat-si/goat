@@ -477,7 +477,6 @@ pub(super) fn input_reply(tool: &str, reply: &Value, window_point: Option<(f64, 
 
 /// Retires driver-held snapshots, screenshots, and element tokens after a driver replacement.
 pub(super) fn retire_driver_reads(bound: &mut BoundWindow) {
-    bound.browser_surface.clear();
     bound.observation_id = None;
     bound.snapshot_id = None;
     bound.diff_baseline = false;

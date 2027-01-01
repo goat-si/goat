@@ -47,6 +47,7 @@ internal fun ThreadDeliveryRow(
     ThreadInternalDeliveryCard(
         id = item.id,
         presentation = presentation,
+        isChildResult = childResult != null || item.body.trimStart().startsWith("[child thread "),
         timestampLabel = item.timestampLabel,
         attachments = item.attachments,
         onCopy = onCopy,

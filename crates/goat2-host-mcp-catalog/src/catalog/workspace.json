@@ -247,6 +247,9 @@
     "outputSchema": {
       "type": "object",
       "properties": {
+        "note": {
+          "type": "string"
+        },
         "path": {
           "type": "string"
         },

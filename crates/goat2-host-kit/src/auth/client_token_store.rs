@@ -1,7 +1,7 @@
 //! Disk-backed persistence, locking, atomic `0600` writes, and constant-time verification
 //! for [`ClientTokenStore`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::{
-    CLIENT_TOKEN_ENTROPY_BYTES, CLIENT_TOKEN_HMAC_DOMAIN, CLIENT_TOKEN_PREFIX,
-    CLIENT_TOKEN_SALT_BYTES, CLIENT_TOKENS_FILE, CLIENT_TOKENS_LOCK_FILE,
+    ASIDE_CONNECTION_KIND, CLIENT_TOKEN_ENTROPY_BYTES, CLIENT_TOKEN_HMAC_DOMAIN,
+    CLIENT_TOKEN_PREFIX, CLIENT_TOKEN_SALT_BYTES, CLIENT_TOKENS_FILE, CLIENT_TOKENS_LOCK_FILE,
     CLIENT_TOKENS_STORE_VERSION, ClientTokenError, ClientTokenGrant, ClientTokenMode,
     ClientTokenSummary, CreateClientTokenRequest, CreatedClientToken,
     DEFAULT_CLIENT_TOKEN_TTL_SECS, MARK_USED_INTERVAL_MS, MAX_CLIENT_TOKEN_TTL_SECS,
@@ -39,6 +39,9 @@ pub(super) struct StoredClientToken {
     pub(super) id: String,
     pub(super) label: String,
     pub(super) mode: ClientTokenMode,
+    /// What the token is for when its mode does not say it. An unknown one is kept as it is, also when it is no text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) kind: Option<serde_json::Value>,
     pub(super) scopes: Vec<String>,
     pub(super) salt: String,
     pub(super) token_hash: String,
@@ -49,19 +52,64 @@ pub(super) struct StoredClientToken {
     pub(super) last_used_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) revoked_at: Option<String>,
+    /// The key that ends when this one is used first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) replaces: Option<serde_json::Value>,
+    /// The Aside account a key of Aside was made for. Like the kind, it is kept as it is when it is no text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) account: Option<serde_json::Value>,
 }
 
 impl StoredClientToken {
+    fn is_aside(&self) -> bool {
+        self.kind
+            .as_ref()
+            .is_some_and(|kind| kind == ASIDE_CONNECTION_KIND)
+    }
+
+    fn is_unused_aside(&self) -> bool {
+        self.is_aside() && self.last_used_at.is_none()
+    }
+
+    fn account(&self) -> Option<&str> {
+        self.account.as_ref()?.as_str()
+    }
+
+    fn is_of(&self, account: Option<&str>) -> bool {
+        self.is_aside() && self.account() == account
+    }
+
+    fn is_for(&self, raw_token: &str) -> bool {
+        URL_SAFE_NO_PAD
+            .decode(&self.salt)
+            .is_ok_and(|salt| verify_token_hash(&salt, raw_token, &self.token_hash))
+    }
+
+    fn mode(&self) -> ClientTokenMode {
+        match &self.kind {
+            None => self.mode,
+            Some(kind) if kind == ASIDE_CONNECTION_KIND => ClientTokenMode::AsideConnection,
+            Some(_) => ClientTokenMode::Unknown,
+        }
+    }
+
+    /// The scopes count only for a token without a kind.
+    fn scopes(&self) -> Vec<String> {
+        let own = self.kind.is_none().then(|| self.scopes.clone());
+        own.unwrap_or_default()
+    }
+
     fn to_summary(&self) -> ClientTokenSummary {
         ClientTokenSummary {
             id: self.id.clone(),
             label: self.label.clone(),
-            mode: self.mode,
-            scopes: self.scopes.clone(),
+            mode: self.mode(),
+            scopes: self.scopes(),
             created_at: self.created_at.clone(),
             expires_at: self.expires_at.clone(),
             last_used_at: self.last_used_at.clone(),
             revoked_at: self.revoked_at.clone(),
+            account: self.account().map(str::to_owned),
         }
     }
 }
@@ -95,6 +143,8 @@ struct ClientTokenStoreInner {
     write_mutex: Mutex<()>,
     cache: Mutex<CachedTokens>,
     last_used_writes: Mutex<HashMap<String, Instant>>,
+    /// The Aside accounts whose key was refused, each until one of the same account works.
+    refused_aside: Mutex<BTreeSet<Option<String>>>,
 }
 
 /// Thread-safe, disk-backed store for external MCP client bearer tokens.
@@ -125,6 +175,7 @@ impl ClientTokenStore {
                 write_mutex: Mutex::new(()),
                 cache: Mutex::new(CachedTokens::default()),
                 last_used_writes: Mutex::new(HashMap::new()),
+                refused_aside: Mutex::default(),
             }),
         }
     }
@@ -143,6 +194,29 @@ impl ClientTokenStore {
     pub fn create(
         &self,
         req: CreateClientTokenRequest,
+    ) -> Result<CreatedClientToken, ClientTokenError> {
+        self.create_for(req, None)
+    }
+
+    /// A key for the entry of one Aside account. Aside keeps its MCP servers for each account, so a key touches only
+    /// others of the same one.
+    pub fn create_aside_key(
+        &self,
+        account: Option<&str>,
+    ) -> Result<CreatedClientToken, ClientTokenError> {
+        let request = CreateClientTokenRequest {
+            label: "Aside".to_owned(),
+            mode: Some(ClientTokenMode::AsideConnection),
+            scopes: None,
+            ttl_secs: None,
+        };
+        self.create_for(request, account)
+    }
+
+    fn create_for(
+        &self,
+        req: CreateClientTokenRequest,
+        account: Option<&str>,
     ) -> Result<CreatedClientToken, ClientTokenError> {
         let label = validate_label(&req.label)?;
         let (mode, scopes) = resolve_mode_and_scopes(req.mode, req.scopes.as_deref())?;
@@ -172,6 +246,16 @@ impl ClientTokenStore {
         };
 
         let now = Utc::now();
+        let is_aside = mode == ClientTokenMode::AsideConnection;
+        if is_aside {
+            // At most one of an account waits for its first use.
+            for record in &mut store_file.tokens {
+                if record.is_of(account) && record.is_unused_aside() && record.revoked_at.is_none()
+                {
+                    record.revoked_at = Some(format_rfc3339(now));
+                }
+            }
+        }
         let active_count = store_file
             .tokens
             .iter()
@@ -195,10 +279,18 @@ impl ClientTokenStore {
             now + chrono::Duration::seconds(ttl_secs_i64),
         ));
 
+        let replaces = is_aside
+            .then(|| ending_aside_key(&store_file.tokens, account, now))
+            .flatten();
         let record = StoredClientToken {
             id: uuid::Uuid::new_v4().to_string(),
             label,
-            mode,
+            mode: if is_aside {
+                ClientTokenMode::ReadOnly
+            } else {
+                mode
+            },
+            kind: is_aside.then(|| ASIDE_CONNECTION_KIND.into()),
             scopes,
             salt,
             token_hash,
@@ -206,6 +298,8 @@ impl ClientTokenStore {
             expires_at,
             last_used_at: None,
             revoked_at: None,
+            replaces: replaces.map(Into::into),
+            account: account.map(Into::into),
         };
         let summary = record.to_summary();
         store_file.tokens.push(record);
@@ -246,17 +340,105 @@ impl ClientTokenStore {
             let hash_matches = verify_token_hash(&salt_bytes, raw_token, &record.token_hash);
             let active = is_record_active(record, now);
 
-            if salt_ok && hash_matches && active && matched.is_none() {
+            let is_known = record.mode() != ClientTokenMode::Unknown;
+            if salt_ok && hash_matches && active && is_known && matched.is_none() {
                 matched = Some(ClientTokenGrant {
                     token_id: record.id.clone(),
                     label: record.label.clone(),
-                    mode: record.mode,
-                    scopes: record.scopes.clone(),
+                    mode: record.mode(),
+                    scopes: record.scopes(),
                 });
             }
         }
 
         matched
+    }
+
+    /// The keys Aside may sign in with, newest first.
+    pub fn aside_keys(&self) -> Vec<ClientTokenSummary> {
+        let mut keys = self.list().unwrap_or_default();
+        keys.retain(|key| key.mode == ClientTokenMode::AsideConnection);
+        keys
+    }
+
+    /// Whether Aside signed in lately with a key of this account that still counts.
+    pub fn is_aside_key_in_use(&self, account: Option<&str>) -> bool {
+        let now = Utc::now();
+        let keys = self.aside_keys();
+        let mut keys = keys.iter().filter(|key| key.account.as_deref() == account);
+        keys.any(|key| {
+            let used = key
+                .last_used_at
+                .as_deref()
+                .map(DateTime::parse_from_rfc3339);
+            let Some(Ok(used)) = used else { return false };
+            let age = now - used.with_timezone(&Utc);
+            (chrono::Duration::minutes(-1)..ASIDE_KEY_IN_USE).contains(&age)
+        })
+    }
+
+    /// Whether the key Aside uses for this account ends soon.
+    pub fn is_aside_key_ending(&self, account: Option<&str>) -> bool {
+        let tokens = self.load_cached_tokens().ok().flatten();
+        tokens.is_some_and(|tokens| ending_aside_key(&tokens, account, Utc::now()).is_some())
+    }
+
+    /// Verifies a token of a program that signs in and saves the use.
+    pub fn sign_in(&self, raw_token: &str) -> Option<ClientTokenGrant> {
+        let mut grant = self.verify(raw_token);
+        if let Some(found) = &grant {
+            self.mark_used(&found.token_id);
+            // The person may have cancelled a new key just before its first use.
+            if found.is_aside_connection() && !self.is_active(&found.token_id) {
+                grant = None;
+            }
+        }
+        self.note_aside_sign_in(raw_token, grant.as_ref());
+        grant
+    }
+
+    /// Notes that raw_token was let in or refused. Only a key that was made for Aside counts.
+    fn note_aside_sign_in(&self, raw_token: &str, grant: Option<&ClientTokenGrant>) {
+        if grant.is_some_and(|grant| !grant.is_aside_connection()) {
+            return;
+        }
+        let Ok(Some(tokens)) = self.load_cached_tokens() else {
+            return;
+        };
+        let mut aside = tokens.iter().filter(|record| record.is_aside());
+        let Some(known) = aside.find(|record| record.is_for(raw_token)) else {
+            return;
+        };
+        if grant.is_none() {
+            return self.note_refused(&tokens, known);
+        }
+        let refused = self.inner.refused_aside.lock();
+        let account = known.account().map(str::to_owned);
+        refused.unwrap_or_else(|p| p.into_inner()).remove(&account);
+    }
+
+    /// Notes that the key in Aside's entry no longer counts.
+    fn note_refused(&self, tokens: &[StoredClientToken], known: &StoredClientToken) {
+        // An older entry, or a task that still runs in Aside, may bring the key from before again and again.
+        let now = Utc::now();
+        // A new key is always saved last. The clock does not tell which one is newer.
+        let mut newer = tokens.iter().skip_while(|key| key.id != known.id).skip(1);
+        if newer.any(|key| {
+            key.is_of(known.account()) && key.last_used_at.is_some() && is_record_active(key, now)
+        }) {
+            return;
+        }
+        tracing::info!(token_id = %known.id, "the key in Aside's entry no longer counts");
+        let refused = self.inner.refused_aside.lock();
+        let account = known.account().map(str::to_owned);
+        refused.unwrap_or_else(|p| p.into_inner()).insert(account);
+    }
+
+    /// Whether the key in the entry of this account ended or was revoked, as far as this host saw it.
+    pub fn is_aside_key_refused(&self, account: Option<&str>) -> bool {
+        let refused = self.inner.refused_aside.lock();
+        let refused = refused.unwrap_or_else(|p| p.into_inner());
+        refused.contains(&account.map(str::to_owned))
     }
 
     /// Returns `true` if `token_id` exists in the store and is neither revoked nor expired.
@@ -336,6 +518,12 @@ impl ClientTokenStore {
         };
 
         record.last_used_at = Some(format_rfc3339(now));
+        if let Some(replaced) = record.replaces.take()
+            && let Some(old) =
+                (store_file.tokens.iter_mut()).find(|old| replaced == old.id.as_str())
+        {
+            old.revoked_at.get_or_insert_with(|| format_rfc3339(now));
+        }
 
         if let Ok(stamp) = write_tokens_file_atomic(&self.inner.tokens_path, &store_file) {
             self.update_cache(stamp, store_file.tokens);
@@ -356,6 +544,7 @@ impl ClientTokenStore {
         let now = Utc::now();
         let mut summaries: Vec<ClientTokenSummary> = tokens
             .iter()
+            .rev() // The last one saved is the newest, also of two made in one millisecond.
             .filter(|record| is_record_active(record, now))
             .map(StoredClientToken::to_summary)
             .collect();
@@ -366,6 +555,20 @@ impl ClientTokenStore {
     /// Revoke an active client token by `id`. Returns `Ok(true)` if an active token was revoked,
     /// or `Ok(false)` if the store file is absent or no active token matches `id`.
     pub fn revoke(&self, id: &str) -> Result<bool, ClientTokenError> {
+        self.revoke_when(id, |_| true)
+    }
+
+    /// Revokes a key made for Aside only when nobody signed in with it yet. [Self::sign_in] saves that first use under the same
+    /// locks, so one of the two comes first.
+    pub fn cancel_aside_key(&self, id: &str) -> Result<bool, ClientTokenError> {
+        self.revoke_when(id, StoredClientToken::is_unused_aside)
+    }
+
+    fn revoke_when(
+        &self,
+        id: &str,
+        may: impl Fn(&StoredClientToken) -> bool,
+    ) -> Result<bool, ClientTokenError> {
         let _write_guard = self
             .inner
             .write_mutex
@@ -387,13 +590,18 @@ impl ClientTokenStore {
         let Some(record) = store_file
             .tokens
             .iter_mut()
-            .find(|r| r.id == id && is_record_active(r, now))
+            .find(|r| r.id == id && is_record_active(r, now) && may(r))
         else {
             return Ok(false);
         };
 
         record.revoked_at = Some(format_rfc3339(now));
+        let revoked = record.clone();
         let stamp = write_tokens_file_atomic(&self.inner.tokens_path, &store_file)?;
+        if revoked.is_aside() && revoked.last_used_at.is_some() {
+            // Aside's entry still has it, and the person should not have to wait until Aside tries it.
+            self.note_refused(&store_file.tokens, &revoked);
+        }
         self.update_cache(stamp, store_file.tokens);
 
         let mut writes = self
@@ -491,9 +699,42 @@ fn format_rfc3339(dt: DateTime<Utc>) -> String {
     dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+/// A key made for Aside ends when Aside does not use it in this time.
+const UNUSED_ASIDE_KEY_TTL: chrono::Duration = chrono::Duration::minutes(10);
+
+/// How long a sign-in shows that Aside has an entry. After that a person who removed the entry can connect again.
+const ASIDE_KEY_IN_USE: chrono::Duration = chrono::Duration::minutes(10);
+
+/// How long before its end a key of Aside gets a new one.
+const ASIDE_KEY_RENEWAL: chrono::Duration = chrono::Duration::days(14);
+
+/// The key Aside used last for this account, when it ends soon.
+fn ending_aside_key(
+    tokens: &[StoredClientToken],
+    account: Option<&str>,
+    now: DateTime<Utc>,
+) -> Option<String> {
+    let used = tokens.iter().filter(|key| {
+        key.is_of(account) && key.last_used_at.is_some() && is_record_active(key, now)
+    });
+    let last = used.max_by(|a, b| a.last_used_at.cmp(&b.last_used_at))?;
+    let ends = DateTime::parse_from_rfc3339(last.expires_at.as_deref()?).ok()?;
+    (ends.with_timezone(&Utc) - ASIDE_KEY_RENEWAL <= now).then(|| last.id.clone())
+}
+
 fn is_record_active(record: &StoredClientToken, now: DateTime<Utc>) -> bool {
     if record.revoked_at.is_some() {
         return false;
+    }
+    // The person never added it to Aside.
+    if record.is_unused_aside() {
+        let made = DateTime::parse_from_rfc3339(&record.created_at);
+        let age = made.map(|made| now - made.with_timezone(&Utc));
+        // A clock that was set back must not keep it longer. A small step back is normal.
+        let counts = chrono::Duration::minutes(-1)..UNUSED_ASIDE_KEY_TTL;
+        if !age.is_ok_and(|age| counts.contains(&age)) {
+            return false;
+        }
     }
     if let Some(expires_at) = &record.expires_at {
         let Ok(parsed) = DateTime::parse_from_rfc3339(expires_at) else {

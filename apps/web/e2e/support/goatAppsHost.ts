@@ -1,4 +1,4 @@
-// discipline-allow: test-bloat-ratio The rig of the real-host suite. It drives crates/goat2-host and apps/web together, so no one production file is beside it.
+// discipline-allow: test-bloat-ratio The rig of the real-host suite. It drives crates/goat2-host, apps/web and apps/desktop together, so no one production file is beside it.
 // A real goat2-host on a scratch data folder for the GOAT Apps suite, the built web app in front of it, and an agent whose
 // every tool call the test names. Nothing here is a mock of the host, of an app or of its bridge.
 import { spawn, type ChildProcess } from "node:child_process";
@@ -6,10 +6,12 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
+import { createRequire } from "node:module";
 import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { extname, join, normalize, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { _electron, expect, type ElectronApplication } from "@playwright/test";
 import { HostSocket } from "../../../../scripts/lib/mobile-e2e/host-client.ts";
 import { assertIsolatedDataDir, hostEnv, replayProviderInstance, scratchProviderInstances } from "../../../../scripts/mobile-paired-e2e.ts";
 
@@ -46,7 +48,9 @@ export class AppsRig {
   private web: Server | undefined;
   private port = 0;
   /** The same after a restart: a desktop window is told the new one, and this page is not. */
-  private readonly token = randomUUID();
+  private token = randomUUID() as string;
+  /** The desktop app, when its window is the one under test. */
+  desktop: ElectronApplication | undefined;
 
   constructor(name: string) {
     this.dir = join(scratch, "goat-apps-e2e", name);
@@ -71,8 +75,23 @@ export class AppsRig {
     await this.ws.command({ type: "client_settings_update", patch: { onboardingCompletedAt: new Date().toISOString() } });
   }
 
-  /** The desktop app starts a host of its own in the data folder. */
-  desktopEnv() { return { ...hostEnv(process.env, this.dataDir), GOAT2_HOST_PORT: String(this.port), GOAT2_SHELL_PROBE: "0" } as Record<string, string>; }
+  /** The desktop app, which starts a host of its own in the data folder. */
+  async startDesktop() {
+    await this.prepare();
+    const desktop = join(root, "apps/desktop");
+    this.desktop = await _electron.launch({ executablePath: createRequire(join(desktop, "package.json"))("electron") as string, args: [desktop], env: this.desktopEnv() });
+    const page = await this.desktop.firstWindow();
+    // The window is there before its host listens.
+    await expect.poll(() => fetch(this.base).then(() => true, () => false)).toBe(true);
+    await page.getByRole("button", { name: /Continue without signing in|로그인 없이/ }).waitFor();
+    const { token } = await page.evaluate(() => (window as unknown as { goat2Host: { getHostEndpoint(): { token: string } } }).goat2Host.getHostEndpoint());
+    this.token = token;
+    this.ws = await HostSocket.connect(this.port, token);
+    await this.ws.command({ type: "client_settings_update", patch: { onboardingCompletedAt: new Date().toISOString() } });
+    return page;
+  }
+
+  private desktopEnv() { return { ...hostEnv(process.env, this.dataDir), GOAT2_HOST_PORT: String(this.port), GOAT2_SHELL_PROBE: "0" } as Record<string, string>; }
 
   /** Ends the host of the desktop app, which then starts another one. */
   killDesktopHost() {
@@ -109,6 +128,8 @@ export class AppsRig {
   }
 
   async stop() {
+    if (this.desktop) this.ws.close();
+    await this.desktop?.close();
     await this.stopHost();
     this.web?.closeAllConnections();
     await new Promise<void>(done => this.web ? this.web.close(() => done()) : done());

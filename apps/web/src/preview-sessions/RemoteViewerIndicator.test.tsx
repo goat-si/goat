@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { ClientFrame, HostFrame, LiveViewRemoteState } from "@goat2/contracts-rs";
 import { HostClient } from "../host/client";
 import type { ConnectionState, Transport } from "../host/transport";
@@ -9,6 +9,8 @@ import { memoryStorage } from "../host/outbox";
 import { HostProvider } from "../host/HostProvider";
 import { V1I18n } from "../i18n";
 import { RemoteViewerIndicator } from "./RemoteViewerIndicator";
+
+beforeAll(() => RemoteViewerIndicator.preload());
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 if (typeof Element !== "undefined" && typeof Element.prototype.getAnimations !== "function") {

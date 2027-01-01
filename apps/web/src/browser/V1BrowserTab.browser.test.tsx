@@ -5,7 +5,7 @@
 import type { Goat2AgentTabRequest } from "../components/preview/previewBridge";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import { userEvent } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 
 type Listener = (tabId: string, state: unknown) => void;
 const listeners = new Set<Listener>();
@@ -18,7 +18,7 @@ const record =
     calls.push([name, ...args]);
   };
 const recordedMethods = [
-  "setForwardedShortcuts", "createTab", "closeTab", "registerWebview", "navigate", "goBack", "goForward",
+  "setExplicitHumanTakeover", "setForwardedShortcuts", "createTab", "closeTab", "registerWebview", "navigate", "goBack", "goForward",
   "refresh", "stopLoading", "zoomIn", "zoomOut", "resetZoom", "setZoomFactor", "hardReload", "setAudioMuted", "openDevTools",
 ];
 const fakePreview = Object.freeze({
@@ -68,7 +68,7 @@ afterEach(() => {
   localMachine.name = null;
 });
 
-async function mount(onAsk?: (page: { url: string; title: string }) => void, options?: { waitForTabbar?: boolean }) {
+async function mount(onAsk?: (page: { url: string; title: string }) => void, options?: { waitForTabbar?: boolean; card?: React.ReactNode }) {
   const row = document.createElement("div");
   row.style.cssText = "display:flex;width:1100px;height:600px";
   document.body.append(row);
@@ -79,6 +79,7 @@ async function mount(onAsk?: (page: { url: string; title: string }) => void, opt
   });
   root.render(
     <V1Boundary style={{ display: "flex", flex: "1 1 0%", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
+      {options?.card}
       <Goat2BrowserHost />
       <V1ThreadRightPanel threadId={THREAD} cwd="/tmp/p3b" container={row} onAsk={onAsk} />
     </V1Boundary>,
@@ -106,11 +107,12 @@ async function submitExample() {
   await expect.poll(activeBrowserTabId).not.toBeNull();
 }
 
-function reportExample(runtimeTabId: string, canGoBack: boolean) {
+function reportExample(runtimeTabId: string, canGoBack: boolean, keyboardShielded = false) {
   for (const listener of listeners)
     listener(runtimeTabId, {
       tabId: runtimeTabId,
       webContentsId: 7,
+      keyboardShielded,
       navStatus: { kind: "Success", url: "https://example.com/", title: "Example Domain" },
       canGoBack,
       canGoForward: false,
@@ -431,4 +433,44 @@ it("does not open or hijack a background (non-viewed) thread when an agent opens
   const bgPanel = useRightPanelStore.getState().byThreadKey[bgKey]!;
   expect(bgPanel.isOpen).toBe(false);
   expect(bgPanel.surfaces.some((surface) => surface.id === "browser:bg-agent-1")).toBe(true);
+});
+
+it("focuses the page on Take over and loaded tab switches, keeping Resume accessible", async () => {
+  await page.viewport(1280, 720);
+  const { startWorkspaceFocus } = await import("../lib/workspaceFocus");
+  const { usePreviewCardControls } = await import("../preview-sessions/previewCardControls");
+  const { reloadPersonHoldsForTests } = await import("./personHold");
+  cleanups.push(startWorkspaceFocus(), reloadPersonHoldsForTests);
+  const tabId = "review";
+  const runtime = goat2RuntimeTabId(ref, tabId);
+  function Card() {
+    const controls = usePreviewCardControls({ client: null, stopped: false, threadId: THREAD, refreshDevices: () => {} });
+    return <button onClick={() => controls.takeOver({ id: "card", threadId: THREAD, tabId, kind: "browser", thread: "Browser", target: "example.com", status: "working" })}>Take over</button>;
+  }
+  await mount(undefined, { waitForTabbar: false, card: <Card /> });
+  openAgentTab(tabId, "https://example.com/");
+  openAgentTab("other", "https://example.com/help/keyboard-accessibility-and-browser-tabs");
+  await expect.poll(() => webviews().length).toBe(2);
+  for (const guest of webviews()) guest.tabIndex = -1;
+  useRightPanelStore.getState().activateSurface(ref, "browser:other");
+  await expect.poll(() => addressInput()?.value).toBe("https://example.com/help/keyboard-accessibility-and-browser-tabs");
+  const activePage = () => document.activeElement?.getAttribute("data-preview-tab");
+  reportExample(runtime, false, true);
+  await page.getByRole("button", { name: "Take over" }).click();
+  await expect.element(page.getByRole("button", { name: "Resume" })).toBeVisible();
+  expect(activePage()).not.toBe(runtime);
+  reportExample(runtime, false);
+  await expect.poll(activePage).toBe(runtime);
+  await expect.element(page.getByRole("button", { name: "Resume" })).toBeVisible();
+  expect(addressInput()?.getAttribute("aria-expanded")).toBe("false");
+  await userEvent.click(addressInput()!);
+  await expect.poll(() => addressInput()?.getAttribute("aria-expanded")).toBe("true");
+  useRightPanelStore.getState().activateSurface(ref, "browser:other");
+  await expect.poll(activePage).toBe(goat2RuntimeTabId(ref, "other"));
+  useRightPanelStore.getState().activateSurface(ref, "browser:review");
+  await expect.poll(activePage).toBe(runtime);
+  await page.getByRole("button", { name: "Resume" }).click();
+  expect(calls).toContainEqual(["setExplicitHumanTakeover", runtime, false, true]);
+  await page.getByRole("button", { name: "Take over" }).click();
+  await expect.poll(activePage).toBe(runtime);
 });

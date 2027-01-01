@@ -510,55 +510,6 @@ impl FallbackTabPort {
     }
 }
 
-/// Sends to the headless browser. Every tab there is the thread's own, so claiming one only selects it, after
-/// the same address checks.
-async fn send_headless(
-    headless: &HeadlessBrowser,
-    thread_key: &ScreenRelayThreadKey,
-    request: ScreenTabRequest,
-    deadline: Instant,
-    upload_roots: &[PathBuf],
-) -> TabSend {
-    let ScreenTabRequest::ClaimExternalTab {
-        tab_id,
-        expected_origin,
-        expected_url,
-        ..
-    } = request
-    else {
-        return headless
-            .send_with_upload_roots(thread_key, request, deadline, upload_roots)
-            .await;
-    };
-    let select = ScreenTabRequest::SelectTab {
-        tab_id: Some(tab_id),
-        url: None,
-        mention_id: None,
-        identity: None,
-    };
-    let sent = headless
-        .send_with_upload_roots(thread_key, select, deadline, upload_roots)
-        .await;
-    let TabSend::Answered(ScreenTabOutcome::Ok { value, .. }) = &sent else {
-        return sent;
-    };
-    let shown = value
-        .as_ref()
-        .and_then(|v| v.as_value()["url"].as_str())
-        .unwrap_or_default();
-    let origin = |raw: &str| url::Url::parse(raw).ok().map(|u| u.origin());
-    let moved = expected_url.is_some_and(|url| url.as_str() != shown)
-        || expected_origin.is_some_and(|url| origin(url.as_str()) != origin(shown));
-    if moved {
-        return TabSend::Answered(ScreenTabOutcome::Refused {
-            reason: ScreenTabRefusalReason::StaleTabMention,
-            receipt: None,
-            diagnostic: None,
-        });
-    }
-    sent
-}
-
 /// The entries of a listing's answer.
 pub(crate) fn listed_tabs(sent: &TabSend) -> Vec<Value> {
     match sent {
@@ -899,7 +850,9 @@ impl TabPort for FallbackTabPort {
         let mut sent = match (backend, &self.headless) {
             (TabBackend::Desktop, _) => self.send_desktop(thread, request, deadline).await,
             (TabBackend::Headless, Some(headless)) => {
-                send_headless(headless, &thread_key, request, deadline, upload_roots).await
+                headless
+                    .send_with_upload_roots(&thread_key, request, deadline, upload_roots)
+                    .await
             }
             (TabBackend::Headless, None) => return TabSend::Unavailable,
         };

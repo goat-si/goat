@@ -179,6 +179,7 @@ pub(super) fn input_request(
                 delta_capable: delta_capable.unwrap_or(false),
             });
             ScreenTabRequest::Observe {
+                internal: None,
                 tab_ref: tab_ref.clone(),
                 limits: Some(limits),
                 interactive_only,

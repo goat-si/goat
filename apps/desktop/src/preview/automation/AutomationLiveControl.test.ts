@@ -23,7 +23,7 @@ function controlled(options: { readonly direct?: Direct; readonly beforeSession?
     isDisposed: () => false,
     agentTabs: new Map([["tab", tab]]),
     getSession: async () => { await options.beforeSession?.(); return session; },
-    emitState: () => undefined,
+    emitState: () => undefined, reclaim: () => { tab.controller = "agent"; },
     tabs: {
       state: () => ({ tabId: "tab", controller: "agent" }),
       noteRemoteInput: () => (ok: boolean) => settled.push(ok),

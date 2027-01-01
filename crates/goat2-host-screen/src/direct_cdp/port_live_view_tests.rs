@@ -31,7 +31,7 @@ async fn a_person_closes_a_headless_tab_they_took_control_of_and_an_agent_cannot
     let Some(port) = port_or_skip() else { return };
     let server = session_server().await;
     // Given back (the live view releases control before it closes), and still held.
-    for give_back in [true, false] {
+    for (give_back, reason) in [(true, "not_in_control"), (false, "user_in_control")] {
         let tab = open(&port, &server.url("/one")).await;
         ok_parts(send(&port, json!({"op": "human_take_control", "tabRef": tab})).await);
         if give_back {
@@ -41,7 +41,7 @@ async fn a_person_closes_a_headless_tab_they_took_control_of_and_an_agent_cannot
             json!({"op": "close", "tabRef": tab}),
             json!({"op": "close", "tabRef": tab, "byPerson": false}),
         ] {
-            assert_eq!(refusal(send(&port, by_agent).await), "user_in_control");
+            assert_eq!(refusal(send(&port, by_agent).await), reason);
         }
         let closed = send(
             &port,

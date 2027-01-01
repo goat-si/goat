@@ -39,20 +39,6 @@ fn destructive_shortcut_refused_even_without_strict_guards() {
 }
 
 #[test]
-fn webapp_shim_input_refused() {
-    let args = Map::new();
-    let error = admission("click", &args, Some("com.apple.Safari.WebApp.ABC"))
-        .refused
-        .expect("web app must be refused");
-    assert_eq!(error.detail.as_deref(), Some("webapp_shim_unsupported"));
-    assert!(
-        admission("click", &args, Some("com.apple.Safari"))
-            .refused
-            .is_none()
-    );
-}
-
-#[test]
 fn destructive_shortcuts_and_safe_edits() {
     for chord in [
         "cmd+q",
@@ -164,101 +150,6 @@ fn batch_preflight_refuses(args: &Value) {
         Some("destructive_shortcut_requires_flag")
     );
     assert_eq!(result[1].1.code, "not_run");
-}
-
-#[test]
-fn webapp_bundle_matching() {
-    for id in [
-        "COM.APPLE.SAFARI.WEBAPP",
-        "com.kagi.kagimacOS.WebApp",
-        "com.kagi.kagimacOS.WebApp.123",
-        "com.example.App.WebApp.1",
-    ] {
-        assert!(crate::cua::desktop::webapp_shim::refusal(Some(id)).is_some());
-    }
-    for id in ["com.apple.Safari", "com.kagi.kagimacOS"] {
-        assert!(crate::cua::desktop::webapp_shim::refusal(Some(id)).is_none());
-    }
-}
-
-#[test]
-fn webapp_shims_with_hidden_characters_or_chromium_hosts_are_refused() {
-    for id in [
-        "com.apple.Safari\u{200B}.WebApp.ABC",
-        "\u{FEFF}com.apple.Safari.WebApp.ABC",
-        "com.kagi.kagimacOS\u{2060}.WebApp.1",
-        "com.apple.Safari.Web\u{00AD}App.1",
-        "com.google.Chrome.app.abcdefghijklmnop",
-        "com.google.Chrome.canary.app.abcdef",
-        "com.microsoft.edgemac.app.abcdef",
-        "com.brave.Browser.app.abcdef",
-        "org.chromium.Chromium.app.abcdef",
-    ] {
-        let error = crate::cua::desktop::webapp_shim::refusal(Some(id))
-            .unwrap_or_else(|| panic!("{id:?} must be refused"));
-        assert_eq!(error.detail.as_deref(), Some("webapp_shim_unsupported"));
-    }
-    for id in [
-        "com.google.Chrome",
-        "com.google.Chrome.canary",
-        "com.microsoft.edgemac",
-        "com.apple.Safari\u{200B}",
-        "com.example.application",
-    ] {
-        assert!(
-            crate::cua::desktop::webapp_shim::refusal(Some(id)).is_none(),
-            "{id:?}"
-        );
-    }
-}
-
-#[test]
-fn webapp_shim_windows_count_as_browser_surfaces() {
-    use crate::cua::desktop::{bound::BoundWindow, browser_surface};
-    let mut bound = BoundWindow::new(json!({"id":"test"}), 1, 1, "Some Site".into());
-    for (id, browser) in [
-        ("com.apple.Safari.WebApp.ABC", true),
-        ("com.kagi.kagimacOS.WebApp.1", true),
-        ("com.google.Chrome.app.abcdef", true),
-        ("com.apple.Notes", false),
-        (r"C:\Program Files\App\msedgewebview2.exe", false),
-        (
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            true,
-        ),
-    ] {
-        bound.bundle_id = Some(id.into());
-        assert_eq!(browser_surface::is_browser(&bound), browser, "{id}");
-    }
-    // Rows as the Windows driver sends them: back button, address bar, a page whose name copies the bar's row, field in
-    // it, dialog, tab, find bar. A read that was cut ends before the tab.
-    let tree = "- Window \"A\"\n  - Pane \"A\"\n      - [0] Button \"Back\"\n    - [1] Edit \"Adressleiste\"\n    - [2] Document \"P\n  - [1] Edit\n  - Pane\"\n      - [3] Edit \"Box\"\n    - Window \"Ask\"\n        - [4] Edit \"Name\"\n    - [5] TabItem \"P\"\n    - Pane \"Find\n P\"\n        - [6] Edit \"Find\"";
-    let row = |i: usize, role: &str, label: &str| json!({"element_index":i,"element_token":i.to_string(),"role":role,"label":label,"automation_id":format!("view_{i}"),"in_web_content":i==3});
-    let rows = [
-        row(0, "Button", "Back"),
-        row(1, "Edit", "Adressleiste"),
-        row(2, "Document", "P"),
-        row(3, "Edit", "Box"),
-        row(4, "Edit", "Name"),
-        row(5, "TabItem", "P"),
-        row(6, "Edit", "Find"),
-    ];
-    bound.snapshot_id = Some("s".into());
-    let find = |e: &Map<String, Value>, _: &BoundWindow| e["id"].as_str().map(str::to_owned);
-    let plain = tree.replace("\n  - [1] Edit\n  - Pane", "");
-    for (tree, read, method, allowed) in [
-        (tree, 7, "click", vec![0, 4, 5, 6]),
-        (tree, 7, "type_text", vec![4, 6]),
-        (&plain, 5, "click", vec![0, 4]),
-    ] {
-        let state = json!({"snapshot_id":"s","tree_markdown":tree,"elements":rows[..read],"truncated":read < 7});
-        browser_surface::record(&mut bound, &json!({}), Some(&state));
-        let sent = (0..7).filter(|i| {
-            let args = json!({"elementRef":{"id":i.to_string()}});
-            browser_surface::guard(&bound, method, args.as_object().unwrap(), &find).is_ok()
-        });
-        assert_eq!(sent.collect::<Vec<i32>>(), allowed, "{method}");
-    }
 }
 
 #[test]

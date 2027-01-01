@@ -217,22 +217,28 @@ impl CuaDriver {
         deadline: tokio::time::Instant,
     ) -> EnvelopeReply {
         if tool != "get_window_state" {
-            return self
+            let listed = matches!(tool, "list_windows" | "launch_app").then(|| args.clone());
+            let reply = self
                 .call_envelope_inner(tool, args, deadline, CallFor::Agent)
                 .await;
+            if let Some(asked) = listed {
+                self.window_privacy.note_list(tool, &asked, &reply.envelope);
+            }
+            return reply;
         }
-        let windows = windows_of_call(&args);
+        self.window_privacy.read_starts(&args);
+        let asked = args.clone();
         let reply = if args.get(tree_diff::PARAM).is_none() {
             self.read_window(args, deadline).await
         } else {
             self.read_window_difference(args, deadline).await
         };
-        // The window can have gone to another app while the driver read it.
-        if windows_stay_bound(&windows) {
-            reply
-        } else {
-            frame_window_changed()
+        // The window can have gone to another app while the driver read it. Nothing of that read is kept.
+        if !windows_stay_bound(&windows_of_call(&asked)) {
+            return frame_window_changed();
         }
+        self.window_privacy.note_read(&asked, &reply.envelope);
+        reply
     }
 
     /// One input of the person who controls the app in live view, after the control gates.

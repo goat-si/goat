@@ -53,8 +53,8 @@ Launching a package id without its `!App` part opened File Explorer.
 
 ## Evidence
 
-- `cargo test -p goat2-host-cua` on Windows with a private temporary folder: 670 passed, 3 failed, 6 ignored. The same 3
-  fail on base `aee688e6c9`: two in `open_file` and `a_disk_image_path_is_refused_before_launch`.
+- `cargo test -p goat2-host-cua` on Windows with a private temporary folder, after merging Batch #25: 668 passed, 3 failed,
+  6 ignored. The same 3 fail on base `aee688e6c9`: two in `open_file` and `a_disk_image_path_is_refused_before_launch`.
 - `cargo clippy -p goat2-host-cua --all-targets -- -D warnings`, `cargo fmt --check`, `cargo check -p goat2-host --tests`,
   `check-discipline` and `check-ratchets` pass.
 - Before the privacy split, the existing notification, window stack and recording tests failed on Windows. They pass now.
@@ -84,6 +84,10 @@ Independent review:
   the fix.
 - Round 4 failed `4206d8e6dd`: the check ran before a wait of up to 2 seconds for a window that does not respond. It runs
   after that wait now. Input reports also name only the window they are about.
+
+- Round 5 passed `3836aed4b4`. Batch #25 (#8270) then changed the same driver call path. A read of a window that went to
+  another app is refused before the private-window record of #8270 notes it. The pull request holds the review and live
+  result of the merged head.
 
 ## Known limits
 

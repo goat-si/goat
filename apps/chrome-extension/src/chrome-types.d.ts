@@ -24,6 +24,8 @@ interface ChromeDebuggerTargetInfo {
   readonly url: string;
 }
 
+type ChromeDebuggerListener = (source: ChromeDebuggee, method: string, params?: Record<string, unknown>) => void;
+
 interface ChromeDebuggerNamespace {
   attach(target: ChromeDebuggee, requiredVersion: string): Promise<void>;
   detach(target: ChromeDebuggee): Promise<void>;
@@ -34,20 +36,8 @@ interface ChromeDebuggerNamespace {
   ): Promise<Record<string, unknown> | undefined>;
   getTargets(): Promise<ChromeDebuggerTargetInfo[]>;
   readonly onEvent: {
-    addListener(
-      callback: (
-        source: ChromeDebuggee,
-        method: string,
-        params?: Record<string, unknown>,
-      ) => void,
-    ): void;
-    removeListener(
-      callback: (
-        source: ChromeDebuggee,
-        method: string,
-        params?: Record<string, unknown>,
-      ) => void,
-    ): void;
+    addListener(callback: ChromeDebuggerListener): void;
+    removeListener(callback: ChromeDebuggerListener): void;
   };
   readonly onDetach: {
     addListener(callback: (source: ChromeDebuggee, reason: ChromeDebuggerDetachReason) => void): void;
@@ -106,6 +96,7 @@ declare namespace chrome {
       readonly incognito: boolean;
       readonly discarded?: boolean;
       readonly lastAccessed?: number;
+      readonly openerTabId?: number;
       readonly status?: string;
       readonly groupId?: number;
     }
@@ -121,6 +112,7 @@ declare namespace chrome {
 
     interface QueryInfo {
       readonly active?: boolean;
+      readonly lastFocusedWindow?: boolean;
       readonly windowId?: number;
       readonly groupId?: number;
     }
@@ -296,6 +288,11 @@ declare namespace chrome {
   }
 }
 
+interface ChromeEvent<T> {
+  addListener(callback: (event: T) => void): void;
+  removeListener(callback: (event: T) => void): void;
+}
+
 interface ChromeGlobalApi {
   readonly debugger?: ChromeDebuggerNamespace;
   readonly runtime: {
@@ -338,26 +335,17 @@ interface ChromeGlobalApi {
     readonly TAB_ID_NONE: -1;
     get(tabId: number): Promise<chrome.tabs.Tab>;
     query(queryInfo: chrome.tabs.QueryInfo): Promise<chrome.tabs.Tab[]>;
+    update(tabId: number, changes: { active: boolean }): Promise<chrome.tabs.Tab>;
+    readonly onCreated: ChromeEvent<chrome.tabs.Tab>;
+    readonly onActivated: ChromeEvent<{ tabId: number }>;
     create(createProperties: chrome.tabs.CreateProperties): Promise<chrome.tabs.Tab>;
     remove(tabIds: number | number[]): Promise<void>;
     discard(tabId: number): Promise<chrome.tabs.Tab | undefined>;
     group?(options: chrome.tabs.GroupOptions): Promise<number>;
     ungroup?(tabIds: number | number[]): Promise<void>;
     readonly onUpdated: {
-      addListener(
-        callback: (
-          tabId: number,
-          changeInfo: chrome.tabs.TabChangeInfo,
-          tab: chrome.tabs.Tab,
-        ) => void,
-      ): void;
-      removeListener(
-        callback: (
-          tabId: number,
-          changeInfo: chrome.tabs.TabChangeInfo,
-          tab: chrome.tabs.Tab,
-        ) => void,
-      ): void;
+      addListener(callback: (tabId: number, changeInfo: chrome.tabs.TabChangeInfo, tab: chrome.tabs.Tab) => void): void;
+      removeListener(callback: (tabId: number, changeInfo: chrome.tabs.TabChangeInfo, tab: chrome.tabs.Tab) => void): void;
     };
     readonly onRemoved: {
       addListener(
@@ -385,6 +373,8 @@ interface ChromeGlobalApi {
   };
   readonly windows: {
     get(windowId: number): Promise<chrome.windows.Window>;
+    getLastFocused(): Promise<chrome.windows.Window>;
+    readonly onFocusChanged: ChromeEvent<number>;
     create?(createData: chrome.windows.CreateData): Promise<chrome.windows.Window>;
     update?(windowId: number, updateInfo: chrome.windows.UpdateInfo): Promise<chrome.windows.Window>;
     readonly onRemoved?: {

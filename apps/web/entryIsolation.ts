@@ -134,4 +134,12 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]src[\\/]office[\\/]/,
   /[\\/]src[\\/]office-pack[\\/]/,
   /[\\/]node_modules[\\/]@betteroffice[\\/]/,
+  // Background coordinators, machine-check card, and desktop update/restart UI stay out of the entry closure.
+  /[\\/]src[\\/]state[\\/]device\.ts$/,
+  /[\\/]src[\\/]preview-sessions[\\/](useComputerUseSessions\.ts|ComputerUseEmergencyStopCoordinatorImpl\.tsx|RemoteViewerIndicatorImpl\.tsx)$/,
+  /[\\/]src[\\/]device[\\/]DeviceSystemCoordinatorImpl\.tsx$/,
+  /[\\/]src[\\/]secrets[\\/]MachineCheckCard\.tsx$/,
+  /[\\/]src[\\/]onboarding[\\/]onboardingStyles\.ts$/,
+  /[\\/]src[\\/]desktop[\\/](desktopUpdates\.ts|OlderHostBannerImpl\.tsx)$/,
+  /[\\/]src[\\/]updates[\\/](ProviderUpdatesTriggerImpl\.tsx|RestartCoordinatorsImpl\.tsx|UpdateReadyBanner\.tsx|updateEverything\.logic\.ts)$/,
 ];

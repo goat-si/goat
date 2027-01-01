@@ -131,11 +131,13 @@ const toastScrollClass = {
   expanded:
     "data-expanded:h-[calc(var(--toast-room)+var(--toast-bleed))] data-expanded:overflow-x-hidden data-expanded:overflow-y-auto data-expanded:overscroll-contain",
 } as const;
-const toastCornerDismissClass = "absolute z-20 -top-1.5 -right-1.5";
-const toastCornerOrbClass = cn(
-  "inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border/60 bg-popover text-muted-foreground shadow-sm outline-none",
-  "transition-[color,background-color] hover:bg-popover hover:text-foreground",
-  "focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
+const toastCloseClass = cn(
+  "absolute top-2 right-2 z-20 inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground outline-none",
+  "hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+);
+const toastContentClass = (stacked: boolean) => cn(
+  "pointer-events-auto flex min-h-0 gap-2 overflow-y-visible py-2.5 pl-3.5 text-sm [overflow-x:clip]",
+  stacked ? "flex-col pr-3.5" : "flex-wrap items-center justify-between pr-9",
 );
 
 function handleToastDismissClick(
@@ -314,7 +316,6 @@ interface ToastBodyDescriptor {
   readonly secondaryActionVariant: NonNullable<ThreadToastData["secondaryActionVariant"]>;
   readonly copyErrorText: string | null;
   readonly hasTrailingControls: boolean;
-  readonly inlineContentEndPad: string;
 }
 
 function deriveToastBodyDescriptor(toast: {
@@ -341,7 +342,6 @@ function deriveToastBodyDescriptor(toast: {
     hasVisibleToastAction(toast.actionProps) ||
     hasAdditionalActions ||
     hasSecondaryAction;
-  const inlineContentEndPad = hasTrailingControls ? "pr-6" : "pr-3.5";
   return {
     Icon,
     stackedActionLayout,
@@ -349,7 +349,6 @@ function deriveToastBodyDescriptor(toast: {
     secondaryActionVariant,
     copyErrorText,
     hasTrailingControls,
-    inlineContentEndPad,
   };
 }
 
@@ -372,6 +371,7 @@ function ToastBodyContent({
   toastDescription,
   toastType,
 }: ToastBodyContentProps) {
+  const actionClass = "h-auto min-h-6 max-w-full wrap-anywhere whitespace-normal sm:h-auto";
   const additionalActions = toastData?.additionalActions ?? [];
   const secondaryActionProps = toastData?.secondaryActionProps;
   const leadingIcon = toastData?.leadingIcon;
@@ -383,15 +383,10 @@ function ToastBodyContent({
       <div
         className={cn(
           "flex min-h-0 min-w-0 flex-col gap-0.5",
-          stackedActionLayout ? "pr-5" : "flex-1",
+          stackedActionLayout ? "pr-6" : "flex-auto",
         )}
       >
-        <div
-          className={cn(
-            "flex min-w-0 gap-2",
-            !stackedActionLayout && !hasTrailingControls && "pr-6",
-          )}
-        >
+        <div className="flex min-w-0 gap-2">
           {leadingIcon ? (
             <div
               className="flex h-lh w-4 shrink-0 items-center justify-center"
@@ -418,15 +413,15 @@ function ToastBodyContent({
       {hasTrailingControls ? (
         <div
           className={cn(
-            "flex items-center gap-1.5",
-            stackedActionLayout ? "w-full justify-end" : "shrink-0",
+            "ml-auto flex max-w-full flex-wrap items-center justify-end gap-1.5",
+            stackedActionLayout && "w-full",
           )}
         >
           {copyErrorText !== null ? <CopyErrorButton text={copyErrorText} /> : null}
           {additionalActions.map(({ id, props: { className, ...props } }) => (
             <Button
               {...props}
-              className={className}
+              className={cn(actionClass, className)}
               key={id}
               size="xs"
               type="button"
@@ -436,7 +431,7 @@ function ToastBodyContent({
           {secondaryActionProps ? (
             <Button
               {...secondaryActionRest}
-              className={secondaryActionClassName}
+              className={cn(actionClass, secondaryActionClassName)}
               size="xs"
               type="button"
               variant={secondaryActionVariant}
@@ -444,7 +439,7 @@ function ToastBodyContent({
           ) : null}
           {hasVisibleToastAction(actionProps) ? (
             <Toast.Action
-              className={cn(buttonVariants({ size: "xs", variant: actionVariant }), "shrink-0")}
+              className={cn(buttonVariants({ size: "xs", variant: actionVariant }), actionClass)}
               data-slot="toast-action"
             >
               {actionProps?.children}
@@ -605,9 +600,9 @@ function Toasts({ activeThreadRef, watchPlacement }: ThreadScopedToastProps & Pl
     <Toast.Portal data-slot="toast-portal">
       <Toast.Viewport
         className={cn(
-          // --toast-bleed keeps the corner button and the shadow inside the box when it scrolls.
-          "fixed z-toast [--toast-bleed:--spacing(2)]",
-          "top-[calc(var(--toast-top)-var(--toast-bleed))] left-[calc(var(--toast-left)-var(--toast-bleed))] w-[calc(var(--toast-width)+var(--toast-bleed)*2)]",
+          // Overlap in one intrinsic-width track so a wider card cannot peek out sideways.
+          "fixed z-toast grid w-max grid-cols-1 p-(--toast-bleed) [--toast-bleed:--spacing(2)]",
+          "top-[calc(var(--toast-top)-var(--toast-bleed))] left-[calc(var(--toast-left)-var(--toast-bleed))] max-w-[calc(var(--toast-width)+var(--toast-bleed)*2)]",
           overflow === "always" && toastScrollClass.always,
           overflow === "expanded" && toastScrollClass.expanded,
         )}
@@ -629,12 +624,12 @@ function Toasts({ activeThreadRef, watchPlacement }: ThreadScopedToastProps & Pl
             visibleToastLayout.items.length,
           );
           const bodyDescriptor = deriveToastBodyDescriptor(toast);
-          const { stackedActionLayout, inlineContentEndPad } = bodyDescriptor;
+          const { stackedActionLayout } = bodyDescriptor;
 
           return (
             <Toast.Root
               className={cn(
-                "dropdown-glass absolute top-(--toast-bleed) left-(--toast-bleed) z-[calc(9999-var(--toast-index))] w-(--toast-width) origin-top overflow-visible select-none rounded-xl text-popover-foreground shadow-(--shadow-popover) [transition:transform_.18s_cubic-bezier(.22,1,.36,1),opacity_.18s] motion-reduce:transition-none",
+                "dropdown-glass relative [grid-area:1/1] z-[calc(9999-var(--toast-index))] min-w-0 self-start data-expanded:w-fit data-expanded:max-w-full origin-top overflow-visible select-none rounded-xl text-popover-foreground shadow-(--shadow-popover) [transition:transform_.18s_cubic-bezier(.22,1,.36,1),opacity_.18s] motion-reduce:transition-none",
                 "after:absolute after:top-full after:left-0 after:h-[calc(var(--toast-gap)+1px)] after:w-full",
                 visibleIndex > 0
                   ? "not-data-expanded:[--toast-calc-height:var(--toast-frontmost-height)] data-expanded:[--toast-calc-height:max(var(--toast-frontmost-height,var(--toast-height)),var(--toast-height))]"
@@ -669,27 +664,21 @@ function Toasts({ activeThreadRef, watchPlacement }: ThreadScopedToastProps & Pl
                 dismissAfterVisibleMs={toast.data?.dismissAfterVisibleMs}
                 toastId={toast.id}
               />
-              <div className={toastCornerDismissClass}>
-                <button
-                  aria-label={t("app.toast.dismiss")}
-                  className={toastCornerOrbClass}
-                  data-slot="toast-close"
-                  onClick={() =>
-                    handleToastDismissClick(toastManager, toast.id, toast.data?.onClose)
-                  }
-                  type="button"
-                >
-                  <XIcon className="size-3" strokeWidth={2.25} />
-                </button>
-              </div>
+              <button
+                aria-label={t("app.toast.dismiss")}
+                className={toastCloseClass}
+                data-slot="toast-close"
+                onClick={() =>
+                  handleToastDismissClick(toastManager, toast.id, toast.data?.onClose)
+                }
+                type="button"
+              >
+                <XIcon className="size-3" strokeWidth={2.25} />
+              </button>
               <Toast.Content
                 className={cn(
-                  // overflow-x:clip preserves visible vertical overflow; hidden would force overflow-y:auto
-                  // and clip detail panels.
-                  "pointer-events-auto min-h-0 overflow-y-visible pl-3.5 text-sm transition-opacity duration-150 ease-out motion-reduce:transition-none [overflow-x:clip] data-expanded:opacity-100",
-                  stackedActionLayout
-                    ? "flex flex-col gap-2 py-2.5 pr-3.5"
-                    : cn("py-3", "flex items-center justify-between gap-1.5", inlineContentEndPad),
+                  toastContentClass(stackedActionLayout),
+                  "transition-opacity duration-150 ease-out motion-reduce:transition-none data-expanded:opacity-100",
                   hideCollapsedContent &&
                     "not-data-expanded:pointer-events-none not-data-expanded:opacity-0",
                 )}
@@ -741,7 +730,7 @@ function AnchoredToasts({ activeThreadRef }: ThreadScopedToastProps) {
             const tooltipStyle = toast.data?.tooltipStyle ?? false;
             const positionerProps = toast.positionerProps;
             const bodyDescriptor = deriveToastBodyDescriptor(toast);
-            const { stackedActionLayout, inlineContentEndPad } = bodyDescriptor;
+            const { stackedActionLayout } = bodyDescriptor;
 
             if (!positionerProps?.anchor) {
               return null;
@@ -769,35 +758,22 @@ function AnchoredToasts({ activeThreadRef }: ThreadScopedToastProps) {
                     </Toast.Content>
                   ) : (
                     <>
-                      <div className={toastCornerDismissClass}>
-                        <button
-                          aria-label={t("app.toast.dismiss")}
-                          className={toastCornerOrbClass}
-                          data-slot="toast-close"
-                          onClick={() =>
-                            handleToastDismissClick(
-                              anchoredToastManager,
-                              toast.id,
-                              toast.data?.onClose,
-                            )
-                          }
-                          type="button"
-                        >
-                          <XIcon className="size-3" strokeWidth={2.25} />
-                        </button>
-                      </div>
-                      <Toast.Content
-                        className={cn(
-                          "pointer-events-auto min-h-0 overflow-y-visible pl-3.5 text-sm [overflow-x:clip]",
-                          stackedActionLayout
-                            ? "flex flex-col gap-2 py-2.5 pr-3.5"
-                            : cn(
-                                "py-3",
-                                "flex items-center justify-between gap-1.5",
-                                inlineContentEndPad,
-                              ),
-                        )}
+                      <button
+                        aria-label={t("app.toast.dismiss")}
+                        className={toastCloseClass}
+                        data-slot="toast-close"
+                        onClick={() =>
+                          handleToastDismissClick(
+                            anchoredToastManager,
+                            toast.id,
+                            toast.data?.onClose,
+                          )
+                        }
+                        type="button"
                       >
+                        <XIcon className="size-3" strokeWidth={2.25} />
+                      </button>
+                      <Toast.Content className={toastContentClass(stackedActionLayout)}>
                         <ToastBodyContent
                           {...bodyDescriptor}
                           actionProps={toast.actionProps}

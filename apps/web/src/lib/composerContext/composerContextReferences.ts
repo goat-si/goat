@@ -214,7 +214,9 @@ function formatElementDetails(element: ElementContextDetails): string[] {
 
 /** A chip grants no tools. Tell the agent what to do if the usual turn checks leave the capability unavailable. */
 const WEB_PAGE_ROUTING =
-  "Web pages, even in a browser the user names such as Chrome, go through GOAT's browser: screen.tab() or screen.openTab() in goat_screen_run, or the GOAT preview tools. screen.app() is for native apps and a browser's own dialogs, never for page content.";
+  "Web pages, even in a browser the user names such as Chrome, go first through GOAT's browser: screen.tab() or screen.openTab() in goat_screen_run, or the GOAT preview tools.";
+const BROWSER_WINDOW_ROUTING =
+  "If no tab can reach the page, or the user wants their own browser window used, operate that window with screen.app(). It needs no browser extension.";
 
 function turnCapabilityProviderNote(capability: TurnCapability): string {
   switch (capability) {
@@ -222,7 +224,7 @@ function turnCapabilityProviderNote(capability: TurnCapability): string {
       return [
         "capability: computer-use",
         "The user asked you to use computer use for this turn: see and operate apps on this computer with the computer use tools, following the computer use guidance in your instructions.",
-        WEB_PAGE_ROUTING,
+        `${WEB_PAGE_ROUTING} ${BROWSER_WINDOW_ROUTING}`,
         `If those tools are not in your tool list, do not work around it with scripts or other input tools. Tell the user computer use is unavailable for this turn and that they can set it up in Settings > Computer, or ask for admission with ${goatCallText("computer_use.request")} when this thread runs unattended.`,
       ].join("\n");
     case "browser":

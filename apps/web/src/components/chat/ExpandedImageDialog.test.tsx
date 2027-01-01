@@ -7,6 +7,7 @@ import { dismissContextMenu, isContextMenuOpen, showContextMenuFallback } from "
 import { appAtomRegistry } from "../../rpc/atomRegistry.ts";
 import { activeTimelineThreadAtom, installTimelineThreadScope } from "../../timeline/hostItems.ts";
 import { TimelineThreadContext, TimelineWorkspaceContext } from "../../timeline/threadContext.ts";
+import { toastManager } from "../ui/toast.tsx";
 import { ChatMarkdownDirectMedia } from "./ChatMarkdownMedia.tsx";
 import { ExpandedImageDialog } from "./ExpandedImageDialog.tsx";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview.tsx";
@@ -132,6 +133,7 @@ describe("ExpandedImageDialog (S1 lightbox, zoom, gallery, actions)", () => {
   });
 
   it("exposes Copy image, Save, and Share buttons and invokes clipboard/share APIs", async () => {
+    const add = vi.spyOn(toastManager, "add");
     const writeMock = vi.fn().mockResolvedValue(undefined);
     const shareMock = vi.fn().mockResolvedValue(undefined);
     class FakeClipboardItem {
@@ -176,12 +178,28 @@ describe("ExpandedImageDialog (S1 lightbox, zoom, gallery, actions)", () => {
       await Promise.resolve();
     });
     expect(writeMock).toHaveBeenCalledTimes(1);
+    const status = () => document.querySelector('[data-expanded-image-dialog] [role="status"]')?.textContent;
+    expect(status()).toBe("Image copied");
+    await act(async () => copyBtn!.click());
+    expect(status()?.trim()).toBe("Image copied");
+    expect(add).not.toHaveBeenCalled();
+    writeMock.mockRejectedValueOnce(new Error("Denied"));
+    await act(async () => copyBtn!.click());
+    expect(status()).toBe("");
+    expect(add).toHaveBeenCalledWith({ type: "error", title: "Could not copy image", description: "Denied" });
 
     await act(async () => {
       shareBtn!.click();
       await Promise.resolve();
     });
     expect(shareMock).toHaveBeenCalledTimes(1);
+
+    const pending = Promise.withResolvers<void>();
+    writeMock.mockReturnValueOnce(pending.promise);
+    act(() => copyBtn!.click());
+    cleanup?.();
+    await act(async () => pending.resolve());
+    expect(add).toHaveBeenLastCalledWith({ type: "success", title: "Image copied" });
   });
 
   it("collects all markdown images in a message gallery when expanding one image", () => {
