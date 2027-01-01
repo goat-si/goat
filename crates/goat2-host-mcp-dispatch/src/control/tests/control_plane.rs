@@ -725,3 +725,192 @@ async fn mcp_servers_readback_never_leaks_unrecognized_flags_or_query_params() {
     }
     host.shutdown().await;
 }
+
+/// MCP `SecretReference` (`op://...`) entries in `env` and `headers` must never leak into
+/// `control.plan` previews, `control.run` answers or persisted `control-runs.json` receipts, or
+/// `environment.settings_read` / `control.find` readbacks, while structural metadata (`kind`,
+/// `provider`, `source`, `referenceProvider`) stays intact.
+#[tokio::test]
+async fn mcp_secret_references_never_leak_in_plans_receipts_or_readback() {
+    use super::control_approval::frame;
+
+    let (host, _codex, dir, caller) = person_run(RuntimeMode::FullAccess).await;
+
+    let stdio_server = json!({
+        "transport": "stdio",
+        "command": "stripe-mcp",
+        "env": {
+            "OP_SECRET": {
+                "kind": "reference",
+                "reference": {
+                    "provider": "1password",
+                    "reference": "op://Private/Stripe/api_key"
+                }
+            }
+        }
+    });
+    let http_server = json!({
+        "transport": "http",
+        "url": "https://mcp.example.com",
+        "headers": {
+            "X-Auth": {
+                "kind": "reference",
+                "reference": {
+                    "provider": "1password",
+                    "reference": "op://Corp/MCP/bearer"
+                }
+            }
+        }
+    });
+
+    let update_step = set(
+        "mcp-set",
+        "mcpServers",
+        json!({"stripe": stdio_server.clone(), "corp": http_server.clone()}),
+    );
+    let update_plan = ok_val(
+        call(
+            &host,
+            &caller,
+            "control.plan",
+            json!({"plan": plan(std::slice::from_ref(&update_step))}),
+        )
+        .await,
+    );
+    let update_run = ok_val(run(&host, &caller, run_args(&[update_step], "mcp-ref-set")).await);
+    assert_eq!(update_run["state"], "applied", "{update_run}");
+
+    let upsert_stdio = frame(
+        "upsert-stdio",
+        json!({"type": "upsert_mcp_server", "name": "stripe-upsert", "server": stdio_server}),
+    );
+    let upsert_http = frame(
+        "upsert-http",
+        json!({"type": "upsert_mcp_server", "name": "corp-upsert", "server": http_server}),
+    );
+    let upsert_plan_stdio = ok_val(
+        call(
+            &host,
+            &caller,
+            "control.plan",
+            json!({"plan": plan(std::slice::from_ref(&upsert_stdio))}),
+        )
+        .await,
+    );
+    let upsert_plan_http = ok_val(
+        call(
+            &host,
+            &caller,
+            "control.plan",
+            json!({"plan": plan(std::slice::from_ref(&upsert_http))}),
+        )
+        .await,
+    );
+    let upsert_run_stdio =
+        ok_val(run(&host, &caller, run_args(&[upsert_stdio], "mcp-ref-stdio")).await);
+    assert_eq!(upsert_run_stdio["state"], "applied", "{upsert_run_stdio}");
+    let upsert_run_http =
+        ok_val(run(&host, &caller, run_args(&[upsert_http], "mcp-ref-http")).await);
+    assert_eq!(upsert_run_http["state"], "applied", "{upsert_run_http}");
+
+    // Seed a corrupted referenceProvider directly in HostSettings to verify fail-closed readback.
+    host.settings_store()
+        .update(|s| {
+            s.mcp_servers.insert(
+                "corrupt-slot".into(),
+                goat2_contracts::McpServerConfig::Http {
+                    enabled: true,
+                    url: "https://mcp.example.com".into(),
+                    headers: std::collections::BTreeMap::from([(
+                        "X-Auth".into(),
+                        goat2_contracts::McpSecretSlot {
+                            has_value: true,
+                            source: goat2_contracts::McpSecretSource::Reference,
+                            reference_provider: Some("op://Corp/Corrupt/bearer".into()),
+                        },
+                    )]),
+                },
+            );
+        })
+        .unwrap();
+
+    let read_args = serde_json::from_value(json!({"keys": ["mcpServers"]})).unwrap();
+    let read_out = ok_val(super::super::settings::read(&host, &caller, read_args).await);
+    let find_out = ok_val(
+        call(
+            &host,
+            &caller,
+            "control.find",
+            json!({"ids": ["mcpServers"]}),
+        )
+        .await,
+    );
+    let saved_receipts = std::fs::read_to_string(dir.path().join("control-runs.json")).unwrap();
+
+    let leaked = [
+        "op://Private/Stripe/api_key",
+        "Private/Stripe",
+        "op://Corp/MCP/bearer",
+        "Corp/MCP",
+        "op://Corp/Corrupt/bearer",
+        "Corp/Corrupt",
+    ];
+    for (label, text) in [
+        ("update_setting control.plan", update_plan.to_string()),
+        ("update_setting control.run", update_run.to_string()),
+        (
+            "upsert_mcp_server stdio control.plan",
+            upsert_plan_stdio.to_string(),
+        ),
+        (
+            "upsert_mcp_server http control.plan",
+            upsert_plan_http.to_string(),
+        ),
+        (
+            "upsert_mcp_server stdio control.run",
+            upsert_run_stdio.to_string(),
+        ),
+        (
+            "upsert_mcp_server http control.run",
+            upsert_run_http.to_string(),
+        ),
+        ("control-runs.json receipts", saved_receipts),
+        ("environment.settings_read", read_out.to_string()),
+        ("control.find", find_out.to_string()),
+    ] {
+        for secret in leaked {
+            assert!(
+                !text.contains(secret),
+                "secret reference '{secret}' leaked via {label}: {text}"
+            );
+        }
+    }
+
+    for (label, plan_payload) in [
+        ("update_setting control.plan", &update_plan),
+        ("upsert_mcp_server stdio control.plan", &upsert_plan_stdio),
+        ("upsert_mcp_server http control.plan", &upsert_plan_http),
+    ] {
+        let text = plan_payload.to_string();
+        assert!(
+            text.contains("[hidden:")
+                && text.contains("\"kind\":\"reference\"")
+                && text.contains("\"provider\":\"1password\""),
+            "expected masked reference and preserved metadata in {label}: {text}"
+        );
+    }
+
+    for (label, payload) in [
+        ("environment.settings_read", &read_out),
+        ("control.find", &find_out),
+    ] {
+        let text = payload.to_string();
+        assert!(
+            text.contains("\"source\":\"reference\"")
+                && text.contains("\"referenceProvider\":\"1password\"")
+                && text.contains("[hidden:"),
+            "expected clean persisted McpSecretSlot metadata and masked corrupt slot in {label}: {text}"
+        );
+    }
+    host.shutdown().await;
+}

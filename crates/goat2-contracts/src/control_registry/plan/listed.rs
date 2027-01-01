@@ -189,7 +189,9 @@ pub(super) fn may_hold_secret(plan: &Value) -> bool {
             fields.len() != 3
         }
         Value::Object(fields) => (fields.iter()).any(|(field, value)| {
-            holds_secret(field) || !matches!(value, Value::String(_)) && may_hold_secret(value)
+            holds_secret(field)
+                || value.as_str().is_some_and(|text| text.contains("op://"))
+                || !matches!(value, Value::String(_)) && may_hold_secret(value)
         }),
         Value::Array(items) => items.iter().any(may_hold_secret),
         Value::String(_) => true,
@@ -215,7 +217,8 @@ pub fn masked(mut value: Value) -> Value {
 
 /// Fail-closed masking for `HostSettings.mcp_servers` maps (both persisted `McpServerConfig` and
 /// write-only `McpServerInput`): masks every stdio argument, every HTTP URL userinfo and non-root
-/// path/query/fragment (or the whole URL when malformed), and every secret value in `env`/`headers`.
+/// path/query/fragment (or the whole URL when malformed), and every secret value or reference in
+/// `env`/`headers`.
 pub fn mask_mcp_servers(mut value: Value) -> Value {
     match &mut value {
         Value::Object(servers) => {
@@ -223,7 +226,7 @@ pub fn mask_mcp_servers(mut value: Value) -> Value {
                 mask_mcp_server_in_place(server);
             }
         }
-        other => hide(other, true),
+        other => mask_all_strings(other),
     }
     value
 }
@@ -236,7 +239,7 @@ pub fn mask_mcp_server(mut server: Value) -> Value {
 
 fn mask_mcp_server_in_place(server: &mut Value) {
     let Some(fields) = server.as_object_mut() else {
-        hide(server, true);
+        mask_all_strings(server);
         return;
     };
     for (field, value) in fields.iter_mut() {
@@ -245,18 +248,22 @@ fn mask_mcp_server_in_place(server: &mut Value) {
                 Value::Array(items) => {
                     for item in items {
                         match item {
-                            Value::String(text) => *text = mask_mcp_arg(text),
-                            other => hide(other, true),
+                            Value::String(text) => *text = mark_if_needed(text),
+                            other => mask_all_strings(other),
                         }
                     }
                 }
-                other => hide(other, true),
+                other => mask_all_strings(other),
             },
             "url" => match value {
                 Value::String(text) => *text = mask_mcp_url(text),
-                other => hide(other, true),
+                other => mask_all_strings(other),
             },
-            "secretRef" => {}
+            "env" | "headers" => mask_mcp_secret_map(value),
+            "secretRef" => match value {
+                Value::String(_) => {}
+                other => mask_all_strings(other),
+            },
             _ => hide(value, holds_secret(field)),
         }
     }
@@ -268,11 +275,101 @@ fn is_single_mark(text: &str) -> bool {
         .is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-fn mask_mcp_arg(arg: &str) -> String {
-    if is_single_mark(arg) {
-        return arg.to_owned();
+fn mark_if_needed(text: &str) -> String {
+    if is_single_mark(text) {
+        return text.to_owned();
     }
-    mark(arg)
+    mark(text)
+}
+
+fn mask_all_strings(value: &mut Value) {
+    match value {
+        Value::String(text) => *text = mark_if_needed(text),
+        Value::Array(items) => {
+            for item in items {
+                mask_all_strings(item);
+            }
+        }
+        Value::Object(fields) => {
+            for value in fields.values_mut() {
+                mask_all_strings(value);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_provider_slug(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 64
+        && text
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn mask_mcp_secret_map(value: &mut Value) {
+    let Some(entries) = value.as_object_mut() else {
+        mask_all_strings(value);
+        return;
+    };
+    for entry in entries.values_mut() {
+        mask_mcp_secret_entry(entry);
+    }
+}
+
+fn mask_mcp_secret_entry(entry: &mut Value) {
+    let Some(fields) = entry.as_object_mut() else {
+        mask_all_strings(entry);
+        return;
+    };
+    for (field, value) in fields.iter_mut() {
+        match field.as_str() {
+            "kind" => match value {
+                Value::String(text)
+                    if matches!(text.as_str(), "keep" | "value" | "reference" | "secret_ref") => {}
+                other => mask_all_strings(other),
+            },
+            "source" => match value {
+                Value::String(text)
+                    if matches!(text.as_str(), "stored" | "reference" | "secret_ref") => {}
+                other => mask_all_strings(other),
+            },
+            "secretRef" => match value {
+                Value::String(_) => {}
+                other => mask_all_strings(other),
+            },
+            "provider" | "referenceProvider" => match value {
+                Value::String(text) if is_provider_slug(text) => {}
+                other => mask_all_strings(other),
+            },
+            "hasValue" | "present" => match value {
+                Value::Bool(_) => {}
+                other => mask_all_strings(other),
+            },
+            "reference" => mask_secret_reference(value),
+            _ => mask_all_strings(value),
+        }
+    }
+}
+
+fn mask_secret_reference(value: &mut Value) {
+    let Some(fields) = value.as_object_mut() else {
+        mask_all_strings(value);
+        return;
+    };
+    for (field, inner) in fields.iter_mut() {
+        match field.as_str() {
+            "provider" => match inner {
+                Value::String(text) if is_provider_slug(text) => {}
+                other => mask_all_strings(other),
+            },
+            _ => mask_all_strings(inner),
+        }
+    }
 }
 
 fn is_valid_scheme(scheme: &str) -> bool {
@@ -351,11 +448,7 @@ fn mask_mcp_url(url: &str) -> String {
     let mut out = format!("{scheme}://");
     if let Some(userinfo) = userinfo {
         if !userinfo.is_empty() {
-            if is_single_mark(userinfo) {
-                out.push_str(userinfo);
-            } else {
-                out.push_str(&mark(userinfo));
-            }
+            out.push_str(&mark_if_needed(userinfo));
         }
         out.push('@');
     }
@@ -371,8 +464,8 @@ fn mask_mcp_url(url: &str) -> String {
 
 fn hide(value: &mut Value, secret: bool) {
     match value {
+        Value::String(text) if secret => *text = mark_if_needed(text),
         Value::String(text) if text.contains(MASK) => {}
-        Value::String(text) if secret => *text = mark(text),
         Value::String(text) => *text = hide_inside(text),
         Value::Array(items) => {
             let mut after_flag = false;
@@ -465,7 +558,7 @@ fn names_secret(name: &str) -> bool {
 
 fn holds_secret(field: &str) -> bool {
     let field = field.to_lowercase();
-    matches!(&*field, "value" | "email") || has_secret_part(&field)
+    matches!(&*field, "value" | "email" | "reference") || has_secret_part(&field)
 }
 
 fn has_secret_part(name: &str) -> bool {

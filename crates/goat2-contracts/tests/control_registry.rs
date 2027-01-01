@@ -633,3 +633,305 @@ fn mcp_server_masking_is_fail_closed_for_args_and_urls() {
     .plan_hash();
     assert_ne!(h1, h2);
 }
+
+#[test]
+fn mcp_server_masking_hides_secret_references_and_env_headers() {
+    let act = |frame: Value| json!([{"id": "a", "action": {"type": "invoke_control_frame", "frame": frame}}]);
+    let with = |server: Value| json!([set("a", "mcpServers", json!({"a": server}))]);
+
+    let is_mark = |value: &Value| {
+        value.as_str().is_some_and(|s| {
+            s.strip_prefix("[hidden:")
+                .and_then(|rest| rest.strip_suffix(']'))
+                .is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        })
+    };
+
+    let stdio = json!({
+        "transport": "stdio",
+        "command": "stripe-mcp",
+        "env": {
+            "OP_SECRET": {
+                "kind": "reference",
+                "reference": {
+                    "provider": "1password",
+                    "reference": "op://Private/Stripe/api_key"
+                }
+            },
+            "RAW_SECRET": {
+                "kind": "value",
+                "value": "raw-stripe-secret"
+            },
+            "VAULT_REF": {
+                "kind": "secret_ref",
+                "secretRef": "secret:a"
+            },
+            "KEEP_ME": {
+                "kind": "keep"
+            }
+        }
+    });
+    let stdio_ref_only = json!({
+        "transport": "stdio",
+        "command": "stripe-mcp",
+        "env": {
+            "OP_SECRET": {
+                "kind": "reference",
+                "reference": {
+                    "provider": "1password",
+                    "reference": "op://Private/Stripe/api_key"
+                }
+            }
+        }
+    });
+    let http = json!({
+        "transport": "http",
+        "url": "https://mcp.example.com",
+        "headers": {
+            "X-Auth": {
+                "kind": "reference",
+                "reference": {
+                    "provider": "1password",
+                    "reference": "op://Corp/MCP/bearer"
+                }
+            }
+        }
+    });
+
+    for (steps, pointer, leaked_tokens) in [
+        (
+            with(stdio.clone()),
+            "/a/env/OP_SECRET",
+            &[
+                "op://Private/Stripe/api_key",
+                "Private/Stripe",
+                "raw-stripe-secret",
+            ][..],
+        ),
+        (
+            act(json!({"type": "upsert_mcp_server", "name": "a", "server": stdio.clone()})),
+            "/server/env/OP_SECRET",
+            &[
+                "op://Private/Stripe/api_key",
+                "Private/Stripe",
+                "raw-stripe-secret",
+            ][..],
+        ),
+        (
+            with(stdio_ref_only.clone()),
+            "/a/env/OP_SECRET",
+            &["op://Private/Stripe/api_key", "Private/Stripe"][..],
+        ),
+        (
+            act(json!({"type": "upsert_mcp_server", "name": "a", "server": stdio_ref_only})),
+            "/server/env/OP_SECRET",
+            &["op://Private/Stripe/api_key", "Private/Stripe"][..],
+        ),
+        (
+            with(http.clone()),
+            "/a/headers/X-Auth",
+            &["op://Corp/MCP/bearer", "Corp/MCP"][..],
+        ),
+        (
+            act(json!({"type": "upsert_mcp_server", "name": "a", "server": http.clone()})),
+            "/server/headers/X-Auth",
+            &["op://Corp/MCP/bearer", "Corp/MCP"][..],
+        ),
+    ] {
+        let built = plan(steps).unwrap();
+        let action = &built.steps()[0].action;
+        let shown = format!("{} {built:?} {}", json!(built), action.after());
+        for leak in leaked_tokens {
+            assert!(!shown.contains(leak), "leaked '{leak}': {shown}");
+        }
+        let after = action.after();
+        let entry = after.pointer(pointer).expect("masked secret entry");
+        assert_eq!(entry["kind"], json!("reference"), "{entry}");
+        assert_eq!(
+            entry["reference"]["provider"],
+            json!("1password"),
+            "{entry}"
+        );
+        assert!(is_mark(&entry["reference"]["reference"]), "{entry}");
+        if leaked_tokens.contains(&"raw-stripe-secret") {
+            let env = after
+                .pointer(pointer.strip_suffix("/OP_SECRET").unwrap())
+                .expect("env map");
+            assert!(is_mark(&env["RAW_SECRET"]["value"]), "{env}");
+            assert_eq!(
+                env["VAULT_REF"],
+                json!({"kind": "secret_ref", "secretRef": "secret:a"})
+            );
+            assert_eq!(env["KEEP_ME"], json!({"kind": "keep"}));
+        }
+
+        assert!(
+            !action.is_masked() && goat2_contracts::carries_secret(&action.sent().unwrap()),
+            "reference secret must be detected by carries_secret: {shown}"
+        );
+        let read_back: ActionPlan = serde_json::from_value(json!(built)).unwrap();
+        assert!(read_back.steps()[0].action.is_masked(), "{shown}");
+        assert_eq!(read_back.plan_hash(), built.plan_hash());
+    }
+
+    // Crafted values containing a fake [hidden:...] prefix are still re-masked in full.
+    let injected = json!({
+        "transport": "stdio",
+        "command": "stripe-mcp",
+        "env": {
+            "RAW_SECRET": {
+                "kind": "value",
+                "value": "[hidden:0123456789abcdef]INJECTED"
+            },
+            "OP_SECRET": {
+                "kind": "reference",
+                "reference": {
+                    "provider": "1password",
+                    "reference": "[hidden:fedcba9876543210]op://Private/Stripe/api_key"
+                }
+            }
+        }
+    });
+    for steps in [
+        with(injected.clone()),
+        act(json!({"type": "upsert_mcp_server", "name": "a", "server": injected})),
+    ] {
+        let built = plan(steps).unwrap();
+        let shown = format!(
+            "{} {built:?} {}",
+            json!(built),
+            built.steps()[0].action.after()
+        );
+        for leak in [
+            "INJECTED",
+            "0123456789abcdef",
+            "fedcba9876543210",
+            "op://Private/Stripe/api_key",
+        ] {
+            assert!(!shown.contains(leak), "injected leak '{leak}': {shown}");
+        }
+        let read_back: ActionPlan = serde_json::from_value(json!(built)).unwrap();
+        assert_eq!(read_back.plan_hash(), built.plan_hash());
+    }
+
+    // Two distinct op:// references hash differently.
+    let ref_plan = |path: &str| {
+        plan(with(json!({
+            "transport": "http",
+            "url": "https://mcp.example.com",
+            "headers": {
+                "X-Auth": {
+                    "kind": "reference",
+                    "reference": {"provider": "1password", "reference": path}
+                }
+            }
+        })))
+        .unwrap()
+        .plan_hash()
+    };
+    assert_ne!(
+        ref_plan("op://Corp/MCP/bearer-1"),
+        ref_plan("op://Corp/MCP/bearer-2")
+    );
+
+    // Direct mask_mcp_server / mask_mcp_servers handles flat reference strings, persisted slots,
+    // and malformed/extra values fail-closed.
+    let flat = goat2_contracts::mask_mcp_servers(json!({
+        "stdio-flat": {
+            "transport": "stdio",
+            "command": "stripe-mcp",
+            "env": {
+                "OP_SECRET": {"kind": "reference", "reference": "op://Private/Stripe/api_key"},
+                "BARE": "op://Private/Bare/secret",
+                "EXTRA": {"kind": "reference", "reference": "op://Private/A/b", "extra": "op://Private/Extra/c"}
+            }
+        },
+        "http-flat": {
+            "transport": "http",
+            "url": "https://mcp.example.com",
+            "headers": {
+                "X-Auth": {"kind": "reference", "reference": "op://Corp/MCP/bearer"}
+            }
+        },
+        "persisted": {
+            "transport": "stdio",
+            "command": "stripe-mcp",
+            "env": {
+                "OK_SLOT": {"hasValue": true, "source": "reference", "referenceProvider": "1password"},
+                "BAD_SLOT": {"hasValue": true, "source": "reference", "referenceProvider": "op://Private/Corrupt/slug"}
+            }
+        }
+    }));
+    let flat_text = flat.to_string();
+    for leak in [
+        "op://Private/Stripe/api_key",
+        "op://Private/Bare/secret",
+        "op://Private/A/b",
+        "op://Private/Extra/c",
+        "op://Corp/MCP/bearer",
+        "op://Private/Corrupt/slug",
+    ] {
+        assert!(!flat_text.contains(leak), "leaked '{leak}': {flat_text}");
+    }
+    assert_eq!(
+        flat["stdio-flat"]["env"]["OP_SECRET"]["kind"],
+        json!("reference")
+    );
+    assert!(is_mark(
+        &flat["stdio-flat"]["env"]["OP_SECRET"]["reference"]
+    ));
+    assert!(is_mark(&flat["stdio-flat"]["env"]["BARE"]));
+    assert!(is_mark(&flat["stdio-flat"]["env"]["EXTRA"]["extra"]));
+    assert_eq!(
+        flat["http-flat"]["headers"]["X-Auth"]["kind"],
+        json!("reference")
+    );
+    assert!(is_mark(
+        &flat["http-flat"]["headers"]["X-Auth"]["reference"]
+    ));
+    assert_eq!(
+        flat["persisted"]["env"]["OK_SLOT"],
+        json!({"hasValue": true, "source": "reference", "referenceProvider": "1password"})
+    );
+    assert!(is_mark(
+        &flat["persisted"]["env"]["BAD_SLOT"]["referenceProvider"]
+    ));
+
+    // Malformed plans carrying op:// references never quote them in decode errors.
+    for bad in [
+        act(json!({
+            "type": "upsert_mcp_server",
+            "name": "a",
+            "server": {
+                "transport": "stdio",
+                "command": "stripe-mcp",
+                "env": {
+                    "OP_SECRET": {
+                        "kind": "reference",
+                        "reference": {
+                            "provider": "1password",
+                            "reference": "op://Private/Stripe/api_key"
+                        }
+                    }
+                },
+                "unexpected": 1
+            }
+        })),
+        with(json!({
+            "transport": "http",
+            "url": "https://mcp.example.com",
+            "headers": {
+                "X-Auth": {
+                    "kind": "reference",
+                    "reference": "op://Corp/MCP/bearer"
+                }
+            }
+        })),
+    ] {
+        let refused = plan(bad).unwrap_err().to_string();
+        assert!(
+            !refused.contains("op://") && !refused.contains("Stripe") && !refused.contains("Corp"),
+            "decode error quoted secret reference: {refused}"
+        );
+    }
+}
