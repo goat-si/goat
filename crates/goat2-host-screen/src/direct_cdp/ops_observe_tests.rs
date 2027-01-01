@@ -433,8 +433,7 @@ async fn a_page_has_these_rows() {
     let pages = [
         r#"<style>.t{opacity:0}</style>
 <input type=checkbox class=t aria-label="clear check" style="width:0;height:0"><input type=radio class=t aria-label="clear radio"><input type=file class=t aria-label="clear file">
-<input class=t aria-label="clear text">
-<label for=b>Boxless labelled</label><input id=b class=t style="width:0;height:0;border:0;padding:0">
+<input class=t aria-label="clear text"><label for=b>Boxless labelled</label><input id=b class=t style="width:0;height:0;border:0;padding:0">
 <input class=t aria-label="nowhere" style="width:0;height:0;border:0;padding:0"><input class=t aria-label="untouchable" style="pointer-events:none"><input type=checkbox class=t aria-label="not displayed" style="display:none">
 <button class=t>clear button</button><p class=t>clear words</p>"#,
         "checkbox clear check checkbox offscreen|radio clear radio radio|button clear file file|textbox clear text text|generic Boxless labelled|textbox Boxless labelled text offscreen",
@@ -451,8 +450,7 @@ async fn a_page_has_these_rows() {
         "heading Card pointer|paragraph Text pointer|generic in pointer|option One|menuitemcheckbox Mark|img Chart|button Close|generic Tip|button Upload file|checkbox Accept checkbox|generic Two|button In|textbox Msg contenteditable|button Send|button Submit|button Reset|button Go other pointer",
         r#"<button>Save<style>.x{color:red}</style><script>var y = 1</script><template>tpl</template><span style="display:none">gone</span><span style="visibility:hidden">unseen<i style="visibility:visible"> now</i></span><span hidden>attr</span></button>
 <h2>Plan <select><option>Free</option><option>Pro</option></select><span contenteditable>typed</span></h2><label>Amount<select><option>EUR</option></select></label>
-<p id=hint style="display:none">Hidden hint<script>1</script></p><a href=/a aria-labelledby=hint>x</a>
-<div role=dialog aria-labelledby="t1 t2" tabindex=0><b id=t1>Delete</b> <b id=t2>file</b></div>
+<p id=hint style="display:none">Hidden hint<script>1</script></p><a href=/a aria-labelledby=hint>x</a><div role=dialog aria-labelledby="t1 t2" tabindex=0><b id=t1>Delete</b> <b id=t2>file</b></div>
 <button><svg width=9 height=9><title>Close</title></svg></button><label for=p2><span hidden>password</span>Word</label><input id=p2 value=zebra9>"#,
         "button Save now Save|generic now|heading Plan|combobox select Free|textbox contenteditable|generic Amount|combobox Amount select EUR|link Hidden hint x pointer|dialog Delete file|generic Delete|generic file|button Close|generic Word|textbox text sensitive",
         r#"<div style="visibility:hidden" tabindex=0>hidden words<button>hidden button</button><button style="visibility:visible">shown button</button></div>
@@ -467,6 +465,9 @@ async fn a_page_has_these_rows() {
         "button Slotted|generic S|button Deep|generic A|checkbox B checkbox|generic L|checkbox Off checkbox disabled",
         "<details open tabindex=0 aria-label=One><summary>First</summary>shown</details><details tabindex=0 aria-label=Two><summary>Second</summary>not yet</details>",
         "generic One shown expanded|generic First expanded|generic Two not yet collapsed|generic Second collapsed",
+        // What is masked in a row does not come back as its name because the page says it elsewhere too.
+        "<input type=password value=zebrafish><label>zebra<input type=radio hidden></label><p role=option><b>fish</b></p><h2>Menu</h2><p>fish<p>zebra",
+        "textbox password sensitive|radio [REDACTED] radio|option|generic [REDACTED]|heading Menu|paragraph fish|paragraph zebra",
         "<button>Behind</button><dialog id=d><button>Inside</button></dialog><script>d.showModal()</script>",
         "button Behind occluded|dialog|button Inside focused",
         r#"<div contenteditable aria-label=password><span contenteditable=false id=a>sword</span><span>fish</span>
@@ -523,19 +524,6 @@ async fn names_never_give_away_what_rows_hide() {
     assert_absent(&seen, "moreOptions|REDACTED");
     let nameless = |e: &&Value| e["role"] == "button" && e["name"].is_null();
     assert_eq!(elements(&seen).iter().filter(nameless).count(), 31);
-    // Nor does a word come back that is masked here and said elsewhere.
-    let code = "<input type=password value=zebrafish><label>zebra<input type=radio hidden></label><p role=option><b>fish</b></p><h2>Menu</h2><p>fish<p>zebra";
-    let Some(seen) = self::seen(code).await else {
-        return;
-    };
-    let used = |e: &&Value| ["radio", "option"].iter().any(|role| e["role"] == *role);
-    assert!(
-        elements(&seen)
-            .iter()
-            .filter(used)
-            .all(|e| e["name"].is_null()),
-        "{seen}"
-    );
 }
 
 /// Where not everything fits, what can be used in view comes first. The rows keep the order of the page.
