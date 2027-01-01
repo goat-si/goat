@@ -1,15 +1,27 @@
 package si.goat.mobile.features.threads.attach
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import si.goat.mobile.Beta22TestScreen
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.adaptive.palette.CommandPaletteItem
+import si.goat.mobile.features.adaptive.palette.CommandPaletteItemKind
+import si.goat.mobile.features.adaptive.palette.CommandPaletteResult
+import si.goat.mobile.features.adaptive.palette.PaletteRow
 import si.goat.mobile.features.bots.chat.GoatBotAttachmentStrip
 import si.goat.mobile.features.bots.chat.GoatBotDraftAttachment
 import si.goat.mobile.features.threads.AttachmentKind
@@ -106,6 +118,35 @@ class ComposerAttachmentTapTargetsTest {
             screen.tapAt(tile.center.x, tile.center.y)
             assertEquals("The picture opens over the answer", before + 1, dialogs())
             assertEquals(emptyList<String>(), removed)
+        }
+    }
+
+    /** At twice the text size two lines need more than the 50 dp of a palette row and the 72 dp of a file tile. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aFileTileAndAPaletteRowGrowWithTheTextSize() {
+        val file = ComposerAttachment("f1", "report.pdf", AttachmentKind.FILE, "2 MB", uriString = "content://test/report.pdf", mimeType = "application/pdf")
+        val item = CommandPaletteItem("k", CommandPaletteItemKind.ACTION, "Release checks", detail = "goat-mobile-demo", searchTerms = emptyList(), run = {})
+        for (scale in listOf(1f, 2f)) {
+            val removed = mutableListOf<String>()
+            var row = 0
+            shown({
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                    ComposerAttachmentStrip(listOf(file), onRemove = { removed += it }, onOpen = {})
+                    Box(Modifier.onSizeChanged { row = it.height }) { PaletteRow(CommandPaletteResult(item), selected = false, snippet = null, onClick = {}) }
+                }
+            }) { screen ->
+                val tile = screen.tile(file.name)
+                val heights = tile.height / screen.density to row / screen.density
+                if (scale == 1f) {
+                    assertEquals("file tile", 72f, heights.first, 0.5f)
+                    assertEquals("palette row", 50f, heights.second, 0.5f)
+                } else {
+                    assertTrue("both grow: $heights", heights.first > 75f && heights.second > 60f)
+                }
+                screen.tapAt(tile.right - 15 * screen.density, tile.top + 15 * screen.density)
+                assertEquals("the x stays in the corner at $scale", listOf(file.id), removed)
+            }
         }
     }
 }

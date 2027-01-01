@@ -480,3 +480,25 @@ dialogs with a text field.
 - Found on the way, not touched: `Beta15InboxLibraryProvidersP0Test.p0_s5_02` fails when its class runs alone, and passes in the whole suite.
 - NOT RUN: the deployment review sheet and the sheets that only got a second height in the app, the iOS tests that need the Rust library, and an Android
   emulator or device.
+
+## Pressed thread rows and rows that cut off large text
+Stacked on `33bde6a1a7` (#8325).
+
+- **Thread and draft rows, iOS:** a tap showed nothing until the thread opened. The row now lights up. It holds buttons of its own, so it is not a
+  `Button`, which would take them over.
+- Measured in the list on the simulator: a quick tap is reported as pressed and released within about 2 ms, a longer one as pressed after about 150 ms, and a
+  fast scroll also as a short press. The release can come before or after the tap. So the tap itself shows the highlight for 300 ms. A resting finger
+  shows it 60 ms after the list reports the press, so about 210 ms after the touch. A release without a tap takes it away at once.
+- Two versions before this one were wrong, and only a screen recording showed it. The first never showed on a tap. The second also flashed on a scroll.
+- **Command palette rows and file tiles in the composer, Android:** they had a fixed height of 50dp and 72dp, so two lines of large text were cut off.
+  These are minimum heights now. The palette row also has 3dp above and below its text. At the normal text size both keep their height.
+- Checked and fine: most iOS text sizes under 12pt are glyphs, and the live voice buttons on Android have descriptions.
+- Review of `b1fdef9c38` by another model approved it. Fixed from it: a release after the tap took the highlight away early.
+- Review of `5f4cc6b700` approved it. Fixed from it: two sentences in this section. Open from it, P2: the new test checks that the row and the tile grow, and not
+  that both lines fit.
+- Open, P3: the 72dp picture and video tiles in the Android composer can still cut off large text.
+- Observed on the iOS simulator with a paired scratch host, in Light and Dark: taps of 80 and 350 ms light the row up, and scrolls do not. On the version
+  before the last fix, the swipe actions and the menu of a held row also worked.
+- Tests, Android: 4,590 unit (22 skipped) and 558 Compose, no failures. The new test fails without the change. Tests, iOS, on `b1fdef9c38`: of 3,864
+  XCTest tests (13 skipped) the two known ones of #8317 failed.
+- NOT RUN: an automatic test of the press on iOS, VoiceOver, an iPad, the iOS tests that need the Rust library, and an Android emulator or device.
