@@ -382,10 +382,13 @@ Stacked on `8a389ed91c`. These forms asked before they closed with a dialog of t
 - The old dialogs are deleted with their texts. The board plan and the artifact text now show the same words as every other form.
 - **Android notes** use `rememberDiscardGuard` too. Words are saved 1.5 s after the last key, and a link that came sooner lost them. Found in review.
 - Not changed, because they keep the words by themselves: notes on iOS, which save them before the page goes, and the file editor on iOS.
-- Known limit (iOS, from reading the code): the scheduled task opens its destination list as a page of its own. A link that arrives while that list is
-  open does not ask, because the task is off screen and not registered then.
+- **iOS, scheduled task:** the list of conversations opens as a menu, like the two pickers beside it. It was a page of its own, so the task was off
+  screen and not registered while it was open, and a link did not ask. Found in review.
+- Known limit (Android): turning the phone while the question of a note is open closes the question and drops the link. The words stay.
 - Tests, Android: 4,574 unit (22 skipped) and 557 Compose, no failures. `A8NotesRestoreTest` runs in `contactSheetPreviewDebug`, not in those two. It
   passes, and fails at the question when the note is not registered for links.
 - Tests, iOS: 440 Swift Testing tests passed. Of 3,851 XCTest tests (13 skipped) one failed,
   `Build26LiveVoiceWebRTCTests.testThePageTalksWebRTCWithTheSystemWebView`. Its class then passed 3 of 3 runs here and 3 of 3 on `8a389ed91c`.
+  That was before the list of conversations became a menu. After it, the app builds and the tests of tasks, routines and unsaved text pass, 67 XCTest
+  and 39 Swift Testing, except three that need the Rust library.
 - NOT RUN (Android): the tests that need the Rust library, and an emulator or device (this Mac has no NDK for that library).
