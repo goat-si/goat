@@ -83,6 +83,9 @@ Baseline `31e4a6814f`, CLI 2.26.1224.1830 on macOS.
 - The button on a throwaway host with a fake CLI and a real browser: the copied line signed in at the host's MCP address and listed
   goat_call, Settings changed to connected by itself, and the clipboard was empty. After the key was revoked the same line got 401, and
   Settings said so. After Cancel no key counted. The key was neither in the page nor in the log of the host.
+- Two accounts of a fake CLI on a throwaway host, in a real browser with sign-ins at the host's MCP address: making, using and revoking a key
+  of one changed neither the key nor the page of the other. Leaving the page and coming back named the waiting key, a new key for the
+  other account left it alone, and its first use changed the page by itself.
 - NOT RUN: a real Aside turn, Aside's own form, "Show Aside", Linux, Windows, web tests that need a Playwright browser.
 
 ## Known limits
