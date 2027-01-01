@@ -285,7 +285,7 @@ test("assemble publishes patches and manifests through SHA256SUMS, and publish a
         : { ...common, mode: "platform", key, platform, arch, inputs };
       await writeFile(join(reportsDir, `verify-${key}.json`), JSON.stringify(report));
     }
-    for (const name of ["install-goat2-server.sh", "install-goat2-server.ps1"]) await writeFile(join(dir, name), "installer");
+    for (const name of ["install-goat2-server.sh", "install-goat2-server.ps1", "goat-browser-bridge.zip"]) await writeFile(join(dir, name), "installer");
     const [publicKeyFile, mldsa65PublicKeyFile] = [join(work, "ed.pem"), join(work, "mldsa.pem")];
     await writeFile(publicKeyFile, PUBLIC);
     await writeFile(mldsa65PublicKeyFile, MLDSA.publicKeyPem);

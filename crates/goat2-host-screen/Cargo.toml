@@ -57,6 +57,8 @@ unicode-normalization.workspace = true
 url.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
+# The packaged browser extension (chrome_bridge/extension_package.rs).
+zip.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
