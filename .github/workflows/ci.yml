@@ -441,7 +441,7 @@ jobs:
         run: |
           read -r -a crates <<< "$WINDOWS_TEST_CRATES"
           tests=(cua::driver::tests::windows_
-            cua::engine::tests::full_access_run_gate::an_unattended_full_access_run_takes_the_foreground_but_a_secret_there_asks)
+            cua::engine::tests::full_access_run_gate::an_unattended_full_access_run_takes_the_foreground_and_types_a_secret_there)
           cargo test --locked --lib "${crates[@]/#/-p}" -p goat2-host-cua -- "${tests[@]}" --color never | tee "$RUNNER_TEMP/cua.log"
           for test in "${tests[@]}"; do grep -q "^test $test.* ok" "$RUNNER_TEMP/cua.log"; done
 
