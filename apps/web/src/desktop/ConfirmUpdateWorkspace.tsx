@@ -1,16 +1,20 @@
 import { useEffect } from "react";
-import { showUpdateAppliedToast } from "./RestartCoordinators.tsx";
+import { create } from "zustand";
+import type { AppliedDesktopUpdateInfo } from "../env.d.ts";
+
+export const useAppliedUpdate = create<{
+  info: AppliedDesktopUpdateInfo | null;
+  open: (() => void) | null;
+}>(() => ({ info: null, open: null }));
 
 // Confirm once inside the screen error boundary. A blank or failed workspace must leave the desktop install
-// record pending for diagnosis. An applied update also triggers a one-time toast.
+// record pending for diagnosis.
 let confirmed = false;
 
 export function ConfirmUpdateWorkspace({
   onOpenAboutUpdates,
-  notifyApplied = showUpdateAppliedToast,
 }: {
   readonly onOpenAboutUpdates?: () => void;
-  readonly notifyApplied?: typeof showUpdateAppliedToast;
 } = {}) {
   // oxlint-disable-next-line goat/react-effect-budget -- tells the desktop once, after the workspace first mounts, that an applied update reached a working window (GOAT 1 #3992)
   useEffect(() => {
@@ -21,14 +25,15 @@ export function ConfirmUpdateWorkspace({
     void confirm()
       .then((result) => {
         if (result && typeof result === "object" && result.confirmed && result.appliedUpdate) {
-          notifyApplied(result.appliedUpdate, onOpenAboutUpdates);
+          useAppliedUpdate.setState({ info: result.appliedUpdate, open: onOpenAboutUpdates ?? null });
         }
       })
       .catch(() => undefined);
-  }, [notifyApplied, onOpenAboutUpdates]);
+  }, [onOpenAboutUpdates]);
   return null;
 }
 
 export function resetConfirmUpdateWorkspaceForTests(): void {
   confirmed = false;
+  useAppliedUpdate.setState({ info: null, open: null });
 }

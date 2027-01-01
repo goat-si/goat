@@ -1,7 +1,6 @@
 //! launch_app, invoke_menu, the screen recording guide, the helper and waiting for grants.
 
 use super::*;
-use std::sync::PoisonError;
 
 impl CuaAppEngine {
     /// Launches an approved app through the pause and lease gates; with `bind: true` the window
@@ -435,7 +434,7 @@ impl CuaAppEngine {
             );
             self.grants_missing.store(false, Ordering::SeqCst);
             self.restart_driver.store(true, Ordering::SeqCst);
-            *self.ready.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            self.invalidate_readiness();
             self.desk.close_permissions(&ctx.thread, &ctx.run_id).await;
         };
         let reserve = Duration::from_millis(1500);
@@ -459,7 +458,7 @@ impl CuaAppEngine {
                     "helper grants probe failed: {err}"
                 );
                 self.grants_missing.store(false, Ordering::SeqCst);
-                *self.ready.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                self.invalidate_readiness();
                 return Err(Self::helper_unreachable_error());
             }
         };

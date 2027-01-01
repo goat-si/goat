@@ -1,11 +1,8 @@
-// Thin entry shell for desktop update banners and restart coordinators. Keeps showUpdateAppliedToast
-// synchronous while deferring desktopUpdates.ts, UpdateReadyBanner, and restart UI out of the entry
-// and first-frame bundles (and skipping the chunk fetch altogether in web browsers).
+// Thin entry shell for desktop restart coordinators and recovery banner. Defers desktopUpdates.ts
+// and restart UI out of the entry and first-frame bundles (and skips the chunk fetch altogether in
+// web browsers).
 import type { DesktopUpdatesStore } from "../desktop/desktopUpdates.ts";
 import { deferredSurface } from "../deferredSurface.ts";
-import type { AppliedDesktopUpdateInfo } from "../env.d.ts";
-import { webT } from "../i18n/index.ts";
-import { toastManager } from "../components/ui/toast";
 
 interface RestartStoreProps {
   readonly store?: DesktopUpdatesStore | undefined;
@@ -20,31 +17,6 @@ function hasDesktopUpdateBridge(): boolean {
   return typeof window !== "undefined" && Boolean(window.goat2Desktop?.getUpdateState);
 }
 
-export function showUpdateAppliedToast(
-  applied: AppliedDesktopUpdateInfo,
-  onWhatsChanged?: () => void,
-): void {
-  toastManager.add({
-    type: "success",
-    title: webT("desktop.updates.updatedToastTitle", { version: applied.targetVersion }),
-    description: webT("desktop.updates.updatedToastDescription"),
-    timeout: 8_000,
-    ...(onWhatsChanged
-      ? {
-          actionProps: {
-            children: webT("desktop.updates.updatedToastAction"),
-            onClick: onWhatsChanged,
-          },
-        }
-      : {}),
-  });
-}
-
-const DeferredUpdateReadyBanner = deferredSurface<RestartTimedProps>(
-  () => import("./UpdateReadyBanner.tsx").then((m) => m.UpdateReadyBanner),
-  { failed: () => null },
-);
-
 const DeferredRestartActiveWorkDialog = deferredSurface<RestartStoreProps>(
   () => import("./RestartCoordinatorsImpl.tsx").then((m) => m.RestartActiveWorkDialog),
   { failed: () => null },
@@ -58,14 +30,6 @@ const DeferredRestartProgressOverlay = deferredSurface<RestartTimedProps>(
 const DeferredUpdateRecoveryBanner = deferredSurface<RestartTimedProps>(
   () => import("./RestartCoordinatorsImpl.tsx").then((m) => m.UpdateRecoveryBanner),
   { failed: () => null },
-);
-
-export const UpdateReadyBanner = Object.assign(
-  function UpdateReadyBanner(props: RestartTimedProps = {}) {
-    if (props.store === undefined && !hasDesktopUpdateBridge()) return null;
-    return <DeferredUpdateReadyBanner {...props} />;
-  },
-  { preload: () => DeferredUpdateReadyBanner.preload() },
 );
 
 export const RestartActiveWorkDialog = Object.assign(
@@ -105,7 +69,6 @@ export const DesktopRestartCoordinator = Object.assign(
   {
     preload: async (): Promise<void> => {
       await Promise.all([
-        DeferredUpdateReadyBanner.preload(),
         DeferredRestartActiveWorkDialog.preload(),
         DeferredRestartProgressOverlay.preload(),
         DeferredUpdateRecoveryBanner.preload(),

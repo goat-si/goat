@@ -290,6 +290,7 @@ internal fun GoatRoute.withPairingParams(params: GoatRouteParams): GoatRoute = w
 
 fun GoatNavigator.open(link: GoatDeepLink): Boolean {
     if (linkRoutes(link).any { !canDraw(it) }) return false
+    if (asksUnsavedForm { open(link) }) return true
     pairingFormLinkTarget(link)?.let { linked ->
         val top = stack.last()
         val params = GoatRouteParams(linked.pairingParams().values + ("linkDelivery" to pairingFormLinkDelivery.incrementAndGet().toString()))
@@ -314,6 +315,7 @@ private fun linkRoutes(link: GoatDeepLink): List<GoatRoute> = when (link) {
 fun GoatNavigator.open(url: String): Boolean {
     val known = urlWithMachines(url, machineOf)
     val link = GoatDeepLink.parseAppLink(known) ?: return false
+    if (linkRoutes(link).all { canDraw(it) } && asksUnsavedForm { open(url) }) return true
     return open(link).also { if (it) rememberLink(known, link.singleRoute()) }
 }
 

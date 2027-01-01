@@ -1,6 +1,7 @@
 import "../i18n/groups/providers.ts";
 import type { KeyboardEvent, RefObject } from "react";
 import { useWebT } from "../i18n/index.ts";
+import { localizeHostError } from "../i18n/hostErrors.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import { CaretGlyph, CheckGlyph } from "./composerGlyphs.tsx";
@@ -73,10 +74,10 @@ export function providerSourceBrandDriver(source: Pick<ProviderModelSource, "id"
   return null;
 }
 
-const sourceDetail = (source: ProviderModelSource, t: ReturnType<typeof useWebT>): string =>
+export const sourceDetail = (source: ProviderModelSource, t: ReturnType<typeof useWebT>): string =>
   source.remainingPercent != null
     ? `${source.remainingPercent}%`
-    : source.status ?? (source.available ? "" : t("providers.source.unavailable"));
+    : source.status != null ? localizeHostError(source.status) : source.available ? "" : t("providers.source.unavailable");
 
 export function ProviderSourceSwitcherPill({ provider, source, open, buttonRef, onToggle }: {
   readonly provider: string;

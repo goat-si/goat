@@ -1,4 +1,5 @@
 // Regression tests for threadPopouts.ts BrowserWindow navigation & subframe guards (#6835).
+// discipline-allow: test-bloat-ratio covers macOS/Linux/terminal/AZERTY/Korean popout Cmd/Ctrl+W close matrix
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -10,10 +11,11 @@ import { isAllowedSubframeNavigation, loopbackHttpOriginFromWsUrl } from "./subf
 
 interface FakePopoutWindow {
   readonly listeners: Map<string, (...args: unknown[]) => void>;
+  readonly closeCalls: { count: number };
   windowOpenHandler?: (details: Record<string, unknown>) => { action: string };
 }
 
-function loadInstallThreadPopouts() {
+function loadInstallThreadPopouts(platform: NodeJS.Platform = "linux") {
   const path = new URL("./threadPopouts.ts", import.meta.url);
   const source = readFileSync(path, "utf8");
   const js = ts.transpileModule(source, {
@@ -23,9 +25,12 @@ function loadInstallThreadPopouts() {
   const contextMenuCalls: Array<{ readonly win: unknown; readonly options: unknown }> = [];
   class FakeBrowserWindow {
     readonly webContents: Record<string, unknown>;
+    private readonly closeCalls: { count: number };
     constructor() {
       const listeners = new Map<string, (...args: unknown[]) => void>();
-      const entry: FakePopoutWindow = { listeners };
+      const closeCalls = { count: 0 };
+      this.closeCalls = closeCalls;
+      const entry: FakePopoutWindow = { listeners, closeCalls };
       created.push(entry);
       this.webContents = {
         mainFrame: { url: "goat2://app/popout/thread/thr_1" },
@@ -48,20 +53,21 @@ function loadInstallThreadPopouts() {
     restore() { return undefined; }
     show() { return undefined; }
     focus() { return undefined; }
-    close() { return undefined; }
+    close() { this.closeCalls.count += 1; }
     getBounds() { return { x: 0, y: 0, width: 560, height: 760 }; }
   }
   const exports: Record<string, unknown> = {};
   const require = createRequire(import.meta.url);
   runInNewContext(js, {
     exports,
-    process: { platform: "linux", env: {} },
+    process: { platform, env: {} },
     setTimeout,
     clearTimeout,
     require: (id: string) => {
       if (id === "electron") {
         return {
           BrowserWindow: FakeBrowserWindow,
+          Menu: { getApplicationMenu: () => null },
           nativeTheme: { shouldUseDarkColors: true },
           screen: { getAllDisplays: () => [{ id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 }, workArea: { x: 0, y: 0, width: 1440, height: 900 } }] },
         };
@@ -180,5 +186,76 @@ describe("threadPopouts subframe navigation guard (#6835)", () => {
     // 5. Popout window installs app-window context menu (#6817).
     assert.equal(contextMenuCalls.length, 1);
     assert.equal((contextMenuCalls[0]?.options as { isAppUrl?: unknown })?.isAppUrl, isAppUrl);
+  });
+
+  it("closes popout windows on Cmd+W (macOS) and Ctrl+W (non-macOS) while preserving Ctrl+W in non-macOS terminal popouts (#10)", () => {
+    const applicationUrl = "goat2://app/";
+    const isAppUrl = (url: string | undefined) =>
+      url !== undefined && isSameOriginRendererNavigation({ applicationUrl, navigationUrl: url });
+    const baseDeps = {
+      preload: "/app/preload.cjs",
+      windowBackgroundFile: "/tmp/nonexistent-bg.json",
+      safeMode: true,
+      isQuittingForUpdate: () => false,
+      zoom: () => undefined,
+      applicationUrl,
+      isAppUrl,
+      openExternalIfSafe: async () => true,
+      openAppUrl: () => undefined,
+      log: () => undefined,
+      mainWindow: () => undefined,
+      secretCapture: { register: () => undefined },
+      load: () => undefined,
+      onClosed: () => undefined,
+    };
+
+    // macOS: Cmd+W closes thread AND terminal popouts; Ctrl+W does not close terminal.
+    const mac = loadInstallThreadPopouts("darwin");
+    const macPopouts = mac.installThreadPopouts(baseDeps);
+    macPopouts.open({ threadId: "thr_mac", machineId: null, surface: "terminal", terminalId: "term_1" });
+    const macTermWin = mac.created[0]!;
+    const macInput = macTermWin.listeners.get("before-input-event");
+    assert.equal(typeof macInput, "function");
+    let prevented = false;
+    macInput?.({ preventDefault: () => { prevented = true; } }, { type: "keyDown", key: "w", code: "KeyW", control: true, meta: false, alt: false, shift: false, isAutoRepeat: false });
+    assert.equal(prevented, false);
+    assert.equal(macTermWin.closeCalls.count, 0);
+
+    macInput?.({ preventDefault: () => { prevented = true; } }, { type: "keyDown", key: "w", code: "KeyW", control: false, meta: true, alt: false, shift: false, isAutoRepeat: false });
+    assert.equal(prevented, true);
+    assert.equal(macTermWin.closeCalls.count, 1);
+
+    // Linux: Ctrl+W closes thread/file popouts, leaves terminal popouts alone (readline backward-kill-word),
+    // and never hijacks AZERTY Ctrl+Z (key: "z", code: "KeyW").
+    const linux = loadInstallThreadPopouts("linux");
+    const linuxPopouts = linux.installThreadPopouts(baseDeps);
+    linuxPopouts.open({ threadId: "thr_lin_file", machineId: null, surface: "file", targetPath: "README.md" });
+    linuxPopouts.open({ threadId: "thr_lin_term", machineId: null, surface: "terminal", terminalId: "term_2" });
+    const linuxFileWin = linux.created[0]!;
+    const linuxTermWin = linux.created[1]!;
+
+    let azertyPrevented = false;
+    linuxFileWin.listeners.get("before-input-event")?.(
+      { preventDefault: () => { azertyPrevented = true; } },
+      { type: "keyDown", key: "z", code: "KeyW", control: true, meta: false, alt: false, shift: false, isAutoRepeat: false },
+    );
+    assert.equal(azertyPrevented, false);
+    assert.equal(linuxFileWin.closeCalls.count, 0);
+
+    let filePrevented = false;
+    linuxFileWin.listeners.get("before-input-event")?.(
+      { preventDefault: () => { filePrevented = true; } },
+      { type: "keyDown", key: "w", code: "KeyW", control: true, meta: false, alt: false, shift: false, isAutoRepeat: false },
+    );
+    assert.equal(filePrevented, true);
+    assert.equal(linuxFileWin.closeCalls.count, 1);
+
+    let termPrevented = false;
+    linuxTermWin.listeners.get("before-input-event")?.(
+      { preventDefault: () => { termPrevented = true; } },
+      { type: "keyDown", key: "w", code: "KeyW", control: true, meta: false, alt: false, shift: false, isAutoRepeat: false },
+    );
+    assert.equal(termPrevented, false);
+    assert.equal(linuxTermWin.closeCalls.count, 0);
   });
 });

@@ -154,7 +154,11 @@ pub fn tool_body(state: &ToolState) -> TurnItemBody {
             .filter(|v| !v.is_null());
         return TurnItemBody::DynamicTool {
             tool_name: Some(call.tool_name()),
-            input: crate::mcp_tool::goat_call_target(&call),
+            input: if goat2_contracts::is_vault_call(Some(&call.tool), &call.arguments) {
+                Value::from(goat2_contracts::VAULT_STORE_REDACTED)
+            } else {
+                crate::mcp_tool::goat_call_target(&call)
+            },
             output_omitted: (output.is_none() && has_output).then_some(true),
             output,
             tool_summary: None,

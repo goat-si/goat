@@ -112,7 +112,7 @@ extension GoatNavigator {
         if presentations.isEmpty {
             openLinkedThread(ref)
         } else {
-            selectDetail(.thread(.existing(ref)))
+            aboveLocalSheets { $0.selectDetail(.thread(.existing(ref))) }
         }
     }
 }

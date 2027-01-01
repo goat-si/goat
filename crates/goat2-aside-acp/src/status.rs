@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
+use goat2_engine_api::aside_skills::selected_account_id;
 use serde_json::Value;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
@@ -158,8 +159,12 @@ pub(crate) async fn context_usage(ctx: &ServerContext, session_id: &str) -> Opti
     asked.ok().flatten()
 }
 
-/// The plan of the account that turns use, or why it is not known.
-pub(crate) async fn check_account(cfg: &AsideAcpConfig) -> Result<AsideUsageSummary, AsideError> {
+/// The account of local turns (`u0`, without the browser profile a selector can name) once Aside named
+/// it, even when its plan came too late, and that plan or why it is not known.
+pub(crate) async fn check_account(
+    cfg: &AsideAcpConfig,
+) -> (Option<String>, Result<AsideUsageSummary, AsideError>) {
+    let mut account = None;
     let check = async {
         current_cli(cfg).await?;
         // A token and a remote host do not use the app on this machine.
@@ -167,16 +172,19 @@ pub(crate) async fn check_account(cfg: &AsideAcpConfig) -> Result<AsideUsageSumm
             return cli::probe_usage(cfg, cfg.account_selector()).await;
         }
         app_open(cfg).await?;
-        check_local_account(cfg).await
+        check_local_account(cfg, &mut account).await
     };
     let late = || AsideError::internal("The Aside CLI did not answer in time.");
     let checked = tokio::time::timeout(CHECK_TIMEOUT, check).await;
-    checked.unwrap_or_else(|_| Err(late()))
+    (account, checked.unwrap_or_else(|_| Err(late())))
 }
 
 /// Without `--account`, `aside usage` prefers the account of `aside login`, which local turns do not
 /// use. With it, the CLI reads that account from the running app.
-async fn check_local_account(cfg: &AsideAcpConfig) -> Result<AsideUsageSummary, AsideError> {
+async fn check_local_account(
+    cfg: &AsideAcpConfig,
+    used: &mut Option<String>,
+) -> Result<AsideUsageSummary, AsideError> {
     let (account, known) = match cfg.account_selector() {
         Some(account) => (account.to_owned(), None),
         None => {
@@ -190,6 +198,7 @@ async fn check_local_account(cfg: &AsideAcpConfig) -> Result<AsideUsageSummary, 
             (account, Some(accounts))
         }
     };
+    *used = selected_account_id(&account).map(|id| format!("u{id}"));
     let error = match cli::probe_usage(cfg, Some(&account)).await {
         Err(error) => error,
         usage => return usage,

@@ -763,6 +763,41 @@ pub(super) async fn panel_stream_connection(
                     _ => {}
                 }
             }
+            _ = preview_tick.tick(), if preview_keepalive => {
+                if preview_subs
+                    .sub_ids_on(goat2_contracts::PreviewFrameSurface::Desktop)
+                    .is_empty()
+                    && preview_subs
+                        .sub_ids_on(goat2_contracts::PreviewFrameSurface::Browser)
+                        .is_empty()
+                {
+                    preview_keepalive = false;
+                    continue;
+                }
+                let Ok(ping) = serde_json::to_string(&HostFrame::Ping { at: crate::util::now_rfc3339() }) else {
+                    break;
+                };
+                if !write_panel_frame(&mut sink, ping, &panel_peer, &mut members, &mut timer, last_seen).await {
+                    break;
+                }
+            }
+            _ = timer.tick() => {
+                if last_seen.elapsed() >= app.options.ping_interval.saturating_mul(3) { break; }
+                let Ok(ping) = serde_json::to_string(&HostFrame::Ping { at: crate::util::now_rfc3339() }) else {
+                    break;
+                };
+                if !write_panel_frame(
+                    &mut sink,
+                    ping,
+                    &panel_peer,
+                    &mut members,
+                    &mut timer,
+                    last_seen,
+                )
+                .await {
+                    break;
+                }
+            }
             out = rx.recv() => {
                 let Some(out) = out else { break };
                 let len = out.len();
@@ -796,7 +831,6 @@ pub(super) async fn panel_stream_connection(
                 }
                 tx.release(len);
                 if !ok { break; }
-                last_seen = Instant::now();
             }
             Some((frame, live)) = terminal_rx.recv(usize::MAX) => {
                 if !crate::ws::retired(&live) {
@@ -810,7 +844,6 @@ pub(super) async fn panel_stream_connection(
                     )
                     .await;
                     if !ok { break; }
-                    last_seen = Instant::now();
                 }
             }
             Some((value, live)) = terminal_ctrl_rx.recv() => {
@@ -825,32 +858,6 @@ pub(super) async fn panel_stream_connection(
                     )
                     .await;
                     if !ok { break; }
-                    last_seen = Instant::now();
-                }
-            }
-            _ = preview_tick.tick(), if preview_keepalive => {
-                let Ok(ping) = serde_json::to_string(&HostFrame::Ping { at: crate::util::now_rfc3339() }) else {
-                    break;
-                };
-                if !write_panel_frame(&mut sink, ping, &panel_peer, &mut members, &mut timer, last_seen).await {
-                    break;
-                }
-            }
-            _ = timer.tick() => {
-                if last_seen.elapsed() >= app.options.ping_interval.saturating_mul(3) { break; }
-                let Ok(ping) = serde_json::to_string(&HostFrame::Ping { at: crate::util::now_rfc3339() }) else {
-                    break;
-                };
-                if !write_panel_frame(
-                    &mut sink,
-                    ping,
-                    &panel_peer,
-                    &mut members,
-                    &mut timer,
-                    last_seen,
-                )
-                .await {
-                    break;
                 }
             }
         }

@@ -93,7 +93,7 @@ struct GoatBotMemberEditorSheet: View {
                 }
             }
         }
-        .goatKeepsUnsavedText(hasChanges || editor.isSaving, asksToDiscard: $asksToDiscard) { viewModel.closeMemberEditor() }
+        .goatKeepsUnsavedText(hasChanges, isBusy: editor.isSaving, asksToDiscard: $asksToDiscard) { viewModel.closeMemberEditor() }
         .sheet(item: $generator) { generator in
             BotAvatarGeneratorSheet(model: generator).environment(\.goatPalette, palette)
         }

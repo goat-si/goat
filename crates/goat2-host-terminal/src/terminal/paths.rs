@@ -43,7 +43,15 @@ fn core_socket_for(env: &dyn Env, home: &Path, uid: u32, windows: bool) -> PathB
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "default".into());
     if let Some(socket) = non_empty("HC_SOCKET") {
-        return PathBuf::from(socket);
+        let candidate = PathBuf::from(socket);
+        if !windows || local_windows_pipe_name(&candidate).is_some() {
+            return candidate;
+        }
+        tracing::warn!(
+            target: "goat2_host_terminal::terminal::service",
+            "HC_SOCKET is not a local Windows named pipe and is not used"
+        );
+        return default_windows_pipe(env, &session);
     }
     let config = if windows {
         non_empty("XDG_CONFIG_HOME")
@@ -66,13 +74,15 @@ fn core_socket_for(env: &dyn Env, home: &Path, uid: u32, windows: bool) -> PathB
         .map(PathBuf::from);
     if windows {
         if let Some(socket) = configured {
-            return socket;
+            if is_safe_windows_herdr_pipe(&socket) {
+                return socket;
+            }
+            tracing::warn!(
+                target: "goat2_host_terminal::terminal::service",
+                "the socket in herdr-core's config.toml is not a local herdr-core named pipe and is not used"
+            );
         }
-        let user: String = non_empty("USERNAME")
-            .and_then(|s| s.into_string().ok())
-            .map(|s| s.chars().filter(char::is_ascii_alphanumeric).collect())
-            .unwrap_or_default();
-        return PathBuf::from(format!(r"\\.\pipe\herdr-core-{user}-{session}.sock"));
+        return default_windows_pipe(env, &session);
     }
     let state = non_empty("XDG_STATE_HOME")
         .map_or_else(|| home.join(".local/state"), PathBuf::from)
@@ -89,6 +99,61 @@ fn core_socket_for(env: &dyn Env, home: &Path, uid: u32, windows: bool) -> PathB
     }
     run.unwrap_or_else(|| state.join(&session))
         .join(format!("{session}.sock"))
+}
+
+/// Extracts `<name>` from a strictly local Windows named pipe path `\\.\pipe\<name>`, rejecting
+/// remote UNC paths (`\\host\pipe\...`, `\\?\UNC\...`, `//host/...`), subpaths, traversal (`..`),
+/// control characters, or overly long names.
+fn local_windows_pipe_name(socket: &Path) -> Option<&str> {
+    let s = socket.to_str()?;
+    let prefix = s.as_bytes().get(..9)?;
+    if !prefix.eq_ignore_ascii_case(br"\\.\pipe\") {
+        return None;
+    }
+    let name = s.get(9..)?;
+    if name.is_empty()
+        || name.len() > 240
+        || name.contains("..")
+        || name.starts_with('.')
+        || name.ends_with('.')
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return None;
+    }
+    Some(name)
+}
+
+/// Whether `socket` is a local Windows named pipe under `\\.\pipe\herdr-core-<safe_name>` (never a
+/// remote UNC pipe that leaks NTLMv2 over SMB or an unrelated local service pipe).
+pub fn is_safe_windows_herdr_pipe(socket: &Path) -> bool {
+    local_windows_pipe_name(socket)
+        .and_then(|name| name.strip_prefix("herdr-core-"))
+        .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('.') && !rest.ends_with('.'))
+}
+
+fn default_windows_pipe(env: &dyn Env, session: &str) -> PathBuf {
+    let user: String = env
+        .var("USERNAME")
+        .filter(|v| !v.is_empty())
+        .and_then(|s| s.into_string().ok())
+        .map(|s| s.chars().filter(char::is_ascii_alphanumeric).collect())
+        .unwrap_or_default();
+    let safe_session = if !session.is_empty()
+        && session.len() <= 128
+        && !session.contains("..")
+        && !session.starts_with('.')
+        && !session.ends_with('.')
+        && session
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        session
+    } else {
+        "default"
+    };
+    PathBuf::from(format!(r"\\.\pipe\herdr-core-{user}-{safe_session}.sock"))
 }
 
 /// Whether `socket` names something below `folder`, without `..` on the way.

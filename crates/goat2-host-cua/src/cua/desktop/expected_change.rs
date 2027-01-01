@@ -41,11 +41,15 @@ pub fn driver_committed_the_edit(reply: &Value) -> bool {
 }
 
 /// Button names whose press is meant to close the window that holds them.
-const DISMISS_LABELS: [&str; 10] = [
+const DISMISS_LABELS: [&str; 14] = [
     "close button",
     "닫기 버튼",
     "close",
     "닫기",
+    "close tab",
+    "탭 닫기",
+    "close window",
+    "창 닫기",
     "done",
     "완료",
     "ok",
@@ -54,13 +58,61 @@ const DISMISS_LABELS: [&str; 10] = [
     "취소",
 ];
 
+/// WinUI3 / WPF / Win32 AutomationIds for close controls (ASCII lowercased).
+const DISMISS_IDS: [&str; 5] = [
+    "closebutton",
+    "close",
+    "part_closebutton",
+    "closetabbutton",
+    "closewindowbutton",
+];
+
 fn is_button(role: &str) -> bool {
     let lower = role.to_ascii_lowercase();
     lower.strip_prefix("ax").unwrap_or(&lower) == "button"
 }
 
 fn is_dismiss_button(row: &DesktopRow) -> bool {
-    is_button(&row.role) && DISMISS_LABELS.contains(&js_trim(&row.name).to_lowercase().as_str())
+    is_button(&row.role)
+        && (DISMISS_LABELS.contains(&js_trim(&row.name).to_lowercase().as_str())
+            || row
+                .id
+                .as_deref()
+                .is_some_and(|id| DISMISS_IDS.contains(&js_trim(id).to_ascii_lowercase().as_str())))
+}
+
+fn is_windows_close_chord(forwarded: &Map<String, Value>) -> bool {
+    let raw = forwarded
+        .get("key")
+        .and_then(Value::as_str)
+        .map(str::to_lowercase)
+        .unwrap_or_default();
+    let parts: Vec<String> = if crate::cua::js::utf16_len(&raw) > 1 && raw.contains('+') {
+        raw.split('+')
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned)
+            .collect()
+    } else {
+        vec![raw]
+    };
+    let key = parts.last().map(String::as_str).unwrap_or_default();
+    let mut mods: Vec<String> = parts[..parts.len().saturating_sub(1)].to_vec();
+    if let Some(extra) = forwarded.get("modifiers").and_then(Value::as_array) {
+        mods.extend(
+            extra
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_lowercase),
+        );
+    }
+    if mods.is_empty() {
+        return false;
+    }
+    let only_alt = mods.iter().all(|m| matches!(m.as_str(), "alt" | "option"));
+    let only_ctrl = mods
+        .iter()
+        .all(|m| matches!(m.as_str(), "ctrl" | "control"));
+    (key == "f4" && only_alt) || (key == "w" && only_ctrl)
 }
 
 /// The value a write leaves in its control: the typed text without the trailing line break that
@@ -81,8 +133,9 @@ pub fn expected_change_of(
         "click" => {
             (hit_close || acted.is_some_and(is_dismiss_button)).then_some(ExpectedChange::Dismissal)
         }
-        "press_key" => (window_intent_of(tool, forwarded, None) == Some(WindowIntent::Close))
-            .then_some(ExpectedChange::Dismissal),
+        "press_key" => (window_intent_of(tool, forwarded, None) == Some(WindowIntent::Close)
+            || is_windows_close_chord(forwarded))
+        .then_some(ExpectedChange::Dismissal),
         "type_text" | "type_text_chars" | "set_value" => written
             .map(committed_value)
             .is_some_and(|value| !js_trim(value).is_empty())
@@ -140,15 +193,6 @@ mod tests {
     use crate::cua::screen_error::fail;
     use serde_json::json;
 
-    fn button(name: &str) -> DesktopRow {
-        DesktopRow {
-            role: "AXButton".into(),
-            name: name.into(),
-            driver_token: "t".into(),
-            ..DesktopRow::default()
-        }
-    }
-
     fn map(value: Value) -> Map<String, Value> {
         value.as_object().cloned().unwrap_or_default()
     }
@@ -156,52 +200,70 @@ mod tests {
     #[test]
     fn only_dismissing_and_value_writing_inputs_expect_a_change() {
         let none = Map::new();
-        for name in ["close button", "Close", " Done ", "OK", "취소", "닫기 버튼"] {
-            assert_eq!(
-                expected_change_of("click", &none, Some(&button(name)), false, None),
-                Some(ExpectedChange::Dismissal),
-                "{name}"
-            );
-        }
-        for name in ["Apply", "Close Tab Group", "Save", "Delete"] {
-            assert_eq!(
-                expected_change_of("click", &none, Some(&button(name)), false, None),
-                None,
-                "{name}"
-            );
-        }
-        let close_row = DesktopRow {
-            role: "AXStaticText".into(),
-            ..button("Close")
+        let row = |role: &str, name: &str, id: Option<&str>| DesktopRow {
+            role: role.into(),
+            name: name.into(),
+            id: id.map(str::to_owned),
+            driver_token: "t".into(),
+            ..DesktopRow::default()
         };
-        assert_eq!(
-            expected_change_of("click", &none, Some(&close_row), false, None),
-            None
-        );
+        let dismiss = Some(ExpectedChange::Dismissal);
+        for (role, name, id, want) in [
+            ("AXButton", "close button", None, dismiss),
+            ("AXButton", "Close", None, dismiss),
+            ("AXButton", "Close Tab", None, dismiss),
+            ("AXButton", "탭 닫기", None, dismiss),
+            ("AXButton", "Close Window", None, dismiss),
+            ("AXButton", "창 닫기", None, dismiss),
+            ("AXButton", " Done ", None, dismiss),
+            ("AXButton", "OK", None, dismiss),
+            ("AXButton", "취소", None, dismiss),
+            ("AXButton", "닫기 버튼", None, dismiss),
+            ("Button", "", Some("CloseButton"), dismiss),
+            ("Button", "", Some("Close"), dismiss),
+            ("Button", "", Some("PART_CloseButton"), dismiss),
+            ("Button", "", Some("CloseTabButton"), dismiss),
+            ("Button", "", Some("CloseWindowButton"), dismiss),
+            ("Text", "Close", Some("CloseButton"), None),
+            ("AXButton", "Apply", None, None),
+            ("AXButton", "Close Tab Group", None, None),
+            ("AXButton", "Save", None, None),
+            ("AXButton", "Delete", None, None),
+            ("AXStaticText", "Close", None, None),
+        ] {
+            let target = row(role, name, id);
+            assert_eq!(
+                expected_change_of("click", &none, Some(&target), false, None),
+                want,
+                "{role}:{name}:{id:?}"
+            );
+        }
         assert_eq!(
             expected_change_of("click", &none, None, true, None),
-            Some(ExpectedChange::Dismissal)
+            dismiss
         );
-        assert_eq!(
-            expected_change_of(
-                "press_key",
-                &map(json!({"key": "cmd+w"})),
+        for (chord, want) in [
+            (json!({"key": "cmd+w"}), dismiss),
+            (json!({"key": "alt+f4"}), dismiss),
+            (json!({"key": "f4", "modifiers": ["option"]}), dismiss),
+            (json!({"key": "ctrl+w"}), dismiss),
+            (json!({"key": "w", "modifiers": ["control"]}), dismiss),
+            (json!({"key": "Return"}), None),
+            (json!({"key": "ctrl+q"}), None),
+            (json!({"key": "ctrl+shift+w"}), None),
+            (json!({"key": "w", "modifiers": ["control", "shift"]}), None),
+            (json!({"key": "ctrl+alt+f4"}), None),
+            (
+                json!({"key": "f4", "modifiers": ["control", "option"]}),
                 None,
-                false,
-                None
             ),
-            Some(ExpectedChange::Dismissal)
-        );
-        assert_eq!(
-            expected_change_of(
-                "press_key",
-                &map(json!({"key": "Return"})),
-                None,
-                false,
-                None
-            ),
-            None
-        );
+        ] {
+            assert_eq!(
+                expected_change_of("press_key", &map(chord.clone()), None, false, None),
+                want,
+                "{chord}"
+            );
+        }
         assert_eq!(
             expected_change_of("type_text", &none, None, false, Some("Work\n")),
             Some(ExpectedChange::Reconfiguration)

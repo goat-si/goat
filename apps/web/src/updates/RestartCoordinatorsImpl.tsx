@@ -99,7 +99,7 @@ export function RestartActiveWorkDialog({
         : t("desktop.updates.confirmActiveOther", { count });
   const appOnly = state.restart?.uiOnlyAvailable === true;
   const answer = (mode: InstallAnswer | "cancel") => () => {
-    void desktop.installUpdate({ mode });
+    if (state.restart) void desktop.installUpdate({ mode, attemptId: state.restart.attemptId });
   };
 
   return (

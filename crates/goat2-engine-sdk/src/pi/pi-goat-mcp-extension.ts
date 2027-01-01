@@ -122,17 +122,31 @@ function interactionMode(): "default" | "plan" {
   return env(INTERACTION_MODE_ENV) === "plan" ? "plan" : "default";
 }
 
+function goatTargets(input: unknown): string[] {
+  if (typeof input !== "object" || input === null) return [];
+  const { path, name, tool, resource, verb } = input as Readonly<Record<string, unknown>>;
+  const candidates = [path, name, tool].flatMap((v) => typeof v === "string" && v.trim() ? [v.trim()] : []);
+  if (typeof resource === "string" && resource.trim() && typeof verb === "string" && verb.trim()) {
+    candidates.push(`${resource.trim()}.${verb.trim()}`);
+  }
+  return candidates;
+}
+
 // GOAT keys "Always allow this session" on this text, so a cut summary ends with the
 // full input's hash: calls that differ only past the cut get separate grants.
-function toolInputSummary(input: unknown): string {
+function toolInputSummary(name: string, input: unknown): string {
   let text: string;
-  try {
-    text = JSON.stringify(input, null, 2) ?? String(input);
-  } catch {
-    text = String(input);
-  }
-  if (text.length <= 4_000) return text;
+  try { text = JSON.stringify(input, null, 2) ?? String(input); }
+  catch { text = String(input); }
+  const write = /vault[._]|secret[._](?:set|save|create|rotate|delete|revoke)/i;
+  const [path, ...aliases] = goatTargets(input);
+  const resolved = path && aliases.every((alias) => alias === path) && !/(?:goat_call|surface[._]call)$/.test(path);
+  const hide = name.startsWith("mcp__goat") && (write.test(name) ||
+    /create_secret|rotate_secret|mcpServers|cliProxyEndpoint/.test(text) ||
+    (resolved ? write.test(path) : text.length > 4_000 || write.test(text) || /"resource":\s*"(?:secret|vault)"/.test(text)));
+  if (!hide && text.length <= 4_000) return text;
   const hash = NodeCrypto.createHash("sha256").update(text, "utf16le").digest("hex");
+  if (hide) return "[redacted:vault.store] (sha256 " + hash + ")";
   return text.slice(0, 4_000) + "\n... " + (text.length - 4_000) +
     " more characters not shown (sha256 " + hash + ")";
 }
@@ -944,26 +958,7 @@ export default async function goatMcpExtension(pi: ExtensionAPI) {
     if (!ownsTool(name)) return false;
     if (name === "mcp__goat__goat_run" || name === "mcp__goat__goat_code_run") return true;
     if (name !== "mcp__goat__goat_call" || typeof input !== "object" || input === null) return false;
-    const record = input as {
-      readonly path?: unknown;
-      readonly name?: unknown;
-      readonly tool?: unknown;
-      readonly resource?: unknown;
-      readonly verb?: unknown;
-    };
-    const candidates: string[] = [];
-    for (const candidate of [record.path, record.name, record.tool]) {
-      if (typeof candidate === "string" && candidate.trim().length > 0) {
-        candidates.push(candidate.trim());
-      }
-    }
-    if (typeof record.resource === "string" && typeof record.verb === "string") {
-      const resource = record.resource.trim();
-      const verb = record.verb.trim();
-      if (resource.length > 0 && verb.length > 0) {
-        candidates.push(`${resource}.${verb}`);
-      }
-    }
+    const candidates = goatTargets(input);
     return (
       candidates.length > 0 &&
       candidates.every((target) => target === "code.run" || target === "goat_run" || target === "goat_code_run")
@@ -1045,7 +1040,7 @@ export default async function goatMcpExtension(pi: ExtensionAPI) {
         )
       : await ctx.ui.confirm(
           `Allow ${event.toolName}?`,
-          toolInputSummary(event.input) + callLine,
+          toolInputSummary(event.toolName, event.input) + callLine,
           { signal: ctx.signal },
         );
     if (!approved) {

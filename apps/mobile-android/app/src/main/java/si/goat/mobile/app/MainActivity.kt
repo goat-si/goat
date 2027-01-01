@@ -76,6 +76,7 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatShellViewModel
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
+import si.goat.mobile.navigation.asksUnsavedForm
 import si.goat.mobile.navigation.open
 import si.goat.mobile.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.features.inbox.InboxBiometricOutcome
@@ -422,7 +423,7 @@ class MainActivity : FragmentActivity() {
 
     /** A live call's own computer names the thread, whichever machine the lists show. */
     private fun openThreadFromCall(environmentId: String, threadId: String): Boolean =
-        navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(environmentId, threadId))))
+        navigator.asksUnsavedForm { openThreadFromCall(environmentId, threadId) } || navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(environmentId, threadId))))
 
     internal fun applyDeepLinkToShell(link: GoatDeepLink): Boolean = navigator.open(link)
 

@@ -381,6 +381,7 @@ private struct ForgeIssueCreateSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(GoatL10n.string(.actionCancel, locale: effectiveLocale)) { if hasUnsavedText { asksToDiscard = true } else { dismiss() } }
+                        .disabled(viewModel.isCreating)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(ForgeIssuesL10n.createAction(locale: effectiveLocale)) {
@@ -401,7 +402,7 @@ private struct ForgeIssueCreateSheet: View {
                 await viewModel.prepareCreate()
             }
         }
-        .goatKeepsUnsavedText(hasUnsavedText, asksToDiscard: $asksToDiscard) { dismiss() }
+        .goatKeepsUnsavedText(hasUnsavedText, isBusy: viewModel.isCreating, asksToDiscard: $asksToDiscard) { dismiss() }
     }
 }
 

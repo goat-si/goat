@@ -78,7 +78,7 @@ struct GoatBotDraftReplySheet: View {
                 }
             }
         }
-        .goatKeepsUnsavedText(hasChanges || reply.isSending, asksToDiscard: $asksToDiscard) { viewModel.closeDraftReply() }
+        .goatKeepsUnsavedText(hasChanges, isBusy: reply.isSending, asksToDiscard: $asksToDiscard) { viewModel.closeDraftReply() }
     }
 
     private var actions: some View {

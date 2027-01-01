@@ -48,10 +48,6 @@
     <string name="a8_notes_this_hub">This computer</string>
     <string name="a8_notes_no_result_reported">No result reported</string>
     <string name="a8_notes_no_result_yet">No result yet</string>
-    <string name="a8_notes_unsaved_title">Unsaved note</string>
-    <string name="a8_notes_unsaved_message">Save your edits on this phone before leaving, or discard them.</string>
-    <string name="a8_notes_keep_editing">Keep editing</string>
-    <string name="a8_notes_discard_edits">Discard edits</string>
     <string name="a8_notes_delete_has_local_edits">This note has edits on this phone. Save or discard them before deleting.</string>
     <string name="a8_notes_delete_has_outbox_edits">This phone has edits for this note. Sync or discard them before deleting.</string>
     <string name="a8_notes_delete_conflict">This note changed on the computer. Review it, then delete it again if you still want to.</string>

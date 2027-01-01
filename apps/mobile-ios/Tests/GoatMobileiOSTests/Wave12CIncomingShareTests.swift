@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio Lost words and lost shares in forms, whose production files are in navigation/ and App/.
 import XCTest
 @testable import GoatMobileiOSCore
 
@@ -161,6 +162,15 @@ final class Wave12CIncomingShareTests: XCTestCase {
         await vm.refresh(ingestNative: false)
         XCTAssertEqual(vm.drafts.map(\.id), ["share-newer", "share-older"])
         XCTAssertEqual(vm.shareIDToPresent, "share-newer")
+
+        // A form with unsaved text is asked, and the person keeps editing. Pages change and the app comes back meanwhile.
+        XCTAssertEqual(vm.shareToOpen(formsHoldText: true)?.id, "share-newer")
+        vm.setSheetOpen(false)
+        await vm.refresh(ingestNative: false)
+        XCTAssertNil(vm.shareToOpen(formsHoldText: true), "asked once")
+        XCTAssertEqual(vm.shareToOpen(formsHoldText: false)?.id, "share-newer", "it opens when the form is gone")
+        XCTAssertTrue(vm.openOffered("share-newer") { true })
+        XCTAssertFalse(vm.openOffered("share-newer") { true }, "and only once")
     }
 
     @MainActor

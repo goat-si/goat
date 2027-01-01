@@ -1,6 +1,6 @@
 // Thin entry shell for ProviderUpdatesTriggerCore. Defers desktopUpdates.ts,
-// updateEverything.logic.ts, fleetUpdateProbe.ts, and AutoUpdateDesktopSync.tsx out of the
-// entry and first-frame bundles while keeping the desktop rail button footprint stable.
+// UpdateButton.tsx, fleetUpdateCount.ts, fleetUpdateProbe.ts, and AutoUpdateDesktopSync.tsx out
+// of the entry and first-frame bundles while keeping the desktop rail button footprint stable.
 import type { ReactNode } from "react";
 import { CircleArrowUpIcon } from "../components/solar";
 import { deferredSurface } from "../deferredSurface.ts";
@@ -8,7 +8,7 @@ import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
 import { cn } from "../lib/utils";
 import { railFooterButton, railFooterIconSize } from "../shell/railFooter.ts";
-import type { FleetUpdateTab } from "./updateEverything.logic.ts";
+import type { FleetUpdateTab } from "./fleetUpdateCount.ts";
 
 export interface ProviderUpdatesActionProps {
   /** Visual variant: compact button (default), rail icon, Machines settings button, or About settings row. */

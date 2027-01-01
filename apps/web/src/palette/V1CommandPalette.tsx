@@ -1,6 +1,6 @@
 import { useLatestRef } from "../lib/useLatest";
 // GOAT 2 seam (G20): Single app-root mount of GOAT 1's verbatim lifted CommandPalette (@916b5ccc1b2).
-import { useEffect, useLayoutEffect } from "react";
+import { useLayoutEffect } from "react";
 import { CommandPalette } from "../components/CommandPalette";
 import { overlayModeForCommand } from "../components/CommandPalette.logic";
 import { resolveShortcutCommand } from "../keybindings";
@@ -51,7 +51,9 @@ export function V1CommandPalette(props: V1CommandPaletteProps) {
     installPalettePort(nextSnapshot);
   }, [props.connected, props.searcher, props.bots, props.cwd, props.activeThreadId, Boolean(props.cloneProject), Boolean(props.cancelProjectClone), Boolean(props.createDirectory), Boolean(props.isNewChatOpen), Boolean(props.stepBot)]);
 
-  useEffect(() => {
+  // Register in useLayoutEffect so the capture listener is added before child CommandPalette's useEffect bubble
+  // listener; for events dispatched directly on window (at-target phase), listeners fire in registration order.
+  useLayoutEffect(() => {
     // Capture-phase guard runs before lifted CommandPalette's bubble-phase window keydown listener,
     // ensuring no palette/theme/usage shortcut can open over an active ConfirmDialog or other blocking overlay.
     const onCaptureKeyDown = (event: KeyboardEvent) => {

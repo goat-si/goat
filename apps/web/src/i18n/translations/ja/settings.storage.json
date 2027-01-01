@@ -114,6 +114,7 @@
   "settings.storage.worktrees.refusal.notAWorktree": "このフォルダーはワークツリーではなくなりました。",
   "settings.storage.worktrees.refusal.projectFolder": "プロジェクトフォルダーは削除できません。",
   "settings.storage.worktrees.refusal.unsavedWork": "このワークツリーには保存されていない作業があります。",
+  "settings.storage.worktrees.remoteOnly": "{environment} のワークツリーは、そのマシン上でのみ確認および削除できます。",
   "settings.storage.worktrees.removalUnavailable": "このホストでは、ワークツリーの削除はまだ利用できません。",
   "settings.storage.worktrees.restore": "復元",
   "settings.storage.worktrees.snapshotRestored": "{time} に復元",

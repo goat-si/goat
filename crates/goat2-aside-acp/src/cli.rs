@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use goat2_engine_api::process::scrub_host_runtime_env;
+use goat2_engine_api::process::{GroupGuard, scrub_host_runtime_env};
 use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
 use serde_json::{Map, Value, json};
 use tokio::io::AsyncReadExt;
@@ -26,6 +26,7 @@ pub use crate::cli_discovery::{DiscoveredAccount, DiscoveredHost, DiscoveredProf
 use crate::cli_discovery::{
     parse_accounts_json, parse_hosts_json, parse_profiles_json, validate_cli_selector,
 };
+use crate::cli_process::{AbortOnDrop, TERMINATE_GRACE, finish_short_command, terminate_child};
 use crate::cli_stderr::{StderrEvents, open_stderr};
 use crate::config::AsideAcpConfig;
 use crate::errors::AsideError;
@@ -39,6 +40,7 @@ const USAGE_TIMEOUT_SECS: u64 = 19;
 
 /// An old CLI prints its whole help after its error.
 const MAX_UNKNOWN_BYTES: usize = 4096;
+const MAX_STDERR_ERRORS_BYTES: usize = 16 * 1024;
 
 /// Longest wait for `aside skills list`.
 const SKILLS_TIMEOUT_SECS: u64 = 5;
@@ -133,6 +135,9 @@ fn build_aside_command(cfg: &AsideAcpConfig, cwd: Option<&str>) -> Result<Comman
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
+    cmd.kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
     Ok(cmd)
 }
 
@@ -247,7 +252,7 @@ pub async fn stop_session(cfg: &AsideAcpConfig, session_id: &str) -> Result<(), 
     push_common_scope_flags(cfg, &mut args);
     args.push("--json".to_owned());
     args.push(session_id.to_owned());
-    run_short_command(cfg, &args, 10).await.map(|_| ())
+    run_query(cfg, &args, 10).await.map(|_| ())
 }
 
 /// Interrupts the running turn of a session with a message via `aside session steer`. On an idle session
@@ -291,8 +296,7 @@ async fn message_session(
     args.push("--".to_owned());
     args.push(prompt.to_owned());
     let mut cmd = build_aside_command(cfg, None)?;
-    // A caller that stops waiting also stops the message.
-    cmd.args(args).kill_on_drop(true);
+    cmd.args(args);
     finish_short_command(cfg, cmd, 10).await
 }
 
@@ -303,7 +307,7 @@ pub async fn delete_session(cfg: &AsideAcpConfig, session_id: &str) -> Result<()
     args.push("--yes".to_owned());
     args.push("--json".to_owned());
     args.push(session_id.to_owned());
-    run_short_command(cfg, &args, 10).await.map(|_| ())
+    run_query(cfg, &args, 10).await.map(|_| ())
 }
 
 fn push_checked_account_flag(
@@ -362,7 +366,7 @@ async fn run_discovery_json(cfg: &AsideAcpConfig, args: &[String]) -> Result<Val
         cmd.env("ASIDE_API_TOKEN", token);
     }
     cmd.env("ASIDE_API_URL", &cfg.api_url);
-    cmd.args(args).kill_on_drop(true);
+    cmd.args(args);
     let output = finish_short_command(cfg, cmd, DISCOVERY_TIMEOUT_SECS).await?;
     serde_json::from_str(output.trim())
         .map_err(|_| AsideError::internal("aside CLI discovery did not answer with JSON"))
@@ -389,18 +393,8 @@ pub async fn list_profiles(cfg: &AsideAcpConfig) -> Result<Vec<DiscoveredProfile
     Ok(parse_profiles_json(&run_discovery_json(cfg, &args).await?))
 }
 
-/// A command that only reads, so a slow one is stopped.
+/// A bounded CLI request with the configured account and routing.
 pub(crate) async fn run_query(
-    cfg: &AsideAcpConfig,
-    args: &[String],
-    timeout_secs: u64,
-) -> Result<String, AsideError> {
-    let mut cmd = build_aside_command(cfg, None)?;
-    cmd.args(args).kill_on_drop(true);
-    finish_short_command(cfg, cmd, timeout_secs).await
-}
-
-async fn run_short_command(
     cfg: &AsideAcpConfig,
     args: &[String],
     timeout_secs: u64,
@@ -408,36 +402,6 @@ async fn run_short_command(
     let mut cmd = build_aside_command(cfg, None)?;
     cmd.args(args);
     finish_short_command(cfg, cmd, timeout_secs).await
-}
-
-async fn finish_short_command(
-    cfg: &AsideAcpConfig,
-    mut cmd: Command,
-    timeout_secs: u64,
-) -> Result<String, AsideError> {
-    let child = spawn_locked(|| cmd.spawn())
-        .map_err(|e| AsideError::internal(format!("failed to spawn aside CLI: {e}")))?;
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(timeout_secs),
-        child.wait_with_output(),
-    )
-    .await
-    .map_err(|_| AsideError::internal("aside CLI helper command timed out"))?
-    .map_err(|e| AsideError::internal(format!("aside CLI command failed: {e}")))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    if output.status.success() {
-        Ok(stdout)
-    } else {
-        let msg = if !stderr.trim().is_empty() {
-            stderr
-        } else if !stdout.trim().is_empty() {
-            stdout
-        } else {
-            format!("aside CLI exited with status {}", output.status)
-        };
-        Err(AsideError::classify(&cfg.without_token(&msg)))
-    }
 }
 
 /// Parameters for executing a streaming CLI turn.
@@ -481,6 +445,7 @@ pub async fn run_streaming_turn(
 
     let mut child = spawn_locked(|| cmd.spawn())
         .map_err(|e| AsideError::internal(format!("failed to start aside CLI: {e}")))?;
+    let mut group = GroupGuard::new(child.id());
     // It holds stderr open too.
     drop(cmd);
     let mut stdout = child
@@ -492,8 +457,6 @@ pub async fn run_streaming_turn(
         resume_session_id.map(str::to_owned),
     ));
     let observed_for_stderr = Arc::clone(&observed_session_id);
-    let stderr_errors = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
-    let stderr_errors_task = Arc::clone(&stderr_errors);
     let tx_stderr = events_tx.clone();
     let printed = Arc::new(watch::channel(()).0);
     let (answered_tx, answered) = watch::channel(());
@@ -508,7 +471,8 @@ pub async fn run_streaming_turn(
     );
 
     let scrub = cfg.clone();
-    let mut stderr_task = tokio::spawn(async move {
+    let mut stderr_task = AbortOnDrop(tokio::spawn(async move {
+        let mut stderr_errors = String::new();
         let mut unknown = String::new();
         while let Some(events) = stderr_events.next().await {
             for ev in events {
@@ -516,8 +480,15 @@ pub async fn run_streaming_turn(
                     CliStreamEvent::SessionId(id) => {
                         *observed_for_stderr.lock().await = Some(id.clone());
                     }
-                    CliStreamEvent::ErrorLine(msg) => {
-                        stderr_errors_task.lock().await.push(msg.clone());
+                    CliStreamEvent::ErrorLine(msg)
+                        if stderr_errors.len() < MAX_STDERR_ERRORS_BYTES =>
+                    {
+                        let clean = scrub.without_token(msg);
+                        if !stderr_errors.is_empty() {
+                            stderr_errors.push('\n');
+                        }
+                        let left = MAX_STDERR_ERRORS_BYTES - stderr_errors.len();
+                        stderr_errors.push_str(&clean[..clean.floor_char_boundary(left)]);
                     }
                     CliStreamEvent::UnknownLine(line) if unknown.len() < MAX_UNKNOWN_BYTES => {
                         // Secrets go first: a cut one would not be recognised.
@@ -530,12 +501,12 @@ pub async fn run_streaming_turn(
                 let _ = tx_stderr.send(ev);
             }
         }
-        unknown
-    });
+        (unknown, stderr_errors)
+    }));
 
     let tx_stdout = events_tx.clone();
     let printed_stdout = Arc::clone(&printed);
-    let stdout_task = tokio::spawn(async move {
+    let mut stdout_task = AbortOnDrop(tokio::spawn(async move {
         let mut full_text = String::new();
         let mut citations = CitationStreamFilter::default();
         let mut buf = [0u8; 4096];
@@ -586,13 +557,20 @@ pub async fn run_streaming_turn(
             let _ = tx_stdout.send(CliStreamEvent::TextDelta(rest));
         }
         full_text
-    });
+    }));
 
     let (over_tx, mut over) = watch::channel(false);
     let cancelled = cancel_rx.clone();
     let running = async {
         let exited = tokio::select! {
-            res = child.wait() => Some(res),
+            res = child.wait() => {
+                if res.is_ok() {
+                    // Disarm synchronously on reap before any further `.await` so a cancelled
+                    // future can never signal a reused PGID.
+                    group.disarm();
+                }
+                Some(res)
+            }
             () = raised(&mut cancel_rx) => None,
         };
         let _ = over_tx.send(true);
@@ -612,29 +590,29 @@ pub async fn run_streaming_turn(
     let (exited, steering) = tokio::join!(running, steering);
     let cancelled = exited.is_none();
     let status = match exited {
-        Some(res) => {
-            res.map_err(|e| AsideError::internal(format!("failed waiting on aside CLI: {e}")))?
+        Some(Ok(status)) => status,
+        Some(Err(e)) => {
+            terminate_child(&mut child, &mut group, TERMINATE_GRACE).await;
+            return Err(AsideError::internal(format!(
+                "failed waiting on aside CLI: {e}"
+            )));
         }
-        None => {
-            terminate_child(&mut child).await;
-            child.wait().await.map_err(|e| {
-                AsideError::internal(format!("failed reaping cancelled aside CLI: {e}"))
-            })?
-        }
+        None => terminate_child(&mut child, &mut group, TERMINATE_GRACE)
+            .await
+            .ok_or_else(|| AsideError::internal("failed reaping cancelled aside CLI"))?,
     };
 
     exited_tx.send_replace(true);
     tokio::task::spawn_blocking(move || stderr_end.finish());
 
     // Always drain stderr BEFORE reading `observed_session_id` so buffered session IDs are captured.
-    let unknown = match tokio::time::timeout(LAST_OUTPUT_LIMIT, &mut stderr_task).await {
-        Ok(unknown) => unknown.unwrap_or_default(),
-        Err(_) => {
-            stderr_task.abort();
-            String::new()
-        }
-    };
-    let assistant_text = stdout_task.await.unwrap_or_default();
+    let (unknown, stderr_errors) = tokio::time::timeout(LAST_OUTPUT_LIMIT, &mut stderr_task.0)
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    drop(stderr_task);
+    let assistant_text = (&mut stdout_task.0).await.unwrap_or_default();
     let session_id = observed_session_id.lock().await.clone();
 
     if cancelled {
@@ -663,16 +641,15 @@ pub async fn run_streaming_turn(
     };
 
     if !status.success() {
-        let errs = stderr_errors.lock().await;
-        let silent = errs.is_empty() && unknown.trim().is_empty();
+        let silent = stderr_errors.is_empty() && unknown.trim().is_empty();
         let error = if silent {
             AsideError::internal(format!("aside CLI exited with status {status}"))
-        } else if errs.is_empty() {
+        } else if stderr_errors.is_empty() {
             // Any text can stand here, so only the errors of an old CLI are recognised in it.
             let old = unknown.lines().find_map(AsideError::outdated);
             old.unwrap_or_else(|| AsideError::internal(unknown))
         } else {
-            AsideError::classify(&cfg.without_token(&errs.join("\n")))
+            AsideError::classify(&cfg.without_token(&stderr_errors))
         };
         if (silent || matches!(error, AsideError::CliOutdated { .. }))
             && let Err(outdated @ AsideError::CliOutdated { .. }) =
@@ -782,23 +759,6 @@ async fn steer_while_running(
 async fn output_left_open(exited: &mut watch::Receiver<bool>) {
     raised(exited).await;
     tokio::time::sleep(LAST_OUTPUT_WAIT).await;
-}
-
-async fn terminate_child(child: &mut tokio::process::Child) {
-    #[cfg(unix)]
-    if let Some(pid) = child.id().and_then(|p| i32::try_from(p).ok()) {
-        // SAFETY: sending SIGTERM to the child process spawned by us.
-        unsafe {
-            libc::kill(pid, libc::SIGTERM);
-        }
-        if tokio::time::timeout(std::time::Duration::from_secs(3), child.wait())
-            .await
-            .is_ok()
-        {
-            return;
-        }
-    }
-    let _ = child.kill().await;
 }
 
 fn utf8_valid_prefix_len(bytes: &[u8]) -> usize {

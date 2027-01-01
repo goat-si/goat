@@ -262,14 +262,16 @@ impl CellState<'_> {
                 let possibly_landed_call_ids: Vec<u64> =
                     landed.lock().unwrap().iter().copied().collect();
                 let blocked_step = done.step_index.unwrap_or(0);
-                let raw_args_summary = screen::journal::canonical_json(&done.args);
+                let raw_args_summary =
+                    (!goat2_contracts::is_vault_call(Some(&done.path), &done.args))
+                        .then(|| screen::journal::canonical_json(&done.args));
                 let cell_abort = ctx.journal.abort_summary(
                     thread,
                     &ctx.lineage_id,
                     blocked_step,
                     &done.path,
                     done.line,
-                    Some(&raw_args_summary),
+                    raw_args_summary.as_deref(),
                     possibly_landed_call_ids,
                     |s| ctx.port.redact_text(s),
                 );

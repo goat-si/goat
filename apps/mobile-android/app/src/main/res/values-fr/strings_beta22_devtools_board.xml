@@ -24,10 +24,6 @@
     <string name="b22_plan_changed_elsewhere">Modifié ailleurs en « %1$s ».</string>
     <string name="b22_plan_removed_elsewhere">Supprimé ailleurs.</string>
     <string name="b22_plan_removed_here_changed_elsewhere">Vous l’avez supprimé, mais il a été modifié ailleurs.</string>
-    <string name="b22_plan_discard_title">Abandonner les modifications ?</string>
-    <string name="b22_plan_discard_body">Le plan reste inchangé.</string>
-    <string name="b22_plan_discard">Abandonner</string>
-    <string name="b22_plan_keep_editing">Continuer la modification</string>
     <string name="b22_diff_more_below">Afficher %1$d lignes après la modification ci-dessus</string>
     <string name="b22_diff_more_above">Afficher %1$d lignes avant la modification ci-dessous</string>
     <string name="b22_files_actions">Actions sur le fichier</string>

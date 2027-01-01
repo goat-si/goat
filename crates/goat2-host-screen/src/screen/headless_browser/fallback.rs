@@ -648,6 +648,10 @@ impl TabPort for FallbackTabPort {
         self.desktop.serves() || self.headless.is_some()
     }
 
+    fn desktop_attached(&self) -> bool {
+        self.desktop.is_attached()
+    }
+
     fn unavailable_reason(&self) -> Option<super::super::relay::TabUnavailableReason> {
         use super::super::relay::TabUnavailableReason;
         if self.desktop_ready() {

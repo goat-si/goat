@@ -33,9 +33,7 @@ import {
 } from "./composerContextRecords.ts";
 import {
   isCaretAtVisualEdge,
-  isSelectionInMultilineBlock,
   parseMarkdownToTiptapContent,
-  resolveComposerEnterSubmission,
   serializeComposerDoc,
   type ComposerSendShortcut,
 } from "./composerMarkdown.ts";
@@ -59,6 +57,12 @@ import { openAddSecretDialog } from "./composerSecretUi.ts";
 import { handleComposerEditorDrop, handleComposerEditorPaste, insertDecidedText } from "./composerPasteDispatch.ts";
 import { normalizeComposerSecretScope, type SecretDestination } from "./composerSecretScope.ts";
 import { dropSecretShield, type ShieldRelease } from "./composerSecretShield.ts";
+import {
+  flushDeferredComposerIme,
+  handleComposerDomKeyDown,
+  resetComposerDraftIdentity,
+  trySubmitComposerEnter,
+} from "./composerImeKeys.ts";
 import { holdMessage } from "./composerSendCheck.ts";
 import { acceptSuggestion, ComposerSuggestionGhost, type ComposerSuggestion } from "./ComposerSuggestionGhost.tsx";
 import { focusAfterDictation } from "./useDictationShortcut.ts";
@@ -80,6 +84,7 @@ export interface ComposerEditorHandle {
   readonly insertTextAtCursor: (text: string) => void;
   readonly insertChips: (chips: ReadonlyArray<ComposerChipInsertion>) => void;
   readonly getValue: () => string;
+  readonly getDeferredImeValue: () => string | null;
   readonly getContextRecords: () => ComposerContextRecord[];
   readonly setValue: (markdown: string, options?: { readonly focus?: "start" | "end" | false }) => void;
   readonly isCaretAtVisualEdge: (edge: "start" | "end") => boolean;
@@ -231,6 +236,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
     const syncingExternalRef = useRef(false);
     const lastDraftIdentityRef = useRef(draftIdentity);
     const deferredImeUpdateRef = useRef(false);
+    const allowComposingSyncRef = useRef(false);
     const lastMenuEnterPickAtRef = useRef(0);
 
     // useEditor below recreates the editor when these inputs change (its deps), never on the array's identity.
@@ -292,6 +298,14 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       return content;
     });
 
+    const imeRefs = [
+      deferredImeUpdateRef,
+      allowComposingSyncRef,
+      syncingExternalRef,
+      lastSerializedRef,
+      lastContextRecordsRef,
+    ] as const;
+
     const editor = useEditor(
       {
         extensions,
@@ -321,10 +335,8 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           handleKeyDown(view, event) {
             const cb = callbacksRef.current;
             const now = Date.now();
-            // Never intercept keys during active IME composition (CJK / dead keys).
-            // Match GOAT v1 (ComposerPromptEditorTiptap.tsx:1157-1160): stop propagation and return
-            // true on composing Enter so StarterKit's Enter keymap never splits paragraphs while
-            // confirming an IME candidate, without swallowing post-compositionend Enter.
+            // Never intercept plain keys during active IME composition (CJK / dead keys).
+            // Composing Mod+Enter and Mod+S are handled in handleDOMEvents.keydown above ProseMirror's composing bailout.
             if (event.isComposing || event.keyCode === 229 || view.composing) {
               if (event.key === "Enter") {
                 event.stopPropagation();
@@ -374,7 +386,10 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
             if (isPromptStashShortcut(event, cb.macPlatform)) {
               event.preventDefault();
               event.stopPropagation();
-              if (!cb.disabled) cb.onStash?.();
+              if (!cb.disabled) {
+                flushDeferredComposerIme(view, cb, imeRefs);
+                cb.onStash?.();
+              }
               return true;
             }
 
@@ -405,7 +420,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
                 event.preventDefault();
                 return true;
               }
-              // 500 ms Enter-pick submit guard: blocks accidental send right after accepting a menu item with Enter
+              // Enter-pick submit guard: blocks accidental send right after accepting a menu item with Enter
               // while still allowing explicit Shift+Enter newlines.
               if (
                 !event.shiftKey &&
@@ -414,29 +429,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
                 event.preventDefault();
                 return true;
               }
-              const currentPrompt = serializeComposerDoc(view.state.doc, cb.richText);
-              const submission = resolveComposerEnterSubmission({
-                event,
-                sendShortcut: cb.sendShortcut,
-                prompt: currentPrompt,
-                macPlatform: cb.macPlatform,
-                inMultilineBlock: isSelectionInMultilineBlock(view.state),
-                isRunning: cb.isRunning,
-              });
-              if (submission) {
-                event.preventDefault();
-                if (currentPrompt !== lastSerializedRef.current) {
-                  lastSerializedRef.current = currentPrompt;
-                  cb.onChange(currentPrompt);
-                }
-                const liveRecords = extractContextRecordsFromTipTapDoc(view.state.doc);
-                if (!areContextRecordsEqual(liveRecords, lastContextRecordsRef.current)) {
-                  lastContextRecordsRef.current = liveRecords;
-                  cb.onContextRecordsChange?.(liveRecords);
-                }
-                cb.onSubmit(submission.alternateModifier ? { alternateModifier: true } : undefined);
-                return true;
-              }
+              if (trySubmitComposerEnter(view, event, cb, imeRefs)) return true;
               // Explicit Shift+Enter inserts a hardBreak cleanly (or newline inside code block).
               if (event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
                 return false;
@@ -459,41 +452,15 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           },
           handleDOMEvents: {
             keydown(view, event) {
-              if (event.key !== "Escape" || event.defaultPrevented) return false;
-              if (event.isComposing || event.keyCode === 229 || view.composing) {
-                event.stopPropagation();
-                return true;
-              }
-              const cb = callbacksRef.current;
-              if (cb.suggestion !== null && !cb.disabled && !composerNodeHasText(view.state.doc)) {
-                event.preventDefault();
-                event.stopPropagation();
-                cb.suggestion.onDismiss();
-                return true;
-              }
-              if (!cb.disabled && cb.onEditorKeyDown?.(event)) return true;
-              // ProseMirror otherwise calls preventDefault on bare Escape, even when it takes no action.
-              // Skip its key handler so the unclaimed key can reach the window's Escape stack.
-              return !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey;
+              return handleComposerDomKeyDown(view, event, callbacksRef.current, imeRefs);
+            },
+            blur(view) {
+              flushDeferredComposerIme(view, callbacksRef.current, imeRefs);
+              return false;
             },
             compositionend(view) {
-              if (!deferredImeUpdateRef.current || syncingExternalRef.current) return false;
-              deferredImeUpdateRef.current = false;
-              const cb = callbacksRef.current;
-              const extracted = extractComposerDocCached(view.state.doc, cb.richText);
-              cb.onTriggerEvent?.({
-                type: "edit",
-                trigger: detectTriggerInEditorState(view.state),
-              });
-              if (extracted.serialized !== lastSerializedRef.current) {
-                lastSerializedRef.current = extracted.serialized;
-                cb.onChange(extracted.serialized);
-              }
-              cb.onDraftChipsChange?.(extracted.draftChips);
-              if (!areContextRecordsEqual(extracted.contextRecords, lastContextRecordsRef.current)) {
-                lastContextRecordsRef.current = extracted.contextRecords;
-                cb.onContextRecordsChange?.(extracted.contextRecords);
-              }
+              allowComposingSyncRef.current = false;
+              flushDeferredComposerIme(view, callbacksRef.current, imeRefs);
               return false;
             },
           },
@@ -585,7 +552,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       const prevIdentity = lastDraftIdentityRef.current;
       const identityChanged = prevIdentity !== draftIdentity;
       lastDraftIdentityRef.current = draftIdentity;
-      if (identityChanged && prevIdentity) dropSecretShield(normalizeComposerSecretScope(prevIdentity, editorInstanceId));
+      if (identityChanged) resetComposerDraftIdentity(prevIdentity, editorInstanceId, deferredImeUpdateRef);
       const prevConfig = lastSyncedConfigRef.current;
       const configChanged =
         prevConfig.editor !== editor ||
@@ -593,8 +560,11 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
         prevConfig.hasChipExtensions !== hasChipExtensions;
       lastSyncedConfigRef.current = { editor, richText, hasChipExtensions };
 
-      // Never wipe active IME composition on unrelated prop updates unless switching drafts.
-      if (editor.view.composing && !identityChanged) return;
+      const allowComposingSync = allowComposingSyncRef.current;
+      allowComposingSyncRef.current = false;
+      // Never wipe active IME composition on unrelated prop updates unless switching drafts
+      // or applying a stash/submit clear triggered during composition.
+      if (editor.view.composing && !identityChanged && !allowComposingSync) return;
 
       const savedRecords =
         contextRecords && contextRecords.length > 0
@@ -764,6 +734,9 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           if (!editor) return callbacksRef.current.value;
           return serializeComposerDoc(editor.state.doc, callbacksRef.current.richText);
         },
+        getDeferredImeValue: () => deferredImeUpdateRef.current && editor && !editor.isDestroyed
+          ? serializeComposerDoc(editor.state.doc, callbacksRef.current.richText)
+          : null,
         getContextRecords: () => {
           if (!editor) {
             return extractContextRecordsFromMarkdown(

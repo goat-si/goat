@@ -26,10 +26,18 @@ use crate::ws::peer::{
 use crate::ws::peer_open::{OpenRefusal, open_capable};
 use crate::ws::{Sub, Tx, WsHost, error, send};
 
+mod fallback;
+mod guards;
 mod panel_stream;
 #[cfg(test)]
 mod tests;
 mod unary;
+
+use self::guards::{
+    PreviewControlKey, PreviewControlMap, PreviewSubGuard, PreviewSubKeysMap, TerminalInputMap,
+    TerminalQueueSend, TerminalSubGuard, TerminalSubKeysMap, WorkspaceSubGuard, WorkspaceUpdateMap,
+    park_terminal_resize, try_send_terminal_input,
+};
 
 #[cfg(test)]
 pub(super) use self::panel_stream::is_terminal_stream_error;
@@ -46,7 +54,7 @@ pub(super) const REMOTE_TERMINAL_CMD_QUEUE_CAP: usize = 256;
 pub(super) const REMOTE_LIVE_VIEW_CMD_QUEUE_CAP: usize = 64;
 
 #[derive(Clone)]
-struct PreviewCommandTx {
+pub(super) struct PreviewCommandTx {
     queue: mpsc::Sender<ClientFrame>,
     /// 1-slot priority channel so explicit `LiveViewReleaseControl` ("Give back") is never
     /// dropped or silently lied about when the 64-slot input queue is saturated.
@@ -54,105 +62,74 @@ struct PreviewCommandTx {
     priority_notify: Arc<Notify>,
 }
 
-struct TerminalCommandTx {
-    queue: mpsc::Sender<ClientFrame>,
+pub(super) struct TerminalCommandTx {
+    pub(super) queue: mpsc::Sender<ClientFrame>,
     /// Latched on queue overflow so trailing chunks/newlines of a large paste are dropped quietly
     /// until the client resubscribes (matching local `terminal::ws` & `PeerTerminalInputGate`).
-    stopped: bool,
+    pub(super) stopped: bool,
     /// Latest resize frame parked out-of-band so resizes are never dropped when input is full.
-    pending_resize: Arc<Mutex<Option<ClientFrame>>>,
-    resize_notify: Arc<Notify>,
-}
-
-type TerminalInputMap = Arc<Mutex<HashMap<(String, String), (String, TerminalCommandTx)>>>;
-type PreviewControlKey = (String, String, PreviewFrameSurface);
-type PreviewControlEntry = (String, PreviewCommandTx);
-type PreviewControlMap = Arc<Mutex<HashMap<PreviewControlKey, Vec<PreviewControlEntry>>>>;
-
-enum TerminalQueueSend {
-    Sent,
-    Suppressed,
-    Overflowed,
-    NoStream,
-}
-
-fn try_send_terminal_input(
-    conn: &RemotePanelConn,
-    key: &(String, String),
-    peer_frame: ClientFrame,
-) -> TerminalQueueSend {
-    let mut guard = conn
-        .terminal_inputs
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    let Some((_, entry)) = guard.get_mut(key) else {
-        return TerminalQueueSend::NoStream;
-    };
-    if entry.stopped {
-        return TerminalQueueSend::Suppressed;
-    }
-    match entry.queue.try_send(peer_frame) {
-        Ok(()) => TerminalQueueSend::Sent,
-        Err(mpsc::error::TrySendError::Full(_)) => {
-            entry.stopped = true;
-            TerminalQueueSend::Overflowed
-        }
-        Err(mpsc::error::TrySendError::Closed(_)) => TerminalQueueSend::NoStream,
-    }
-}
-
-fn park_terminal_resize(
-    conn: &RemotePanelConn,
-    key: &(String, String),
-    peer_frame: ClientFrame,
-) -> bool {
-    let guard = conn
-        .terminal_inputs
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
-    let Some((_, entry)) = guard.get(key) else {
-        return false;
-    };
-    if entry.queue.is_closed() {
-        return false;
-    }
-    *entry
-        .pending_resize
-        .lock()
-        .unwrap_or_else(|p| p.into_inner()) = Some(peer_frame);
-    entry.resize_notify.notify_one();
-    true
+    pub(super) pending_resize: Arc<Mutex<Option<ClientFrame>>>,
+    pub(super) resize_notify: Arc<Notify>,
 }
 
 /// Per-UI-connection remote panel subscription registry (terminal streams, workspace watches, PR leases, live-view control).
 #[derive(Default)]
 pub(crate) struct RemotePanelConn {
-    terminal_inputs: TerminalInputMap,
-    terminal_sub_keys: HashMap<String, (String, String)>,
+    next_generation: u64,
+    pub(super) terminal_inputs: TerminalInputMap,
+    terminal_sub_keys: TerminalSubKeysMap,
+    terminal_fallback: fallback::FallbackTerminalMap,
     preview_controls: PreviewControlMap,
-    preview_sub_keys: HashMap<String, PreviewControlKey>,
-    workspace_updates: HashMap<String, (String, watch::Sender<Option<ClientFrame>>)>,
+    preview_sub_keys: PreviewSubKeysMap,
+    workspace_updates: WorkspaceUpdateMap,
+}
+
+impl Drop for RemotePanelConn {
+    fn drop(&mut self) {
+        fallback::abort_all(&self.terminal_fallback);
+    }
 }
 
 impl RemotePanelConn {
+    fn alloc_generation(&mut self) -> u64 {
+        self.next_generation = self.next_generation.wrapping_add(1);
+        self.next_generation
+    }
+
     pub(crate) fn unsubscribe(&mut self, sub_id: &str) {
-        self.workspace_updates.remove(sub_id);
-        if let Some(key) = self.terminal_sub_keys.remove(sub_id) {
+        self.workspace_updates
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(sub_id);
+        let term_key = self
+            .terminal_sub_keys
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(sub_id);
+        if let Some((gen_id, key)) = term_key {
             let mut guard = self
                 .terminal_inputs
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            if guard.get(&key).is_some_and(|(id, _)| id == sub_id) {
+            if guard
+                .get(&key)
+                .is_some_and(|(id, g, _)| id == sub_id && *g == gen_id)
+            {
                 guard.remove(&key);
             }
         }
-        if let Some(key) = self.preview_sub_keys.remove(sub_id) {
+        let preview_key = self
+            .preview_sub_keys
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(sub_id);
+        if let Some((gen_id, key)) = preview_key {
             let mut guard = self
                 .preview_controls
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             if let Some(entries) = guard.get_mut(&key) {
-                entries.retain(|(id, _)| id != sub_id);
+                entries.retain(|(id, g, _)| !(id == sub_id && *g == gen_id));
                 if entries.is_empty() {
                     guard.remove(&key);
                 }
@@ -178,7 +155,7 @@ fn route_remote_live_view_control(
         guard
             .get(&key)
             .and_then(|entries| entries.last())
-            .map(|(_, sender)| sender.clone())
+            .map(|(_, _, sender)| sender.clone())
     };
     let Some(sender) = sender else {
         if !silent_when_absent {
@@ -360,12 +337,12 @@ pub(in crate::ws) fn handle_ui_frame(
             };
             let peer_frame = ClientFrame::TerminalInput {
                 terminal_id: terminal_id.clone(),
-                data,
-                thread_id: Some(thread_id),
+                data: data.clone(),
+                thread_id: Some(thread_id.clone()),
                 machine: None,
             };
             let key = (machine.node_id.clone(), terminal_id.clone());
-            match try_send_terminal_input(conn, &key, peer_frame.clone()) {
+            match try_send_terminal_input(conn, &key, peer_frame) {
                 TerminalQueueSend::Sent | TerminalQueueSend::Suppressed => {}
                 TerminalQueueSend::Overflowed => {
                     error(
@@ -378,21 +355,18 @@ pub(in crate::ws) fn handle_ui_frame(
                 }
                 TerminalQueueSend::NoStream => {
                     // Standalone input before `subscribe_terminal` (or when no stream is open) falls
-                    // back to `/mesh/rpc`, matching GOAT 1 `state/terminal.ts:103-112` and local host.
-                    let (host, tx) = (host.clone(), tx.clone());
-                    goat2_host_mesh::caller_authority::spawn(async move {
-                        if let Err(err) =
-                            Box::pin(host.remote_panel_rpc(&machine, peer_frame)).await
-                        {
-                            error(
-                                &tx,
-                                None,
-                                None,
-                                "terminal_error",
-                                format!("{terminal_id}: {}", err.message),
-                            );
-                        }
-                    });
+                    // back to a serialized, coalescing `/mesh/rpc` worker instead of spawning per-keystroke RPCs.
+                    fallback::enqueue_input(
+                        &conn.terminal_fallback,
+                        fallback::FallbackTarget {
+                            host,
+                            tx,
+                            machine,
+                            terminal_id,
+                            thread_id,
+                        },
+                        data,
+                    );
                 }
             }
             None
@@ -418,23 +392,23 @@ pub(in crate::ws) fn handle_ui_frame(
                 terminal_id: terminal_id.clone(),
                 cols,
                 rows,
-                thread_id: Some(thread_id),
+                thread_id: Some(thread_id.clone()),
                 machine: None,
             };
             let key = (machine.node_id.clone(), terminal_id.clone());
-            if !park_terminal_resize(conn, &key, peer_frame.clone()) {
-                let (host, tx) = (host.clone(), tx.clone());
-                goat2_host_mesh::caller_authority::spawn(async move {
-                    if let Err(err) = Box::pin(host.remote_panel_rpc(&machine, peer_frame)).await {
-                        error(
-                            &tx,
-                            None,
-                            None,
-                            "terminal_error",
-                            format!("{terminal_id}: {}", err.message),
-                        );
-                    }
-                });
+            if !park_terminal_resize(conn, &key, peer_frame) {
+                fallback::enqueue_resize(
+                    &conn.terminal_fallback,
+                    fallback::FallbackTarget {
+                        host,
+                        tx,
+                        machine,
+                        terminal_id,
+                        thread_id,
+                    },
+                    cols,
+                    rows,
+                );
             }
             None
         }
@@ -464,7 +438,12 @@ pub(in crate::ws) fn handle_ui_frame(
             let pending_resize = Arc::new(Mutex::new(None));
             let resize_notify = Arc::new(Notify::new());
             let key = (machine.node_id.clone(), terminal_id.clone());
-            conn.terminal_sub_keys.insert(sub_id.clone(), key.clone());
+            fallback::clear_for_terminal(&conn.terminal_fallback, &key);
+            let generation = conn.alloc_generation();
+            conn.terminal_sub_keys
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(sub_id.clone(), (generation, key.clone()));
             conn.terminal_inputs
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
@@ -472,6 +451,7 @@ pub(in crate::ws) fn handle_ui_frame(
                     key.clone(),
                     (
                         sub_id.clone(),
+                        generation,
                         TerminalCommandTx {
                             queue: cmd_tx,
                             stopped: false,
@@ -492,15 +472,22 @@ pub(in crate::ws) fn handle_ui_frame(
                 machine: None,
                 resize_notifications,
             };
-            let cleanup_map = conn.terminal_inputs.clone();
-            let cleanup_sub_id = sub_id.clone();
+            let cleanup_guard = TerminalSubGuard {
+                sub_id: sub_id.clone(),
+                generation,
+                key,
+                inputs: conn.terminal_inputs.clone(),
+                sub_keys: conn.terminal_sub_keys.clone(),
+            };
+            let stream_sub_id = sub_id.clone();
             let host = host.clone();
             let handle: JoinHandle<()> = goat2_host_mesh::caller_authority::spawn(async move {
+                let _guard = cleanup_guard;
                 forward_panel_stream(
                     host,
                     sub_tx,
                     machine,
-                    cleanup_sub_id.clone(),
+                    stream_sub_id,
                     initial,
                     Some(StreamCommands::Terminal {
                         queue: cmd_rx,
@@ -510,10 +497,6 @@ pub(in crate::ws) fn handle_ui_frame(
                     StreamKind::Terminal,
                 )
                 .await;
-                let mut guard = cleanup_map.lock().unwrap_or_else(|p| p.into_inner());
-                if guard.get(&key).is_some_and(|(id, _)| id == &cleanup_sub_id) {
-                    guard.remove(&key);
-                }
             });
             subs.insert(sub_id, Sub::new(handle, None, live));
             None
@@ -542,22 +525,36 @@ pub(in crate::ws) fn handle_ui_frame(
                 thread_id: Some(thread_id),
                 machine: None,
             };
-            if let Some((node_id, sender)) = conn.workspace_updates.get(&sub_id)
-                && node_id == &machine.node_id
-                && sender.send(Some(peer_frame.clone())).is_ok()
-            {
+            let reused = {
+                let guard = conn
+                    .workspace_updates
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                guard.get(&sub_id).is_some_and(|(node_id, sender)| {
+                    node_id == &machine.node_id && sender.send(Some(peer_frame.clone())).is_ok()
+                })
+            };
+            if reused {
                 return None;
             }
             conn.unsubscribe(&sub_id);
             subs.remove(&sub_id);
             let (cmd_tx, cmd_rx) = watch::channel(None);
+            let ws_guard = WorkspaceSubGuard {
+                sub_id: sub_id.clone(),
+                sender: cmd_tx.clone(),
+                updates: conn.workspace_updates.clone(),
+            };
             conn.workspace_updates
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
                 .insert(sub_id.clone(), (machine.node_id.clone(), cmd_tx));
             let sub_tx = tx.for_subscription();
             let live = sub_tx.live.clone();
             let host = host.clone();
             let id = sub_id.clone();
             let handle = goat2_host_mesh::caller_authority::spawn(async move {
+                let _guard = ws_guard;
                 forward_panel_stream(
                     host,
                     sub_tx,
@@ -618,7 +615,11 @@ pub(in crate::ws) fn handle_ui_frame(
                     thread_id.as_str().to_owned(),
                     effective_surface,
                 );
-                conn.preview_sub_keys.insert(sub_id.clone(), key.clone());
+                let generation = conn.alloc_generation();
+                conn.preview_sub_keys
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(sub_id.clone(), (generation, key.clone()));
                 conn.preview_controls
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
@@ -626,6 +627,7 @@ pub(in crate::ws) fn handle_ui_frame(
                     .or_default()
                     .push((
                         sub_id.clone(),
+                        generation,
                         PreviewCommandTx {
                             queue: cmd_tx,
                             priority_release: priority_release.clone(),
@@ -638,36 +640,33 @@ pub(in crate::ws) fn handle_ui_frame(
                         priority_release,
                         priority_notify,
                     }),
-                    Some(key),
+                    Some(PreviewSubGuard {
+                        sub_id: sub_id.clone(),
+                        generation,
+                        key,
+                        controls: conn.preview_controls.clone(),
+                        sub_keys: conn.preview_sub_keys.clone(),
+                    }),
                 )
             } else {
                 (None, None)
             };
-            let cleanup_map = conn.preview_controls.clone();
             let sub_tx = tx.for_subscription();
             let live = sub_tx.live.clone();
             let host = host.clone();
             let id = sub_id.clone();
             let handle = goat2_host_mesh::caller_authority::spawn(async move {
+                let _guard = cleanup_key;
                 forward_panel_stream(
                     host,
                     sub_tx,
                     machine,
-                    id.clone(),
+                    id,
                     peer_frame,
                     commands_rx,
                     stream_kind,
                 )
                 .await;
-                if let Some(key) = cleanup_key {
-                    let mut guard = cleanup_map.lock().unwrap_or_else(|p| p.into_inner());
-                    if let Some(entries) = guard.get_mut(&key) {
-                        entries.retain(|(sub, _)| sub != &id);
-                        if entries.is_empty() {
-                            guard.remove(&key);
-                        }
-                    }
-                }
             });
             subs.insert(sub_id, Sub::new(handle, None, live));
             None

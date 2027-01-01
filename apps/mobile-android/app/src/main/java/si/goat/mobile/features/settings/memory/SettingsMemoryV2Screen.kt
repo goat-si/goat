@@ -126,15 +126,16 @@ internal fun SettingsMemoryV2Screen(
 
     // One file is open at a time, so its Cancel, Back, another file and another computer all put its text away.
     val openFile = state.memoryV2Editor
-    var afterClosing by remember { mutableStateOf({}) }
-    val discard = rememberDiscardGuard(isDirty = openFile?.dirty == true, onClose = {
-        viewModel.closeMemoryV2Editor()
-        afterClosing()
-    })
+    val discard = rememberDiscardGuard(
+        isDirty = openFile?.dirty == true,
+        isBusy = openFile?.saving == true,
+        isOpen = openFile != null,
+        onClose = { viewModel.closeMemoryV2Editor() },
+    )
     val closeEditor: (then: () -> Unit) -> Unit = { then ->
-        if (state.memoryV2Editor?.saving != true) {
-            afterClosing = then
+        if (state.memoryV2Editor?.saving != true && !discard.holds(then)) {
             discard.close()
+            then()
         }
     }
     val openMemory: (String, String) -> Unit = { env, path -> closeEditor { viewModel.openMemoryV2Editor(env, path) } }

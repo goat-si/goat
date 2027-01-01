@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio Lost words and lost shares in forms, whose production files are in navigation/ and App/.
 import XCTest
 @testable import GoatMobileiOSCore
 
@@ -93,6 +94,37 @@ final class Build26InAppLinksTests: XCTestCase {
         XCTAssertFalse(navigator.openLinkedThread(GoatThreadRef(environmentId: thread.machineID, threadId: thread.id)))
         XCTAssertTrue(navigator.path.isEmpty, "an unsaved form keeps its sheet")
         XCTAssertTrue(navigator.openFromOutside(.detail(route)))
+        XCTAssertEqual(navigator.path, [route])
+
+        // A form with unsaved text asks first, and the link opens when the form is gone. One without text is not asked.
+        navigator.path = []
+        let form = GoatUnsavedForm()
+        var asked = 0
+        form.ask = { asked += 1 }
+        navigator.keep(form)
+        XCTAssertTrue(navigator.openFromOutside(.detail(route)))
+        XCTAssertEqual(navigator.path, [route])
+        XCTAssertEqual(asked, 0)
+        navigator.path = []
+        form.hasUnsavedText = true
+        form.isBusy = true
+        XCTAssertTrue(navigator.openFromOutside(.detail(route)))
+        XCTAssertEqual(asked, 1)
+        form.discard { XCTFail("a busy form stays") }
+        XCTAssertNil(form.link, "and the link is dropped")
+        XCTAssertTrue(form.hasUnsavedText)
+        form.isBusy = false
+        XCTAssertTrue(navigator.openFromOutside(.detail(route)))
+        form.questionChanged(isOpen: true)
+        form.questionChanged(isOpen: false)
+        XCTAssertNil(form.link, "another alert took the place of the question, so the link does not open later")
+        XCTAssertTrue(navigator.openFromOutside(.detail(route)))
+        form.questionChanged(isOpen: true)
+        form.discard { XCTAssertTrue(navigator.path.isEmpty) }
+        form.questionChanged(isOpen: false)
+        XCTAssertFalse(form.hasUnsavedText, "not asked again while it closes")
+        navigator.release(form)
+        form.link?()
         XCTAssertEqual(navigator.path, [route])
     }
 

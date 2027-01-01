@@ -16,6 +16,7 @@ import { BotSettingsMain } from "../../providers/BotSettings.tsx";
 import { ProvidersProvider } from "../../providers/context.tsx";
 import type { HostProviderPort } from "../../providers/hostProviderPort.ts";
 import { BotChatTestTransport, installTimelineDomShims } from "../../bot-home/botChatTestHarness.tsx";
+import { hasUnsavedSettingsDraft } from "../settingsUnsavedDraft.ts";
 import { narrows } from "./ToolsCard.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -280,6 +281,8 @@ describe("Settings > Bots > Tools", () => {
       expect(rwBtn!.getAttribute("aria-checked")).toBe("true");
       expect(rwBtn!.tabIndex).toBe(0);
       expect(offBtn!.tabIndex).toBe(-1);
+      expect(tools.getAttribute("data-settings-unsaved-draft")).toBeNull();
+      expect(hasUnsavedSettingsDraft()).toBe(false);
 
       // ArrowLeft moves selection to read_only and updates roving tabIndex, then ArrowRight returns to read_write.
       act(() => {
@@ -288,14 +291,23 @@ describe("Settings > Bots > Tools", () => {
       const roBtn = tools.querySelector<HTMLButtonElement>('[data-bot-connector-access="gmail:read_only"]')!;
       expect(roBtn.getAttribute("aria-checked")).toBe("true");
       expect(roBtn.tabIndex).toBe(0);
+      expect(tools.getAttribute("data-settings-unsaved-draft")).toBe("true");
+      expect(hasUnsavedSettingsDraft()).toBe(true);
       act(() => {
         roBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
       });
       expect(rwBtn!.getAttribute("aria-checked")).toBe("true");
 
+      // Discarding clears the connector draft and removes the unsaved Escape-guard marker.
+      act(() => button(tools, "Discard")!.click());
+      expect(tools.getAttribute("data-settings-unsaved-draft")).toBeNull();
+      expect(hasUnsavedSettingsDraft()).toBe(false);
+
       // Clicking "personal" while "All accounts" is active narrows to ["work"] (excludes personal).
       const personalBtn = tools.querySelector<HTMLButtonElement>('[data-bot-connector-account="gmail:personal"]')!;
       act(() => personalBtn.click());
+      expect(tools.getAttribute("data-settings-unsaved-draft")).toBe("true");
+      expect(hasUnsavedSettingsDraft()).toBe(true);
       // Clicking "work" removes the last account -> explicit empty [] (NOT reverting to undefined/all!).
       const workBtn = tools.querySelector<HTMLButtonElement>('[data-bot-connector-account="gmail:work"]')!;
       act(() => workBtn.click());

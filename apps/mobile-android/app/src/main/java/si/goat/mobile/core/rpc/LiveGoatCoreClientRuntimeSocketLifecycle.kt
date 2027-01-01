@@ -581,6 +581,9 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                 val isMainCardsScope = sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS && (sub.scopeId.isBlank() || sub.scopeId == "ws:cards:$id")
                 if (isMainCardsScope && leavesHeldCards) continue
                 if (isMainCardsScope && waitsForHello) {
+                    if (rt.frames.cardsCursorFor(id) == null && !sub.cursor.isNullOrBlank()) {
+                        rt.firstCards.rememberFallbackCursor(id, sub.cursor)
+                    }
                     rt.rpcCoordinator.removeScope(id, sub.scopeId)
                     continue
                 }

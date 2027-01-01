@@ -455,4 +455,42 @@ describe("SettingsNav 4-group · 13-page navigation & unified keyword search", (
     expect(document.activeElement).toBe(input);
     ownerWrap.remove();
   });
+
+  it("guards bare Escape with confirmation when an unsaved Channel/Bot draft is mounted (#12)", async () => {
+    const onReturn = vi.fn();
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    render(
+      createElement(SettingsNav, {
+        path: SETTINGS_BOTS_CHANNELS_PATH,
+        onOpen: () => {},
+        returnControl: { label: "Threads", onReturn },
+      }),
+    );
+
+    const dirtyForm = document.createElement("div");
+    dirtyForm.setAttribute("data-settings-unsaved-draft", "true");
+    document.body.appendChild(dirtyForm);
+    try {
+      // First Escape: user cancels confirmation -> stays in Settings, draft preserved.
+      const firstEsc = keyDown("Escape");
+      await act(async () => {
+        document.body.dispatchEvent(firstEsc);
+        await Promise.resolve();
+      });
+      expect(firstEsc.defaultPrevented).toBe(true);
+      expect(confirmSpy).toHaveBeenCalledTimes(1);
+      expect(onReturn).not.toHaveBeenCalled();
+
+      // Second Escape: user confirms leaving -> calls onReturn.
+      const secondEsc = keyDown("Escape");
+      await act(async () => {
+        document.body.dispatchEvent(secondEsc);
+        await Promise.resolve();
+      });
+      expect(confirmSpy).toHaveBeenCalledTimes(2);
+      expect(onReturn).toHaveBeenCalledTimes(1);
+    } finally {
+      dirtyForm.remove();
+    }
+  });
 });

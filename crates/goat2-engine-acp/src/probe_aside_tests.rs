@@ -309,6 +309,17 @@ async fn the_model_picker_offers_no_session_mode_and_runtime_modes_still_map() {
 
 #[test]
 fn aside_usage_meta_to_snapshot_suppresses_weekly_windows_and_keeps_spendable_credits() {
+    // The label names the account in use, and nothing that is not one.
+    for (account, label) in [
+        (serde_json::json!("u1"), "Aside Free · u1"),
+        (serde_json::json!("u1:Profile 3"), "Aside Free"),
+        (serde_json::json!("me@example.com"), "Aside Free"),
+        (serde_json::Value::Null, "Aside Free"),
+    ] {
+        let meta = serde_json::json!({"account": account});
+        assert_eq!(account_label("Aside Free", Some(&meta)), label);
+    }
+
     let id = ProviderInstanceId::new("aside");
     let checked_at = "2026-12-29T12:00:00.000Z".to_owned();
 

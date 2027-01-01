@@ -16,6 +16,7 @@ Use this playbook for native messaging apps (KakaoTalk, Slack, Discord, Messages
 
 ## 3. CJK / IME input & readback verification
 - Background accessibility typing can drop or mis-order Korean/Japanese/Chinese IME composition.
+- **KakaoTalk for Windows (`KakaoTalk.exe`, RichEdit `id=1006`)**: the composer stores `"메시지 입력"` inside the `RichEdit` buffer and keeps the Send (`전송`) button disabled during background `type()` / `setValue()` (even under an active `bringToFront()` lease, because plain background calls do not escalate without `background_unavailable`). Under `await app.bringToFront()`, wake the composer with `await app.press("a", undefined, { delivery_mode: "foreground" })` to clear `"메시지 입력"`, write the exact draft with `await app.setValue({ id: "1006" }, text)`, trigger KakaoTalk's edit-state update with foreground `End` -> `Space` -> `BackSpace` (`{ delivery_mode: "foreground" }`), release with `await app.endForeground()`, and verify the draft before sending with `await app.press("Enter", { id: "1006" }, { send: true })`.
 - After typing a draft, **always verify the composed text** with `await app.observe({ query: { id } })` (or `await app.screenshot()` if the composer reports 0-char readback). Fix any garbled composition before asking to send.
 
 ## 4. Explicit confirmation & post-send honesty

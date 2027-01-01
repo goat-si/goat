@@ -489,3 +489,35 @@ fn maintain_sqlite_positive_vacuum_pages_reclaims_freelist_and_truncates_wal() {
         .unwrap();
     assert_eq!(restored_timeout, 2_500);
 }
+
+#[test]
+fn quarantine_isolates_orphans_and_refuses_unsafe_files_and_missing_main() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("store.sqlite");
+    std::fs::write(sqlite_sidecar_path(&db, "-wal"), b"orphan").unwrap();
+    let shm = sqlite_sidecar_path(&db, "-shm");
+    std::fs::create_dir(&shm).unwrap();
+    assert!(quarantine_orphan_sidecars(&db).is_err());
+    assert!(quarantine_corrupt_sqlite(&db).is_err());
+    assert_eq!(
+        std::fs::read(sqlite_sidecar_path(&db, "-wal")).unwrap(),
+        b"orphan"
+    );
+    std::fs::remove_dir(&shm).unwrap();
+    std::fs::write(&shm, b"shm").unwrap();
+    quarantine_orphan_sidecars(&db).unwrap();
+    assert!(!sqlite_sidecar_path(&db, "-wal").exists() && !shm.exists());
+    for (suffix, bytes) in [("-wal", &b"orphan"[..]), ("-shm", &b"shm"[..])] {
+        assert!(std::fs::read_dir(dir.path()).unwrap().any(|entry| {
+            let p = entry.unwrap().path();
+            let n = p.file_name().unwrap().to_string_lossy();
+            n.contains(".orphan-") && n.ends_with(suffix) && std::fs::read(p).unwrap() == bytes
+        }));
+    }
+    std::fs::write(&db, b"main").unwrap();
+    std::fs::create_dir(sqlite_sidecar_path(&db, "-journal")).unwrap();
+    assert!(quarantine_orphan_sidecars(&db).is_err());
+    std::fs::remove_dir(sqlite_sidecar_path(&db, "-journal")).unwrap();
+    let kept = quarantine_corrupt_sqlite(&db).unwrap();
+    assert_eq!(std::fs::read(&kept).unwrap(), b"main");
+}

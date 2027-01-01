@@ -122,6 +122,18 @@ pub trait TabPort: Send + Sync {
     fn enabled(&self) -> bool {
         true
     }
+    /// True when the GOAT desktop app's browser relay is currently attached to this host.
+    fn desktop_attached(&self) -> bool {
+        false
+    }
+    /// Browser engine bound to `tab_id` on `thread`, when known.
+    fn tab_engine(
+        &self,
+        _thread: &ThreadId,
+        _tab_id: &str,
+    ) -> Option<goat2_contracts::BrowserEngine> {
+        None
+    }
     /// Why no browser can serve a call right now, when the port knows (asked only after a send
     /// answered [TabSend::Unavailable]). None keeps the generic "no desktop browser" refusal.
     fn unavailable_reason(&self) -> Option<TabUnavailableReason> {
@@ -742,6 +754,10 @@ impl Default for TabRelay {
 impl TabPort for TabRelay {
     fn enabled(&self) -> bool {
         self.serves()
+    }
+
+    fn desktop_attached(&self) -> bool {
+        self.is_attached()
     }
 
     fn thread_key(&self, thread: &ThreadId) -> Option<ScreenRelayThreadKey> {

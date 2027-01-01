@@ -6,6 +6,7 @@ import { threadKey } from "../host/threadIdentity.ts";
 import { parseThreadPopoutLocation } from "../popout/threadPopoutLocation.ts";
 import type { Goat2SidebarCard } from "../sidebar/cardShell.ts";
 import { runThreadMenuPick, threadMenuItems, type ThreadMenuActions } from "../sidebar/threadMenu.ts";
+import { isPopoutCloseShortcut } from "../popout/surfacePopoutClose.ts";
 import { popOutThread, threadPopoutRefOfKey } from "./threadPopouts.ts";
 
 const NOW = new Date("2026-12-12T09:00:00Z");
@@ -91,5 +92,23 @@ describe("Pop out thread (desktop thread popouts)", () => {
     expect(threadPopoutRefOfKey(threadKey("t-2", { nodeId: "node-b" }))).toEqual({ threadId: "t-2", machineId: "node-b" });
     // A raw id is this machine's thread, also when it is opened from a remote thread's popout.
     expect(threadPopoutRefOfKey("t-3")).toEqual({ threadId: "t-3", machineId: null });
+  });
+
+  it("matches Cmd+W on macOS and Ctrl+W on non-macOS while preserving Ctrl+W in non-macOS terminal popouts (#10)", () => {
+    const cmdW = { key: "w", code: "KeyW", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false };
+    const ctrlW = { key: "w", code: "KeyW", metaKey: false, ctrlKey: true, altKey: false, shiftKey: false };
+    expect(isPopoutCloseShortcut(cmdW, { platform: "darwin", surface: "file" })).toBe(true);
+    expect(isPopoutCloseShortcut(cmdW, { platform: "darwin", surface: "terminal" })).toBe(true);
+    expect(isPopoutCloseShortcut(ctrlW, { platform: "darwin", surface: "terminal" })).toBe(false);
+    expect(isPopoutCloseShortcut(ctrlW, { platform: "linux", surface: "file" })).toBe(true);
+    expect(isPopoutCloseShortcut(ctrlW, { platform: "linux", surface: "diff" })).toBe(true);
+    expect(isPopoutCloseShortcut(ctrlW, { platform: "linux", surface: "terminal" })).toBe(false);
+    expect(isPopoutCloseShortcut({ ...cmdW, isComposing: true }, { platform: "darwin", surface: "file" })).toBe(false);
+    expect(isPopoutCloseShortcut({ ...cmdW, repeat: true }, { platform: "darwin", surface: "file" })).toBe(false);
+    // AZERTY Undo (Cmd/Ctrl+Z on physical KeyW) must NOT close the popout; Korean ㅈ on KeyW MUST close it.
+    expect(isPopoutCloseShortcut({ ...cmdW, key: "z", code: "KeyW" }, { platform: "darwin", surface: "file" })).toBe(false);
+    expect(isPopoutCloseShortcut({ ...ctrlW, key: "z", code: "KeyW" }, { platform: "linux", surface: "file" })).toBe(false);
+    expect(isPopoutCloseShortcut({ ...cmdW, key: "ㅈ", code: "KeyW" }, { platform: "darwin", surface: "file" })).toBe(true);
+    expect(isPopoutCloseShortcut({ ...ctrlW, key: "ㅈ", code: "KeyW" }, { platform: "linux", surface: "file" })).toBe(true);
   });
 });

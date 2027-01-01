@@ -491,6 +491,25 @@ impl Shared {
             if let Some(call) = &computer {
                 presentation.name_computer_call(call, conflict.is_some(), &self.tool_redaction);
             }
+            let tool = identity
+                .as_ref()
+                .map(|i| i.target.as_ref().unwrap_or(&i.tool).as_str());
+            if [
+                tool_call.get("rawInput"),
+                recorded_snapshot
+                    .as_ref()
+                    .and_then(|r| r.raw_input.as_ref()),
+                active_tool.and_then(|t| t.raw_input.as_ref()),
+                Some(&Value::Null),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|args| goat2_contracts::is_vault_call(tool, args))
+            {
+                presentation.prompt = goat2_contracts::VAULT_STORE_REDACTED.into();
+                presentation.summary.clone_from(&presentation.prompt);
+                presentation.reason = None;
+            }
             // A request between turns names the turn that started its subagent.
             let turn_id = match turn {
                 Some(turn) => {

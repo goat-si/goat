@@ -54,14 +54,13 @@ extension LiveGoatCoreClient {
         if replayed.contains(where: { $0.topic == "subscribe_cards" }) {
             toDispatch = replayed.filter { $0.topic != "subscribe_fleet" }.map { entry in
                 guard entry.topic == "subscribe_cards" else { return (entry.topic, entry.paramsJSON, entry.cursor) }
-                let held = entry.cursor ?? (frames.hasLiveCards(environmentID: environmentID) ? frames.cardCursorStore.cursor(for: environmentID) : nil)
-                let cursor = isZeroIdle ? nil : held
+                let cursor = isZeroIdle ? nil : resolvedReconnectCardsCursor(for: environmentID, replayedCursor: entry.cursor)
                 let params = Self.cardsParamsJSON(includeRemote: includeRemote, firstPageJSON: firstPage)
                 return (entry.topic, params, cursor)
             }
         } else {
             let scopeID = "\(LiveHostRpcSessionCoordinator.initialHostScopePrefix)\(environmentID)"
-            let coldCursor = isZeroIdle ? nil : resolvedColdStartCardsCursor(for: environmentID)
+            let coldCursor = isZeroIdle ? nil : resolvedReconnectCardsCursor(for: environmentID, replayedCursor: nil)
             toDispatch = Self.initialHostSubscriptionTopics(includeRemote: includeRemote, firstPageJSON: firstPage).map { entry in
                 let cursor = entry.topic == "subscribe_cards" ? coldCursor : nil
                 _ = try? frames.rpcSession.registerSubscription(scopeID: scopeID, environmentID: environmentID, socketID: socketID, topic: entry.topic, paramsJSON: entry.paramsJSON, cursor: cursor)
@@ -231,17 +230,22 @@ extension LiveGoatCoreClient {
     private func promoteConnectedSocket(environmentID: String, socketID: String) -> Bool {
         ensureRustFFIBridgesAttached()
         var wasRevoked = false
-        let (resolvedSocket, cancelledWatchdog): (String?, DispatchWorkItem?) = lock.withLock {
+        let (resolvedSocket, supersededSocket, staleRPCs, cancelledWatchdog): (String?, String?, [CheckedContinuation<String?, any Error>], DispatchWorkItem?) = lock.withLock {
             let candidate = socketID.isEmpty ? (socketIDByEnv[environmentID] ?? pendingSocketIDByEnv[environmentID]) : socketID
-            guard let candidate, !candidate.isEmpty else { return (nil, nil) }
+            guard let candidate, !candidate.isEmpty else { return (nil, nil, [], nil) }
             // A managed ID includes its generation. Only a previously live socket can return during transient backoff.
             if candidate.hasPrefix("pen-\(environmentID)-") {
                 let returning = candidate == interruptedSocketIDByEnv[environmentID] && reconnectTokenByEnv[environmentID] != nil
-                guard candidate == pendingSocketIDByEnv[environmentID] || candidate == socketIDByEnv[environmentID] || returning else { return (nil, nil) }
+                guard candidate == pendingSocketIDByEnv[environmentID] || candidate == socketIDByEnv[environmentID] || returning else { return (nil, nil, [], nil) }
+            }
+            let previous = socketIDByEnv[environmentID]
+            let currentPending = pendingSocketIDByEnv[environmentID]
+            // Reject late connected/hello from a superseded socket when another live socket is already active.
+            if let previous, previous != candidate, currentPending != candidate {
+                return (nil, nil, [], nil)
             }
             interruptedSocketIDByEnv.removeValue(forKey: environmentID)
-            if pendingSocketIDByEnv[environmentID] == candidate { pendingSocketIDByEnv.removeValue(forKey: environmentID) }
-            let previous = socketIDByEnv[environmentID]
+            if currentPending == candidate { pendingSocketIDByEnv.removeValue(forKey: environmentID) }
             socketIDByEnv[environmentID] = candidate
             connectionStatusByEnv[environmentID] = .online
             invalidateOfflineShellSummaryLocked(); workspaceStateGeneration &+= 1
@@ -249,11 +253,31 @@ extension LiveGoatCoreClient {
             reconnectTokenByEnv.removeValue(forKey: environmentID); reconnectAttemptByEnv.removeValue(forKey: environmentID)
             wasRevoked = revokedEnvIDs.remove(environmentID) != nil
             let wd = disarmForegroundReconnectWatchdogLocked()
-            guard previous != candidate else { return (nil, wd) }
+            guard previous != candidate else { return (nil, nil, [], wd) }
             subscribedThreadsByEnv.removeValue(forKey: environmentID)
-            return (candidate, wd)
+            lastDrainedSocketIDByEnv.removeValue(forKey: environmentID)
+            // Drain RPCs bound strictly to the superseded socket under lock so new-socket RPCs can never be failed.
+            let stale = previous.map {
+                drainPendingRPCsLocked(
+                    for: environmentID,
+                    socketID: $0,
+                    error: GoatCoreError.rpcFailure(message: "The connection was replaced.")
+                )
+            } ?? []
+            return (candidate, previous, stale, wd)
         }
         cancelledWatchdog?.cancel()
+        staleRPCs.forEach { $0.resume(throwing: GoatCoreError.rpcFailure(message: "The connection was replaced.")) }
+        if let supersededSocket, let sock = resolvedSocket {
+            let replaceReason = consumeParallelReplacementReason(environmentID: environmentID, promotedSocketID: sock) ?? "parallel-replaced"
+            lock.withLock { _ = pushCoalesceSentSocketIDs.remove(supersededSocket) }
+            presenceAndPush.clearSocket(supersededSocket)
+            sealedPush.forgetSocket(supersededSocket)
+            heldFirstCards.forget(environmentID: environmentID, socketID: supersededSocket)
+            bridge.closeManagedSocket(socketID: supersededSocket, reason: replaceReason)
+        } else if let sock = resolvedSocket {
+            clearParallelReplacementIntent(environmentID: environmentID, pendingSocketID: sock)
+        }
         // The computer lists this phone again.
         if wasRevoked { LiveRemovedMachines.shared.forget(client: self, environmentID: environmentID) }
         clearPendingDialTimestamp(environmentID: environmentID)
@@ -405,7 +429,7 @@ extension LiveGoatCoreClient {
         if closeCode == Self.relayDataCapCode, isCurrentSocket(environmentID: envID, socketID: socketID) {
             connectionRecovery.noteDataCap(environmentID: envID)
         }
-        let (wasActive, wasPending, shouldRetry, allOffline) = lock.withLock { () -> (Bool, Bool, Bool, Bool) in
+        let (wasActive, wasPending, keptLiveSocket, shouldRetry, allOffline) = lock.withLock { () -> (Bool, Bool, Bool, Bool, Bool) in
             let activeMatch = (socketIDByEnv[envID] == socketID || socketID.isEmpty)
             let pendingMatch = (pendingSocketIDByEnv[envID] == socketID)
             if pendingMatch { pendingSocketIDByEnv.removeValue(forKey: envID) }
@@ -415,18 +439,26 @@ extension LiveGoatCoreClient {
                 subscribedThreadsByEnv.removeValue(forKey: envID)
                 lastDrainedSocketIDByEnv.removeValue(forKey: envID)
             }
-            guard activeMatch || pendingMatch else { return (false, false, false, socketIDByEnv.isEmpty) }
+            guard activeMatch || pendingMatch else { return (false, false, false, false, socketIDByEnv.isEmpty) }
+            if pendingMatch && !activeMatch && !isRevoked && socketIDByEnv[envID] != nil {
+                // Parallel replacement dial failed while the primary socket is still open and healthy.
+                return (false, true, true, false, false)
+            }
             connectionStatusByEnv[envID] = isRevoked ? .authExpired : .offline
             invalidateOfflineShellSummaryLocked(); workspaceStateGeneration &+= 1
             if isRevoked {
                 revokedEnvIDs.insert(envID)
                 reconnectWorkItemByEnv.removeValue(forKey: envID)?.cancel()
                 reconnectTokenByEnv.removeValue(forKey: envID); reconnectAttemptByEnv.removeValue(forKey: envID)
-                return (activeMatch, pendingMatch, false, socketIDByEnv.isEmpty)
+                return (activeMatch, pendingMatch, false, false, socketIDByEnv.isEmpty)
             }
-            return (activeMatch, pendingMatch, wasGoverned && pairedMachines[envID] != nil, socketIDByEnv.isEmpty)
+            return (activeMatch, pendingMatch, false, wasGoverned && pairedMachines[envID] != nil, socketIDByEnv.isEmpty)
         }
         guard wasActive || wasPending else { return }
+        if keptLiveSocket {
+            clearParallelReplacementIntent(environmentID: envID, pendingSocketID: socketID)
+            return
+        }
         if isRevoked {
             (bridge as? any NativeSupervisorBridgeProtocol)?.syncSupervisorRevokeHost(envID)
             syncHubFailoverCatalog()
@@ -486,17 +518,19 @@ extension LiveGoatCoreClient {
         lock.withLock { pendingRPCs.removeValue(forKey: requestID)?.continuation }?.resume(with: result)
     }
 
-    func failPendingRPCs(for environmentID: String, error: any Error) {
-        let toFail: [CheckedContinuation<String?, any Error>] = lock.withLock {
-            var matched: [CheckedContinuation<String?, any Error>] = []
-            for (reqID, entry) in pendingRPCs where entry.environmentID == environmentID {
-                matched.append(entry.continuation); pendingRPCs.removeValue(forKey: reqID)
-            }
-            for key in inFlightReadRPCs.keys.filter({ $0.environmentID == environmentID }) {
-                if let flight = inFlightReadRPCs[key] { matched.append(contentsOf: finishSharedFlightLocked(flight, result: .failure(error))) }
-            }
-            return matched
+    func drainPendingRPCsLocked(for environmentID: String, socketID: String? = nil, error: any Error) -> [CheckedContinuation<String?, any Error>] {
+        var matched: [CheckedContinuation<String?, any Error>] = []
+        for (reqID, entry) in pendingRPCs where entry.environmentID == environmentID && (socketID == nil || entry.socketID == socketID) {
+            matched.append(entry.continuation); pendingRPCs.removeValue(forKey: reqID)
         }
+        for key in inFlightReadRPCs.keys.filter({ $0.environmentID == environmentID && (socketID == nil || $0.socketID == socketID) }) {
+            if let flight = inFlightReadRPCs[key] { matched.append(contentsOf: finishSharedFlightLocked(flight, result: .failure(error))) }
+        }
+        return matched
+    }
+
+    func failPendingRPCs(for environmentID: String, socketID: String? = nil, error: any Error) {
+        let toFail = lock.withLock { drainPendingRPCsLocked(for: environmentID, socketID: socketID, error: error) }
         toFail.forEach { $0.resume(throwing: error) }
     }
 
