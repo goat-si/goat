@@ -466,8 +466,8 @@ async fn a_page_has_these_rows() {
         "<details open tabindex=0 aria-label=One><summary>First</summary>shown</details><details tabindex=0 aria-label=Two><summary>Second</summary>not yet</details>",
         "generic One shown expanded|generic First expanded|generic Two not yet collapsed|generic Second collapsed",
         // What is masked in a row does not come back as its name because the page says it elsewhere too.
-        "<input type=password value=zebrafish><label>zebra<input type=radio hidden></label><p role=option><b>fish</b></p><h2>Menu</h2><p>fish<p>zebra",
-        "textbox password sensitive|radio [REDACTED] radio|option|generic [REDACTED]|heading Menu|paragraph fish|paragraph zebra",
+        "<input type=password value=zebrafish><input type=password value=CARTED><label>zebra<input type=radio hidden></label><p role=option><b>fish</b></p><h2 id=m>Menu</h2><p>fish<p>zebra<p role=tab><b>CAR</b><p role=option><b>TED</b><p role=option aria-labelledby=m>",
+        "textbox password sensitive|textbox password sensitive|radio [REDACTED] radio|option|generic [REDACTED]|heading Menu|paragraph fish|paragraph zebra|tab|generic [REDACTED]|option|generic [REDACTED]|option",
         "<button>Behind</button><dialog id=d><button>Inside</button></dialog><script>d.showModal()</script>",
         "button Behind occluded|dialog|button Inside focused",
         r#"<div contenteditable aria-label=password><span contenteditable=false id=a>sword</span><span>fish</span>

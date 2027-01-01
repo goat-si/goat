@@ -227,9 +227,11 @@
   // The texts that show in an element, each with the id of the row that says it, or null when they are too many.
   function shownPieces(root) {
     var pieces = [];
+    var left = 2000;
     function add(node, depth) {
       var children = drawnIn(node);
-      for (var i = 0; i < children.length && pieces.length < 64; i += 1) {
+      for (var i = 0; i < children.length && pieces.length < 64 && left > 0; i += 1) {
+        left -= 1;
         var child = children[i];
         var type = nodeTypeOf(child);
         // A text in a slot has a row of its own.
@@ -240,7 +242,7 @@
       }
     }
     add(root, 0);
-    return pieces.length < 64 ? pieces : null;
+    return pieces.length < 64 && left > 0 ? pieces : null;
   }
   var NAMED_BY_WORDS = /^(?:button|link|heading|option|tab|menuitem(?:checkbox|radio)?|switch|checkbox|radio)$/;
   // What a button made of an input says. The browser fills in the usual words.
@@ -268,7 +270,8 @@
       var pieces = shownPieces(label);
       return all && pieces && all.concat([[" ", 0]], pieces);
     }, []);
-    if (labels.length > 0) return says(words) ? { words: words } : {};
+    // A page can point at any of its texts, in any order.
+    if (labels.length > 0) return says(words) ? { words: words, given: words.map(function (piece) { return piece[0]; }).join("") } : {};
     var given = (attributeOf(el, "aria-label") || "").trim();
     if (given) return { given: unmarked(given) };
     var titled = tag === "SVG" ? titleOf(el) : NAMED_BY_WORDS.test(role) ? el : null;

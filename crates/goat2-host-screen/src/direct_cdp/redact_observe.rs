@@ -260,8 +260,14 @@ const MARK: char = '\u{fdd0}';
 
 impl ObserveLimits {
     /// See [pieces::add_names].
-    pub(crate) fn add_names(&self, seen: &mut Value, raw: &Value, secrets: &DynamicSecrets) {
-        pieces::add_names(seen, raw, secrets, self);
+    pub(crate) fn add_names(
+        &self,
+        seen: &mut Value,
+        raw: &Value,
+        secrets: &DynamicSecrets,
+        held: bool,
+    ) {
+        pieces::add_names(seen, raw, secrets, self, held);
     }
     /// Takes the marks out of the names and labels, and hides each text between two that is a secret by itself. Joined to
     /// others it would not be found: a code with each digit in a slot of its own reads whole in its heading.

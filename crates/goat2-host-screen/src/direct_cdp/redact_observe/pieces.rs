@@ -411,6 +411,14 @@ pub(super) fn masked_texts(
     (read.map(masked).collect(), left == 0)
 }
 
+/// Whether letters and digits look like a piece of a token: "Tr4", "xKq".
+fn is_code_like(word: &str) -> bool {
+    let has = |is: fn(&char) -> bool| word.chars().any(|c| is(&c));
+    let inner_capital = word.chars().skip(1).any(char::is_uppercase) && has(|c| c.is_lowercase());
+    word.chars().count() > 2
+        && (inner_capital || has(char::is_ascii_digit) && has(|c| c.is_alphabetic()))
+}
+
 /// Whether a text from an attribute can be a part of a short secret. "in" is in too many of them to count.
 fn can_be_part(text: &str, secret: &str) -> bool {
     let is_word = |text: &str| text.bytes().all(|b| b.is_ascii_lowercase());
@@ -418,40 +426,50 @@ fn can_be_part(text: &str, secret: &str) -> bool {
     let is_code = secret.len() <= 16;
     let counts = |part: &str| {
         let size = part.chars().count();
-        size > 3 || is_code && (size > 2 || is_number(part) || size > 1 && !is_word(part))
+        size > 3
+            || is_code_like(part)
+            || is_code && (size > 2 || is_number(part) || size > 1 && !is_word(part))
     };
     let edges = secret.char_indices().skip(1);
     let mut edges = edges.map(|(at, _)| secret.split_at(at));
+    let mut words = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty());
     is_code && secret.contains(text)
-        || text
-            .split(' ')
-            .any(|word| counts(word) && secret.contains(word))
+        || words.any(|word| counts(word) && secret.contains(word))
         || edges.any(|(start, end)| {
             counts(start) && text.ends_with(start) || counts(end) && text.starts_with(end)
         })
 }
 
-/// Whether texts from attributes can have a part of a secret. said is what the page says besides.
+/// Whether texts from attributes can have a part of a secret. said is what the page says besides. What takes too long to
+/// tell can.
 fn can_have_part(texts: &[String], said: &[String], secrets: &[String]) -> bool {
     const LONG: usize = 64;
+    if texts.is_empty() {
+        return false;
+    }
     let (long, short): (Vec<&String>, Vec<&String>) =
         secrets.iter().partition(|secret| secret.len() > LONG);
-    // A few letters are in any long token.
-    let starts = long.iter().flat_map(|secret| secret.as_bytes().windows(8));
+    // A word of a few letters is in any long token.
+    let starts = long.iter().flat_map(|secret| secret.as_bytes().windows(3));
     let starts: HashSet<&[u8]> = starts.collect();
     let in_long = |word: &str| {
-        let begins = word.as_bytes().get(..8).is_some_and(|b| starts.contains(b));
-        begins && long.iter().any(|secret| secret.contains(word))
+        let begins = word.as_bytes().get(..3).is_some_and(|b| starts.contains(b));
+        let counts = is_code_like(word) || word.chars().count() > 4;
+        begins && counts && long.iter().any(|secret| secret.contains(word))
     };
     let whole: HashSet<&str> = texts.iter().chain(said).map(String::as_str).collect();
     let sizes: BTreeSet<usize> = whole.iter().map(|text| text.len()).collect();
+    let mut left = 3_000_000_usize;
     let is_built = |secret: &String| {
         let mut reached = BTreeSet::from([0]);
         while let Some(at) = reached.pop_first() {
             let rest = secret[at..].trim_start();
-            if rest.is_empty() {
+            if rest.is_empty() || left < sizes.len() {
                 return true;
             }
+            left -= sizes.len();
             let ends = sizes.iter().take_while(|size| **size <= rest.len());
             let ends =
                 ends.filter(|end| rest.get(..**end).is_some_and(|part| whole.contains(part)));
@@ -460,7 +478,8 @@ fn can_have_part(texts: &[String], said: &[String], secrets: &[String]) -> bool 
         false
     };
     texts.iter().any(|text| {
-        text.split(' ').any(in_long) || short.iter().any(|secret| can_be_part(text, secret))
+        text.split(|c: char| !c.is_alphanumeric()).any(in_long)
+            || short.iter().any(|secret| can_be_part(text, secret))
     }) || secrets.iter().any(is_built)
 }
 
@@ -491,6 +510,7 @@ pub(super) fn add_names(
     raw: &Value,
     secrets: &DynamicSecrets,
     limits: &ObserveLimits,
+    held: bool,
 ) {
     let redactor = DynamicSecretRedactor::strict(secrets);
     let items = raw["elements"].as_array().into_iter().flatten();
@@ -509,16 +529,19 @@ pub(super) fn add_names(
         .values()
         .filter_map(|better| better["given"].as_str());
     let given: Vec<String> = given.map(same).filter(|text| !text.is_empty()).collect();
-    let held = secrets
-        .sensitive_values
-        .iter()
-        .any(|value| !value.trim().is_empty());
+    let held = held
+        || secrets
+            .sensitive_values
+            .iter()
+            .any(|value| !value.trim().is_empty());
     let texts = elements.iter().flat_map(|e| [&e["text"], &e["name"]]);
     let texts: Vec<String> = texts.filter_map(|text| text.as_str().map(same)).collect();
     let texts: Vec<String> = texts.into_iter().filter(|text| !text.is_empty()).collect();
     let is_risky = held || can_have_part(&given, &texts, &values);
     let said = |e: &Value| {
-        let texts = [&e["text"], &e["name"]].map(|text| one_spaced(text.as_str().unwrap_or("")));
+        // The letters of a mask say nothing.
+        let text = |text: &Value| text.as_str().unwrap_or("").replace("[REDACTED]", "\u{0}");
+        let texts = [&e["text"], &e["name"]].map(|said| one_spaced(&text(said)));
         Some((e["backendNodeId"].as_u64()?, texts))
     };
     let rows: HashMap<u64, [String; 2]> = elements.iter().filter_map(said).collect();
@@ -563,12 +586,15 @@ pub(super) fn add_names(
             let row = row.and_then(|((id, local), at)| rows.get(&(id.checked_sub(local)? + at)));
             text.is_empty() || row.is_some_and(|said| said.iter().any(|said| said.contains(&text)))
         };
+        // None of the page's own words is risky, unless an attribute points at them.
+        if is_risky && better["given"].is_string() {
+            continue;
+        }
         let name = match better["words"].as_array() {
             Some(words) if words.iter().all(is_said) => {
                 words.iter().filter_map(|word| word[0].as_str()).collect()
             }
             Some(_) => continue,
-            None if is_risky => continue,
             None => better["given"].as_str().unwrap_or("").to_owned(),
         };
         let name = one_spaced(&name);

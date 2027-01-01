@@ -500,7 +500,8 @@ async fn observe_value_filtered(
         redact::ObserveLimits::count_cut(&mut observation, (before - after).max(1));
     }
     if !filters.read {
-        whole.add_names(&mut observation, &raw, &secrets);
+        let held = seen_secrets(handle).is_none_or(|seen| !seen.is_empty());
+        whole.add_names(&mut observation, &raw, &secrets, held);
     }
     if let Some(kept) = &kept {
         redact::ObserveLimits::retain(&mut observation, |el| {
