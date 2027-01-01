@@ -8,7 +8,6 @@
     <string name="label_lines_selected">%1$d Zeilen ausgewählt</string>
     <string name="label_paste_image">Bild einfügen</string>
     <string name="label_adding_image">Bild wird hinzugefügt…</string>
-    <string name="label_review_filter">Review-Filter auswählen</string>
     <string name="label_copy_hunk">Abschnitt %1$d bis %2$d kopieren</string>
     <string name="label_select_diff">Diff auswählen</string>
     <string name="label_git_controls">Git-Aktionen</string>
@@ -44,6 +43,13 @@
     <string name="label_wrap_off">Zeilenumbruch ausschalten</string>
     <string name="label_image_viewer">Bildanzeige</string>
     <string name="label_image_viewer_of">Bildanzeige, Bild %1$d von %2$d</string>
+    <string name="label_automation">Automatisierung</string>
+    <string name="label_open_automation">Automatisierung öffnen</string>
+    <string name="label_image_named">Bild: %1$s</string>
+    <string name="label_zoomed">Auf %1$d Prozent vergrößert</string>
+    <string name="label_zoom_default">Standardzoom</string>
+    <string name="label_zoom_reset">Zoom zurücksetzen</string>
+    <string name="label_zoom_in">Vergrößern</string>
     <string name="label_hide_prompt">Prompt der Automatisierung ausblenden</string>
     <string name="label_show_prompt">Prompt der Automatisierung anzeigen</string>
     <plurals name="label_work_items">

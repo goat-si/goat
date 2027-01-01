@@ -8,7 +8,6 @@
     <string name="label_lines_selected">%1$d줄 선택됨</string>
     <string name="label_paste_image">이미지 붙여넣기</string>
     <string name="label_adding_image">이미지 추가 중…</string>
-    <string name="label_review_filter">리뷰 필터 선택</string>
     <string name="label_copy_hunk">변경 부분 %1$d~%2$d 복사</string>
     <string name="label_select_diff">변경 사항 선택</string>
     <string name="label_git_controls">Git 제어</string>
@@ -44,6 +43,13 @@
     <string name="label_wrap_off">줄바꿈 끄기</string>
     <string name="label_image_viewer">이미지 뷰어</string>
     <string name="label_image_viewer_of">이미지 뷰어, 이미지 %2$d개 중 %1$d번째</string>
+    <string name="label_automation">자동화</string>
+    <string name="label_open_automation">자동화 열기</string>
+    <string name="label_image_named">이미지: %1$s</string>
+    <string name="label_zoomed">%1$d퍼센트로 확대됨</string>
+    <string name="label_zoom_default">기본 배율</string>
+    <string name="label_zoom_reset">배율 초기화</string>
+    <string name="label_zoom_in">확대</string>
     <string name="label_hide_prompt">자동화 프롬프트 숨기기</string>
     <string name="label_show_prompt">자동화 프롬프트 보기</string>
     <plurals name="label_work_items">

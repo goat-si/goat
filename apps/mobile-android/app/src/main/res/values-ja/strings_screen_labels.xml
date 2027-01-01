@@ -8,7 +8,6 @@
     <string name="label_lines_selected">%1$d 行を選択中</string>
     <string name="label_paste_image">画像を貼り付け</string>
     <string name="label_adding_image">画像を追加中…</string>
-    <string name="label_review_filter">レビューのフィルターを選択</string>
     <string name="label_copy_hunk">変更箇所 %1$d から %2$d をコピー</string>
     <string name="label_select_diff">差分を選択</string>
     <string name="label_git_controls">Git の操作</string>
@@ -44,6 +43,13 @@
     <string name="label_wrap_off">折り返しをオフにする</string>
     <string name="label_image_viewer">画像ビューアー</string>
     <string name="label_image_viewer_of">画像ビューアー、画像 %1$d / %2$d</string>
+    <string name="label_automation">自動化</string>
+    <string name="label_open_automation">自動化を開く</string>
+    <string name="label_image_named">画像: %1$s</string>
+    <string name="label_zoomed">%1$dパーセントに拡大</string>
+    <string name="label_zoom_default">標準の倍率</string>
+    <string name="label_zoom_reset">倍率をリセット</string>
+    <string name="label_zoom_in">拡大</string>
     <string name="label_hide_prompt">自動化のプロンプトを隠す</string>
     <string name="label_show_prompt">自動化のプロンプトを表示</string>
     <plurals name="label_work_items">

@@ -159,6 +159,8 @@ class Beta21DiffReviewP0AndFilesTest {
         answerLinkedPullRequest()
         open(GoatRoute.ThreadReview(ref)) {
             listOf("작업 트리", "변경된 파일(0/1 검토함)").forEach { assertNotNull("$it: ${texts()}", find(it)) }
+            click("src/App.kt 검토함으로 표시")
+            assertNotNull("${texts()}", find("App.kt을(를) 검토함으로 표시했습니다."))
             click("+val two = 2")
             assertNotNull("${texts()}", find("2번째 줄"))
             type("코멘트를 입력하세요…", "Name this better")

@@ -8,7 +8,6 @@
     <string name="label_lines_selected">%1$d lines selected</string>
     <string name="label_paste_image">Paste image</string>
     <string name="label_adding_image">Adding image…</string>
-    <string name="label_review_filter">Choose review filter</string>
     <string name="label_copy_hunk">Copy hunk %1$d to %2$d</string>
     <string name="label_select_diff">Select diff</string>
     <string name="label_git_controls">Git controls</string>
@@ -44,6 +43,13 @@
     <string name="label_wrap_off">Disable word wrap</string>
     <string name="label_image_viewer">Image viewer</string>
     <string name="label_image_viewer_of">Image viewer, image %1$d of %2$d</string>
+    <string name="label_automation">Automation</string>
+    <string name="label_open_automation">Open automation</string>
+    <string name="label_image_named">Image: %1$s</string>
+    <string name="label_zoomed">Zoomed %1$d percent</string>
+    <string name="label_zoom_default">Default zoom</string>
+    <string name="label_zoom_reset">Reset zoom</string>
+    <string name="label_zoom_in">Zoom in</string>
     <string name="label_hide_prompt">Hide automation prompt</string>
     <string name="label_show_prompt">Show automation prompt</string>
     <plurals name="label_work_items">

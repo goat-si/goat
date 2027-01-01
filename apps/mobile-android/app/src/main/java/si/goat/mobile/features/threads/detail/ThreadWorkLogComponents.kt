@@ -4,7 +4,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -12,7 +11,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -63,8 +61,8 @@ import si.goat.mobile.R
 import si.goat.mobile.core.rpc.TurnItemRichMetadataStore
 import si.goat.mobile.designsystem.components.rememberBoundedClipboard
 import si.goat.mobile.designsystem.l10n.describedAs
+import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.features.threads.ThreadFeedCheckpoint
-import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -259,12 +257,13 @@ internal fun ThreadWorkGroupRow(
         label = "work-group-chevron",
     )
     val glyphTint = if (row.hasFailure) colors.danger.copy(alpha = 0.40f) else colors.foregroundMuted
+    val tr = threadCopy()
     val a11ySummary = buildString {
         append(row.summary)
         if (row.additions != null && row.deletions != null) {
-            append(", ${row.additions} lines added, ${row.deletions} removed")
+            append(", ").append(tr("${row.additions} lines added, ${row.deletions} removed"))
         }
-        if (row.hasFailure) append(", tool call failed")
+        if (row.hasFailure) append(", ").append(tr("tool call failed"))
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -406,7 +405,7 @@ internal fun ThreadWorkActivityRow(
                 )
                 if (copied) {
                     Text(
-                        text = if (ComposerCopy.isKorean()) "복사됨" else "Copied",
+                        text = stringResource(R.string.common_copied),
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.statusOnline,
                     )
@@ -447,12 +446,13 @@ internal fun ThreadWorkActivityRow(
         animationSpec = tween(durationMillis = DISCLOSURE_DURATION_MS),
         label = "work-row-chevron",
     )
+    val tr = threadCopy()
     val a11yLabel = buildString {
         append(row.label)
         if (tool.additions != null && tool.deletions != null) {
-            append(", ${tool.additions} lines added, ${tool.deletions} removed")
+            append(", ").append(tr("${tool.additions} lines added, ${tool.deletions} removed"))
         }
-        if (row.failed) append(", tool call failed")
+        if (row.failed) append(", ").append(tr("tool call failed"))
     }
 
     val metaRev by TurnItemRichMetadataStore.revisionFlow.collectAsStateWithLifecycle()
@@ -492,12 +492,8 @@ internal fun ThreadWorkActivityRow(
                     },
                 )
                 .padding(horizontal = 2.dp)
-                .describedAs(state = stringResource(if (expanded) R.string.rich_details_expanded else R.string.rich_details_collapsed))
-                .semantics(mergeDescendants = true) {
-                    if (effectiveCanExpand) {
-                    }
-                    contentDescription = a11yLabel
-                },
+                .describedAs(a11yLabel, if (effectiveCanExpand) stringResource(if (expanded) R.string.rich_details_expanded else R.string.rich_details_collapsed) else null)
+                .semantics(mergeDescendants = true) {},
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -517,7 +513,7 @@ internal fun ThreadWorkActivityRow(
             )
             if (copied) {
                 Text(
-                    text = if (ComposerCopy.isKorean()) "복사됨" else "Copied",
+                    text = stringResource(R.string.common_copied),
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.statusOnline,
                 )

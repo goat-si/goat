@@ -8,7 +8,6 @@
     <string name="label_lines_selected">%1$d lignes sélectionnées</string>
     <string name="label_paste_image">Coller une image</string>
     <string name="label_adding_image">Ajout de l’image…</string>
-    <string name="label_review_filter">Choisir le filtre de revue</string>
     <string name="label_copy_hunk">Copier le bloc %1$d à %2$d</string>
     <string name="label_select_diff">Choisir le diff</string>
     <string name="label_git_controls">Commandes Git</string>
@@ -44,6 +43,13 @@
     <string name="label_wrap_off">Désactiver le retour à la ligne</string>
     <string name="label_image_viewer">Visionneuse d’images</string>
     <string name="label_image_viewer_of">Visionneuse d’images, image %1$d sur %2$d</string>
+    <string name="label_automation">Automatisation</string>
+    <string name="label_open_automation">Ouvrir l’automatisation</string>
+    <string name="label_image_named">Image : %1$s</string>
+    <string name="label_zoomed">Agrandi à %1$d pour cent</string>
+    <string name="label_zoom_default">Zoom par défaut</string>
+    <string name="label_zoom_reset">Réinitialiser le zoom</string>
+    <string name="label_zoom_in">Agrandir</string>
     <string name="label_hide_prompt">Masquer le prompt de l’automatisation</string>
     <string name="label_show_prompt">Afficher le prompt de l’automatisation</string>
     <plurals name="label_work_items">

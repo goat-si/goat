@@ -8,7 +8,6 @@
     <string name="label_lines_selected">已选择 %1$d 行</string>
     <string name="label_paste_image">粘贴图片</string>
     <string name="label_adding_image">正在添加图片…</string>
-    <string name="label_review_filter">选择审查筛选条件</string>
     <string name="label_copy_hunk">复制第 %1$d 至 %2$d 处改动</string>
     <string name="label_select_diff">选择差异</string>
     <string name="label_git_controls">Git 操作</string>
@@ -44,6 +43,13 @@
     <string name="label_wrap_off">关闭自动换行</string>
     <string name="label_image_viewer">图片查看器</string>
     <string name="label_image_viewer_of">图片查看器，第 %1$d 张，共 %2$d 张</string>
+    <string name="label_automation">自动化</string>
+    <string name="label_open_automation">打开自动化</string>
+    <string name="label_image_named">图片：%1$s</string>
+    <string name="label_zoomed">已放大至百分之 %1$d</string>
+    <string name="label_zoom_default">默认缩放</string>
+    <string name="label_zoom_reset">重置缩放</string>
+    <string name="label_zoom_in">放大</string>
     <string name="label_hide_prompt">隐藏自动化提示词</string>
     <string name="label_show_prompt">显示自动化提示词</string>
     <plurals name="label_work_items">

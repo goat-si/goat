@@ -81,6 +81,7 @@ fun ThreadAutomationMessageRow(
     val haptics = rememberGoatHaptics()
     var expanded by rememberSaveable(item.id) { mutableStateOf(initialExpanded) }
     val summary = resolveAutomationSummary(item, taskTitle)
+    val automation = stringResource(R.string.label_automation)
 
     Column(
         modifier = modifier
@@ -108,14 +109,10 @@ fun ThreadAutomationMessageRow(
                             haptics.selection()
                             expanded = !expanded
                         }
-                        .describedAs(state = stringResource(if (expanded) R.string.rich_details_expanded else R.string.rich_details_collapsed))
-                        .semantics {
-                            contentDescription = if (summary.isNotEmpty()) {
-                                "Automation: $summary"
-                            } else {
-                                "Automation"
-                            }
-                        }
+                        .describedAs(
+                            if (summary.isNotEmpty()) "$automation: $summary" else automation,
+                            stringResource(if (expanded) R.string.rich_details_expanded else R.string.rich_details_collapsed),
+                        )
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -127,7 +124,7 @@ fun ThreadAutomationMessageRow(
                         modifier = Modifier.size(14.dp),
                     )
                     Text(
-                        text = AUTOMATION_AUTHOR_LABEL,
+                        text = automation,
                         style = AutomationHeaderStyle,
                         color = colors.foregroundMuted,
                         maxLines = 1,
@@ -179,7 +176,7 @@ fun ThreadAutomationMessageRow(
             ) {
                 if (!scheduledTaskId.isNullOrBlank() && onOpenAutomation != null) {
                     Text(
-                        text = if (ComposerCopy.isKorean()) "자동화 열기" else "Open automation",
+                        text = stringResource(R.string.label_open_automation),
                         style = AutomationFooterStyle,
                         color = colors.foregroundMuted,
                         modifier = Modifier

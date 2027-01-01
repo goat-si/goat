@@ -309,7 +309,7 @@ fun DiffViewerScreen(
 
         if (state.actionBannerMessage != null) {
             GoatFeedbackBanner(
-                message = tr(state.actionBannerMessage.orEmpty()),
+                message = tr.message(state.actionBannerMessage.orEmpty()),
                 onDismiss = viewModel::dismissActionBanner,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )

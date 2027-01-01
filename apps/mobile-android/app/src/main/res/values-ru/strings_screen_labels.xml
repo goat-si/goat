@@ -8,7 +8,6 @@
     <string name="label_lines_selected">Выбрано строк: %1$d</string>
     <string name="label_paste_image">Вставить изображение</string>
     <string name="label_adding_image">Добавление изображения…</string>
-    <string name="label_review_filter">Выбрать фильтр ревью</string>
     <string name="label_copy_hunk">Копировать фрагмент %1$d–%2$d</string>
     <string name="label_select_diff">Выбрать изменения</string>
     <string name="label_git_controls">Управление Git</string>
@@ -44,6 +43,13 @@
     <string name="label_wrap_off">Отключить перенос строк</string>
     <string name="label_image_viewer">Просмотр изображений</string>
     <string name="label_image_viewer_of">Просмотр изображений, изображение %1$d из %2$d</string>
+    <string name="label_automation">Автоматизация</string>
+    <string name="label_open_automation">Открыть автоматизацию</string>
+    <string name="label_image_named">Изображение: %1$s</string>
+    <string name="label_zoomed">Увеличено: %1$d процентов</string>
+    <string name="label_zoom_default">Обычный масштаб</string>
+    <string name="label_zoom_reset">Сбросить масштаб</string>
+    <string name="label_zoom_in">Увеличить</string>
     <string name="label_hide_prompt">Скрыть промпт автоматизации</string>
     <string name="label_show_prompt">Показать промпт автоматизации</string>
     <plurals name="label_work_items">

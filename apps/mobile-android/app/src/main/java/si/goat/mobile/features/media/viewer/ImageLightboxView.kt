@@ -307,8 +307,9 @@ private fun LightboxZoomablePage(
     }
     val currentOnDismiss by rememberUpdatedState(onDismiss)
 
-    val accessibilityLabel = item.contentDescription ?: item.title?.let { "Image: $it" } ?: "Image ${pageIndex + 1} of $totalCount"
-    val zoomStateLabel = if (LightboxMath.isZoomed(scale)) "Zoomed ${(scale * 100).roundToInt()} percent" else "Default zoom"
+    val accessibilityLabel = item.contentDescription ?: item.title?.let { stringResource(R.string.label_image_named, it) } ?: stringResource(R.string.label_image_of, pageIndex + 1, totalCount)
+    val zoomStateLabel = if (LightboxMath.isZoomed(scale)) stringResource(R.string.label_zoomed, (scale * 100).roundToInt()) else stringResource(R.string.label_zoom_default)
+    val zoomActionLabel = stringResource(if (LightboxMath.isZoomed(scale)) R.string.label_zoom_reset else R.string.label_zoom_in)
 
     Box(
         contentAlignment = Alignment.Center,
@@ -319,7 +320,7 @@ private fun LightboxZoomablePage(
                 contentDescription = accessibilityLabel
                 stateDescription = zoomStateLabel
                 customActions = listOf(
-                    CustomAccessibilityAction(if (LightboxMath.isZoomed(scale)) "Reset zoom" else "Zoom in") {
+                    CustomAccessibilityAction(zoomActionLabel) {
                         stateHolder.value = stateHolder.value.toggleDoubleTap()
                         true
                     },
