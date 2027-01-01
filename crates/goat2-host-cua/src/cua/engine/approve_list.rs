@@ -234,6 +234,28 @@ impl CuaAppEngine {
         ))
     }
 
+    /// Refuses a frame window that no longer shows the app it was bound as, and keeps reads inside it.
+    #[allow(
+        clippy::result_large_err,
+        reason = "AppError is the crate-wide CUA error type"
+    )]
+    pub(super) fn check_frame_window(bound: &mut BoundWindow) -> Result<(), AppError> {
+        if !cfg!(windows) {
+            return Ok(());
+        }
+        let now = crate::cua::windows_hosted::resolve_hosted_window(bound.pid, bound.window_id);
+        bound.pinned = now.is_some();
+        let app = bound.bundle_id.as_deref().unwrap_or(&bound.app_id);
+        if crate::cua::windows_hosted::binding_holds(app, now.as_ref()) {
+            return Ok(());
+        }
+        Err(not_sent(
+            "stale_reference",
+            "This window no longer shows the app it was bound as.",
+            "Call screen.discover() and bind the window again.",
+        ))
+    }
+
     /// Admits one window of the shared frame host to the driver's manifest, and drops the grants of frame
     /// windows that have closed: Windows reuses their handles.
     pub(super) async fn admit_frame_window(
@@ -343,19 +365,7 @@ impl CuaAppEngine {
         if let Some(error) = crate::cua::desktop::webapp_shim::refusal(bound.bundle_id.as_deref()) {
             return Err(app_error(&error));
         }
-        if cfg!(windows)
-            && !crate::cua::windows_hosted::binding_holds(
-                bound.bundle_id.as_deref().unwrap_or(&bound.app_id),
-                bound.pid,
-                bound.window_id,
-            )
-        {
-            return Err(not_sent(
-                "stale_reference",
-                "This window no longer shows the app it was bound as.",
-                "Call screen.discover() and bind the window again.",
-            ));
-        }
+        Self::check_frame_window(bound)?;
         if let Some(target_ref) = &ctx.target_ref
             && incoming_gen.is_none_or(|g| g >= bound.epoch)
         {

@@ -145,25 +145,20 @@ pub fn resolve_hosted_window(pid: u64, window_id: u64) -> Option<WindowsRowIdent
     ))
 }
 
-/// Whether a frame window still shows the app it was bound as. Windows reuses window handles, and the
-/// frame host process never changes, so a pid and a handle alone would reach another app.
-pub fn binding_holds_with(app_id: &str, now: &WindowsRowIdentity) -> bool {
+/// Whether a window still shows the app it was bound as. `now` is [resolve_hosted_window]'s answer. Windows
+/// reuses window handles, and the frame host process never changes, so a pid and a handle alone would
+/// reach another app. A window bound without an app id is refused once Windows names one: it may be
+/// another app's, and binding it again is approved under that name.
+pub fn binding_holds(app_id: &str, now: Option<&WindowsRowIdentity>) -> bool {
     match now {
-        WindowsRowIdentity::HostedWindow { app, window } => {
-            if parse_window_grant_key(app_id).is_some() {
-                app_id == window
-            } else {
-                app.as_deref()
-                    .is_some_and(|app| app.eq_ignore_ascii_case(app_id))
-            }
+        Some(WindowsRowIdentity::HostedWindow { app: Some(app), .. }) => {
+            app.eq_ignore_ascii_case(app_id)
         }
-        _ => false,
+        Some(WindowsRowIdentity::HostedWindow { app: None, window }) => app_id == window,
+        Some(_) => false,
+        // Only a frame window is bound under a window key, so its frame host is gone.
+        None => parse_window_grant_key(app_id).is_none(),
     }
-}
-
-/// [binding_holds_with] on the live desktop. Always true for a window the frame host does not own.
-pub fn binding_holds(app_id: &str, pid: u64, window_id: u64) -> bool {
-    resolve_hosted_window(pid, window_id).is_none_or(|now| binding_holds_with(app_id, &now))
 }
 
 /// Whether `window_id` shows the packaged app `wanted`, in a frame or as the app's own window.

@@ -352,8 +352,11 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
         let shows_bound_app = !cfg!(windows)
             || crate::cua::windows_hosted::binding_holds(
                 &target.driver_app_id,
-                u64::from(target.pid),
-                target.window_id,
+                crate::cua::windows_hosted::resolve_hosted_window(
+                    u64::from(target.pid),
+                    target.window_id,
+                )
+                .as_ref(),
             );
         if !live_info.owner_target_allowed() || live_key != target.app_key || !shows_bound_app {
             return Err(LiveViewControlError::new(

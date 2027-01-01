@@ -106,19 +106,20 @@ fn a_window_without_an_app_id_cannot_carry_goat_or_an_unreadable_process() {
 
 #[test]
 fn a_binding_never_reaches_another_window_or_app() {
-    let calculator = resolve(10, &hosted);
-    assert!(binding_holds_with(CALCULATOR, &calculator));
+    let holds = |app: &str, now: WindowsRowIdentity| binding_holds(app, Some(&now));
+    assert!(holds(CALCULATOR, resolve(10, &hosted)));
     // Windows gave the handle to another app of the same frame host.
-    assert!(!binding_holds_with(CALCULATOR, &window(Some(SETTINGS), 10)));
-    assert!(!binding_holds_with(CALCULATOR, &window(None, 10)));
+    assert!(!holds(CALCULATOR, window(Some(SETTINGS), 10)));
+    assert!(!holds(CALCULATOR, window(None, 10)));
     let scoped = window_grant_key(FRAME, 30);
-    assert!(binding_holds_with(&scoped, &window(None, 30)));
-    assert!(!binding_holds_with(&scoped, &window(None, 31)));
-    assert!(!binding_holds_with(&scoped, &WindowsRowIdentity::Excluded));
-    assert!(!binding_holds_with(
-        &scoped,
-        &WindowsRowIdentity::StaleWindowOwner
-    ));
+    assert!(holds(&scoped, window(None, 30)));
+    assert!(!holds(&scoped, window(None, 31)));
+    assert!(!holds(&scoped, window(Some(SETTINGS), 30)));
+    assert!(!holds(&scoped, WindowsRowIdentity::Excluded));
+    assert!(!holds(&scoped, WindowsRowIdentity::StaleWindowOwner));
+    // The frame host is gone. Any other program's window never had a frame.
+    assert!(!binding_holds(&scoped, None));
+    assert!(binding_holds(r"c:\windows\system32\notepad.exe", None));
     // The window closed, or its handle moved to another process.
     for owner in [None, Some(8000)] {
         assert_eq!(
