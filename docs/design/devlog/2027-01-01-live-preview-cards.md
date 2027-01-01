@@ -36,7 +36,7 @@ the model picker and Send.
   the desktop app, not tried live).
 - The cursor names no site, so the card says "Browser" until the run's first call is over.
 - After a full reload the window no longer knows which extension tabs of the run were closed, so a call that named no tab can give the
-  site of a closed tab to the open one until the next call is over.
+  site of a closed tab to the open one until the next call is over, or for the rest of the run if another tab opens first.
 - Once a run had two extension tabs, a call that names no tab no longer updates the site on either card.
 - The live picture of an extension tab needs the host to find these tabs.
 - The pinned card of a desktop app still becomes a second card in the next run.
