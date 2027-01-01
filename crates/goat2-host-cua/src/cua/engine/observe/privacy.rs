@@ -40,7 +40,6 @@ impl CuaAppEngine {
     ) {
         forget_reads(bound, observations);
         bound.forget_last_screenshot();
-        bound.admitted_window = None;
         let window_refused = evaluate_capture_privacy(
             mask_policy,
             bound.pid,
@@ -56,8 +55,21 @@ impl CuaAppEngine {
 }
 
 impl Inner {
-    /// Forgets every picture and text base kept of a window.
+    /// Notes that a read of the bound window passed every check, so the window is not private.
+    pub(super) fn admit_window(&mut self, key: &(ThreadId, String)) {
+        let Some(bound) = self.bound.get(key) else {
+            return;
+        };
+        let window = (key.0.clone(), bound.pid, bound.window_id);
+        let generation = self.generation;
+        self.admitted_windows.retain(|_, read| *read == generation);
+        self.admitted_windows.insert(window, generation);
+    }
+
+    /// Forgets every picture and text base kept of a window, and that any thread's read of it was admitted.
     pub(super) fn forget_window_reads(&mut self, thread: &ThreadId, pid: u64, window_id: u64) {
+        self.admitted_windows
+            .retain(|(_, p, w), _| (*p, *w) != (pid, window_id));
         self.snapshot_deltas
             .purge_window(thread.as_str(), pid, window_id);
         self.ephemeral_frames.purge_window(thread, window_id);

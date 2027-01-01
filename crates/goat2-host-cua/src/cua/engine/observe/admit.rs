@@ -192,8 +192,7 @@ impl CuaAppEngine {
             return Err(error);
         }
         // Admitted: a window a refused tree read took out of live view comes back.
-        if let Some(b) = pending.inner.bound.get_mut(&read.key) {
-            b.admitted_window = Some(b.window_id);
+        if let Some(b) = pending.inner.bound.get(&read.key) {
             self.restore_live_target_if_missing(&ctx.thread, b, title.as_deref());
         }
         let redacted = match outcome.image.as_ref() {
@@ -240,6 +239,18 @@ impl CuaAppEngine {
         self.apply_display_layout_guard(read.args, basis, &mut value)?;
         if ephemeral && let Some(ref img) = image {
             Self::store_ephemeral_frame_locked(inner, &ctx.thread, read.pid, active_window_id, img);
+        }
+        // A picture without a title says nothing about the window, and the listing may know it is private.
+        let named = |title: &&str| !title.trim().is_empty();
+        if title
+            .as_deref()
+            .filter(named)
+            .or(read.known_title.as_deref().filter(named))
+            .is_some_and(|title| {
+                !crate::cua::private_mode::is_private_browsing_title(title, bundle_id)
+            })
+        {
+            inner.admit_window(&read.key);
         }
         Ok(AppReply {
             value,

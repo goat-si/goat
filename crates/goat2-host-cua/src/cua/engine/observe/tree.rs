@@ -125,8 +125,7 @@ impl CuaAppEngine {
             return Err(error);
         }
         // Admitted: a window a refusal took out of live view comes back.
-        if let Some(b) = inner.bound.get_mut(&read.key) {
-            b.admitted_window = Some(b.window_id);
+        if let Some(b) = inner.bound.get(&read.key) {
             self.restore_live_target_if_missing(&ctx.thread, b, title.as_deref());
         }
         let (_, basis) = self.note_read_window(inner, read, title.as_deref());
@@ -150,6 +149,7 @@ impl CuaAppEngine {
             &mut value,
         );
         self.apply_display_layout_guard(read.args, basis, &mut value)?;
+        inner.admit_window(&read.key);
         Ok(AppReply {
             value,
             effect: Effect::NotSent,

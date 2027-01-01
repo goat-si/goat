@@ -149,8 +149,8 @@ fn is_browser_id(raw: &str) -> bool {
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
     });
     // Safari's and Orion's web apps, and the app ids Chromium browsers give theirs on Windows.
-    let web_app = id.split('.').rev().skip(1).any(|part| part == "webapp")
-        || (!id.contains(['/', '\\']) && id.contains("_crx_"));
+    let web_app = !id.contains(['/', '\\'])
+        && (id.split('.').rev().skip(1).any(|part| part == "webapp") || id.contains("_crx_"));
     let file = id.rsplit(['/', '\\']).next().unwrap_or(&id);
     let file = file.strip_suffix(".exe").unwrap_or(file);
     let program = ["-stable", "-beta", "-dev", "-bin"]
@@ -204,6 +204,7 @@ mod tests {
             "/usr/bin/gnome-text-editor",
             "/home/person/chrome/notes",
             "/opt/team_crx_tools/bin/editor",
+            "/opt/team.webapp.tools/bin/editor",
             "pid 42",
             "",
         ] {

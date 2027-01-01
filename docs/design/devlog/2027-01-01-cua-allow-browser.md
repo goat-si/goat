@@ -32,9 +32,10 @@ Baseline `aee688e6c9e`. `cargo test -p goat2-host-cua --lib`: 841 passed, 8 igno
 6. The retired code is also gone from `packages/contracts/src/screenCode.ts`, a schema only its own test decodes. Rust
    keeps unknown codes as text, so stored results and answers from older machines still read.
 
-7. Found in review: the old guard was also what kept keys without a target out of a private window that was never read.
-   While private mode protection is on, a browser window now takes input only after an admitted read, and a private
-   refusal ends that admission (`engine/wave90b.rs`).
+7. Found in review: the old guard was also what kept keys without a target out of a private window. While private mode
+   protection is on, a browser window now takes input only after an admitted read of it. The host keeps admissions by
+   thread, process, window and driver generation (`Inner.admitted_windows`). A refused read of the window, through any handle or
+   thread, or a new driver ends them. A screenshot counts only when the window's title is known and not private.
 
 ## Known limits
 
@@ -47,6 +48,6 @@ Baseline `aee688e6c9e`. `cargo test -p goat2-host-cua --lib`: 841 passed, 8 igno
 ## Verification
 
 - Red first: 7 of the changed tests failed on the baseline code.
-- Linux: `cargo test -p goat2-host-cua` 831 passed, 8 ignored. The skills, contracts, client-core, MCP catalog and
+- Linux: `cargo test -p goat2-host-cua` 832 passed, 8 ignored. The skills, contracts, client-core, MCP catalog and
   engine-sdk suites, clippy, fmt, discipline, ratchets, client parity and the web composer tests pass.
 - NOT RUN: Chrome, Edge or Safari on a real macOS or Windows desktop.

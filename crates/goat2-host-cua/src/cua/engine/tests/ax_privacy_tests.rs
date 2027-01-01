@@ -6,6 +6,10 @@
 #[cfg(unix)]
 const AX_PRIVATE_TITLE: &str = "Account — Private Browsing";
 
+/// One pixel, for a read that asks for a picture.
+#[cfg(unix)]
+const AX_PICTURE: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
 /// Rows past the default reply budget, so a whole read is cut and keeps pages for observe({after}).
 #[cfg(unix)]
 const AX_PAGED_ROWS: usize = 400;
@@ -68,8 +72,10 @@ async fn ax_privacy_rig(
                 "window_bounds": {{"x": 0, "y": 0, "width": 400, "height": 300}},
                 "tree_markdown": "\n".join(lines),
                 "elements_complete": True,
+                "screenshot_width": 1,
+                "screenshot_height": 1,
                 "elements": elements
-            }})}})
+            }}, [{{"type": "image", "mimeType": "image/png", "data": {AX_PICTURE:?}}}] if args.get("include_screenshot") else None)}})
             handled = True
 "#,
         listed_title = listed_title,
@@ -415,36 +421,91 @@ async fn ax_read_of_a_normal_window_still_returns_its_tree() {
     assert_eq!(reply.effect, Effect::NotSent);
 }
 
-/// Input that names no element needs no read of its own, so a browser window takes none until a read was admitted.
+/// A rig whose window belongs to Chrome.
 #[cfg(unix)]
-#[tokio::test]
-async fn a_browser_window_takes_no_input_before_an_admitted_read() {
-    let rig = ax_privacy_rig("Account", AX_PRIVATE_TITLE, 2, false).await;
+async fn browser_privacy_rig(listed_title: &str, tree_title: &str) -> AxPrivacyRig {
+    let rig = ax_privacy_rig(listed_title, tree_title, 2, false).await;
     for binding in rig.engine.inner.lock().await.bindings.values_mut() {
         *binding = ("com.google.Chrome".into(), Some("com.google.Chrome".into()));
     }
-    let press = || {
-        rig.engine
-            .call(bound_ctx(), AppMethod::PressKey, json!({"key": "a"}))
-    };
-    let sent = || {
+    rig
+}
+
+/// Presses a key that names no element, and says whether the driver got it.
+#[cfg(unix)]
+async fn browser_key_lands(rig: &AxPrivacyRig) -> bool {
+    let presses = || {
         let log = std::fs::read_to_string(&rig.log).unwrap();
         log.lines().filter(|line| line.contains("press_key")).count()
     };
-    let unread = press().await.expect_err("never read");
-    assert_eq!(unread.code(), "stale_reference");
-    assert!(unread.nothing_sent());
-    ax_tree_read(&rig, json!({})).await.expect_err("private");
-    press().await.expect_err("refused as private");
-    assert_eq!(sent(), 0);
+    let before = presses();
+    let ctx = startup_ctx_from(bound_ctx());
+    let answer = rig
+        .engine
+        .call(ctx, AppMethod::PressKey, json!({"key": "a"}))
+        .await;
+    if let Err(error) = &answer {
+        assert_eq!(error.code(), "stale_reference");
+        assert!(error.nothing_sent());
+    }
+    assert_eq!(presses() - before, usize::from(answer.is_ok()));
+    answer.is_ok()
+}
 
-    std::fs::write(&rig.title, "Account").unwrap();
-    ax_tree_read(&rig, json!({})).await.expect("ordinary window");
-    press().await.expect("an ordinary browser window takes keys");
-    assert_eq!(sent(), 1);
+/// Input that names no element needs no read of its own, so a browser window takes none until a read of it was
+/// admitted. Any later refusal, through whichever handle or kind of read, ends that, and so does a new driver.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_browser_window_takes_no_input_before_an_admitted_read() {
+    let rig = browser_privacy_rig("Account", AX_PRIVATE_TITLE).await;
+    let screenshot = |ctx| rig.engine.call(ctx, AppMethod::Screenshot, json!({}));
+    let mut other_handle = bound_ctx();
+    other_handle.target_ref.as_mut().unwrap()["id"] = json!("another-handle");
 
-    std::fs::write(&rig.title, AX_PRIVATE_TITLE).unwrap();
-    ax_tree_read(&rig, json!({})).await.expect_err("private again");
-    press().await.expect_err("the refusal ends the admission");
-    assert_eq!(sent(), 1);
+    assert!(!browser_key_lands(&rig).await, "never read");
+    let private = ax_tree_read(&rig, json!({})).await.expect_err("private");
+    assert!(!browser_key_lands(&rig).await, "private tree");
+
+    for refusal in ["tree", "screenshot", "other handle", "new driver"] {
+        std::fs::write(&rig.title, "Account").unwrap();
+        ax_tree_read(&rig, json!({})).await.expect("ordinary window");
+        assert!(browser_key_lands(&rig).await, "before {refusal}");
+        std::fs::write(&rig.title, AX_PRIVATE_TITLE).unwrap();
+        match refusal {
+            "tree" => drop(ax_tree_read(&rig, json!({})).await.expect_err(refusal)),
+            "screenshot" => {
+                let error = screenshot(bound_ctx()).await.expect_err(refusal);
+                assert_eq!(error.code(), private.code(), "refused as private");
+            }
+            "other handle" => drop(
+                rig.engine
+                    .call(
+                        other_handle.clone(),
+                        AppMethod::GetAccessibilityTree,
+                        json!({}),
+                    )
+                    .await
+                    .expect_err(refusal),
+            ),
+            _ => rig
+                .engine
+                .restart_driver
+                .store(true, std::sync::atomic::Ordering::SeqCst),
+        }
+        assert!(!browser_key_lands(&rig).await, "after {refusal}");
+    }
+}
+
+/// A screenshot is not refused by the listed title, so without a title of its own it proves nothing.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_untitled_screenshot_does_not_admit_a_browser_window_listed_as_private() {
+    for (listed, lands) in [(AX_PRIVATE_TITLE, false), ("", false), ("Account", true)] {
+        let rig = browser_privacy_rig(listed, "").await;
+        rig.engine
+            .call(bound_ctx(), AppMethod::Screenshot, json!({}))
+            .await
+            .expect("the picture itself is not refused");
+        assert_eq!(browser_key_lands(&rig).await, lands, "{listed:?}");
+    }
 }

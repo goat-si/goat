@@ -46,7 +46,10 @@ impl CuaAppEngine {
         // nothing into a page.
         if is_private_mode_enabled_from_env()
             && !matches!(tool, "invoke_menu" | "bring_to_front")
-            && bound.admitted_window != Some(bound.window_id)
+            && inner
+                .admitted_windows
+                .get(&(key.0.clone(), bound.pid, bound.window_id))
+                != Some(&inner.generation)
             && crate::cua::desktop::browser_identity::is_browser(bound)
         {
             return Err(not_sent(
