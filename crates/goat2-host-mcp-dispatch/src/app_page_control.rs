@@ -36,6 +36,15 @@ impl AppPages {
         let inner = self.0.upgrade().ok_or_else(closed)?;
         Ok(Host { inner })
     }
+
+    async fn allowed(&self, thread: &ThreadId, app_id: &str) -> Result<Arc<AppsHub>, String> {
+        let host = self.host()?;
+        let caller = caller(&host, thread).ok_or_else(closed)?;
+        let apps = goat_apps::hub(&host).map_err(|e| e.reason.clone())?;
+        let user = goat_apps::user_of_page(&host, &apps, &caller, app_id).await;
+        let may = apps.may_control(user, app_id).await;
+        may.map(|()| apps).map_err(|e| e.reason.clone())
+    }
 }
 
 /// The run that works in a thread now, if the batch that asks is its own. One that is being stopped, or whose thread is
@@ -60,20 +69,18 @@ pub(crate) fn caller(host: &Host, thread: &ThreadId) -> Option<Caller> {
 impl AppPageAuthorizer for AppPages {
     async fn open(&self, thread: &ThreadId, app_id: &str) -> Result<(), String> {
         // First, so that nobody who may not use an app makes a window open it.
-        self.check(thread, app_id).await?;
-        let apps = goat_apps::hub(&self.host()?).map_err(|e| e.reason.clone())?;
+        let apps = self.allowed(thread, app_id).await?;
         let opened = apps.open_for_control(app_id, thread.as_str()).await;
         opened.map_err(|e| e.reason.clone())
     }
 
     async fn check(&self, thread: &ThreadId, app_id: &str) -> Result<(), String> {
-        let host = self.host()?;
-        let caller = caller(&host, thread).ok_or_else(closed)?;
-        let apps = goat_apps::hub(&host).map_err(|e| e.reason.clone())?;
-        let user = goat_apps::user_of_page(&host, &apps, &caller, app_id).await;
-        apps.may_control(user, app_id)
-            .await
-            .map_err(|e| e.reason.clone())
+        let apps = self.allowed(thread, app_id).await?;
+        // What an agent changed now could be lost. Opening the page again keeps it.
+        match apps.page_is_finishing(app_id, thread.as_str()) {
+            true => Err("app_page_closing".to_owned()),
+            false => Ok(()),
+        }
     }
 }
 

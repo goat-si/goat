@@ -269,6 +269,16 @@ test("agents work in the page of an app while the person types, and the person g
     await expect.poll(() => readdirSync(files)).toEqual(["plain.txt"]);
     await expect.poll(tries, "the session stops the one that gets past it").toEqual({ app: 1, plain: 1 });
 
+    // A page that was closed only stores what was done in it last. Its agent stops there, and gets the same page when it opens it again.
+    const closing = await atWork(a, ofA!, "mousedown");
+    await page.locator("[data-right-panel-tab]", { hasText: CANVAS.name }).locator('button[aria-label^="Close"]').click();
+    expect(await closing.answer).toContain("app_page_closing");
+    expect(await cell(a, 'return "let in";')).toContain("let in");
+    // discipline-allow: test-fixed-sleep longer than any page that ends goes on
+    await page.waitForTimeout(5_000);
+    expect(ofA!.isDetached(), "the page goes on").toBe(false);
+    expect(await cell(a, "await t.observe(); await t.click({ x: 8, y: 320 });")).toMatch(/status\W+completed/);
+
     // The switch of the app for agents ends a batch in the middle, and lets nobody in again.
     const switched = await atWork(b, ofB!);
     await rig.rpc("set_permissions", { appId: CANVAS.id, permissions: { localAgent: false, bots: false } });
