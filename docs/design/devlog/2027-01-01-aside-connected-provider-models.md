@@ -83,7 +83,8 @@ and that the account's metadata could carry a browser profile name. The second, 
 during a check went unnoticed, that local models were offered beside a token, that the account button could use the accounts of an
 earlier check, that a ChatGPT cache file without a list replaced a recorded empty list, and that an email address in the id of a
 provider or the name of a model was passed on. All are fixed and have a test. The one for the switch is Unix only and did not run on
-Windows A. The live checks above ran before these last fixes.
+Windows A. It passed on Linux in the third review, which found nothing that blocks on `1edb0a09fb`. The expired sign-ins and the limit
+of 256 models came after that review. Of the live checks above, only the one at `fc9997fd9f` ran after these fixes.
 
 - NOT RUN: an answered turn on a ChatGPT model and the end of its mark after a new sign-in (both need the person to sign in), the
   picker itself on a real account (Mac and Windows B ran the bridge alone), and a real account switch in GOAT on Windows B (the person
