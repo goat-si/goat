@@ -23,14 +23,27 @@ host therefore refused Done on a CAPTCHA every time (`crates/goat2-host-screen/s
 
 ## Follow-up
 
-- "Resume" on the card of a desktop app, after everything on this machine was stopped, also ends the takeovers of browser tabs in that
-  thread. It no longer reports those tabs as handed back, so the agent has to claim them.
-- Known limit: when such a tab shows a CAPTCHA, the host still refuses Done, and the tab has no "Resume" any more. The person presses "Take
-  over" and "Resume" on the card of the tab, or the agent claims the tab.
-- Leaving those tabs with the person was tried and dropped. The card of a stopped popup has no "Resume", so the popup stayed blocked.
-- The type in `packages/contracts/src/ipc.ts` knows `handedBack`.
-- The test of the preview cards fails when "Resume" on a desktop card reports the tabs as handed back. Based on goat2 `aee688e6c9`.
-- NOT RUN: the packaged desktop app, a real popup, the whole web suite.
+Resuming a desktop app, based on #8232:
+
+- "Resume" on the card of a desktop app leaves the browser tabs the person took over with the person. #8232 still ended those takeovers
+  without a hand-back. A tab with a CAPTCHA then had no "Resume", and Done stayed refused.
+- The card of a held tab shows "Resume" also after the call of the agent ended, in the card stack and in Stage Mode. Before, it read
+  "Stopped" and had no way to hand the tab back. It does not fade either.
+- "Stop" and "Take over" on the card of a popup now name the popup as the desktop app does, `[…, "tab-1"]:popup:1`. Without a live cursor the web
+  app sent `[…, "tab-1:popup:1"]`, which the desktop app does not know, so the popup was not held there.
+- A held popup gets a plain card when its own card has expired. The bar above a page knows only the tabs of the panel, so a popup has no
+  other "Resume". The button that shows the cards stays as long as the thread has such a popup.
+- An ended card that does not know its tab shows no "Resume". It would hand back another tab of the thread.
+- The type in `packages/contracts/src/ipc.ts` knows `handedBack` since #8232.
+
+Known limits:
+
+- Stage Mode does not show the plain card of an expired popup.
+- After a press into the page in Stage Mode, "Resume" goes away when the call of the agent ends, and closing the stage does not release
+  the control. This is older and gets its own change.
+- When a popup closes while the window has no connection to the host, its plain card stays until the person presses "Resume".
+
+NOT RUN: the packaged desktop app, a real popup, the whole web suite.
 
 ## Proof
 

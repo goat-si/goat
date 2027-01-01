@@ -286,7 +286,7 @@ export function StageModeSurface({ threadId }: { readonly threadId: string }) {
   const toSurface = (card: PreviewCard): StageSurface => {
     const yielded =
       (card.kind === "desktop" && ((!card.machine && stopped) || desktopHeld)) ||
-      (card.kind === "browser" && card.status !== "stopped" && isBrowserCardTakenOver(card, explicitTakeovers)) ||
+      isBrowserCardTakenOver(card, explicitTakeovers) ||
       (card.kind === "device" && card.status === "paused");
     const device =
       card.kind === "device" ? deviceState.devices.find((item) => item.hostId === card.deviceHostId && item.id === card.deviceId) : undefined;

@@ -42,7 +42,7 @@ const { HostProvider } = await import("../host/HostProvider.tsx");
 const { releaseDesktopThread, useDesktopHolds } = await import("./desktopHolds.ts");
 const { usePreviewSessionStack } = await import("./previewSessionStackStore.ts");
 const { emptyState } = await import("../host/store.ts");
-const { reloadPersonHoldsForTests, usePersonHeldBrowserTabs } = await import("../browser/personHold.ts");
+const { noteExplicitBrowserTakeover, reloadPersonHoldsForTests, usePersonHeldBrowserTabs } = await import("../browser/personHold.ts");
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -269,6 +269,17 @@ it("reads a paused physical phone as Paused, never as the person's control", asy
   expect(q("[data-stage-status]")?.textContent).toBe("Paused");
   expect(q("[data-stage-in-control]")).toBeNull();
   expect(q("[data-stage-resume]")).not.toBeNull();
+});
+
+it("keeps Resume on a browser tab the person holds after the agent's call on it ended", async () => {
+  s.cards = [{ id: "tab-a", threadId: "t1", target: "a.example", thread: "A", status: "stopped", kind: "browser", tabId: "tab-a", runtimeTabId: "runtime-a" }];
+  await render();
+  expect(q("[data-stage-resume]")).toBeNull();
+  await act(async () => noteExplicitBrowserTakeover("t1", "runtime-a", true));
+  expect(stageStatus()).toBe("yielded");
+  await resume();
+  expect(usePersonHeldBrowserTabs.getState().explicitTakeovers).toEqual({});
+  expect(q("[data-stage-resume]")).toBeNull();
 });
 
 it("leaves Escape to the surface the person holds, and stops only the stage whose pane has focus", async () => {

@@ -49,6 +49,7 @@ import {
   DeviceSessionInfoButton,
   deviceSessionsToPreviewCards,
 } from "./DevicePreviewCard.tsx";
+import { heldPopupCards } from "./heldPopupCards.ts";
 import { isBrowserCardTakenOver } from "./surfaceStopControls.ts";
 import { useDesktopHolds } from "./desktopHolds.ts";
 import { observeVisibleAnimation } from "../lib/visibleAnimation.ts";
@@ -414,7 +415,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
       .map((card) => ({ ...card, status: "stopped" as const, keepLive: false })),
   ];
   const autoDismissIds = visible
-    .filter((card) => !isCardPinned(card.id) && hasEnded(card, unavailableReasons[card.id], stopped))
+    .filter((card) => !isCardPinned(card.id) && !isBrowserCardTakenOver(card, explicitTakeovers) && hasEnded(card, unavailableReasons[card.id], stopped))
     .map((card) => card.id);
   const autoDismissKey = autoDismissIds.join("\0");
   const revivedKey = cards.filter((card) => card.status !== "stopped" && faded.includes(card.id)).map((card) => card.id).join("\0");
@@ -462,10 +463,7 @@ export function PreviewSessionCards({ cards, stopped, dockedHidden = false, onSt
         const large = expanded === card.id;
         const isPinned = isCardPinned(card.id);
         const isAutoDismissing = autoDismissIds.includes(card.id);
-        const browserTakenOver =
-          card.kind === "browser" &&
-          card.status !== "stopped" &&
-          isBrowserCardTakenOver(card, explicitTakeovers);
+        const browserTakenOver = isBrowserCardTakenOver(card, explicitTakeovers);
         // This host's emergency stop pauses only its own desktop, never a card of another machine. A person's
         // explicit Take over holds the app (SOFT_PAUSE) on either a local or remote thread and reads the same:
         // in your control, Resume hands back.
@@ -717,13 +715,14 @@ export function PreviewSessionStack({ threadId }: { readonly onOpenThread: (thre
   const shown = usePreviewSessionStack((state) => isPreviewStackShown(state, threadId));
   const allowNarrow = usePreviewSessionStack((state) => (threadId ? state.shown[threadId] === true : false));
   const { takeOver, stop: stopCard, resume: resumeSession } = usePreviewCardControls({ client, stopped, threadId, refreshDevices });
-  const deviceCards = deviceSessionsToPreviewCards({
-    state: deviceState,
-    threadTitleById: (id) => client?.getSnapshot().state.cards[id]?.title ?? t("inbox.untitledThread"),
-  });
+  const threadTitleById = (id: string) => client?.getSnapshot().state.cards[id]?.title ?? t("inbox.untitledThread");
+  const deviceCards = deviceSessionsToPreviewCards({ state: deviceState, threadTitleById });
+  const explicitTakeovers = useExplicitTakeoverTabs();
+  const pinned = usePreviewSessionStack((state) => (threadId ? state.pinned[threadId] ?? EMPTY_PINNED : EMPTY_PINNED));
   const combinedCards = [
     ...cards,
     ...deviceCards.filter((dc) => !cards.some((existing) => existing.id === dc.id)),
+    ...heldPopupCards(explicitTakeovers, [...cards, ...Object.values(pinned)], threadTitleById),
   ];
   const desktopActive = hostDesktopActive ?? (!stopped && combinedCards.some((card) => card.kind === "desktop" && card.status !== "stopped"));
   const selectedCards = threadId ? combinedCards.filter((card) => card.threadId === threadId) : combinedCards;
