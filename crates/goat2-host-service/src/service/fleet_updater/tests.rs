@@ -2391,7 +2391,7 @@ fn a_row_without_a_version_says_why() {
                   MISS\t/Users/junny/.bun/bin/opencode\t";
     for (why, said) in [
         ("empty", ["empty version output", "damaged or unsigned"]),
-        ("held", ["macOS has not been told yet", "press Open"]),
+        ("held", ["will not update it", runtime_install::MACOS_ASKS]),
     ] {
         let facts = runtime_install::parse_probe(&format!("{output}{why}\n"));
         let install = runtime_install::installs(&facts)
