@@ -23,10 +23,12 @@ host therefore refused Done on a CAPTCHA every time (`crates/goat2-host-screen/s
 
 ## Follow-up
 
-- "Resume" on the card of a desktop app leaves the browser tabs the person took over in that thread with the person. Before, it handed
-  them back too. Such a tab has its own "Resume". "Stop" and "Take over" on a desktop card never take a browser tab.
+- "Resume" on the card of a desktop app, after everything on this machine was stopped, also ends the takeovers of browser tabs in that
+  thread. It no longer reports those tabs as handed back, so the agent has to claim them.
+- Leaving those tabs with the person was tried and dropped. The card of a stopped popup has no "Resume", so the popup stayed blocked.
 - The type in `packages/contracts/src/ipc.ts` knows `handedBack`.
-- The test of the preview cards covers it. It fails without the change.
+- The test of the preview cards fails when "Resume" on a desktop card reports the tabs as handed back. Based on goat2 `aee688e6c9`.
+- NOT RUN: the packaged desktop app, a real popup, the whole web suite.
 
 ## Proof
 

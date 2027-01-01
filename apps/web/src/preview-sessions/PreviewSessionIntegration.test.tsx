@@ -185,9 +185,9 @@ it("renders host sessions, stops each surface without killing the thread, and ta
   await act(async () => noteExplicitBrowserTakeover("app-thread", heldTab, true));
   await act(async () => app.querySelector<HTMLButtonElement>('[aria-label="Resume"]')!.click());
   expect(client.resumeComputerUse).toHaveBeenCalledOnce();
-  // Resuming a desktop app is not about the browser tab the person holds in the same thread.
-  expect(usePersonHeldBrowserTabs.getState().explicitTakeovers[heldTab]).toBe("app-thread");
-  expect(setExplicitHumanTakeover).not.toHaveBeenCalledWith(heldTab, false, true);
+  // The takeover of a browser tab in the same thread ends, but the person did not hand that tab back.
+  expect(usePersonHeldBrowserTabs.getState().explicitTakeovers[heldTab]).toBeUndefined();
+  expect(setExplicitHumanTakeover).toHaveBeenLastCalledWith(heldTab, false);
 });
 
 it("expires completed targets after 60 seconds, isolates runs, and preserves their latest image while another cell runs", () => {
