@@ -85,6 +85,13 @@ fn save(host: &Host) -> std::io::Result<()> {
     with(host, |routes| write(&target, routes))
 }
 
+fn save_and_tell(host: &Host) {
+    if let Err(err) = save(host) {
+        tracing::warn!(%err, "decision routes not written");
+    }
+    changed(host);
+}
+
 /// v1 runtimeModeRank. A mode this host does not know has no rank (None).
 pub fn rank(mode: &RuntimeMode) -> Option<u8> {
     match mode {
@@ -206,25 +213,23 @@ async fn opened_inner(host: Host, child: ThreadId, request: RequestOpened) {
         "An unanswered decision never counts as approval. When this turn ends without an answer, it goes to the person. If you already answered or escalated it, end the turn.".to_owned(),
     ]
     .join("\n");
-    let wake = crate::core::commands::ask(&host, &parent, |tx| {
-        Msg::Input(NewInput::system(text, format!("decision-route:{id}")), tx)
+    let input = NewInput::system(text, format!("decision-route:{id}"));
+    let make = |tx| Msg::Input(input, tx);
+    // On a Hub, asking a bot's thread ends only with the turn. The item is the parent's as soon as the thread has the wake.
+    let wake = crate::core::commands::ask_answered(&host, &parent, make, |ack| {
+        with(&host, |routes| {
+            if let Some(r) = routes.get_mut(&id) {
+                r.wake = Some(ack.input_id.clone());
+            }
+        });
+        save_and_tell(&host);
     })
     .await;
-    match wake {
-        Ok(ack) => {
-            with(&host, |routes| {
-                if let Some(r) = routes.get_mut(&id) {
-                    r.wake = Some(ack.input_id);
-                }
-            });
-        }
-        // A refused wake routes the item to the person (v1 failed_at).
-        Err(err) => tracing::warn!(item = %id, err = %err.message, "decision wake not delivered"),
+    // A refused wake routes the item to the person (v1 failed_at).
+    if let Err(err) = wake {
+        tracing::warn!(item = %id, err = %err.message, "decision wake not delivered");
+        save_and_tell(&host);
     }
-    if let Err(err) = save(&host) {
-        tracing::warn!(%err, "decision routes not written");
-    }
-    changed(&host);
 }
 
 // Notify once when a still-open parent-answerable worker request reaches the person.
@@ -401,10 +406,7 @@ pub fn reconcile(host: &Host) {
                 }
             }
             if adopted {
-                if let Err(err) = save(&host) {
-                    tracing::warn!(%err, "decision routes not written");
-                }
-                changed(&host);
+                save_and_tell(&host);
             }
         })
     });

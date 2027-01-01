@@ -141,100 +141,84 @@ async fn runless_and_launched_requests_are_not_silenced() {
     host.shutdown().await;
 }
 
+/// The question is the parent's from the moment its thread has it, and the person's once the parent can no longer answer.
+/// On a Hub, which Stall::Receipt stands for, that thread tells the asker only after the whole turn.
 #[tokio::test]
-async fn archiving_parent_rings_once_for_routed_worker_question() {
+async fn a_worker_question_rings_once_and_only_when_its_parent_can_no_longer_answer() {
+    use crate::bot::runtime::Stall;
+    use crate::core::{commands::ask, test_hosts::make_host_with};
     use crate::push::{doorbell::Doorbell, sign::PushKind};
-    let (host, _dir) = test_host().await;
-    let parent = host.bots_snapshot()[0].session_thread_id.clone();
-    let worker = create_thread(
-        &host,
-        None,
-        NewThread {
-            project_id: None,
-            kind: ThreadKind::Worker,
-            title: "worker".into(),
-            bot_id: None,
-            parent: Some(ParentRef {
-                thread_id: parent.clone(),
-                by_item_id: ItemId::new("parent-item"),
-                wake_policy: Default::default(),
-            }),
-            launched_by: None,
-            side_chat_of: None,
-            engine: test_engine(),
-            bot_work_kind: None,
-        },
-    )
-    .unwrap();
-    let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
-    assert!(
-        host.set_doorbell(Doorbell::recording(recorded.clone()))
-            .is_ok()
-    );
-    let request = open_request("worker-question", RequestKind::Question, "question");
-    host.append(&worker.id, vec![LogEvent::RequestOpened(request.clone())])
+    use tokio::time::{Duration, timeout};
+    for change in [
+        serde_json::json!({"archivedAt":"2026-01-01T00:00:00Z"}),
+        serde_json::json!({"runtimeMode":"approval-required"}),
+    ] {
+        let script = FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        };
+        let (host, _dir, fake) = make_host_with(|_| {}, script).await;
+        fake.without_steering();
+        host.bot_admission().stall.set(Stall::Receipt).unwrap();
+        let parent = host.bots_snapshot()[0].session_thread_id.clone();
+        let worker = create_thread(
+            &host,
+            None,
+            NewThread {
+                project_id: None,
+                kind: ThreadKind::Worker,
+                title: "worker".into(),
+                bot_id: None,
+                parent: Some(ParentRef {
+                    thread_id: parent.clone(),
+                    by_item_id: ItemId::new("parent-item"),
+                    wake_policy: Default::default(),
+                }),
+                launched_by: None,
+                side_chat_of: None,
+                engine: test_engine(),
+                bot_work_kind: None,
+            },
+        )
         .unwrap();
-    opened(host.clone(), worker.id.clone(), request.clone()).await;
-    let id = super::super::decisions::item_id(&worker.id, &request);
-    assert_eq!(routed_to(&host, &id, false).0, DecisionRoute::Parent);
-    assert!(recorded.lock().unwrap().is_empty());
-    let changed: Box<goat2_contracts::ThreadChanged> =
-        serde_json::from_value(serde_json::json!({"archivedAt":"2026-01-01T00:00:00Z"})).unwrap();
-    host.append(&parent, vec![LogEvent::ThreadChanged(changed.clone())])
-        .unwrap();
-    assert_eq!(*recorded.lock().unwrap(), vec![PushKind::NeedsYou]);
-    host.append(&parent, vec![LogEvent::ThreadChanged(changed)])
-        .unwrap();
-    assert_eq!(*recorded.lock().unwrap(), vec![PushKind::NeedsYou]);
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn lowering_parent_mode_rings_once_for_routed_worker_question() {
-    use crate::push::{doorbell::Doorbell, sign::PushKind};
-    let (host, _dir) = test_host().await;
-    let parent = host.bots_snapshot()[0].session_thread_id.clone();
-    let worker = create_thread(
-        &host,
-        None,
-        NewThread {
-            project_id: None,
-            kind: ThreadKind::Worker,
-            title: "worker".into(),
-            bot_id: None,
-            parent: Some(ParentRef {
-                thread_id: parent.clone(),
-                by_item_id: ItemId::new("parent-item"),
-                wake_policy: Default::default(),
-            }),
-            launched_by: None,
-            side_chat_of: None,
-            engine: test_engine(),
-            bot_work_kind: None,
-        },
-    )
-    .unwrap();
-    let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
-    assert!(
-        host.set_doorbell(Doorbell::recording(recorded.clone()))
-            .is_ok()
-    );
-    let request = open_request("worker-question", RequestKind::Question, "question");
-    host.append(&worker.id, vec![LogEvent::RequestOpened(request.clone())])
-        .unwrap();
-    opened(host.clone(), worker.id.clone(), request.clone()).await;
-    let id = super::super::decisions::item_id(&worker.id, &request);
-    assert_eq!(routed_to(&host, &id, false).0, DecisionRoute::Parent);
-    assert!(recorded.lock().unwrap().is_empty());
-    let changed: Box<goat2_contracts::ThreadChanged> =
-        serde_json::from_value(serde_json::json!({"runtimeMode":"approval-required"})).unwrap();
-    host.append(&parent, vec![LogEvent::ThreadChanged(changed.clone())])
-        .unwrap();
-    assert_eq!(*recorded.lock().unwrap(), vec![PushKind::NeedsYou]);
-    host.append(&parent, vec![LogEvent::ThreadChanged(changed)])
-        .unwrap();
-    assert_eq!(*recorded.lock().unwrap(), vec![PushKind::NeedsYou]);
-    host.shutdown().await;
+        let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
+        assert!(
+            host.set_doorbell(Doorbell::recording(recorded.clone()))
+                .is_ok()
+        );
+        let until = async |what: &str, done: &dyn Fn() -> bool| {
+            let wait = async {
+                while !done() {
+                    tokio::task::yield_now().await;
+                }
+            };
+            let done = timeout(Duration::from_secs(10), wait).await;
+            done.unwrap_or_else(|_| panic!("{what}"));
+        };
+        let (busy, bot) = (host.clone(), parent.clone());
+        tokio::spawn(async move {
+            let work = NewInput::system("work".into(), "work".into());
+            ask(&busy, &bot, |tx| Msg::Input(work, tx)).await
+        });
+        until("first turn", &|| fake.turn_inputs(&parent).len() == 1).await;
+        let request = open_request("worker-question", RequestKind::Question, "question");
+        host.append(&worker.id, vec![LogEvent::RequestOpened(request.clone())])
+            .unwrap();
+        let id = super::super::decisions::item_id(&worker.id, &request);
+        tokio::spawn(opened(host.clone(), worker.id.clone(), request));
+        let is_parents = || routed_to(&host, &id, false).0 == DecisionRoute::Parent;
+        until("the parent's while it waits for the next turn", &is_parents).await;
+        assert!(fake.finish_turn(&parent, "done"));
+        until("second turn", &|| fake.turn_inputs(&parent).len() == 2).await;
+        assert!(is_parents() && recorded.lock().unwrap().is_empty());
+        let changed: Box<goat2_contracts::ThreadChanged> = serde_json::from_value(change).unwrap();
+        for _ in 0..2 {
+            host.append(&parent, vec![LogEvent::ThreadChanged(changed.clone())])
+                .unwrap();
+            assert_eq!(*recorded.lock().unwrap(), vec![PushKind::NeedsYou]);
+        }
+        host.shutdown().await;
+    }
 }
 
 #[test]
