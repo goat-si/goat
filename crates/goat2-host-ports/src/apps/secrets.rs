@@ -23,9 +23,7 @@ pub struct AppVault {
     pub(super) settings: Arc<SettingsStore>,
     /// Whether apps have secrets and webhooks at all. Off in every GOAT that somebody runs, and no setting turns it on:
     /// the owner has not decided yet who may use a bound secret without being asked. What has to be true before it may be
-    /// on stands in `docs/design/devlog/2026-12-31-goat-apps-wave2-ctrl-bridge-core.md`. One part of that is missing in the
-    /// code: who calls is judged before the lock of the app is taken ([AppsHub::touches_secrets]), and has to be judged
-    /// again under it, where the secret is read.
+    /// on stands in `docs/design/devlog/2026-12-31-goat-apps-wave2-ctrl-bridge-core.md`.
     is_open: bool,
 }
 
@@ -180,7 +178,8 @@ impl AppVault {
 
 impl AppsHub {
     /// Whether a call is about one app that the owner bound secrets for. Who may use these stays stricter than who may use
-    /// an app. An app that cannot be read counts as one with secrets.
+    /// an app. An app that cannot be read counts as one with secrets. The answer can be out of date once the call gets to
+    /// the app, so it goes along ([super::AppUser]).
     pub async fn touches_secrets(self: &Arc<Self>, path: &str, args: &Value) -> bool {
         let named = [Some(path), args["path"].as_str(), args["query"].as_str()];
         let named = (named.into_iter().flatten())
@@ -295,6 +294,9 @@ mod tests {
         let bind = |key: Value| json!({"appId": "sheets", "slot": "API_KEY", "vaultKeyRef": key});
         r.rpc("bind_secret", bind(json!("KEY"))).await.unwrap();
         assert_eq!(r.programs(), ["stop sheets"]);
+        let late = r.hub.dispatch(LATE, None, "app.sheets.sum", json!({}));
+        assert_eq!(late.await.unwrap_err().reason, "app_changed");
+        assert!(r.programs().is_empty());
         let with_key = format!("open node API_KEY={KEY}");
         assert_eq!(run().await, (true, vec![with_key]));
         // The Vault as a GOAT starts with it gives the same app nothing.

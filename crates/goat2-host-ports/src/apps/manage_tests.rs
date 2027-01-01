@@ -23,6 +23,20 @@ pub(in crate::apps) const SHA_2: &str = "222222222222222222222222222222222222222
 pub(in crate::apps) const BEARER: &str = "canary-of-the-bridge";
 pub(in crate::apps) const KEY: &str = "canary-key-of-the-webhooks";
 
+/// An agent that was let in by the rule for apps without a secret, before the owner bound one.
+pub(in crate::apps) const LATE: AppUser = AppUser {
+    caller: GoatAppCaller::LocalAgent,
+    with_secrets: false,
+};
+
+/// A caller that was judged by the rule for apps with a secret.
+pub(in crate::apps) fn user(caller: GoatAppCaller) -> AppUser {
+    AppUser {
+        caller,
+        with_secrets: true,
+    }
+}
+
 /// GitHub with one repository per commit.
 pub(in crate::apps) struct Commits(pub(in crate::apps) HashMap<&'static str, Vec<u8>>);
 
@@ -193,13 +207,13 @@ impl Rig {
         let (thread, args) = (Some("thr_1"), json!({}));
         let ready = self.hub.prepare(who, thread, path, &args).await;
         ready.map_err(|e| e.reason)?;
-        let done = self.hub.dispatch(who, thread, path, args).await;
+        let done = self.hub.dispatch(user(who), thread, path, args).await;
         done.map(|(v, _)| v["result"].clone()).map_err(|e| e.reason)
     }
 
     pub(in crate::apps) async fn seen(&self, who: GoatAppCaller, query: &str) -> Value {
         let args = json!({ "query": query });
-        let found = (self.hub).dispatch(who, Some("thr_1"), "goat_apps.discover", args);
+        let found = (self.hub).dispatch(user(who), Some("thr_1"), "goat_apps.discover", args);
         found.await.unwrap().0["apps"].clone()
     }
 

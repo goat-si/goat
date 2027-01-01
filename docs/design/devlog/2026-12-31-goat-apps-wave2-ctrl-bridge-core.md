@@ -239,11 +239,11 @@ The gate (`refuse_closed` in `apps/secrets.rs`) keeps apps from both. It opens w
 
 3. **It is settled who is asked when an app uses a secret.** Today nobody is, in any mode (`apps/remote.rs`,
    `registry.rs`). An app with a bound secret is closed to a run that somebody from outside has a part in (`user_of` in
-   `goat2-host-mcp-dispatch/src/goat_apps.rs`). One way around that is left: when the owner binds the first secret of an
-   app while such a run already calls it, the call was let in without that rule and gets the secret. It has to be judged
-   again under the lock of the app. Proposed: no card only in full access, and only when both `secret.fetch` and the
-   check for apps find the owner behind the run. Otherwise one card for each run, which names the app, the entry and the
-   server. Open: whether the owner may answer "always for this app". The owner decides.
+   `goat2-host-mcp-dispatch/src/goat_apps.rs`). That holds under the lock of the app too, where the secret is read
+   (`AppUser::check`): when the owner binds the first secret while such a run already calls the app, the call is judged
+   again. Proposed: no card only in full access, and only when both `secret.fetch` and the check for apps find the owner
+   behind the run. Otherwise one card for each run, which names the app, the entry and the server. Open: whether the owner
+   may answer "always for this app". The owner decides.
 
 4. **A webhook proves itself before it leaves a trace.** True since 2027-01-01 (`apps/webhooks.rs`, `proven`). Before,
    anybody who claimed a signature made the host write a line into the Vault's history of uses.

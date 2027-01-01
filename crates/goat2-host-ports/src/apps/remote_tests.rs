@@ -90,6 +90,12 @@ async fn an_app_calls_its_server_with_the_secret_bound_for_it() {
         2
     );
 
+    let late = r.hub.dispatch(LATE, None, SEND, json!({})).await;
+    let late = late.unwrap_err();
+    assert_eq!(
+        (late.reason.as_str(), late.retryable),
+        ("app_changed", true)
+    );
     r.fence(true);
     assert_eq!(send().await, Err("vault_fenced".into()));
     let bind = json!({"slot": "token", "vaultKeyRef": "TOKEN"});
