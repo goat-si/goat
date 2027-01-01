@@ -393,7 +393,8 @@ public struct GoatAppRootView: View {
             .settingsMemoryUndoObserver(workspace: workspaceViewModel)
             .notesOutboxWorker(workspace: workspaceViewModel)
             .incomingShareImportAlerts(viewModel: incomingShareViewModel)
-            .refusedOfflineApprovalAlert { _ = workspaceViewModel.navigator.open(.detail(.thread(.existing($0)))) }
+            .whenUnsavedFormsAreGone(workspaceViewModel.navigator, perform: presentIncomingShareIfPending)
+            .refusedOfflineApprovalAlert { _ = workspaceViewModel.navigator.openFromOutside(.detail(.thread(.existing($0)))) }
             .task(id: hostThemeFocus) {
                 let client = workspaceViewModel.client
                 await hostThemes.follow(hostThemeFocus) { try await mobileLiveClient(client).readHostAppearanceJSON(environmentID: $0) }
@@ -639,18 +640,12 @@ public struct GoatAppRootView: View {
     }
 
     private func presentIncomingShareIfPending() {
-        guard let shareID = incomingShareViewModel.shareIDToPresent,
-              let draft = incomingShareViewModel.drafts.first(where: { $0.id == shareID })
-        else {
-            return
-        }
+        let navigator = workspaceViewModel.navigator
+        let shareVM = incomingShareViewModel
+        guard let draft = shareVM.shareToOpen(formsHoldText: navigator.unsavedForms.contains(where: \.hasUnsavedText)) else { return }
         let route = GoatRoute.thread(.draft(IncomingShareDraftRouter.makeThreadDraft(from: draft)))
-        if workspaceViewModel.navigator.selectDetail(route) {
-            incomingShareViewModel.setSheetOpen(true)
-            let shareVM = incomingShareViewModel
-            Task { @MainActor in
-                await shareVM.consume(id: shareID)
-            }
+        navigator.aboveLocalSheets(fromOutside: true) { navigator in
+            shareVM.openOffered(draft.id) { navigator.selectDetail(route) }
         }
     }
 

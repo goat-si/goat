@@ -28,15 +28,24 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.navigation.KeepUnsavedForm
+import si.goat.mobile.navigation.UnsavedForm
 
 /**
  * Asks before a form closes with words the person typed. Every way out goes through it: the close button and Back call
  * [close], and a sheet that can be dragged or tapped away asks [holds]. A form that saved closes without it.
  */
 @Stable
-internal class GoatDiscardGuard(private val isDirty: () -> Boolean, private val onClose: () -> Unit) {
+internal class GoatDiscardGuard(private val isDirty: () -> Boolean, private val onClose: () -> Unit) : UnsavedForm {
     var isAsking by mutableStateOf(false)
         private set
+
+    private var afterDiscard: (() -> Unit)? = null
+
+    /** The form is still on screen with its words when the link that waited opens. */
+    private var isDiscarding = false
+
+    override fun holds(then: () -> Unit): Boolean = !isDiscarding && holds().also { if (it) afterDiscard = then }
 
     /** Closes a form with nothing to lose, and asks about any other. */
     fun close() {
@@ -44,15 +53,23 @@ internal class GoatDiscardGuard(private val isDirty: () -> Boolean, private val 
     }
 
     /** True when the form has to stay because the person is asked first. */
-    fun holds(): Boolean = isDirty().also { if (it) isAsking = true }
+    fun holds(): Boolean = isDirty().also {
+        afterDiscard = null
+        if (it) isAsking = true
+    }
 
     fun keepEditing() {
         isAsking = false
+        afterDiscard = null
     }
 
     fun discard() {
-        isAsking = false
+        val next = afterDiscard
+        keepEditing()
+        isDiscarding = true
         onClose()
+        next?.invoke()
+        isDiscarding = false
     }
 }
 
@@ -61,7 +78,9 @@ internal class GoatDiscardGuard(private val isDirty: () -> Boolean, private val 
 internal fun rememberDiscardGuard(isDirty: Boolean, onClose: () -> Unit): GoatDiscardGuard {
     val dirty by rememberUpdatedState(isDirty)
     val close by rememberUpdatedState(onClose)
-    return remember { GoatDiscardGuard({ dirty }, { close() }) }
+    val guard = remember { GoatDiscardGuard({ dirty }, { close() }) }
+    KeepUnsavedForm(guard)
+    return guard
 }
 
 @Composable

@@ -373,7 +373,7 @@ internal fun IssueDetailScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val locale = currentIssuesLocale()
     val colors = GoatTheme.colors
-    val comment = rememberSaveable(saver = UnsentText.saver(commentKey)) { UnsentText.box(commentKey) }
+    val comment = rememberSaveable(commentKey, saver = UnsentText.saver(commentKey)) { UnsentText.box(commentKey) }
     val detail = state.selectedDetail
 
     state.editor?.let { IssueEditSheet(it, state.isSubmittingWrite, locale, viewModel) }
