@@ -90,10 +90,15 @@ field, unless they typed the 40 characters of another commit.
   because those win over the new ones.
 - An open page loads again with the new version. GOAT asks before, and says so when it knows of text that is not stored. It may warn without need
   when the person typed within 5 seconds of an agent's call.
-- The pages first store what was done in them last, as before a close, at most 4 seconds. If that was refused or took longer, GOAT asks once more.
+- The pages first store what was done in them last, as before a close, at most 4 seconds. If that was refused or took longer, GOAT asks once more,
+  in words of its own. It also asks somebody who agreed to lose open words, because the change can be an agent's in another thread.
 - Until the update is over they get no calls and no input, and say so. Words typed during the download would be lost with the page. An agent's call
   waits up to 20 seconds, and is told to call again after that. `Update SHA` goes the same way.
 - The host downloads the new version before it ends a page. An update that fails leaves the pages as they are.
+- The window waits 3 minutes for the answer of the host, which itself waits 30 seconds for the address at GitHub and 120 for the archive. After that
+  the pages can be used again. If the host finishes the update later, they stay on screen with the old version until somebody loads them again.
+- That a page gets no calls is repeated to the host after 0.3, 1, 3 and 10 seconds until it answers. A host from before this change does not know
+  the message and still gives the page calls.
 - A page in another window of the same host is not asked. It stays on screen with the old version and can store nothing more, as with an update by
   an agent.
 
