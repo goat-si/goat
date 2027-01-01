@@ -22,6 +22,7 @@ use super::lifecycle::{ExternalTabSummary, HeadlessChromiumLifecycle};
 use super::paint_guard::{PaintReadiness, TabPaintState, UNPAINTED_TAB_CODE};
 use super::port::{DirectCdpConfig, DirectCdpTabPort};
 use super::presence_lease::{LeaseOwnerKind, PRESENCE_LEASE_CONFLICT_CODE};
+use super::scripts;
 use super::socks::{EgressProxy, ProxyConfig};
 use super::tab::{Context, Controller, PendingDialog, TabEntry};
 use super::transport::{CdpError, CdpTarget, CdpTransport, TransportEvent};
@@ -82,8 +83,21 @@ impl CdpTransport for RecordingTransport {
                 {
                     return Ok(json!({ "result": { "value": val } }));
                 }
-                Ok(json!({ "result": { "value": null } }))
+                // A page with nothing to hide.
+                let value = match decl {
+                    scripts::SENSITIVE_VALUES_FN => json!({"values": [], "complete": true}),
+                    scripts::COLLECT_REDACTION_FN => json!({
+                        "ok": true, "origin": "https://example.test", "dpr": 1.0,
+                        "viewportWidth": 1280.0, "viewportHeight": 720.0, "scrollX": 0.0, "scrollY": 0.0,
+                        "docWidth": 1280.0, "docHeight": 720.0, "fields": [], "texts": [], "opaque": [],
+                        "overflow": false,
+                    }),
+                    _ => Value::Null,
+                };
+                Ok(json!({ "result": { "value": value } }))
             }
+            "Network.getCookies" => Ok(json!({ "cookies": [] })),
+            "DOM.getDocument" => Ok(json!({ "root": { "nodeType": 9, "nodeName": "#document" } })),
             "Page.getNavigationHistory" => {
                 Ok(json!({ "currentIndex": 0, "entries": [{ "id": 1 }] }))
             }
@@ -107,7 +121,10 @@ async fn make_port_with_tab(
 ) -> (DirectCdpTabPort, Arc<Browser>, Value) {
     let (events, rx) = mpsc::unbounded_channel();
     *transport.events.lock().expect("events") = Some(events);
-    let policy: Arc<dyn Fn() -> AgentPolicy + Send + Sync> = Arc::new(AgentPolicy::default);
+    let policy: Arc<dyn Fn() -> AgentPolicy + Send + Sync> = Arc::new(|| AgentPolicy {
+        agent_access: true,
+        ..AgentPolicy::default()
+    });
     let lifecycle = Arc::new(HeadlessChromiumLifecycle::new(transport.clone()));
     let browser = Browser::from_external_transport(
         transport,
@@ -518,15 +535,20 @@ async fn unpainted_loaded_tab_promotes_via_probe_when_actually_painted() {
         "paintEntries": 1,
         "hasBody": true
     }));
-    let mut state = TabPaintState::default();
-    state.mark_unpainted();
-    let (port, browser, tab_ref) = make_port_with_tab(transport, state, "loaded", false).await;
+    // A tab in the person's Chrome, and one of GOAT browser.
+    for external_tab_id in [Some(77), None] {
+        let mut state = TabPaintState::default();
+        state.mark_unpainted();
+        let (port, browser, tab_ref) =
+            make_port_with_tab(transport.clone(), state, "loaded", false).await;
+        browser.with_tab("tab-1", |t| t.external_tab_id = external_tab_id);
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let out = live_frame(&port, &tab_ref, "req-probe-pass", deadline).await;
-    assert_eq!(out["kind"], "ok", "{out}");
-    assert_eq!(
-        browser.with_tab("tab-1", |t| t.paint_state.readiness),
-        Some(PaintReadiness::Painted)
-    );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let out = live_frame(&port, &tab_ref, "req-probe-pass", deadline).await;
+        assert_eq!(out["kind"], "ok", "{external_tab_id:?} {out}");
+        assert_eq!(
+            browser.with_tab("tab-1", |t| t.paint_state.readiness),
+            Some(PaintReadiness::Painted)
+        );
+    }
 }
