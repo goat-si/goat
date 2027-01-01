@@ -163,11 +163,16 @@ async fn a_worker_question_rings_once_and_only_when_its_parent_can_no_longer_ans
             ..FakeScript::default()
         };
         let (host, _dir, fake) = make_host_with(|_| {}, script).await;
-        if !joins {
-            fake.without_steering();
-        }
         host.bot_admission().stall.set(Stall::Receipt).unwrap();
         let parent = host.bots_snapshot()[0].session_thread_id.clone();
+        let set = |change: &serde_json::Value| {
+            let changed = serde_json::from_value(change.clone()).unwrap();
+            host.append(&parent, vec![LogEvent::ThreadChanged(changed)])
+                .unwrap();
+        };
+        if joins {
+            set(&serde_json::json!({"followUpMode":"steer"}));
+        }
         let worker = create_thread(
             &host,
             None,
@@ -224,8 +229,8 @@ async fn a_worker_question_rings_once_and_only_when_its_parent_can_no_longer_ans
             // The parent takes the question into the turn at work, which then ends without an answer.
             tokio::spawn(asking);
             until("the wake is noted", &noted).await;
+            assert_eq!(fake.steer_inputs(&parent).len(), 1);
             assert!(is_parents() && recorded.lock().unwrap().is_empty());
-            assert_eq!(fake.turn_inputs(&parent).len(), 1);
             assert!(fake.finish_turn(&parent, "done"));
             until("a ring", &rung).await;
             assert!(!is_parents());
@@ -252,10 +257,8 @@ async fn a_worker_question_rings_once_and_only_when_its_parent_can_no_longer_ans
         tokio::spawn(asking);
         until("the wake is noted", &noted).await;
         assert!(is_parents() && recorded.lock().unwrap().is_empty());
-        let changed: Box<goat2_contracts::ThreadChanged> = serde_json::from_value(change).unwrap();
         for _ in 0..2 {
-            host.append(&parent, vec![LogEvent::ThreadChanged(changed.clone())])
-                .unwrap();
+            set(&change);
             assert_eq!(*recorded.lock().unwrap(), vec![PushKind::NeedsYou]);
         }
         host.shutdown().await;
