@@ -51,3 +51,16 @@ Resolved all 7 findings from Independent C-Gate Review R1 (`thr_fcc1ff2e8ff44b70
 - `node apps/web/scripts/check-entry-bundle.mjs`: PASS (`entry` `1,204,578 B` gzip, `first-frame JS, threads` `2,686,928 / 2,687,000 B` gzip, `first-frame JS, threads with a terminal drawer` `2,726,623 / 2,727,000 B` gzip, 0 lazy English keys in entry).
 - `node scripts/check-discipline.ts origin/goat2 HEAD`: PASS (0 findings).
 - `NOT RUN:` full workspace `cargo test` (Web/Desktop TS-only lane; `+0L` Rust crates).
+
+## 2027-01-01 · Proactive bot drafts on Escape
+
+On `017cf0cb13c95030e1cf99500627ce6416e4a431`, the Settings guard missed local edits in
+`apps/web/src/settings/bot/ProactiveBotCard.tsx:78`, `ProactiveChannelList.tsx:92` and
+`ProactiveWatchList.tsx:57`. Each owner now marks its nonempty fields, including a watch end
+date entered first. Only the dirty flag reaches the guard. The GOAT 1 search handler at
+`916b5ccc1b2:apps/web/src/components/settings/KeybindingSettingsParts.tsx:66` handles a
+search query locally and has no shared proactive draft guard.
+
+Observed with `pnpm --filter @goat2/web exec vitest run --project unit src/settings/bot/Proactive{BotCard,WatchList}.test.tsx`:
+five assertions failed before the fix and all ten tests passed after it. The existing save tests
+cover successful resets and retained drafts after rejected watch and channel submissions.
