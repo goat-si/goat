@@ -19,7 +19,7 @@ beforeEach(async () => {
   goatAppsStore.openTab("notes", false);
   askForAppPage(APPS_PAGE, "notes");
 });
-afterEach(() => { stop(); vi.useRealTimers(); setAppsHttpTransportForTest(null); });
+afterEach(() => { stop(); vi.useRealTimers(); vi.restoreAllMocks(); setAppsHttpTransportForTest(null); });
 
 const load = () => useAppPages.getState().pages[id]!.load;
 /** The window is closed, and shown again before it ended. */
@@ -106,12 +106,17 @@ it("asks before an update, and once more for a change that was not stored, also 
   const fetcher = vi.fn();
   setAppsHttpTransportForTest({ base: "http://127.0.0.1:4567", token: "t", fetcher });
   const [installed] = goatAppsStore.getSnapshot().installed;
+  const updates = async () => {
+    const done = updateApp(installed!, "b".repeat(40));
+    await vi.advanceTimersByTimeAsync(5_000);
+    return done;
+  };
   noteUnsavedInput(id, load(), "yes");
   noteAppPageSettles(id, load(), 0, "refused");
-  expect(await updateApp(installed!, "b".repeat(40))).toBeNull();
+  expect(await updates()).toBeNull();
   noteUnsavedInput(id, load(), "no");
   noteAppPageSettles(id, load(), 0, "stored");
-  expect(await updateApp(installed!, "b".repeat(40))).toBeNull();
+  expect(await updates()).toBeNull();
   expect(questions).toEqual([expect.stringContaining("text that is not saved yet"), expect.stringContaining("could not save its last change"), expect.stringContaining("has to load again")]);
   expect(fetcher).not.toHaveBeenCalled();
 });
