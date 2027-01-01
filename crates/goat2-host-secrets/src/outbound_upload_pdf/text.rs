@@ -5,15 +5,13 @@ use std::collections::{HashMap, HashSet};
 
 use goat2_secret_redaction::SecretMatchScope;
 
-use crate::outbound_upload_archive::MAX_ARCHIVE_TOTAL_BYTES;
-use crate::outbound_upload_guard::{OutboundUploadViolation, scan_bytes_in_scope};
-use crate::outbound_upload_pdf_filters::{
-    IMAGE_SCAN_CHUNK, IMAGE_SCAN_OVERLAP, MAX_PDF_STREAM_BYTES, pdf_violation,
-};
-use crate::outbound_upload_pdf_syntax::{
+use super::filters::{IMAGE_SCAN_CHUNK, IMAGE_SCAN_OVERLAP, MAX_PDF_STREAM_BYTES, pdf_violation};
+use super::syntax::{
     Lexer, MAX_PDF_NESTING, ObjId, PdfBudget, Pv, Tok, decode_pdf_text_bytes, find_subslice,
     is_delim, is_ws, parse_value, resolve, resolve_dict,
 };
+use crate::outbound_upload_archive::MAX_ARCHIVE_TOTAL_BYTES;
+use crate::outbound_upload_guard::{OutboundUploadViolation, scan_bytes_in_scope};
 
 const MAX_PDF_CMAP_ENTRIES: usize = 1_000_000;
 const MAX_CMAP_DST_BYTES: usize = 64;
@@ -959,5 +957,5 @@ pub(crate) fn scan_content_stream_sequence(
 }
 
 #[cfg(test)]
-#[path = "outbound_upload_pdf_text_tests.rs"]
+#[path = "text_tests.rs"]
 mod tests;

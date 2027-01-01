@@ -3,13 +3,13 @@
 
 use goat2_secret_redaction::SecretMatchScope;
 
-use crate::outbound_upload_archive::MAX_ARCHIVE_TOTAL_BYTES;
-use crate::outbound_upload_guard::{OutboundUploadViolation, scan_bytes_in_scope};
-use crate::outbound_upload_pdf_filters::{
+use super::filters::{
     CcittParams, IMAGE_SCAN_CHUNK, IMAGE_SCAN_OVERLAP, ImageSpec, MAX_PDF_IMAGE_BYTES,
     check_embedded_container_prefix, inspect_trailing_slack, pdf_violation,
 };
-use crate::outbound_upload_pdf_syntax::PdfBudget;
+use super::syntax::PdfBudget;
+use crate::outbound_upload_archive::MAX_ARCHIVE_TOTAL_BYTES;
+use crate::outbound_upload_guard::{OutboundUploadViolation, scan_bytes_in_scope};
 
 // ITU-T T.4 / T.6 CCITT Huffman tables: `(code, bit_length)` indexed by run value.
 const WHITE_TERM: [(u16, u8); 64] = [

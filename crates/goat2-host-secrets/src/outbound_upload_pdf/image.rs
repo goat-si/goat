@@ -20,18 +20,18 @@ use goat2_secret_redaction::SecretMatchScope;
 use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::options::DecoderOptions;
 
-use crate::outbound_upload_archive::MAX_ARCHIVE_TOTAL_BYTES;
-use crate::outbound_upload_binary::{read_u16, read_u32};
-use crate::outbound_upload_guard::{OutboundUploadViolation, scan_bytes_in_scope};
-use crate::outbound_upload_pdf_ccitt::inspect_validated_ccitt_image;
-use crate::outbound_upload_pdf_filters::{
+use super::ccitt::inspect_validated_ccitt_image;
+use super::filters::{
     CcittParams, DecodeErr, IMAGE_SCAN_CHUNK, IMAGE_SCAN_OVERLAP, ImageSpec, MAX_PDF_IMAGE_BYTES,
     MAX_PDF_STREAM_BYTES, PdfFilter, PredictorParams, apply_predictor,
     check_embedded_container_prefix, decode_lzw, decode_non_image_stream, decode_run_length,
     inflate_zlib_bounded, inspect_trailing_slack, parse_predictor_parms, pdf_violation,
     resolve_decode_parms, unfilter_png_row, unfilter_tiff_row,
 };
-use crate::outbound_upload_pdf_syntax::{ObjId, PdfBudget, Pv, resolve_strict};
+use super::syntax::{ObjId, PdfBudget, Pv, resolve_strict};
+use crate::outbound_upload_archive::MAX_ARCHIVE_TOTAL_BYTES;
+use crate::outbound_upload_binary::{read_u16, read_u32};
+use crate::outbound_upload_guard::{OutboundUploadViolation, scan_bytes_in_scope};
 
 pub(crate) fn parse_ccitt_parms(
     objects: &HashMap<ObjId, Pv>,
@@ -916,5 +916,5 @@ pub(crate) fn inspect_image_stream(
 }
 
 #[cfg(test)]
-#[path = "outbound_upload_pdf_image_tests.rs"]
+#[path = "image_tests.rs"]
 mod tests;

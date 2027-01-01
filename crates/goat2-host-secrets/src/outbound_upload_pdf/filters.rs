@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use flate2::{Decompress, FlushDecompress, Status};
 use goat2_secret_redaction::SecretMatchScope;
 
+use super::syntax::{ObjId, Pv, resolve_strict};
 use crate::outbound_upload_archive::{
     MAX_ARCHIVE_DEPTH, MAX_ARCHIVE_MEMBER_BYTES, MAX_ARCHIVE_TOTAL_BYTES, MAX_COMPRESSION_RATIO,
     RATIO_GUARD_MIN_BYTES, archive_violation, inspect_payload_bytes,
@@ -17,7 +18,6 @@ use crate::outbound_upload_compressed::{
 use crate::outbound_upload_guard::{
     OutboundUploadFindingKind, OutboundUploadViolation, scan_bytes_in_scope,
 };
-use crate::outbound_upload_pdf_syntax::{ObjId, Pv, resolve_strict};
 
 const MAX_PDF_FILTER_STAGES: usize = 4;
 

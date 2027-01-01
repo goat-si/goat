@@ -31,17 +31,23 @@ use crate::outbound_upload_archive::{
     join_member,
 };
 use crate::outbound_upload_guard::{OutboundUploadViolation, scan_bytes_in_scope};
-use crate::outbound_upload_pdf_filters::{
+mod ccitt;
+mod filters;
+mod image;
+mod syntax;
+mod text;
+
+use self::filters::{
     decode_non_image_stream, inspect_trailing_slack, pdf_violation, resolve_filters,
 };
-use crate::outbound_upload_pdf_image::inspect_image_stream;
-use crate::outbound_upload_pdf_syntax::{
+use self::image::inspect_image_stream;
+use self::syntax::{
     Lexer, MAX_PDF_OBJECTS, MAX_PDF_STREAMS, ObjId, PdfBudget, Pv, Tok, check_filespec_filenames,
     collect_classic_xref_offsets, collect_xref_stream_offsets, find_endstream_for_indirect_length,
     find_pdf_header_offset, find_subslice, is_ws, next_top_level_obj_header, parse_obj_header_at,
     parse_value, resolve_int, resolve_name, resolve_strict, rfind_subslice, scan_pdf_value_strings,
 };
-use crate::outbound_upload_pdf_text::{
+use self::text::{
     ToUnicodeMap, build_roles_and_content_plan, parse_tounicode_cmap, scan_content_stream_sequence,
 };
 
@@ -798,5 +804,5 @@ pub(crate) fn try_inspect_pdf(
 }
 
 #[cfg(test)]
-#[path = "outbound_upload_pdf_tests.rs"]
+#[path = "mod_tests.rs"]
 pub(crate) mod tests;

@@ -5,10 +5,10 @@ use std::collections::{HashMap, HashSet};
 
 use goat2_secret_redaction::SecretMatchScope;
 
+use super::filters::pdf_violation;
 use crate::outbound_upload_guard::{
     OutboundUploadViolation, check_outbound_upload_filename, scan_bytes_in_scope,
 };
-use crate::outbound_upload_pdf_filters::pdf_violation;
 
 pub(crate) const MAX_PDF_HEADER_SEARCH: usize = 1024;
 pub(crate) const MAX_PDF_OBJECTS: usize = 100_000;
