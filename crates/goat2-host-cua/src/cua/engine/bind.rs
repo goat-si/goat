@@ -716,6 +716,7 @@ impl CuaAppEngine {
                 .insert((ctx.thread.clone(), pid, requested));
         }
         if let Some(parsed_windows) = parse_window_list(driver_value(&windows.envelope), pid, None)
+            .map(|list| own_windows(list, pid, requested))
         {
             inner.bound_windows_cache.insert(
                 (ctx.thread.clone(), pid),
@@ -768,10 +769,14 @@ impl CuaAppEngine {
             other => Map::from_iter([("window".to_owned(), other)]),
         };
         // The row names the shared frame host. The title names the app.
-        if frame_window.is_some()
-            && let Some(title) = value.get("title").cloned()
-        {
-            value.insert("app_name".into(), title);
+        if frame_window.is_some() {
+            value.remove("app_name");
+            let title = value
+                .get("title")
+                .filter(|t| t.as_str().is_some_and(|t| !t.is_empty()));
+            if let Some(title) = title.cloned() {
+                value.insert("app_name".into(), title);
+            }
         }
         value.insert("binding".into(), json!({"pid": pid, "windowId": requested}));
         Ok(AppReply {

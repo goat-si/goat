@@ -216,6 +216,15 @@ pub fn parse_window_list(
     Some(entries)
 }
 
+/// The windows of the app that shows `window_id`: all of its process, or that one window when the process
+/// is the shared frame host.
+pub fn own_windows(mut list: Vec<WindowEntry>, pid: u64, window_id: u64) -> Vec<WindowEntry> {
+    if crate::cua::windows_hosted::is_frame_host(pid) {
+        list.retain(|window| window.window_id == window_id);
+    }
+    list
+}
+
 /// The parent of a sheet a read reports itself as, when it does.
 pub fn sheet_parent_id(state: &Map<String, Value>) -> Option<u64> {
     let reason = state

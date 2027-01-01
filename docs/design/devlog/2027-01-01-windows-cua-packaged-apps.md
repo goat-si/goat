@@ -31,9 +31,10 @@ Launching a package id without its `!App` part opened File Explorer.
 - Only `{pid, window_id}` of the bound window enters the driver manifest (`resources.desktop.windows`). The frame host's
   executable is never admitted, so its other windows stay out of reach.
 - When Windows names no app, the approval key is `pid <pid> window <id>`. It is never stored as Always allow.
-- Windows reuses window handles, so `driver/calls.rs` checks every driver call before it is sent, and every window read
-  again after it, against the app the window was bound as. It reads the window from the call itself, from its `target`
-  and from its steps. Waits and live previews also check the app their own conversation was approved for.
+- Windows reuses window handles, so `driver/calls.rs` checks every driver call against the app the window was bound as,
+  right before it is sent and after the wait for a window that does not respond. Window reads are checked again after
+  the answer. The window comes from the call itself, from its `target` and from its steps. Waits and live previews also
+  check the app their own conversation was approved for.
 - A frame window's grant ends when the window closes or shows another app. A minimized app keeps its grant, and calls to
   it are refused until it is restored.
 - Reads, input reports and recovery hints for a frame window never name the frame host's other windows.
@@ -70,6 +71,7 @@ Live on a second Windows PC, with the engine of this branch and the installed dr
 | Settings | `24e6d02f25` | Home, System and Personalization through the left list, no setting changed |
 | Calculator and Settings open together | `24e6d02f25` | each click changed only its own app |
 | Wrong pid and window pair, old binding of a minimized or closed window | `24e6d02f25` | refused |
+| All of the above, Photos and Notepad | `4206d8e6dd` | pass. A restored Calculator worked again on its old binding |
 | Windows Security | `9ec8b44c14` | opened, only its frame and title were read |
 | Task Manager, Registry Editor | `9ec8b44c14` | opened as administrator, and Windows blocks reading them |
 
@@ -80,6 +82,8 @@ Independent review:
 - Round 3 failed `150d237aba`: the shared check did not read the window in an input's `target`, and a preview could show an
   app that another conversation had bound in the same window. Both are fixed, and the first has a test that fails without
   the fix.
+- Round 4 failed `4206d8e6dd`: the check ran before a wait of up to 2 seconds for a window that does not respond. It runs
+  after that wait now. Input reports also name only the window they are about.
 
 ## Known limits
 

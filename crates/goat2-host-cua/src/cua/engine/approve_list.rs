@@ -252,7 +252,7 @@ impl CuaAppEngine {
         Err(not_sent(
             "stale_reference",
             "This window no longer shows the app it was bound as.",
-            "Call screen.discover() and bind the window again.",
+            "Restore the window if it is minimized. Otherwise call screen.discover() and bind it again.",
         ))
     }
 

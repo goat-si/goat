@@ -1,7 +1,7 @@
 //! Tool calls on a [CuaDriver]: typed calls, raw calls, envelopes and the reply they build.
 
 use super::*;
-use crate::cua::windows_hosted::call_stays_in_bound_frames;
+use crate::cua::windows_hosted::{windows_of_call, windows_stay_bound};
 
 /// The refusal for a frame window that no longer shows the app it was bound as. Nothing of it is returned.
 fn frame_window_changed() -> EnvelopeReply {
@@ -105,7 +105,7 @@ impl CuaDriver {
         if tool == "menu_bar_extras" && !is_menu_bar_extras_read_only(&args) {
             return Err(CuaError::NotAllowed { tool: tool.into() });
         }
-        if !call_stays_in_bound_frames(&args) {
+        if !windows_stay_bound(&windows_of_call(&args)) {
             return Err(CuaError::NotAllowed { tool: tool.into() });
         }
         let Value::Object(mut arguments) = args else {
@@ -221,14 +221,14 @@ impl CuaDriver {
                 .call_envelope_inner(tool, args, deadline, CallFor::Agent)
                 .await;
         }
-        let window = args.clone();
+        let windows = windows_of_call(&args);
         let reply = if args.get(tree_diff::PARAM).is_none() {
             self.read_window(args, deadline).await
         } else {
             self.read_window_difference(args, deadline).await
         };
         // The window can have gone to another app while the driver read it.
-        if call_stays_in_bound_frames(&window) {
+        if windows_stay_bound(&windows) {
             reply
         } else {
             frame_window_changed()
@@ -412,10 +412,8 @@ impl CuaDriver {
                     .to_owned(),
             );
         }
-        if !call_stays_in_bound_frames(&args) {
-            return frame_window_changed();
-        }
         let sent_args = (!host_only_type_secret).then(|| args.clone());
+        let named_windows = windows_of_call(&args);
         let window = window_liveness::target_of(tool, &args);
         let Value::Object(mut arguments) = args else {
             return refused(
@@ -457,6 +455,10 @@ impl CuaDriver {
                     };
                 }
             }
+        }
+        // Last, because the wait above is long enough for Windows to give the window to another app.
+        if !windows_stay_bound(&named_windows) {
+            return frame_window_changed();
         }
 
         let (content, structured_content, is_error) = match &self.backend {

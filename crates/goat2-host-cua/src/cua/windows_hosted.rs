@@ -269,13 +269,13 @@ pub fn frame_call_allowed(approved: Option<&str>, now: Option<&WindowsRowIdentit
     }
 }
 
-/// [frame_call_allowed] for every window of a driver call. The one check all driver calls pass, so no
-/// caller can reach an app that took over a bound frame window.
-pub fn call_stays_in_bound_frames(args: &Value) -> bool {
+/// [frame_call_allowed] for every window of a driver call ([windows_of_call]). The one check all driver
+/// calls pass, so no caller can reach an app that took over a bound frame window.
+pub fn windows_stay_bound(windows: &[(Option<u64>, u64)]) -> bool {
     if !cfg!(windows) {
         return true;
     }
-    windows_of_call(args).into_iter().all(|(pid, window_id)| {
+    windows.iter().all(|&(pid, window_id)| {
         let owner = super::windows_identity::live_window_owner(window_id);
         let Some(pid) = owner.or_else(|| pid.and_then(|pid| u32::try_from(pid).ok())) else {
             return true;
