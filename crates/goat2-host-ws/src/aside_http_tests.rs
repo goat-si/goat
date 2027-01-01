@@ -163,8 +163,14 @@ async fn a_token_and_a_word_are_no_account_of_the_cli() {
     assert!(one.is_some() && one != two && !goat_tools::has_wrong_account(&cfg));
     cfg.api_token = None;
     assert!(goat_tools::has_wrong_account(&cfg) && key_account(&cfg, "one").await.is_none());
-    cfg.account = Some("u1:profile".into());
-    assert!(!goat_tools::has_wrong_account(&cfg));
+    // The number is known without the CLI, which is not there.
+    cfg.aside_bin = "no-such-aside".into();
+    for (name, sent) in [("u1:profile", "u1:profile"), ("U1", "1"), (" 1 ", "1")] {
+        cfg.account = Some(name.into());
+        assert!(!goat_tools::has_wrong_account(&cfg));
+        assert_eq!(cfg.account_selector(), Some(sent));
+        assert_eq!(goat_tools::account_id(&cfg).await.as_deref(), Some("u1"));
+    }
 }
 
 #[tokio::test]
