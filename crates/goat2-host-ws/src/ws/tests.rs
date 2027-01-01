@@ -517,6 +517,7 @@ async fn only_a_window_of_this_host_hears_of_the_vault_fence() {
         let scope = feeds_status::StatusScope {
             push: false,
             local,
+            vault_items: local,
             thread_groups: false,
             external_jobs: false,
             phone_admits: None,
@@ -535,6 +536,7 @@ async fn only_a_window_of_this_host_hears_of_the_vault_fence() {
 // new host_status; it is part of the value the loop compares.
 #[tokio::test]
 async fn host_status_sends_a_lan_connections_change_on_its_own_watch() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
     let (_dir, host, url) = setup().await;
     *host.test_host_status.lock().unwrap() = Some(host_status_fixture());
     let lan = |leased: bool| goat2_contracts::LanConnectionsStatus {
@@ -549,16 +551,23 @@ async fn host_status_sends_a_lan_connections_change_on_its_own_watch() {
     };
     *host.lan_connections.lock().unwrap() = Some(lan(false));
     *host.fleet_snapshot.lock().unwrap() = Some(Ok(test_fleet_snapshot(Vec::new())));
+    // Vault commands from another device are refused, so its status does not offer them.
+    let mut elsewhere = format!("{url}?token=secret").into_client_request().unwrap();
+    let from = "100.64.0.2".parse().unwrap();
+    elsewhere.headers_mut().insert("x-forwarded-for", from);
+    let (mut elsewhere, _) = tokio_tungstenite::connect_async(elsewhere).await.unwrap();
+    let status = json!({"type":"subscribe_host_status","subId":"s"});
+    write(&mut elsewhere, status).await;
+    let status = read_until(&mut elsewhere, |f| f["type"] == "host_status").await;
+    assert!(status.get("vaultItems").is_none(), "{status}");
     let mut ws = connect_host_status(&url).await;
     let first = read_until(&mut ws, |f| f["type"] == "host_status").await;
+    assert_eq!(first["vaultItems"], true);
     assert_eq!(first["executionMachineDefaults"], true);
     assert_eq!(first["lanConnections"]["enabled"], false, "{first}");
     // P15-10: every status names the frame contract level the web's feature slots gate on.
-    assert_eq!(
-        first["contractsVersion"],
-        goat2_contracts::HOST_CONTRACTS_VERSION,
-        "{first}"
-    );
+    let level = goat2_contracts::HOST_CONTRACTS_VERSION;
+    assert_eq!(first["contractsVersion"], level, "{first}");
     *host.lan_connections.lock().unwrap() = Some(lan(true));
     host.lan_tick.send_modify(|n| *n += 1);
     let next = read_until(&mut ws, |f| f["type"] == "host_status").await;
@@ -7725,12 +7734,7 @@ async fn screen_relay_in_place_cap_update_advertised_and_non_destructive() {
     *host.test_host_status.lock().unwrap() = Some(host_status_fixture());
     host.screen_relay.set_environment("env".into());
     let credential = host.screen_relay.credential_for_host_json().to_owned();
-    let mut desktop = connect(&url).await;
-    write(
-        &mut desktop,
-        json!({"type":"subscribe_host_status","subId":"hs"}),
-    )
-    .await;
+    let mut desktop = connect_host_status(&url).await;
     let status = read_until(&mut desktop, |f| f["type"] == "host_status").await;
     assert_eq!(status["screenRelay"], true);
     assert_eq!(status["screenRelayCapUpdate"], true);
@@ -9524,12 +9528,7 @@ async fn branched_fresh_replay_includes_old_active_branch_after_twelve_newer_run
     switch_branch(&host, &id, "r13", "r1");
 
     *host.test_host_status.lock().unwrap() = Some(host_status_fixture());
-    let mut ws = connect(&url).await;
-    write(
-        &mut ws,
-        json!({"type":"subscribe_host_status","subId":"hs"}),
-    )
-    .await;
+    let mut ws = connect_host_status(&url).await;
     let status = read_until(&mut ws, |f| f["type"] == "host_status").await;
     assert_eq!(status["conversationBranching"], true, "{status}");
 

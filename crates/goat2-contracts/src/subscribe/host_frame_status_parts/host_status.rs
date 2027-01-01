@@ -250,7 +250,9 @@ macro_rules! host_frame_status_core {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_secrets: bool,
-                /// This host answers create_vault_item, change_vault_password, save_vault_login and check_vault_login.
+                /// This connection may send create_vault_item and change_vault_password: the window of this computer, or a
+                /// paired phone of the owner with settings:write. Only the window may send save_vault_login and
+                /// check_vault_login too.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 vault_items: bool,

@@ -378,12 +378,38 @@ pub(super) struct StatusScope {
     pub push: bool,
     /// A local UI window (a phone socket is not).
     pub local: bool,
+    /// [takes_vault_items].
+    pub vault_items: bool,
     /// The router answers the thread group frames (WsOptions::orchestration, P15-6).
     pub thread_groups: bool,
     /// The host keeps external jobs, which the router serves.
     pub external_jobs: bool,
     /// Shared Pen `phone.account.watch` stream for LocalUiOnly `host_status` push (None on phones).
     pub phone_admits: Option<Arc<super::phone_admits_watch::PhoneAdmitsWatch>>,
+}
+
+/// Whether this connection may send create_vault_item. Its own check decides, because a browser that is only signed in to
+/// the account has a phone's session too and is refused.
+pub(super) fn takes_vault_items(
+    phone: Option<&super::phone::PhoneSession>,
+    local_window: bool,
+) -> bool {
+    let Some(phone) = phone else {
+        return local_window;
+    };
+    phone.frame_allowed(&goat2_contracts::ClientFrame::CreateVaultItem {
+        req_id: String::new(),
+        client_request_id: String::new(),
+        item: goat2_contracts::NewVaultItem {
+            name: String::new(),
+            domain: None,
+            description: None,
+            agent_access: None,
+            content: goat2_contracts::NewVaultItemContent::TotpOnly {
+                authenticator_setup_key: "".into(),
+            },
+        },
+    })
 }
 
 /// The whole host status at subscribe and after every change (lane C's host_status; never
@@ -399,6 +425,7 @@ pub(super) async fn host_status(
     let StatusScope {
         push,
         local,
+        vault_items,
         thread_groups,
         external_jobs,
         phone_admits,
@@ -543,7 +570,7 @@ pub(super) async fn host_status(
                         execution_machine_defaults: true,
                         // Settings > Security & System > Secrets for another machine (its vault).
                         remote_secrets: true,
-                        vault_items: true,
+                        vault_items,
                         // R2 remote parity S4: Settings > Storage cleanup feed and Delete now for another machine.
                         remote_storage: true,
                         // P6-K: keybindings_get / keybindings_save / keybindings_updated (Settings > Shortcuts).
