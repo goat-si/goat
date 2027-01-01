@@ -19,6 +19,18 @@ impl Providers {
         read(self.list.borrow().as_deref())
     }
 
+    /// Whether macOS would ask a person about the program of this instance, as its last check saw it. What nobody asked for
+    /// leaves it alone.
+    pub fn is_held(&self, instance_id: &str) -> bool {
+        self.with_current(|list| {
+            let row = list
+                .into_iter()
+                .flatten()
+                .find(|row| row.instance_id.as_str() == instance_id);
+            row.is_some_and(|row| goat2_engine_api::macos_asks::is_held(&row.probe))
+        })
+    }
+
     /// How often the list was copied since the last call.
     #[cfg(any(test, feature = "test-support"))]
     pub fn take_list_copies(&self) -> usize {

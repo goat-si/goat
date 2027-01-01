@@ -1,5 +1,6 @@
 use super::*;
 use crate::process::cli_path_fixture::*;
+use goat2_engine_api::macos_asks::test_support::ask_about;
 
 const WORKING: &str = r#"#!/bin/sh
 if [ "$1" = --version ]; then echo 'muse 1.2.3'; exit 0; fi
@@ -23,17 +24,23 @@ fn launch(path: &CliPath) -> MuseLaunch {
 
 #[tokio::test]
 async fn muse_probe_pins_the_version_and_catalog_to_one_cli() {
-    let path = CliPath::new("muse", &[BROKEN, BAD_VERSION, BAD_RPC, WORKING]);
+    let path = CliPath::new(
+        "muse",
+        &[BROKEN, BAD_VERSION, UNREACHABLE, BAD_RPC, WORKING],
+    );
+    let _asks = ask_about(&path.programs[2]);
     let result = probe(&launch(&path)).await;
     assert_eq!(result.status, ServerProviderState::Ready);
     assert_eq!(result.version.as_deref(), Some("1.2.3"));
-    assert_eq!(result.binary_path.as_deref(), path.programs[3].to_str());
+    assert_eq!(result.binary_path.as_deref(), path.programs[4].to_str());
     assert_eq!(path.marker(), "bad-version\nbad-rpc\ninit\ncatalog\n");
 }
 
 #[tokio::test]
 async fn muse_session_can_recover_before_initialize() {
-    let path = CliPath::new("muse", &[BROKEN, BAD_RPC, WORKING]);
+    // A person asks for a session, so macOS may ask about its program.
+    let path = CliPath::new("muse", &[BROKEN, UNREACHABLE, BAD_RPC, WORKING]);
+    let _asks = ask_about(&path.programs[1]);
     let host = spawn_and_initialize(
         &launch(&path),
         ServeMode::Session { full_access: true },
@@ -43,7 +50,7 @@ async fn muse_session_can_recover_before_initialize() {
     .await
     .unwrap();
     host.close().await;
-    assert_eq!(path.marker(), "bad-rpc\ninit\n");
+    assert_eq!(path.marker(), "unexpected\nbad-rpc\ninit\n");
 }
 
 #[tokio::test]

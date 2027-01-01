@@ -176,11 +176,12 @@ impl ResolvedRuntime {
     }
 
     /// This runtime with the version of a person's own `agy`, asked and remembered when it is not
-    /// known yet. Blocks: call it off the runtime.
+    /// known yet. Nobody asked for it to start, so one that macOS would ask about stays unknown. Blocks: call it off the runtime.
     pub fn with_cli_version(mut self, env: &BTreeMap<String, String>) -> Self {
         if self.version.is_none()
             && !self.managed
             && is_cli(&self.executable)
+            && !goat2_engine_api::macos_asks::would_ask(&self.executable)
             && let CliVersion::Known(version) = cli_version(&self.executable, env)
         {
             self.version = Some(version);

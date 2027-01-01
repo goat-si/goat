@@ -11,6 +11,8 @@ use goat2_contracts::ProviderInstanceId;
 use goat2_contracts::{
     CredentialOwner, ProviderAuthInteraction, ProviderAuthPhase, ProviderAuthState,
 };
+#[cfg(unix)]
+use goat2_engine_api::macos_asks::test_support::ask_about;
 use goat2_engine_api::{EngineFactory, ProviderTarget};
 use goat2_engine_codex::transcript::Entry;
 use goat2_engine_codex::{CodexEngineFactory, CodexEngineOptions};
@@ -53,9 +55,14 @@ async fn drain_phases(
 fn fallback_options(entries: Vec<Entry>) -> (tempfile::TempDir, CodexEngineOptions) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    std::fs::create_dir_all(root.join("first")).unwrap();
-    std::fs::create_dir_all(root.join("second")).unwrap();
+    for folder in ["first", "asks", "second"] {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+    }
     test_script::write_script(&root.join("first/codex"), "#!/bin/sh\nexit 0\n");
+    test_script::write_script(
+        &root.join("asks/codex"),
+        &format!("#!/bin/sh\necho x >> '{}'\n", root.join("asked").display()),
+    );
     std::os::unix::fs::symlink(
         env!("CARGO_BIN_EXE_goat2-fake-codex"),
         root.join("second/codex"),
@@ -65,7 +72,7 @@ fn fallback_options(entries: Vec<Entry>) -> (tempfile::TempDir, CodexEngineOptio
     opts.program = "codex".into();
     opts.env_set.push((
         "PATH".into(),
-        std::env::join_paths([root.join("first"), root.join("second")]).unwrap(),
+        std::env::join_paths(["first", "asks", "second"].map(|folder| root.join(folder))).unwrap(),
     ));
     (dir, opts)
 }
@@ -76,9 +83,10 @@ async fn auth_operations_fall_back_when_first_program_closes_before_initialize()
     use goat2_engine_codex::auth::{AuthFlows, RefreshOutcome};
     let chatgpt = json!({"account": {"type": "chatgpt", "email": "fallback@example.com"}});
 
-    let (_dir, opts) = fallback_options(session(
+    let (dir, opts) = fallback_options(session(
         rpc(2, "account/read", json!({}), chatgpt.clone()).to_vec(),
     ));
+    let _asks = ask_about(&dir.path().join("asks/codex"));
     let methods = CodexEngineFactory::new(opts)
         .auth_methods(&default_target())
         .await
@@ -87,10 +95,12 @@ async fn auth_operations_fall_back_when_first_program_closes_before_initialize()
         methods[0].account_email.as_deref(),
         Some("fallback@example.com")
     );
+    assert!(!dir.path().join("asked").exists(), "nobody asked for it");
 
-    let (_dir, opts) = fallback_options(session(
+    let (dir, opts) = fallback_options(session(
         rpc(2, "account/logout", json!({}), json!({})).to_vec(),
     ));
+    let _asks = ask_about(&dir.path().join("asks/codex"));
     assert_eq!(
         CodexEngineFactory::new(opts)
             .auth_logout(&default_target())
@@ -99,6 +109,7 @@ async fn auth_operations_fall_back_when_first_program_closes_before_initialize()
             .phase,
         ProviderAuthPhase::Idle
     );
+    assert!(dir.path().join("asked").exists(), "a person asked for it");
 
     let (_dir, opts) = fallback_options(session(
         rpc(

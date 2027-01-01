@@ -17,7 +17,10 @@ pub fn would_ask(program: &Path) -> bool {
     #[cfg(target_os = "macos")]
     let asks = mac::would_ask(program, mac::gatekeeper_is_off);
     #[cfg(not(target_os = "macos"))]
-    let asks = false;
+    let asks = {
+        let _ = program;
+        false
+    };
     asks
 }
 
@@ -30,7 +33,10 @@ pub fn mark(program: &Path) -> Option<String> {
     #[cfg(target_os = "macos")]
     let mark = mac::mark(program);
     #[cfg(not(target_os = "macos"))]
-    let mark = None;
+    let mark = {
+        let _ = program;
+        None
+    };
     mark
 }
 

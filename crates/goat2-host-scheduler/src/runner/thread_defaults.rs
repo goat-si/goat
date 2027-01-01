@@ -45,6 +45,17 @@ fn task_project_and_folder(
     Ok((project, cwd))
 }
 
+/// Refuses a run that no person starts when macOS asks a person about its program. The run would wait for the answer.
+pub(crate) fn refuse_held(host: &Host, instance: &str) -> Result<(), ScheduleError> {
+    if host.provider_registry().is_held(instance) {
+        return Err(ScheduleError::PermissionDenied(format!(
+            "{instance} was not started. {}",
+            goat2_engine_api::macos_asks::MACOS_ASKS
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn resolve_new_thread_defaults(
     host: &Host,
     task: &TaskRecord,

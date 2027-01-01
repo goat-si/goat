@@ -52,6 +52,21 @@ impl CliCommandOutput {
     }
 }
 
+/// The program of a CLI that a check may start, or what the check says without a start.
+pub(crate) fn to_check(
+    runner: &dyn ByosCliRunner,
+    program: &str,
+) -> Result<PathBuf, MediaCliAuthState> {
+    let path = runner
+        .which(program)
+        .ok_or(MediaCliAuthState::NotInstalled)?;
+    // macOS would ask a person about it. No agent gets its route then, and the row of the provider says what to press.
+    if goat2_engine_api::macos_asks::would_ask(&path) {
+        return Err(MediaCliAuthState::NotSignedIn);
+    }
+    Ok(path)
+}
+
 pub(crate) fn signed_in_state(signed_in: bool) -> MediaCliAuthState {
     if signed_in {
         MediaCliAuthState::SignedIn

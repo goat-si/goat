@@ -937,6 +937,46 @@ async fn a_hung_cli_does_not_hide_another_signed_in_cli() {
     assert_eq!(configured, ["antigravity_cli"]);
 }
 
+/// A session asks for the tools that are ready when it starts, so a check must not bring up the question of macOS.
+#[tokio::test]
+async fn a_cli_that_macos_asks_about_is_not_started() {
+    use goat2_contracts::MediaCliAuthState::{NotSignedIn, SignedIn};
+
+    let (_tmp, assets, data_dir) = make_assets_and_dir();
+    let programs = ["codex", "agy", "grok"].map(|name| (name.to_owned(), data_dir.join(name)));
+    let asks = programs.each_ref().map(|(_, path)| ask_about(path));
+    let runner = MockCliRunner::new(MockCliState {
+        installed: HashMap::from(programs),
+        agy_logged_in: true,
+        grok_logged_in: true,
+        ..Default::default()
+    });
+    let states = || async {
+        let service = MediaGenService::with_byos_runtime(
+            assets.clone(),
+            data_dir.clone(),
+            ProviderEndpoints::default(),
+            false,
+            ByosRuntime {
+                cli_runner: runner.clone(),
+                grok_home: Some(data_dir.join("terminal-grok-home")),
+                ..ByosRuntime::default()
+            },
+        );
+        let caps = service.capabilities_live().await;
+        ["codex_cli", "antigravity_cli", "grok_cli"].map(|name| {
+            let row = caps.providers.iter().find(|row| row.provider == name);
+            let row = row.expect("a row for each CLI");
+            (row.cli_auth, row.ready)
+        })
+    };
+    assert_eq!(states().await, [(Some(NotSignedIn), false); 3]);
+    assert!(runner.state.lock().await.specs.is_empty());
+
+    drop(asks);
+    assert_eq!(states().await[1..], [(Some(SignedIn), true); 2]);
+}
+
 #[tokio::test]
 async fn provider_prefs_fails_closed_on_corrupt_file_and_serializes_concurrent_toggles() {
     // 1. Corrupt existing provider-prefs.json -> fails closed (all disabled) & refuses toggle overwrite.

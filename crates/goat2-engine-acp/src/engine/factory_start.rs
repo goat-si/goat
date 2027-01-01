@@ -104,7 +104,12 @@ impl AcpEngineFactory {
     ) -> Result<StartedAcp, StartFailure> {
         let launch = launch_for(self.flavor.as_ref(), &spec)?;
         let deadline = tokio::time::Instant::now() + self.timeouts.request;
-        let candidates: Vec<PathBuf> = launch.program_candidates().collect();
+        let candidates = launch.program_candidates();
+        let candidates: Vec<PathBuf> = if self.only_looks() {
+            goat2_engine_api::macos_asks::for_a_check(candidates).collect()
+        } else {
+            candidates.collect()
+        };
         let alternatives = candidates.len() > 1;
         if alternatives && let Some(check) = self.credential_free_launch(&launch, &spec) {
             // Reuse a verified preflight winner when the ordered candidate prefix and scrubbed
@@ -171,6 +176,14 @@ impl AcpEngineFactory {
             candidates.into_iter(),
         )
         .await
+    }
+
+    /// Whether GOAT starts the agent only to look at it. A person asks for a session, a sign-in and a sign-out.
+    fn only_looks(&self) -> bool {
+        let looks = |run: &Arc<crate::sign_in::SignInRun>| {
+            matches!(run.action(), crate::sign_in::SignInAction::Discover)
+        };
+        self.probe && !self.text_generation && self.sign_in.as_ref().is_none_or(looks)
     }
 
     /// When credentials or the GOAT bridge are present, a launch for metadata

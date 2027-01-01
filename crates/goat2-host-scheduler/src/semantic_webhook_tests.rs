@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    ClientFrame, LogEvent, NotificationSource, NotifyKind, RuntimeMode, ThreadId,
+    ClientFrame, LogEvent, ModelSelection, NotificationSource, NotifyKind, RuntimeMode, ThreadId,
 };
 use goat2_host_ports::scheduled_tasks::semantic_filter::{
     ClassificationRequest, ClassificationVerdict, ClassifierError, EventClassifier,
@@ -796,6 +796,84 @@ async fn a_firing_never_runs_an_archived_bound_thread() {
     let task = host.scheduled_tasks().get_task(&task_id).unwrap().unwrap();
     let last = task.last_run.expect("the skipped firing is recorded");
     assert_eq!(last.error.as_deref(), Some("bound thread is archived"));
+    host.shutdown().await;
+}
+
+/// Nobody looks at the screen when a schedule or a webhook fires, so its run would wait for the answer to macOS.
+#[tokio::test]
+async fn only_by_hand_a_routine_starts_a_program_that_macos_asks_about() {
+    let (dir, host, fake) = open_test_host(true).await;
+    let cwd = dir.path().display().to_string();
+    let thread = start_thread(&host, "asks", &cwd).await;
+    let program = dir.path().join("codex");
+    fake.set_checked_program(&program);
+    let asks = goat2_engine_api::macos_asks::test_support::ask_about(&program);
+    let check = || host.providers_service().refresh(&host, Some("codex"));
+    check().await.unwrap();
+    let hook = create_task(
+        &host,
+        "Hook",
+        "Status {{body.status}}",
+        Some(thread.as_str()),
+        webhook_schedule(None),
+        None,
+        &cwd,
+    );
+    let tasks = host.scheduled_tasks();
+    let hourly = tasks
+        .create_task(CreateTaskRequest {
+            project_id: "default".into(),
+            title: "Hourly".into(),
+            prompt: "Check in".into(),
+            enabled: true,
+            schedule: StoredSchedule::Interval {
+                every_ms: 3_600_000,
+            },
+            creator_model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6-astra".into(),
+                options: None,
+            }),
+            creator_runtime_mode: Some(RuntimeMode::FullAccess),
+            creator_cwd: Some(cwd.clone()),
+            ..Default::default()
+        })
+        .unwrap()
+        .scheduled_task_id;
+    let task = || tasks.get_task(&hourly).unwrap().unwrap();
+
+    accept(&host, &delivery(&hook, "whdel-asks", r#"{"status":"x"}"#)).await;
+    let row = delivery_row(&host, &hook, "whdel-asks");
+    assert_eq!(row.outcome, "dispatch_failed");
+    assert!(row.error.unwrap().contains("macOS asks"));
+    let due = task().next_run_at_ms.unwrap();
+    assert_eq!(tasks.fire_due_for_test(&host, due).await, 1);
+    let last = task().last_run.unwrap();
+    assert!(last.error.unwrap().contains("macOS asks"));
+    assert_eq!(last.thread_id, None, "no empty thread is left behind");
+    assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+
+    tasks.run_now(&host, &hourly, None).await.unwrap();
+    let start = async {
+        while fake.calls().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), start)
+        .await
+        .expect("a person asked for this run");
+
+    drop(asks);
+    check().await.unwrap();
+    accept(
+        &host,
+        &delivery(&hook, "whdel-allowed", r#"{"status":"y"}"#),
+    )
+    .await;
+    assert_ne!(
+        delivery_row(&host, &hook, "whdel-allowed").outcome,
+        "dispatch_failed"
+    );
     host.shutdown().await;
 }
 

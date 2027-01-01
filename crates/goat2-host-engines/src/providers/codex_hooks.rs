@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{CodexHooksRequest, CodexHooksResult, CodexHooksStatus};
+use goat2_engine_api::macos_asks::MACOS_ASKS;
 use goat2_engine_api::{EngineError, EngineFactory, ProviderTarget};
 use tokio::sync::{Semaphore, watch};
 
@@ -352,11 +353,14 @@ impl Providers {
                     .map_err(|_| {
                         ProviderRefusal::DriverUnavailable("Codex hooks probe unavailable.".into())
                     })?;
-                let res = scope
-                    .factory
-                    .list_codex_hooks(&scope.target, &scope.cwds)
-                    .await
-                    .map_err(map_engine_error);
+                // The window asks by itself when it shows a thread.
+                let res = match super::refresh::held_program(&*scope.factory, &scope.target).await {
+                    Some(_) => Err(ProviderRefusal::DriverUnavailable(MACOS_ASKS.to_owned())),
+                    None => (scope.factory)
+                        .list_codex_hooks(&scope.target, &scope.cwds)
+                        .await
+                        .map_err(map_engine_error),
+                };
                 drop(permit);
 
                 if let Ok(ref ok) = res {

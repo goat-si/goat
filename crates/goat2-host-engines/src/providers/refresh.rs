@@ -411,6 +411,7 @@ impl Providers {
                     };
                 // A turned-off registry instance keeps no sign-in (v1 driverSnapshots.ts:71-78).
                 let turned_off = !i.enabled && i.driver == ACP_REGISTRY;
+                let held = macos_asks::is_held(&probe);
                 // The result is written and published as soon as it is in; sign-in methods
                 // come after (a slow methods call must not keep a finished check hidden: item 3
                 // review r5 P2).
@@ -602,8 +603,10 @@ impl Providers {
                 }
                 self.publish(host);
                 // Sign-in methods for an instance with no flow yet (v1 lists them idle).
-                // Bounded like the probe: a hanging driver never stalls the whole list.
-                let Some(target) = target.filter(|_| applied) else {
+                // Bounded like the probe: a hanging driver never stalls the whole list. To ask a
+                // driver for them can start its program, which a check leaves to the person when
+                // macOS asks about it.
+                let Some(target) = target.filter(|_| applied && !held) else {
                     return;
                 };
                 if !self.setup_of(i, factory).can_authenticate {
