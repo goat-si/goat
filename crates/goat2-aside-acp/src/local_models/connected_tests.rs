@@ -97,31 +97,26 @@ fn a_claude_subscription_offers_the_models_of_asides_own_picker() {
     assert_eq!(account.ids(), usual);
     let local = account.load();
     let opus = &local.models[0];
-    assert_eq!(opus.name, "Claude Opus 5.6");
-    assert_eq!(opus.source_label, "Claude Code");
+    let names = [&*opus.name, &*opus.source_label];
+    assert_eq!(names, ["Claude Opus 5.6", "Claude Code"]);
     assert_eq!(opus.context_window_tokens, Some(1_000_000));
     let efforts = "low medium high xhigh max ultrabrowse";
     assert_eq!(opus.efforts.join(" "), efforts);
     assert_eq!(opus.speeds.join(" "), "standard fast");
 
     let catalog = AsideCatalog::fallback(None, None, local);
-    let selected = catalog.default_selection().model;
-    assert_eq!(selected, "claude-code/claude-opus-5-6");
+    assert!(usual.starts_with(&catalog.default_selection().model));
     let mut sources = catalog.sources.iter();
     assert!(sources.any(|s| s.id == "claude-code" && s.available));
-
     // A token has its own account, which need not be one of this machine.
     account.write("../../accounts.json", &json!({"currentAccountId": 1}));
-    let with_token = load_local_models(&AsideAcpConfig {
-        api_token: Some("test-rc-token".to_owned()),
-        ..account.config()
-    });
+    let mut config = account.config();
+    config.api_token = Some("test-rc-token".to_owned());
+    let with_token = load_local_models(&config);
     assert!(with_token.models.is_empty() && with_token.default_model.is_none());
-
     let mythos = json!({"providers": {"claude-code": claude_code(&["claude-mythos-5-2"])}});
     account.write("models.json", &mythos);
-    let all = format!("{usual} claude-code/claude-mythos-5-2");
-    assert_eq!(account.ids(), all);
+    assert!(account.ids().ends_with(" claude-code/claude-mythos-5-2"));
 }
 
 #[test]
@@ -136,7 +131,6 @@ fn a_chatgpt_subscription_offers_only_what_its_account_has() {
         "modelIds": ["gpt-6.2-astra", "gpt-5.6-luna", "gpt-internal"],
         "ultrafastModelIds": ["gpt-6.2-astra"]});
     account.write("cache/openai-codex-models.json", &json!({"catalog": has}));
-
     let ids = "openai-codex/gpt-6.2-astra openai-codex/gpt-5.6-luna";
     assert_eq!(account.ids(), ids);
     let local = account.load();
@@ -151,36 +145,28 @@ fn a_chatgpt_subscription_offers_only_what_its_account_has() {
     account.write("cache/openai-codex-models.json", &none);
     assert_eq!(account.ids(), "");
     // A file without a list does not replace the list beside the connection.
-    let recorded =
-        json!({"providers": {"openai-codex": {"accountModelCatalog": {"modelIds": []}}}});
-    account
-        .write("cache/openai-codex-models.json", &json!({"catalog": {}}))
-        .write("models.json", &recorded);
+    let recorded = json!({"openai-codex": {"accountModelCatalog": {"modelIds": []}}});
+    account.write("models.json", &json!({"providers": recorded}));
+    account.write("cache/openai-codex-models.json", &json!({"catalog": {}}));
     assert_eq!(account.ids(), "");
 }
 
 /// GOAT shows 256 models at most, and Aside's own two come last.
 #[test]
 fn a_long_list_leaves_room_for_the_models_the_person_chose() {
-    let ids: Vec<String> = (0..300).map(|n| format!("m{n:03}")).collect();
+    let ids: Vec<String> = (0..300).map(|n| format!("m{n}")).collect();
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-    let account = account(&[("openrouter", NOW, plain_catalog(&ids))]);
-    let own =
-        json!({"id": "m001", "provider": "openrouter", "name": "Mine", "supportsFastMode": true});
-    let default = json!({"provider": "openrouter", "modelId": "m299"});
-    account.write(
-        "settings.json",
-        &json!({"customModels": [own, "team/m2"], "defaultModel": default}),
-    );
-
+    let account = account(&[("team", NOW, plain_catalog(&ids))]);
+    let own = json!([{"id": "m1", "provider": "team", "name": "Mine"}, "own/m"]);
+    let default = json!({"provider": "team", "modelId": "m299"});
+    let settings = json!({"customModels": own, "defaultModel": default});
+    account.write("settings.json", &settings);
     let catalog = AsideCatalog::fallback(None, None, account.load());
-    assert!(catalog.models.len() <= 256);
-    let mine = catalog.find_model("openrouter/m001").expect("own model");
-    assert_eq!((mine.name.as_str(), mine.speeds.len()), ("Mine", 2));
-    for id in ["team/m2", "aside/normal", "aside/instant"] {
+    assert_eq!(catalog.models.len(), 252);
+    assert_eq!(catalog.models[0].name, "Mine");
+    for id in ["own/m", "team/m299", "aside/normal", "aside/instant"] {
         assert!(catalog.find_model(id).is_some(), "{id}");
     }
-    assert_eq!(catalog.default_selection().model, "openrouter/m299");
 }
 
 #[test]

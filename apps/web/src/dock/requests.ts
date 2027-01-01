@@ -392,8 +392,7 @@ export function resendOutcome(chosen: unknown): { readonly outcome: "resend" | "
 }
 
 /** A sign-in's accept and cancel, for the dock and the inbox. */
-export function signinUserInput(raw: FixedChoiceRequest): ThreadPendingUserInput {
-  const request = { ...raw, summary: localizeHostError(raw.summary), context: raw.context ? localizeHostError(raw.context) : raw.context };
+export function signinUserInput(request: FixedChoiceRequest): ThreadPendingUserInput {
   return {
     requestId: request.requestId,
     createdAt: request.createdAt,
@@ -401,7 +400,7 @@ export function signinUserInput(raw: FixedChoiceRequest): ThreadPendingUserInput
       question({
         id: SIGNIN_QUESTION_ID,
         header: webT("dock.signin.header"),
-        question: summaryWithContext(request),
+        question: summaryWithContext({ ...request, summary: localizeHostError(request.summary), context: localizeHostError(request.context ?? "") }),
         options: [
           { label: webT("dock.signin.continue"), value: SIGNIN_ACCEPT_LABEL, description: webT("dock.signin.acceptDescription") },
           { label: webT("dock.signin.cancel"), value: SIGNIN_CANCEL_LABEL, description: webT("dock.signin.cancelDescription") },
