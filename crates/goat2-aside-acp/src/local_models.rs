@@ -399,8 +399,7 @@ lossy_map_deserialize!(
     |meta, key, map| {
         match key.as_str() {
             "name" => {
-                let name = map.next_value::<LossyString>()?.0;
-                meta.name = name.and_then(|name| sanitize_non_secret_label(&name, MAX_LABEL_LEN));
+                meta.name = clean_label(map.next_value::<LossyString>()?.0.as_deref());
             }
             "models" => meta.models = map.next_value::<LossyVec<ModelMetadata>>()?.0,
             "asideDisconnected" => {
@@ -575,14 +574,18 @@ impl<'de> Deserialize<'de> for SettingsModelItem {
     }
 }
 
-/// The local models of the account the CLI uses. Empty when the CLI drives another machine, or when
-/// Aside has no readable files here.
+/// Aside's folder of this machine, while local turns use it. A token and another machine have their own
+/// account, which cannot run what an account here offers.
+fn home_in_use(config: &AsideAcpConfig) -> Option<&Path> {
+    let home = config.aside_home.as_deref()?;
+    (config.on_this_machine() && config.active_token().is_none()).then_some(home)
+}
+
+/// The local models of the account the CLI uses. Empty when the CLI uses no account of this machine, or
+/// when Aside has no readable files here.
 pub fn load_local_models(config: &AsideAcpConfig) -> LocalAsideModels {
-    let Some((home, account)) = config
-        .aside_home
-        .as_deref()
-        .filter(|_| config.on_this_machine())
-        .and_then(|home| Some((home, account_folder(home, config.account_selector())?)))
+    let Some((home, account)) = home_in_use(config)
+        .and_then(|home| Some((home, account_folder(home, config.account.as_deref())?)))
     else {
         return LocalAsideModels::default();
     };
@@ -672,10 +675,8 @@ pub(crate) fn never_opened(config: &AsideAcpConfig) -> bool {
 
 /// The account the Aside app of this machine shows, when the settings name none.
 pub(crate) fn app_account(config: &AsideAcpConfig) -> Option<String> {
-    let home = config.aside_home.as_deref()?;
-    (config.on_this_machine() && config.account_selector().is_none())
-        .then(|| account_folder(home, None))
-        .flatten()
+    let home = home_in_use(config).filter(|_| config.account.is_none())?;
+    account_folder(home, None)
 }
 
 /// The name of the account's folder below <home>/u.
@@ -760,7 +761,10 @@ fn is_plain_text(id: &str) -> bool {
 }
 
 fn is_valid_provider_slug(slug: &str) -> bool {
-    is_plain_text(slug) && !slug.contains('/') && !slug.starts_with('-')
+    is_plain_text(slug)
+        && !slug.contains('/')
+        && !slug.starts_with('-')
+        && clean_label(Some(slug)).is_some()
 }
 
 fn is_valid_model_segment(model: &str) -> bool {
@@ -768,10 +772,7 @@ fn is_valid_model_segment(model: &str) -> bool {
 }
 
 fn clean_label(value: Option<&str>) -> Option<String> {
-    value
-        .map(str::trim)
-        .filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
-        .map(str::to_owned)
+    value.and_then(|text| sanitize_non_secret_label(text, MAX_LABEL_LEN))
 }
 
 fn strip_provider_prefix<'a>(provider: &str, model_id: &'a str) -> &'a str {
@@ -841,9 +842,7 @@ fn custom_model_entry(
                     None => (CUSTOM_PROVIDER.to_owned(), raw_id, false),
                 },
             };
-            let explicit_label = meta
-                .provider_name
-                .and_then(|name| sanitize_non_secret_label(&name, MAX_LABEL_LEN));
+            let explicit_label = clean_label(meta.provider_name.as_deref());
             let provider_label = explicit_label
                 .as_deref()
                 .or_else(|| provider_labels.get(&provider).map(String::as_str));

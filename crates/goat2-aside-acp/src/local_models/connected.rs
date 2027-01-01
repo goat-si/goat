@@ -147,7 +147,8 @@ pub(super) fn connected_models(
             let codex = (provider == OPENAI_CODEX)
                 .then(|| read_metadata::<CodexFile>(home, &below("openai-codex-models.json")))
                 .flatten()
-                .map(|file| file.catalog);
+                .map(|file| file.catalog)
+                .filter(|access| access.ids.is_some());
             let access = codex.as_ref().or(recorded);
             let label = known.and_then(|meta| meta.name.as_deref());
             let usable = entry.catalog.visible.iter().filter(|model| {

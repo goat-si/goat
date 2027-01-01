@@ -39,6 +39,8 @@ Three machines, three causes. Names, counts and ages were read, never a key, a f
   provider that is merely idle.
 - Which account: the one the CLI names as current, for the models too. `aside account use` can choose another one than the app.
   A running bridge asks again when the account of the app changes, not after `aside account use`.
+- A token has its own account. While one is set, GOAT lists nothing from the account files of this machine, also when Remote Control
+  does not answer. Otherwise a turn with the token could start on a model only the local account has.
 - GOAT does not switch accounts by itself, because another Aside account is another browser with its own sign-ins. Settings has
   one button per signed-in account. The plan label and the messages name the account in use.
 - The picker shows the reason above the models, with a way to the provider's settings. The messages are translated.
@@ -66,7 +68,11 @@ through the group modules" (`catalogGroups.test.ts`) and "install: start, progre
 (`hostProviderPort.test.ts`).
 
 The first review found that a late usage reply lost the account Aside had named, so the models of a signed-out account could show,
-and that the account's metadata could carry a browser profile name. Both are fixed.
+and that the account's metadata could carry a browser profile name. The second, on `e1e3d069a4`, found that a switch of the account
+during a check went unnoticed, that local models were offered beside a token, that the account button could use the accounts of an
+earlier check, that a ChatGPT cache file without a list replaced a recorded empty list, and that an email address in the id of a
+provider or the name of a model was passed on. All are fixed and have a test. The one for the switch is Unix only and did not run on
+Windows A. The live checks above ran before these last fixes.
 
 - NOT RUN: an answered turn on a ChatGPT model (it needs a new ChatGPT sign-in in Aside), the picker itself on a real account (Mac and
   Windows B ran the bridge alone), a provider with an API key, and a real account switch in GOAT on Windows B (the person decides).
@@ -76,4 +82,6 @@ and that the account's metadata could carry a browser profile name. Both are fix
   one, or as long as it is the only one. A turn on it fails with Aside's own reason.
 - An OpenAI key beside a ChatGPT subscription is not listed on its own. Remote Control lists everything.
 - Aside's own models beyond Normal and Instant depend on the plan and are not listed without Remote Control.
+- A session that starts while the account is being switched can still show the account from before. The next one asks again.
+- For a provider on another machine the picker shows the reason without the link to its settings.
 - The format of the cache is not documented by Aside. If it changes, these models are missing again, and nothing else breaks.

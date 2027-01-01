@@ -16,10 +16,10 @@ afterEach(() => {
   delete (window as { goat2Host?: unknown }).goat2Host;
 });
 
-const signedOut = (rest: string) => ({
+const signedOut = (rest: string, account = "u0", checkedAt = "2027-01-01T00:00:00.000Z") => ({
   instanceId: "aside", driver: "aside", enabled: true, config: [], environment: [],
   setup: { canAuthenticate: false, canInstall: false },
-  probe: { installed: true, status: "warning", auth: { status: "unknown" }, models: [], checkedAt: "2027-01-01T00:00:00.000Z", message: "This Aside account is signed out (u0)" + rest },
+  probe: { installed: true, status: "warning", auth: { status: "unknown" }, models: [], checkedAt, message: `This Aside account is signed out (${account})${rest}` },
 }) as unknown as ServerProviderEntry;
 
 it("takes the signed-in account with one click, and only when there is one", async () => {
@@ -42,4 +42,10 @@ it("takes the signed-in account with one click, and only when there is one", asy
   await vi.waitFor(() => expect([...container.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Use Personal (u1)"]));
   await act(async () => { container.querySelector("button")!.click(); });
   expect(call).toHaveBeenCalledWith("goat2.setProviderInstance", expect.objectContaining({ instanceId: "aside", config: { asideAccount: "u1" } }));
+
+  // The next check found that account signed out too, and the first one signed in again.
+  const before = fetched.mock.calls.length;
+  render(shown(signedOut(", but another account on this machine is signed in.", "u1", "2027-01-01T00:05:00.000Z")));
+  await vi.waitFor(() => expect([...container.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Use u0"]));
+  expect(fetched.mock.calls.length).toBeGreaterThan(before);
 });

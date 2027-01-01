@@ -20,12 +20,16 @@ impl Account {
         self
     }
 
-    fn load(&self) -> LocalAsideModels {
-        load_local_models(&AsideAcpConfig {
+    fn config(&self) -> AsideAcpConfig {
+        AsideAcpConfig {
             aside_home: Some(self.0.path().to_path_buf()),
             account: Some("u1".to_owned()),
             ..AsideAcpConfig::for_test()
-        })
+        }
+    }
+
+    fn load(&self) -> LocalAsideModels {
+        load_local_models(&self.config())
     }
 
     fn ids(&self) -> String {
@@ -106,6 +110,14 @@ fn a_claude_subscription_offers_the_models_of_asides_own_picker() {
     let mut sources = catalog.sources.iter();
     assert!(sources.any(|s| s.id == "claude-code" && s.available));
 
+    // A token has its own account, which need not be one of this machine.
+    account.write("../../accounts.json", &json!({"currentAccountId": 1}));
+    let with_token = load_local_models(&AsideAcpConfig {
+        api_token: Some("test-rc-token".to_owned()),
+        ..account.config()
+    });
+    assert!(with_token.models.is_empty() && with_token.default_model.is_none());
+
     let mythos = json!({"providers": {"claude-code": claude_code(&["claude-mythos-5-2"])}});
     account.write("models.json", &mythos);
     let all = format!("{usual} claude-code/claude-mythos-5-2");
@@ -138,6 +150,13 @@ fn a_chatgpt_subscription_offers_only_what_its_account_has() {
     let none = json!({"catalog": {"modelIds": []}});
     account.write("cache/openai-codex-models.json", &none);
     assert_eq!(account.ids(), "");
+    // A file without a list does not replace the list beside the connection.
+    let recorded =
+        json!({"providers": {"openai-codex": {"accountModelCatalog": {"modelIds": []}}}});
+    account
+        .write("cache/openai-codex-models.json", &json!({"catalog": {}}))
+        .write("models.json", &recorded);
+    assert_eq!(account.ids(), "");
 }
 
 #[test]
@@ -148,6 +167,7 @@ fn a_provider_that_is_no_longer_connected_is_not_offered() {
         ("xai", NOW, plain_catalog(&["grok-4.7"])),
         // A provider nobody uses now may have an older entry than one in use.
         ("deepseek", NOW - 30 * HOUR, plain_catalog(&["v4"])),
+        ("me@example.com", NOW, plain_catalog(&["own"])),
         ("mistral", NOW - 24 * 8 * HOUR, plain_catalog(&["large"])),
     ]);
     let mut claude = claude_code(&[]);
@@ -158,7 +178,7 @@ fn a_provider_that_is_no_longer_connected_is_not_offered() {
         "google": {"asideDisconnected": true},
         "deepseek": {"name": "me@example.com"},
         "team": {"asideDisconnected": true, "models": [{"id": "m1"}]},
-        "xai-grok-oauth": {"models": [{"id": "grok-4.7"}]}
+        "xai-grok-oauth": {"models": [{"id": "grok-4.7", "name": "me@example.com"}]}
     });
     account
         .write("models.json", &json!({"providers": providers}))

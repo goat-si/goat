@@ -31,12 +31,13 @@ function AsideAccountSwitch({ e }: { e: ServerProviderEntry }) {
   const scope = useSettingsMachineScope()?.scope;
   const ownMachine = useProvidersMachine()?.nodeId ?? null;
   const machine = scope?.kind === "environment" && !scope.isLocal ? (scope.remoteMachine?.nodeId ?? null) : ownMachine;
-  const offered = e.driver === "aside"
-    && /^This Aside account is signed out(?: \(u\d+\))?, but another/.test(e.probe.message ?? "");
-  const { snapshot } = useAsideDiagnostics(e.instanceId, machine, [...(e.config ?? [])].sort().join(","), offered);
+  const signedOut = e.driver === "aside"
+    ? /^This Aside account is signed out(?: \((u\d+)\))?, but another/.exec(e.probe.message ?? "") : null;
+  // Each check asks again: the accounts of an earlier one may have signed in or out since.
+  const { snapshot } = useAsideDiagnostics(e.instanceId, machine, e.probe.checkedAt, signedOut !== null);
   const data = snapshot.status === "ready" ? snapshot.data : null;
-  const used = data?.config.account ?? data?.accounts.find((a) => a.active)?.selector;
-  if (!offered || !data || used === undefined) return null;
+  const used = signedOut?.[1] ?? data?.config.account ?? data?.accounts.find((a) => a.active)?.selector;
+  if (!signedOut || !data || used === undefined) return null;
   const others = data.accounts.filter((a) => a.hasSession && accountId(a.selector) !== accountId(used));
   const choose = (selector: string) => act.run("aside-account", async () => {
     await call("goat2.setProviderInstance", { ...wireInstance(e, {}), config: { asideAccount: selector } });

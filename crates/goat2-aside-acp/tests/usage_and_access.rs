@@ -165,6 +165,40 @@ esac"#,
     server.abort();
 }
 
+/// A switch in the app while the CLI answers belongs to the next check, not to the one that is running.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_switch_of_the_account_during_a_check_is_seen_by_the_next_session() {
+    let health = Json(json!({"service": "aside-daemon", "ready": true}));
+    let (app, server) = serve(Router::new().route("/health", get(|| async { health }))).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = dir.path().join("aside-home");
+    std::fs::create_dir_all(&home).expect("home");
+    let file = home.join("accounts.json");
+    let accounts =
+        |id: u8| format!(r#"{{"currentAccountId":{id},"accounts":[{{"id":0}},{{"id":1}}]}}"#);
+    std::fs::write(&file, accounts(0)).expect("accounts");
+    let body = format!(
+        r#"case "$1" in
+  account) cat "{0}" ;;
+  usage) echo '{1}' > "{0}"; echo '{{"plan":{{"name":"Pro"}}}}' ;;
+esac"#,
+        file.display(),
+        accounts(1)
+    );
+    let mut client = TestClient::start(AsideAcpConfig {
+        aside_home: Some(home),
+        local_app: Some(app),
+        ..cli_config(dir.path(), fake_cli(dir.path(), &body))
+    });
+    for account in ["u0", "u1"] {
+        let (answer, _) = client.call("session/new", json!({"cwd": ""})).await;
+        assert_eq!(model_meta(&answer)["account"], account, "{answer}");
+    }
+    client.shutdown().await;
+    server.abort();
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn cli_usage_carries_used_percent_add_on_credits_and_the_trial() {

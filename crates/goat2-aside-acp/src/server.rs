@@ -178,9 +178,11 @@ impl ServerContext {
             if catalog.transport_mode == TransportMode::CliFallback {
                 let remote_error = catalog.remote_error.take();
                 let cli_version = catalog.cli_version.take();
+                let app_account = catalog.app_account.take();
                 catalog = self.local_catalog(catalog.usage, catalog.diagnostic, catalog.account);
                 catalog.remote_error = remote_error;
                 catalog.cli_version = cli_version;
+                catalog.app_account = app_account;
                 *self.catalog.lock().await = Some((host_id.clone(), catalog.clone()));
             }
             return (host_id, catalog);
@@ -203,6 +205,8 @@ impl ServerContext {
 
     /// The catalog of the CLI transport, with the reason when the CLI gave no usage.
     async fn cli_catalog(&self) -> AsideCatalog {
+        // Read first: after a switch during the check, the next session asks again.
+        let app_account = app_account(&self.config);
         let (account, usage) = status::check_account(&self.config).await;
         let (usage, diagnostic) = match usage {
             Ok(usage) => (Some(usage), None),
@@ -210,6 +214,7 @@ impl ServerContext {
         };
         let mut catalog = self.local_catalog(usage, diagnostic, account);
         catalog.cli_version = status::cli(&self.config).await.ok().map(|cli| cli.version);
+        catalog.app_account = app_account;
         catalog
     }
 
@@ -233,7 +238,6 @@ impl ServerContext {
             _ => found,
         });
         catalog.account = account;
-        catalog.app_account = app_account(&self.config);
         catalog
     }
 
