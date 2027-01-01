@@ -918,6 +918,17 @@ export function createAutomationPorts(deps: {
     portFor,
     ...createAgentTabLookups(agentTabs), isPrivatePopup: personTabs.isPrivatePopup,
     openAgentTabs: () => [...agentTabs].filter(([, t]) => t.seen && !t.closed).map(([id, t]) => ({ threadKey: t.threadKey, event: stateEvent(id, t, deps.tabs.state(id) ?? t.asleep?.state ?? null) })),
+    /** The person ended a takeover they had asked for. Only the caller knows that: a page that goes away ends the hold with the same state. */
+    handedBack(runtimeTabId: string): void {
+      const tab = agentTabs.get(runtimeTabId);
+      const state = deps.tabs.state(runtimeTabId);
+      if (!tab || tab.closed || state === null || state.controller === "human" || tab.controller !== "human" || tab.remoteHumanTakeover === true) return;
+      tab.incidentalHumanGesture = false;
+      tab.controller = "agent";
+      tab.surfaceGeneration += 1;
+      collabGuards.markNeedsFreshObserve(runtimeTabId);
+      emit(runtimeTabId, tab, state, "returned");
+    },
     keepAgentTabAwake: (runtimeTabId: string): boolean => sleep.keepAwake(runtimeTabId),
     noteAgentTabSleeping: (runtimeTabId: string): void => sleep.noteSleeping(runtimeTabId),
     tabClosed: (runtimeTabId: string): void => { const t = agentTabs.get(runtimeTabId); if (t?.asleep && !t.closed) finalizeClosedTab(runtimeTabId, t, t.asleep.state); },

@@ -880,7 +880,9 @@ export const createPreviewManager = (
     setAudioMuted: tabs.setAudioMuted,
     setColorScheme: tabs.setColorScheme,
     setExplicitHumanTakeover: async (tabId: string, active: boolean): Promise<void> => {
+      const wasHeld = input.isExplicitHumanTakeover(tabId);
       input.setExplicitHumanTakeover(tabId, active);
+      if (wasHeld && !active) automation.handedBack(tabId);
     },
     isAgentOrBackgroundWebContents: (webContentsId: number): boolean => {
       const tabId = store.tabIdForWebContents(webContentsId);

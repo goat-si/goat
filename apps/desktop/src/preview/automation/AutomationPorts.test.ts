@@ -1,6 +1,7 @@
 // Security, isolation & lifecycle guards for AutomationPorts: thread isolation, content-free state/CDP events, ledger replay, lease cleanup.
 import { strict as assert } from "node:assert";
 import { test, type TestContext } from "node:test";
+import { eventFrame } from "../../screen/ScreenRelay.ts";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import type { AgentTabRef, AutomationEvent, CdpLease } from "./AutomationPort.ts";
 import { MAX_AGENT_TABS_PER_THREAD, runtimeTabIdFor } from "./AutomationPorts.ts";
@@ -143,6 +144,26 @@ test("human takeover is emitted and an idle tab can be claimed again", async (t)
   const reclaimed = events.at(-1);
   assert.ok(reclaimed?.kind === "state");
   assert.equal(reclaimed.controller, "agent");
+});
+
+test("a tab that is handed back is the agent's again after a fresh look, and never while the person acts", async (t) => {
+  const { h, port, events, runtime, ref } = await subscribedTab(t);
+  const current = h.tabs.get(runtime) as DesktopPreviewTabState;
+  h.ports.handedBack(runtime);
+  h.set(runtime, { ...current, controller: "human" });
+  h.ports.handedBack(runtime);
+  await flush();
+  assert.ok(!events.some((event) => event.kind === "state" && event.reset === "returned"));
+  h.set(runtime, { ...current, controller: "none" });
+  h.ports.handedBack(runtime);
+  h.ports.handedBack(runtime);
+  await flush();
+  const returned = events.filter((event) => event.kind === "state" && event.reset === "returned");
+  assert.equal(returned.length, 1);
+  assert.ok(returned[0]?.kind === "state" && returned[0].controller === "agent");
+  assert.deepEqual(eventFrame(THREAD, returned[0])?.["controller"], "agent");
+  const blind = (await port.navigate(id(4), ref, "https://example.com/next")) as { reason?: string };
+  assert.equal(blind.reason, "stale_generation", "the agent looks at the page before it acts");
 });
 
 test("a human takeover during claim settlement produces one human report", async (t) => {
