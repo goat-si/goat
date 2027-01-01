@@ -775,9 +775,8 @@ async fn post_087_capabilities_and_dynamic_tool_set_negotiate_fail_closed() {
         ]
     };
     let neg = |v, m: &HashMap<_, _>| f(DriverCapabilities::negotiate(v, m));
-    let base = full_v0792_advertised_map();
-    assert_eq!(neg("0.88.0-goat.1", &base), [false; 5]);
-
+    let (v, base) = ("0.88.0-goat.1", full_v0792_advertised_map());
+    assert_eq!(neg(v, &base), [false; 5]);
     let mut all = base.clone();
     for (t, ks) in [
         ("click", &["x", "y", "locked_input"][..]),
@@ -789,26 +788,20 @@ async fn post_087_capabilities_and_dynamic_tool_set_negotiate_fail_closed() {
         add(&mut all, t, ks);
     }
     assert_eq!(neg("0.79.1-goat.9", &all), [false; 5]);
-    assert_eq!(neg("0.88.0-goat.1", &all), [true; 5]);
-
+    assert_eq!(neg(v, &all), [true; 5]);
     let mut partial = base.clone();
     add(&mut partial, "lock_input", &["session"]);
-    assert!(!neg("0.88.0-goat.1", &partial)[0]);
+    assert!(!neg(v, &partial)[0]);
     add(&mut partial, "unlock_input", &["session"]);
-    assert!(neg("0.88.0-goat.1", &partial)[0]);
-
+    assert!(neg(v, &partial)[0]);
     // Excluded get_desktop_state never flips display_monitors; list_windows.monitor_id does.
     let mut alt = base;
     add(&mut alt, "drag_path", &["path"]);
     add(&mut alt, "get_desktop_state", &["include_monitors"]);
     add(&mut alt, "get_text_styles", &["pid"]);
-    assert_eq!(
-        neg("0.88.0-goat.1", &alt),
-        [false, true, false, false, true]
-    );
+    assert_eq!(neg(v, &alt), [false, true, false, false, true]);
     add(&mut alt, "list_windows", &["monitor_id"]);
-    assert!(neg("0.88.0-goat.1", &alt)[2]);
-
+    assert!(neg(v, &alt)[2]);
     let extra = [
         ("move_cursor", &["x"][..]),
         ("set_agent_cursor_enabled", &["enabled"]),
@@ -824,13 +817,11 @@ async fn post_087_capabilities_and_dynamic_tool_set_negotiate_fail_closed() {
     })
     .collect();
     let m = capability_manifest(&[], None);
-    let (drv, _, task) = make_v0792_test_driver("0.88.0-goat.1", m, false, extra).await;
+    let (drv, _, task) = make_v0792_test_driver(v, m, false, extra).await;
     assert_eq!(drv.tool_set(), super::manifest::ToolSet::Merged);
     assert_eq!(drv.probe_tool_set().await, super::manifest::ToolSet::Split);
     assert_eq!(drv.tool_set(), super::manifest::ToolSet::Split);
-    assert_eq!(
-        f(drv.probe_capabilities().await),
-        [false, true, true, true, false]
-    );
+    let got = f(drv.probe_capabilities().await);
+    assert_eq!(got, [false, true, true, true, false]);
     task.abort();
 }
