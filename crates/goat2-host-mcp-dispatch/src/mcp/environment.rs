@@ -41,27 +41,12 @@ pub struct ToolchainInfo {
     pub version: Option<String>,
 }
 
-fn sanitize_single_line(raw: &str, max_chars: usize) -> Option<String> {
-    let first = raw.lines().map(str::trim).find(|line| !line.is_empty())?;
-    let mut out = String::new();
-    for ch in first.chars() {
-        if ch.is_control() {
-            continue;
-        }
-        if out.chars().count() >= max_chars {
-            break;
-        }
-        out.push(ch);
-    }
-    let trimmed = out.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
-}
-
 fn safe_hostname(host: &Host) -> String {
     let raw = WsHost::this_machine(host)
         .map(|m| m.name)
         .unwrap_or_else(goat2_fleet::label::machine_label);
-    sanitize_single_line(&raw, MAX_HOSTNAME_CHARS).unwrap_or_else(|| "unknown".to_owned())
+    goat2_host_kit::util::sanitize_first_line(&raw, MAX_HOSTNAME_CHARS)
+        .unwrap_or_else(|| "unknown".to_owned())
 }
 
 /// Probes one allowlisted binary with `--version` under a strict 2-second timeout.
@@ -95,8 +80,8 @@ pub(crate) async fn probe_toolchain(name: &'static str) -> ToolchainInfo {
 
     let stdout_str = String::from_utf8_lossy(&output.stdout);
     let stderr_str = String::from_utf8_lossy(&output.stderr);
-    let version = sanitize_single_line(&stdout_str, MAX_VERSION_CHARS)
-        .or_else(|| sanitize_single_line(&stderr_str, MAX_VERSION_CHARS));
+    let version = goat2_host_kit::util::sanitize_first_line(&stdout_str, MAX_VERSION_CHARS)
+        .or_else(|| goat2_host_kit::util::sanitize_first_line(&stderr_str, MAX_VERSION_CHARS));
 
     ToolchainInfo {
         name: name.to_owned(),
@@ -229,15 +214,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sanitize_single_line_trims_strips_controls_and_caps_length() {
+    fn sanitize_first_line_trims_strips_controls_and_caps_length() {
         assert_eq!(
-            sanitize_single_line("\n  rustc 1.95.0\x07 (abc)\nsecond line", 120),
+            goat2_host_kit::util::sanitize_first_line(
+                "\n  rustc 1.95.0\x07 (abc)\nsecond line",
+                120
+            ),
             Some("rustc 1.95.0 (abc)".to_owned())
         );
         let long = "x".repeat(200);
-        let capped = sanitize_single_line(&long, MAX_VERSION_CHARS).unwrap();
+        let capped = goat2_host_kit::util::sanitize_first_line(&long, MAX_VERSION_CHARS).unwrap();
         assert_eq!(capped.chars().count(), MAX_VERSION_CHARS);
-        assert_eq!(sanitize_single_line("   \n\t\n", 120), None);
+        assert_eq!(
+            goat2_host_kit::util::sanitize_first_line("   \n\t\n", 120),
+            None
+        );
     }
 
     #[tokio::test]

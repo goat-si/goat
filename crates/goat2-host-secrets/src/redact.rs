@@ -3,7 +3,7 @@
 //! goat2-host `control/mod.rs`, PART_HOT Wave 2 W2-ports).
 
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use base64::Engine as _;
@@ -46,52 +46,93 @@ pub fn redact_text_with_sorted(
     crate::secrets::redact::redact_text(&result)
 }
 
-pub fn redact_value_with_sorted(
-    value: &mut Value,
-    approval_values: Option<&ApprovalValues>,
-    sorted_secrets: &[&str],
-) {
+/// Recursively redacts all strings and object keys in `value` using `redact`.
+/// Uses a zero-allocation fast path when no object keys change, and keeps colliding
+/// redacted keys apart in linear time (`"<key> 2"`, `"<key> 3"`, ...).
+pub fn redact_value_with(value: &mut Value, redact: impl Fn(&str) -> String) {
+    redact_value_with_ref(value, &redact);
+}
+
+fn redact_value_with_ref(value: &mut Value, redact: &impl Fn(&str) -> String) {
     match value {
         Value::String(text) => {
-            *text = redact_text_with_sorted(text, approval_values, sorted_secrets);
+            let next = redact(text);
+            if next != *text {
+                *text = next;
+            }
         }
         Value::Array(items) => {
             for item in items {
-                redact_value_with_sorted(item, approval_values, sorted_secrets);
+                redact_value_with_ref(item, redact);
             }
         }
         Value::Object(map) => {
-            let any_key_changed = map
-                .keys()
-                .any(|key| redact_text_with_sorted(key, approval_values, sorted_secrets) != *key);
+            let any_key_changed = map.keys().any(|key| redact(key) != *key);
             if any_key_changed {
                 let old = std::mem::take(map);
+                let mut next_suffix: HashMap<String, usize> = HashMap::new();
                 for (key, mut entry) in old {
-                    redact_value_with_sorted(&mut entry, approval_values, sorted_secrets);
-                    let mut redacted_key =
-                        redact_text_with_sorted(&key, approval_values, sorted_secrets);
-                    if map.contains_key(&redacted_key) {
-                        let base = redacted_key;
-                        let mut suffix = 2usize;
-                        loop {
-                            let candidate = format!("{base}#{suffix}");
+                    redact_value_with_ref(&mut entry, redact);
+                    let base = redact(&key);
+                    let final_key = if !map.contains_key(&base) {
+                        base
+                    } else {
+                        let mut n = next_suffix.get(&base).copied().unwrap_or(2);
+                        let chosen = loop {
+                            let candidate = format!("{base} {n}");
+                            n += 1;
                             if !map.contains_key(&candidate) {
-                                redacted_key = candidate;
-                                break;
+                                break candidate;
                             }
-                            suffix += 1;
-                        }
-                    }
-                    map.insert(redacted_key, entry);
+                        };
+                        next_suffix.insert(base, n);
+                        chosen
+                    };
+                    map.insert(final_key, entry);
                 }
             } else {
                 for entry in map.values_mut() {
-                    redact_value_with_sorted(entry, approval_values, sorted_secrets);
+                    redact_value_with_ref(entry, redact);
                 }
             }
         }
         _ => {}
     }
+}
+
+/// Clones `value` and applies [`redact_value_with`] to the clone, leaving `value` untouched.
+pub fn redact_value_cloned_with(value: &Value, redact: impl Fn(&str) -> String) -> Value {
+    let mut out = value.clone();
+    redact_value_with_ref(&mut out, &redact);
+    out
+}
+
+/// Returns `true` if `predicate` holds for any string value or object key in `value`.
+pub fn any_json_string(value: &Value, predicate: impl Fn(&str) -> bool) -> bool {
+    any_json_string_ref(value, &predicate)
+}
+
+fn any_json_string_ref(value: &Value, predicate: &impl Fn(&str) -> bool) -> bool {
+    match value {
+        Value::String(text) => predicate(text),
+        Value::Array(items) => items
+            .iter()
+            .any(|item| any_json_string_ref(item, predicate)),
+        Value::Object(map) => map
+            .iter()
+            .any(|(key, entry)| predicate(key) || any_json_string_ref(entry, predicate)),
+        _ => false,
+    }
+}
+
+pub fn redact_value_with_sorted(
+    value: &mut Value,
+    approval_values: Option<&ApprovalValues>,
+    sorted_secrets: &[&str],
+) {
+    redact_value_with(value, |text| {
+        redact_text_with_sorted(text, approval_values, sorted_secrets)
+    });
 }
 
 const PROSE_AFTER_CREDENTIAL: &str = "under in on at from via behind below above inside \
@@ -317,5 +358,21 @@ mod tests {
         assert_eq!(clean_keys["beta"]["delta"], json!("ok"));
         assert!(clean_keys.as_object().unwrap().contains_key("alpha"));
         assert!(clean_keys.as_object().unwrap().contains_key("beta"));
+    }
+
+    #[test]
+    fn redact_value_with_handles_many_colliding_keys_linearly() {
+        let mut map = serde_json::Map::new();
+        map.insert("[REDACTED] 2".to_owned(), json!("preexisting"));
+        for i in 0..4_000usize {
+            let key = format!("ghp_{i:024}");
+            map.insert(key, json!(i));
+        }
+        let mut value = Value::Object(map);
+        redact_value_with(&mut value, redact_text);
+        let obj = value.as_object().unwrap();
+        assert_eq!(obj.len(), 4_001);
+        assert_eq!(obj.get("[REDACTED] 2"), Some(&json!("preexisting")));
+        assert!(!obj.keys().any(|k| k.contains("ghp_")));
     }
 }

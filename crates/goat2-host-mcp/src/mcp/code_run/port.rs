@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio end-to-end redaction tests cover shared goat2-host-kit::util sanitizer
 //! The calls a code cell makes: each goes through the same Service::call pipeline as an outside call.
 
 use super::*;
@@ -34,35 +35,12 @@ pub(super) struct ServiceGoatCallPort {
 }
 
 impl ServiceGoatCallPort {
-    fn sanitize_single_line(&self, raw: &str, max_chars: usize) -> Option<String> {
-        let redacted = self.redact_text(raw);
-        let collapsed: String = redacted
-            .chars()
-            .map(|c| {
-                if matches!(
-                    c,
-                    '\r' | '\n' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
-                ) {
-                    ' '
-                } else {
-                    c
-                }
-            })
-            .collect();
-        let trimmed = collapsed.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let clipped: String = trimmed.chars().take(max_chars).collect();
-        (!clipped.is_empty()).then_some(clipped)
-    }
-
     fn format_inner_args_summary(&self, args: &Value) -> Option<String> {
         let raw = canonical_json(args);
         if raw == "{}" || raw == "null" || raw.trim().is_empty() {
             return None;
         }
-        self.sanitize_single_line(&raw, 160)
+        goat2_host_kit::util::sanitize_single_line_with(&raw, 160, |s| self.redact_text(s))
             .filter(|s| s != "{}" && s != "null")
     }
 
@@ -110,7 +88,7 @@ impl ServiceGoatCallPort {
             }
             _ => None,
         }?;
-        self.sanitize_single_line(&hint, 160)
+        goat2_host_kit::util::sanitize_single_line_with(&hint, 160, |s| self.redact_text(s))
     }
 
     pub(super) async fn flush_progress(&self) {
@@ -399,7 +377,9 @@ impl GoatCallPort for ServiceGoatCallPort {
             GoatCallOutcome::Error { code, message, .. } => (
                 "failed",
                 Some(code.clone()),
-                self.sanitize_single_line(message, 160),
+                goat2_host_kit::util::sanitize_single_line_with(message, 160, |s| {
+                    self.redact_text(s)
+                }),
             ),
         };
         let (done_snapshot, done_total) = {
@@ -428,5 +408,72 @@ impl GoatCallPort for ServiceGoatCallPort {
             .await;
 
         outcome
+    }
+}
+
+#[cfg(test)]
+mod sanitize_single_line_redaction_tests {
+    #[test]
+    fn sanitize_single_line_with_redacts_line_bounded_split_and_multiline_approval_secrets() {
+        let approvals =
+            std::sync::Arc::new(goat2_host_secrets::approval_values::ApprovalValues::default());
+        let multiline_secret = "approval-secret-line1\napproval-secret-line2";
+        let _guard = approvals.register(multiline_secret);
+        let redact = |text: &str| {
+            let without_live = approvals.redact(text);
+            let without_rules = goat2_host_secrets::redact::redact_text(&without_live);
+            crate::auth::redact_client_tokens(&without_rules)
+        };
+
+        let ghp = format!("{}{}", "ghp_", "0123456789abcdefghij");
+        let pem_body = "MIIEowIBAAKCAQEAn0123456789abcdef0123456789abcdef";
+        let cases: [(&str, String, &str); 10] = [
+            (
+                "Cookie header on line 2",
+                "failed\nCookie: session=supersecretvalue".to_owned(),
+                "supersecretvalue",
+            ),
+            (
+                "Set-Cookie header on line 2",
+                "failed\nSet-Cookie: sid=supersecretvalue".to_owned(),
+                "supersecretvalue",
+            ),
+            (
+                "Authorization ApiKey header on line 2",
+                "failed\nAuthorization: ApiKey supersecretvalue".to_owned(),
+                "supersecretvalue",
+            ),
+            (
+                "truncated PEM key",
+                format!("-----BEGIN PRIVATE KEY-----\n{pem_body}"),
+                pem_body,
+            ),
+            (
+                "complete PEM key",
+                format!("-----BEGIN PRIVATE KEY-----\n{pem_body}\n-----END PRIVATE KEY-----"),
+                pem_body,
+            ),
+            ("newline then token", format!("line\n{ghp}"), &ghp),
+            ("tab then token", format!("line\t{ghp}"), &ghp),
+            ("BEL then token", format!("line\x07{ghp}"), &ghp),
+            (
+                "BEL-split token",
+                "ghp_01234\x0756789abcdefghij".to_owned(),
+                "56789abcdefghij",
+            ),
+            (
+                "multi-line ApprovalValues secret",
+                format!("err {multiline_secret} done"),
+                "approval-secret-line1",
+            ),
+        ];
+        for (label, input, secret) in cases {
+            let cleaned = goat2_host_kit::util::sanitize_single_line_with(&input, 256, redact)
+                .unwrap_or_default();
+            assert!(
+                !cleaned.contains(secret),
+                "{label} leaked secret: {cleaned}"
+            );
+        }
     }
 }
