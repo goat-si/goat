@@ -87,7 +87,7 @@ export interface ThreadComposerState {
     readonly quotedMessage?: QuotedMessage | null;
   }) => void;
   /** Takes the sent quote off the draft too; a quote picked while the send ran stays. */
-  readonly clearAfterSend: (sentText: string, sentPastes?: ReadonlyArray<LargePasteChip>, sentQuote?: QuotedMessage | null) => void;
+  readonly clearAfterSend: (sentText: string | null, sentPastes?: ReadonlyArray<LargePasteChip>, sentQuote?: QuotedMessage | null) => void;
   /** keepInHistory false: a message to another bot, which ArrowUp must not offer as one to this chat's. */
   readonly recordSent: (prompt: string, createdThreadKey?: string, keepInHistory?: boolean) => void;
   readonly navigateHistory: (direction: "backward" | "forward") => boolean;
@@ -382,7 +382,7 @@ export function useThreadComposerState(input: {
     }
   };
 
-  const clearAfterSend = (sentText: string, sentPastes: ReadonlyArray<LargePasteChip> = [], sentQuote: QuotedMessage | null = null) => {
+  const clearAfterSend = (sentText: string | null, sentPastes: ReadonlyArray<LargePasteChip> = [], sentQuote: QuotedMessage | null = null) => {
     setHistoryCursor(null);
     const quoted = getComposerDraft(draftKey).quotedMessage;
     if (sentQuote && quoted?.messageId === sentQuote.messageId && quoted?.selectedText === sentQuote.selectedText) setComposerDraftQuote(draftKey, null);
@@ -392,7 +392,7 @@ export function useThreadComposerState(input: {
         mountedRef.current &&
         !suspendedRef.current &&
         editorRef.current &&
-        editorRef.current.getValue().trim() === sentText.trim()
+        editorRef.current.getValue().trim() === sentText?.trim()
       ) {
         editorRef.current.setValue("");
       }
@@ -400,7 +400,7 @@ export function useThreadComposerState(input: {
     // Clear persisted draft directly in store even if the component unmounted while send was in flight.
     const latest = getComposerDraft(draftKey);
     const remainingPastes = latest.largePastes.filter((p) => !sentIds.has(p.id));
-    const nextText = latest.text.trim() === sentText.trim() ? "" : latest.text;
+    const nextText = latest.text.trim() === sentText?.trim() ? "" : latest.text;
     const nextContextRecords =
       nextText === "" ? [] : pruneStaleTabContextRecords(nextText, latest.contextRecords ?? []);
     setComposerDraft(draftKey, {
