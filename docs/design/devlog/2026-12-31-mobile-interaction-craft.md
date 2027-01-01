@@ -441,8 +441,10 @@ Stacked on `7c5fc1987cb` (#8320), which has not landed yet.
 - Tests, Android: 4,589 unit (22 skipped) and 557 Compose, no failures. Tests, iOS: of 3,863 XCTest tests (13 skipped) the same two fail as on
   `75ecd7e975`. #8317 is about those.
 - Review of `ee1c40528a` by another model approved it. Fixed from it in New bot: the picker stayed off when one other computer was left, a refresh after a
-  send could undo the move to a new Hub, and a changed name or permission did not arrive. Open, P2: a sheet that opened while the Hub was away keeps
-  that notice when the Hub is back, and the person picks the Hub from the list.
+  send could undo the move to a new Hub, and the list did not follow a changed name or permission.
+- Review of `c1a67ede82` approved it. Open from both, P2, all in New bot: a sheet that opened while the Hub was away keeps that notice when the Hub is back,
+  and the person picks the Hub from the list. A chosen computer that is renamed keeps its old name on the sheet. A change of the Hub that does not reach
+  the workspace is seen at the next one, and a late old list could still undo a move to a new Hub.
 - Observed on the iOS simulator with a paired scratch host: New folder and New page open with the cursor and the keyboard, and Done on a typed page name
   opens its editor. With the host frozen, New bot keeps the typed name, says that the computer is offline and turns Create off.
 - NOT RUN: the iOS tests that need the Rust library, an Android emulator or device, a test of the mask gesture, and renaming an artifact in the app.
