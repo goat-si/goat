@@ -182,6 +182,10 @@ fn restart_persistence_across_new_store_instances() {
     );
     // The next key ends an unused one, and Aside is told apart from others when it comes with an old key.
     let next = create(&store2, "Aside", ASIDE, None);
+    // Both may be made in one millisecond.
+    change_last(&store2, |last| {
+        last.created_at = aside.summary.created_at.clone()
+    });
     assert!(store2.sign_in("goat_mcp_unknown").is_none() && !store2.is_aside_key_refused(None));
     assert!(store2.sign_in(&aside.token).is_none() && store2.is_aside_key_refused(None));
     assert!(store2.sign_in(&next.token).is_some() && !store2.is_aside_key_refused(None));
