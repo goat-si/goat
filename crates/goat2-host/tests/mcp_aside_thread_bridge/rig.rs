@@ -136,7 +136,10 @@ impl Rig {
             aside,
             codex,
             url,
-            http: reqwest::Client::new(),
+            http: (reqwest::Client::builder()
+                .timeout(Duration::from_secs(60))
+                .build())
+            .unwrap(),
             dir,
             server,
         }

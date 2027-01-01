@@ -67,7 +67,7 @@ Resolve the four explicit follow-up items recorded by Aside parity review after 
 
 **NOT RUN:**
 - `cargo test --workspace` (scoped to touched crates/integration tests per fast local verification floor; full workspace runs on CI).
-- Live Aside `/remote/hosts` network probe and macOS/installed-Aside ignored tests (`listing::the_client_of_the_installed_aside_sends_the_id_back`, `concurrent::a_thousand_turns_*`).
+- Live Aside `/remote/hosts` network probe and the ignored tests `concurrent::a_thousand_turns_*`.
 - Full `goat2-host-mcp-dispatch` lib suite outside `provider_list` (11 unrelated pre-existing tests in `goat2-host-mcp-dispatch` failed on the local worktree path sensitive-root check / `force_stop_answers_when_the_engine_never_stops` timing; zero `provider_list` failures).
 - Native mobile iOS/Android builds and Playwright UI E2E (no UI or native mobile changes).
 
@@ -115,5 +115,5 @@ Resolve the 3 remaining polish items recorded by Aside parity review on PR #7915
 
 **NOT RUN (Round 2):**
 - `cargo test --workspace` (scoped to `goat2-aside-acp`; full workspace runs on CI).
-- Live Aside `/remote/hosts` network probe, Linux/Windows builds, and ignored installed-Aside tests.
+- Live Aside `/remote/hosts` network probe, Linux/Windows builds, and ignored tests.
 - Native mobile iOS/Android builds and Playwright UI E2E (`no UI change`).
