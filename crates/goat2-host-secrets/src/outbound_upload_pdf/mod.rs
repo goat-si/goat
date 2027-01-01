@@ -787,11 +787,52 @@ pub(crate) fn try_inspect_pdf(
         }
     }
 
-    // Extract and scan ordered Page `/Contents` arrays at each revision cutoff (binding both
-    // content streams and ToUnicode CMaps to the cutoff and deduplicating identical snapshots),
-    // then scan any remaining Form/unreferenced content stream revisions.
-    let mut visited_revs: HashSet<(ObjId, usize)> = HashSet::new();
-    let mut seen_page_scans: HashSet<(Vec<usize>, Option<usize>, Vec<usize>)> = HashSet::new();
+    // Intern the active CMap offset snapshot once per `(res_idx, cutoff)` as a compact `u32` ID
+    // (charging work + retained memory) so shared resource maps never retain per-page Vec clones.
+    let mut res_cutoff_sig: HashMap<(Option<usize>, usize), u32> = HashMap::new();
+    let mut sig_interner: HashMap<Vec<usize>, u32> = HashMap::new();
+    let mut intern_cmap_sig = |res_idx: Option<usize>,
+                               cutoff: usize,
+                               budget: &mut PdfBudget|
+     -> Result<u32, OutboundUploadViolation> {
+        if let Some(&id) = res_cutoff_sig.get(&(res_idx, cutoff)) {
+            return Ok(id);
+        }
+        let font_map = res_idx
+            .and_then(|idx| plan.resource_maps.get(idx))
+            .unwrap_or(&plan.fallback_fonts);
+        let mut offsets: Vec<usize> = Vec::new();
+        for ids in font_map.values() {
+            budget.spend(1, archive_member)?;
+            for id in ids {
+                if let Some(revs) = cmaps.get(id)
+                    && let Some((off, _)) = revs.iter().rfind(|(off, _)| *off <= cutoff)
+                {
+                    offsets.push(*off);
+                }
+            }
+        }
+        offsets.sort_unstable();
+        offsets.dedup();
+        let sig_id = if let Some(&existing) = sig_interner.get(&offsets) {
+            existing
+        } else {
+            let next_id = sig_interner.len() as u32;
+            budget.charge_retained(
+                offsets.len().saturating_mul(8).saturating_add(32),
+                archive_member,
+            )?;
+            sig_interner.insert(offsets, next_id);
+            next_id
+        };
+        budget.charge_retained(32, archive_member)?;
+        res_cutoff_sig.insert((res_idx, cutoff), sig_id);
+        Ok(sig_id)
+    };
+
+    // Extract and scan ordered Page `/Contents` arrays at each revision cutoff, then scan any
+    // remaining Form XObject / unreferenced content streams across every applicable cutoff.
+    let mut seen_scans: HashSet<(Vec<usize>, Option<usize>, u32)> = HashSet::new();
     for page in &plan.pages {
         let local_fonts = page.res_idx.and_then(|idx| plan.resource_maps.get(idx));
         for &cutoff in &revision_ends {
@@ -802,7 +843,6 @@ pub(crate) fn try_inspect_pdf(
                 if let Some(revs) = decoded_streams_by_id.get(&sid)
                     && let Some(rev_idx) = revs.iter().rposition(|(off, _, _)| *off <= cutoff)
                 {
-                    visited_revs.insert((sid, rev_idx));
                     let (off, lbl, data) = &revs[rev_idx];
                     if seq.is_empty() {
                         label = Some(lbl.as_str());
@@ -811,22 +851,13 @@ pub(crate) fn try_inspect_pdf(
                     seq.push(data.as_slice());
                 }
             }
-            let mut cmap_offsets: Vec<usize> = Vec::new();
-            if let Some(lf) = local_fonts {
-                for ids in lf.values() {
-                    for id in ids {
-                        if let Some(revs) = cmaps.get(id)
-                            && let Some((off, _)) = revs.iter().rfind(|(off, _)| *off <= cutoff)
-                        {
-                            cmap_offsets.push(*off);
-                        }
-                    }
-                }
-                cmap_offsets.sort_unstable();
+            if seq.is_empty() {
+                continue;
             }
-            if !seq.is_empty()
-                && seen_page_scans.insert((picked_offsets, page.res_idx, cmap_offsets))
-            {
+            let sig_id = intern_cmap_sig(page.res_idx, cutoff, &mut budget)?;
+            let key_cost = picked_offsets.len().saturating_mul(8).saturating_add(32);
+            if seen_scans.insert((picked_offsets, page.res_idx, sig_id)) {
+                budget.charge_retained(key_cost, archive_member)?;
                 scan_content_stream_sequence(
                     &seq,
                     local_fonts,
@@ -841,30 +872,28 @@ pub(crate) fn try_inspect_pdf(
         }
     }
     for sid in decoded_stream_order {
-        let local_fonts = plan
-            .stream_res
-            .get(&sid)
-            .and_then(|&idx| plan.resource_maps.get(idx));
+        let res_idx = plan.stream_res.get(&sid).copied();
+        let local_fonts = res_idx.and_then(|idx| plan.resource_maps.get(idx));
         if let Some(revs) = decoded_streams_by_id.get(&sid) {
-            for (rev_idx, (off, lbl, data)) in revs.iter().enumerate() {
-                if visited_revs.contains(&(sid, rev_idx)) {
+            for &cutoff in &revision_ends {
+                let Some(rev_idx) = revs.iter().rposition(|(off, _, _)| *off <= cutoff) else {
                     continue;
+                };
+                let (off, lbl, data) = &revs[rev_idx];
+                let sig_id = intern_cmap_sig(res_idx, cutoff, &mut budget)?;
+                if seen_scans.insert((vec![*off], res_idx, sig_id)) {
+                    budget.charge_retained(40, archive_member)?;
+                    scan_content_stream_sequence(
+                        &[data.as_slice()],
+                        local_fonts,
+                        &plan.fallback_fonts,
+                        &cmaps,
+                        Some(cutoff),
+                        Some(lbl.as_str()),
+                        total_decompressed,
+                        &mut budget,
+                    )?;
                 }
-                let cutoff = revision_ends
-                    .iter()
-                    .copied()
-                    .find(|&c| c >= *off)
-                    .or_else(|| revision_ends.last().copied());
-                scan_content_stream_sequence(
-                    &[data.as_slice()],
-                    local_fonts,
-                    &plan.fallback_fonts,
-                    &cmaps,
-                    cutoff,
-                    Some(lbl.as_str()),
-                    total_decompressed,
-                    &mut budget,
-                )?;
             }
         }
     }

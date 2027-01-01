@@ -11,16 +11,42 @@ use super::syntax::{MAX_PDF_NESTING, ObjId, PdfBudget, Pv};
 use super::text::MAX_FONT_CMAP_FANOUT;
 use crate::outbound_upload_guard::OutboundUploadViolation;
 
-fn collect_tounicode_refs(val: &Pv, out: &mut Vec<ObjId>) {
+fn collect_tounicode_refs(
+    val: &Pv,
+    out: &mut Vec<ObjId>,
+    depth: usize,
+    budget: &mut PdfBudget,
+    member: Option<&str>,
+) -> Result<(), OutboundUploadViolation> {
+    if depth > MAX_PDF_NESTING {
+        return Err(pdf_violation(
+            "pdf_limit_exceeded",
+            member,
+            "PDF /ToUnicode reference nesting depth exceeded",
+        ));
+    }
+    budget.spend(1, member)?;
     match val {
-        Pv::Ref(id) if !out.contains(id) => out.push(*id),
+        Pv::Ref(id) => {
+            if !out.contains(id) {
+                if out.len() >= MAX_FONT_CMAP_FANOUT {
+                    return Err(pdf_violation(
+                        "pdf_limit_exceeded",
+                        member,
+                        "PDF font ToUnicode CMap fanout exceeds safe scan limit",
+                    ));
+                }
+                out.push(*id);
+            }
+        }
         Pv::Ambiguous(items) => {
             for item in items {
-                collect_tounicode_refs(item, out);
+                collect_tounicode_refs(item, out, depth + 1, budget, member)?;
             }
         }
         _ => {}
     }
+    Ok(())
 }
 
 const MAX_RESOLVED_DICTS: usize = 64;
@@ -144,15 +170,8 @@ fn build_resource_font_map(
                 let before_len = entry.len();
                 for fd in font_dicts {
                     if let Some(tu_val) = fd.get("ToUnicode") {
-                        collect_tounicode_refs(tu_val, entry);
+                        collect_tounicode_refs(tu_val, entry, 0, budget, member)?;
                     }
-                }
-                if entry.len() > MAX_FONT_CMAP_FANOUT {
-                    return Err(pdf_violation(
-                        "pdf_limit_exceeded",
-                        member,
-                        "PDF font ToUnicode CMap fanout exceeds safe scan limit",
-                    ));
                 }
                 let added = entry.len().saturating_sub(before_len);
                 let base_cost = if before_len == 0 {
@@ -373,21 +392,53 @@ impl<'a> PlanBuilder<'a> {
         if let Some(idx) = self.intern_resources(dict.get("Resources"), budget)? {
             return Ok(Some(idx));
         }
+        let mut inherited_res_dicts: Vec<&'a HashMap<String, Pv>> = Vec::new();
         let mut parents =
             resolve_dicts_checked(self.all_revs, dict.get("Parent"), budget, self.member)?;
-        for _ in 0..16 {
-            let Some(p) = parents.pop() else { break };
-            if let Some(idx) = self.intern_resources(p.get("Resources"), budget)? {
-                return Ok(Some(idx));
+        let mut steps = 0usize;
+        while let Some(p) = parents.pop() {
+            steps += 1;
+            if steps > 64 {
+                return Err(pdf_violation(
+                    "pdf_limit_exceeded",
+                    self.member,
+                    "PDF /Parent resource inheritance depth exceeded",
+                ));
             }
-            parents.extend(resolve_dicts_checked(
-                self.all_revs,
-                p.get("Parent"),
-                budget,
-                self.member,
-            )?);
+            if let Some(rv) = p.get("Resources") {
+                let rdicts = resolve_dicts_checked(self.all_revs, Some(rv), budget, self.member)?;
+                for rd in rdicts {
+                    if inherited_res_dicts.len() >= MAX_RESOLVED_DICTS {
+                        return Err(pdf_violation(
+                            "pdf_limit_exceeded",
+                            self.member,
+                            "PDF inherited /Resources fanout exceeded",
+                        ));
+                    }
+                    inherited_res_dicts.push(rd);
+                }
+            } else if let Some(gp) = p.get("Parent") {
+                parents.extend(resolve_dicts_checked(
+                    self.all_revs,
+                    Some(gp),
+                    budget,
+                    self.member,
+                )?);
+            }
         }
-        Ok(None)
+        if inherited_res_dicts.is_empty() {
+            return Ok(None);
+        }
+        let map = build_resource_font_map(
+            &inherited_res_dicts,
+            self.all_revs,
+            &mut self.fallback_fonts,
+            budget,
+            self.member,
+        )?;
+        let idx = self.resource_maps.len();
+        self.resource_maps.push(map);
+        Ok(Some(idx))
     }
 
     fn visit_value(

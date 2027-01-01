@@ -38,6 +38,10 @@ Eliminate false-positive `outbound_upload_secret_blocked` (`query-secret-param`,
   2. Replace `no_more_ei` with a strictly monotonic `ei_scan_from` cursor in `text.rs` so repeated `BI` tokens or non-delimited `EI` substrings can never rescan the stream suffix quadratically.
   3. Bind ToUnicode CMaps to each revision `cutoff` (including active CMap offsets in `seen_page_scans`), and preserve surrounding text runs across alternate CMap interpretations (`AB + (CD | XY) + EF` -> `ABCDEF` and `ABXYEF`, verified with a cross-run mixed-font test).
 
+- C-Gate Security Review R5 (`gpt-6.3-astra`, `REQUEST_CHANGES` on `08fa2dd7f5`): surfaced 2 final P1s, both closed in the next commit:
+  1. Intern active CMap snapshots once per `(res_idx, cutoff)` into compact `u32` IDs (`res_cutoff_sig` + `sig_interner`) with deduplicated offsets and full `PdfBudget` accounting; enforce `MAX_FONT_CMAP_FANOUT` directly inside `collect_tounicode_refs`.
+  2. Scan unchanged Form XObjects / remaining streams across every applicable `%%EOF` cutoff via the same deduplicated `(offsets, res_idx, sig_id)` cache (verified with 3-revision Form XObject CMap test), and aggregate inherited `/Parent /Resources` across all parent revisions.
+
 ## Decisions
 
 1. **Pure scanner accuracy (no one-time human override in this PR)**: Eliminates `#8264` false positives directly (including on mobile) without widening the outbound exfiltration attack surface or adding cross-layer override UI/contracts.

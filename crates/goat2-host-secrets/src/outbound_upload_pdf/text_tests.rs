@@ -347,4 +347,45 @@ fn blocks_split_contents_direct_and_indirect_actualtext_kerning_revisions_and_cm
         "cross-run mixed-font alternate CMap preserves surrounding runs",
         "query-secret-param",
     );
+
+    // 10. Unchanged Form XObject whose ToUnicode CMap changes in Rev 1 (`cm_b` secret) and
+    //     reverts in Rev 2 (`cm_c` clean): Form MUST be scanned at EVERY applicable cutoff!
+    let mut pdf_form_3rev = build_pdf(
+        &[
+            (1, b"<< /Type /Catalog >>".to_vec()),
+            (
+                4,
+                stream_obj(
+                    "/Type /XObject /Subtype /Form /Resources << /Font << /F1 5 0 R >> >> /Filter /FlateDecode",
+                    &zlib_compress(format!("BT /F1 12 Tf <{hex_all}> Tj ET").as_bytes()),
+                ),
+            ),
+            (
+                5,
+                b"<< /Type /Font /Subtype /Type0 /ToUnicode 6 0 R >>".to_vec(),
+            ),
+            (
+                6,
+                stream_obj("/Filter /FlateDecode", &zlib_compress(cm_a.as_bytes())),
+            ),
+        ],
+        "",
+    );
+    pdf_form_3rev.extend_from_slice(b"\n6 0 obj\n");
+    pdf_form_3rev.extend_from_slice(&stream_obj(
+        "/Filter /FlateDecode",
+        &zlib_compress(cm_b.as_bytes()),
+    ));
+    pdf_form_3rev.extend_from_slice(b"\nendobj\ntrailer << /Size 7 /Root 1 0 R >>\n%%EOF\n");
+    pdf_form_3rev.extend_from_slice(b"\n6 0 obj\n");
+    pdf_form_3rev.extend_from_slice(&stream_obj(
+        "/Filter /FlateDecode",
+        &zlib_compress(cm_c.as_bytes()),
+    ));
+    pdf_form_3rev.extend_from_slice(b"\nendobj\ntrailer << /Size 7 /Root 1 0 R >>\n%%EOF\n");
+    assert_blocked(
+        check_outbound_upload_bytes(Some("form_3rev_cmap.pdf"), &pdf_form_3rev),
+        "unchanged Form XObject with later ToUnicode CMap revision secret",
+        "github-token",
+    );
 }
