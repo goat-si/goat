@@ -363,8 +363,7 @@ On `goat2` at `bccea66027f`. This was the last P0 of the expanded audit.
 - A difference that stays: when a form finishes its save while the question is open, iOS then opens the link. Android drops it. Shared content opens on both.
 - Review of `4ac64ba16d` blocked it: the report sheet on Android and the commit and terminal forms on iOS still did not say that they were sending.
   After this every caller of both helpers was read. The ones without `isBusy` save at once.
-- Open, P0, next pull request: these forms ask before they close with a question of their own, so a link does not wait for it. iOS: both memory editors,
-  the artifact text, the board plan and the scheduled task. Android: the board plan and the scheduled task.
+- Forms with a question of their own were left for the next change, below.
 - Audit notes on `793a1d1e9ce`: the saved issue comment on Android has its issue as a key, `UnsentText.send` on iOS refuses a second send by itself, and
   the reply button on iOS shows that a reply is being sent from another page.
 - Observed on the iOS simulator, paired to a seeded Dev host, with a thread link over the New bot form: the question appears and the name stays, Keep
@@ -373,3 +372,12 @@ On `goat2` at `bccea66027f`. This was the last P0 of the expanded audit.
 - Tests: Android 4,573 unit (22 skipped) and 557 Compose, iOS 3,851 XCTest (13 skipped) and 440 Swift Testing, no failures. The four Compose tests that
   failed before pass since Batch #23.
 - NOT RUN: an Android emulator or device (this Mac has no NDK for the Rust library), a real share from another app and a live call on iOS.
+
+## Forms with a question of their own
+
+Stacked on `8a389ed91c`. These forms asked before they closed with a dialog of their own, so a link did not wait for it and their text was lost.
+
+- **iOS:** the memory file editor, the older memory editor, the artifact text, the board plan and the scheduled task use `goatKeepsUnsavedText` now.
+- **Android:** the board plan and the scheduled task use `rememberDiscardGuard`. The artifact text keeps its draft between visits, so it did not need it.
+- The old dialogs are deleted with their texts. The board plan and the artifact text now show the same words as every other form.
+- Not changed, because they keep the words by themselves: notes on both, and the file editor on iOS.

@@ -52,7 +52,6 @@ class SettingsScheduledTaskEditorViewModel(
                 statusNotice = null,
                 alertDialog = null,
                 pendingDeleteTitle = null,
-                pendingDiscardConfirm = false,
             )
         }
         val session = startLoadSession()
@@ -123,7 +122,6 @@ class SettingsScheduledTaskEditorViewModel(
                 statusNotice = null,
                 alertDialog = null,
                 pendingDeleteTitle = null,
-                pendingDiscardConfirm = false,
             )
         }
         val session = startLoadSession()
@@ -480,30 +478,8 @@ class SettingsScheduledTaskEditorViewModel(
 
     fun dismissWebhookSecret() = state.update { it.copy(webhookSecretOnce = null) }
 
-    fun requestBack(onLeave: () -> Unit) {
-        val current = state.value
-        when {
-            current.saving -> state.update {
-                it.copy(
-                    alertDialog = ScheduledTaskAlertDialog(
-                        "Saving task",
-                        "Wait for the task to finish saving before leaving.",
-                    ),
-                )
-            }
-            current.hasChanges -> state.update { it.copy(pendingDiscardConfirm = true) }
-            else -> {
-                discardSession()
-                onLeave()
-            }
-        }
-    }
-
-    fun dismissDiscard() = state.update { it.copy(pendingDiscardConfirm = false) }
-
-    fun confirmDiscard(onLeave: () -> Unit) {
-        discardSession()
-        onLeave()
+    fun warnWhileSaving() = state.update {
+        it.copy(alertDialog = ScheduledTaskAlertDialog("Saving task", "Wait for the task to finish saving before leaving."))
     }
 
     fun discardSession() {
@@ -513,7 +489,6 @@ class SettingsScheduledTaskEditorViewModel(
                 initialDraft = null,
                 draft = null,
                 editingTaskId = null,
-                pendingDiscardConfirm = false,
                 statusNotice = null,
                 webhookSecretOnce = null,
                 secretAlreadyRevealed = false,

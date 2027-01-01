@@ -67,7 +67,6 @@ public struct SettingsMemoryRouteView: View {
                 NavigationStack {
                     SettingsMemoryEditorView(model: editor)
                 }
-                .interactiveDismissDisabled(editor.blocksInteractiveDismiss)
             }
         }
         .sheet(item: Binding(

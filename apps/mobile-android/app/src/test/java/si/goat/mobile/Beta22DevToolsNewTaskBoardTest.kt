@@ -344,7 +344,7 @@ class Beta22DevToolsNewTaskBoardTest {
         find("Goal title")!!.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString("Ship now"))
         idle()
         click("Cancel")
-        assertTrue("edits are not dropped without a question: ${texts()}", "Discard your changes?" in texts())
+        assertTrue("edits are not dropped without a question: ${texts()}", "Discard changes?" in texts())
         click("Keep editing")
         click("Remove outcome Build")
         click("Save")
