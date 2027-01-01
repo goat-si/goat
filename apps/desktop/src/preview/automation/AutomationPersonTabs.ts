@@ -3,6 +3,7 @@
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import { domainToUnicode } from "node:url";
 import type { ManagedPopupTabRecord } from "../PopupLifecycle.ts";
+import { controlRefusal, personControlsTab } from "./AutomationHandBack.ts";
 import type { AgentTab } from "./AutomationAgentTab.ts";
 import { maskHousekeepingPairs } from "./AutomationActions.ts";
 import { deadlineClock, refusal, relayDeadlinePassed, relayRequestSeq, type AgentTabRef, type AutomationPort, type AutomationRefusal, type UnclaimedTabSummary } from "./AutomationPort.ts";
@@ -20,7 +21,6 @@ const POLL_MS = 50;
 
 export interface PersonTabClaim {
   readonly tabId: string;
-  readonly mentioned: boolean;
   readonly expectedOrigin?: string;
   readonly expectedUrl?: string;
   readonly deadlineAt?: number;
@@ -63,6 +63,15 @@ export function titleWithoutAddress(title: string, url: string): string {
   return repeats ? "" : shown.slice(0, MAX_TITLE_CHARS);
 }
 
+const moved = (url: string, claim: PersonTabClaim): boolean =>
+  (claim.expectedUrl !== undefined && URL.parse(claim.expectedUrl)?.href !== URL.parse(url)?.href) ||
+  (claim.expectedOrigin !== undefined && webOriginOf(claim.expectedOrigin) !== webOriginOf(url));
+
+const runtimeIdOf = (threadKey: string, tabId: string): string | null => {
+  if (!tabId.startsWith("[")) return runtimeTabIdFor(threadKey, tabId);
+  return bareTabId(threadKey, tabId) === null ? null : tabId;
+};
+
 export function createPersonTabs(deps: {
   readonly tabs: AutomationTabSource;
   readonly renderer: AgentTabRenderer;
@@ -72,6 +81,7 @@ export function createPersonTabs(deps: {
   readonly isDestroyed: () => boolean;
   readonly egress?: AgentEgressOptions | undefined;
   readonly refOf: (runtimeTabId: string, tab: AgentTab) => AgentTabRef;
+  readonly reclaim: (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState) => void;
   readonly opened: (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState) => void;
   readonly detach: (runtimeTabId: string, tab: AgentTab) => void;
   readonly clearPage: (runtimeTabId: string) => Promise<boolean>;
@@ -84,11 +94,6 @@ export function createPersonTabs(deps: {
 
   // Monotonic across desktop restarts (the host remembers earlier generations).
   const nextGeneration = (): number => (lastGeneration = Math.max(lastGeneration + 1, Math.floor(deps.now())));
-
-  const runtimeIdOf = (threadKey: string, tabId: string): string | null => {
-    if (!tabId.startsWith("[")) return runtimeTabIdFor(threadKey, tabId);
-    return bareTabId(threadKey, tabId) === null ? null : tabId;
-  };
 
   // Only persistent partitions (never incognito/unnamed) may be visible or claimed by agents.
   const isPersistent = (runtimeTabId: string): boolean => tabs.guestPartition?.(runtimeTabId)?.startsWith("persist:") === true;
@@ -151,25 +156,20 @@ export function createPersonTabs(deps: {
   };
 
   const answerOf = (threadKey: string, runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState): ClaimedPersonTab | AutomationRefusal => {
+    const blocked = controlRefusal(tabs, runtimeTabId, state, tab);
+    if (blocked) return blocked;
     const title = state.navStatus.kind === "Idle" ? "" : state.navStatus.title;
     const masked = maskHousekeepingPairs(deps.sessions, threadKey, [addressOf(state), title], 4_096, 8_192);
     if ("kind" in masked) return masked;
     return { tabRef: deps.refOf(runtimeTabId, tab), owner: threadKey, url: masked[0] ?? "", title: masked[1] ?? "" };
   };
 
-  const moved = (url: string, claim: PersonTabClaim): boolean =>
-    (claim.expectedUrl !== undefined && URL.parse(claim.expectedUrl)?.href !== URL.parse(url)?.href) ||
-    (claim.expectedOrigin !== undefined && webOriginOf(claim.expectedOrigin) !== webOriginOf(url));
-
-  const personHolds = (runtimeTabId: string, state: DesktopPreviewTabState): boolean =>
-    state.controller === "human" || tabs.isExplicitHumanTakeover?.(runtimeTabId) === true;
-
   // Check human hold before visibility so user-controlled tabs don't leak URL/restricted status.
   const claimable = (threadKey: string, runtimeTabId: string, claim: PersonTabClaim): { readonly state: DesktopPreviewTabState; readonly url: string } | AutomationRefusal => {
     const state = tabs.state(runtimeTabId);
     if (state === null || state.webContentsId === null) return refusal("tab_closed", "This thread has no open tab with this id.");
     if (!isPersistent(runtimeTabId)) return refusal("restricted_url", "Agents may not use this tab.");
-    if (!claim.mentioned && personHolds(runtimeTabId, state)) return refusal("user_in_control", "The person is using this tab.");
+    if (personControlsTab(tabs, runtimeTabId, state)) return refusal("user_in_control", "The person is using this tab.");
     const url = visible(runtimeTabId, state);
     if (typeof url !== "string") return url;
     if (moved(url, claim)) return refusal("stale_tab_mention", "The tab shows another page than expected.");
@@ -185,7 +185,9 @@ export function createPersonTabs(deps: {
     if (tab === undefined || tab.closed || tab.threadKey !== threadKey) return null;
     const state = tabs.state(runtimeTabId) ?? tab.asleep?.state ?? null;
     if (state === null) return refusal("tab_closed", "This thread has no open tab with this id.");
+    if (personControlsTab(tabs, runtimeTabId, state, tab)) return refusal("user_in_control", "The person is using this tab.");
     if (moved(addressOf(state), claim)) return refusal("stale_tab_mention", "The tab shows another page than expected.");
+    if (tab.controller === "human") deps.reclaim(runtimeTabId, tab, state);
     const at = relayRequestSeq(requestId);
     if (tab.claim && at) tab.claim = { ...tab.claim, ...at };
     return answerOf(threadKey, runtimeTabId, tab, state);
@@ -234,9 +236,7 @@ export function createPersonTabs(deps: {
     const claimedAt = deps.now();
     const tab: AgentTab = {
       threadKey, tabId: bare, origin: "person", seen: true, generation: nextGeneration(), surfaceGeneration: 1,
-      // While the person types here every step waits for them; a takeover they asked for ends only when they say so.
-      controller: tabs.isExplicitHumanTakeover?.(runtimeTabId) === true ? "human" : "agent",
-      humanInputActive: now.state.controller === "human",
+      controller: "agent", humanInputActive: false,
       webContentsId: now.state.webContentsId, url: now.url, lastNavKind: now.state.navStatus.kind,
       authorizedLoopbackOrigin: canonicalLoopbackOrigin(now.url), inFlightAgentNavOrigin: null,
       closed: false, kept: false, lastTouchAt: claimedAt, lastEffectStartedAt: claimedAt,
@@ -246,7 +246,9 @@ export function createPersonTabs(deps: {
     deps.opened(runtimeTabId, tab, now.state);
     // A page that stays frozen fails the step that needs it; the claim itself holds.
     await tabs.wakeGuest?.(runtimeTabId).catch(() => undefined);
-    return answerOf(threadKey, runtimeTabId, tab, tabs.state(runtimeTabId) ?? now.state);
+    const current = tabs.state(runtimeTabId);
+    if (agentTabs.get(runtimeTabId) !== tab || !current || tab.closed) return refusal("tab_closed", "The tab was closed or released during the claim.");
+    return answerOf(threadKey, runtimeTabId, tab, current);
   };
 
   const isPrivatePopup = (popupTabId: string): boolean => {

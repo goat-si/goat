@@ -287,3 +287,33 @@ async fn undelivered_action_and_observation_replies_cannot_authorize_retries() {
         assert!(tab.submit().await["result"].is_object());
     }
 }
+
+#[tokio::test]
+async fn only_a_released_tab_suggests_claiming_control() {
+    let (s, _desktop) = tab_session(|request| match request {
+        ScreenTabRequest::ClaimExternalTab { .. } => {
+            Some(declined(ScreenTabRefusalReason::UserInControl))
+        }
+        ScreenTabRequest::History { .. } => Some(declined(ScreenTabRefusalReason::NotInControl)),
+        other => desktop(other),
+    });
+    let code = r#"
+        const tab = await screen.openTab({url:'http://localhost:3000'});
+        const steps = [];
+        for (const call of [() => screen.claimTab({engine:'builtin', tabId:tab.tabId}), () => tab.back()]) {
+            try { await call() } catch (e) {
+                steps.push([e.code, e.nextStep.includes("wait"), e.nextStep.includes("tab.claim()"), e.nextStep.includes("tab.observe()")]);
+            }
+        }
+        return steps;
+    "#;
+    let cell = completed_cell(&s, "turn", "handoff", code);
+    let result = crate::screen::claim_run::scope("run", cell).await;
+    assert_eq!(
+        result.frame["value"],
+        json!([
+            ["user_in_control", true, false, true],
+            ["not_in_control", false, true, true]
+        ])
+    );
+}
