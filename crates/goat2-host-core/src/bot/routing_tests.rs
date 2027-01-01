@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio one test took the place of two of 94 lines, and the count leaves removed lines out
 use std::sync::Arc;
 
 use goat2_contracts::{
