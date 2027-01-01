@@ -75,7 +75,7 @@
   };
   if (!spec.list) return readFrom(shownRows(), 0);
   // A list that scrolls. Its rows can change at any time, so the text and links of all rows before a place make a print.
-  const { known, print, before, waitMs, expected, box: boxSelector, kept } = spec.list;
+  const { known, print, before, waitMs, expected, box: boxSelector, kept, stay } = spec.list;
   const printOf = (rows) => {
     let [a, b] = [5381, 52711];
     for (const row of rows) {
@@ -190,7 +190,8 @@
   };
   // The empty places between the rows and above the first one. Rows can load in any order.
   const gapsIn = (rows, start, { others, loose, wrapped, most, half }) => {
-    if (loose && rows.length > 1) return [];
+    // Some stay empty, such as the place of an advertisement. They are waited for once.
+    if (stay || (loose && rows.length > 1)) return [];
     const boxes = rows.map(boxOf);
     return others.filter((other) => {
       const { el, box } = other;
@@ -269,11 +270,13 @@
     }
     if (Array.from(seen).some((sign) => repeated.has(sign))) loading = true;
     const low = Math.max(start, ...inView.map(({ box }) => box.bottom)) - 1;
+    let gapped = false;
     if (rows.length > 0 || inner) {
       const view = { start, edge, low, usual, scroller, inner, inView };
       const beside = besides(rows, view);
       const gaps = gapsIn(rows, start, beside);
-      if (gaps.some((box) => box.top < edge - 1) || standsIn(rows, view, beside)) loading = true;
+      gapped = gaps.some((box) => box.top < edge - 1);
+      if (gapped || standsIn(rows, view, beside)) loading = true;
       // The next scroll brings one that is further down into view.
       reach = Math.min(reach, ...gaps.map((box) => box.top).filter((from) => from >= edge - 1));
     }
@@ -282,7 +285,7 @@
     // Not named top: the host takes that for the window and refuses the script.
     const offset = scroller.scrollTop;
     return { below: Math.round(reach - edge), height, inner, offset: Math.round(offset), room: scroller.scrollHeight - scroller.clientHeight - offset > 1,
-      ahead: boxes.length > 0 && boxes.at(-1).bottom > edge + 1, loading, blank, kind };
+      ahead: boxes.length > 0 && boxes.at(-1).bottom > edge + 1, loading, blank, kind, gapped };
   };
   const pause = () => new Promise((resolve) => setTimeout(resolve, 60));
   return (async () => {
@@ -298,9 +301,9 @@
       if (performance.now() >= end || (place.offset === was && !place.loading && !place.blank && (changed || moved))) {
         const from = same ? known : 0;
         const read = readFrom(shown, from);
-        const { below, height, inner, offset, room, loading, kind } = place;
+        const { below, height, inner, offset, room, loading, kind, gapped } = place;
         // The break keeps Desktop from masking the rest after a row that ends in "password=".
-        return [...read, '\n', [below, height, inner, offset, room, loading, kind], from, printOf(shown.slice(0, from + read[3].length))];
+        return [...read, '\n', [below, height, inner, offset, room, loading, kind, gapped], from, printOf(shown.slice(0, from + read[3].length))];
       }
       was = place.offset;
       await pause();
