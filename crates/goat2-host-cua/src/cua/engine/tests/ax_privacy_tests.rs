@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio also covers driver/window_privacy.rs, wave90b.rs and gate.rs through the real call paths
 // An accessibility tree read gets the same privacy admission as a screenshot: no tree of a
 // private-browsing window, an excluded app, or while secure input is on, including when secure
 // input turns on (even for a moment) while the driver read is in flight, and nothing a refused
@@ -46,7 +47,14 @@ async fn ax_privacy_rig(
     let extra = format!(
         r#"
         if name == "list_windows":
-            listed = {AX_PRIVATE_TITLE:?} if os.path.exists({private_list:?}) else {listed_title:?}
+            # Once the test asks, this many more lists name an ordinary window, and later ones a private one.
+            listed = {listed_title:?}
+            if os.path.exists({private_list:?}):
+                with open({private_list:?}) as left_file:
+                    left = int(left_file.read())
+                with open({private_list:?}, "w") as left_file:
+                    left_file.write(str(max(left - 1, 0)))
+                listed = listed if left > 0 else {AX_PRIVATE_TITLE:?}
             send({{"jsonrpc": "2.0", "id": req_id, "result": ok_result({{"windows": [
                 {{"pid": 42, "window_id": 7, "title": listed, "layer": 0, "bounds": {{"x": 0, "y": 0, "width": 400, "height": 300}}}}
             ]}})}})
@@ -565,11 +573,12 @@ async fn a_recovered_click_stops_at_a_window_that_turned_private() {
     assert!(!browser_key_lands(&rig).await);
 }
 
-/// A driver that cannot check a picture's basis makes the host list the windows right before the click. If that list
-/// shows a private window, the click is not sent.
+/// A driver that cannot check a picture's basis makes the host list the windows right before the click. If that last
+/// list is the first to show a private window, the click is not sent.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_click_stops_when_the_last_list_shows_a_private_window() {
+    let mut lists_before_click = 0;
     for private in [false, true] {
         let rig = browser_privacy_rig("Account", "Account", 2).await;
         rig.engine
@@ -580,13 +589,19 @@ async fn a_click_stops_when_the_last_list_shows_a_private_window() {
         let region = {
             let mut inner = rig.engine.inner.lock().await;
             let params = ["pid", "window_id", "x", "y", "coordinate_space", "session"];
-            inner.driver.as_mut().unwrap().advertise_only("click", &params);
+            inner
+                .driver
+                .as_mut()
+                .unwrap()
+                .advertise_only("click", &params);
             let shot = inner.bound[&key].latest_screenshot.as_ref().unwrap();
             shot.region_id.clone()
         };
         if private {
-            std::fs::write(rig.title.with_file_name("private-list"), "").unwrap();
+            let ordinary = (lists_before_click - 1).to_string();
+            std::fs::write(rig.title.with_file_name("private-list"), ordinary).unwrap();
         }
+        let listed = calls_of(&rig, "list_windows");
         let answer = rig
             .engine
             .call(
@@ -597,8 +612,17 @@ async fn a_click_stops_when_the_last_list_shows_a_private_window() {
             .await;
         assert_eq!(calls_of(&rig, "click"), usize::from(!private), "{answer:?}");
         if private {
-            let error = answer.expect_err("private by now");
-            assert_eq!(error.message(), "GOAT has not read this browser window, so it may be private; nothing was sent.");
+            assert_eq!(answer.expect_err("private by now").code(), "stale_reference");
+            assert_eq!(calls_of(&rig, "list_windows") - listed, lists_before_click);
+        } else {
+            let log = std::fs::read_to_string(&rig.log).unwrap();
+            lists_before_click = log
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap()["tool"].clone())
+                .take_while(|tool| tool != "click")
+                .filter(|tool| tool == "list_windows")
+                .count()
+                - listed;
         }
     }
 }
