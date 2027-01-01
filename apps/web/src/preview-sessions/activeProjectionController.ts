@@ -159,6 +159,16 @@ interface ActiveProjectionController {
   readonly sync: () => void;
 }
 
+function withCursor(cursors: readonly Cursor[], next: Cursor, isCurrentRun: boolean): readonly Cursor[] {
+  const known = cursors.find((entry) => entry.threadId === next.threadId && entry.targetId === next.targetId);
+  const others = cursors.filter((entry) => entry !== known);
+  if (!isCurrentRun) return others;
+  if (extensionTabId(next.targetId) === null) return next.phase === "hidden" || next.phase === "resting" ? others : [...others, next];
+  // The cursor rests after every call. An extension tab has nothing else to keep its card, its place and its name by.
+  const tab = { ...next, since: known?.since ?? Date.now() };
+  return known ? cursors.map((entry) => (entry === known ? tab : entry)) : [...cursors, tab];
+}
+
 /** Share the card index, cursors and background watches once per host client. */
 function createActiveProjectionController(client: HostClient): ActiveProjectionController {
   const held = new Map<string, () => void>();
@@ -228,17 +238,9 @@ function createActiveProjectionController(client: HostClient): ActiveProjectionC
 
   const onCursor: Parameters<HostClient["subscribeAgentCursor"]>[0] = ({ threadId, snapshot: cursor }) => {
     const { targetId, runId } = cursor.identity;
-    const isSame = (entry: Cursor) => entry.threadId === threadId && entry.targetId === targetId;
     const current = cursors.filter((entry) => runOf(entry.threadId) === entry.runId);
     const next = { threadId, targetId, phase: cursor.phase, runId, ...(cursor.label ? { label: cursor.label } : {}), ...(cursor.needsYou ? { needsYou: true } : {}) };
-    if (runOf(threadId) !== runId) setCursors(current.filter((entry) => !isSame(entry)));
-    else if (extensionTabId(targetId) !== null) {
-      // The cursor rests after every call. An extension tab has nothing else to keep its card, its place and its name by.
-      const known = current.find(isSame);
-      const tab = { ...next, since: known?.since ?? Date.now() };
-      setCursors(known ? current.map((entry) => (entry === known ? tab : entry)) : [...current, tab]);
-    } else if (cursor.phase === "hidden" || cursor.phase === "resting") setCursors(current.filter((entry) => !isSame(entry)));
-    else setCursors([...current.filter((entry) => !isSame(entry)), next]);
+    setCursors(withCursor(current, next, runOf(threadId) === runId));
   };
   const onCursorReset = (threadId: string | null) => setCursors(threadId === null ? NO_CURSORS : cursors.filter((entry) => entry.threadId !== threadId));
   const reclaim = ({ reason }: IdleReclaimPass) => {

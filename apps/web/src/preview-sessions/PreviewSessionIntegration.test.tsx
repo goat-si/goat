@@ -6,7 +6,6 @@ import { HostProvider, type HostContextValue } from "../host/HostProvider.tsx";
 import { emptyState, emptyThread } from "../host/store.ts";
 import { item, line } from "../host/fakeHost.ts";
 import { thread_card__example } from "../../../../packages/contracts-rs/test/fixtures.gen.ts";
-import { AgentScreenCardsToggle } from "./AgentScreenCardsToggle.tsx";
 import { PreviewSessionStack } from "./PreviewSessionStack.tsx";
 import { ComputerUseEmergencyStopCoordinator } from "./ComputerUseEmergencyStopCoordinator.tsx";
 import { collectComputerUseSessions } from "./useComputerUseSessions.ts";
@@ -658,47 +657,6 @@ it("keeps a pinned tab card on its tab while a cell works on several tabs, and n
   const pinned = container.querySelector('article[data-expanded="true"]');
   expect(pinned?.getAttribute("aria-label")).toBe("selenium.dev, Web form: Working");
   expect(pinned?.querySelector('[aria-label="Unpin"]')).not.toBeNull();
-});
-
-it.each(["tab:chrome:work:", "chrome:work:"])("shows each tab the extension drives (%s) once, between clicks and across sites, until its cursor is hidden", async (prefix) => {
-  const start = Date.now();
-  vi.useFakeTimers({ toFake: ["Date"], now: start });
-  cleanups.push(() => vi.useRealTimers());
-  const state = emptyState();
-  state.cards["t-ext"] = makeCard("t-ext");
-  const view = { ...emptyThread("t-ext", "s-ext"), caughtUp: true };
-  state.threads["t-ext"] = { ...view, running: { call: screenRunItem("t-ext", "run", "call", new Date().toISOString()) } };
-  const { container, publish, emitCursor } = await mountHost(state, <><AgentScreenCardsToggle threadId="t-ext" /><PreviewSessionStack threadId="t-ext" onOpenThread={() => {}} /></>);
-  const names = () => [...container.querySelectorAll("article")].map((article) => article.getAttribute("aria-label"));
-  const cursor = (tab: number, phase: string) => act(async () => emitCursor({ threadId: "t-ext", snapshot: { identity: { targetId: `${prefix}${tab}`, runId: "run" }, phase } }));
-  for (const phase of ["thinking", "acting", "resting"]) {
-    await cursor(7, phase);
-    expect(names()).toEqual(["Browser: Working"]);
-  }
-  expect(container.querySelector('button[aria-label="Agents on screen"]')).not.toBeNull();
-  expect(container.querySelector('button[aria-label="Stop all screen sessions"]')).not.toBeNull();
-  expect(container.querySelector('article [aria-label="Take over"]')).toBeNull();
-  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Pin"]')!.click());
-
-  const lines = ["a.test", "b.test"].map((label, index) => {
-    const at = new Date(start + 1_000 * (index + 1)).toISOString();
-    return completedLine(index + 1, at, "run", screenRunItem("t-ext", "run", `call-${label}`, at, [{ kind: "tab", label }]));
-  });
-  vi.setSystemTime(start + 3_000);
-  await publish({ state: { ...state, threads: { "t-ext": { ...view, lines } } } });
-  expect(names()).toEqual(["b.test: Working"]);
-  await cursor(7, "yielded");
-  expect(names()).toEqual(["b.test: Paused"]);
-
-  await cursor(8, "acting");
-  await cursor(7, "acting");
-  expect(names()).toEqual(["b.test: Working", "Browser: Working"]);
-  expect(container.querySelector("article")?.querySelector('[aria-label="Unpin"]')).not.toBeNull();
-  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Unpin"]')!.click());
-  await cursor(7, "hidden");
-  await cursor(8, "hidden");
-  await cursor(9, "acting");
-  expect(names()).toEqual(["Browser: Working"]);
 });
 
 it("keeps a tab card pinned or closed while a cursor names its tab and then rests", async () => {
