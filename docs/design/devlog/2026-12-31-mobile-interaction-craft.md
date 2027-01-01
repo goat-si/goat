@@ -358,10 +358,13 @@ On `goat2` at `bccea66027f`. This was the last P0 of the expanded audit.
   closed, and never opened. The inbox remembers it now, and asks once. Open, as before: with two iPad windows a share can open in both.
 - The design audit of `550b1136e7` found that only iOS kept a busy form. On Android a link closed a form in the middle of a save, or left it while it was
   sending without changes. `GoatDiscardGuard` knows `isBusy` now: the form stays, and "Discard" drops the link. All Android forms that save or send pass
-  it, and so do five more iOS forms, whose Cancel waits for the save as well. A test covers it and fails without the change.
+  it, and so do seven more iOS forms. Their Cancel waits for the save as well, except in the commit form, which closes while the commit goes on. A test covers it and fails without the change.
 - On Android the memory page counted as a form even with no file open, so shared content waited until the person left the page. Fixed.
 - A difference that stays: when a form finishes its save while the question is open, iOS then opens the link. Android drops it. Shared content opens on both.
-- Forms that use neither of the two are not covered.
+- Review of `4ac64ba16d` blocked it: the report sheet on Android and the commit and terminal forms on iOS still did not say that they were sending.
+  After this every caller of both helpers was read. The ones without `isBusy` save at once.
+- Open, P0, next pull request: these forms ask before they close with a question of their own, so a link does not wait for it. iOS: both memory editors,
+  the artifact text, the board plan and the scheduled task. Android: the board plan and the scheduled task.
 - Audit notes on `793a1d1e9ce`: the saved issue comment on Android has its issue as a key, `UnsentText.send` on iOS refuses a second send by itself, and
   the reply button on iOS shows that a reply is being sent from another page.
 - Observed on the iOS simulator, paired to a seeded Dev host, with a thread link over the New bot form: the question appears and the name stays, Keep

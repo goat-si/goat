@@ -3,6 +3,7 @@ package si.goat.mobile.designsystem.components
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.platform.LocalView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -91,7 +92,11 @@ internal fun rememberDiscardGuard(isDirty: Boolean, isBusy: Boolean = false, isO
     val busy by rememberUpdatedState(isBusy)
     val close by rememberUpdatedState(onClose)
     val guard = remember { GoatDiscardGuard({ dirty }, { busy }, { close() }) }
-    if (isOpen) KeepUnsavedForm(guard)
+    if (isOpen) {
+        KeepUnsavedForm(guard)
+        // The question goes with the form it is about.
+        DisposableEffect(guard) { onDispose(guard::keepEditing) }
+    }
     return guard
 }
 
