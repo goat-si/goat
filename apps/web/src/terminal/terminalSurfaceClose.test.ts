@@ -1,10 +1,11 @@
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { ThreadId } from "@goat2/contracts";
-import { beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import type { Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame, TerminalSummary } from "../host/wire.ts";
+import { ensureLocalApi } from "../localApi.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { installTerminalHost } from "../state/terminal";
@@ -38,6 +39,11 @@ const summary = (threadId: string, terminalId: string): TerminalSummary => ({
 });
 const reqIdOf = (frame: ClientFrame | undefined) => (frame as { reqId: string }).reqId;
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 beforeEach(() => {
   useTerminalUiStateStore.setState({ terminalUiStateByThreadKey: {}, suppressedTerminalIdsByThreadKey: {} });
@@ -81,7 +87,9 @@ it("a terminal tab whose terminal_close fails comes back with the error, after v
     removeHost();
   }
 });
-it("closeListed (a multi-tab close with side chat tabs among the closed) closes the listed terminal tabs' host terminals without asking and leaves other tabs", async () => {
+it("closeListed (a multi-tab close with side chat tabs among the closed) closes the listed terminal tabs' host terminals when confirmed and leaves other tabs", async () => {
+  vi.stubGlobal("window", globalThis);
+  const confirm = vi.spyOn(ensureLocalApi().dialogs, "confirm").mockResolvedValue(true);
   const { client, sent, emit, removeHost } = host();
   const threadId = ThreadId.make("t-close-listed");
   const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, threadId);
@@ -100,6 +108,7 @@ it("closeListed (a multi-tab close with side chat tabs among the closed) closes 
 
     terminalSurfaceCloses(ref, registry).closeListed(terminalTabs);
     await settle();
+    expect(confirm).toHaveBeenCalledTimes(1);
     expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).surfaces.map(({ id }) => id))
       .toEqual(["side-chat:side-1"]);
     expect(sent.filter((frame) => frame.type === "terminal_close").map((frame) => (frame as { terminalId: string }).terminalId).toSorted())
@@ -108,4 +117,61 @@ it("closeListed (a multi-tab close with side chat tabs among the closed) closes 
     release();
     removeHost();
   }
+});
+
+it("batch closes confirm live PTYs, skip exited terminals, and protect tabs opened mid-dialog", async () => {
+  vi.stubGlobal("window", globalThis);
+  const confirm = vi.spyOn(ensureLocalApi().dialogs, "confirm").mockResolvedValue(false);
+  const openBatch = async (id: string, terminals: TerminalSummary[], openIds: string[]) => {
+    const ctx = host();
+    const threadId = ThreadId.make(id);
+    const ref = scopeThreadRef(GOAT2_ENVIRONMENT_ID, threadId);
+    const registry = threadTerminals(ctx.client, threadId);
+    const release = registry.acquire();
+    ctx.emit({ type: "command_result", reqId: reqIdOf(ctx.sent.find((f) => f.type === "terminal_list")), ok: true, value: { terminals } } as HostFrame);
+    await settle();
+    for (const tid of openIds) useRightPanelStore.getState().openTerminal(ref, tid);
+    return { ...ctx, ref, registry, cleanup: () => { release(); ctx.removeHost(); } };
+  };
+  const closedIds = (sent: ClientFrame[]) => sent.filter((f) => f.type === "terminal_close").map((f) => (f as { terminalId: string }).terminalId).toSorted();
+
+  const live = await openBatch("t-batch-confirm", [summary("t-batch-confirm", "t1"), summary("t-batch-confirm", "t2"), summary("t-batch-confirm", "t3")], ["t1", "t2", "t3"]);
+  try {
+    const surfaces = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, live.ref).surfaces;
+    const closes = terminalSurfaceCloses(live.ref, live.registry);
+    closes.closeOtherSurfaces(surfaces[0]!);
+    closes.closeSurfacesToRight(surfaces[0]!);
+    closes.closeAllSurfaces();
+    await settle();
+    expect(confirm).toHaveBeenCalledTimes(3);
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, live.ref).surfaces).toHaveLength(3);
+    expect(closedIds(live.sent)).toEqual([]);
+
+    confirm.mockResolvedValueOnce(true);
+    closes.closeAllSurfaces();
+    await settle();
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, live.ref).surfaces).toHaveLength(0);
+    expect(closedIds(live.sent)).toEqual(["t1", "t2", "t3"]);
+  } finally { live.cleanup(); }
+
+  confirm.mockClear();
+  const exited = await openBatch("t-batch-exited", [{ ...summary("t-batch-exited", "t1"), live: false }, { ...summary("t-batch-exited", "t2"), live: false }], ["t1", "t2"]);
+  try {
+    terminalSurfaceCloses(exited.ref, exited.registry).closeAllSurfaces();
+    await settle();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, exited.ref).surfaces).toHaveLength(0);
+  } finally { exited.cleanup(); }
+
+  let resolveConfirm!: (value: boolean) => void;
+  confirm.mockImplementationOnce(() => new Promise<boolean>((resolve) => { resolveConfirm = resolve; }));
+  const race = await openBatch("t-batch-race", [summary("t-batch-race", "t1"), summary("t-batch-race", "t2")], ["t1"]);
+  try {
+    terminalSurfaceCloses(race.ref, race.registry).closeAllSurfaces();
+    useRightPanelStore.getState().openTerminal(race.ref, "t2");
+    resolveConfirm(true);
+    await settle();
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, race.ref).surfaces).toMatchObject([{ kind: "terminal", terminalIds: ["t2"] }]);
+    expect(closedIds(race.sent)).toEqual(["t1"]);
+  } finally { race.cleanup(); }
 });
