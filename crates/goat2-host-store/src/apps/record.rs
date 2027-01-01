@@ -37,6 +37,8 @@ pub struct AppRecord {
     pub bundle_id: String,
     /// The bundle whose program a person allowed.
     pub(super) consented_bundle: Option<String>,
+    /// The number of its last change. 0: an older GOAT made it.
+    pub revision: u64,
     pub installed_at_ms: u64,
     pub updated_at_ms: u64,
 }
@@ -99,6 +101,7 @@ impl AppRecord {
             }),
             bundle_id: self.bundle_id.clone(),
             bundle_bytes: self.bundle_bytes(),
+            revision: self.revision,
             installed_at_ms: self.installed_at_ms,
             updated_at_ms: self.updated_at_ms,
         }
@@ -203,7 +206,7 @@ pub fn bundle_id(manifest_text: &str, files: &[AppFile]) -> Result<String, AppSt
 
 pub(super) fn load(conn: &Connection, app_id: &str) -> Result<AppRecord, AppStoreError> {
     let row = conn
-        .prepare_cached("SELECT manifest, source, permissions, sidecar_consent, installed_at_ms, updated_at_ms, settings FROM apps LEFT JOIN app_settings USING (app_id) WHERE app_id = ?1")?
+        .prepare_cached("SELECT manifest, source, permissions, sidecar_consent, installed_at_ms, updated_at_ms, settings, revision FROM apps LEFT JOIN app_settings USING (app_id) LEFT JOIN app_revisions USING (app_id) WHERE app_id = ?1")?
         .query_row([app_id], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -213,6 +216,7 @@ pub(super) fn load(conn: &Connection, app_id: &str) -> Result<AppRecord, AppStor
                 row.get::<_, i64>(4)?,
                 row.get::<_, i64>(5)?,
                 row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<i64>>(7)?,
             ))
         })
         .optional()?
@@ -239,7 +243,8 @@ pub(super) fn load(conn: &Connection, app_id: &str) -> Result<AppRecord, AppStor
             }
         }
     }
-    let (manifest, source, permissions, consented_bundle, installed, updated, settings) = row;
+    let (manifest, source, permissions, consented_bundle, installed, updated, settings, revision) =
+        row;
     Ok(AppRecord {
         manifest: parsed(&manifest)?,
         bundle_id: id_of(&manifest, &files)?,
@@ -250,6 +255,7 @@ pub(super) fn load(conn: &Connection, app_id: &str) -> Result<AppRecord, AppStor
         files,
         modified,
         consented_bundle,
+        revision: revision.map_or(0, i64::unsigned_abs),
         installed_at_ms: installed.unsigned_abs(),
         updated_at_ms: updated.unsigned_abs(),
     })

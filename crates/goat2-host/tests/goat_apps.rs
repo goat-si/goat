@@ -363,7 +363,8 @@ async fn only_the_persons_window_manages_apps() {
     );
     for body in ["{}", ""] {
         let listed = list(&running.ui_token, body).await.unwrap();
-        assert_eq!(listed.json::<Value>().await.unwrap(), json!({"apps": []}));
+        let none = json!({"apps": [], "revision": 0});
+        assert_eq!(listed.json::<Value>().await.unwrap(), none);
     }
     let window = async |headers: &[(&'static str, &'static str)]| {
         use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;

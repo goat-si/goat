@@ -4,8 +4,9 @@ import { artifactRenderShell } from "../artifacts/api.ts";
 import { useWebT } from "../i18n/index.ts";
 import { useStableCallback } from "../lib/useLatest.ts";
 import { callAppsRpc, closeGoatAppRender, resolveAppsHttpTransport } from "./appsApi.ts";
+import { goatAppsStore } from "./GoatAppsStore.ts";
 import { attachSidebarDocument } from "./sidebarFrame.ts";
-import type { AppOpenRender, AppSidebar, InstalledGoatApp } from "./types.ts";
+import { hasLostReach, type AppOpenRender, type AppSidebar, type InstalledGoatApp } from "./types.ts";
 
 export function SidebarPanel({ app, spec }: {
   app: InstalledGoatApp; spec: Extract<AppSidebar, { mode: "micro_frame" }>;
@@ -13,6 +14,9 @@ export function SidebarPanel({ app, spec }: {
   const { id: appId, name } = app.manifest;
   const t = useWebT();
   const [paused, setPaused] = useState(false);
+  // The app as the host had it when it opened the panel, and the number of that panel here.
+  const [page, setPage] = useState({ app, load: 0 });
+  if (hasLostReach(page.app, app)) setPage({ app, load: page.load + 1 });
   const attach = useStableCallback((frame: HTMLIFrameElement | null) => {
     if (!frame) return;
     const transport = resolveAppsHttpTransport();
@@ -30,6 +34,11 @@ export function SidebarPanel({ app, spec }: {
       const render = result.value;
       if (!Number.isSafeInteger(render.frameGeneration)) return pause();
       generation = render.frameGeneration;
+      const opened = render.app;
+      if (opened) {
+        setPage((now) => ({ ...now, app: opened }));
+        goatAppsStore.show(opened);
+      }
       const caps = render.capabilities;
       if (render.slot !== "sidebar" || render.bridgeHandle || !render.renderUrl ||
         caps?.storage !== false || caps.composerChip !== false || caps.tools !== false ||
@@ -47,6 +56,6 @@ export function SidebarPanel({ app, spec }: {
   return <div className="goat-sidebar-panel" style={{ height }}>
     {paused ? <div role="alert">{t("goatApps.sidebar.paused")} · <button type="button" onClick={() => setPaused(false)}>
       {t("goatApps.sidebar.reload")}</button></div> :
-      <iframe title={name} ref={attach} sandbox="allow-scripts" referrerPolicy="no-referrer" allow={ARTIFACT_IFRAME_PERMISSIONS_POLICY} />}
+      <iframe key={page.load} title={name} ref={attach} sandbox="allow-scripts" referrerPolicy="no-referrer" allow={ARTIFACT_IFRAME_PERMISSIONS_POLICY} />}
   </div>;
 }

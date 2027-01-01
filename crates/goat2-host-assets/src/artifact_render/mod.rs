@@ -197,11 +197,13 @@ enum Source {
     Local { version: u32 },
     /// Text another machine served and this host verified against its SHA-256 (C3).
     Verified { text: Arc<str> },
-    /// A page of an installed app, while it is still this bundle.
+    /// A page of an installed app, while it is still this bundle, and what the page may reach. Its window was told
+    /// that when the frame was opened, and tells by it when the page has to go.
     App {
         app_id: String,
         bundle_id: String,
         page: String,
+        origins: Vec<String>,
     },
 }
 
@@ -596,8 +598,9 @@ impl ArtifactRenderService {
                 app_id,
                 bundle_id,
                 page,
+                origins,
             } => {
-                let page = self.app_page(app_id, bundle_id, page)?;
+                let page = self.app_page(app_id, bundle_id, page, origins)?;
                 prelude = page.prelude;
                 page.html
             }

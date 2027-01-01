@@ -160,11 +160,11 @@ async fn the_last_answer_decides_the_rows_of_an_app() {
 #[tokio::test(start_paused = true)]
 async fn an_open_frame_that_never_answers_is_a_timeout() {
     let r = rig(&[(SHA_1, web_app(), "")]);
-    r.install().await;
+    let app = r.install().await;
     let shell = json!({"kind": "desktop", "origin": "goat2://app"});
     let open = json!({"appId": "goat-canvas", "shell": shell});
     let frame = r.rpc("open", open).await.unwrap();
-    assert_eq!(frame["tools"], true);
+    assert_eq!((&frame["tools"], &frame["app"]), (&json!(true), &app));
     let poll = json!({"frameGeneration": frame["frameGeneration"]}).to_string();
     let render = r.hub.parts.render.as_ref().unwrap();
     let handle = frame["bridgeHandle"].as_str();
@@ -201,9 +201,11 @@ async fn a_program_runs_only_the_code_a_person_agreed_to() {
     assert!(r.programs().ends_with(&["stop sheets".into()]));
     assert_eq!(r.call(LocalAgent, SUM).await, needs_consent);
 
-    r.rpc("uninstall", json!({"appId": "sheets"}))
-        .await
-        .unwrap();
+    let removal = r.rpc("uninstall", json!({"appId": "sheets"})).await;
+    let revision = removal.unwrap()["revision"].clone();
+    assert!(revision.as_u64() > updated["app"]["revision"].as_u64());
+    let left = r.rpc("list", json!({})).await.unwrap();
+    assert_eq!(left, json!({"apps": [], "revision": revision}));
     assert_eq!(
         r.call(LocalAgent, SUM).await,
         Err("app_not_available".into())

@@ -396,6 +396,9 @@ pub struct GoatAppInfo {
     /// SHA-256 over the manifest and the files that run, own changes included.
     pub bundle_id: String,
     pub bundle_bytes: u64,
+    /// The number of this app's last change. Every change of any app takes the next one, a removal included. So a window
+    /// can tell which of two answers is newer, whatever the order in which they arrive.
+    pub revision: u64,
     pub installed_at_ms: u64,
     pub updated_at_ms: u64,
 }

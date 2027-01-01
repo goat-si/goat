@@ -51,6 +51,7 @@ PRAGMA user_version = 1;
 
 /// Added without a new version, because an older GOAT works with the file as before. Its removal of an app takes the
 /// settings with it. A delivery stays until its time is over, so removing an app does not open the way for it again.
+/// A revision stays as well, so the number of a removed app is never the newest one of an app installed later.
 const SETTINGS_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS app_settings (
   app_id TEXT PRIMARY KEY NOT NULL REFERENCES apps(app_id) ON DELETE CASCADE,
@@ -60,6 +61,10 @@ CREATE TABLE IF NOT EXISTS app_webhook_requests (
   delivery TEXT PRIMARY KEY NOT NULL,
   webhook TEXT NOT NULL,
   until_ms INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS app_revisions (
+  revision INTEGER PRIMARY KEY AUTOINCREMENT,
+  app_id TEXT NOT NULL UNIQUE
 ) STRICT;
 ";
 
@@ -145,8 +150,11 @@ impl AppStore {
         self.db.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    pub fn list(&self) -> Result<Vec<AppRecord>, AppStoreError> {
+    /// Every app, and the revision of the last change of any app.
+    pub fn list(&self) -> Result<(Vec<AppRecord>, u64), AppStoreError> {
         let db = self.db();
+        let latest = "SELECT coalesce(max(revision), 0) FROM app_revisions";
+        let latest: i64 = db.query_row(latest, [], |row| row.get(0))?;
         let mut ids = db.prepare_cached("SELECT app_id FROM apps ORDER BY app_id")?;
         let ids: Vec<String> = ids
             .query_map([], |row| row.get(0))?
@@ -162,7 +170,7 @@ impl AppStore {
                 Err(error) => return Err(error),
             }
         }
-        Ok(apps)
+        Ok((apps, latest.unsigned_abs()))
     }
 
     pub fn get(&self, app_id: &str) -> Result<AppRecord, AppStoreError> {
@@ -202,7 +210,7 @@ impl AppStore {
                 ],
             )?;
             put_base(tx, &manifest.id, stored)?;
-            checked(load(tx, &manifest.id)?)
+            checked(changed(tx, &manifest.id)?)
         })
     }
 
@@ -236,7 +244,7 @@ impl AppStore {
                 [&manifest.id],
             )?;
             put_base(tx, &manifest.id, stored)?;
-            checked(load(tx, &manifest.id)?)
+            checked(changed(tx, &manifest.id)?)
         })
     }
 
@@ -265,7 +273,7 @@ impl AppStore {
                 params![app_id, json(&app.permissions)?, app.consented_bundle, updated_at],
             )?;
             save_settings(tx, &app)?;
-            load(tx, app_id)
+            changed(tx, app_id)
         })
     }
 
@@ -313,21 +321,23 @@ impl AppStore {
                 "UPDATE apps SET updated_at_ms = ?2 WHERE app_id = ?1",
                 params![app_id, self.now()],
             )?;
-            checked(load(tx, app_id)?)
+            checked(changed(tx, app_id)?)
         })
     }
 
     /// Takes the app away, with what it stored. The storage goes first: should the rest fail, the app is
-    /// still there to be removed again, and no app installed later finds it.
-    pub fn uninstall(&self, app_id: &str) -> Result<(), AppStoreError> {
-        self.write(&[], |tx, _| {
+    /// still there to be removed again, and no app installed later finds it. Answers the revision of the removal.
+    pub fn uninstall(&self, app_id: &str) -> Result<u64, AppStoreError> {
+        let revision = self.write(&[], |tx, _| {
             if tx.execute("DELETE FROM apps WHERE app_id = ?1", [app_id])? == 0 {
                 return Err(AppStoreError::NotFound);
             }
             let removed = self.kv.remove_artifact(&storage_id(app_id));
-            removed.map_err(|_| AppStoreError::Database)
+            removed.map_err(|_| AppStoreError::Database)?;
+            count_change(tx, app_id)
         })?;
-        Ok(self.files.remove_unpacked(app_id)?)
+        self.files.remove_unpacked(app_id)?;
+        Ok(revision)
     }
 
     /// Writes the files of `app` into a fresh folder for its program. The one before it must have ended.
@@ -400,6 +410,19 @@ impl AppStore {
         }
         Ok(changed)
     }
+}
+
+/// Gives the app the next revision. It takes the place of the one before.
+fn count_change(tx: &Transaction<'_>, app_id: &str) -> Result<u64, AppStoreError> {
+    let count = "INSERT OR REPLACE INTO app_revisions (app_id) VALUES (?1)";
+    tx.execute(count, [app_id])?;
+    Ok(tx.last_insert_rowid().unsigned_abs())
+}
+
+/// The app as a change left it.
+fn changed(tx: &Transaction<'_>, app_id: &str) -> Result<AppRecord, AppStoreError> {
+    count_change(tx, app_id)?;
+    load(tx, app_id)
 }
 
 fn save_settings(tx: &Transaction<'_>, app: &AppRecord) -> Result<(), AppStoreError> {
