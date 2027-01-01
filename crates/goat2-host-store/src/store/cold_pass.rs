@@ -160,6 +160,12 @@ pub fn run_cold_pass(
             }
         }
     }
+    if !stop() && limits.deadline.is_none_or(|d| Instant::now() < d) {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        let _ = store.prune_old_steps(&super::StepRetentionPolicy::default(), now_ms, 8, stop);
+    }
     Ok(totals)
 }
 

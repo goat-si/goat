@@ -2221,7 +2221,7 @@ export type OrchestrationV2OlderSettledThreads = typeof OrchestrationV2OlderSett
 
 export const OrchestrationV2ThreadShellSnapshot = Schema.Struct({
   schemaVersion: PositiveInt,
-  snapshotSequence: NonNegativeInt,
+  snapshotSequence: NonNegativeInt, eventLogId: Schema.optionalKey(TrimmedNonEmptyString),
   threads: Schema.Array(OrchestrationV2ThreadShell),
   archivedThreads: Schema.Array(OrchestrationV2ThreadShell),
 });
@@ -2244,13 +2244,13 @@ export const OrchestrationV2ShellHttpSnapshot = OrchestrationV2ShellSnapshot.map
 export type OrchestrationV2ShellHttpSnapshot = typeof OrchestrationV2ShellHttpSnapshot.Type;
 export const OrchestrationV2ShellResumable = Schema.Struct({
   resumable: Schema.Literal(true),
-  instanceId: Schema.optionalKey(TrimmedNonEmptyString),
+  instanceId: Schema.optionalKey(TrimmedNonEmptyString), eventLogId: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type OrchestrationV2ShellResumable = typeof OrchestrationV2ShellResumable.Type;
 
 export const OrchestrationV2ShellStreamItem = Schema.Union([
   Schema.Struct({
-    kind: Schema.Literal("synchronized"),
+    kind: Schema.Literal("synchronized"), eventLogId: Schema.optionalKey(TrimmedNonEmptyString),
   }),
   Schema.Struct({
     kind: Schema.Literal("snapshot-required"),
@@ -3809,7 +3809,7 @@ export type OrchestrationV2GetThreadProjectionInput =
   typeof OrchestrationV2GetThreadProjectionInput.Type;
 
 export const OrchestrationV2SubscribeShellInput = Schema.Struct({
-  afterSequence: Schema.optionalKey(NonNegativeInt),
+  afterSequence: Schema.optionalKey(NonNegativeInt), eventLogId: Schema.optionalKey(TrimmedNonEmptyString),
   /** Let the socket refuse an unreplayable cursor so the client can load it over HTTP. */
   httpSnapshotFallback: Schema.optionalKey(Schema.Literal(true)),
   knownProjectIdentities: Schema.optionalKey(Schema.String),
@@ -3916,7 +3916,7 @@ export type OrchestrationV2WorktreeThreadIds = typeof OrchestrationV2WorktreeThr
 const IdTableMarker = Schema.optionalKey(Schema.Literal(true));
 
 export const OrchestrationV2ThreadDetailSnapshot = Schema.Struct({
-  snapshotSequence: NonNegativeInt,
+  snapshotSequence: NonNegativeInt, eventLogId: Schema.optionalKey(TrimmedNonEmptyString),
   projection: OrchestrationV2ThreadProjection,
   /** With hasMoreHistory/cursor, this projection is a bounded window, not a complete timeline. */
   historyCursor: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
@@ -3928,7 +3928,7 @@ export type OrchestrationV2ThreadDetailSnapshot = typeof OrchestrationV2ThreadDe
 /** Keep historyCursor opaque; resume events with afterSequence = snapshotSequence. */
 export const OrchestrationV2ThreadBoundedSnapshot = withRecordIdTable(
   Schema.Struct({
-    snapshotSequence: NonNegativeInt,
+    snapshotSequence: NonNegativeInt, eventLogId: Schema.optionalKey(TrimmedNonEmptyString),
     projection: OrchestrationV2ThreadProjection,
     historyCursor: Schema.NullOr(TrimmedNonEmptyString),
     hasMoreHistory: Schema.Boolean,
@@ -3947,7 +3947,7 @@ export type OrchestrationV2ThreadBoundedSnapshot = typeof OrchestrationV2ThreadB
 
 export const OrchestrationV2ThreadHistoryPage = withRecordIdTable(
   Schema.Struct({
-    snapshotSequence: NonNegativeInt,
+    snapshotSequence: NonNegativeInt, eventLogId: Schema.optionalKey(TrimmedNonEmptyString),
     items: projectedTurnItemArray(
       OrchestrationV2ProjectedTurnItem,
       OrchestrationV2ProjectedTurnItem.mapFields((fields) => ({
@@ -4011,11 +4011,11 @@ const OrchestrationV2UnknownThreadStreamEvent = Schema.Struct({
 export const OrchestrationV2ThreadStreamItem = withRecordIdTable(
   Schema.Union([
     Schema.Struct({
-      kind: Schema.Literal("synchronized"),
+      kind: Schema.Literal("synchronized"), eventLogId: Schema.optionalKey(TrimmedNonEmptyString),
     }),
     Schema.Struct({
       kind: Schema.Literal("snapshot"),
-      snapshotSequence: NonNegativeInt,
+      snapshotSequence: NonNegativeInt, eventLogId: Schema.optionalKey(TrimmedNonEmptyString),
       projection: OrchestrationV2ThreadProjection,
       historyCursor: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
       hasMoreHistory: Schema.optionalKey(Schema.Boolean),

@@ -58,7 +58,8 @@ pub(super) fn meta_get(conn: &Connection, key: &str) -> rusqlite::Result<Option<
 pub(super) fn meta_set(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO remote_cache_meta(key, value) VALUES (?1, ?2)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value
+         WHERE remote_cache_meta.value IS NOT excluded.value",
         params![key, value],
     )?;
     Ok(())
@@ -234,7 +235,13 @@ pub(super) fn save_cursor(
          ON CONFLICT(node_id) DO UPDATE SET
              generation = coalesce(excluded.generation, remote_machines.generation),
              remote_epoch = excluded.remote_epoch, remote_seq = excluded.remote_seq,
-             last_synced_at_ms = excluded.last_synced_at_ms, detached = 0, detached_at_ms = NULL",
+             last_synced_at_ms = excluded.last_synced_at_ms, detached = 0, detached_at_ms = NULL
+         WHERE remote_machines.generation IS NOT coalesce(excluded.generation, remote_machines.generation)
+            OR remote_machines.remote_epoch IS NOT excluded.remote_epoch
+            OR remote_machines.remote_seq IS NOT excluded.remote_seq
+            OR remote_machines.last_synced_at_ms IS NOT excluded.last_synced_at_ms
+            OR remote_machines.detached IS NOT 0
+            OR remote_machines.detached_at_ms IS NOT NULL",
         params![node_id, generation, epoch, i64::try_from(seq)?, at_ms],
     )?;
     Ok(())
@@ -285,7 +292,13 @@ pub(super) fn write_card(
          ON CONFLICT(node_id, thread_id) DO UPDATE SET status = excluded.status,
            updated_at_ms = excluded.updated_at_ms, card_seq = excluded.card_seq,
            pinned = excluded.pinned, eviction_tier = excluded.eviction_tier,
-           card_json = excluded.card_json",
+           card_json = excluded.card_json
+         WHERE remote_cards.status IS NOT excluded.status
+            OR remote_cards.updated_at_ms IS NOT excluded.updated_at_ms
+            OR remote_cards.card_seq IS NOT excluded.card_seq
+            OR remote_cards.pinned IS NOT excluded.pinned
+            OR remote_cards.eviction_tier IS NOT excluded.eviction_tier
+            OR remote_cards.card_json IS NOT excluded.card_json",
         params![
             node,
             card.id.as_str(),

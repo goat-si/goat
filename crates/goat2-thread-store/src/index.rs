@@ -9,7 +9,9 @@ use crate::contract::{CardFile, ThreadCard};
 use crate::error::Result;
 use crate::rollups::RollupWrites;
 
+pub mod event_log_lineage;
 mod rollup_rows;
+pub mod step_retention;
 
 pub const INDEX_FILE: &str = "cards.sqlite";
 pub const SCHEMA_VERSION: i64 = 1;
@@ -127,6 +129,8 @@ pub struct Index {
     ops_since_maintain: Cell<u32>,
     /// Rollup rows that go into the next transaction of card rows.
     staged: RollupWrites,
+    /// Completed tool-output / reasoning step rows staged for `prunable_steps`.
+    staged_steps: Vec<step_retention::StagedStep>,
 }
 
 pub fn is_corruption(err: &rusqlite::Error) -> bool {
@@ -287,11 +291,14 @@ impl Index {
         // Best effort: a file that keeps them still works, only its writes stay slower.
         let _ = conn.execute_batch(DROP_OLD_CARD_INDEXES);
         conn.execute_batch(rollup_rows::TABLES)?;
+        conn.execute_batch(event_log_lineage::TABLES)?;
+        conn.execute_batch(step_retention::TABLES)?;
         let index = Index {
             conn,
             fsync,
             ops_since_maintain: Cell::new(0),
             staged: RollupWrites::default(),
+            staged_steps: Vec::new(),
         };
         index.configure()?;
         let _ = index.maintain();
@@ -330,9 +337,12 @@ impl Index {
             fsync,
             ops_since_maintain: Cell::new(0),
             staged: RollupWrites::default(),
+            staged_steps: Vec::new(),
         };
         index.configure()?;
         index.conn.execute_batch(rollup_rows::TABLES)?;
+        index.conn.execute_batch(event_log_lineage::TABLES)?;
+        index.conn.execute_batch(step_retention::TABLES)?;
         index.conn.execute_batch(
             "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE cards (
@@ -396,12 +406,61 @@ impl Index {
         Ok(busy == 0)
     }
 
-    /// One idle micro-batch. Does not reset the commit-path counter.
-    pub fn idle_reclaim(&self) -> crate::sqlite_space::IdleStep {
-        match crate::sqlite_space::reclaim_idle_batch(&self.conn) {
-            Ok(step) => step,
-            Err(_) => crate::sqlite_space::IdleStep::Done,
-        }
+    /// Duty-cycled incremental vacuum (resting 3x batch duration to cap writer-lock occupancy at 25%).
+    pub fn idle_reclaim_duty_cycled(
+        &self,
+        config: crate::sqlite_space::DutyCycledVacuumConfig,
+        stop: &dyn Fn() -> bool,
+    ) -> crate::sqlite_space::DutyCycledVacuumReport {
+        crate::sqlite_space::duty_cycled_incremental_vacuum(&self.conn, config, stop)
+            .unwrap_or_default()
+    }
+
+    /// Record a new host boot in `event_log_runs` and compute per-boot sequence upper bounds.
+    pub fn record_event_log_boot(
+        &mut self,
+        started_after_override: Option<u64>,
+    ) -> Result<event_log_lineage::EventLogLineage> {
+        event_log_lineage::EventLogLineage::open_and_record_boot(
+            &mut self.conn,
+            started_after_override,
+        )
+    }
+
+    /// Lazily persist a thread's pre-mutation sequence bound for the current boot.
+    pub fn persist_thread_mutation_bound(
+        &self,
+        thread_id: &str,
+        current_run_seq: i64,
+        boot_applied_seq: u64,
+    ) -> Result<()> {
+        event_log_lineage::persist_thread_mutation_bound(
+            &self.conn,
+            thread_id,
+            current_run_seq,
+            boot_applied_seq,
+        )
+    }
+
+    /// Stage completed tool-output / reasoning step metadata for the next card transaction.
+    pub fn stage_steps(&mut self, steps: impl IntoIterator<Item = step_retention::StagedStep>) {
+        self.staged_steps.extend(steps);
+    }
+
+    /// Prune eligible completed steps under recursive protection inside `DELETE ... RETURNING` txns.
+    pub fn prune_steps(
+        &mut self,
+        policy: &step_retention::StepRetentionPolicy,
+        now_ms: i64,
+        max_batches: u32,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<step_retention::StepRetentionReport> {
+        step_retention::prune_steps(&mut self.conn, policy, now_ms, max_batches, stop)
+    }
+
+    /// Run `truncate_wal_if_idle` on the index connection (used during shutdown drain).
+    pub fn truncate_wal_if_idle(&self) -> bool {
+        crate::sqlite_space::truncate_wal_if_idle(&self.conn).unwrap_or(false)
     }
 
     /// Run [`Self::maintain`] once enough write/delete operations have accumulated.
@@ -459,7 +518,10 @@ impl Index {
         self.conn.execute(
             "INSERT INTO cards (id, dirty, creating) VALUES (?1, ?2, ?3)
              ON CONFLICT(id) DO UPDATE SET dirty = excluded.dirty, creating = excluded.creating,
-               doc = CASE WHEN excluded.creating = 1 THEN NULL ELSE doc END",
+               doc = CASE WHEN excluded.creating = 1 THEN NULL ELSE doc END
+             WHERE cards.dirty IS NOT excluded.dirty
+                OR cards.creating IS NOT excluded.creating
+                OR (excluded.creating = 1 AND cards.doc IS NOT NULL)",
             params![id, dirty as i64, creating as i64],
         )?;
         Ok(())
@@ -473,7 +535,10 @@ impl Index {
         let result = self.conn.execute(
             "INSERT INTO cards (id, dirty, creating) VALUES (?1, ?2, ?3)
              ON CONFLICT(id) DO UPDATE SET dirty = excluded.dirty, creating = excluded.creating,
-               doc = CASE WHEN excluded.creating = 1 THEN NULL ELSE doc END",
+               doc = CASE WHEN excluded.creating = 1 THEN NULL ELSE doc END
+             WHERE cards.dirty IS NOT excluded.dirty
+                OR cards.creating IS NOT excluded.creating
+                OR (excluded.creating = 1 AND cards.doc IS NOT NULL)",
             params![id, dirty as i64, creating as i64],
         );
         self.set_sync(false)?;
@@ -524,7 +589,20 @@ impl Index {
                    bot_id = excluded.bot_id, project_id = excluded.project_id, cwd = excluded.cwd,
                    archived = excluded.archived, updated_at = excluded.updated_at,
                    dirty = excluded.dirty, creating = 0, active_run = excluded.active_run,
-                   doc = excluded.doc",
+                   doc = excluded.doc
+                 WHERE cards.card_seq IS NOT excluded.card_seq
+                    OR cards.kind IS NOT excluded.kind
+                    OR cards.status IS NOT excluded.status
+                    OR cards.parent_thread_id IS NOT excluded.parent_thread_id
+                    OR cards.bot_id IS NOT excluded.bot_id
+                    OR cards.project_id IS NOT excluded.project_id
+                    OR cards.cwd IS NOT excluded.cwd
+                    OR cards.archived IS NOT excluded.archived
+                    OR cards.updated_at IS NOT excluded.updated_at
+                    OR cards.dirty IS NOT excluded.dirty
+                    OR cards.creating IS NOT 0
+                    OR cards.active_run IS NOT excluded.active_run
+                    OR cards.doc IS NOT excluded.doc",
             )?;
             for (card, dirty, active_run, doc) in rows {
                 stmt.execute(params![
@@ -548,18 +626,27 @@ impl Index {
                     *active_run as i64,
                     doc,
                 ])?;
+                let mut protection =
+                    step_retention::ThreadProtectionState::from_card_and_fold(card, None, *active_run);
+                if doc.contains("\"pendingHandoff\"") {
+                    protection.has_pending_transfer = true;
+                }
+                step_retention::upsert_lineage_state(&tx, &protection)?;
             }
         }
         if mark_complete {
             tx.execute(
                 "INSERT INTO meta (key, value) VALUES ('complete', '1')
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                 WHERE meta.value IS NOT excluded.value",
                 [],
             )?;
         }
         rollup_rows::write(&tx, &self.staged)?;
+        step_retention::upsert_prunable_steps(&tx, &self.staged_steps)?;
         tx.commit()?;
         self.staged = RollupWrites::default();
+        self.staged_steps.clear();
         self.note_ops(rows.len().clamp(1, u32::MAX as usize) as u32);
         Ok(())
     }
@@ -569,6 +656,8 @@ impl Index {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute("DELETE FROM cards WHERE id = ?1", params![id])?;
         tx.execute("DELETE FROM thread_marks WHERE id = ?1", params![id])?;
+        event_log_lineage::delete_thread_bounds(&tx, id)?;
+        step_retention::delete_thread(&tx, id)?;
         tx.commit()?;
         self.note_ops(8);
         self.maybe_maintain();
@@ -578,7 +667,8 @@ impl Index {
     pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
         self.conn.execute(
             "INSERT INTO meta (key, value) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value
+             WHERE meta.value IS NOT excluded.value",
             params![key, value],
         )?;
         Ok(())

@@ -33,6 +33,8 @@ mod create;
 mod file_identity;
 mod gate_delete;
 mod lifecycle;
+mod lineage_cache;
+mod lineage_ops;
 #[cfg(test)]
 mod rc2_machine_tests;
 mod read;
@@ -51,11 +53,13 @@ pub use card_counts::CardStatusCounts;
 pub use cold::{ColdPolicy, ColdReport};
 pub use connector_purge::ConnectorPurgeReport;
 pub use file_identity::*;
+pub use lineage_cache::{LINEAGE_LRU_CAPACITY, ThreadLineage};
 pub use recover_thread::RecoveredThread;
 use recover_thread::Settlement;
 pub use rollups::{FirstCards, GroupCards, PassClaim, Resolved, Rollups};
 use types::injected;
 pub use types::*;
+pub use write::{DrainReport, SHUTDOWN_DRAIN_BUDGET};
 
 const THREADS_DIR: &str = "threads";
 const CARD_FILE: &str = "card.json";
@@ -155,6 +159,10 @@ struct Slot {
     /// startup small, so a slot loaded from an index row restores it from card.json (or a replay)
     /// before it folds a line or writes its cache.
     native_loaded: bool,
+    /// Thread's `applied_seq` when this boot opened (0 for threads created in this boot).
+    boot_applied_seq: u64,
+    /// Whether this boot already persisted `(thread_id, current_run_seq, boot_applied_seq)`.
+    recorded_boot_bound: bool,
     subs: Vec<SyncSender<ThreadUpdate>>,
 }
 
@@ -228,6 +236,8 @@ struct CompactionPlan {
 struct Shared {
     index: Index,
     epoch: Epoch,
+    event_log: index::event_log_lineage::EventLogLineage,
+    lineage_cache: lineage_cache::LineageLruCache,
     next_card_seq: u64,
     cards: card_counts::CardSet,
     /// cardSeq of the latest deletion in this process (0: none). A cursor before it is reset.
@@ -302,6 +312,16 @@ impl Shared {
     /// cardSeq.
     fn put(&mut self, card: &mut ThreadCard, fold: &Fold, publish: bool) {
         card.children = self.counts_for(&card.id);
+        let lineage_changed = self.cards.get(&card.id).is_some_and(|held| {
+            held.parent != card.parent
+                || held.forked_from != card.forked_from
+                || held.side_chat_of != card.side_chat_of
+                || held.launched_by != card.launched_by
+                || held.kind != card.kind
+        });
+        if lineage_changed {
+            self.lineage_cache.clear();
+        }
         if publish {
             self.publish(card);
         } else {
@@ -336,6 +356,8 @@ impl Shared {
     /// A thread left the store: drop it from its parent's counts.
     fn forget(&mut self, id: &ThreadId) {
         self.cards.remove(id);
+        self.event_log.forget_thread(id.as_str());
+        self.lineage_cache.clear();
         if let Some(parent) = self.summaries.remove(id).and_then(|s| s.parent) {
             if let Some(set) = self.kids.get_mut(&parent) {
                 set.remove(id);

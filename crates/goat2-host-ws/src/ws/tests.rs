@@ -1485,7 +1485,7 @@ fn start_owner_subscription(
         host,
         tx,
         "s".into(),
-        ThreadId::new("t"),
+        ThreadId::new("t"), None,
         None,
         TailBudget::from_subscribe(None, None, None),
         false,
@@ -2039,7 +2039,7 @@ fn a_run_finishing_during_a_resume_keeps_the_native_history() {
     let replay = super::replay(
         &racing,
         &id,
-        Some(cursor),
+        Some(cursor), None,
         None,
         super::TailBudget::default(),
     )
@@ -2072,7 +2072,7 @@ fn an_epoch_moving_during_the_replay_reads_again() {
         epochs: std::sync::Mutex::new(vec![Epoch::new("old")]),
         page: std::sync::Mutex::new(None),
     };
-    let replay = super::replay(&racing, &id, None, None, super::TailBudget::default()).unwrap();
+    let replay = super::replay(&racing, &id, None, None, None, super::TailBudget::default()).unwrap();
     assert_eq!(
         replay.epoch, real,
         "read again with the thread's current epoch"
@@ -10015,7 +10015,7 @@ fn cursor_resume_uses_card_fold_without_disk_scan_when_upto_equals_last() {
     let res_head = super::replay::replay_once(
         &counting,
         &id,
-        Some(cursor_at_head),
+        Some(cursor_at_head), None,
         None,
         super::replay::TailBudget::default(),
     )
@@ -10035,7 +10035,7 @@ fn cursor_resume_uses_card_fold_without_disk_scan_when_upto_equals_last() {
     let res_delta = super::replay::replay_once(
         &counting,
         &id,
-        Some(cursor_before_tail),
+        Some(cursor_before_tail), None,
         None,
         super::replay::TailBudget::default(),
     )
@@ -10296,7 +10296,7 @@ async fn send_child_keys_and_resumed_cards_answer_avoid_redundant_full_store_sca
         let tx = Tx::new(sender, 64 << 20).for_subscription();
         let mut client = CardsClient {
             local_management: true,
-            cursor: Some(cursor.clone()),
+            cursor: Some(cursor.clone()), event_log_id: None,
             bots: HashSet::new(),
             policy: None,
             pages: None,

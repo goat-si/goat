@@ -50481,6 +50481,10 @@
           "description": "`true`: `cursor.remotes` lists only the machines whose entry moved since this subscription's\nprevious `cards_caught_up`; the client replaces those entries (by `nodeId`) in the cursor it\nholds and keeps the rest. Sent only on a connection that turned coalescing on (`set_push`),\nwhere every flush of held cards ends with one `cards_caught_up`; never on the first one of a\nsubscription, nor on the first one after a machine left it, after any `cards_reset` (this\nhost's or a machine's) or after an answer for the client's cursor (those carry the whole\ncursor). Omitted when false.",
           "type": "boolean"
         },
+        "eventLogId": {
+          "description": "Active host boot event-log lineage ID paired with `cursor`. Absent on older hosts.",
+          "type": "string"
+        },
         "remotesTruncated": {
           "description": "Remote machines whose cards the client gets only in part (R-D; the host caps each machine's\nprojection): sorted by `nodeId`, no repeats, at most 256, absent when empty (null is invalid).",
           "items": {
@@ -50788,6 +50792,10 @@
         },
         "cursor": {
           "$ref": "#/$defs/ThreadCursor"
+        },
+        "eventLogId": {
+          "description": "Active host boot event-log lineage ID paired with `cursor`. Absent on older hosts.",
+          "type": "string"
         },
         "fold": {
           "$ref": "#/$defs/Fold",

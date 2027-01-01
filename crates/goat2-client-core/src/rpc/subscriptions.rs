@@ -148,6 +148,14 @@ impl SubscriptionRegistry {
         Some(sub.clone())
     }
 
+    /// Clear the active cursor for `subscription_id` on a host-initiated reset (`thread_reset` /
+    /// local `cards_reset`) so reconnect never re-sends a rejected cursor.
+    pub fn clear_cursor(&mut self, subscription_id: &str) {
+        if let Some(sub) = self.entries.get_mut(subscription_id) {
+            sub.topic.cursor = None;
+        }
+    }
+
     /// Check whether `subscription_id` is currently active on the exact `(environment_id, socket_id, attachment_epoch)`.
     pub fn is_active_on(
         &self,

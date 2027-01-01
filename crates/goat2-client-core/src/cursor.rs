@@ -282,6 +282,47 @@ pub struct ThreadCursor {
     pub seq: u64,
 }
 
+/// Persisted `(sequence, eventLogId)` resume cursor for backup-restore-safe WS and HTTP snapshot
+/// resumption.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventLogCursor {
+    pub sequence: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_log_id: Option<String>,
+}
+
+impl EventLogCursor {
+    pub fn new(sequence: u64, event_log_id: Option<String>) -> Self {
+        let event_log_id = event_log_id
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty());
+        Self {
+            sequence,
+            event_log_id,
+        }
+    }
+
+    /// Encode query parameters (`resumeFrom` and optional `eventLogId`) for HTTP snapshot resume.
+    pub fn to_http_query_params(&self) -> Vec<(&'static str, String)> {
+        let mut params = vec![("resumeFrom", self.sequence.to_string())];
+        if let Some(id) = self.event_log_id.as_deref() {
+            params.push(("eventLogId", id.to_owned()));
+        }
+        params
+    }
+
+    /// Attach `eventLogId` to a WS subscribe JSON frame object when present.
+    pub fn apply_to_subscribe_object(&self, obj: &mut serde_json::Map<String, serde_json::Value>) {
+        if let Some(id) = self.event_log_id.as_deref() {
+            obj.insert(
+                "eventLogId".to_owned(),
+                serde_json::Value::String(id.to_owned()),
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

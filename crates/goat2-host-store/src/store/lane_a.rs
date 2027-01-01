@@ -57,6 +57,54 @@ impl ThreadStore for LaneAStore {
         self.store.index_epoch()
     }
 
+    fn event_log_id(&self) -> Option<String> {
+        Some(self.store.event_log_id())
+    }
+
+    fn holds_cursor(&self, sequence: u64, event_log_id: Option<&str>) -> bool {
+        self.store.holds_cursor(sequence, event_log_id)
+    }
+
+    fn holds_thread_cursor(
+        &self,
+        id: &ThreadId,
+        sequence: u64,
+        event_log_id: Option<&str>,
+    ) -> bool {
+        self.store.holds_thread_cursor(id, sequence, event_log_id)
+    }
+
+    fn cards_after_with_event_log(
+        &self,
+        after: Option<&CardCursor>,
+        event_log_id: Option<&str>,
+    ) -> CardsAfter {
+        let read = self.store.cards_after_with_event_log(after, event_log_id);
+        CardsAfter {
+            reset: read.reset,
+            cards: read.cards,
+            cursor: read.cursor,
+        }
+    }
+
+    fn thread_lineage(&self, id: &ThreadId) -> Option<ThreadLineage> {
+        self.store.thread_lineage(id)
+    }
+
+    fn prune_old_steps(
+        &self,
+        policy: &StepRetentionPolicy,
+        now_ms: i64,
+        max_batches: u32,
+        stop: &dyn Fn() -> bool,
+    ) -> StoreResult<StepRetentionReport> {
+        self.store.prune_old_steps(policy, now_ms, max_batches, stop)
+    }
+
+    fn drain_write_pipeline(&self, budget: std::time::Duration) -> DrainReport {
+        self.store.drain_writes(budget)
+    }
+
     fn create(&self, id: &ThreadId, created: ThreadCreated) -> StoreResult<Appended> {
         let lock = self.write_lock(id);
         let _write = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -396,6 +444,16 @@ impl ThreadStore for LaneAStore {
     }
 
     fn stop_background_work(&self) -> bool {
+        // Reserve a 3 s write-pipeline drain inside host shutdown so completed answers flush
+        // cleanly to card.json and cards.sqlite before compaction stops and the host exits.
+        let drain = self.store.drain_writes(SHUTDOWN_DRAIN_BUDGET);
+        if !drain.completed_in_budget {
+            tracing::warn!(
+                remaining_stale = drain.remaining_stale,
+                flushed = drain.flushed_slots,
+                "shutdown write-pipeline drain reached its 3 s budget with stale slots remaining"
+            );
+        }
         // A running compaction finishes (its swap must not be cut short); queued ones are
         // dropped and planned again at the thread's next checkpoint after a restart.
         let stopped = self
@@ -404,7 +462,7 @@ impl ThreadStore for LaneAStore {
         if !stopped {
             tracing::warn!("a thread compaction was still running when the host stopped");
         }
-        stopped
+        stopped && drain.completed_in_budget
     }
 
     fn flush(&self) -> StoreResult<()> {

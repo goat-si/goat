@@ -24,6 +24,34 @@ use sha2::{Digest, Sha256};
 /// `private, max-age=31536000, immutable`: one value for every immutable answer of the host.
 pub use goat2_host_assets::assets::IMMUTABLE_CACHE_CONTROL;
 
+/// Optional HTTP header carrying a client's persisted `eventLogId` on conditional snapshot reads.
+pub const EVENT_LOG_ID_HEADER: &str = "x-goat-event-log-id";
+
+/// Response extension carrying the host's active `eventLogId`.
+///
+/// [`snapshot`] computes the weak `ETag` and evaluates `If-None-Match` strictly BEFORE injecting
+/// `eventLogId` into a JSON object body, so ordinary host restarts (which rotate `eventLogId`
+/// without changing snapshot content) preserve `304 Not Modified`.
+#[derive(Debug, Clone)]
+pub struct SnapshotEventLogId(pub String);
+
+/// Callback validating whether a client's presented `eventLogId` is held by the host's lineage.
+pub type LineageCheckFn = std::sync::Arc<dyn Fn(Option<&str>) -> bool + Send + Sync>;
+
+/// Optional response extension validating whether the client's presented `eventLogId` is still
+/// held by the host's event-log lineage (returns `false` after a backup rollback, bypassing `304`
+/// so the client receives a fresh `200 OK` snapshot).
+#[derive(Clone)]
+pub struct SnapshotLineageGuard(pub LineageCheckFn);
+
+/// Attach `event_log_id` to an HTTP snapshot response so [`snapshot`] injects it after ETag
+/// calculation.
+pub fn attach_event_log_id(response: &mut Response, event_log_id: String) {
+    response
+        .extensions_mut()
+        .insert(SnapshotEventLogId(event_log_id));
+}
+
 /// Bodies smaller than this are sent as they are: the frame overhead outweighs the saving.
 pub const MIN_COMPRESS_BYTES: usize = 512;
 /// Bodies from this size on are hashed and compressed on Tokio's blocking pool, so a large
@@ -60,6 +88,7 @@ pub async fn snapshot(request: Request, next: Next) -> Response {
         .iter()
         .cloned()
         .collect();
+    let client_event_log_id = extract_client_event_log_id(&request);
     let response = next.run(request).await;
     if passes_through(&response)
         || response
@@ -74,7 +103,14 @@ pub async fn snapshot(request: Request, next: Next) -> Response {
     let Ok(bytes) = to_bytes(body, usize::MAX).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    finish_snapshot(parts, bytes, &validators, wants_zstd).await
+    finish_snapshot(
+        parts,
+        bytes,
+        &validators,
+        client_event_log_id.as_deref(),
+        wants_zstd,
+    )
+    .await
 }
 
 /// The `ETag`, the `304` answer and the zstd encoding of a buffered `200` body; from
@@ -83,8 +119,17 @@ async fn finish_snapshot(
     mut parts: axum::http::response::Parts,
     bytes: axum::body::Bytes,
     validators: &[HeaderValue],
+    client_event_log_id: Option<&str>,
     wants_zstd: bool,
 ) -> Response {
+    let event_log_id = parts
+        .extensions
+        .remove::<SnapshotEventLogId>()
+        .map(|ext| ext.0);
+    let lineage_valid = parts
+        .extensions
+        .remove::<SnapshotLineageGuard>()
+        .is_none_or(|guard| (guard.0)(client_event_log_id));
     if !parts.headers.contains_key(header::ETAG) {
         let body = bytes.clone();
         if let Some(digest) = off_worker(bytes.len(), move || Sha256::digest(&body)).await
@@ -94,21 +139,31 @@ async fn finish_snapshot(
         }
     }
     add_vary(&mut parts.headers);
-    if parts
-        .headers
-        .get(header::ETAG)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|etag| {
-            validators
-                .iter()
-                .filter_map(|v| v.to_str().ok())
-                .any(|value| matches_etag(value, etag))
-        })
+    if lineage_valid
+        && parts
+            .headers
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|etag| {
+                validators
+                    .iter()
+                    .filter_map(|v| v.to_str().ok())
+                    .any(|value| matches_etag(value, etag))
+            })
     {
         parts.status = StatusCode::NOT_MODIFIED;
         parts.headers.remove(header::CONTENT_LENGTH);
         return Response::from_parts(parts, Body::empty());
     }
+    let bytes = match event_log_id.as_deref() {
+        Some(id) if is_json_content_type(&parts.headers) => {
+            inject_event_log_id_into_json_bytes(bytes, id)
+        }
+        _ => bytes,
+    };
+    parts
+        .headers
+        .insert(header::CONTENT_LENGTH, HeaderValue::from(bytes.len()));
     let compressible = parts
         .headers
         .get(header::CONTENT_TYPE)
@@ -264,6 +319,73 @@ fn matches_etag(value: &str, etag: &str) -> bool {
     }
     let candidate = value[start..].trim();
     candidate == "*" || weak(candidate) == tag
+}
+
+fn extract_client_event_log_id(request: &Request) -> Option<String> {
+    if let Some(header_val) = request
+        .headers()
+        .get(EVENT_LOG_ID_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(header_val.to_owned());
+    }
+    let query = request.uri().query()?;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=')
+            && k == "eventLogId"
+            && !v.trim().is_empty()
+        {
+            return Some(v.trim().to_owned());
+        }
+    }
+    None
+}
+
+fn is_json_content_type(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            let mime = v
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            mime == "application/json" || mime.ends_with("+json")
+        })
+}
+
+/// Inject `"eventLogId":"<id>"` into a top-level JSON object outside ETag calculation without
+/// re-parsing large snapshot payloads. Leaves non-object JSON or payloads already carrying the
+/// field unchanged.
+fn inject_event_log_id_into_json_bytes(
+    bytes: axum::body::Bytes,
+    event_log_id: &str,
+) -> axum::body::Bytes {
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return bytes;
+    };
+    let trimmed = text.trim();
+    if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
+        return bytes;
+    }
+    let Ok(encoded_id) = serde_json::to_string(event_log_id) else {
+        return bytes;
+    };
+    let inner = trimmed[1..trimmed.len() - 1].trim();
+    let mut out = String::with_capacity(trimmed.len() + encoded_id.len() + 18);
+    out.push('{');
+    if !inner.is_empty() {
+        out.push_str(inner);
+        out.push(',');
+    }
+    out.push_str("\"eventLogId\":");
+    out.push_str(&encoded_id);
+    out.push('}');
+    axum::body::Bytes::from(out)
 }
 
 fn add_vary(headers: &mut HeaderMap) {
@@ -560,7 +682,7 @@ mod tests {
                 seen.store(!answered.load(Ordering::SeqCst), Ordering::SeqCst);
             })
         };
-        let response = finish_snapshot(parts, body.clone().into(), &[], true).await;
+        let response = finish_snapshot(parts, body.clone().into(), &[], None, true).await;
         answered.store(true, Ordering::SeqCst);
         observer.await.unwrap();
         assert!(
@@ -579,7 +701,98 @@ mod tests {
             HeaderValue::from_static("application/json"),
         );
         let small = "s".repeat(4096);
-        let response = finish_snapshot(parts, small.into(), &[], true).await;
+        let response = finish_snapshot(parts, small.into(), &[], None, true).await;
         assert_eq!(response.headers()[header::CONTENT_ENCODING], "zstd");
+    }
+
+    #[tokio::test]
+    async fn http_snapshot_event_log_id_preserves_304_on_ordinary_restart_and_bypasses_on_rollback()
+    {
+        use std::sync::{Arc, Mutex};
+
+        let active_boot = Arc::new(Mutex::new("boot111111111111".to_owned()));
+        let valid_client_ids = Arc::new(Mutex::new(vec!["boot111111111111".to_owned()]));
+        let boot_for_route = active_boot.clone();
+        let valid_for_route = valid_client_ids.clone();
+
+        let app = Router::new()
+            .route(
+                "/snapshot",
+                get(move || {
+                    let boot = boot_for_route.lock().unwrap().clone();
+                    let valid = valid_for_route.clone();
+                    async move {
+                        let mut resp = Response::builder()
+                            .header(header::CONTENT_TYPE, "application/json")
+                            .body(Body::from(r#"{"cards":[{"id":"t-1"}],"snapshotSequence":7}"#))
+                            .unwrap();
+                        attach_event_log_id(&mut resp, boot);
+                        resp.extensions_mut().insert(SnapshotLineageGuard(Arc::new(
+                            move |client_id| match client_id {
+                                None => true,
+                                Some(id) => valid.lock().unwrap().iter().any(|k| k == id),
+                            },
+                        )));
+                        resp
+                    }
+                }),
+            )
+            .layer(axum::middleware::from_fn(snapshot));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = reqwest::Client::new();
+
+        // Boot 1: 200 OK injects eventLogId outside the ETag hash.
+        let res1 = client.get(format!("{url}/snapshot")).send().await.unwrap();
+        assert_eq!(res1.status(), StatusCode::OK);
+        let etag1 = res1
+            .headers()
+            .get("etag")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let body1: serde_json::Value = res1.json().await.unwrap();
+        assert_eq!(body1["eventLogId"], "boot111111111111");
+        assert_eq!(body1["snapshotSequence"], 7);
+
+        // Ordinary host restart rotates active eventLogId to boot2, while boot1 stays in lineage.
+        *active_boot.lock().unwrap() = "boot222222222222".to_owned();
+        valid_client_ids
+            .lock()
+            .unwrap()
+            .push("boot222222222222".to_owned());
+
+        let res_restart = client
+            .get(format!("{url}/snapshot"))
+            .header("if-none-match", &etag1)
+            .header(EVENT_LOG_ID_HEADER, "boot111111111111")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            res_restart.status(),
+            StatusCode::NOT_MODIFIED,
+            "ordinary restart rotating eventLogId must preserve 304 Not Modified"
+        );
+        assert_eq!(res_restart.headers().get("etag").unwrap(), &etag1);
+
+        // Backup rollback: client holds a rolled-back ghost boot ID not present in valid_client_ids.
+        let res_rollback = client
+            .get(format!("{url}/snapshot?eventLogId=ghost99999999999"))
+            .header("if-none-match", &etag1)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            res_rollback.status(),
+            StatusCode::OK,
+            "backup rollback invalidating eventLogId must bypass 304 and force full snapshot"
+        );
+        let body_rollback: serde_json::Value = res_rollback.json().await.unwrap();
+        assert_eq!(body_rollback["eventLogId"], "boot222222222222");
+
+        task.abort();
     }
 }

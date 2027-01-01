@@ -82,18 +82,34 @@ pub(crate) fn build_subscribe_value(
     match topic {
         "subscribe_cards" | "subscribe_thread" => {
             if !obj.contains_key("after") {
-                let after_val = match cursor {
-                    Some(raw) => parse_structured_cursor_object(raw)?,
-                    None => Value::Null,
-                };
-                obj.insert("after".into(), after_val);
+                match cursor {
+                    Some(raw) => {
+                        let mut after_map = parse_structured_cursor_map(raw)?;
+                        if let Some(Value::String(event_log_id)) = after_map.remove("eventLogId") {
+                            let trimmed = event_log_id.trim();
+                            if !trimmed.is_empty() && !obj.contains_key("eventLogId") {
+                                obj.insert(
+                                    "eventLogId".into(),
+                                    Value::String(trimmed.to_owned()),
+                                );
+                            }
+                        }
+                        obj.insert("after".into(), Value::Object(after_map));
+                    }
+                    None => {
+                        obj.insert("after".into(), Value::Null);
+                    }
+                }
             }
         }
         "subscribe_terminal" => {
             if !obj.contains_key("after")
                 && let Some(raw) = cursor
             {
-                obj.insert("after".into(), parse_structured_cursor_object(raw)?);
+                obj.insert(
+                    "after".into(),
+                    Value::Object(parse_structured_cursor_map(raw)?),
+                );
             }
         }
         _ => {
@@ -106,18 +122,18 @@ pub(crate) fn build_subscribe_value(
     Ok(Value::Object(obj))
 }
 
-fn parse_structured_cursor_object(raw: &str) -> Result<Value, RpcError> {
+fn parse_structured_cursor_map(raw: &str) -> Result<Map<String, Value>, RpcError> {
     let parsed: Value = serde_json::from_str(raw).map_err(|_| RpcError::InvalidRequest {
         field: "cursor".into(),
         reason: "HostWs `after` cursor must be a valid JSON object".into(),
     })?;
-    if !parsed.is_object() {
-        return Err(RpcError::InvalidRequest {
+    match parsed {
+        Value::Object(map) => Ok(map),
+        _ => Err(RpcError::InvalidRequest {
             field: "cursor".into(),
             reason: "HostWs `after` cursor must be a JSON object".into(),
-        });
+        }),
     }
-    Ok(parsed)
 }
 
 /// Build a native GOAT 2 `ClientFrame::Unsubscribe` object.
@@ -188,7 +204,11 @@ pub(crate) fn decode_frame(
                 validate_identifier("subId", sub_id).map_err(|_| RpcError::MalformedFrame {
                     reason: "invalid HostWs `subId`".into(),
                 })?;
-                let cursor = extract_host_ws_cursor(obj.get("cursor"))?;
+                let cursor = extract_host_ws_cursor_with_event_log(
+                    frame_type,
+                    obj.get("cursor"),
+                    obj.get("eventLogId").and_then(Value::as_str),
+                )?;
                 return Ok(DecodedIngressFrame::StreamEvent {
                     subscription_id: sub_id.to_owned(),
                     frame_type: frame_type.to_owned(),
@@ -403,6 +423,30 @@ fn map_host_error_code(code: &str) -> i64 {
     }
 }
 
+fn extract_host_ws_cursor_with_event_log(
+    frame_type: &str,
+    value: Option<&Value>,
+    event_log_id: Option<&str>,
+) -> Result<Option<String>, RpcError> {
+    if matches!(frame_type, "cards_caught_up" | "thread_caught_up")
+        && let Some(Value::Object(map)) = value
+        && let Some(id) = event_log_id.map(str::trim).filter(|s| !s.is_empty())
+    {
+        let mut combined = map.clone();
+        combined.insert("eventLogId".to_owned(), Value::String(id.to_owned()));
+        let encoded = serde_json::to_string(&Value::Object(combined)).map_err(|_| {
+            RpcError::MalformedFrame {
+                reason: "failed to encode structured stream `cursor`".into(),
+            }
+        })?;
+        validate_cursor(Some(encoded.as_str())).map_err(|_| RpcError::MalformedFrame {
+            reason: "structured stream `cursor` exceeds bounds".into(),
+        })?;
+        return Ok(Some(encoded));
+    }
+    extract_host_ws_cursor(value)
+}
+
 fn extract_host_ws_cursor(value: Option<&Value>) -> Result<Option<String>, RpcError> {
     match value {
         None | Some(Value::Null) => Ok(None),
@@ -424,5 +468,51 @@ fn extract_host_ws_cursor(value: Option<&Value>) -> Result<Option<String>, RpcEr
         Some(_) => Err(RpcError::MalformedFrame {
             reason: "HostWs stream `cursor` must be an object, string, or null".into(),
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Value;
+    use crate::rpc::{RpcMultiplexer, StreamTopic};
+
+    #[test]
+    fn event_log_id_persists_with_cursor_across_reconnect_and_clears_on_reset() {
+        let mut mux = RpcMultiplexer::with_defaults();
+        let a1 = mux.attach_socket("env-1", "s1").unwrap();
+        let c_id = mux
+            .subscribe("sc-c", "s1", a1.attachment_epoch, StreamTopic { environment_id: "env-1".into(), topic: "subscribe_cards".into(), cursor: None }, None)
+            .unwrap().subscription_id.unwrap();
+        let t_id = mux
+            .subscribe("sc-t", "s1", a1.attachment_epoch, StreamTopic { environment_id: "env-1".into(), topic: "subscribe_thread".into(), cursor: None }, Some(r#"{"threadId":"t-1"}"#))
+            .unwrap().subscription_id.unwrap();
+
+        mux.handle_ingress_frame("env-1", "s1", a1.attachment_epoch, &format!(r#"{{"type":"cards_caught_up","subId":"{c_id}","cursor":{{"epoch":"ep-1","cardSeq":12}},"eventLogId":"0123456789abcdef"}}"#)).unwrap();
+        mux.handle_ingress_frame("env-1", "s1", a1.attachment_epoch, &format!(r#"{{"type":"thread_caught_up","subId":"{t_id}","threadId":"t-1","cursor":{{"epoch":"ep-t","seq":5}},"eventLogId":"0123456789abcdef"}}"#)).unwrap();
+
+        mux.on_socket_closed("env-1", "s1", a1.attachment_epoch, None).unwrap();
+        let a2 = mux.attach_socket("env-1", "s2").unwrap();
+        let replayed = mux.replay_subscriptions_for_environment("env-1", "s2", a2.attachment_epoch).unwrap();
+        assert_eq!(replayed.len(), 2);
+        let (mut c2, mut t2) = (String::new(), String::new());
+        for frame in &replayed {
+            let v: Value = serde_json::from_str(&frame.payload_json).unwrap();
+            assert_eq!(v["eventLogId"], "0123456789abcdef");
+            if v["type"] == "subscribe_cards" { assert_eq!(v["after"]["cardSeq"], 12); c2 = frame.subscription_id.clone().unwrap(); }
+            if v["type"] == "subscribe_thread" { assert_eq!(v["after"]["seq"], 5); t2 = frame.subscription_id.clone().unwrap(); }
+        }
+        assert!(!c2.is_empty() && !t2.is_empty());
+
+        mux.handle_ingress_frame("env-1", "s2", a2.attachment_epoch, &format!(r#"{{"type":"thread_reset","subId":"{t2}","threadId":"t-1","reason":"epoch_changed"}}"#)).unwrap();
+        mux.handle_ingress_frame("env-1", "s2", a2.attachment_epoch, &format!(r#"{{"type":"cards_reset","subId":"{c2}","reason":"epoch_changed"}}"#)).unwrap();
+        mux.on_socket_closed("env-1", "s2", a2.attachment_epoch, None).unwrap();
+        let a3 = mux.attach_socket("env-1", "s3").unwrap();
+        let after_reset = mux.replay_subscriptions_for_environment("env-1", "s3", a3.attachment_epoch).unwrap();
+        assert_eq!(after_reset.len(), 2);
+        for frame in &after_reset {
+            let v: Value = serde_json::from_str(&frame.payload_json).unwrap();
+            assert!(v["after"].is_null());
+            assert!(v.get("eventLogId").is_none());
+        }
     }
 }

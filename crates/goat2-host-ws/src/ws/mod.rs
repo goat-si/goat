@@ -604,7 +604,13 @@ async fn get_diagnostics(
         probe_wsl: query.rescan_strays.unwrap_or(false),
     };
     match app.host.diagnostics_snapshot(opts).await {
-        Some(snapshot) => axum::Json(snapshot).into_response(),
+        Some(snapshot) => {
+            let mut resp = axum::Json(snapshot).into_response();
+            if let Some(event_log_id) = app.host.store().event_log_id() {
+                crate::http_wire::attach_event_log_id(&mut resp, event_log_id);
+            }
+            resp
+        }
         None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }

@@ -218,9 +218,40 @@ impl Store {
         };
         slot.card = card;
         slot.fold = fold_state;
+        let staged_steps: Vec<_> = lines
+            .iter()
+            .filter_map(|line| match &line.event {
+                LogEvent::ItemCompleted(completed) => {
+                    index::step_retention::classify_completed_step(
+                        slot.id.as_str(),
+                        line.seq,
+                        &line.at,
+                        completed,
+                    )
+                }
+                _ => None,
+            })
+            .collect();
         {
             let slot = &mut *slot;
             let mut shared = lock(&self.shared);
+            if !slot.recorded_boot_bound && slot.boot_applied_seq > 0 {
+                let run_seq = shared.event_log.current_run_seq();
+                if self.read_only.is_none() {
+                    let _ = shared.index.persist_thread_mutation_bound(
+                        slot.id.as_str(),
+                        run_seq,
+                        slot.boot_applied_seq,
+                    );
+                }
+                shared
+                    .event_log
+                    .note_thread_mutation_bound(slot.id.as_str(), slot.boot_applied_seq);
+                slot.recorded_boot_bound = true;
+            }
+            if !staged_steps.is_empty() {
+                shared.index.stage_steps(staged_steps);
+            }
             // One lock hold: a group read sees the news and the card together or neither.
             shared.cards.rollups.note_lines(slot.id.as_str(), &lines);
             shared.put(&mut slot.card, &slot.fold, card_changed);
@@ -364,21 +395,71 @@ impl Store {
         }
     }
 
-    /// Idle freelist reclaim when this flush had nothing to write. At most 64 batches or 20 ms,
-    /// then the host flusher is asked to come back while pages remain above the budget.
+    /// Idle freelist reclaim when this flush had nothing to write: runs duty-cycled incremental
+    /// vacuum (resting 3x each measured batch duration to cap writer-lock occupancy at 25%) within
+    /// a bounded 20 ms tick budget, asking the flusher to come back while excess pages remain.
     fn idle_index_reclaim(&self) {
-        let started = std::time::Instant::now();
-        let budget = std::time::Duration::from_millis(20);
-        for _ in 0..64 {
-            let step = lock(&self.shared).index.idle_reclaim();
-            if step == crate::sqlite_space::IdleStep::Done {
-                return;
+        let cfg = crate::sqlite_space::DutyCycledVacuumConfig {
+            batch_pages: crate::sqlite_space::RECLAIM_BATCH_SIZE,
+            max_batches: 64,
+            max_duration: std::time::Duration::from_millis(20),
+            rest_multiplier: crate::sqlite_space::DUTY_VACUUM_REST_MULTIPLIER,
+            max_rest: std::time::Duration::from_millis(10),
+        };
+        let report = lock(&self.shared)
+            .index
+            .idle_reclaim_duty_cycled(cfg, &|| false);
+        if !report.completed && report.batches_run > 0 {
+            self.want_flush();
+        }
+    }
+
+    /// Drain pending writes (stale cards, rollups, staged step rows, and WAL checkpoint) within
+    /// `budget` (default [`SHUTDOWN_DRAIN_BUDGET`] = 3 s) during host shutdown so completed
+    /// answers flush cleanly before process exit.
+    pub fn drain_writes(&self, budget: std::time::Duration) -> DrainReport {
+        let deadline = std::time::Instant::now() + budget;
+        let mut flushed_slots = 0usize;
+        let mut remaining_stale;
+        loop {
+            let slots: Vec<_> = self
+                .slots
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .values()
+                .cloned()
+                .collect();
+            let mut stale_this_pass = 0usize;
+            for slot in slots {
+                let mut slot = lock(&slot);
+                if matches!(slot.health, Health::Ready) && slot.stale {
+                    if self.persist(&mut slot).is_ok() {
+                        flushed_slots += 1;
+                    } else {
+                        stale_this_pass += 1;
+                    }
+                }
             }
-            if started.elapsed() >= budget {
+            self.persist_rollups();
+            remaining_stale = stale_this_pass;
+            if remaining_stale == 0 || std::time::Instant::now() >= deadline {
                 break;
             }
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        self.want_flush();
+        let wal_checkpointed = if self.read_only.is_none() {
+            let shared = lock(&self.shared);
+            let _ = shared.index.maintain();
+            shared.index.truncate_wal_if_idle()
+        } else {
+            false
+        };
+        DrainReport {
+            flushed_slots,
+            remaining_stale,
+            wal_checkpointed,
+            completed_in_budget: remaining_stale == 0,
+        }
     }
 
     /// Flush and release the store.
@@ -397,4 +478,16 @@ impl Store {
         }
         flushed
     }
+}
+
+/// Default write-pipeline drain budget reserved during host shutdown (3 seconds).
+pub const SHUTDOWN_DRAIN_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Summary of a [`Store::drain_writes`] pass during shutdown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DrainReport {
+    pub flushed_slots: usize,
+    pub remaining_stale: usize,
+    pub wal_checkpointed: bool,
+    pub completed_in_budget: bool,
 }
