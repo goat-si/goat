@@ -170,6 +170,18 @@ fun JSONObject.optionalInt(name: String): Int? = when (val value = opt(name)) {
 
 fun JSONObject.requiredInt(name: String): Int = optionalInt(name) ?: invalid("$name is missing.")
 
+fun JSONObject.optionalDouble(name: String): Double? = when (val value = opt(name)) {
+    null, JSONObject.NULL -> null
+    is Number -> {
+        val number = value.toDouble()
+        if (!number.isFinite()) invalid("$name is out of range.")
+        number
+    }
+    else -> invalid("$name is not a number.")
+}
+
+fun JSONObject.requiredDouble(name: String): Double = optionalDouble(name) ?: invalid("$name is missing.")
+
 fun JSONObject.flag(name: String): Boolean = when (val value = opt(name)) {
     null, JSONObject.NULL -> false
     is Boolean -> value

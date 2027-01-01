@@ -268,6 +268,7 @@ pub(super) fn policy_code(code: &str) -> &str {
         | "scroll_max_swipes_reached"
         | "scroll_at_edge"
         | "scroll_keyboard_occludes_surface"
+        | "keyboard_occludes_target"
         | "device_locked"
         | "secure_screen_active"
         | "device_lock_state_unknown"
@@ -457,6 +458,16 @@ pub(super) fn map_receipt(
                 ));
             }
             Err(super::refusals::surface_refusal(raw, &receipt.detail))
+        }
+        (CommandVerdict::Refused, ActionEffect::Done)
+            if receipt.error_code.as_deref()
+                == Some(goat2_phone::KEYBOARD_OCCLUDES_TARGET_CODE) =>
+        {
+            Err(super::refusals::surface_refusal(
+                goat2_phone::KEYBOARD_OCCLUDES_TARGET_CODE,
+                &receipt.detail,
+            )
+            .with_effect(Effect::Started))
         }
         (CommandVerdict::Refused, ActionEffect::Done) => {
             Err(unknown_phone_error("refused_after_done"))
