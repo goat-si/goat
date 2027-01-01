@@ -17,6 +17,7 @@
 use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use goat2_contracts::{
     DecisionEscalation, DecisionRoute, InputId, RequestKind, RequestOpened, RuntimeMode, ThreadId,
@@ -27,6 +28,9 @@ use crate::core::Host;
 use crate::core::actor::{InputAck, Msg, NewInput};
 
 const FILE: &str = "decision-routes.json";
+/// For this long the question counts as the parent's while its thread has not said whether it takes the wake. It can wait
+/// for a Hub, and a thread that never answers must not keep the question from the person.
+const ASKING: Duration = Duration::from_secs(60);
 
 /// One routed item (v1 `RouteRow`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,9 +40,9 @@ pub struct Route {
     /// The wake input on the parent; None until it was accepted.
     pub wake: Option<InputId>,
     pub escalation: Option<DecisionEscalation>,
-    /// The parent's thread has not said yet whether it takes the wake.
+    /// Since when the parent is asked, until its thread says whether it takes the wake.
     #[serde(skip)]
-    pub asking: bool,
+    pub asking: Option<Instant>,
 }
 
 /// Route table, keyed by inbox item id.
@@ -95,14 +99,15 @@ fn save_and_tell(host: &Host) {
     changed(host);
 }
 
-/// The parent's thread has the wake, or does not take it.
+/// The parent's thread has the wake, or does not take it. Its turn with the wake can be over by now.
 fn asked(host: &Host, id: &str, wake: Option<InputId>) {
     with(host, |routes| {
         if let Some(r) = routes.get_mut(id) {
-            (r.asking, r.wake) = (false, wake);
+            (r.asking, r.wake) = (None, wake);
         }
     });
     save_and_tell(host);
+    ring_if_person(host, id);
 }
 
 /// v1 runtimeModeRank. A mode this host does not know has no rank (None).
@@ -205,7 +210,7 @@ async fn opened_inner(host: Host, child: ThreadId, request: RequestOpened) {
                 parent: parent.clone(),
                 wake: None,
                 escalation: None,
-                asking: true,
+                asking: Some(Instant::now()),
             },
         );
         true
@@ -301,6 +306,7 @@ pub fn routed_to(
     if r.escalation.is_some() || approval {
         return (DecisionRoute::Person, r.escalation);
     }
+    let is_asked = r.asking.is_some_and(|since| since.elapsed() < ASKING);
     let has_wake = r.wake.as_ref().is_some_and(|wake| {
         host.store().fold(&r.parent).is_some_and(|f| {
             f.queued_inputs.iter().any(|q| &q.input_id == wake)
@@ -321,7 +327,7 @@ pub fn routed_to(
         _ => false,
     };
     (
-        if (r.asking || has_wake) && parent_ok {
+        if (is_asked || has_wake) && parent_ok {
             DecisionRoute::Parent
         } else {
             DecisionRoute::Person
@@ -404,7 +410,7 @@ pub fn reconcile(host: &Host) {
                                     parent,
                                     wake,
                                     escalation,
-                                    asking: false,
+                                    asking: None,
                                 },
                             );
                             true
