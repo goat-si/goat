@@ -168,17 +168,16 @@
   };
   const headings = 'h1, h2, h3, h4, h5, h6, dt, [role="heading"], tr:has(> th):not(:has(> td))';
   const controls = 'a[href], button';
-  // Whether something stands in the place of rows below the last one in view. Placeholders have no common form: each can have a
-  // wrapper, one can stand for many rows, some have words, and they can come before the rows in the document or inside the wrapper of
-  // one. So all that is no row counts, by where it shows, except a heading right above rows and what most other rows have as well. What
-  // is the same in all of them says nothing, such as "Loading", unless a person can use it.
-  const standsIn = (rows, view) => {
-    const { edge, low, usual, inner } = view;
-    if ((rows.length === 0 && !inner) || low >= edge - 1) return false;
+  const media = 'img, svg, video, canvas, iframe, input, button, a[href]';
+  const whatOf = (el) => el.textContent.trim() || Array.from(el.matches('img') ? [el] : el.querySelectorAll('img'), (img) => img.currentSrc).join(' ');
+  const isEmpty = (el) => whatOf(el) === '' && !el.matches(media) && el.querySelector(media) === null;
+  // What is in the list beside its rows, and whether most other rows have the same.
+  const besides = (rows, view) => {
     const [list, loose] = holderOf(rows, view);
-    const others = othersIn(list, rows);
+    // One row does not tell how many wrappers it has, so all that is empty on the page counts.
+    const alone = rows.length === 1 && !view.inner;
+    const others = othersIn(alone ? document.body : list, rows).filter(({ el }) => !alone || list.contains(el) || isEmpty(el));
     const wrapped = ownersIn(list, rows, others);
-    const whatOf = (el) => el.textContent.trim() || Array.from(el.matches('img') ? [el] : el.querySelectorAll('img'), (img) => img.currentSrc).join(' ');
     const kinds = new Map();
     for (const { el, kind, owner } of others) {
       if (!owner) continue;
@@ -186,22 +185,42 @@
       kinds.get(kind).owners.add(owner);
       kinds.get(kind).whats.add(whatOf(el));
     }
+    const most = ({ kind, owner }) => owner && (kinds.get(kind).owners.size - 1) * (wrapped ? 2 : 1.25) >= rows.length - 1;
+    return { others, loose, wrapped, kinds, most, half: Math.max(view.usual, 20) / 2 };
+  };
+  // The empty places between the rows and above the first one. Rows can load in any order.
+  const gapsIn = (rows, start, { others, loose, wrapped, most, half }) => {
+    if (loose && rows.length > 1) return [];
+    const boxes = rows.map(boxOf);
+    return others.filter((other) => {
+      const { el, box } = other;
+      if (box.bottom <= start + 1 || box.height <= half || box.width <= half || (wrapped && other.owner) || most(other)) return false;
+      if (!isEmpty(el) || getComputedStyle(el).visibility === 'hidden') return false;
+      if (!boxes.some((row) => row.top >= box.bottom - 2)) return false;
+      return !boxes.some((row) => row.top < box.bottom - 2 && row.bottom > box.top + 2 && row.left < box.right - 2 && row.right > box.left + 2);
+    }).map(({ box }) => box);
+  };
+  // Whether something stands in the place of rows below the last one in view. Placeholders have no common form: each can have a
+  // wrapper, one can stand for many rows, some have words, and they can come before the rows in the document or inside the wrapper of
+  // one. So all that is no row counts, by where it shows, except a heading right above rows and what most other rows have as well. What
+  // is the same in all of them says nothing, such as "Loading", unless a person can use it.
+  const standsIn = (rows, { edge, low, usual }, { others, loose, kinds, most, half }) => {
+    if (low >= edge - 1) return false;
     const used = new Set();
-    const belongs = ({ el, kind, owner }) => {
-      const same = owner && kinds.get(kind);
-      if (!same || whatOf(el) === '' || (same.owners.size - 1) * (wrapped ? 2 : 1.25) < rows.length - 1 || rows.length < 2) return false;
-      if (same.whats.size < 2 && !el.matches(controls) && !el.querySelector(controls)) return false;
+    const belongs = (other) => {
+      const { el, kind, owner } = other;
+      if (whatOf(el) === '' || rows.length < 2 || !most(other)) return false;
+      if (kinds.get(kind).whats.size < 2 && !el.matches(controls) && !el.querySelector(controls)) return false;
       // One of a kind for each row: a loader can look like the line above it.
       const key = rows.indexOf(owner) + ' ' + kind;
       return !used.has(key) && used.add(key);
     };
-    const half = Math.max(usual, 20) / 2;
     const isHeading = ({ el, box }) => el.matches(headings) && rows.some((row) => Math.abs(boxOf(row).top - box.bottom) < half);
     let end = low;
     const left = others.filter((other) => {
       const { el, box } = other;
       if (box.top >= edge - 1 || box.height < 1 || box.bottom <= low + 2) return false;
-      if ((loose && box.height >= usual * 2) || getComputedStyle(el).visibility === 'hidden') return false;
+      if ((loose && box.height >= usual * 2 && whatOf(el) !== '') || getComputedStyle(el).visibility === 'hidden') return false;
       if (!belongs(other) && !isHeading(other)) return true;
       end = Math.max(end, box.bottom);
       return false;
@@ -250,7 +269,14 @@
     }
     if (Array.from(seen).some((sign) => repeated.has(sign))) loading = true;
     const low = Math.max(start, ...inView.map(({ box }) => box.bottom)) - 1;
-    if (!loading) loading = standsIn(rows, { inView, edge, low, usual, scroller, inner });
+    if (rows.length > 0 || inner) {
+      const view = { start, edge, low, usual, scroller, inner, inView };
+      const beside = besides(rows, view);
+      const gaps = gapsIn(rows, start, beside);
+      if (gaps.some((box) => box.top < edge - 1) || standsIn(rows, view, beside)) loading = true;
+      // The next scroll brings one that is further down into view.
+      reach = Math.min(reach, ...gaps.map((box) => box.top).filter((from) => from >= edge - 1));
+    }
     // A field that is empty in every row can be one that loads later. Waited for once, because it can be really empty.
     const blank = before === null && (early || (all.length > 1 && spec.fields.some((_, index) => all.every((values) => values[index] === ''))));
     // Not named top: the host takes that for the window and refuses the script.

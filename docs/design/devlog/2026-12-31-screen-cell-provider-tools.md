@@ -173,8 +173,9 @@ Collecting rows (tenth pull request):
   elements. What counts now is all that shows below the last row in view and is no row, also inside the wrapper of a row. Left out are a
   heading element right above rows, what most other rows have as well, and what reaches less than half a row, all of it together. Words
   alone say nothing, because a placeholder can say "Loading": what is the same for all rows counts unless it is a link or button. One
-  row with a line below is `incomplete` without need: too much is said there and not too little. Still lost without a word: unmatched
-  placeholders above the last loaded row in view.
+  row with a line below is `incomplete` without need: too much is said there and not too little. Empty places between the
+  rows and above the first one count as well, and a scroll does not jump over one. Still lost without a word: placeholders with words
+  between loaded rows, a loader outside the element that holds the rows, and a loader of less than half a row.
 - An element in `in` that is taller than the view and has no room to scroll, or that does not hold the rows, is not used. The distance was
   measured on it and rows were lost. A smaller one is used: its rows can all fit. A wrong one is refused only before the first scroll.
 - The first read did not wait when no row was there yet, and the scroll then left the first rows behind. It waits now.
