@@ -7,6 +7,10 @@
 //! Modules keep goat2-host's layout (`ws`, `phone_pairing`, `files::ws`, `search::ws`) so moved
 //! files are git renames and their `crate::...` paths and test names stay the same.
 
+// Linked so its isolation runs before the tests.
+#[cfg(test)]
+use goat2_host_testkit as _;
+
 pub mod account_http;
 pub mod agent_approvals_http;
 pub mod aside_http;
