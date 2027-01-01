@@ -85,9 +85,7 @@ import { HostPressureAgents, RailHostPressureWarning as RailHostPressureWarningC
 import { openPaletteProject as openPaletteProjectFn } from "./palette/openPaletteProject.ts";
 import {
   DesktopRestartCoordinator as DesktopRestartCoordinatorComp,
-  UpdateReadyBanner as UpdateReadyBannerComp,
   UpdateRecoveryBanner as UpdateRecoveryBannerComp,
-  showUpdateAppliedToast as showUpdateAppliedToastFn,
 } from "./updates/RestartCoordinators.tsx";
 import { webT } from "./i18n/index.ts";
 export { Alert as V1Alert, AlertDescription as V1AlertDescription } from "./components/ui/alert.tsx";
@@ -258,7 +256,6 @@ export const setV1Navigator: typeof Api.setV1Navigator = (navigate) =>
 export { installCleanupPort, installStorageCleanupSettingsWrite } from "./worktreeCleanupStore.ts";
 export { connectSnoozeSettings } from "./generalSnoozePrefs";
 export { installWorkspaceRestorePort } from "./workspaceRestore";
-export { WorktreeCleanupNotice as V1WorktreeCleanupNotice } from "./components/WorktreeCleanupNotice";
 export { installDiskUsagePort } from "./diskUsage";
 export { DiskPressureNotificationCoordinator as V1DiskPressureNotificationCoordinator } from "./components/DiskPressureNotificationCoordinator";
 export { useForgeCapability } from "./forge/forgePort.ts";
@@ -279,6 +276,4 @@ export {
 } from "./shortcutsHelpStore.ts";
 export const openPaletteProject: typeof Api.openPaletteProject = openPaletteProjectFn;
 export const DesktopRestartCoordinator: typeof Api.DesktopRestartCoordinator = DesktopRestartCoordinatorComp;
-export const UpdateReadyBanner: typeof Api.UpdateReadyBanner = UpdateReadyBannerComp;
 export const UpdateRecoveryBanner: typeof Api.UpdateRecoveryBanner = UpdateRecoveryBannerComp;
-export const showUpdateAppliedToast: typeof Api.showUpdateAppliedToast = showUpdateAppliedToastFn;

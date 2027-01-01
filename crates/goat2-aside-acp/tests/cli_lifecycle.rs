@@ -23,6 +23,7 @@ async fn fake_cli_full_lifecycle_streaming_handoff_cancel_delete_and_orphan_swee
         dir.path(),
         &format!(
             r#"#!/bin/sh
+case "$1" in repl) cat "{context}.tools" && touch "{context}.looked"; exit ;; esac
 echo "ARGV: $*" >> "{log}"
 case "$1" in
   usage)
@@ -50,6 +51,7 @@ case "$1" in
     sub="$2"
     case "$sub" in
       resume)
+        case "$*" in *GONE*) until [ -e "{context}.looked" ]; do sleep 0.02; done; sleep 0.3 ;; esac
         case "$*" in *GONE) printf '\nError: Session not found\n' >&2; exit 1 ;; esac
         echo "continuing existing session: $5" >&2
         case "$*" in *WORKED*) printf 'Some text. '; sleep 0.2; printf '\nError: Session not found\n' >&2; exit 1 ;; esac
@@ -112,6 +114,7 @@ speeds = ["standard", "fast", "ultrafast"]
     let cfg = AsideAcpConfig {
         account: Some("u0".to_owned()),
         models_config_path: models_path,
+        goat_mcp_url: Some("http://127.0.0.1:2/mcp".to_owned()),
         ..cli_config(dir.path(), fake_cli)
     };
 
@@ -190,9 +193,12 @@ speeds = ["standard", "fast", "ultrafast"]
     let message = worked["error"]["message"].as_str().expect("error");
     assert!(message.contains("Session not found"), "{message}");
 
-    // The person deleted the session in Aside: that is said once, and the next message starts a new one.
+    // The person deleted the session in Aside: that is said once, and the next message starts a new one. What a look at
+    // the GOAT tools found is not said in a turn that did nothing.
+    std::fs::write(dir.path().join("context.tools"), "missing").expect("tools");
     for text in ["GONE", "GONE, but named first"] {
-        let (gone, _) = client.call("session/prompt", say(&sid, text)).await;
+        let (gone, updates) = client.call("session/prompt", say(&sid, text)).await;
+        assert!(of_kind(&updates, "notice").is_empty(), "{updates:?}");
         let message = gone["error"]["message"].as_str().expect("error");
         assert!(message.contains("no longer exists"), "{message}");
         let (again, _) = client.call("session/prompt", say(&sid, "Again")).await;
@@ -248,4 +254,104 @@ speeds = ["standard", "fast", "ultrafast"]
     }
     let told = log_text.matches("[Continuing conversation in a new session]\nUser: Check status");
     assert_eq!(told.count(), 3, "expected handoff summaries:\n{log_text}");
+}
+
+fn alive(pid: i32) -> bool {
+    // SAFETY: signal zero probes only the test process.
+    if unsafe { libc::kill(pid, 0) } != 0 {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    return std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(')')
+            .is_none_or(|(_, s)| !s.starts_with(" Z "))
+    });
+    #[cfg(not(target_os = "linux"))]
+    true
+}
+
+struct Children([i32; 2]);
+
+impl Drop for Children {
+    fn drop(&mut self) {
+        for pid in self.0 {
+            if std::thread::panicking() && pid > 1 && alive(pid) {
+                // SAFETY: clean up only our fixture on assertion failure.
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+            }
+        }
+    }
+}
+
+async fn wait_until(mut ready: impl FnMut() -> bool) {
+    let mut poll = tokio::time::interval(std::time::Duration::from_millis(20));
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !ready() {
+            poll.tick().await;
+        }
+    })
+    .await
+    .expect("child readiness or exit");
+}
+
+#[tokio::test]
+async fn process_group_stops_on_cancel_eof_and_helper_drop() {
+    for action in ["cancel", "eof", "drop"] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ready = dir.path().join("ready");
+        let cli = write_cli(
+            dir.path(),
+            r#"#!/bin/sh
+case "$1 $2" in
+  usage*) echo '{"plan":{"slug":"free","name":"Free"}}'; exit 0 ;;
+  "exec "*|"session delete") ;;
+  *) exit 0 ;;
+esac
+sh -c 'trap "" TERM; echo "$1 $$" > "$2.tmp"; mv "$2.tmp" "$2"; exec sleep 60' sh "$$" "$(dirname "$0")/ready" &
+wait
+"#,
+        );
+        let config = cli_config(dir.path(), cli);
+        let mut client = TestClient::start(config.clone());
+        let helper = (action == "drop").then(|| {
+            tokio::spawn(
+                async move { goat2_aside_acp::cli::delete_session(&config, "ses_drop").await },
+            )
+        });
+        let prompt = if helper.is_none() {
+            let sid = client.new_session().await;
+            let id = client
+                .send_request("session/prompt", say(&sid, "hang"))
+                .await;
+            Some((sid, id))
+        } else {
+            None
+        };
+        wait_until(|| ready.exists()).await;
+        let pids = std::fs::read_to_string(&ready).expect("pid pair");
+        let (leader, grandchild) = pids.trim().split_once(' ').expect("two pids");
+        let children = Children([leader.parse().unwrap(), grandchild.parse().unwrap()]);
+        assert!(children.0.iter().all(|&pid| alive(pid)));
+        if let Some(task) = helper {
+            task.abort();
+            assert!(task.await.expect_err("aborted").is_cancelled());
+        } else if let Some((sid, id)) = prompt
+            && action == "cancel"
+        {
+            client
+                .send_request("session/cancel", json!({"sessionId":sid}))
+                .await;
+            loop {
+                let msg = client.read_msg().await;
+                if msg["id"] == id {
+                    assert_eq!(msg["result"]["stopReason"], "cancelled");
+                    break;
+                }
+            }
+        }
+        client.shutdown().await;
+        wait_until(|| children.0.iter().all(|&pid| !alive(pid))).await;
+    }
 }

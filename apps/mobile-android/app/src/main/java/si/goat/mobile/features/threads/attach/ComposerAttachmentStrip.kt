@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -357,8 +357,6 @@ private fun ComposerFileAttachmentTile(
     val tileShape = RoundedCornerShape(GoatTokens.CardRadius)
     Box(
         modifier = Modifier
-            .height(72.dp)
-            .widthIn(min = 132.dp, max = 196.dp)
             .clip(tileShape)
             .openable(attachment.name, onOpen),
     ) {
@@ -366,11 +364,10 @@ private fun ComposerFileAttachmentTile(
             shape = tileShape,
             color = colors.groupedCard,
             border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.heightIn(min = 72.dp).widthIn(min = 132.dp, max = 196.dp),
         ) {
             Row(
                 modifier = Modifier
-                    .fillMaxSize()
                     .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 30.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),

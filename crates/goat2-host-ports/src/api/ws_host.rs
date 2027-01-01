@@ -49,6 +49,14 @@ pub trait WsHost: Send + Sync + 'static {
     async fn thread_media_context(&self, _thread_id: &ThreadId) -> Option<MediaCallerContext> {
         None
     }
+    /// The address of this host's own MCP server.
+    fn mcp_url(&self) -> Option<String> {
+        None
+    }
+    /// The keys programs outside GOAT sign in with.
+    fn client_tokens(&self) -> Option<&crate::auth::ClientTokenStore> {
+        None
+    }
     /// Host-owned root for local storage measurement.
     fn storage_measure_dir(&self) -> Option<PathBuf> {
         None

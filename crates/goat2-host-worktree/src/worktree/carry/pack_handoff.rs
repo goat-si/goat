@@ -26,6 +26,8 @@ mod validate;
 
 #[cfg(all(test, unix))]
 mod handoff_tests;
+#[cfg(all(test, unix))]
+mod rpc_tests;
 
 use std::path::Path;
 use std::time::Duration;

@@ -4,6 +4,12 @@
 //! (`builtin` skill headers and local model catalog). The root sets stay intentionally disjoint;
 //! this module shares only the pure parsing predicates.
 
+/// The account a setting names. A blank one and "default" leave the choice to Aside.
+pub fn named_account(setting: Option<&str>) -> Option<&str> {
+    let named = setting.map(str::trim)?;
+    (!named.is_empty() && !named.eq_ignore_ascii_case("default")).then_some(named)
+}
+
 /// Parse an Aside account selector such as `"u2"`, `"u2:profile"`, or `"2"` into its numeric
 /// account id. Rejects empty strings, negative numbers, path separators, and non-digit junk.
 pub fn selected_account_id(selector: &str) -> Option<u64> {

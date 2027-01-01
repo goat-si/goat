@@ -360,7 +360,7 @@ const REPLY_ENVELOPE_BYTES: usize = 1024;
 
 /// Whether an agent may ask to use a saved secret at all. Always, because the write gate asks a person for each request, unless
 /// the session counts as enforced behind the Vault fence (crate::control::gate).
-fn may_ask_for_vault_use(_host: &Host, _caller: &Caller) -> bool {
+pub(super) fn may_ask_for_vault_use(_host: &Host, _caller: &Caller) -> bool {
     true
 }
 
@@ -373,7 +373,7 @@ pub(super) fn personal_vaults_denied() -> SurfaceResult {
 
 // discipline-allow: suppression-reason the refusal goes back to the MCP caller unchanged, as in precheck_write
 #[allow(clippy::result_large_err)]
-fn check_vault_use(
+pub(super) fn check_vault_use(
     host: &Host,
     caller: &Caller,
     vault_use_allowed: fn(&Host, &Caller) -> bool,
@@ -383,7 +383,7 @@ fn check_vault_use(
         return Err(SurfaceResult::err(
             ErrorCode::Unauthenticated,
             "thread_credential_required",
-            "secret.fetch needs an agent running inside a GOAT thread on this machine.",
+            "Saved secrets need an agent running inside a GOAT thread on this machine.",
             false,
         ));
     }

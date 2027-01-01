@@ -85,6 +85,10 @@ pub struct AsideCatalog {
     /// Why the Aside CLI did not answer (closed browser, signed out, ...).
     pub diagnostic: Option<AsideDiagnostic>,
     pub cli_version: Option<String>,
+    /// The Aside account of local turns (`u0`), when Aside named it.
+    pub account: Option<String>,
+    /// The account the Aside app showed then. After a switch the CLI is asked again.
+    pub app_account: Option<String>,
     /// The model a new session starts with; the first one when unset or not in the catalog.
     pub preferred: Option<PreferredModel>,
 }
@@ -310,6 +314,8 @@ impl AsideCatalog {
             remote_error: None,
             diagnostic: None,
             cli_version: None,
+            account: None,
+            app_account: None,
             preferred: Some(preferred),
         }
     }
@@ -453,6 +459,8 @@ impl AsideCatalog {
             remote_error: None,
             diagnostic: None,
             cli_version: None,
+            account: None,
+            app_account: None,
             preferred: None,
         }
     }
@@ -600,6 +608,9 @@ impl AsideCatalog {
         }
         if let Some(version) = &self.cli_version {
             model_meta.insert("cliVersion".to_owned(), json!(version));
+        }
+        if let Some(account) = &self.account {
+            model_meta.insert("account".to_owned(), json!(account));
         }
         if let Some(usage) = &self.usage {
             model_meta.insert("usage".to_owned(), json!(usage));

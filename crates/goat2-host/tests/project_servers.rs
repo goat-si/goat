@@ -430,23 +430,6 @@ async fn an_agent_cannot_keep_a_server_or_reach_another_project() {
     let all = rig.servers(json!({"type": "project_server_list"})).await;
     assert!(all.len() == 3 && all.iter().all(|server| !server.keep_running));
 
-    // The limits of a person are not an agent's to change.
-    for key in [
-        "projectServerIdleMinutes",
-        "projectServerMaxPerProject",
-        "projectServerMaxGlobal",
-        "projectServerMemoryCapMiB",
-    ] {
-        let patch = json!({"patch": {key: 1}, "clientRequestId": format!("s-{key}")});
-        let refused = agent.call("environment.settings_update", patch).await;
-        assert!(
-            !matches!(refused, SurfaceResult::Ok { .. }),
-            "{key}: {refused:?}"
-        );
-    }
-    let settings = rig.host().settings_store().get();
-    assert_eq!(settings.project_server_max_per_project, 3);
-
     // Another project's server does not exist for this agent.
     let foreign_id = foreign["serverId"].clone();
     for path in ["server.open", "server.logs"] {

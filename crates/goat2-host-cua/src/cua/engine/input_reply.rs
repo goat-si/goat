@@ -350,7 +350,7 @@ pub(super) fn verified_type_text_refusal_reply(
         "refusalCode": code,
         "recoveryAction": RecoveryAction::UseDifferentTool.as_str(),
         "reason": reason,
-        "nextStep": "Try background app.setValue(ref, text) first (zero focus steal) when AXTextArea/AXTextField supports AXValue, then verify via observe(); otherwise click the input or use bringToFront() + click + type.",
+        "nextStep": pass_through_guidance("not_editable").next_step,
         "nextCall": "await app.setValue(ref, text)",
         "playbook": "electron-webview",
     });
@@ -477,7 +477,6 @@ pub(super) fn input_reply(tool: &str, reply: &Value, window_point: Option<(f64, 
 
 /// Retires driver-held snapshots, screenshots, and element tokens after a driver replacement.
 pub(super) fn retire_driver_reads(bound: &mut BoundWindow) {
-    bound.browser_surface.clear();
     bound.observation_id = None;
     bound.snapshot_id = None;
     bound.diff_baseline = false;

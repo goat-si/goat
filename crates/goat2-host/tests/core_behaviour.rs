@@ -2885,11 +2885,10 @@ async fn an_engine_sign_in_need_becomes_a_signin_request() {
         },
     );
     eventually("needs you: signin", || {
-        t.host
-            .store()
-            .card(&id)
-            .and_then(|c| c.needs_you)
-            .is_some_and(|n| n.kind == RequestKind::Signin)
+        // The link is kept right after the request is saved.
+        let needs_you = t.host.store().card(&id).and_then(|c| c.needs_you);
+        needs_you.is_some_and(|n| n.kind == RequestKind::Signin)
+            && !t.host.signin_links().is_empty()
     })
     .await;
     let opened = signins(&t, &id);
@@ -9691,6 +9690,8 @@ async fn a_stale_program_keeps_a_session_with_a_queued_continuation() {
 /// An idle thread whose live session reports a running engine subagent with no terminal item.
 async fn idle_with_running_subagent(t: &T, key: &str) -> ThreadId {
     let id = idle_with_session(t, key).await;
+    // The ended turn counts as busy a moment longer, and would pass for the subagent below.
+    eventually("turn over", || t.host.busy_threads() == 0).await;
     t.fake.emit(
         &id,
         subagent_update(

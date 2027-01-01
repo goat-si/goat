@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -148,7 +148,7 @@ internal fun rankPaletteMessageKeys(
     ).map { keyOf(it.match) }
 }
 
-/** One 50dp palette row (CommandPalette.tsx:112-205): icon, highlighted title, then detail, match hint or message. */
+/** One palette row of at least 50dp (CommandPalette.tsx:112-205): icon, highlighted title, then detail, match hint or message. */
 @Composable
 internal fun PaletteRow(result: CommandPaletteResult, selected: Boolean, snippet: String?, onClick: () -> Unit) {
     val colors = GoatTheme.colors
@@ -158,11 +158,11 @@ internal fun PaletteRow(result: CommandPaletteResult, selected: Boolean, snippet
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 8.dp)
-            .height(50.dp)
+            .heightIn(min = 50.dp)
             .background(if (selected) colors.navSelectedIndicator else Color.Transparent, RoundedCornerShape(12.dp))
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { this.selected = selected }
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {

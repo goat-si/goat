@@ -205,7 +205,24 @@ pub fn parse_window_list(
             display_label,
         });
     }
+    // The shared frame host's windows belong to unrelated apps, so only the bound ones are listed.
+    if crate::cua::windows_hosted::is_frame_host(pid) {
+        entries.retain(|window| {
+            u32::try_from(pid).is_ok_and(|pid| {
+                crate::cua::windows_hosted::bound_frame_window_key(pid, window.window_id).is_some()
+            })
+        });
+    }
     Some(entries)
+}
+
+/// The windows of the app that shows `window_id`: all of its process, or that one window when the process
+/// is the shared frame host.
+pub fn own_windows(mut list: Vec<WindowEntry>, pid: u64, window_id: u64) -> Vec<WindowEntry> {
+    if crate::cua::windows_hosted::is_frame_host(pid) {
+        list.retain(|window| window.window_id == window_id);
+    }
+    list
 }
 
 /// The parent of a sheet a read reports itself as, when it does.

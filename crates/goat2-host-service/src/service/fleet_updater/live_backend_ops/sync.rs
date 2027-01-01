@@ -4,10 +4,18 @@ fn find_ocx_install(
     facts: &runtime_install::ProbeFacts,
     missing_error: String,
 ) -> Result<runtime_install::RuntimeInstall, String> {
-    runtime_install::installs(facts)
+    let ocx = runtime_install::installs(facts)
         .into_iter()
         .find(|i| i.row == OPENCODEX_RUNTIME && runs_ocx(i))
-        .ok_or(missing_error)
+        .ok_or(missing_error)?;
+    match ocx.no_version {
+        runtime_install::NoVersion::Held => Err(format!(
+            "GOAT did not start OpenCodex. {}",
+            runtime_install::MACOS_ASKS
+        )),
+        other if other.is_silent() => Err("OpenCodex gave no answer".to_owned()),
+        _ => Ok(ocx),
+    }
 }
 
 fn ocx_shell_command_and_path(

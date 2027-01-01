@@ -9,7 +9,7 @@ use goat2_contracts::goat_app::{
 use goat2_host_store::apps::{AppRecord, AppStoreError, PinSlot};
 use serde_json::{Value, json};
 
-use super::page::{Want, place};
+use super::page::Want;
 use super::requests::*;
 use super::{AppsHub, invalid, read, refusal, store_refusal};
 use crate::api::{ErrorCode, SurfaceError};
@@ -165,8 +165,10 @@ impl AppsHub {
             ));
         }
         let asked = self.ask_for_page(&app_id, thread, want).await?;
-        let render = self.parts.render.as_ref();
-        let is_open = render.is_some_and(|render| render.app_is_open(&app_id, place(thread)));
+        let is_open = match want {
+            Want::Closed => self.page_is_there(&app_id, thread),
+            _ => self.page_is_open(&app_id, thread),
+        };
         Ok(
             json!({ "appId": app_id, "threadId": thread, "askedWindows": asked, "isOpenNow": is_open }),
         )

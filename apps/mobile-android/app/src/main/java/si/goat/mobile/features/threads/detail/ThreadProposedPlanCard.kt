@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.UUID
+import si.goat.mobile.designsystem.components.GoatDialogField
 import si.goat.mobile.R
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.core.models.GoatCoreClient
@@ -474,6 +475,32 @@ fun ThreadProposedPlanCard(
     }
 
     if (showSaveDialog) {
+        val canSave = !saving && validateWorkspaceRelativePath(savePath) != null
+        fun save() {
+            if (saving || !canSave) return
+            val targetPath = savePath.trim()
+            saving = true
+            saveDialogError = null
+            scope.launch {
+                val result = try {
+                    onSaveToWorkspace(targetPath)
+                } finally {
+                    saving = false
+                }
+                when (result) {
+                    CoreActionResult.Accepted -> {
+                        showSaveDialog = false
+                        actionStatus = resources.getString(R.string.b33_plan_saved, targetPath)
+                    }
+                    is CoreActionResult.Rejected -> saveDialogError = resources.planSaveError(result.message)
+                    is CoreActionResult.Unavailable -> saveDialogError = resources.planSaveError(result.reason)
+                    is CoreActionResult.QueuedOffline -> {
+                        showSaveDialog = false
+                        actionStatus = result.message
+                    }
+                }
+            }
+        }
         AlertDialog(
             onDismissRequest = { if (!saving) showSaveDialog = false },
             title = { Text(stringResource(R.string.b33_plan_save_title)) },
@@ -484,15 +511,15 @@ fun ThreadProposedPlanCard(
                         style = PendingNoteStyle,
                         color = colors.foregroundMuted,
                     )
-                    GoatTextField(
+                    GoatDialogField(
                         value = savePath,
                         onValueChange = {
                             savePath = it
                             saveDialogError = null
                         },
+                        onDone = ::save,
                         placeholder = "plan.md",
                         enabled = !saving,
-                        singleLine = true,
                     )
                     saveDialogError?.let { err ->
                         Text(
@@ -506,31 +533,8 @@ fun ThreadProposedPlanCard(
             },
             confirmButton = {
                 TextButton(
-                    enabled = !saving && validateWorkspaceRelativePath(savePath) != null,
-                    onClick = {
-                        val targetPath = savePath.trim()
-                        saving = true
-                        saveDialogError = null
-                        scope.launch {
-                            val result = try {
-                                onSaveToWorkspace(targetPath)
-                            } finally {
-                                saving = false
-                            }
-                            when (result) {
-                                CoreActionResult.Accepted -> {
-                                    showSaveDialog = false
-                                    actionStatus = resources.getString(R.string.b33_plan_saved, targetPath)
-                                }
-                                is CoreActionResult.Rejected -> saveDialogError = resources.planSaveError(result.message)
-                                is CoreActionResult.Unavailable -> saveDialogError = resources.planSaveError(result.reason)
-                                is CoreActionResult.QueuedOffline -> {
-                                    showSaveDialog = false
-                                    actionStatus = result.message
-                                }
-                            }
-                        }
-                    },
+                    enabled = canSave,
+                    onClick = ::save,
                 ) {
                     Text(if (saving) tr("Saving…") else stringResource(R.string.action_save))
                 }

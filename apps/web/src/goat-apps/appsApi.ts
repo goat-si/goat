@@ -69,7 +69,7 @@ type AppsRpcMethod =
   | "preview_local" | "install_local"
   | "pin_rail" | "set_permissions" | "set_bridge"
   | "remix_local" | "publish_prepare"
-  | "open" | "close" | "call_tool" | "tool_result" | "answer_page";
+  | "open" | "close" | "finish" | "call_tool" | "tool_result" | "answer_page";
 
 export async function callAppsRpc<T>(
   method: AppsRpcMethod,
@@ -397,10 +397,19 @@ export async function closeGoatAppRender(
 }
 
 /**
+ * Says that a page only finishes what it stores, so that it gets no more calls, or that it goes on after all. False: the host
+ * has no such page any more. One that does not know this call, or does not answer, says nothing of the page.
+ */
+export async function finishGoatAppRender(appId: string, frameGeneration: number, finishing: boolean, transport?: AppsHttpTransport | null): Promise<boolean> {
+  const answer = await callAppsRpc("finish", { appId, frameGeneration, finishing }, (json) => json.isThere !== false, { transport });
+  return !answer.ok || answer.value;
+}
+
+/**
  * Takes a request of an agent for this window, or says why its page stays open. The host counts only the first answer to
  * each request, and `false` says that another window was faster.
  */
-export async function answerPageRequest(request: string, refused?: "unsaved_input" | "outdated_page"): Promise<boolean> {
+export async function answerPageRequest(request: string, refused?: "unsaved_input" | "outdated_page" | "not_stored"): Promise<boolean> {
   const answer = await callAppsRpc("answer_page", { request, ...(refused && { refused }) }, (json) => json.taken === true);
   return answer.ok && answer.value;
 }

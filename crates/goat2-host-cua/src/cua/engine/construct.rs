@@ -111,6 +111,7 @@ impl CuaAppEngine {
                 bindings: HashMap::new(),
                 implicit_window_bindings: HashSet::new(),
                 bound: HashMap::new(),
+                window_privacy: Arc::default(),
                 foreground_ended: HashSet::new(),
                 raised_unattended: HashSet::new(),
                 foreground_window_leases: HashSet::new(),
@@ -124,7 +125,6 @@ impl CuaAppEngine {
                 cell_trackers: HashMap::new(),
                 bound_windows_cache: HashMap::new(),
                 last_apps_list: None,
-                preflighted_browser_groups: HashSet::new(),
                 clipboard_intent: None,
                 clipboard_copy_before: None,
                 observations: HashMap::new(),
@@ -139,6 +139,7 @@ impl CuaAppEngine {
                 shot_sweep: false,
             })),
             ready: Arc::new(std::sync::Mutex::new(None)),
+            ready_invalidation: Arc::new(std::sync::Mutex::new(ReadinessInvalidation::default())),
             #[cfg(target_os = "linux")]
             linux_session: Default::default(),
             active_kill: Arc::new(std::sync::Mutex::new(None)),

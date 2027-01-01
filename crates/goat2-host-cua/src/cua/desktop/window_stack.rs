@@ -3,7 +3,7 @@
 //! bundle IDs or foreign PIDs.
 
 use super::frames::Rect;
-use crate::cua::manifest::is_excluded_application;
+use crate::cua::manifest::{is_excluded_application, is_sensitive_application};
 use crate::cua::private_mode::is_private_browsing_title;
 use serde_json::{Map, Value, json};
 
@@ -196,12 +196,22 @@ fn rect_center(rect: Rect) -> Option<(f64, f64)> {
     }
 }
 
-fn is_excluded_window(win: &LiveWindowRecord) -> bool {
+/// Whether the target app's own window is off limits. Other apps' windows use [is_excluded_window],
+/// so input meant for the target never lands in a password manager that computer use may control.
+fn is_blocked_target_window(win: &LiveWindowRecord) -> bool {
     win.is_host_owned
         || win
             .bundle_id
             .as_deref()
             .is_some_and(is_excluded_application)
+}
+
+fn is_excluded_window(win: &LiveWindowRecord) -> bool {
+    win.is_host_owned
+        || win
+            .bundle_id
+            .as_deref()
+            .is_some_and(is_sensitive_application)
 }
 
 fn is_private_window(win: &LiveWindowRecord, private_mode_enabled: bool) -> bool {
@@ -378,7 +388,7 @@ pub fn check_desktop_target_safe(
         });
     };
 
-    if is_excluded_window(target_win) {
+    if is_blocked_target_window(target_win) {
         return DesktopTargetSafetyOutcome::Unsafe(DesktopTargetUnsafeRefusal {
             code: "app_excluded",
             detail: "target_window_excluded",
@@ -438,7 +448,7 @@ pub fn check_desktop_target_safe(
             }
             if w.pid == target_win.pid
                 && !is_private_window(w, target.private_mode_enabled)
-                && !is_excluded_window(w)
+                && !is_blocked_target_window(w)
             {
                 return false;
             }

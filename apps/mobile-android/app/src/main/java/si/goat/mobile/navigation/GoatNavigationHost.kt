@@ -109,7 +109,7 @@ fun GoatNavigationHost(
     }
     SideEffect { homeLifecycleOwner.update(lifecycleOwner.lifecycle.currentState, homeOccluded) }
 
-    CompositionLocalProvider(LocalGoatNavigator provides navigator) {
+    CompositionLocalProvider(LocalGoatNavigator provides navigator, LocalUnsavedForms provides navigator) {
         Box(modifier.fillMaxSize()) {
             // Nothing under an open route or sheet is reachable by TalkBack (pass-3 N1-06).
             Box(Modifier.fillMaxSize().then(if (stack.isNotEmpty()) Modifier.clearAndSetSemantics {} else Modifier)) {

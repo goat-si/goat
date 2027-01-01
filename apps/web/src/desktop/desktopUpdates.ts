@@ -668,7 +668,7 @@ export function createDesktopUpdatesStore(
   };
 }
 
-const sharedDesktopUpdatesStore = createDesktopUpdatesStore();
+export const sharedDesktopUpdatesStore = createDesktopUpdatesStore();
 
 export interface UseDesktopUpdatesResult {
   readonly state: DesktopUpdateState | null;

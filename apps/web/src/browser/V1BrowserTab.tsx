@@ -35,6 +35,7 @@ import { reportPreviewAddressError } from "../components/preview/previewAddressE
 import { previewNavigationStatus } from "../components/preview/previewEmptyStateLogic";
 import { Button } from "../components/ui/button";
 import { toastManager } from "../components/ui/toast";
+import { confirmSuccess } from "../popup/successFeedback";
 import { AppToastProvider } from "../popup/AppToasts.tsx";
 import { useHasAppRootToastProvider } from "../V1AppRootOverlay";
 import { getClientSettings } from "../hooks/useSettings";
@@ -382,12 +383,10 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
   const onAnnotationCaptured = useEffectEvent((event: Goat2PreviewAnnotationCapturedEvent) => {
     if (event.tabId !== runtimeTabId) return;
     addThreadPreviewAnnotation(threadRef.threadId, event.annotation);
-    toastManager.add({
-      type: "success",
-      title: event.screenshotFailed
-        ? t("browser.elementAttachedNoThumbnail")
-        : t("browser.annotationAttached"),
-    });
+    if (event.screenshotFailed) confirmSuccess(t("browser.elementAttachedNoThumbnail"));
+    else confirmSuccess(t("browser.annotationAttached"), () => document.querySelector(
+      `[data-preview-annotation-chips="${CSS.escape(threadRef.threadId)}"] [data-preview-annotation-chip="${CSS.escape(event.annotation.id)}"]`,
+    ));
   });
   const onPickStateChange = useEffectEvent((event: Goat2PreviewPickStateEvent) => {
     if (event.tabId !== runtimeTabId) return;

@@ -12,7 +12,13 @@ use goat2_host_core::core::HostOptions;
 const SECRET: &str = "ownerOnlyApprovalCanary7741";
 
 async fn open_host() -> (Host, tempfile::TempDir) {
-    let dir = tempfile::tempdir().unwrap();
+    // The own temp folder of a Mac user is in /private/var, where the host makes no project.
+    let temp = if cfg!(unix) {
+        "/tmp".into()
+    } else {
+        std::env::temp_dir()
+    };
+    let dir = tempfile::tempdir_in(temp).unwrap();
     let path = dir.path().to_path_buf();
     let opts = HostOptions {
         memory_sample: Duration::from_secs(3600),

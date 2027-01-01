@@ -66,7 +66,7 @@ pub enum SlackError {
 impl SlackError {
     pub fn api(method: &str, slack_error: &str, message: &str, http_status: Option<u16>) -> Self {
         Self::Api {
-            method: method.to_owned(),
+            method: redact_slack_tokens(method),
             slack_error: redact_slack_tokens(slack_error),
             message: redact_slack_tokens(message),
             http_status,
@@ -83,7 +83,7 @@ impl SlackError {
     pub fn rate_limited(message: &str, retry_after_header: Option<String>) -> Self {
         Self::RateLimited {
             message: redact_slack_tokens(message),
-            retry_after_header,
+            retry_after_header: retry_after_header.map(|header| redact_slack_tokens(&header)),
             retry_after_ms: None,
             is_global: false,
         }
@@ -355,8 +355,26 @@ mod tests {
 
     #[test]
     fn messages_are_redacted_when_built() {
-        let error = SlackError::api("auth.test", "xoxb-1-abc", "token xoxb-1-abc", None);
-        assert!(!error.redacted().contains("xoxb-1-abc"));
+        let error = SlackError::api(
+            "auth.test",
+            "xoxb-1-abc",
+            "token xoxb-1-abc ghp_0123456789abcdefghij sk-abcdefghijklmnop",
+            None,
+        );
+        let shown = error.redacted();
+        assert!(!shown.contains("xoxb-1-abc"));
+        assert!(!shown.contains("ghp_0123456789abcdefghij"));
+        assert!(!shown.contains("sk-abcdefghijklmnop"));
         assert_eq!(error.slack_error(), Some("[redacted-slack-token]"));
+
+        let limited =
+            SlackError::rate_limited("429", Some("30 ghp_0123456789abcdefghij".to_owned()));
+        assert!(matches!(
+            limited,
+            SlackError::RateLimited {
+                retry_after_header: Some(ref hdr),
+                ..
+            } if !hdr.contains("ghp_0123456789abcdefghij")
+        ));
     }
 }

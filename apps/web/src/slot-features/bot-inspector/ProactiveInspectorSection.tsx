@@ -19,6 +19,10 @@ import {
 
 const ICON_STYLE = { height: 14, width: 14 } as const;
 
+function pauseDeadline(enabled: boolean, paused: boolean, until: number | undefined, now: number) {
+  return enabled && !paused && until !== undefined && until > now ? until : "";
+}
+
 export function ProactiveInspectorSection(): ReactNode {
   const tr = useWebT();
   const client = useClient();
@@ -72,18 +76,17 @@ export function ProactiveInspectorSection(): ReactNode {
     return null;
   }
 
-  const nowMs = now().getTime();
   const pausedIndefinitely = controls.settings?.paused ?? effectiveStatus?.paused ?? false;
   const pausedUntilMs = controls.settings ? controls.settings.pausedUntilMs : effectiveStatus?.pausedUntilMs;
-  const isPausedUntil = pausedUntilMs !== undefined && pausedUntilMs > nowMs;
-  const paused = pausedIndefinitely || isPausedUntil;
+  const displayedUntil = pauseDeadline(enabled, pausedIndefinitely, pausedUntilMs, now().getTime());
+  const paused = pausedIndefinitely || displayedUntil !== "";
   const compact = enabled && !hasItems;
   const statusLine = !enabled
     ? tr("botHome.proactive.inspectorDisabled")
     : pausedIndefinitely
       ? tr("botHome.proactive.inspectorPaused")
-      : isPausedUntil
-        ? tr("botHome.proactive.inspectorPausedUntil", { time: formatProactiveTimestamp(pausedUntilMs, locale) })
+      : displayedUntil !== ""
+        ? tr("botHome.proactive.inspectorPausedUntil", { time: formatProactiveTimestamp(displayedUntil, locale) })
         : effectiveStatus?.nextBriefingAtMs === undefined
           ? tr("botHome.proactive.inspectorActive")
           : compact
@@ -153,7 +156,7 @@ export function ProactiveInspectorSection(): ReactNode {
             data-proactive-inspector-pause={paused ? "resume" : "pause"}
             aria-label={pauseLabel}
             disabled={controls.busy || connection !== "open"}
-            onClick={() => void (paused ? controls.resume() : controls.pause4h())}
+            onClick={(event) => void (paused ? controls.resume() : controls.pause4h(event.currentTarget.closest("section")))}
           >
             {paused ? <PlayIcon aria-hidden="true" style={ICON_STYLE} /> : <PauseIcon aria-hidden="true" style={ICON_STYLE} />}
           </button>
@@ -196,7 +199,7 @@ export function ProactiveInspectorSection(): ReactNode {
             padding: "4px 6px 4px 12px",
           }}
         >
-          <span data-proactive-inspector-status="" style={{ flex: "1 1 120px", minWidth: 0 }}>
+          <span data-proactive-inspector-status={displayedUntil} style={{ flex: "1 1 120px", minWidth: 0 }}>
             {tr("botHome.proactive.compactLine", { status: statusLine })}
           </span>
           {runButton}
@@ -235,7 +238,7 @@ export function ProactiveInspectorSection(): ReactNode {
       >
         <div
           className="bh-group-status-bar bh-tabular"
-          data-proactive-inspector-status=""
+          data-proactive-inspector-status={displayedUntil}
           style={{
             borderBottom:
               visibleBriefings.length > 0 || pendingDrafts.length > 0 || runFeedback !== null

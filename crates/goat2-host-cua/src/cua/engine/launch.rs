@@ -1,7 +1,6 @@
 //! launch_app, invoke_menu, the screen recording guide, the helper and waiting for grants.
 
 use super::*;
-use std::sync::PoisonError;
 
 impl CuaAppEngine {
     /// Launches an approved app through the pause and lease gates; with `bind: true` the window
@@ -26,9 +25,12 @@ impl CuaAppEngine {
                 "Pass bundle_id (from screen.discover() or the app's bundle), then call again.",
             ));
         };
-        if let Some(error) = crate::cua::desktop::webapp_shim::refusal(Some(&bundle_id)) {
-            return Err(app_error(&error));
-        }
+        let bundle_id = match crate::cua::windows_hosted::packaged_app_id(&bundle_id) {
+            Some(package) if cfg!(windows) => {
+                self.installed_package_app(inner, ctx, package).await?
+            }
+            _ => bundle_id,
+        };
         self.approved(inner, ctx, &bundle_id).await?;
         self.driver_for_thread(inner, Some(&bundle_id), Some(&ctx.thread), ctx.deadline)
             .await?;
@@ -45,9 +47,6 @@ impl CuaAppEngine {
             return Err(Self::screen_paused_error());
         }
         self.refuse_launch_during_yield()?;
-        for bound in inner.bound.values_mut() {
-            bound.browser_surface.clear();
-        }
         let session = host_cursor_session_for_generation(inner.generation);
         let Some(driver) = inner.driver.as_ref() else {
             return Err(Self::driver_unavailable_error());
@@ -111,7 +110,8 @@ impl CuaAppEngine {
                 return Err(app_error(&e));
             }
         };
-        if let Some(binding) = bound_window {
+        let mut bound_pid = None;
+        if let Some(mut binding) = bound_window {
             // The approval covers this bundle only: a window of another app is never bound,
             // and the launch already happened, so the outcome is unknown.
             if binding
@@ -128,6 +128,62 @@ impl CuaAppEngine {
                     "Observe the screen; bind_app the approved app's window, or ask the person.",
                 ));
             }
+            // A packaged app's window can belong to the frame host, and the driver authorizes any Windows
+            // window by its process, so the window is identified as bind_app identifies it.
+            let mut frame_window = None;
+            if cfg!(windows) && crate::cua::windows_hosted::packaged_app_id(&bundle_id).is_some() {
+                use crate::cua::windows_identity::{
+                    WindowsRowIdentity, live_window_owner, resolve_windows_row_identity_live,
+                };
+                if let Some(owner) = live_window_owner(binding.window_id) {
+                    binding.pid = u64::from(owner);
+                }
+                let identify =
+                    || resolve_windows_row_identity_live(None, binding.pid, binding.window_id, &[]);
+                let mut identity = identify();
+                // The app's own window enters the frame shortly after the frame appears.
+                let named_by =
+                    (tokio::time::Instant::now() + Duration::from_secs(2)).min(ctx.deadline);
+                while matches!(identity, WindowsRowIdentity::HostedWindow { app: None, .. })
+                    && tokio::time::Instant::now() < named_by
+                {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    identity = identify();
+                }
+                match identity {
+                    WindowsRowIdentity::HostedWindow { app, window }
+                        if app
+                            .as_deref()
+                            .is_none_or(|app| app.eq_ignore_ascii_case(&bundle_id)) =>
+                    {
+                        binding.app_id = app.clone().unwrap_or_else(|| window.clone());
+                        binding.bundle_id = app;
+                        frame_window = Some(window);
+                    }
+                    WindowsRowIdentity::Stable(id)
+                        if crate::cua::windows_hosted::window_shows_packaged_app(
+                            &bundle_id,
+                            binding.window_id,
+                        ) =>
+                    {
+                        binding.app_id = id.clone();
+                        binding.bundle_id = Some(id);
+                    }
+                    _ => {
+                        return Err(AppError::new(
+                            "app_mismatch",
+                            "The app launched, but its window could not be identified as the approved app's.",
+                            Effect::Unknown,
+                        )
+                        .with_next_step("Call screen.discover() and bind the window by its windowId."));
+                    }
+                }
+            }
+            if let Some(window) = &frame_window {
+                self.admit_frame_window(inner, ctx, window, &binding.app_id)
+                    .await?;
+            }
+            bound_pid = Some(binding.pid);
             let overlay_pid = binding.pid;
             let overlay_window_id = binding.window_id;
             let overlay_app = binding
@@ -215,7 +271,10 @@ impl CuaAppEngine {
             Some(Value::Object(map)) => map,
             other => Map::from_iter([("result".to_owned(), other.unwrap_or(Value::Null))]),
         };
-        if let Some(binding) = value.remove("targetRef") {
+        if let Some(mut binding) = value.remove("targetRef") {
+            if let Some(pid) = bound_pid {
+                binding["pid"] = json!(pid);
+            }
             value.insert("binding".into(), binding);
         }
         Ok(AppReply {
@@ -223,6 +282,54 @@ impl CuaAppEngine {
             effect,
             image: None,
         })
+    }
+
+    /// The one installed app a packaged id names. Windows opens File Explorer for a package id without its
+    /// app, so the app is looked up first.
+    async fn installed_package_app(
+        &self,
+        inner: &mut Inner,
+        ctx: &AppCallCtx,
+        package: &str,
+    ) -> Result<String, AppError> {
+        if package.contains('!') {
+            return Ok(package.to_owned());
+        }
+        if crate::cua::approvals::is_excluded(package) {
+            return Err(not_sent(
+                "app_excluded",
+                "GOAT never controls this app.",
+                "Do this step another way, or ask the person to do it.",
+            ));
+        }
+        let listed = self
+            .driver_for_thread(inner, None, Some(&ctx.thread), ctx.deadline)
+            .await?
+            .call_envelope("list_apps", json!({}), ctx.deadline)
+            .await;
+        if self.dispatch_embedded_daemon_signals(inner, &listed.envelope) {
+            return Err(Self::emergency_stopped_error());
+        }
+        if let Some(error) = driver_error(&listed.envelope, Some("list_apps"), None) {
+            return Err(app_error(&error));
+        }
+        let apps = driver_value(&listed.envelope)
+            .and_then(|value| value.get("apps"))
+            .and_then(Value::as_array);
+        let apps = crate::cua::windows_hosted::apps_of_package(apps.into_iter().flatten(), package);
+        match apps.as_slice() {
+            [app] => Ok(app.clone()),
+            [] => Err(not_sent(
+                "target_missing",
+                "No installed app has this package id.",
+                "Call screen.discover() and pass the app's id with its \"!App\" part.",
+            )),
+            _ => Err(not_sent(
+                "target_ambiguous",
+                "This package has more than one app.",
+                "Call screen.discover() and pass the full id of one app, with its \"!App\" part.",
+            )),
+        }
     }
 
     /// Validates the menu path and invokes it on the bound window through the input gates.
@@ -254,6 +361,8 @@ impl CuaAppEngine {
         self.driver_for_thread(inner, Some(&app), Some(&ctx.thread), ctx.deadline)
             .await?;
         let key = Self::bound_key(ctx).ok_or_else(super::errors_redaction::not_bound)?;
+        self.refuse_menu_over_browser_windows(inner, ctx, &key)
+            .await?;
         let empty = Map::new();
         let tracker_key = (ctx.thread.clone(), ctx.cell_id.clone());
         let (path, bound_pid, bound_window_id) = {
@@ -439,7 +548,7 @@ impl CuaAppEngine {
             );
             self.grants_missing.store(false, Ordering::SeqCst);
             self.restart_driver.store(true, Ordering::SeqCst);
-            *self.ready.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            self.invalidate_readiness();
             self.desk.close_permissions(&ctx.thread, &ctx.run_id).await;
         };
         let reserve = Duration::from_millis(1500);
@@ -463,7 +572,7 @@ impl CuaAppEngine {
                     "helper grants probe failed: {err}"
                 );
                 self.grants_missing.store(false, Ordering::SeqCst);
-                *self.ready.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                self.invalidate_readiness();
                 return Err(Self::helper_unreachable_error());
             }
         };

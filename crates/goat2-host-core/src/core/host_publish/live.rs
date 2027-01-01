@@ -174,6 +174,7 @@ impl Host {
                         written: 0,
                         after_seq,
                         at,
+                        secret_tail: Default::default(),
                         genui_gate: goat2_host_kit::genui_sanitize::GenUiStreamGate::for_kind(kind),
                         hidden,
                     };

@@ -5,8 +5,11 @@ import { useLatestRef } from "../lib/useLatest";
 // focus return to the <webview> on close, and clean highlight dismissal on close or unmount.
 import type { DesktopPreviewFindResult } from "@goat2/contracts";
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEscapeLayer } from "../cua/useEscapeLayer.ts";
 import { useWebT } from "../i18n/index.ts";
+import { escapeOwnedAbove } from "../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
+import { IME_COMMIT_ENTER_WINDOW_MS } from "../ui-state/imeForm.ts";
 import { previewBridge } from "../components/preview/previewBridge";
 import { ChevronDownIcon, ChevronUpIcon, SearchIcon, XIcon } from "../components/solar";
 import { Button } from "../components/ui/button";
@@ -29,10 +32,37 @@ const MAX_FIND_QUERY_LENGTH = 200;
 export function BrowserFindBar(props: BrowserFindBarProps) {
   const { runtimeTabId, open, focusNonce, onClose } = props;
   const t = useWebT();
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const compositionEndAtRef = useRef<number | null>(null);
   const [query, setQuery] = useState("");
   const queryRef = useLatestRef(query);
   const [result, setResult] = useState<DesktopPreviewFindResult | null>(null);
+
+  const handleClose = () => {
+    setResult(null);
+    void stopBrowserFindInPage(previewBridge, runtimeTabId).catch(() => undefined);
+    onClose();
+    focusBrowserWebview(runtimeTabId);
+  };
+
+  useEscapeLayer({
+    tier: "overlayPanel",
+    enabled: open,
+    claims: (event) => {
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false;
+      const container = containerRef.current;
+      if (!container) return false;
+      const target = event.target instanceof Node ? event.target : null;
+      const inside =
+        (target !== null && container.contains(target)) ||
+        (typeof document !== "undefined" && document.activeElement !== null && container.contains(document.activeElement));
+      return inside && !escapeOwnedAbove(event.target);
+    },
+    onEscape: () => {
+      handleClose();
+    },
+  });
 
   // ratchet-allow react-effect-hooks -- subscribes to find-in-page match updates, restores search highlights when reopened with a retained query, and clears highlights on close/unmount
   useEffect(() => {
@@ -87,26 +117,31 @@ export function BrowserFindBar(props: BrowserFindBarProps) {
     }).catch(() => undefined);
   };
 
-  const handleClose = () => {
-    setResult(null);
-    void stopBrowserFindInPage(previewBridge, runtimeTabId).catch(() => undefined);
-    onClose();
-    focusBrowserWebview(runtimeTabId);
-  };
-
   const handleContainerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented) return;
+    if (isImeComposingEvent(event) || event.key === "Process" || event.nativeEvent?.key === "Process") return;
     if (event.key === "Escape") {
-      if (isImeComposingEvent(event)) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      if (escapeOwnedAbove(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
+      event.nativeEvent?.stopImmediatePropagation?.();
       handleClose();
     }
   };
 
   const handleInputKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.defaultPrevented) return;
+    if (isImeComposingEvent(event) || event.key === "Process" || event.nativeEvent?.key === "Process") return;
     if (event.key === "Enter") {
-      if (isImeComposingEvent(event)) return;
+      const endedAt = compositionEndAtRef.current;
+      compositionEndAtRef.current = null;
+      if (endedAt !== null && event.timeStamp - endedAt <= IME_COMMIT_ENTER_WINDOW_MS) {
+        event.preventDefault();
+        return;
+      }
       event.preventDefault();
+      event.stopPropagation();
       step(!event.shiftKey);
     }
   };
@@ -129,6 +164,7 @@ export function BrowserFindBar(props: BrowserFindBarProps) {
 
   return (
     <div
+      ref={containerRef}
       role="search"
       aria-label={findLabel}
       data-browser-find-bar=""
@@ -142,6 +178,9 @@ export function BrowserFindBar(props: BrowserFindBarProps) {
         maxLength={MAX_FIND_QUERY_LENGTH}
         value={query}
         onChange={(event) => handleQueryChange(event.target.value)}
+        onCompositionEnd={(event) => {
+          compositionEndAtRef.current = event.timeStamp;
+        }}
         onKeyDown={handleInputKeyDown}
         placeholder={t("browser.find.placeholder")}
         aria-label={findLabel}

@@ -507,7 +507,7 @@ async fn settle(
             let found =
                 race_with_dialog(on, async { Ok(resolve_clicked(&page, target).await) }).await;
             match found {
-                Ok(Some(Ok((_, same)))) if same == id => Ok(()),
+                Ok(Some(Ok((there, same)))) if same == id && there.frame == on.frame => Ok(()),
                 Ok(None) => Err(effect.fail("dialog_open")),
                 _ => Err(effect.fail("stale_reference")),
             }

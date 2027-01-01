@@ -138,7 +138,8 @@ mod tests {
 
     #[test]
     fn wayland_data_control_counts_selection_events_without_calling_receive() {
-        let (client_sock, mut server_sock) = UnixStream::pair().unwrap();
+        let (client_sock, mut server_sock) =
+            goat2_engine_api::spawn_guard::unix_stream_pair().unwrap();
         let server = std::thread::spawn(move || {
             // 1. Expect wl_display.get_registry + wl_display.sync
             let (obj1, op1, _) = read_next_event(&mut server_sock).unwrap();
@@ -225,7 +226,8 @@ mod tests {
 
     #[test]
     fn wayland_sync_flushes_pending_selection_before_returning_count() {
-        let (client_sock, mut server_sock) = UnixStream::pair().unwrap();
+        let (client_sock, mut server_sock) =
+            goat2_engine_api::spawn_guard::unix_stream_pair().unwrap();
         let server = std::thread::spawn(move || {
             let _ = read_next_event(&mut server_sock).unwrap();
             let _ = read_next_event(&mut server_sock).unwrap();
@@ -279,7 +281,8 @@ mod tests {
 
     #[test]
     fn wayland_handshake_fails_closed_when_data_control_global_missing() {
-        let (client_sock, mut server_sock) = UnixStream::pair().unwrap();
+        let (client_sock, mut server_sock) =
+            goat2_engine_api::spawn_guard::unix_stream_pair().unwrap();
         let server = std::thread::spawn(move || {
             let _ = read_next_event(&mut server_sock);
             let _ = read_next_event(&mut server_sock);

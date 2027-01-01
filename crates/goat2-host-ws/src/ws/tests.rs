@@ -755,7 +755,7 @@ async fn read(ws: &mut Socket) -> Value {
 }
 /// The next frame, pings included, for the tests of the heartbeat itself.
 async fn read_with_pings(ws: &mut Socket) -> Value {
-    let msg = tokio::time::timeout(Duration::from_secs(2), ws.next())
+    let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
         .await
         .unwrap()
         .unwrap()

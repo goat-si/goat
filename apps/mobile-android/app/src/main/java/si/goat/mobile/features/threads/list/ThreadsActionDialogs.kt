@@ -18,8 +18,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -50,6 +48,7 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.Locale
+import si.goat.mobile.designsystem.components.GoatDialogField
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatSegmentedControl
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -76,6 +75,13 @@ internal fun RenameThreadDialog(
     val colors = GoatTheme.colors
     var draft by remember(initialTitle) { mutableStateOf(initialTitle) }
     var localError by remember(initialTitle, externalError) { mutableStateOf(externalError) }
+    fun rename() {
+        when (val res = resolveThreadTitleRename(draft, initialTitle)) {
+            ThreadTitleRenameResolution.RejectEmpty -> localError = tr("Thread title cannot be empty.")
+            ThreadTitleRenameResolution.Noop -> onDismiss()
+            is ThreadTitleRenameResolution.Rename -> onConfirm(res.title)
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -90,28 +96,16 @@ internal fun RenameThreadDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
+                GoatDialogField(
                     value = draft,
                     onValueChange = {
                         draft = it
                         localError = null
                     },
-                    singleLine = true,
-                    placeholder = { Text(tr("Thread title"), color = colors.foregroundTertiary) },
+                    onDone = ::rename,
+                    placeholder = tr("Thread title"),
+                    accessibilityLabel = tr("Rename thread title"),
                     isError = localError != null,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.focus,
-                        unfocusedBorderColor = colors.border,
-                        errorBorderColor = colors.danger,
-                        focusedContainerColor = colors.screen,
-                        unfocusedContainerColor = colors.screen,
-                        focusedTextColor = colors.foreground,
-                        unfocusedTextColor = colors.foreground,
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .semantics { contentDescription = tr("Rename thread title") },
                 )
                 if (!localError.isNullOrBlank()) {
                     Text(
@@ -129,15 +123,7 @@ internal fun RenameThreadDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = {
-                    when (val res = resolveThreadTitleRename(draft, initialTitle)) {
-                        ThreadTitleRenameResolution.RejectEmpty -> {
-                            localError = tr("Thread title cannot be empty.")
-                        }
-                        ThreadTitleRenameResolution.Noop -> onDismiss()
-                        is ThreadTitleRenameResolution.Rename -> onConfirm(res.title)
-                    }
-                },
+                onClick = ::rename,
             ) {
                 Text(
                     text = tr("Rename"),

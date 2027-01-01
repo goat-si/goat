@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// discipline-allow: test-bloat-ratio covers IME isComposing/keyCode-229/Process, modifiers, dialog tier, and Escape isolation
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -186,5 +187,104 @@ describe("BrowserPromptDock (R3-A-P0-1)", () => {
       );
     });
     expect(container.querySelector("[data-browser-prompt-dock]")).not.toBeNull();
+  });
+
+  it("guards Escape against IME composition (isComposing, keyCode 229, Process) and stops plain Escape from leaking to parent handlers (#9b)", async () => {
+    const respond = vi.fn().mockResolvedValue(true);
+    const req: Goat2PreviewPromptRequest = {
+      requestId: "prompt-ime",
+      webContentsId: 12,
+      origin: "https://ime.example.test",
+      message: "Enter Korean text",
+      defaultPromptText: "",
+      createdAt: 3000,
+    };
+    const bridge: Goat2PreviewPromptsBridge = {
+      respond,
+      listPending: vi.fn().mockResolvedValue([req]),
+      onRequest: vi.fn(() => () => undefined),
+      onSettled: vi.fn(() => () => undefined),
+    };
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+
+    await act(async () => {
+      root.render(<BrowserPromptDock bridge={bridge} />);
+    });
+    await vi.waitFor(() => {
+      expect(container.querySelector("[data-browser-prompt-input]")).not.toBeNull();
+    });
+
+    const input = container.querySelector<HTMLInputElement>("[data-browser-prompt-input]")!;
+    input.focus();
+
+    // 1. isComposing: true Escape must NOT dismiss the prompt.
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+    expect(respond).not.toHaveBeenCalled();
+
+    // 2. macOS WebKit keyCode === 229 Escape must NOT dismiss the prompt.
+    const webkitEsc = new KeyboardEvent("keydown", { key: "Escape", isComposing: false, bubbles: true, cancelable: true });
+    Object.defineProperty(webkitEsc, "keyCode", { value: 229 });
+    await act(async () => {
+      input.dispatchEvent(webkitEsc);
+      await Promise.resolve();
+    });
+    expect(respond).not.toHaveBeenCalled();
+
+    // 3. key === "Process" Escape must NOT dismiss the prompt.
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Process", code: "Escape", bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+    expect(respond).not.toHaveBeenCalled();
+
+    // 3b. Modified Escape chords (Shift+Escape, Cmd+Shift+Escape) must NOT dismiss the prompt.
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", shiftKey: true, bubbles: true, cancelable: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", metaKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+    expect(respond).not.toHaveBeenCalled();
+
+    // 3c. Higher-tier dialog open above: BrowserPromptDock must yield Escape (both capture layer and React onKeyDown).
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    document.body.appendChild(dialog);
+    try {
+      const guardedEsc = new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true });
+      await act(async () => {
+        input.dispatchEvent(guardedEsc);
+        await Promise.resolve();
+      });
+      expect(respond).not.toHaveBeenCalled();
+      expect(guardedEsc.defaultPrevented).toBe(false);
+    } finally {
+      dialog.remove();
+    }
+
+    // 4. Plain Escape dismisses the prompt and stops propagation before reaching window bubble listeners.
+    const parentEscape = vi.fn();
+    window.addEventListener("keydown", parentEscape);
+    try {
+      const plainEsc = new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true, cancelable: true });
+      await act(async () => {
+        input.dispatchEvent(plainEsc);
+        await Promise.resolve();
+      });
+      expect(respond).toHaveBeenCalledWith("prompt-ime", { accepted: false });
+      expect(plainEsc.defaultPrevented).toBe(true);
+      expect(parentEscape).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("keydown", parentEscape);
+    }
   });
 });

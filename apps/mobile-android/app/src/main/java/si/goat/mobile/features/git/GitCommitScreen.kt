@@ -215,7 +215,7 @@ fun GitCommitDestination(
     fun isStillFocused(): Boolean =
         active && (navigator.topRoute == null || navigator.topRoute == route)
 
-    val discard = rememberDiscardGuard(isDirty = uiState.hasUnsentMessage, onClose = { navigator.goBack() })
+    val discard = rememberDiscardGuard(isDirty = uiState.hasUnsentMessage, isBusy = uiState.isSubmitting, onClose = { navigator.goBack() })
     BackHandler(enabled = uiState.hasUnsentMessage, onBack = discard::close)
     GoatBeforeRemove(discard::holds)
     GoatDiscardDialog(discard)

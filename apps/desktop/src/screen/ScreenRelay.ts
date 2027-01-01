@@ -177,6 +177,10 @@ const isTabRef = (value: unknown): value is AgentTabRef =>
 /** Per-port cache of the last finalized observation per tab, powering observe({ diff: true }). */
 const lastObservedByPort = new WeakMap<AutomationPort, Map<string, Observation>>();
 
+function isObservation(value: Record<string, unknown>): value is Record<string, unknown> & Observation {
+  return Array.isArray(value["elements"]) && Array.isArray(value["frames"]) && typeof value["surfaceGeneration"] === "number";
+}
+
 function observedCacheKey(tabRef: AgentTabRef): string {
   return `${tabRef.threadId}\u0000${tabRef.tabId}\u0000${tabRef.generation}`;
 }
@@ -319,13 +323,7 @@ export async function serveRequest(
       }
       case "observe": {
         const limits = (request["limits"] ?? {}) as { elements?: unknown; totalChars?: unknown };
-        const interactiveOnly = request["interactiveOnly"];
-        const fullPage = request["fullPage"];
-        const scope = request["scope"];
-        const selector = request["selector"];
-        const rootRef = request["rootRef"];
-        const diff = request["diff"];
-        const query = request["query"];
+        const { interactiveOnly, fullPage, scope, selector, rootRef, diff, query, internal } = request;
         if (query !== undefined && (
           query === null || typeof query !== "object" || Array.isArray(query) ||
           (Object.getPrototypeOf(query) !== Object.prototype && Object.getPrototypeOf(query) !== null) ||
@@ -346,6 +344,7 @@ export async function serveRequest(
           ...(Number.isSafeInteger(limits.totalChars) ? { maxTextChars: limits.totalChars as number } : {}),
         };
         const observeOptions = {
+          ...(internal === true ? { internal: true } : {}),
           ...(query !== undefined ? { query: query as { text?: string; role?: string; name?: string } } : {}),
           ...(Object.keys(lowered).length ? { limits: lowered } : {}),
           ...(interactiveOnly !== undefined ? { interactiveOnly } : {}),
@@ -354,15 +353,12 @@ export async function serveRequest(
         };
         const observed = await port.observe(tabRef, Object.keys(observeOptions).length ? observeOptions : undefined);
         if (isRefusal(observed)) return refused(observed.reason);
-        port.primeWitness?.(tabRef);
         let value = readValue(observed as unknown as Record<string, unknown>);
         if (value === null) return refused("unavailable");
-        const isStructuredObs =
-          Array.isArray(value["elements"]) &&
-          Array.isArray(value["frames"]) &&
-          typeof value["surfaceGeneration"] === "number";
-        if (isStructuredObs) {
-          let current = value as unknown as Observation;
+        if (internal === true) return { kind: "ok", value: await withChallenge(port, tabRef, value) };
+        port.primeWitness?.(tabRef);
+        if (isObservation(value)) {
+          let current: Observation = value;
           if (typeof rootRef === "number") {
             current = scopeObservation(current, { rootBackendNodeId: rootRef });
             value = current as unknown as Record<string, unknown>;

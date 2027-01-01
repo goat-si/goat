@@ -389,7 +389,6 @@ impl CuaAppEngine {
                 .foreign
                 .note_input(pid, foreign_input::InputSource::Thread(ctx.thread.clone()));
             for bound in inner.bound.values_mut().filter(|b| b.pid == pid) {
-                bound.browser_surface.clear();
                 bound.frames_outdated = true;
             }
         }
@@ -495,6 +494,7 @@ impl CuaAppEngine {
         if let Some(error) = self.linux_input_refusal() {
             return Err(error);
         }
+        let bound_now = inner.bound.get(key);
         // Recheck stop, pause, enablement, window use and clipboard ownership before the helper
         // presses a closed menu item and again before driver fallback.
         #[allow(
@@ -512,10 +512,14 @@ impl CuaAppEngine {
             if self.pause().is_paused() {
                 return Err(Self::screen_paused_error());
             }
+            // Fitting the arguments may have listed the windows again.
+            if let Some(bound) = bound_now {
+                Self::refuse_unread_browser(Some(driver), bound, tool)?;
+            }
             clipboard_ready()
         };
         let sent = self
-            .fit_driver_args(driver, inner.bound.get(key), tool, &forwarded, ctx.deadline)
+            .fit_driver_args(driver, bound_now, tool, &forwarded, ctx.deadline)
             .await?;
         if sent != forwarded {
             copy_before = still_ready()?;
@@ -771,8 +775,11 @@ impl CuaAppEngine {
                 matches!(raw_code, Some("window_not_key" | "window_id_not_found"))
                     || error.detail.as_deref() == Some("window_gone");
             if ghost_mutation_candidate
-                && let Some((bound_pid, bound_wid)) =
-                    inner.bound.get(key).map(|b| (b.pid, b.window_id))
+                && let Some((bound_pid, bound_wid)) = inner
+                    .bound
+                    .get(key)
+                    .filter(|b| !b.pinned)
+                    .map(|b| (b.pid, b.window_id))
                 && let Some(live_driver) = inner.driver.as_ref()
                 && !live_driver.is_connection_lost()
                 && !self.is_emergency_stopped()

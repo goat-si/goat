@@ -204,7 +204,11 @@ extension LiveGoatCoreClient: LiveMemoryTrimClient, LiveBackgroundQuiesceClient 
             for envID in machineOrder where envID != keepEnvID {
                 reconnectWorkItemByEnv.removeValue(forKey: envID)?.cancel()
                 reconnectTokenByEnv.removeValue(forKey: envID)
+                if let interrupted = interruptedSocketIDByEnv.removeValue(forKey: envID) {
+                    recordSupersededSocketLocked(environmentID: envID, socketID: interrupted)
+                }
                 let closed = [socketIDByEnv.removeValue(forKey: envID), pendingSocketIDByEnv.removeValue(forKey: envID)].compactMap { $0 }
+                for sock in closed { recordSupersededSocketLocked(environmentID: envID, socketID: sock) }
                 guard !closed.isEmpty else { continue }
                 sockets.append(contentsOf: closed)
                 subscribedThreadsByEnv.removeValue(forKey: envID)

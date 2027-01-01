@@ -47,7 +47,7 @@ impl LiveFleetBackend {
                     read_opencodex_role(out.code == Some(0), &out.stdout)
                 }
                 Ok(Err(e)) => RoleRead::Unknown(format!("could not start ocx: {e}")),
-                Err(_) => RoleRead::Unknown("ocx did not answer in time".into()),
+                Err(_) => return RoleRead::Silent,
             };
             if last.role().is_some() || matches!(last, RoleRead::Standalone) {
                 break;

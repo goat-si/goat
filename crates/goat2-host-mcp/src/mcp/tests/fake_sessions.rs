@@ -935,9 +935,7 @@ impl_fake_host! {
             "workflow.run" => "workflow.run",
             "skill.list" => "skill.list",
             "skill.set_enabled" => "skill.set_enabled",
-            "secret.list" => "secret.list",
-            "secret.fetch" => "secret.fetch",
-            "secret.locate_peer_vault" => "secret.locate_peer_vault",
+            p if p.starts_with("secret.") => entry(p).and_then(|e| e["path"].as_str())?,
             "channel.list" => "channel.list",
             "channel.status" => "channel.status",
             "control.find" => "control.find",
@@ -996,7 +994,7 @@ impl_fake_host! {
             _ => return None,
         };
         self.routes.lock().unwrap().push(leaked);
-        if matches!(path, "secret.fetch" | "pen.create_phone_invite")
+        if matches!(path, "secret.fetch" | "pen.create_phone_invite" | "control.run")
             && let Some(result) = self.create_result.lock().unwrap().take()
         {
             return Some(result);

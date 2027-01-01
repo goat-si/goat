@@ -5,8 +5,8 @@
 use super::*;
 use futures_util::poll;
 use std::collections::BTreeMap;
+use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
 use tokio::io::{AsyncBufReadExt, BufReader, Lines};
-use tokio::net::unix::pipe;
 
 /// Far above what any step needs, so a hang fails the test instead of the run.
 const HANG: Duration = Duration::from_secs(20);
@@ -26,19 +26,25 @@ const WAITS: &str = "for _ in 1 2 3 4; do ( echo up >&3; exec sleep 15 ) & wait;
 
 struct Fake {
     dir: tempfile::TempDir,
-    alive: Lines<BufReader<pipe::Receiver>>,
+    /// Read on a thread. macOS 27 tells nobody who waits for the end of a FIFO that its last writer has gone.
+    alive: Lines<BufReader<tokio::fs::File>>,
 }
 
 impl Fake {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        fifo(&dir.path().join("alive"));
-        let alive = pipe::OpenOptions::new()
-            .open_receiver(dir.path().join("alive"))
-            .unwrap();
+        let path = dir.path().join("alive");
+        fifo(&path);
+        // Opening must not wait for a writer, and reading must.
+        let mut options = std::fs::File::options();
+        let alive = options.read(true).custom_flags(libc::O_NONBLOCK);
+        let alive = alive.open(path).unwrap();
+        // SAFETY: the call only changes the flags of a descriptor that is open.
+        let blocks = unsafe { libc::fcntl(alive.as_raw_fd(), libc::F_SETFL, 0) };
+        assert_eq!(blocks, 0);
         Self {
             dir,
-            alive: BufReader::new(alive).lines(),
+            alive: BufReader::new(tokio::fs::File::from_std(alive)).lines(),
         }
     }
 
@@ -304,10 +310,11 @@ async fn servers_are_stopped_at_the_same_time() {
     let pool = pool(LONG);
     let meet = one.dir.path().join("meet");
     fifo(&meet);
-    // Opening a FIFO waits for the other end, so each ends only while the other is stopping too.
+    // Opening a FIFO waits for the other end, so each ends only while the other is stopping too. A background program
+    // that ends during that would interrupt it, so the shell waits for its own first.
     let handler = |open: &str| {
         format!(
-            "trap ': {open}\"{}\"; echo met >&3; exit 0' TERM",
+            "trap 'wait; : {open}\"{}\"; echo met >&3; exit 0' TERM",
             meet.display()
         )
     };

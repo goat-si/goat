@@ -95,6 +95,7 @@ internal class LiveGoatCoreClientReconnect(
     @Volatile private var offlineWatchdogDeadlineMs: Long = Long.MAX_VALUE
     @Volatile private var consecutiveTestWatchdogPasses: Int = 0
     @Volatile private var foreground = true
+    @Volatile private var networkOffline = false
     @Volatile private var homeHostId: String? = null
     @Volatile private var lastFocusedEnvId: String? = null
     @Volatile private var lastObservedFailoverState: RustHubFailoverState? = null
@@ -110,6 +111,11 @@ internal class LiveGoatCoreClientReconnect(
     internal fun linkSocketId(environmentId: String): String = keepalive.linkSocketId(environmentId)
     internal fun nowMs(): Long = boundClockMs?.invoke() ?: clockMs()
     internal fun isForeground(): Boolean = foreground
+    internal fun isNetworkOffline(): Boolean = networkOffline
+    internal fun setNetworkOffline(offline: Boolean) {
+        networkOffline = offline
+        if (offline) { reconnectJobs.keys.copyWhileShared().forEach(::cancelPendingTimer); stopFleetTicker(); stopOfflineWatchdog(); keepalive.forgetQuestions() }
+    }
     internal fun activeSupervisorSocketCount(): Int = supervisor.activeSocketCount()
     internal fun trackedSocketId(environmentId: String): String? = supervisor.trackedSocketId(environmentId)
     internal fun supervisorState(environmentId: String): SupervisorHostState = supervisor.hostState(environmentId)
@@ -294,7 +300,7 @@ internal class LiveGoatCoreClientReconnect(
     }
 
     private fun eligible(id: String, supersedePending: Boolean = true): Boolean =
-        foreground && hostLookup(id)?.isEnabled == true && !isConnected(id) &&
+        foreground && !networkOffline && hostLookup(id)?.isEnabled == true && !isConnected(id) &&
             !isRevoked(id) && !isUserDisconnected(id) && (supersedePending || !hasPendingSocket(id))
 
     private fun retry(id: String, supersedePending: Boolean = true) = synchronized(dialLock(id)) {
@@ -409,28 +415,25 @@ internal class LiveGoatCoreClientReconnect(
     /** Until when the relay refuses every dial of this computer (4430), or null. */
     private fun dialBlockedUntilMs(environmentId: String, nowMs: Long): Long? = link.linkHealth(environmentId, nowMs)?.dialBlockedUntilMs?.takeIf { it > nowMs }
     internal fun mayDialSecond(environmentId: String, nowMs: Long): Boolean =
-        foreground && !isRevoked(environmentId) && !isUserDisconnected(environmentId) && dialBlockedUntilMs(environmentId, nowMs) == null
+        foreground && !networkOffline && !isRevoked(environmentId) && !isUserDisconnected(environmentId) && dialBlockedUntilMs(environmentId, nowMs) == null
 
+    internal fun onNetworkLostForHost(environmentId: String, closeCode: Int = 1006, reason: String = "network_lost", nowMs: Long = nowMs()) {
+        cancelPendingTimer(environmentId); unregisterKeepaliveMonitor(environmentId); legs.release(environmentId)
+        supervisor.onSocketClosed(environmentId, closeCode, reason, nowMs); reportHubHealth(environmentId, RustHubHealth.DOWN, nowMs)
+    }
     fun cancelPendingTimer(environmentId: String) { reconnectJobs.remove(environmentId)?.cancel() }
-    fun unregisterKeepaliveMonitor(environmentId: String) {
-        keepalive.forget(environmentId)
-        if (socketMonitors.isEmpty()) stopFleetTicker()
-    }
+    fun unregisterKeepaliveMonitor(environmentId: String) { keepalive.forget(environmentId); if (socketMonitors.isEmpty()) stopFleetTicker() }
     private fun stopFleetTicker() = synchronized(tickerLock) { fleetTickerJob?.cancel(); fleetTickerJob = null }
-    private fun stopOfflineWatchdog() = synchronized(tickerLock) {
-        offlineWatchdogJob?.cancel()
-        offlineWatchdogJob = null
-        offlineWatchdogDeadlineMs = Long.MAX_VALUE
-    }
+    private fun stopOfflineWatchdog() = synchronized(tickerLock) { offlineWatchdogJob?.cancel(); offlineWatchdogJob = null; offlineWatchdogDeadlineMs = Long.MAX_VALUE }
     /** Ends the retry pause but keeps the host known: removing it would hand its hub role to a standby at once. */
     private fun endRetryPause(environmentId: String) { cancelPendingTimer(environmentId); supervisor.requestDisconnect(environmentId) }
     fun hasPendingTimer(environmentId: String): Boolean = reconnectJobs[environmentId]?.isActive == true
 
     fun scheduleBackoffIfEligible(environmentId: String, closeCode: Int? = null, reason: String = "transport_closed", nowMs: Long = nowMs()) {
         if (closeCode == WS_CLOSE_OVER_CAP) link.noteOverCap(environmentId, nowMs)
-        if (!foreground && hostLookup(environmentId) != null && !isConnected(environmentId) && !hasPendingSocket(environmentId) &&
+        if ((!foreground || networkOffline) && hostLookup(environmentId) != null && !isConnected(environmentId) && !hasPendingSocket(environmentId) &&
             !isRevoked(environmentId) && !isUserDisconnected(environmentId)
-        ) supervisor.onSocketClosed(environmentId, closeCode, reason, nowMs) // No timer in the background, but the slot is free again.
+        ) supervisor.onSocketClosed(environmentId, closeCode, reason, nowMs) // Free supervisor slot without arming timer while backgrounded/offline.
         if (!eligible(environmentId) || isConnected(environmentId) || hasPendingSocket(environmentId) ||
             hasPendingTimer(environmentId) || hostLookup(environmentId) == null
         ) { armOfflineWatchdog(nowMs); return }
@@ -569,7 +572,7 @@ internal class LiveGoatCoreClientReconnect(
 
     /** Keeps an absolute deadline, so repeated calls never starve an earlier one, and arms itself again after every pass. */
     internal fun armOfflineWatchdog(now: Long = nowMs()): Unit = synchronized(tickerLock) {
-        if (!foreground || hasAnyConnectedHost() || !hasAnyOfflineEligibleHost()) return stopOfflineWatchdog()
+        if (!foreground || networkOffline || hasAnyConnectedHost() || !hasAnyOfflineEligibleHost()) return stopOfflineWatchdog()
         val isTestDispatcher = isTestDispatcherScope()
         if (isTestDispatcher && consecutiveTestWatchdogPasses >= MAX_TEST_DISPATCHER_WATCHDOG_PASSES) return
         val waitMs = computeNextOfflineWatchdogWakeMs(now) ?: return stopOfflineWatchdog()
@@ -703,26 +706,25 @@ internal class LiveGoatCoreClientReconnect(
     }
 
     fun retryOfflineHostsImmediately(reason: String, supersedePending: Boolean = true) {
-        if (!foreground) return
+        val wasNetworkOffline = reason == "network" && networkOffline
+        if (reason == "network") networkOffline = false
+        if (!foreground || networkOffline) return
         consecutiveTestWatchdogPasses = 0
-        val now = nowMs()
-        reapStalledPendingSockets(now)
-        syncCatalog()
+        val now = nowMs(); reapStalledPendingSockets(now); syncCatalog()
         if (reason == "network") {
+            if (wasNetworkOffline) {
+                allHostsProvider().forEach { h -> val st = supervisor.hostState(h.environmentId); if (!st.isOverCap && !isRevoked(h.environmentId) && (st is SupervisorHostState.Backoff || st is SupervisorHostState.CircuitOpen)) endRetryPause(h.environmentId) }
+                syncCatalog()
+            }
             if (!link.ownsKeepaliveDeadline) dispatchSupervisorActions(supervisor.onNetworkPathChanged(now), now)
             resetHubFailoverFailures(now)
         } else if (reason == "foreground") {
-            // Opening the app is a request to connect: a circuit opened while the host was down must not hold it up.
-            for (h in allHostsProvider()) {
-                val state = supervisor.hostState(h.environmentId)
-                if (state is SupervisorHostState.CircuitOpen && !state.isOverCap && !isRevoked(h.environmentId)) endRetryPause(h.environmentId)
-            }
+            allHostsProvider().forEach { h -> val st = supervisor.hostState(h.environmentId); if (st is SupervisorHostState.CircuitOpen && !st.isOverCap && !isRevoked(h.environmentId)) endRetryPause(h.environmentId) }
             syncCatalog()
         }
         val activeId = activeEnvironmentIdProvider()?.trim()?.takeIf { it.isNotEmpty() }
         val homeId = currentHomeHostId()
-        val eligibleHosts = allHostsProvider()
-            .filter { it.isEnabled }.map { it.environmentId }
+        val eligibleHosts = allHostsProvider().filter { it.isEnabled }.map { it.environmentId }
             .filter { eligible(it, supersedePending) && (it == homeId || it == activeId || !isRelayed(it)) }
             .sortedWith(compareByDescending<String> { it == homeId }.thenByDescending { it == activeId })
             .take(MAX_ACTIVE_MOBILE_SOCKETS)
@@ -731,22 +733,12 @@ internal class LiveGoatCoreClientReconnect(
         val waveSize = staggerWaveSize.coerceAtLeast(1)
         eligibleHosts.forEachIndexed { index, id ->
             val st = supervisor.hostState(id)
-            if (st.isDialBlocked(now)) {
-                if (!hasPendingTimer(id)) scheduleFromSupervisorState(id, st, now)
-                return@forEachIndexed
-            }
+            if (st.isDialBlocked(now)) { if (!hasPendingTimer(id)) scheduleFromSupervisorState(id, st, now); return@forEachIndexed }
             cancelPendingTimer(id)
             val staggerDelayMs = computeWaveStaggerDelayMs(index, waveSize, staggerWaveDelayMs)
-            if (staggerDelayMs <= 0L) {
-                scope.launch { retry(id, supersedePending) }
-            } else {
-                val job = scope.launch {
-                    delay(staggerDelayMs)
-                    coroutineContext[Job]?.let { reconnectJobs.remove(id, it) }
-                    if (eligible(id, supersedePending)) retry(id, supersedePending)
-                }
-                reconnectJobs[id] = job
-                if (!foreground) cancelPendingTimer(id)
+            if (staggerDelayMs <= 0L) { scope.launch { retry(id, supersedePending) } } else {
+                val job = scope.launch { delay(staggerDelayMs); coroutineContext[Job]?.let { reconnectJobs.remove(id, it) }; if (eligible(id, supersedePending)) retry(id, supersedePending) }
+                reconnectJobs[id] = job; if (!foreground) cancelPendingTimer(id)
             }
         }
         armOfflineWatchdog(now)

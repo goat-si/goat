@@ -14,6 +14,10 @@ use goat2_contracts::browser_capture_redaction::{BrowserCaptureRedaction, is_loo
 use goat2_contracts::screen_relay::ScreenTabScreenshotRegion;
 use serde_json::{Map, Value, json};
 
+#[path = "ops_screenshot_live.rs"]
+mod live;
+pub(crate) use live::masked_running_viewport;
+
 /// What a capture hides, from the person's setting and the page the tab shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Screening {

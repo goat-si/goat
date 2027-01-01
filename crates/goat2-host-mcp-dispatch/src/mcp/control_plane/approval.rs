@@ -130,6 +130,9 @@ pub(super) struct Approvals {
     /// Runs whose steps are being sent. Until they end, their receipts say that the outcome is unknown.
     running: Mutex<HashSet<String>>,
     kept: Mutex<BTreeMap<(String, String), Kept>>,
+    /// What the actions of a run answered, by step, until control.run returns it. An invite is shown this once and is
+    /// never written down.
+    answers: Mutex<BTreeMap<String, Vec<(String, Value)>>>,
     /// One Undo at a time.
     pub undo: tokio::sync::Mutex<()>,
 }
@@ -155,6 +158,7 @@ pub(super) fn service(host: &Host) -> Arc<Approvals> {
             flights: Mutex::default(),
             running: Mutex::default(),
             kept: Mutex::default(),
+            answers: Mutex::default(),
             undo: tokio::sync::Mutex::default(),
         })
     });
@@ -228,7 +232,10 @@ fn grant(resolved: &Resolved, step: &ActionStep, class: &ActionRisk) -> Option<G
         class.risk,
         ControlRiskClass::R1Person | ControlRiskClass::R2Sensitive
     );
-    if !leasable || class.expands_access || matches!(id, "remoteLiveAccess" | "computerUseEnabled")
+    if !leasable
+        || class.expands_access
+        || class.control.always_asks()
+        || matches!(id, "remoteLiveAccess" | "computerUseEnabled")
     {
         return None;
     }
@@ -273,24 +280,37 @@ struct Lease {
 }
 
 /// Marks a run as being sent for as long as it lives.
-pub(super) struct Running<'a> {
-    approvals: &'a Approvals,
+pub(super) struct Running {
+    pub approvals: Arc<Approvals>,
     run_id: String,
 }
 
-impl Drop for Running<'_> {
+impl Drop for Running {
     fn drop(&mut self) {
         lock(&self.approvals.running).remove(&self.run_id);
     }
 }
 
 impl Approvals {
-    pub fn mark_running(&self, run_id: &str) -> Running<'_> {
-        lock(&self.running).insert(run_id.to_owned());
-        Running {
-            approvals: self,
+    /// None while another call sends this run.
+    pub fn claim(self: &Arc<Self>, run_id: &str) -> Option<Running> {
+        let is_first = lock(&self.running).insert(run_id.to_owned());
+        is_first.then(|| Running {
+            approvals: self.clone(),
             run_id: run_id.to_owned(),
+        })
+    }
+
+    pub fn hold_answer(&self, run_id: &str, step: &str, answer: Value) {
+        let mut all = lock(&self.answers);
+        if all.len() >= 64 {
+            all.pop_first();
         }
+        (all.entry(run_id.to_owned()).or_default()).push((step.to_owned(), answer));
+    }
+
+    pub fn take_answers(&self, run_id: &str) -> Vec<(String, Value)> {
+        lock(&self.answers).remove(run_id).unwrap_or_default()
     }
 
     /// Whether the steps of this run are being sent now, so its receipt is not the last word.
@@ -722,7 +742,9 @@ impl Ask {
         lease_id: Option<String>,
     ) -> Result<(), Refused> {
         let approvals = self.approvals();
+        let running = (approvals.claim(&self.landing.run_id)).ok_or_else(super::still_running)?;
         let mut receipt = new_receipt(
+            &self.host,
             &self.resolved,
             self.landing.run_id.clone(),
             self.caller.thread_id.to_string(),
@@ -731,11 +753,13 @@ impl Ask {
         receipt.asked_hash = Some(self.asked_hash.clone());
         receipt.lease_id = lease_id;
         let stop = || {
-            if started.iter().any(StartedExecution::is_revoked) {
+            let stopped = if started.iter().any(StartedExecution::is_revoked) {
                 let revoked = human_approval_error_to_surface(HumanApprovalError::LeaseRevoked);
-                return revoked.error().cloned();
-            }
-            run_ended(&self.host, &self.caller)
+                revoked.error().cloned()
+            } else {
+                run_ended(&self.host, &self.caller)
+            };
+            async move { stopped }
         };
         let Finished {
             receipt,
@@ -743,7 +767,7 @@ impl Ask {
             saved,
         } = run_steps(
             &self.host,
-            approvals,
+            &running,
             &self.resolved,
             &look.order,
             receipt,
@@ -771,7 +795,7 @@ fn other_plan() -> Refused {
     ))
 }
 
-fn declined() -> Refused {
+pub(super) fn declined() -> Refused {
     Box::new(refusal::denied(
         "capability_denied",
         "A person declined this plan. Nothing ran. Do not ask for it again in this run.",
@@ -795,6 +819,15 @@ pub(super) fn run_ended(host: &Host, caller: &Caller) -> Option<SurfaceError> {
             false,
         )
     })
+}
+
+pub(super) fn left_full_access() -> SurfaceError {
+    SurfaceError::new(
+        ErrorCode::FailedPrecondition,
+        "runtime_mode_changed",
+        "the thread left full access, so the rest of the plan did not run",
+        false,
+    )
 }
 
 /// Whether run_id already ran this plan. One that may have landed is never sent again, and its id is never given to

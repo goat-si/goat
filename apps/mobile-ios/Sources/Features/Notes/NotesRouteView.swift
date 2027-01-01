@@ -185,12 +185,14 @@ public struct NotesRouteView: View {
                     LibraryLoadingCard(label: NotesL10n.connectingToHub(locale: effectiveLocale))
                 }
             } else if viewModel.rows.isEmpty {
-                emptyCard(
-                    title: NotesL10n.emptyNotesTitle(locale: effectiveLocale),
-                    detail: hub.canEdit
-                        ? NotesL10n.emptyNotesDetailEditable(locale: effectiveLocale)
-                        : NotesL10n.emptyNotesDetailReadOnly(locale: effectiveLocale)
-                )
+                if viewModel.hasAnswer {
+                    emptyCard(
+                        title: NotesL10n.emptyNotesTitle(locale: effectiveLocale),
+                        detail: hub.canEdit
+                            ? NotesL10n.emptyNotesDetailEditable(locale: effectiveLocale)
+                            : NotesL10n.emptyNotesDetailReadOnly(locale: effectiveLocale)
+                    )
+                }
             } else {
                 noteRowsList(hubID: hub.id)
             }

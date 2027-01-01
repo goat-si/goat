@@ -40,7 +40,7 @@ pub fn parse_probe(stdout: &str) -> ProbeFacts {
                     bun: None,
                     vite_plus: None,
                     brew: None,
-                    empty_version_exit_zero: false,
+                    no_version: NoVersion::Unsaid,
                     link_child: None,
                     writable: None,
                     windows: false,
@@ -108,13 +108,20 @@ pub fn parse_probe(stdout: &str) -> ProbeFacts {
                     }
                 }
             }
-            ["VEMPTY", command] => {
+            ["MISS", command, why] => {
+                let why = match *why {
+                    "empty" => NoVersion::Empty,
+                    "late" => NoVersion::Late,
+                    "busy" => NoVersion::Busy,
+                    "held" => NoVersion::Held,
+                    _ => continue,
+                };
                 for cand in facts
                     .candidates
                     .iter_mut()
                     .filter(|c| c.command == *command)
                 {
-                    cand.empty_version_exit_zero = true;
+                    cand.no_version = why;
                 }
             }
             ["WRITABLE", command, flag] => {

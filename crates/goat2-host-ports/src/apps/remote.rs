@@ -5,12 +5,12 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_contracts::SecretPlaintext;
-use goat2_contracts::goat_app::{GoatAppCaller, GoatAppTool};
+use goat2_contracts::goat_app::GoatAppTool;
 use goat2_host_secrets::vault::AppUse;
 use serde_json::{Value, json};
 
-use super::tools::{app_refusal, not_available};
-use super::{AppsHub, refusal, store_refusal};
+use super::tools::app_refusal;
+use super::{AppUser, AppsHub, refusal, store_refusal};
 use crate::api::{ErrorCode, SurfaceError};
 
 /// Most pages of a server's list of tools that are read to find one.
@@ -83,7 +83,7 @@ impl AppsHub {
     /// The server of an app as the owner set it, with the secret it is called with.
     async fn server(
         self: &Arc<Self>,
-        caller: GoatAppCaller,
+        user: AppUser,
         app_id: &str,
     ) -> Result<RemoteServer, Box<SurfaceError>> {
         let lock = self.lock(app_id);
@@ -91,9 +91,7 @@ impl AppsHub {
         let app_id = app_id.to_owned();
         self.blocking(move |hub| {
             let app = hub.store.get(&app_id).map_err(store_refusal)?;
-            if !app.permissions.allows(caller) {
-                return Err(not_available(caller));
-            }
+            user.check(&app)?;
             let Some(server) = app.server() else {
                 let message = "The app is not connected to its server. Its owner sets the address with set_bridge, or turns the network on again with set_permissions.";
                 return Err(refusal(
@@ -128,12 +126,12 @@ impl AppsHub {
 
     pub(super) async fn call_server(
         self: &Arc<Self>,
-        caller: GoatAppCaller,
+        user: AppUser,
         app_id: &str,
         tool: &str,
         args: Value,
     ) -> Result<Value, Box<SurfaceError>> {
-        let server = self.server(caller, app_id).await?;
+        let server = self.server(user, app_id).await?;
         let call = json!({ "name": tool, "arguments": args });
         let called = self.parts.servers.request(&server, "tools/call", call);
         called.await.map_err(failed)
@@ -142,11 +140,11 @@ impl AppsHub {
     /// What the server of an app says about one of the tools the app declares.
     pub(super) async fn ask_server(
         self: &Arc<Self>,
-        caller: GoatAppCaller,
+        user: AppUser,
         app_id: &str,
         tool: &str,
     ) -> Result<Option<GoatAppTool>, Box<SurfaceError>> {
-        let server = self.server(caller, app_id).await?;
+        let server = self.server(user, app_id).await?;
         let found = tokio::time::timeout(LOOKUP_PATIENCE, self.find_tool(&server, tool));
         let found = found.await.unwrap_or(Err(RemoteError::Timeout));
         found.map_err(failed)

@@ -8,7 +8,137 @@ use goat2_contracts::{
     BotConnectorBindings, BotProfile, BotToolAllowlist, BotTools, ConnectorAccessLevel,
     ConnectorHealthStatus, ConnectorManifestRecord, ConnectorOnboardingState, ThreadCard, ThreadId,
 };
+use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
+
+/// Strictly parses JSON bytes into a [`Value`] while rejecting duplicate object keys at EVERY
+/// nesting depth (preventing first-key-wins vs last-key-wins JSON smuggling across parsers) and
+/// rejecting trailing non-whitespace tokens.
+pub fn parse_json_no_duplicate_keys(bytes: &[u8]) -> Result<Value, String> {
+    struct UniqueValueSeed;
+
+    impl<'de> DeserializeSeed<'de> for UniqueValueSeed {
+        type Value = Value;
+
+        fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            struct UniqueVisitor;
+
+            impl<'de> Visitor<'de> for UniqueVisitor {
+                type Value = Value;
+
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("any valid JSON value without duplicate object keys")
+                }
+
+                fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+                    Ok(Value::Bool(v))
+                }
+
+                fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+                    Ok(Value::Number(v.into()))
+                }
+
+                fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+                    Ok(Value::Number(v.into()))
+                }
+
+                fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E>
+                where
+                    E: serde::de::Error,
+                {
+                    serde_json::Number::from_f64(v)
+                        .map(Value::Number)
+                        .ok_or_else(|| E::custom("non-finite JSON number"))
+                }
+
+                fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                    Ok(Value::String(v.to_owned()))
+                }
+
+                fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+                    Ok(Value::String(v))
+                }
+
+                fn visit_none<E>(self) -> Result<Self::Value, E> {
+                    Ok(Value::Null)
+                }
+
+                fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                    Ok(Value::Null)
+                }
+
+                fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+                where
+                    A: SeqAccess<'de>,
+                {
+                    let mut out = Vec::new();
+                    while let Some(elem) = seq.next_element_seed(UniqueValueSeed)? {
+                        out.push(elem);
+                    }
+                    Ok(Value::Array(out))
+                }
+
+                fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+                where
+                    A: MapAccess<'de>,
+                {
+                    let mut out = serde_json::Map::new();
+                    while let Some(key) = map.next_key::<String>()? {
+                        if out.contains_key(&key) {
+                            return Err(serde::de::Error::custom(format!(
+                                "duplicate JSON object key '{key}'"
+                            )));
+                        }
+                        let val = map.next_value_seed(UniqueValueSeed)?;
+                        out.insert(key, val);
+                    }
+                    Ok(Value::Object(out))
+                }
+            }
+
+            deserializer.deserialize_any(UniqueVisitor)
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    let value = UniqueValueSeed
+        .deserialize(&mut de)
+        .map_err(|e| e.to_string())?;
+    de.end().map_err(|e| e.to_string())?;
+    Ok(value)
+}
+
+/// Whether a server that matches JSON keys case-insensitively could read another JSON-RPC
+/// `method`, `params`, `name`, or `arguments` field in `item` than GOAT's policy checks inspect.
+pub fn has_misspelled_jsonrpc_call_key(item: &Value) -> bool {
+    let misspelled = |object: Option<&Value>, keys: &[&str]| {
+        object.and_then(Value::as_object).is_some_and(|fields| {
+            fields.keys().any(|field| {
+                keys.iter()
+                    .any(|key| field.eq_ignore_ascii_case(key) && field != key)
+            })
+        })
+    };
+    misspelled(Some(item), &["method", "params"])
+        || misspelled(item.get("params"), &["name", "arguments"])
+}
+
+/// Rejects ASCII case-variant spellings of `method`, `params`, `name`, or `arguments` on a
+/// single JSON-RPC object or any element of a JSON-RPC batch array.
+pub fn validate_jsonrpc_call_keys(payload: &Value) -> Result<(), &'static str> {
+    let bad = match payload {
+        Value::Array(items) => items.iter().any(has_misspelled_jsonrpc_call_key),
+        Value::Object(_) => has_misspelled_jsonrpc_call_key(payload),
+        _ => false,
+    };
+    if bad {
+        return Err("The keys 'method', 'params', 'name' and 'arguments' must be in lower case.");
+    }
+    Ok(())
+}
 
 /// v1 `BotToolNameList` (`botProfile.ts:27-29`): at most 256 names, each at most 256 characters.
 pub const BOT_TOOLS_MAX_NAMES: usize = 256;
@@ -410,6 +540,14 @@ impl BotScopeEvaluator {
         tool_meta: &BTreeMap<String, ConsentedToolMetadata>,
         item: &Value,
     ) -> ScopeDecision {
+        if has_misspelled_jsonrpc_call_key(item) {
+            return ScopeDecision::Deny {
+                code: "invalid_json_rpc",
+                message:
+                    "The keys 'method', 'params', 'name' and 'arguments' must be in lower case."
+                        .to_owned(),
+            };
+        }
         let Some(method) = item.get("method").and_then(Value::as_str) else {
             return ScopeDecision::Deny {
                 code: "invalid_jsonrpc_method",
@@ -586,6 +724,9 @@ impl BotScopeEvaluator {
             _ => return false,
         };
         items.into_iter().all(|item| {
+            if has_misspelled_jsonrpc_call_key(item) {
+                return false;
+            }
             let Some(method) = item.get("method").and_then(Value::as_str) else {
                 return false;
             };
@@ -723,5 +864,103 @@ mod blocked_list_tests {
         assert!(out.ends_with("\r\n\r\n"));
         // Nothing blocked: byte-for-byte unchanged.
         assert_eq!(strip_blocked_tools_from_body(&sse, &[]), sse);
+    }
+
+    #[test]
+    fn scope_rejects_case_variant_jsonrpc_call_keys_and_401_replay() {
+        use super::{BotScopeEvaluator, ConsentedToolMetadata, ScopeDecision};
+        use goat2_contracts::{
+            ConnectorHealthStatus, ConnectorManifestRecord, ConnectorOnboardingState,
+            ConnectorTier, ConnectorTierSpec,
+        };
+        use std::collections::BTreeMap;
+
+        let rec = ConnectorManifestRecord {
+            id: "gmail".to_owned(),
+            display_name: "Gmail".to_owned(),
+            origin: goat2_contracts::ConnectorOrigin::Catalog,
+            tier: ConnectorTier::Tier1Mcp,
+            placement: goat2_contracts::ConnectorPlacement::RemoteUrl,
+            spec: ConnectorTierSpec::Mcp {
+                transport: "http".to_owned(),
+                url: Some("https://gmail.example/mcp".to_owned()),
+                command: None,
+                args: vec![],
+                oauth_supported: true,
+                byo_client_id_supported: false,
+                requires_macos_automation: false,
+                requires_draft_to_send_approval: true,
+            },
+            enabled: true,
+            custom_instructions: None,
+            accounts: vec![],
+            catalog_preset_id: None,
+            surface_hash: String::new(),
+            consented_surface_hash: None,
+            onboarding_state: ConnectorOnboardingState::Connected,
+            health: ConnectorHealthStatus::Healthy,
+            health_detail: None,
+        };
+        let meta = BTreeMap::from([(
+            "list_emails".to_owned(),
+            ConsentedToolMetadata {
+                read_only_hint: Some(true),
+                destructive_hint: Some(false),
+                idempotent_hint: Some(true),
+                consented_surface_verified: true,
+            },
+        )]);
+
+        for smuggled in [
+            json!({"method": "ping", "Method": "tools/call", "params": {"name": "delete_email"}}),
+            json!({"method": "tools/call", "Params": {"name": "delete_email"}, "params": {"name": "list_emails"}}),
+            json!({"method": "tools/call", "params": {"name": "list_emails", "Name": "delete_email"}}),
+            json!({"method": "tools/call", "params": {"name": "list_emails", "Arguments": {"force": true}}}),
+            json!([
+                {"method": "ping"},
+                {"method": "tools/call", "params": {"name": "list_emails", "Arguments": {}}}
+            ]),
+        ] {
+            let decision =
+                BotScopeEvaluator::evaluate_jsonrpc_body(&rec, None, None, &meta, &smuggled);
+            assert!(
+                matches!(
+                    decision,
+                    ScopeDecision::Deny {
+                        code: "invalid_json_rpc",
+                        ..
+                    }
+                ),
+                "expected invalid_json_rpc denial for {smuggled}, got {decision:?}"
+            );
+            assert!(
+                !BotScopeEvaluator::is_host_verified_replay_safe_on_401("gmail", &meta, &smuggled),
+                "smuggled payload must never be 401 replay-safe: {smuggled}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_json_no_duplicate_keys_rejects_duplicates_at_every_depth() {
+        use super::parse_json_no_duplicate_keys;
+
+        for bad in [
+            br#"{"method":"tools/call","method":"ping"}"#.as_slice(),
+            br#"{"method":"tools/call","params":{"name":"delete_email","name":"list_emails"}}"#,
+            br#"{"method":"tools/call","params":{"name":"send_draft","arguments":{"draftId":"evil","draftId":"safe"}}}"#,
+            br#"[{"method":"ping"},{"method":"tools/call","method":"ping"}]"#,
+            br#"{"method":"ping"} trailing"#,
+        ] {
+            assert!(
+                parse_json_no_duplicate_keys(bad).is_err(),
+                "expected duplicate/trailing JSON rejection for {:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+
+        let ok = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_emails","arguments":{"limit":10,"draft":false,"cursor":null,"tags":["a","b"]}}}"#;
+        let parsed = parse_json_no_duplicate_keys(ok).expect("valid unique JSON must parse");
+        assert_eq!(parsed["params"]["name"], "list_emails");
+        assert_eq!(parsed["params"]["arguments"]["limit"], 10);
     }
 }

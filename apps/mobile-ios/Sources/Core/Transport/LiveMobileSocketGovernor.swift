@@ -63,7 +63,7 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
     private var homeEnvironmentID: String?, focusedEnvironmentID: String?
     private var disabledEnvironmentIDs: Set<String> = []
     private var isBackgrounded = false
-    private var homeSlot: Slot?, directSlot: Slot?
+    private var homeSlot: Slot?, directSlot: Slot?, parallelPendingByEnv: [String: Slot] = [:]
     private var directTimerState: DirectTimerState?, directTimerWorkItem: DispatchWorkItem?
     private var directTimerGeneration: UInt64 = 0, directLastActivityAtMs: UInt64 = 0
     private var onTimerEviction: (@Sendable (EvictedSocket) -> Void)?
@@ -94,6 +94,7 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
 
     func attachSupervisorBridge(_ bridge: (any NativeSupervisorBridgeProtocol)?) {
         lock.withLock { supervisorBridge = bridge; lastSyncedCatalogKey = ""; lastSyncedFailoverKey = "" }
+        bridge?.setSupervisorParallelReplacementEnabled(true, nowMs: nowMsProvider())
     }
 
     var hasSupervisorBridge: Bool { lock.withLock { supervisorBridge != nil } }
@@ -302,6 +303,7 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
                 directSlot = nil; cancelled = clearDirectTimerLocked()
                 out.append(EvictedSocket(role: .direct, environmentID: d.environmentID, socketID: d.socketID, reason: .hostDisabled))
             }
+            for envID in disabledIDs { parallelPendingByEnv.removeValue(forKey: envID) }
             if let h = homeEnvironmentID, disabledIDs.contains(h) { homeEnvironmentID = nil }
             if let f = focusedEnvironmentID, disabledIDs.contains(f) { focusedEnvironmentID = nil }
             return (out, cancelled)
@@ -325,6 +327,7 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
                 cancelled = clearDirectTimerLocked(); directSlot = nil; freed = true
                 out.append(EvictedSocket(role: .direct, environmentID: d.environmentID, socketID: d.socketID, reason: .replaced))
             }
+            if let oldHomeID = out.first(where: { $0.role == .home })?.environmentID { parallelPendingByEnv.removeValue(forKey: oldHomeID) }
             return (out, cancelled, freed)
         }
         cancelledWork?.cancel()
@@ -332,7 +335,9 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
         return evicted
     }
 
-    func requestDial(environmentID: String, socketID: String, routeKind: RouteKind, demand: Demand) -> DialDecision {
+    func requestDial(
+        environmentID: String, socketID: String, routeKind: RouteKind, demand: Demand, allowParallelForSameEnv: Bool = false
+    ) -> DialDecision {
         let (decision, cancelledWork, probeAllowed) = lock.withLock { () -> (DialDecision, DispatchWorkItem?, Bool?) in
             if disabledEnvironmentIDs.contains(environmentID) { return (.denyDisabled, nil, nil) }
             let role: Role = if let h = homeEnvironmentID { environmentID == h ? .home : .direct }
@@ -346,6 +351,11 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
             var evicted: [EvictedSocket] = [], cancelled: DispatchWorkItem?, probe: Bool?
             let slot = Slot(role: role, environmentID: environmentID, socketID: socketID, routeKind: routeKind, connected: false)
             if role == .home {
+                if allowParallelForSameEnv, let existing = homeSlot, existing.environmentID == environmentID, existing.connected {
+                    parallelPendingByEnv[environmentID] = slot
+                    return (.allow(role: .home, evicted: []), nil, nil)
+                }
+                parallelPendingByEnv.removeValue(forKey: environmentID)
                 if let d = directSlot, d.environmentID == environmentID {
                     cancelled = clearDirectTimerLocked(); directSlot = nil; probe = true
                     if d.socketID != socketID { evicted.append(EvictedSocket(role: .direct, environmentID: d.environmentID, socketID: d.socketID, reason: .replaced)) }
@@ -354,6 +364,11 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
                 if homeEnvironmentID == nil { homeEnvironmentID = environmentID }
                 homeSlot = slot
             } else {
+                if allowParallelForSameEnv, let existing = directSlot, existing.environmentID == environmentID, existing.connected {
+                    parallelPendingByEnv[environmentID] = slot
+                    return (.allow(role: .direct, evicted: []), nil, nil)
+                }
+                parallelPendingByEnv.removeValue(forKey: environmentID)
                 if let old = directSlot, old.socketID != socketID {
                     cancelled = clearDirectTimerLocked()
                     evicted.append(EvictedSocket(role: .direct, environmentID: old.environmentID, socketID: old.socketID, reason: .replaced))
@@ -370,12 +385,19 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
     func confirmConnected(environmentID: String, socketID: String, routeKind: RouteKind? = nil) {
         let now = nowMsProvider()
         let schedule = lock.withLock { () -> (DispatchWorkItem?, (DispatchWorkItem, UInt64)?) in
-            if var h = homeSlot, h.environmentID == environmentID, h.socketID == socketID {
-                if let routeKind { h.routeKind = routeKind }; h.connected = true; homeSlot = h; return (nil, nil)
+            let pending = parallelPendingByEnv[environmentID]?.socketID == socketID ? parallelPendingByEnv.removeValue(forKey: environmentID) : nil
+            if let h = homeSlot, h.environmentID == environmentID {
+                homeSlot = Slot(role: .home, environmentID: environmentID, socketID: socketID, routeKind: routeKind ?? pending?.routeKind ?? h.routeKind, connected: true)
+                return (nil, nil)
             }
-            if var d = directSlot, d.environmentID == environmentID, d.socketID == socketID {
-                if let routeKind { d.routeKind = routeKind }; d.connected = true; directSlot = d
+            if let d = directSlot, d.environmentID == environmentID {
+                directSlot = Slot(role: .direct, environmentID: environmentID, socketID: socketID, routeKind: routeKind ?? pending?.routeKind ?? d.routeKind, connected: true)
                 return armDirectTimerLocked(nowMs: now)
+            }
+            if let pending {
+                let promoted = Slot(role: pending.role, environmentID: environmentID, socketID: socketID, routeKind: routeKind ?? pending.routeKind, connected: true)
+                if pending.role == .home { homeSlot = promoted; return (nil, nil) }
+                directSlot = promoted; return armDirectTimerLocked(nowMs: now)
             }
             return (nil, nil)
         }
@@ -411,10 +433,19 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
 
     func releaseSocket(environmentID: String, socketID: String) {
         let (cancelled, freedDirect) = lock.withLock { () -> (DispatchWorkItem?, Bool) in
+            if !socketID.isEmpty, parallelPendingByEnv[environmentID]?.socketID == socketID {
+                parallelPendingByEnv.removeValue(forKey: environmentID)
+                return (nil, false)
+            }
             if let h = homeSlot, h.environmentID == environmentID, (socketID.isEmpty || h.socketID == socketID) {
-                homeSlot = nil; return (nil, false)
+                homeSlot = parallelPendingByEnv.removeValue(forKey: environmentID)
+                return (nil, false)
             }
             if let d = directSlot, d.environmentID == environmentID, (socketID.isEmpty || d.socketID == socketID) {
+                if let promoted = parallelPendingByEnv.removeValue(forKey: environmentID) {
+                    directSlot = promoted
+                    return (clearDirectTimerLocked(), false)
+                }
                 directSlot = nil; return (clearDirectTimerLocked(), true)
             }
             return (nil, false)
@@ -426,6 +457,7 @@ final class LiveMobileSocketGovernor: @unchecked Sendable {
     @discardableResult
     func removeMachine(_ environmentID: String) -> [EvictedSocket] {
         let (evicted, cancelled, freedDirect) = lock.withLock { () -> ([EvictedSocket], DispatchWorkItem?, Bool) in
+            parallelPendingByEnv.removeValue(forKey: environmentID)
             var out: [EvictedSocket] = [], work: DispatchWorkItem?, freed = false
             if let h = homeSlot, h.environmentID == environmentID {
                 homeSlot = nil
@@ -631,8 +663,9 @@ extension LiveGoatCoreClient {
             let redial: (PersistedPairedMachineRecord, [(String, Bool)], LiveMobileSocketGovernor.Demand)? = lock.withLock {
                 guard let rec = pairedMachines[targetEnv], !revokedEnvIDs.contains(targetEnv) else { return nil }
                 var socks: [(String, Bool)] = []
-                if let a = socketIDByEnv.removeValue(forKey: targetEnv) { socks.append((a, true)) }
-                if let p = pendingSocketIDByEnv.removeValue(forKey: targetEnv) { socks.append((p, false)) }
+                if let a = socketIDByEnv.removeValue(forKey: targetEnv) { recordSupersededSocketLocked(environmentID: targetEnv, socketID: a); socks.append((a, true)) }
+                if let p = pendingSocketIDByEnv.removeValue(forKey: targetEnv) { recordSupersededSocketLocked(environmentID: targetEnv, socketID: p); socks.append((p, false)) }
+                if let i = interruptedSocketIDByEnv.removeValue(forKey: targetEnv) { recordSupersededSocketLocked(environmentID: targetEnv, socketID: i) }
                 guard !socks.isEmpty else { return nil }
                 subscribedThreadsByEnv.removeValue(forKey: targetEnv); lastDrainedSocketIDByEnv.removeValue(forKey: targetEnv)
                 reconnectWorkItemByEnv.removeValue(forKey: targetEnv)?.cancel(); reconnectTokenByEnv.removeValue(forKey: targetEnv)
@@ -666,10 +699,12 @@ extension LiveGoatCoreClient {
         lock.withLock {
             for envID in disabledIDs {
                 if let s = socketIDByEnv.removeValue(forKey: envID) {
+                    recordSupersededSocketLocked(environmentID: envID, socketID: s)
                     subscribedThreadsByEnv.removeValue(forKey: envID); lastDrainedSocketIDByEnv.removeValue(forKey: envID)
                     extra.append((s, envID, true))
                 }
-                if let p = pendingSocketIDByEnv.removeValue(forKey: envID) { extra.append((p, envID, false)) }
+                if let p = pendingSocketIDByEnv.removeValue(forKey: envID) { recordSupersededSocketLocked(environmentID: envID, socketID: p); extra.append((p, envID, false)) }
+                if let i = interruptedSocketIDByEnv.removeValue(forKey: envID) { recordSupersededSocketLocked(environmentID: envID, socketID: i) }
                 reconnectWorkItemByEnv.removeValue(forKey: envID)?.cancel()
                 reconnectTokenByEnv.removeValue(forKey: envID); reconnectAttemptByEnv.removeValue(forKey: envID)
                 if pairedMachines[envID] != nil { connectionStatusByEnv[envID] = .offline }
@@ -681,36 +716,6 @@ extension LiveGoatCoreClient {
             bridge.syncSupervisorDisconnectHost(e.envID)
             performSocketClosedTeardown(environmentID: e.envID, socketID: e.socketID, wasActive: e.wasActive, closeCode: nil, isRevoked: false)
         }
-    }
-
-    func applyGovernorEvictions(_ evicted: [LiveMobileSocketGovernor.EvictedSocket]) {
-        guard !evicted.isEmpty else { return }
-        var toClose: [(socketID: String, envID: String, reason: String, wasActive: Bool)] = []
-        lock.withLock {
-            for item in evicted {
-                let wasActive = socketIDByEnv[item.environmentID] == item.socketID
-                if wasActive {
-                    socketIDByEnv.removeValue(forKey: item.environmentID)
-                    subscribedThreadsByEnv.removeValue(forKey: item.environmentID)
-                    lastDrainedSocketIDByEnv.removeValue(forKey: item.environmentID)
-                }
-                if pendingSocketIDByEnv[item.environmentID] == item.socketID { pendingSocketIDByEnv.removeValue(forKey: item.environmentID) }
-                reconnectWorkItemByEnv.removeValue(forKey: item.environmentID)?.cancel()
-                reconnectTokenByEnv.removeValue(forKey: item.environmentID); reconnectAttemptByEnv.removeValue(forKey: item.environmentID)
-                if socketIDByEnv[item.environmentID] == nil && pendingSocketIDByEnv[item.environmentID] == nil {
-                    connectionStatusByEnv[item.environmentID] = .offline
-                }
-                toClose.append((item.socketID, item.environmentID, item.reason.rawValue, wasActive))
-            }
-            invalidateOfflineShellSummaryLocked(); workspaceStateGeneration &+= 1
-        }
-        for e in toClose {
-            clearPendingDialTimestamp(environmentID: e.envID)
-            bridge.closeManagedSocket(socketID: e.socketID, reason: e.reason)
-            bridge.syncSupervisorDisconnectHost(e.envID)
-            performSocketClosedTeardown(environmentID: e.envID, socketID: e.socketID, wasActive: e.wasActive, closeCode: nil, isRevoked: false)
-        }
-        notifyWorkspaceChangedCoalesced(urgent: false)
     }
 
     func connectMachineSocket(_ machine: PersistedPairedMachineRecord, demand: LiveMobileSocketGovernor.Demand) throws {
@@ -746,7 +751,11 @@ extension LiveGoatCoreClient {
             reconnectWorkItemByEnv.removeValue(forKey: machine.environmentID)?.cancel()
             reconnectTokenByEnv.removeValue(forKey: machine.environmentID)
             let prev = pendingSocketIDByEnv[machine.environmentID]
-            interruptedSocketIDByEnv.removeValue(forKey: machine.environmentID)
+            if let prev, prev != req.socketID { recordSupersededSocketLocked(environmentID: machine.environmentID, socketID: prev) }
+            if let interrupted = interruptedSocketIDByEnv.removeValue(forKey: machine.environmentID), interrupted != req.socketID {
+                recordSupersededSocketLocked(environmentID: machine.environmentID, socketID: interrupted)
+            }
+            supersededSocketIDsByEnv[machine.environmentID]?.removeAll { $0 == req.socketID }
             pendingSocketIDByEnv[machine.environmentID] = req.socketID
             connectionStatusByEnv[machine.environmentID] = .connecting
             subscribedThreadsByEnv.removeValue(forKey: machine.environmentID)
@@ -764,7 +773,7 @@ extension LiveGoatCoreClient {
             let wasGoverned = socketGovernor.shouldAutoReconnect(environmentID: machine.environmentID)
             socketGovernor.releaseSocket(environmentID: machine.environmentID, socketID: req.socketID)
             let shouldRetry = lock.withLock { () -> Bool in
-                if pendingSocketIDByEnv[machine.environmentID] == req.socketID { pendingSocketIDByEnv.removeValue(forKey: machine.environmentID) }
+                if pendingSocketIDByEnv[machine.environmentID] == req.socketID { pendingSocketIDByEnv.removeValue(forKey: machine.environmentID); recordSupersededSocketLocked(environmentID: machine.environmentID, socketID: req.socketID) }
                 connectionStatusByEnv[machine.environmentID] = .offline
                 workspaceStateGeneration &+= 1
                 return wasGoverned && pairedMachines[machine.environmentID] != nil && !revokedEnvIDs.contains(machine.environmentID)

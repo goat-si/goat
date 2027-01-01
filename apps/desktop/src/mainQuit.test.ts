@@ -35,6 +35,7 @@ function createHarness(overrides: {
   /** The app is attached to a host it did not start in this run. */
   readonly attached?: { readonly stop: "stopped" | "busy" | "refused" | "none" };
   readonly installOnQuitVersion?: string;
+  readonly executeJavaScript?: () => Promise<unknown>;
 } = {}) {
   const listeners = new Map<string, Array<(event: Electron.Event) => void>>();
   const logs: string[] = [];
@@ -114,7 +115,7 @@ function createHarness(overrides: {
     isInstalled: () => true,
     abandonSubsystems: () => {},
     supervisor: supervisor as unknown as HostSupervisor,
-    mainWindow: () => undefined,
+    appWindows: () => (overrides.executeJavaScript ? [{ webContents: { isDestroyed: () => false, executeJavaScript: overrides.executeJavaScript } } as unknown as Electron.BrowserWindow] : []),
     powerGuard,
     backgroundThrottling: { releaseAll() {} },
     updater: () => ({
@@ -176,6 +177,17 @@ async function flushMicrotasks(): Promise<void> {
     await Promise.resolve();
   }
 }
+
+it("stops the host only once the apps in the windows stored their last change", async () => {
+  const stored = Promise.withResolvers<void>();
+  const quit = createHarness({ busyThreads: 0, executeJavaScript: () => stored.promise });
+  quit.emitBeforeQuit(makeQuitEvent());
+  await flushMicrotasks();
+  assert.equal(quit.counts().hostStopCalls, 0);
+  stored.resolve();
+  await flushMicrotasks();
+  assert.equal(quit.counts().hostStopCalls, 1);
+});
 
 describe("macTccQuitFilter", () => {
   it("identifies macOS System Settings and TCC senders via 'spid' AppleEvent and explicit reasons", () => {
@@ -482,7 +494,7 @@ describe("crashpad handler cleanup on quit/update exit (P1-2)", () => {
       abandonSubsystems: () => {},
       supervisor: { state: { phase: "ready", mode: "owned", pid: 4242 }, workStatus: async () => ({ busyThreads: 0 }), detachAndRelease: async () => true, stop: async () => {} } as unknown as HostSupervisor,
       dataDir: "/tmp/goat-test-dir",
-      mainWindow: () => undefined,
+      appWindows: () => [],
       powerGuard: { releaseAll() {} } as unknown as DesktopPowerGuard,
       backgroundThrottling: { releaseAll() {} },
       updater: () => ({

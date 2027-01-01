@@ -2,9 +2,12 @@ import { useLatestRef, useStableCallback } from "../../lib/useLatest.ts";
 // One thread: its timeline and composer column (split from ThreadMode.tsx).
 import { localizeHostError } from "../../i18n/hostErrors";
 import { effectiveThreadCwd } from "../../host/threadCwd.ts";
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
-import { addComposerFolders, notifyFileAttachmentsUnavailable } from "../../surfaces.ts";
+import { addComposerFolders } from "../../surfaces.ts";
+import { COMPOSER_LANE_STYLE, COMPOSER_LINK_BUTTON_CLASS, COMPOSER_LINK_BUTTON_STYLE, routeComposerPasteFiles, useQueuedEditEscape, useQueuedEditState } from "./queuedEditController.tsx";
+
+const LazyQueuedEditStatusBars = lazy(() => import("./QueuedEditStatusBars.tsx"));
 import { NewThreadHero, NewThreadToolbar, sideChat, useNewThreadTarget } from "../../surfaces.threadColumn.ts";
 import { useV1ProviderCommands } from "../../surfaces.ts";
 import { isStandaloneClearCommand } from "@goat2/client/composer-trigger";
@@ -22,7 +25,7 @@ import { splitPaneOwnsFind, useThreadFindShortcut } from "../threadFindShortcut.
 import { useBotChatRowsFilter } from "../../bot-home/useBotChatRowsFilter.ts";
 import { threadSendTarget } from "../../bot-home/poolMainBot.ts";
 import { useHubThreadSend } from "./useHubThreadSend.ts";
-import { collapseV1CapabilityContextForDraft, cardActiveRun, expandV1CapabilityChipsForSend, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, ThreadComputerUseStrip, useComposerAttachmentUploads, useFollowUpBehavior, useThreadRightPanel, useV1ComposerTriggers, useV1ThreadComposerState, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, writePersistedLastUsedModel } from "../../surfaces.ts";
+import { collapseV1CapabilityContextForDraft, cardActiveRun, expandV1CapabilityChipsForSend, previewAnnotations, reviewComments as lineComments, ThreadComputerUseStrip, useComposerAttachmentUploads, useFollowUpBehavior, useThreadRightPanel, useV1ComposerTriggers, useV1ThreadComposerState, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, writePersistedLastUsedModel } from "../../surfaces.ts";
 import { useStashMenuYieldsTo } from "../../composer/useThreadComposerState.ts";
 import { ComposerPrimaryActionButton } from "../../composer/ComposerPrimaryActionButton.tsx";
 import { useComposerLiveAction } from "../../voice/useComposerLiveAction.ts";
@@ -38,7 +41,6 @@ import { useThreadPendingTimeline } from "./useThreadPendingTimeline.ts";
 import { useHostCapability } from "../../host/hostCapabilityHook.ts";
 import { remoteThreadContextUnsupportedError, useRemoteThreadContextSupported } from "../../host/remoteThreadContextCapability.ts";
 import { appendSnapShotContextToMessage } from "../../desktop/snapShot.ts";
-import { replaceNextPlace } from "../../ui-state/history.ts";
 import { useModelPickerRequests } from "../../ui-state/useModelPickerRequests.ts";
 import { useComposerDock } from "../../requests/useDock.tsx";
 import { answerFromChat } from "../../requests/chatApproval.ts";
@@ -52,18 +54,20 @@ import { useProviderUsage } from "../../agents/useProviderUsage.ts";
 import { ContextUsageRing } from "../ContextUsageRing.tsx";
 import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplayName } from "../contextWindowCatalog.ts";
 import { useManualCompaction } from "../useManualCompaction.ts";
-import { deriveStatusBanners, StatusBanners, useHostDiskCritical } from "../StatusBanners.tsx";
+import { deriveStatusBanners, StatusBanners } from "../StatusBanners.tsx";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { useWebLocale, webT } from "../../i18n/index.ts";
-import { forkOperation, parseStandaloneComposerSlashCommand, shortcutActionToast, WorkspaceRestoreBanner } from "../../surfaces.ts";
+import { forkOperation, parseStandaloneComposerSlashCommand, WorkspaceRestoreBanner } from "../../surfaces.ts";
 import { CloudModelSlot } from "../../cloud-agents/CloudSlots.tsx";
 import { useCloudDraft } from "../../cloud-agents/cloudDraftStore.ts";
 import { sendToCloud } from "../../cloud-agents/composerCloudSend.ts";
-import { useWorktreeHandoffFeedback, WorktreeHandoffResult } from "../WorktreeHandoff";
+import { useWorktreeHandoffFeedback } from "../worktreeHandoffFeedback.ts";
+
+const LazyWorktreeHandoffResult = lazy(() => import("../WorktreeHandoff").then((m) => ({ default: m.WorktreeHandoffResult })));
 import { INITIAL_COMPUTER_USE_STATE, usageLimitRecovery } from "@goat2/client";
 import { commandKeepingUncertainKey } from "../../host/uncertainWrites.ts";
 import { useDesktopAgentCursor } from "../../host/useDesktopAgentCursor.ts";
-import { waitForRemoteThread } from "../newThreadRemote.ts";
+import { useNewThreadStart } from "../newThreadRemote.ts";
 import { EMPTY_CARDS, NO_RUNNING, NO_STREAMING, REMOTE_FORWARDED_WRITES } from "./constants.ts";
 import { useLocalCheckoutBranch } from "./useLocalCheckoutBranch.ts";
 import { persistenceActions } from "../../ui-state/persistenceTarget.ts";
@@ -77,8 +81,6 @@ import { NewChatOpenTerminal } from "../../mux/NewChatOpenTerminal.tsx";
 import { useComposerPromptSuggestion } from "../../composer/useComposerPromptSuggestion.ts";
 import { usePreCompactForkControl, useQueueCasControl } from "../../composer/useQueueControl.ts";
 import { isQueueRevisionMismatch } from "@goat2/client/queue-rpc";
-import { recordLastExecutionMachine } from "../../lastExecutionMachine.ts";
-import { joinStartedThread, pendingTopSectionForStart, readNewThreadDraft } from "../../newThreadDraft.ts";
 import { NewThreadSectionSlot } from "../../sidebar/NewThreadSectionSlot.tsx";
 /**
  * sideChatOf: the main thread when this column is drawn in its side chat tab (P3-T), where empty fills the timeline
@@ -109,7 +111,6 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
   // A cloud start runs on the provider's machine: what this machine's engine offers (its mode, its context) says nothing about it.
   const cloudDraft = useCloudDraft();
   const cloudStart = isNewThread && cloudDraft.target !== null;
-  const isNewMainThread = !card && !openingThread && sideChatOf === undefined;
   // The draft's thread: the card's, or the opening thread's (the same raw id, so the draft carries over when it lands).
   const draftThreadId = card?.id ?? openingThread?.id ?? null;
   const draftKey = draftThreadId === null ? null : threadKey(draftThreadId, card?.machine ?? openingThread?.machine);
@@ -147,15 +148,15 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
   const bot = useHostSelector((s) => card?.botId ? s.state.bots[card.botId] ?? null : null);
   const keepsSideDraft = sideChatOf !== undefined && card !== null;
   const inputRef = useRef<V1ComposerEditorHandle | null>(null);
+  const paneRef = useRef<HTMLDivElement | null>(null);
   const [composerAreaNode, setComposerAreaNode] = useState<HTMLDivElement | null>(null);
   const composerAreaRefProp = useLatestRef(composerAreaRef);
   const [attachComposerArea] = useState(() => (element: HTMLDivElement | null) => {
     setComposerAreaNode(element);
     composerAreaRefProp.current?.(element);
   });
-  const [editing, setEditing] = useState<string | null>(null), splitBotRowsFilter = useBotChatRowsFilter(card?.botId ?? "", card?.machine?.nodeId ?? null, viewId ?? "", card?.kind === "bot" ? view?.lines : undefined);
-  // Ephemeral queued-message edit buffer isolated from persistent composerDraftStore.
-  const [editingDraft, setEditingDraft] = useState("");
+  const [editing, editingDraft, setEditingDraft, editingBlocks, recoveredEdit, clearEditing, syncQueuedEdit, startQueuedEdit, restoreQueuedEdit, dismissQueuedEdit] = useQueuedEditState(inputRef);
+  const splitBotRowsFilter = useBotChatRowsFilter(card?.botId ?? "", card?.machine?.nodeId ?? null, viewId ?? "", card?.kind === "bot" ? view?.lines : undefined);
   const timelinePrompts = ((): string[] => {
     if (!view) return [];
     const out: string[] = [];
@@ -204,8 +205,6 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
   // column like the status banners, until dismissed.
   const handoffFeedback = useWorktreeHandoffFeedback((state) => state.feedback);
   const dismissHandoffFeedback = useWorktreeHandoffFeedback((state) => state.dismiss);
-  // P3-D: the line comment blocks of the queued message being edited (put back after its text on save).
-  const [editingBlocks, setEditingBlocks] = useState("");
   const [queueOpen, setQueueOpen] = useState(true);
   // Lane C C5-3: the host stopped writing this thread after a failed log write. Its card may be stale; the thread shows
   // stopped, with no live run, queue or starting rows, until GOAT restarts.
@@ -282,11 +281,10 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
   const locale = useWebLocale();
   const hubSend = useHubThreadSend(client, card, setError, locale);
   const navigate = useNavigate();
-  const diskFull = useHostDiskCritical(client);
   // Stable banner actions: useNavigate's shim returns a new function each render, which made the compiler-memoized
   // StatusBanners re-render on every streamed delta and typed character (timelineStreamingRenders).
   const reconnectNow = useStableCallback(() => client.reconnectNow());
-  const openStorageSettings = useStableCallback(() => void navigate({ to: "/settings/memory-storage", hash: "storage" }));
+  const openStorageSettings = useStableCallback((scopeMachine: string) => void navigate({ to: "/settings/storage", search: { scopeMachine }, hash: "storage-disk-usage" }));
   const usageLimit = usageLimitRecovery(thread.openRequests, view?.lines ?? []);
   const statusBanners = deriveStatusBanners({
     connection: snap.connection,
@@ -296,7 +294,6 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
     demo: snap.demo,
     fenced,
     fencedReason: card?.fenced?.reason ?? null,
-    diskFull,
     // Scoped to (usageMachine, displayedSelection.instanceId): local quota never leaks to remote threads or drafts.
     providerUsage: usage,
     lines: view?.lines,
@@ -305,6 +302,10 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
     locale,
   });
   const { newRuntimeMode, runtimeMode, changeRuntimeMode, newInteractionMode, planModeEnabled, interactionMode, changeInteractionMode } = useThreadModes({ card, newTarget, setNewSelection, run, threadMachine, providerEntries, displayedSelection });
+  const start = useNewThreadStart(
+    client, newTarget, composer.draftKey, uploads.items.length,
+    isNewThread && !hidden && !cloudStart ? composerAreaNode : null, () => setNewSelection(null), onStarted,
+  );
   const startPending = useSyncExternalStore(client.subscribeStart, client.isStartPending, client.isStartPending);
   // P3-D + S2-15: a main thread's diff line comments and browser annotations wait above its input and go out with the next message.
   const reviewComments = lineComments.useThreadComments(card && !card.sideChatOf && sideChatOf === undefined && !editing ? card.id : null);
@@ -325,11 +326,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
   });
   const copyOutboxToComposer = useStableCallback((rawText: string, quote?: QuotedMessage) => {
     const collapsed = collapseV1CapabilityContextForDraft(rawText); composer.setQuotedMessage(quote ?? null);
-    if (editing !== null) {
-      setEditing(null);
-      setEditingBlocks("");
-      setEditingDraft("");
-    }
+    if (editing !== null) clearEditing();
     dock.onInput(collapsed);
     requestAnimationFrame(() => {
       inputRef.current?.focusAtEnd();
@@ -500,7 +497,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
         text: lineComments.join(text, editingBlocks),
       });
       if (r.ok) void noteSentSecrets(draftKey, text).catch(() => undefined);
-      if (r.ok && mounted.current) { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }
+      if (r.ok && mounted.current) clearEditing();
       else if (isQueueRevisionMismatch(r.error) && mounted.current) {
         setError(webT("composer.queued.revisionConflict", undefined, locale));
       }
@@ -534,12 +531,13 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
     }
     const ownText = appendSnapShotContextToMessage(text, uploads.items), outgoingText = snapshot.quotedMessage ? fallbackText(snapshot.quotedMessage, ownText) : ownText; // A start has no field for a quote.
     if (refusesInline(outgoingText)) return;
-    if (isNewMainThread && await sendToCloud(client, { text: outgoingText, attachments: sentAttachments.length, references: snapshot.contextRecords.length }, { sent: () => { setError(null); if (text) composer.recordSent(text); composer.clearAfterSend(snapshot.text, snapshot.largePastes, snapshot.quotedMessage); }, held: (message) => { if (mounted.current) setError(message); } })) return;
+    const finish = start.prepare();
+    if (isNewThread && await sendToCloud(client, { text: outgoingText, attachments: sentAttachments.length, references: snapshot.contextRecords.length }, { sent: () => { setError(null); if (text) composer.recordSent(text); composer.clearAfterSend(snapshot.text, snapshot.largePastes, snapshot.quotedMessage); }, held: (message) => { if (mounted.current) setError(message); } })) return;
     // Fast stated for a model with a Fast switch, as the chip shows it (v1 withImplicitFastModeDefault).
     // The model must be one an enabled provider lists now (startableSelection); otherwise say why and keep the text.
     const startable = startableSelection(newSelection, providerEntries, newTarget.machine ? null : providersRefused);
     if (!startable.ok) { setError(startable.reason); return; }
-    const additionalWorkspaceRoots = isNewMainThread ? newTarget.additionalWorkspaceRoots : [];
+    const additionalWorkspaceRoots = isNewThread ? newTarget.additionalWorkspaceRoots : [];
     if (additionalWorkspaceRoots.length && !supportsAdditionalFolders) {
       setError(webT("newThread.folders.unsupported", undefined, locale));
       return;
@@ -561,62 +559,37 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
       ...(additionalWorkspaceRoots.length ? { additionalWorkspaceRoots: [...additionalWorkspaceRoots] } : {}),
     };
     setError(null);
-    // #6109: the top section picked with its + when this was sent; the started thread joins it by its card key, which
-    // for another machine is machine-scoped (remoteThreadKey), so the join never waits for the card or this view.
-    const joinSection = pendingTopSectionForStart();
     const r = await client.startThread(body);
-    // Clear persisted __new_thread__ draft on success even if the user switched away while start_thread was in flight.
     if (r.ok && r.value?.threadId) {
-      recordLastExecutionMachine(newTarget.machine?.nodeId ?? null);
-      joinStartedThread(joinSection, threadKey(r.value.threadId, newTarget.machine ?? undefined));
-      if (newTarget.generation !== readNewThreadDraft().generation) return;
-      const createdKey = threadKey(r.value.threadId, newTarget.machine ?? undefined);
-      if (text) composer.recordSent(text, createdKey);
-      composer.clearAfterSend(snapshot.text, snapshot.largePastes, snapshot.quotedMessage);
-      if (sentAttachments.length > 0 || snapshot.largePastes.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id), snapshot.largePastes.map((p) => p.id));
-      if (mounted.current) setNewSelection(null);
-      resetNewThreadWorkspace();
-      if (newTarget.machine) {
-        shortcutActionToast("success", webT("thread.remoteStarted", { name: newTarget.machine.name || newTarget.machine.nodeId }, locale));
-        // The wait runs outside the busy section: the composer is free again as soon as the start is accepted.
-        void openRemoteStart(r.value.threadId, newTarget.machine);
-      }
-      else if (mounted.current) { replaceNextPlace(); onStarted(r.value.threadId); }
+      // Release the composer on acceptance, while the remote card is still in transit.
+      void finish(r.value.threadId, (createdKey, unchanged) => {
+        if (text) composer.recordSent(text, createdKey);
+        if (unchanged || snapshot.largePastes.length) composer.clearAfterSend(unchanged ? snapshot.text : null, snapshot.largePastes, unchanged ? snapshot.quotedMessage : null);
+        if (sentAttachments.length > 0 || snapshot.largePastes.length > 0) uploads.clearSent(sentAttachments.map((a) => a.id), snapshot.largePastes.map((p) => p.id));
+      });
     } else if (!r.ok) {
       if (mounted.current) setError(r.error?.message ?? webT("app.hostRefused"));
       composer.restoreAfterFailedSend(snapshot);
     }
   };
-  const openRemoteStart = (threadId: string, machine: MachineRef) => waitForRemoteThread(
-    () => client.getSnapshot().state.cards, threadId, machine, () => mounted.current,
-    key => { replaceNextPlace(); onStarted(key); },
-  );
   const queued = handoff.queued;
+  syncQueuedEdit(Boolean(card), viewId, queued, setError);
+  useQueuedEditEscape(editing, hidden, paneRef, inputRef, clearEditing, setError);
   // MUX-3 (Cmd+J on a New chat): start the chat without a first message, with the draft's model, folder, project and
   // machine, so the terminal can use its folder. Resolves with the new thread's key, or null when it did not start.
   const startForTerminal = async (): Promise<string | null> => {
-    if (newTarget.blocked) return null;
+    if (newTarget.blocked || client.isStartPending()) return null;
     const startable = startableSelection(newSelection, providerEntries, newTarget.machine ? null : providersRefused);
     if (!startable.ok) { setError(startable.reason); return null; }
     const body = { type: "start_thread" as const, kind: "user" as const, title: webT("mux.newChatTerminal.title", undefined, locale), modelSelection: selectionToSend(startable.selection, providerEntries ?? []), runtimeMode: newRuntimeMode, ...(planModeEnabled ? { interactionMode: newInteractionMode } : {}), ...(newTarget.machine ? { machine: newTarget.machine } : {}), ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.projectId ? { projectId: newTarget.projectId } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) };
     setError(null);
-    const joinSection = pendingTopSectionForStart();
+    const finish = start.prepare();
     const r = await client.startThread(body);
     if (!r.ok || !r.value?.threadId) {
       if (mounted.current) setError(r.error?.message ?? webT("mux.quickTerminal.failed", undefined, locale));
       return null;
     }
-    recordLastExecutionMachine(newTarget.machine?.nodeId ?? null);
-    joinStartedThread(joinSection, threadKey(r.value.threadId, newTarget.machine ?? undefined));
-    if (!mounted.current || newTarget.generation !== readNewThreadDraft().generation) return null;
-    setNewSelection(null);
-    resetNewThreadWorkspace();
-    if (newTarget.machine) {
-      return openRemoteStart(r.value.threadId, newTarget.machine);
-    }
-    replaceNextPlace();
-    onStarted(r.value.threadId);
-    return r.value.threadId;
+    return finish(r.value.threadId);
   };
   // Queue edits (edit/reorder/promote/resume/cancel) have no machine field and the host forwards none of them to a
   // thread's machine (crates/goat2-host-core/src/core/commands.rs is_remote_control): say so instead of sending them here.
@@ -644,26 +617,12 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
         queueRevision={card.queueRevision}
         run={queueRun}
         editingInputId={editing}
-        onCancelEdit={() => {
-          setEditing(null);
-          setEditingBlocks("");
-          setEditingDraft("");
-        }}
+        onCancelEdit={() => { clearEditing(); setError(null); }}
         expanded={queueOpen}
         onExpandedChange={setQueueOpen}
         remoteLockedReason={remoteQueueReason}
         displayText={(text) => summarizeContext(collapseV1CapabilityContextForDraft(text))}
-        edit={(q) => {
-          if (remoteQueueReason !== null) {
-            setError(remoteQueueReason);
-            return;
-          }
-          const reviewParts = lineComments.split(q.text);
-          const annParts = previewAnnotations.split(reviewParts.text);
-          setEditing(q.inputId);
-          setEditingBlocks([annParts.blocks, reviewParts.blocks].filter(Boolean).join("\n\n"));
-          setEditingDraft(collapseV1CapabilityContextForDraft(annParts.text));
-        }}
+        edit={(item) => startQueuedEdit(item, viewId, remoteQueueReason, setError, lineComments.split, previewAnnotations.split, () => inputRef.current?.focusAtEnd())}
       />
     ) : null;
   const canSend = (editing !== null ? editingDraft.trim() !== "" : (composer.hasContent || reviewComments.length > 0 || browserAnnotations.length > 0 || uploads.attachments.length > 0) && !uploads.pending && !uploads.hasFailed && !uploads.sendInFlight) && !submitting && openingThread === null && (card !== null || (!startPending && !newTarget.blocked));
@@ -679,7 +638,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
   useThreadFindShortcut(splitPane && !hidden && card !== null ? threadKey(card.id, card.machine) : null, splitPaneOwnsFind);
   const activeProvider = providerEntries?.find((p) => p.instanceId === displayedSelection?.instanceId);
   const activeProviderDriver = activeProvider?.driver ?? null;
-  const hostSupportsAdditionalFolders = useHostCapability(isNewMainThread && !newTarget.machine ? client : null, "multiFolderThreads") === true;
+  const hostSupportsAdditionalFolders = useHostCapability(isNewThread && !newTarget.machine ? client : null, "multiFolderThreads") === true;
   const supportsAdditionalFolders = hostSupportsAdditionalFolders && supportsAdditionalWorkspaceFolders(activeProvider);
   const providerCwd = card ? effectiveThreadCwd(card) : (newTarget.machine ? null : (newTarget.cwd ?? null));
   // Workspace provider commands are listed by this host for a folder; a remote thread's folder is on its machine.
@@ -791,35 +750,20 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
   const { pickModel, modelLocked, accountSwitch, renderRateLimit } = useThreadModelPick({ change: card ? (remoteLocked ? null : handleThreadModelChange) : openingThread ? null : setNewSelection, locked: persistence.choice?.enabled === true && (running || Boolean(card?.activeRunId)), selection: displayedSelection, entries: providerEntries, threadId: card?.id ?? null, machine: usageMachine, running });
   // Build the shortcut scope inside the ref callback. Reading draftKey in the inline bind call
   // prevents React Compiler from caching the drop handler and live action across streamed deltas.
-  const bindPersistencePane = (pane: HTMLDivElement | null) => persistenceActions.bind(
-    JSON.stringify([draftKey, card?.epoch, displayedSelection?.instanceId, displayedSelection?.model]),
-    persistence.choice,
-  )(pane);
+  const bindPersistencePane = (pane: HTMLDivElement | null) => {
+    paneRef.current = pane;
+    return persistenceActions.bind(JSON.stringify([draftKey, card?.epoch, displayedSelection?.instanceId, displayedSelection?.model]), persistence.choice)(pane);
+  };
   const showStop = Boolean(runningPrimary && card && (!hasRunningDraft || stopRequested));
+  const handlePasteFiles = (files: ReadonlyArray<File>) => routeComposerPasteFiles(files, providerCwd, threadOnRemote, inputRef.current, uploads.available, uploads.add);
   const liveAction = useComposerLiveAction({
-    scopeKey: draftKey ?? sideChatOf?.id ?? "thread:new",
-    mode: "thread_live",
-    threadId: draftThreadId ?? sideChatOf?.id ?? undefined,
-    contextLabel: card?.title ?? undefined,
+    scopeKey: draftKey ?? sideChatOf?.id ?? "thread:new", mode: "thread_live", threadId: draftThreadId ?? sideChatOf?.id ?? undefined, contextLabel: card?.title ?? undefined,
     disabled: dock.inputDisabled || editing !== null || fenced || Boolean(openingThread) || dock.active !== null,
     // A live voice session runs on this machine, so a cloud start offers its Send only.
-    hasAnyDraftOrAttachment: hasAnyDraftOrAttachment || cloudStart,
-    showStop,
+    hasAnyDraftOrAttachment: hasAnyDraftOrAttachment || cloudStart, showStop,
   });
   const primaryActionButton = (
-    <ComposerPrimaryActionButton
-      mode={liveAction.mode}
-      canSend={canSend}
-      sendAriaLabel={sendLabels.ariaLabel}
-      sendTitle={sendLabels.title}
-      onSend={submitFromComposer}
-      stop={effectiveStopButton}
-      liveMode={liveAction.liveMode}
-      liveAriaLabel={liveAction.liveAriaLabel}
-      liveTitle={liveAction.liveTitle}
-      onLivePrepare={liveAction.onLivePrepare}
-      onLiveAction={liveAction.onLiveAction}
-    />
+    <ComposerPrimaryActionButton mode={liveAction.mode} canSend={canSend} sendAriaLabel={sendLabels.ariaLabel} sendTitle={sendLabels.title} onSend={submitFromComposer} stop={effectiveStopButton} liveMode={liveAction.liveMode} liveAriaLabel={liveAction.liveAriaLabel} liveTitle={liveAction.liveTitle} onLivePrepare={liveAction.onLivePrepare} onLiveAction={liveAction.onLiveAction} />
   );
   // The timeline's older-history control, cached on what it shows: built inline in the timeline's props it was new on every
   // streamed delta and re-rendered the history control and every row reading it.
@@ -832,7 +776,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
     : primaryActionButton;
   // Persistence status joins the composer's attached banners beside the queued messages: the stack's attached slot is always
   // drawn, so its Pause, Resume and Stop never fold behind the peek when Goal or another notice is in front.
-  const sectionBanner = !card && !openingThread && sideChatOf === undefined ? <NewThreadSectionSlot /> : null;
+  const sectionBanner = isNewThread ? <NewThreadSectionSlot /> : null;
   const attachedBanners = persistence.status || queuedBanner || sectionBanner ? <>{sectionBanner}{persistence.status}{queuedBanner}</> : null;
   return (
     <PanelThreadContext value={panelThreadId}><div data-thread-main="" ref={bindPersistencePane} style={{ boxSizing: "border-box", containerType: "inline-size", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "clip", position: "relative", width: "100%" }}>
@@ -894,20 +838,22 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
           <NewThreadHero />
         </div>
       )}
-      <div ref={attachComposerArea} data-chat-composer-area="" data-chat-composer-drop-target="" style={{ display: "flex", flexDirection: "column", flexShrink: 0, paddingInlineStart: card || openingThread ? "var(--chat-lane-inset-start, 0px)" : 0, paddingInlineEnd: card || openingThread ? "var(--chat-lane-inset-end, 0px)" : 0 }}>
-        <StatusBanners items={statusBanners} renderRateLimit={renderRateLimit} onReconnect={reconnectNow} onOpenStorage={openStorageSettings} workspace={card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={threadKey(card.id, card.machine)} threadId={threadKey(card.id, card.machine)} worktreePath={card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${card.status}`} /> : null} />
+      <div ref={attachComposerArea} onInputCapture={isNewThread ? start.cancel : undefined} onCompositionStartCapture={isNewThread ? start.cancel : undefined} data-chat-composer-area="" data-chat-composer-drop-target="" style={{ display: "flex", flexDirection: "column", flexShrink: 0, paddingInlineStart: card || openingThread ? "var(--chat-lane-inset-start, 0px)" : 0, paddingInlineEnd: card || openingThread ? "var(--chat-lane-inset-end, 0px)" : 0 }}>
+        {start.notice && <div role="status" data-composer-lane="" className="mb-1.5 wrap-anywhere text-xs text-muted-foreground">
+          {webT(start.notice.waiting ? "thread.remoteWaiting" : "thread.remoteOpening", { name: start.notice.name }, locale)}
+        </div>}
+        <StatusBanners items={statusBanners} renderRateLimit={renderRateLimit} onReconnect={reconnectNow} fenceMachine={card?.machine?.nodeId} onOpenStorage={openStorageSettings} workspace={card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={threadKey(card.id, card.machine)} threadId={threadKey(card.id, card.machine)} worktreePath={card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${card.status}`} /> : null} />
         {handoffFeedback && handoffFeedback.threadId === viewId && <div data-composer-lane="" style={{ marginBottom: 6 }}>
-          <WorktreeHandoffResult result={handoffFeedback.result} onDismiss={dismissHandoffFeedback} />
+          <Suspense fallback={null}><LazyWorktreeHandoffResult result={handoffFeedback.result} onDismiss={dismissHandoffFeedback} /></Suspense>
         </div>}
         {card && <PressureHoldBanner threadId={card.id} machine={card.machine} />}
         {card && !hidden && <WorkspaceRefusal threadId={card.id} machine={card.machine} engine={card.engine} modePending={runtimeMode !== card.engine.runtimeMode} selectedModel={displayedSelection} onOpenThread={onOpenThreadKey} onChooseAi={requestModelPicker} openRequests={thread.openRequests} />}
-        {notice && <div role="alert" data-side-chat-notice="" data-composer-lane="" style={{ marginBottom: 6, color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
-          {notice.text} · <button type="button" aria-label={webT("thread.dismiss", undefined, locale)} onClick={notice.dismiss} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.dismiss", undefined, locale)}</button>
+        {notice && <div role="alert" data-side-chat-notice="" data-composer-lane="" style={COMPOSER_LANE_STYLE}>
+          {notice.text} · <button type="button" aria-label={webT("thread.dismiss", undefined, locale)} onClick={notice.dismiss} className={COMPOSER_LINK_BUTTON_CLASS} style={COMPOSER_LINK_BUTTON_STYLE}>{webT("thread.dismiss", undefined, locale)}</button>
         </div>}
-        {dock.error && <div role="alert" data-composer-lane="" style={{ marginBottom: 6, color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>{localizeHostError(dock.error, locale)}</div>}
-        {(error || editing) && <div data-volatile-composer-edit={editing !== null ? "" : undefined} role={error ? "alert" : undefined} data-composer-lane="" style={{ marginBottom: 6, color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
-          {error ? localizeHostError(error, locale) : <>{webT("thread.editingQueued", undefined, locale)} · <button type="button" aria-label={webT("thread.cancelEditing", undefined, locale)} onClick={() => { setEditing(null); setEditingBlocks(""); setEditingDraft(""); }} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.cancel", undefined, locale)}</button></>}
-        </div>}
+        {dock.error && <div role="alert" data-composer-lane="" style={COMPOSER_LANE_STYLE}>{localizeHostError(dock.error, locale)}</div>}
+        {error && <div role="alert" data-composer-lane="" style={COMPOSER_LANE_STYLE}>{localizeHostError(error, locale)}</div>}
+        {(editing !== null || recoveredEdit !== null) && <Suspense fallback={null}><LazyQueuedEditStatusBars editing={editing !== null} recovered={recoveredEdit} viewId={viewId} locale={locale} onCancel={() => { clearEditing(); setError(null); }} onRestore={() => restoreQueuedEdit(draft, dock.onInput, () => inputRef.current?.focusAtEnd())} onDismiss={dismissQueuedEdit} /></Suspense>}
         <V1ThreadComposer
           variant="thread"
           onShortcutStop={running && card && !effectiveStopButton.isStopping ? requestStopFromComposer : undefined}
@@ -974,7 +920,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
             onTriggerEvent={triggers.onTriggerEvent} onEditorKeyDown={triggers.onEditorKeyDown}
             onHistoryNavigate={(dir) => (editing !== null || dock.active === "question" ? false : composer.navigateHistory(dir))}
             onStash={() => (editing !== null || dock.active === "question" ? false : composer.stashCurrentDraft())}
-            {...(editing === null && dock.active !== "question" ? { onPasteFiles: (files) => { if (uploads.available) uploads.add([...files]); else notifyFileAttachmentsUnavailable(); }, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: threadOnRemote }) } : {})}
+            {...(editing === null && dock.active !== "question" ? { onPasteFiles: handlePasteFiles, onPasteFolders: (folders) => addComposerFolders({ folders, editor: inputRef.current, remote: threadOnRemote }) } : {})}
             {...(editing === null ? { onLargePaste: composer.handleLargePaste, onRemoveLargePaste: composer.removeLargePaste, onExpandLargePaste: composer.expandLargePaste, onReplaceLargePaste: composer.replaceLargePaste, pasteUploadItems: uploads.items, pasteUploadsAvailable: !keepsSideDraft && uploads.available, onRetryPasteUpload: uploads.retry } : {})} /></>}
           picker={<div data-composer-model-phrase="" style={{ display: "flex", alignItems: "center", gap: 0, minWidth: 0, flexShrink: 1 }}><CloudModelSlot newThread={isNewThread} label={webT("thread.newThreadLabel", undefined, locale)} openRequestNonce={modelPickerNonce}><ModelChip accountScope="thread" deferRequest={accountSwitch} persistence={persistence.choice} disabled={modelLocked} scopeKey={viewId} selection={displayedSelection} onChange={pickModel} label={card?.title ?? webT("thread.newThreadLabel", undefined, locale)} error={modelChange.error} applying={card ? modelChange.applying : false} handoffReady={Boolean(card?.handoffPending && !running)} switchingStopsTurn={running} locked={providerLock} openRequestNonce={modelPickerNonce}
             {...(card?.machine ? { machine: card.machine, entriesOverride: threadMachineProviders.entries, ...(remoteLocked ? { lockedReason: [webT("modelChip.remoteLocked", { machine: card.machine.name || card.machine.nodeId }, locale), threadMachineProviders.error].filter(Boolean).join(" ") } : {}) } : !card && !openingThread && newTarget.machine ? { machine: newTarget.machine, entriesOverride: newTarget.providers } : {})} /><ContextUsageRing key={viewId ?? "new"} provider={openingThread ? null : engineProvider} machine={card ? card.machine : newTarget.machine} usage={contextUsage} fallbackMaxTokens={contextFallbackMaxTokens} modelName={contextModelName} onCompact={compaction.onCompact} compactDisabled={compaction.compactDisabled} compactBusy={compaction.compacting} compactDisabledReason={compaction.compactDisabledReason} compactError={compaction.compactError} preCompactionRecommended={card?.preCompactionRecommended} onPreCompactFork={preCompactFork.onPreCompactFork} preCompactForkBusy={preCompactFork.preCompactForkBusy} preCompactForkError={preCompactFork.preCompactForkError} /></CloudModelSlot></div>}
@@ -987,7 +933,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey = onStart
           onDropThreadContext={canDropThreadContext ? handleDropThreadContext : null}
           // A cloud start takes text. Files that the draft has already stay in sight, so a person can take them out.
           showAttach={!cloudStart} attachments={editing === null && dock.active !== "question" && !(cloudStart && uploads.items.length === 0) ? uploads : null}
-          contextStrip={!card && !openingThread && sideChatOf === undefined ? <NewThreadToolbar supportsAdditionalFolders={supportsAdditionalFolders} trailing={<NewChatOpenTerminal onStart={startForTerminal} />} /> : undefined}
+          contextStrip={isNewThread ? <NewThreadToolbar supportsAdditionalFolders={supportsAdditionalFolders} trailing={<NewChatOpenTerminal onStart={startForTerminal} />} /> : undefined}
           send={dock.primary ?? sendButton} />
       </div>
       {!card && !openingThread && <div aria-hidden="true" style={{ flex: 1, minHeight: 0 }} />}

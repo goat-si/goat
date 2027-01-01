@@ -157,6 +157,25 @@ Text of a locator (ninth pull request):
   the locator found nothing. Each text now ends with a line break. An answer that is masked all the same is an error.
 - The random test found 189 texts in 1,000 pages before that a masked evaluate of the same element hides, and none in 12,000 after.
 
+Crawling a site (twelfth pull request):
+
+- `tab.crawl` opens pages with `goto` and not with `tab.fetch`: many pages draw their links with scripts. Each page costs four of the 64
+  calls of a cell (open, links, status, text), so a cell reads about twelve.
+- The rules for blocked hosts, sign-in pages, CAPTCHAs and a person's control are the host's own. Every page script and every navigation goes
+  through them, and the crawl ends at the first such refusal.
+- The HTTP status comes from the list of requests. The page's own performance entries are closed to scripts, because they name addresses.
+- Loading an address can change something on a badly made site. Links whose path, parameters or whole text are an action are left out.
+  Words inside a longer text do not count, or a page about deleting a branch would be missed.
+- A redirect to a dead address ends the input of the cell. That page is skipped, or the next call would meet it again.
+- Only an error about the page itself leaves it out. After any other error the page stays, at the end of the queue, so that one sign-in page
+  does not keep a continued crawl from the other pages.
+- The page script can be lied to by the page, so its address decides nothing. The host's own address of the text or rows does, read with them.
+- A page that never answers used up the cell, and the pages read before it were lost. Calls of a crawl now carry `limitMs`, which the host
+  takes as an earlier end: at most 15 s, and 3 s before the cell ends. A timer in the cell is no way out, because a call that is still
+  open makes the cell fail.
+- A result stays below 60,000 bytes of the 64 KB that a cell returns. A continued crawl returns only its new pages and the addresses of
+  the earlier ones. A page that does not fit any more is left for the next call.
+
 Collecting rows (tenth pull request):
 
 - `tab.collect` repeats the read of extract while it scrolls. The page script says how far the last row lies below the edge, and the scroll
@@ -169,7 +188,20 @@ Collecting rows (tenth pull request):
 - Many lists draw rows before their data comes. Two versions scrolled past them and called it the end: one waited for nothing, one only for
   rows without any content, and a checkbox or a row number was content enough. Loading is now told by the fields that were asked for, and
   by other elements in the place of rows. `incomplete` says when the data did not come in time.
-- An element in `in` that does not scroll is refused. The distance was measured on it and rows were lost.
+  Two versions looked for placeholders by their order in the document, and lost rows with a wrapper each and lists that reuse their
+  elements. What counts now is all that shows below the last row in view and is no row, also inside the wrapper of a row. Left out are a
+  heading element right above rows, what most other rows have as well, and what reaches less than half a row, all of it together. Words
+  alone say nothing, because a placeholder can say "Loading": what is the same for all rows counts unless it is a link or button. One
+  row with a line below is `incomplete` without need: too much is said there and not too little. Empty places between the rows and above
+  the first one matter too, because rows can load in any order. Waiting for each of them made feeds with room for advertisements stop
+  early. One that reaches below the last row in view is always waited for. One further up only matters when the list takes rows out of the
+  page again, so it is waited for, and not scrolled past, at the first read and in lists that did that. That shows by the places of the
+  first rows, because their texts can change. A kind of place that stayed empty for one whole wait is not waited for again, and the result
+  is `incomplete`. In others they only make the result `incomplete` when they are left at the end. Still lost without a word: placeholders
+  with words or a picture between loaded rows, a loader outside the element that holds the rows, and a loader of less than half a row.
+- An element in `in` that is taller than the view and has no room to scroll, or that does not hold the rows, is not used. The distance was
+  measured on it and rows were lost. A smaller one is used: its rows can all fit. A wrong one is refused only before the first scroll.
+- The first read did not wait when no row was there yet, and the scroll then left the first rows behind. It waits now.
 - The script waits in the page for new rows, so a scroll takes two of the 64 calls of a cell.
 - An error after the first rows ends the read and is named in `stopped`. The rows are kept.
 - The pause between writes has no smaller value for this, as once planned: it does not count scrolls.

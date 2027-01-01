@@ -77,6 +77,36 @@ type TurnPatchState =
   | { readonly kind: "empty" }
   | { readonly kind: "error"; readonly message: string };
 
+function InlineDiffErrorRow(props: {
+  readonly message: string;
+  readonly hasOwnPatch: boolean;
+  readonly inlineWirePatch: string | undefined;
+  readonly detailError: unknown;
+  readonly onRefreshDetail: () => void;
+  readonly onBumpRetry: () => void;
+  readonly onOpenDiff: () => void;
+}) {
+  const t = useWebT();
+  return (
+    <div
+      role="alert"
+      data-inline-diff-error=""
+      className="ms-7 flex flex-wrap items-center gap-2 py-1 text-xs text-muted-foreground"
+    >
+      <span className="text-destructive">{props.message}</span>
+      <InlineButton
+        onClick={() => {
+          if (props.hasOwnPatch && props.inlineWirePatch === undefined && props.detailError) props.onRefreshDetail();
+          props.onBumpRetry();
+        }}
+      >
+        {t("status.action.retry")}
+      </InlineButton>
+      <InlineButton onClick={props.onOpenDiff}>{t("changedFiles.openDiff")}</InlineButton>
+    </div>
+  );
+}
+
 export const FileChangeInlineDiff = memo(function FileChangeInlineDiff(props: {
   readonly threadRef: ScopedThreadRef;
   readonly projectedItem: OrchestrationV2ProjectedTurnItem;
@@ -127,6 +157,7 @@ export const FileChangeInlineDiff = memo(function FileChangeInlineDiff(props: {
 
   const ignoreWhitespace = useClientSettings((settings) => settings.diffIgnoreWhitespace);
   const [turnPatch, setTurnPatch] = useState<TurnPatchState>({ kind: "idle" });
+  const [retryNonce, setRetryNonce] = useState(0);
 
   useEffect(() => {
     if (!needsTurnPatch || !client) {
@@ -201,7 +232,7 @@ export const FileChangeInlineDiff = memo(function FileChangeInlineDiff(props: {
     return () => {
       cancelled = true;
     };
-  }, [needsTurnPatch, client, threadRef.threadId, runId, ignoreWhitespace, workspaceRoot, pathsKey]);
+  }, [needsTurnPatch, client, threadRef.threadId, runId, ignoreWhitespace, workspaceRoot, pathsKey, retryNonce]);
 
   const scope = `diff-panel:${resolvedTheme}`;
   if (ownPatch !== undefined) {
@@ -239,7 +270,7 @@ export const FileChangeInlineDiff = memo(function FileChangeInlineDiff(props: {
     return <InlineDiffNote>{t("chat.diffWhenFinished")}</InlineDiffNote>;
   }
   if (turnPatch.kind === "error") {
-    return <InlineDiffNote>{turnPatch.message}</InlineDiffNote>;
+    return <InlineDiffErrorRow message={turnPatch.message} hasOwnPatch={hasOwnPatch} inlineWirePatch={inlineWirePatch} detailError={detail.error} onRefreshDetail={detail.refresh} onBumpRetry={() => setRetryNonce((value) => value + 1)} onOpenDiff={() => onOpenTurnDiff(runId, paths[0], sourceItem)} />;
   }
   if (turnPatch.kind !== "ready") {
     return (

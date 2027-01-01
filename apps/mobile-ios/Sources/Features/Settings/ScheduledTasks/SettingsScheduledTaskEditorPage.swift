@@ -41,7 +41,10 @@ public struct SettingsScheduledTaskEditorPage: View {
         .onAppear { model.handleAppear() }
         .onDisappear { model.handleDisappear() }
         .navigationBarBackButtonHidden(model.shouldPreventLeave)
-        .interactiveDismissDisabled(model.shouldPreventLeave)
+        .goatKeepsUnsavedText(model.shouldPreventLeave, isBusy: model.isSaving, asksToDiscard: Binding(
+            get: { model.leaveGuardAlert == .discardChanges },
+            set: { model.setLeaveGuard(.discardChanges, isShown: $0) }
+        )) { model.confirmDiscard { performDismiss() } }
         .toolbar {
             if model.shouldPreventLeave {
                 ToolbarItem(placement: .navigation) {
@@ -62,21 +65,13 @@ public struct SettingsScheduledTaskEditorPage: View {
         } message: { error in
             Text(error.message)
         }
-        .alert(model.leaveGuardAlert?.title ?? "", isPresented: Binding(
-            get: { model.leaveGuardAlert != nil },
-            set: { if !$0 { model.cancelLeaveGuard() } }
-        ), presenting: model.leaveGuardAlert) { guardKind in
-            switch guardKind {
-            case .saving:
-                Button(GoatL10n.sourceText("OK"), role: .cancel) { model.cancelLeaveGuard() }
-            case .discardChanges:
-                Button(GoatL10n.sourceText("Keep editing"), role: .cancel) { model.cancelLeaveGuard() }
-                Button(GoatL10n.sourceText("Discard changes"), role: .destructive) {
-                    model.confirmDiscard { performDismiss() }
-                }
-            }
-        } message: { guardKind in
-            Text(guardKind.message)
+        .alert(GoatL10n.sourceText("Saving task"), isPresented: Binding(
+            get: { model.leaveGuardAlert == .saving },
+            set: { model.setLeaveGuard(.saving, isShown: $0) }
+        )) {
+            Button(GoatL10n.sourceText("OK"), role: .cancel) {}
+        } message: {
+            Text(GoatL10n.sourceText("Wait for the task to finish saving before leaving."))
         }
         .alert(model.rotateConfirmationTitle, isPresented: $model.showRotateSecretConfirmation) {
             Button(GoatL10n.sourceText("Rotate"), role: .destructive) {

@@ -36,6 +36,8 @@ pub struct StoredSessionRecord {
     /// The last update of them was not confirmed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub options_unconfirmed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub told_goat_tools: bool,
     /// The effort a session in Ultrabrowse goes back to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort_before_proactive: Option<String>,
@@ -88,6 +90,36 @@ impl StateStore {
 
     pub fn active_journal_path(&self) -> PathBuf {
         self.root.join("active-sessions.json")
+    }
+
+    fn expired_sign_ins_path(&self) -> PathBuf {
+        self.root.join("expired-sign-ins.json")
+    }
+
+    /// When a turn found the sign-in of a connected provider expired, in epoch milliseconds by
+    /// `<account>/<provider>`.
+    pub(crate) fn expired_sign_ins(&self) -> BTreeMap<String, u64> {
+        let raw = std::fs::read(self.expired_sign_ins_path()).unwrap_or_default();
+        serde_json::from_slice(&raw).unwrap_or_default()
+    }
+
+    /// Keeps or removes one of them.
+    pub(crate) fn set_sign_in_expired(
+        &self,
+        key: &str,
+        since: Option<SystemTime>,
+    ) -> io::Result<()> {
+        if since.is_none() && !self.expired_sign_ins().contains_key(key) {
+            return Ok(());
+        }
+        self.with_meta_lock(|| {
+            let mut all = self.expired_sign_ins();
+            match since.and_then(|at| at.duration_since(UNIX_EPOCH).ok()) {
+                Some(at) => all.insert(key.to_owned(), at.as_millis() as u64),
+                None => all.remove(key),
+            };
+            write_json_atomic_private(&self.expired_sign_ins_path(), &all)
+        })
     }
 
     fn meta_lock_path(&self) -> PathBuf {

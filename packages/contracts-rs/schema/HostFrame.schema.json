@@ -35594,6 +35594,10 @@
             "interactiveOnly": {
               "type": "boolean"
             },
+            "internal": {
+              "description": "Host validation reads do not satisfy the agent's obligation to observe after hand-back.",
+              "type": "boolean"
+            },
             "limits": {
               "$ref": "#/$defs/ScreenTabObserveLimits"
             },

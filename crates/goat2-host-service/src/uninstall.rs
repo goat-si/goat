@@ -17,7 +17,7 @@ mod data;
 mod install;
 mod pen;
 #[cfg(windows)]
-mod tasks;
+pub(crate) mod tasks;
 mod users;
 
 pub use users::processes_in;

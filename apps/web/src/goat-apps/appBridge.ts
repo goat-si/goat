@@ -10,8 +10,9 @@ import {
   type GoatAppToolRelay,
   type ToolResultSubmitter,
 } from "./toolRelay.ts";
+import { tellKeyboard } from "./keepTypingFocus.ts";
 import type { ComposerAppChip, KvChangedEvent } from "./types.ts";
-import { UnsavedInput, type Unsaved } from "./unsavedInput.ts";
+import { type LastChange, UnsavedInput, type Unsaved } from "./unsavedInput.ts";
 
 /** The host waits 15 seconds for an answer (FRAME_PATIENCE in tools.rs). */
 const CALL_MS = 16_000;
@@ -38,6 +39,8 @@ export interface AttachGoatAppBridgeOptions {
   readonly onComposerChip?: ((chip: ComposerAppChip) => void | Promise<void>) | undefined;
   /** Told at every input of the person, and when it is stored. */
   readonly onUnsavedInput?: ((unsaved: Unsaved) => void) | undefined;
+  /** Until when the page may still have to store what was done in it, and what became of the last change. */
+  readonly onSettles?: ((at: number, last: LastChange) => void) | undefined;
   /** The host ended the page, and no session replaces the old one. */
   readonly onEnd?: (() => void) | undefined;
   /** An agent's call reached the page. The answer is called when the page is done with it. */
@@ -80,7 +83,7 @@ export function attachGoatAppBridge(
 
   const calls = new Map<string, ReturnType<typeof setTimeout>>();
   const clearCall = (id: string) => { clearTimeout(calls.get(id)); return calls.delete(id); };
-  const unsaved = new UnsavedInput((is) => options.onUnsavedInput?.(is));
+  const unsaved = new UnsavedInput((is) => options.onUnsavedInput?.(is), (at, last) => options.onSettles?.(at, last));
   let stopEventsPoll: (() => void) | null = null;
   const shouldPoll =
     options.enableEventsLongPoll !== false &&
@@ -146,6 +149,11 @@ export function attachGoatAppBridge(
   const bridgeOptions: ArtifactBridgeOptions = {
     appId: options.appId,
     composerChipAllowed: options.composerChipAllowed,
+    onKeyboard: (said) => {
+      tellKeyboard(iframe, said);
+      // The app can keep back what its page says on the other port, and a page that was pressed is hidden when the person goes.
+      if (typeof said === "number") unsaved.input(false);
+    },
     onInput: (changed) => unsaved.input(changed),
     // An older host does not say what the person does, so anything may have happened.
     onInputUnknown: () => unsaved.input(true),

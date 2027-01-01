@@ -182,7 +182,7 @@ impl ManagedSecretsVault {
 
     /// [Self::record_use] for an app, which no person was asked about. `origin` is None when the value stays on this
     /// machine.
-    pub(super) fn record_app_use(&self, id: &str, origin: Option<&str>) -> Result<(), VaultError> {
+    pub fn record_app_use(&self, id: &str, origin: Option<&str>) -> Result<(), VaultError> {
         let to = (None, origin.map(str::to_owned));
         self.write_use(id, VaultAuditAction::Filled, to, |item| {
             let access = item.and_then(|item| item.access);

@@ -97,6 +97,9 @@ impl McpSurface {
         if p == "control.run" {
             return crate::mcp::control_plane::precheck_run(self, c, a).await;
         }
+        if p == "environment.settings_update" {
+            return crate::control::settings::precheck_update(self, c, a).await;
+        }
         crate::mcp::control_extended::precheck_write(self, c, p, a)
     }
 
@@ -223,10 +226,8 @@ impl McpSurface {
         if matched.is_some() {
             return matched;
         }
-        if let Some(client_grant) = self.secrets_state().client_tokens().verify(token) {
-            self.secrets_state()
-                .client_tokens()
-                .mark_used(&client_grant.token_id);
+        let tokens = self.secrets_state().client_tokens();
+        if let Some(client_grant) = tokens.sign_in(token) {
             return Some(McpGrant::outside_client(client_grant));
         }
         None
@@ -242,11 +243,9 @@ impl McpSurface {
         // effect before releasing the run fence.
         let host = self.clone();
         let caller = caller.clone();
-        match tokio::spawn(
-            async move { host.screen_run_owned(&caller, args, screen_capable).await },
-        )
-        .await
-        {
+        let run = async move { host.screen_run_owned(&caller, args, screen_capable).await };
+        let token = crate::auth::active_aside_token();
+        match tokio::spawn(crate::auth::ACTIVE_ASIDE_TOKEN.scope(token, run)).await {
             Ok(result) => result,
             Err(_) => err(
                 ErrorCode::Unavailable,

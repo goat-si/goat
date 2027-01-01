@@ -83,7 +83,7 @@ extension LiveGoatCoreClient {
     // MARK: - Heartbeat
 
     func armConnectionHeartbeatIfNeeded() {
-        guard !isEffectivelyBackgrounded() else { return }
+        guard !isEffectivelyBackgrounded(), !isNetworkMarkedOffline else { return }
         connectionRecovery.armHeartbeat { [weak self] generation, delay in
             let item = DispatchWorkItem { [weak self] in self?.runConnectionHeartbeat(generation: generation) }
             self?.reconnectQueue.asyncAfter(deadline: .now() + delay, execute: item)
@@ -94,7 +94,7 @@ extension LiveGoatCoreClient {
     /// Pen notices a dead direct link only after a minute, and on a relay it hears the relay rather than the host.
     private func runConnectionHeartbeat(generation: UInt64) {
         let state = connectionRecovery
-        guard state.consumeHeartbeat(generation: generation), !isEffectivelyBackgrounded() else { return }
+        guard state.consumeHeartbeat(generation: generation), !isEffectivelyBackgrounded(), !isNetworkMarkedOffline else { return }
         let nowMs = UInt64(max(0, Date().timeIntervalSince1970 * 1000.0))
         let evicted = evictStalledPendingDials(nowMs: nowMs)
         if !evicted.isEmpty, lock.withLock({ socketIDByEnv.isEmpty }) { resetPenPathsForRoaming(reason: "stalled-dial") }

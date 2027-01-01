@@ -77,6 +77,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var focusedThread: FocusedThreadRequest?
     let surfaceLock = NSLock()
     var interruptedSocketIDByEnv: [String: String] = [:]
+    var supersededSocketIDsByEnv: [String: [String]] = [:]
     var socketGenerationByEnv: [String: UInt64] = [:], connectionStatusByEnv: [String: MachineConnectionStatus] = [:]
     var subscribedThreadsByEnv: [String: Set<String>] = [:]
     var inFlightRemoteProviderHydrationTasks: [String: (token: UUID, task: Task<Void, Never>)] = [:]
@@ -110,7 +111,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
 
     struct BotRefreshQueueItem { let envID: String; let gen: UInt64; let fromConnect: Bool; var completions: [SingleShotSignal] }
 
-    var pendingRPCs: [String: (environmentID: String, continuation: CheckedContinuation<String?, any Error>)] = [:]
+    var pendingRPCs: [String: (environmentID: String, socketID: String, continuation: CheckedContinuation<String?, any Error>)] = [:]
     var inFlightReadRPCs: [ReadRPCFlightKey: SharedReadRPCFlight] = [:]
     var sharedFlightByRequestID: [String: SharedReadRPCFlight] = [:]
     var earlyRPCResponses: [String: Result<String?, any Error>] = [:], earlyRPCOrder: [String] = []

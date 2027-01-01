@@ -60,6 +60,8 @@ data class SettingsSuiteUiState(
     val memoryV2HistoryFilter: SettingsMemoryV2HistoryFilter = SettingsMemoryV2HistoryFilter.ALL,
     val memoryV2HistoryRuns: List<SettingsMemoryV2HistoryRun> = emptyList(),
     val memoryV2HistoryLoading: Boolean = false,
+    /** The runs are the answer to the last question, so none means that there are none. */
+    val memoryV2HistoryLoaded: Boolean = false,
     val memoryV2SearchHits: List<SettingsMemoryV2SearchHit> = emptyList(),
     val memoryV2Searching: Boolean = false,
     /** The query the hits belong to. Null before the first answer. */
@@ -182,3 +184,6 @@ data class SettingsSuiteUiState(
         mutating = isMutating,
     )
 }
+
+internal fun SettingsSuiteUiState.withoutMemoryHistory() =
+    copy(memoryV2HistoryRuns = emptyList(), memoryV2HistoryLoading = false, memoryV2HistoryLoaded = false)

@@ -9,6 +9,10 @@ extension Build25BotsVoiceTests {
         let look = Build25Look()
         let model = newBot(look)
         await model.loadModels()
+        XCTAssertFalse(model.hasUnsavedText, "a new sheet closes when the computer changes")
+        model.purpose = "Watch the release"
+        XCTAssertTrue(model.hasUnsavedText, "and one with words in it stays")
+        model.purpose = ""
         model.modelChoiceID = "codex::fast-env-1"
         await model.uploadPhoto(Data("p".utf8), unreadable: "")
         let late = try XCTUnwrap(model.makeGenerator())
@@ -73,6 +77,20 @@ extension Build25BotsVoiceTests {
             openedOnMachineID: "env-1", machineName: "Studio",
             onlineMachines: [.init(id: "env-1", name: "Studio"), .init(id: "env-2", name: "Mini")], takenNames: [], look: look.service
         )
+    }
+
+    func testAComputerThatGoesAwayWhileTheSheetIsOpenKeepsTheWords() {
+        let model = newBot(Build25Look())
+        model.notePurpose("Watches the lantern")
+        XCTAssertTrue(model.canSubmit)
+        model.updateMachines([.init(id: "env-2", name: "Mini")])
+        XCTAssertFalse(model.canSubmit)
+        XCTAssertNotNil(model.unavailableReason)
+        XCTAssertTrue(model.machinePickerEnabled, "the one that is left can be chosen")
+        XCTAssertEqual(model.machineID, "env-1")
+        XCTAssertEqual(model.purpose, "Watches the lantern")
+        model.updateMachines([.init(id: "env-1", name: "Studio")])
+        XCTAssertTrue(model.canSubmit)
     }
 
     private func submitted(_ model: NewBotSheetModel) async throws -> NewBotRequest {

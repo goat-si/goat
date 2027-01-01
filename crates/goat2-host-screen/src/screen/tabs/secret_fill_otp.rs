@@ -147,6 +147,7 @@ pub(super) async fn re_resolve_approved_ref_target(
         port,
         thread,
         ScreenTabRequest::Observe {
+            internal: Some(true),
             tab_ref: tab_ref.clone(),
             limits: None,
             interactive_only: Some(true),

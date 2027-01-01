@@ -17,20 +17,6 @@ public enum SettingsScheduledTaskScheduleMode: String, CaseIterable, Equatable, 
 public enum SettingsScheduledTaskLeaveGuardAlert: Equatable {
     case saving
     case discardChanges
-
-    public var title: String {
-        switch self {
-        case .saving: GoatL10n.sourceText("Saving task")
-        case .discardChanges: GoatL10n.sourceText("Discard changes?")
-        }
-    }
-
-    public var message: String {
-        switch self {
-        case .saving: GoatL10n.sourceText("Wait for the task to finish saving before leaving.")
-        case .discardChanges: GoatL10n.sourceText("Your unsaved changes will be lost.")
-        }
-    }
 }
 
 public struct SettingsScheduledTaskEditorDraft: Equatable {

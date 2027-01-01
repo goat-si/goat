@@ -10,16 +10,9 @@ use serde_json::{Map, Value};
 
 use crate::cua::screen_error::{ScreenRunError, fail};
 
-/// Input GOAT never sends on its own, with strict input guards on or off: anything into a web
-/// app shim, and a destructive chord without \`destructive: true\` (the person asked for it).
-pub(super) fn refusal(
-    method: &str,
-    args: &Map<String, Value>,
-    bundle_id: Option<&str>,
-) -> Option<ScreenRunError> {
-    if let Some(error) = crate::cua::desktop::webapp_shim::refusal(bundle_id) {
-        return Some(error);
-    }
+/// Input GOAT never sends on its own, with strict input guards on or off: a destructive chord
+/// without `destructive: true` (the person asked for it).
+pub(super) fn refusal(method: &str, args: &Map<String, Value>) -> Option<ScreenRunError> {
     if !matches!(method, "press_key" | "hotkey")
         || args.get("destructive") == Some(&Value::Bool(true))
     {

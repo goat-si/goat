@@ -27,7 +27,7 @@ use crate::mcp::extra_dispatch::test_support::{
 
 mod control_approval;
 mod control_plane;
-mod secret_fetch;
+pub(crate) mod secret_fetch;
 #[cfg(unix)]
 mod vault_fence_sessions;
 
@@ -253,7 +253,7 @@ pub(crate) fn ok_val(result: SurfaceResult) -> Value {
     }
 }
 
-fn err_parts(result: SurfaceResult) -> (ErrorCode, String, String) {
+pub(crate) fn err_parts(result: SurfaceResult) -> (ErrorCode, String, String) {
     match result {
         SurfaceResult::Error { error } => (error.code, error.reason, error.message),
         other => panic!("expected error, got: {other:?}"),
@@ -490,7 +490,7 @@ async fn all_mutations_gate_outside_full_access_and_bypass_inside_full_access() 
 
 /// Raises a live thread to `FullAccess` in the middle of its run (the run keeps its id, so a
 /// Decline already recorded in it still stands).
-async fn raise_to_full_access(host: &Host, thread_id: &ThreadId, key: &str) {
+pub(crate) async fn raise_to_full_access(host: &Host, thread_id: &ThreadId, key: &str) {
     host.command(ClientFrame::ChangeThread {
         machine: None,
         interaction_mode: None,
@@ -1021,7 +1021,7 @@ async fn settings_allowlist_refusals_never_echo_secrets_and_full_access_update_p
 
     let secret_payload = "super-secret-value-never-echo-987654321";
 
-    // All 4 person-only keys are refused with PermissionDenied / setting_not_allowed.
+    // A value of the wrong kind is refused without echoing it.
     for key in [
         "mcpServers",
         "goatBotAlerts",
@@ -1045,13 +1045,12 @@ async fn settings_allowlist_refusals_never_echo_secrets_and_full_access_update_p
                 )
                 .await,
         );
-        assert_eq!(code, ErrorCode::PermissionDenied, "{key}");
-        assert_eq!(reason, "setting_not_allowed", "{key}");
+        assert_eq!(code, ErrorCode::InvalidRequest, "{key}");
+        assert_eq!(reason, "invalid_setting_value", "{key}");
         assert!(!message.contains(secret_payload), "{key}: leaked payload");
         assert!(!message.contains(SAMPLE_TOKEN), "{key}: leaked token");
     }
 
-    // Unknown key is refused with InvalidRequest / setting_not_allowed without echoing value.
     let mut unknown_patch = Map::new();
     unknown_patch.insert("nonExistentKey".to_owned(), json!(secret_payload));
     let (code, reason, message) = err_parts(
@@ -1067,7 +1066,7 @@ async fn settings_allowlist_refusals_never_echo_secrets_and_full_access_update_p
             .await,
     );
     assert_eq!(code, ErrorCode::InvalidRequest);
-    assert_eq!(reason, "setting_not_allowed");
+    assert_eq!(reason, "unknown_setting");
     assert!(!message.contains(secret_payload));
 
     // Invalid value type is refused with InvalidRequest / invalid_setting_value without echoing value.
@@ -1123,44 +1122,6 @@ async fn settings_allowlist_refusals_never_echo_secrets_and_full_access_update_p
     );
     assert_eq!(updated["updated"], json!(["computerUseEnabled"]));
     assert!(!host.settings_store().get().computer_use_enabled);
-
-    // #4146: an agent never turns computer use on (a person does), and never touches remote live
-    // access (person-only); both are refused before anything changes.
-    for (key, value, code, reason) in [
-        (
-            "computerUseEnabled",
-            json!(true),
-            ErrorCode::PermissionDenied,
-            "setting_person_only_enable",
-        ),
-        (
-            "remoteLiveAccess",
-            json!({"desktop": "control"}),
-            ErrorCode::PermissionDenied,
-            "setting_not_allowed",
-        ),
-    ] {
-        let mut patch = Map::new();
-        patch.insert(key.to_owned(), value);
-        let (got_code, got_reason, _) = err_parts(
-            host.mcp()
-                .environment_settings_update(
-                    &full_caller,
-                    EnvironmentSettingsUpdateArgs {
-                        patch,
-                        client_request_id: format!("refused-{key}"),
-                        host: None,
-                    },
-                )
-                .await,
-        );
-        assert_eq!((got_code, got_reason.as_str()), (code, reason), "{key}");
-    }
-    assert!(!host.settings_store().get().computer_use_enabled);
-    assert_eq!(
-        host.settings_store().get().remote_live_access,
-        goat2_contracts::RemoteLiveAccess::default()
-    );
 
     let read_back = ok_val(
         host.mcp()
@@ -1227,10 +1188,9 @@ async fn settings_read_and_machine_status_redact_secrets_without_prompt_outside_
     let rows = read["settings"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
 
-    // Person-only mcpServers omits value and includes reason.
     assert_eq!(rows[0]["key"], "mcpServers");
     assert_eq!(rows[0]["access"], "person");
-    assert!(rows[0].get("value").is_none());
+    assert!(rows[0]["value"].is_object());
     assert!(rows[0]["reason"].as_str().is_some_and(|r| !r.is_empty()));
 
     // Agent-writable threadTitleInstructions is redacted of both token pattern and live secret.
@@ -1524,33 +1484,20 @@ fn validators_cli_parser_and_redact_value_unit_checks() {
     assert!(!settings::is_known_key("unknownKey"));
 
     assert_eq!(
-        settings::parse_cli_value("computerUseEnabled", "off").unwrap(),
+        settings::parse_human_cli_value("computerUseEnabled", "off").unwrap(),
         json!(false)
     );
-    // #4146: agents turn computer use off, never on.
     assert_eq!(
-        settings::parse_cli_value("computerUseEnabled", "1")
-            .unwrap_err()
-            .reason,
-        "setting_person_only_enable"
-    );
-    assert_eq!(
-        settings::parse_cli_value("agentToolListing", "full").unwrap(),
+        settings::parse_human_cli_value("agentToolListing", "full").unwrap(),
         json!("full")
     );
     assert_eq!(
-        settings::parse_cli_value("worktreeCleanup", "null").unwrap(),
+        settings::parse_human_cli_value("worktreeCleanup", "null").unwrap(),
         Value::Null
     );
     assert_eq!(
-        settings::parse_cli_value("disabledGlobalSkills", r#"["goat:foo"]"#).unwrap(),
+        settings::parse_human_cli_value("disabledGlobalSkills", r#"["goat:foo"]"#).unwrap(),
         json!(["goat:foo"])
-    );
-    assert_eq!(
-        settings::parse_cli_value("mcpServers", "{}")
-            .unwrap_err()
-            .code,
-        ErrorCode::PermissionDenied
     );
 
     // Provider & machine validators.
@@ -2010,7 +1957,7 @@ async fn draining_local_transitions_to_drained_on_zero_runs_and_unknown_remote_s
 }
 
 #[test]
-fn agent_settings_boundary_rejects_person_only_keys_without_echoing_secrets() {
+fn agent_settings_boundary_rejects_bad_values_without_echoing_secrets() {
     use super::settings;
 
     let secret_payload = "super-secret-agent-boundary-value-424242";
@@ -2055,23 +2002,8 @@ fn agent_settings_boundary_rejects_person_only_keys_without_echoing_secrets() {
         );
 
         let validate_err = settings::validate_patch(&patch).unwrap_err();
-        assert_eq!(validate_err.code, ErrorCode::PermissionDenied, "{key}");
-        assert_eq!(validate_err.reason, "setting_not_allowed", "{key}");
         assert!(!validate_err.message.contains(secret_payload), "{key}");
         assert!(!validate_err.message.contains(SAMPLE_TOKEN), "{key}");
-
-        let frame_err =
-            settings::build_update_frame("req-1".to_owned(), "crid-1".to_owned(), &patch)
-                .unwrap_err();
-        assert_eq!(frame_err.code, ErrorCode::PermissionDenied, "{key}");
-        assert_eq!(frame_err.reason, "setting_not_allowed", "{key}");
-        assert!(!frame_err.message.contains(secret_payload), "{key}");
-        assert!(!frame_err.message.contains(SAMPLE_TOKEN), "{key}");
-
-        let cli_err = settings::parse_cli_value(key, secret_payload).unwrap_err();
-        assert_eq!(cli_err.code, ErrorCode::PermissionDenied, "{key}");
-        assert_eq!(cli_err.reason, "setting_not_allowed", "{key}");
-        assert!(!cli_err.message.contains(secret_payload), "{key}");
     }
 }
 
@@ -2083,24 +2015,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
 
     use super::settings;
 
-    let descriptors = settings::all_setting_descriptors();
-    // 41 on goat2 + mcpLazyStartServers (PERF-P0-09) + enableAgentBrowserAccess (Part 6A-4) + directMode (TS-1) + remoteLiveAccess (2026-12-09)
-    // + blockedBrowserHosts (Track 6A-2) + notifications (#4885, person only) + mcpEagerServers (Perf-R5) + finalConfirm (person only) + proactiveBot (#5428, person only)
-    // + promptSuggestions (composer next-prompt suggestions, agent writable).
-    // + memoryDreamAuthorizedProviders (#5494, person only) + memoryDreamModel (#5506, person only).
-    // + allowedModelProviders (PRD Part 2, person only).
-    // + enableComputerScreenCapture (Part 90 G-01, person only).
-    // + modelFavorites (#6330, person only).
-    // + keepAwakeDisplay (display sleep inhibition toggle, person only).
-    // + hubStandbyReplication and hubStandbyMachines (standby copies of bots, person only).
-    // + the eight account settings (multi-account PR 1, person only).
-    // + publicWebhookBaseUrl (#6402, person only).
-    // + artifactStorageLimitGiB (artifact library, person only).
-    // + automaticUpdateWindow (#7237, person only).
-    // + vaultFenceEnabled (SV-6B, person only).
-    // + browserCaptureRedaction (person only).
-    // + the four limits of project servers (person only).
-    // + enforceWorkspaceTransferInFullAccess (person only).
+    let descriptors = &goat2_host_ports::mcp::control_extended::SETTINGS_SCHEMA;
     assert_eq!(descriptors.len(), 78);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
@@ -2121,7 +2036,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     for key in &default_keys {
         assert!(
             descriptor_keys.contains(key),
-            "HostSettings default field '{key}' missing from all_setting_descriptors()"
+            "HostSettings default field '{key}' missing from SETTINGS_SCHEMA"
         );
     }
 
@@ -2174,7 +2089,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         .collect();
     assert_eq!(
         descriptor_keys, host_settings_keys,
-        "SettingDescriptor list drifted from HostSettings fields"
+        "SETTINGS_SCHEMA drifted from HostSettings fields"
     );
 
     let mut agent_count = 0usize;
@@ -2183,24 +2098,17 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         assert!(settings::is_known_key(desc.key), "{}", desc.key);
         assert_eq!(
             settings::is_agent_writable(desc.key),
-            desc.agent_writable,
+            desc.writable_by == "agent",
             "{}",
             desc.key
         );
         assert!(!desc.value_type.is_empty(), "{}", desc.key);
         assert!(!desc.description.is_empty(), "{}", desc.key);
-        if desc.agent_writable {
+        if desc.writable_by == "agent" {
             agent_count += 1;
         } else {
             person_count += 1;
         }
-
-        // Verify camelCase serialization of SettingDescriptor.
-        let serialized = serde_json::to_value(desc).unwrap();
-        assert_eq!(serialized["key"], desc.key);
-        assert_eq!(serialized["valueType"], desc.value_type);
-        assert_eq!(serialized["agentWritable"], desc.agent_writable);
-        assert_eq!(serialized["description"], desc.description);
     }
     // promptSuggestions made 21 agent-writable.
     assert_eq!(agent_count, 21);

@@ -1,13 +1,4 @@
-//! Extended host control-plane MCP handlers and validation/dispatch routing:
-//! - `environment.settings_schema`
-//! - `bot.list`, `bot.read`, `bot.create`, `bot.update`
-//! - `mcp_server.list`, `mcp_server.status`
-//! - `skill.list`, `skill.set_enabled`
-//! - `secret.list`
-//! - `secret.fetch`
-//! - `secret.locate_peer_vault`
-//! - `channel.list`, `channel.status`
-//! - `control.*` (routed to control_plane.rs)
+//! Host handlers of the extended control-plane MCP paths and the checks before an approval card opens.
 
 use crate::mcp::refusal;
 use std::collections::HashSet;
@@ -37,6 +28,7 @@ mod channel_status;
 mod mcp_servers;
 mod peer_vault;
 mod skills_secrets;
+mod vault_secrets;
 mod workflow;
 use bots::*;
 use channel_status::*;
@@ -46,17 +38,12 @@ use skills_secrets::*;
 pub(crate) use skills_secrets::{fit_secret_fetch_reply, handle_secret_fetch_when, run_ended};
 use workflow::*;
 
-// ------------------------------------------------------------------ Public Router Entrypoints
-
 // `handles` lives in goat2-host-ports (the router and core both route by it).
 pub use goat2_host_ports::mcp::control_extended::*;
 pub use mcp_servers::{
     ExternalMcpApprovalContext, ExternalMcpDispatchVerdict, evaluate_external_mcp_tool_approval,
     overlay_supervisor_status,
 };
-// The router half (`validate`, `prevalidate`, `dispatch`, `is_write_path`, `write_gate_target`) lives in
-// goat2-host-mcp (PART_HOT Wave 2 W2-mcp).
-// goat2-host re-exports it beside this half at `goat2_host::mcp::control_extended` (PART_HOT Wave 2 W2-core).
 
 /// Host-dependent pre-authorization validation for extended control-plane write paths.
 /// Rejects invalid host state (missing bot, Main Bot face mutation, unknown/disabled provider,
@@ -167,11 +154,11 @@ pub(crate) fn precheck_write(
         }
         "workflow.run" => precheck_workflow_run(host, caller, args).map_err(|e| *e),
         "secret.fetch" => precheck_secret_fetch(host, caller, args),
+        "secret.delete" => vault_secrets::precheck_delete(host, caller, args),
         _ => Ok(()),
     }
 }
 
-/// Real host-backed handlers for the extended control-plane MCP paths.
 pub(crate) async fn handle_host(
     host: &Host,
     caller: &Caller,
@@ -179,11 +166,7 @@ pub(crate) async fn handle_host(
     args: Value,
 ) -> Option<SurfaceResult> {
     let caps = crate::bot::capabilities::effective_thread_capabilities(host, &caller.thread_id);
-    if matches!(
-        path,
-        "secret.list" | "secret.fetch" | "secret.locate_peer_vault"
-    ) && !caps.personal_vaults
-    {
+    if path.starts_with("secret.") && !caps.personal_vaults {
         return Some(personal_vaults_denied());
     }
     if path == "skill.set_enabled" && !caps.personal_skills {
@@ -206,14 +189,16 @@ pub(crate) async fn handle_host(
         "skill.set_enabled" => Some(handle_skill_set_enabled(host, caller, args).await),
         "secret.list" => Some(handle_secret_list(host, args).await),
         "secret.fetch" => Some(Box::pin(handle_secret_fetch(host, caller, args)).await),
+        _ if takes_secret_value(path) => {
+            Some(Box::pin(vault_secrets::handle_save(host, caller, path, args)).await)
+        }
+        "secret.delete" => Some(Box::pin(vault_secrets::handle_delete(host, caller, args)).await),
         "secret.locate_peer_vault" => Some(Box::pin(peer_vault::handle_locate(host, args)).await),
         "channel.list" => Some(handle_channel_list(host, args)),
         "channel.status" => Some(handle_channel_status(host, args)),
         _ => super::control_plane::handle_host(host, caller, path, args).await,
     }
 }
-
-// ------------------------------------------------------------------ 1. environment.settings_schema
 
 fn schema_spec_to_json(spec: &SettingSchemaSpec) -> Value {
     let mut map = Map::new();
@@ -356,8 +341,8 @@ mod tests {
                 "writableBy mismatch for '{}'",
                 spec.key
             );
-            assert_eq!(
-                spec.readable_by_agent, expected_agent,
+            assert!(
+                spec.readable_by_agent,
                 "readableByAgent mismatch for '{}'",
                 spec.key
             );

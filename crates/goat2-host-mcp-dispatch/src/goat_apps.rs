@@ -16,7 +16,7 @@ use goat2_host_mcp::goat_app_sidecars::GoatAppSidecars;
 use goat2_host_ports::apps::secrets::AppVault;
 use goat2_host_ports::apps::source::GitHub;
 use goat2_host_ports::apps::webhooks::AppWaker;
-use goat2_host_ports::apps::{AppParts, AppsHub, ONE_MORE_MESSAGE, caller_of};
+use goat2_host_ports::apps::{AppParts, AppUser, AppsHub, ONE_MORE_MESSAGE, caller_of};
 use goat2_host_ports::core::cross_thread::is_person_authored_input;
 use goat2_host_ports::mcp::goat_apps::{LIST, MANAGE, ManageArgs, gate_target};
 use goat2_host_ports::scheduled_tasks::is_scheduled_firing_id;
@@ -158,7 +158,8 @@ pub(crate) async fn dispatch(
         _ => match hub(host) {
             Ok(apps) => {
                 let mut done = call(host, &apps, caller, path, args.clone()).await;
-                // Only a page that went before it saw the call answers so. Nothing has happened yet.
+                // Nothing has happened yet: the page of the app went before it saw the call, or the owner bound the
+                // app's first secret, and now it counts who has a part in the run.
                 if done.as_ref().is_err_and(|refused| refused.retryable) {
                     done = call(host, &apps, caller, path, args).await;
                 }
@@ -181,7 +182,7 @@ async fn call(
 ) -> Result<SurfaceResult, Box<SurfaceError>> {
     let thread = thread_of(host, caller);
     let mut user = user_of(host, apps, caller, path, &args).await;
-    if apps.prepare(user, thread, path, &args).await? {
+    if apps.prepare(user.caller, thread, path, &args).await? {
         user = user_of(host, apps, caller, path, &args).await;
     }
     let (value, images) = apps.dispatch(user, thread, path, args).await?;
@@ -234,10 +235,15 @@ async fn user_of(
     caller: &Caller,
     path: &str,
     args: &Value,
-) -> GoatAppCaller {
-    match apps.touches_secrets(path, args).await {
+) -> AppUser {
+    let with_secrets = apps.touches_secrets(path, args).await;
+    let caller = match with_secrets {
         true => behind_run(host, caller).await,
         false => who(host, caller).await,
+    };
+    AppUser {
+        caller,
+        with_secrets,
     }
 }
 

@@ -39,11 +39,24 @@ Resuming a desktop app, based on #8232:
 Known limits:
 
 - Stage Mode does not show the plain card of an expired popup.
-- After a press into the page in Stage Mode, "Resume" goes away when the call of the agent ends, and closing the stage does not release
-  the control. This is older and gets its own change.
 - When a popup closes while the window has no connection to the host, its plain card stays until the person presses "Resume".
 
 NOT RUN: the packaged desktop app, a real popup, the whole web suite.
+
+## Control taken in Stage Mode
+
+A press into the page in Stage Mode takes control of the tab on the host. The host ends that control when the person gives it back, when
+the connection ends, and when the last picture stream of the thread on that connection ends. It does not report the last case. Based on
+goat2 `bccea66027`:
+
+- When the call of the agent ended, the card read "Stopped". "Resume" was gone and the page took no more input, also in the middle of
+  typing. Now the person keeps the page and "Resume".
+- Stage Mode shows the picture of the held tab from the card as it was when control was taken, also when the card expired or came back
+  under another id or label. So the stream does not restart, and the host keeps the control. The title follows the current card.
+- Known limit: a hidden window has no stream, so the host ends the control. Stage Mode still says "you're in control", and the host refuses
+  every press and key until the person presses "Resume" and takes control again. The host has to report this.
+- The title of a held tab whose card is gone is the one from the moment control was taken.
+- NOT RUN: the packaged desktop app, a live host, a real popup, the whole web suite.
 
 ## Proof
 

@@ -2,19 +2,15 @@
 // there, so nothing here says yes. It does not take the focus, because it can appear while somebody types.
 import { useSyncExternalStore } from "react";
 import type { PhoneMachineCheck } from "@goat2/client";
+import { deferredSurface } from "../deferredSurface.ts";
 import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
-import { useWebT } from "../i18n/index.ts";
-import {
-  dockCardStyle,
-  dockHeadingStyle,
-  formatSasCode,
-  headerStackStyle,
-  sasCodeTextStyle,
-  sasPlateStyle,
-  secondaryButtonStyle,
-  subtitleStyle,
-} from "../onboarding/onboardingStyles.ts";
+import type { MachineCheckCardProps } from "./MachineCheckCard.tsx";
+
+const DeferredMachineCheckCard = deferredSurface<MachineCheckCardProps>(
+  () => import("./MachineCheckCard.tsx").then((m) => m.MachineCheckCard),
+  { failed: () => null },
+);
 
 interface CheckStore {
   readonly subscribe: (onChange: () => void) => () => void;
@@ -62,35 +58,17 @@ function checkStore(client: HostClient): CheckStore {
   return store;
 }
 
-export function MachineCheckDialog() {
-  const t = useWebT();
-  const client = useOptionalHostClient();
-  const store = client && typeof client.watchPhones === "function" ? checkStore(client) : NONE;
-  const check = useSyncExternalStore(store.subscribe, store.get, store.get);
-  if (!client || !check) return null;
-  const close = () => {
-    store.hide();
-    void client.command({ type: "machine_check", request: { op: "end", runId: check.runId } });
-  };
-  return (
-    <div
-      data-machine-check=""
-      style={{ position: "fixed", insetInline: 0, top: 72, zIndex: 906, display: "flex", justifyContent: "center", pointerEvents: "none" }}
-    >
-      <section role="status" aria-label={t("secret.machineCheck.title")} style={{ ...dockCardStyle, maxWidth: 380, pointerEvents: "auto" }}>
-        <div style={headerStackStyle}>
-          <h2 style={dockHeadingStyle}>{t("secret.machineCheck.title")}</h2>
-          <p style={subtitleStyle}>{t("secret.machineCheck.body", { phone: check.phoneName })}</p>
-        </div>
-        <div style={sasPlateStyle}>
-          <span data-machine-check-code="" style={sasCodeTextStyle}>
-            {formatSasCode(check.code)}
-          </span>
-        </div>
-        <button type="button" onClick={close} style={secondaryButtonStyle}>
-          {t("secret.machineCheck.close")}
-        </button>
-      </section>
-    </div>
-  );
-}
+export const MachineCheckDialog = Object.assign(
+  function MachineCheckDialog() {
+    const client = useOptionalHostClient();
+    const store = client && typeof client.watchPhones === "function" ? checkStore(client) : NONE;
+    const check = useSyncExternalStore(store.subscribe, store.get, store.get);
+    if (!client || !check) return null;
+    const close = () => {
+      store.hide();
+      void client.command({ type: "machine_check", request: { op: "end", runId: check.runId } });
+    };
+    return <DeferredMachineCheckCard check={check} onClose={close} />;
+  },
+  { preload: () => DeferredMachineCheckCard.preload() },
+);

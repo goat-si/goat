@@ -10,7 +10,7 @@ struct NewBotSheet: View {
     let onSubmit: () -> Void
     @State private var asksToDiscard = false
 
-    private var hasUnsavedText: Bool { model.nameTyped && !model.trimmedName.isEmpty || !model.purpose.isBlank || model.imagePath != nil }
+    private var hasUnsavedText: Bool { model.hasUnsavedText }
 
     var body: some View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
@@ -115,7 +115,7 @@ struct NewBotSheet: View {
         }
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
-        .goatKeepsUnsavedText(hasUnsavedText || model.busy, asksToDiscard: $asksToDiscard, onDiscard: onCancel)
+        .goatKeepsUnsavedText(hasUnsavedText, isBusy: model.busy, asksToDiscard: $asksToDiscard, onDiscard: onCancel)
         .task(id: model.machineID) { await model.loadModels() }
     }
 

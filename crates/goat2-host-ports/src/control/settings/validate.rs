@@ -2,9 +2,10 @@
 
 use std::collections::BTreeMap;
 
+use goat2_contracts::ALWAYS_ASK;
 use serde_json::{Map, Value};
 
-use super::catalog::{is_agent_writable, is_known_key, is_person_only, redact_unknown_key};
+use super::catalog::{is_known_key, redact_unknown_key};
 use super::parse::{
     invalid_value_error, parse_account_defaults, parse_account_lists, parse_agent_tool_listing,
     parse_allowed_model_providers, parse_artifact_storage_limit,
@@ -19,7 +20,7 @@ use super::parse::{
 };
 use crate::api::{ErrorCode, SurfaceError};
 
-pub fn validate_value_for_key(key: &str, value: &Value) -> Result<(), Box<SurfaceError>> {
+fn validate_value_for_key(key: &str, value: &Value) -> Result<(), Box<SurfaceError>> {
     match key {
         "computerUseEnabled"
         | "promptSuggestions"
@@ -82,67 +83,23 @@ pub fn validate_value_for_key(key: &str, value: &Value) -> Result<(), Box<Surfac
     Ok(())
 }
 
-/// Validates a settings update patch without ever echoing raw values.
+/// Validates the patch of an agent without ever echoing raw values. The host checks the runtime mode.
 pub fn validate_patch(patch: &Map<String, Value>) -> Result<(), Box<SurfaceError>> {
-    if patch.is_empty() {
-        return Err(Box::new(SurfaceError::new(
-            ErrorCode::InvalidRequest,
-            "empty_patch",
-            "Settings patch must contain at least one key.",
-            false,
-        )));
-    }
-
-    // Check ALL keys before validating any values so person-only or unknown keys always fail first.
-    let person_only: Vec<&str> = patch
-        .keys()
-        .map(String::as_str)
-        .filter(|key| is_person_only(key))
-        .collect();
-    if !person_only.is_empty() {
+    if let Some(key) = patch.keys().find(|key| ALWAYS_ASK.contains(&key.as_str())) {
         return Err(Box::new(SurfaceError::new(
             ErrorCode::PermissionDenied,
             "setting_not_allowed",
             format!(
-                "Person-only setting(s) cannot be changed by an agent: {}",
-                person_only.join(", ")
+                "A person approves every change of {key}. Send it with control.run, which asks them."
             ),
             false,
         )));
     }
-
-    let unknown: Vec<String> = patch
-        .keys()
-        .filter(|key| !is_agent_writable(key.as_str()))
-        .map(|key| redact_unknown_key(key))
-        .collect();
-    if !unknown.is_empty() {
-        return Err(Box::new(SurfaceError::new(
-            ErrorCode::InvalidRequest,
-            "setting_not_allowed",
-            format!("Unknown setting key(s): {}", unknown.join(", ")),
-            false,
-        )));
-    }
-
+    validate_human_patch(patch)?;
+    // Strict where the wire is not: a field the setting does not know is refused.
     for (key, value) in patch {
-        validate_value_for_key(key, value)?;
-        agent_value_refusal(key, value)?;
-    }
-    Ok(())
-}
-
-/// Values an agent may never write even for an agent-writable key (#4146): agents may turn
-/// computer use off but only a person turns it on (Settings, or `goat2 computer-use on` at that
-/// machine). Checked on every agent path (local and host-targeted `environment.settings_update`).
-pub fn agent_value_refusal(key: &str, value: &Value) -> Result<(), Box<SurfaceError>> {
-    if key == "computerUseEnabled" && value == &Value::Bool(true) {
-        return Err(Box::new(SurfaceError::new(
-            ErrorCode::PermissionDenied,
-            "setting_person_only_enable",
-            "Only a person can turn computer use on; agents may only turn it off.",
-            false,
-        )));
+        goat2_contracts::SettingUpdate::new(key, value.clone())
+            .map_err(|_| invalid_value_error(key))?;
     }
     Ok(())
 }

@@ -236,6 +236,7 @@ fn validate(entries: &[Value]) -> Result<(), String> {
                     | "artifact.promote" => Some("artifact request ledger"),
                     // Thread boards: the board journal keeps each caller's key with its event.
                     "board.post" => Some("board journal"),
+                    "control.run" => Some("control run receipts"),
                     _ => None,
                 };
                 let reason = e

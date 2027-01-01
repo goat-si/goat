@@ -10,6 +10,9 @@ use axum::response::IntoResponse as _;
 use goat2_contracts::SecretScope;
 use goat2_host::engine::SteerStatus;
 use goat2_host::scheduled_tasks::SchedulerPort as _;
+use goat2_host_gateway::gateway::isolated_webhook_listener::isolated_webhook_router;
+use goat2_host_gateway::gateway::store::GatewayStore;
+use goat2_host_gateway::gateway::webhooks::WebhookIngressGateway;
 use goat2_host_kit::primitives::hex_encode;
 use goat2_host_mcp_dispatch::mcp::extra_dispatch::test_support::start_thread_with_parent_and_mode;
 use goat2_host_ports::apps::webhooks::{WebhookRefusal, WebhookRequest};
@@ -58,6 +61,21 @@ async fn bridge_server() -> (String, Arc<Mutex<Vec<String>>>) {
     (url, sent)
 }
 
+impl Rig {
+    /// The address of the listener that a GOAT opens for webhooks from elsewhere.
+    async fn webhook_listener(&self) -> String {
+        let store = self.host.options().data_dir.join("listener.sqlite");
+        let store = Arc::new(GatewayStore::open(store).unwrap());
+        let gateway = WebhookIngressGateway::with_store(Arc::new(now_ms), store).unwrap();
+        let apps = goat2_host_ws::goat_apps_http::webhook_router(Some(self.apps.clone()));
+        let routes = isolated_webhook_router(Arc::new(gateway), 1 << 20, apps);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, routes).await });
+        base
+    }
+}
+
 /// The owner's agent sets a bridge up without a window: an app from a folder, its secrets from the Vault, its server and
 /// its webhook. A message wakes the owner's bot, which reads and answers through the server. A wrong signature, the
 /// Vault fence, a client from outside and its threads get nowhere. What such a client writes into the owner's own
@@ -71,17 +89,17 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
     let (server, sent) = bridge_server().await;
     let data = r.host.options().data_dir.clone();
     let vault = ManagedSecretsVault::open(data.join("secrets"), system_clock()).unwrap();
-    let save = |name: &str, value: &str| {
+    let save = |name: &str, site: Option<&str>, value: &str| {
         let entry = CreateManagedSecretInput {
             name: name.into(),
             scope: SecretScope::Global,
-            domain: None,
+            domain: site.map(Into::into),
             description: None,
             value: value.into(),
         };
         vault.create(entry).unwrap();
     };
-    save("BRIDGE_KEY", KEY);
+    save("BRIDGE_KEY", None, KEY);
     let folder = tempfile::tempdir().unwrap();
     let manifest = json!({
         "schemaVersion": 1, "id": "bridge", "slug": "bridge", "name": "Bridge", "level": 1,
@@ -128,7 +146,7 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
     token["clientRequestId"] = json!("token");
     let token = || r.mcp(&r.grant, "goat_apps.bind_secret", token.clone());
     assert_eq!(token().await, Err("secret_not_found".into()));
-    save("BRIDGE_TOKEN", BEARER);
+    save("BRIDGE_TOKEN", Some(&server), BEARER);
     let bound = token().await.unwrap();
     said.lock().unwrap().push(bound);
     for (action, args) in [
@@ -141,13 +159,13 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
     }
 
     let now = now_ms() / 1000;
-    let hook = async |key: &str, body: &str| {
+    let hook_at = async |base: &str, key: &str, body: &str| {
         use hmac::{Hmac, Mac as _};
         let mut mac = Hmac::<sha2::Sha256>::new_from_slice(key.as_bytes()).unwrap();
         mac.update(format!("{now}.{body}").as_bytes());
         let signature = format!("sha256={}", hex_encode(&mac.finalize().into_bytes()));
-        let url = format!("{}/api/apps/webhooks/bridge/messages", r.base);
-        let sent = r.http.post(url).header("x-bridge-timestamp", now);
+        let sent = r.http.post(format!("{base}/v1/apps/bridge/messages"));
+        let sent = sent.header("x-bridge-timestamp", now);
         let sent = sent.header("x-bridge-signature", signature);
         let answer = sent.body(body.to_owned()).send().await.unwrap();
         let wait = answer.headers().get("retry-after").cloned();
@@ -156,6 +174,7 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
         said.lock().unwrap().push(answer.clone());
         (status, answer["repeated"].as_bool(), wait)
     };
+    let hook = async |key: &str, body: &str| hook_at(&r.base, key, body).await;
     let fence = |on| {
         let settings = r.host.settings_store();
         settings.update(|s| s.vault_fence_enabled = on).unwrap();
@@ -229,7 +248,13 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
     let thread = &r.grant.thread_id;
     let to_thread = wake(json!({"threadId": thread}));
     manage(&r.grant, "bind_webhook", to_thread).await.unwrap();
-    assert_eq!(hook(KEY, r#"{"id":"m2"}"#).await, taken(false));
+    // This one comes through the listener for servers elsewhere, which has nothing else of this host.
+    let elsewhere = r.webhook_listener().await;
+    let second = hook_at(&elsewhere, KEY, r#"{"id":"m2"}"#).await;
+    assert_eq!(second, taken(false));
+    let list = r.http.post(format!("{elsewhere}/api/apps/rpc/list"));
+    let list = list.bearer_auth(TOKEN).body("{}").send().await.unwrap();
+    assert_eq!(list.status(), StatusCode::NOT_FOUND);
     let queued = r.host.store().fold(thread).unwrap().queued_inputs;
     assert_eq!(queued.len(), 1);
     let steered = |call: &FakeCall| matches!(call, FakeCall::Steer { .. });
@@ -316,7 +341,7 @@ async fn a_bridge_wakes_the_owners_bot_which_answers_through_it() {
         assert_eq!(found["total"], 0, "{found}");
         if n == 0 {
             // An app without a secret gets its page for the call. The owner binds one while that opens, and it counts.
-            let mut window = r._apps.window_events();
+            let mut window = r.apps.window_events();
             let opens = async {
                 let asked = loop {
                     let event = json!(window.recv().await.unwrap());

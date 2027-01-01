@@ -45,6 +45,7 @@ pub mod terminal;
 pub mod uipi;
 mod window_focus;
 pub mod window_liveness;
+pub mod windows_hosted;
 pub mod windows_identity;
 
 pub use driver::{CuaDriver, CuaError, DriverLaunch, ToolReply};

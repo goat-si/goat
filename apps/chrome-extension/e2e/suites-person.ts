@@ -212,6 +212,11 @@ export async function runSuite8AttachedTab(harness: ChromeExtensionE2EHarness, f
     for (const shown of ["Continue", "Shared note"]) assert.ok(seen.includes(shown), `observe shows ${shown}`);
     for (const secret of ["S3cr3tPass!", "482913", "730164"]) assert.ok(!seen.includes(secret), `observe hides ${secret}`);
     await ok("type_text", { target: at("#email"), text: "a@example.com" });
+    const sum = await ok("evaluate", { expression: "1+1" });
+    assert.equal((sum["value"] as { result: number }).result, 2);
+    await ok("set_value", { target: at("#comments"), text: "한글" });
+    await ok("select", { target: at("#pick"), label: "Two" });
+    assert.deepEqual(await read(harness, tabId, "[comments.value, pick.value]"), ["한글", "2"]);
     for (const [op, request] of [
       ["click", { target: at("#secret") }],
       ["click", { target: at("#pin-label") }],
@@ -296,6 +301,10 @@ export async function runSuite8AttachedTab(harness: ChromeExtensionE2EHarness, f
 /** Questions the page asks, while other commands of the tab are waiting. */
 export async function runSuite9Dialogs(harness: ChromeExtensionE2EHarness, fixtures: FixtureServers): Promise<string> {
   const thread = "e2e:suite-9";
+  const foreground = () => harness.oracle.evalInExtensionServiceWorker<number[][]>(harness.extensionId,
+    "chrome.windows.getAll({ populate: true }).then(windows => windows.filter(w => w.focused).map(w => [w.id, w.tabs.find(t => t.active).id]))");
+  const before = await foreground();
+  assert.equal(before.length, 1, "one focused browser window before agent input");
   const opened = await harness.tab(thread, { op: "open", url: `${fixtures.originA}/dialogs` });
   const tabRef = opened["tabRef"] as { readonly tabId: string };
   const tabId = Number(tabRef.tabId.split(":").pop());
@@ -314,6 +323,59 @@ export async function runSuite9Dialogs(harness: ChromeExtensionE2EHarness, fixtu
   const attached = () => harness.oracle.evalInExtensionServiceWorker<boolean>(harness.extensionId, `chrome.debugger.getTargets().then((all) => all.some((t) => t.tabId === ${tabId} && t.attached))`);
   await waitForTabReady(harness, tabId);
 
+  const at = (selector: string) => ({ kind: "selector", selector });
+  const check = async (op: string, request: Record<string, unknown> = {}) => {
+    const result = await act(op, request);
+    assert.equal(result["kind"], "ok", `${op}: ${JSON.stringify(result).slice(0, 300)}`);
+    assert.deepEqual(await foreground(), before, op);
+    return result["value"];
+  };
+  const seen = await check("observe") as { elements: { name: string; backendNodeId: number; frameId: string }[] };
+  const entry = seen.elements.find((element) => element.name === "Message");
+  assert.ok(entry);
+  const target = { kind: "ref", elementRef: { backendNodeId: entry.backendNodeId, frameId: entry.frameId } };
+  await check("type_text", { target, text: "한글".normalize("NFD") });
+  await check("type_text", { text: " ABC" });
+  await check("press_key", { key: "Enter" });
+  assert.equal(await title(), "한글 ABC");
+  await check("type_text", { target: at("#entry"), text: "안녕하세요", replace: true });
+  await check("select", { target: at("#pick"), label: "Blue" });
+  assert.equal(await title(), "blue");
+  await check("click", { target: at("#agree"), checked: true });
+  await check("type_text", { target: at("#editor"), text: "메모\nline" });
+  assert.deepEqual(await read(harness, tabId, "[entry.value, pick.value, agree.checked, editor.innerText]"),
+    ["안녕하세요", "blue", true, "메모\nline"]);
+  await check("click", { target: at("#far") });
+  assert.equal(await title(), "far");
+  const shot = await check("screenshot") as { base64: string };
+  assert.ok(shot.base64.length > 1000);
+  const field = at("#my-text-id");
+  const value = () => read(harness, tabId, "document.querySelector('#my-text-id').value");
+  for (let i = 0; i < 30; i++) {
+    const text = `${i} ${"문자".repeat(i % 7)}`;
+    await check("set_value", { target: field, text });
+    assert.equal(await value(), text);
+  }
+  for (const kind of ["newtab", "popup"]) {
+    await check("click", { target: at("#" + kind) });
+    const child = await waitForCondition(kind, () => harness.oracle.evalInExtensionServiceWorker<number | null>(harness.extensionId,
+      `chrome.tabs.query({}).then(tabs => tabs.find(t => t.url === "${fixtures.originA}/user-tab?${kind}")?.id ?? null)`));
+    await harness.oracle.evalInExtensionServiceWorker(harness.extensionId, `chrome.tabs.remove(${child}).then(() => true)`);
+  }
+
+  harness.clearEvents();
+  const modal = await harness.tab(thread, { op: "evaluate", tabRef, expression: "document.title = String(confirm('Ready?'))" }, 4000);
+  assert.equal(modal["kind"], "ok", JSON.stringify(modal));
+  await asks("confirm");
+  assert.equal((modal["value"] as {pendingDialog: {type: string}}).pendingDialog.type, "confirm");
+  // The public tab dispatcher refreshes a stale address before answering a dialog.
+  const deadline = AbortSignal.timeout(2_000);
+  const status = await harness.tab(thread, { op: "status", tabRef }, 4000);
+  assert.equal(status["kind"], "ok", JSON.stringify(status));
+  await reply({ accept: true });
+  deadline.throwIfAborted();
+  assert.equal(await title(), "true");
+
   // One question right after the other, each answered while the click that asked is still open.
   harness.clearEvents();
   await act("observe");
@@ -324,6 +386,7 @@ export async function runSuite9Dialogs(harness: ChromeExtensionE2EHarness, fixtu
   await reply({ accept: true, promptText: "yes" });
   await click;
   assert.equal(await title(), "true yes");
+  assert.deepEqual(await foreground(), before);
 
   // A press that ran out of time while it waited is never sent afterwards.
   const { x, y } = await read<{ x: number; y: number }>(harness, tabId, "(({ x, y, width, height }) => ({ x: x + width / 2, y: y + height / 2 }))(document.querySelector('#count').getBoundingClientRect())");
@@ -371,7 +434,7 @@ export async function runSuite9Dialogs(harness: ChromeExtensionE2EHarness, fixtu
     assert.equal(left, used, `the tab is ${used ? "kept" : "gone"}`);
     if (used) await harness.oracle.evalInExtensionServiceWorker(harness.extensionId, `chrome.tabs.discard(${id}).then(() => chrome.tabs.remove(${id})).then(() => true)`);
   }
-  return "chained questions answered, no late press, turn end and closing with an open question, a person's page asks before it closes";
+  return "background text, controls, popup, screenshot, chained questions answered, no late press, turn end and closing with an open question, a person's page asks before it closes";
 }
 
 export async function runSuite7PersonInputAndHiddenSecrets(harness: ChromeExtensionE2EHarness, fixtures: FixtureServers): Promise<string> {

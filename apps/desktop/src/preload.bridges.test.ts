@@ -21,6 +21,7 @@ interface ExposedPasskeysBridge {
 }
 
 interface ExposedUpdatesBridge {
+  onUpdateMenu(listener: (result: { acknowledge(stage: "claim" | "shown"): Promise<boolean> }) => void): () => void;
   readonly getUpdateState?: () => Promise<DesktopUpdateState>;
   readonly setUpdateChannel?: (channel: string) => Promise<DesktopUpdateState>;
   readonly setInstallPolicy?: (policy: string) => Promise<DesktopUpdateState>;
@@ -99,6 +100,17 @@ const listenForUpdates = () => {
 };
 
 describe("preload desktop updater bridge", () => {
+  it("acknowledges only the menu result the page accepted", async () => {
+    const { desktop, listeners, invokes } = loadPreload();
+    let acknowledge!: (stage: "claim" | "shown") => Promise<boolean>;
+    const off = desktop.onUpdateMenu(result => { acknowledge = result.acknowledge; });
+    listeners.get(IPC_CHANNELS.UPDATE_MENU)?.({}, { id: 3, deadline: Date.now() + 2000, notice: { title: "Update" } });
+    assert.equal(await acknowledge("shown"), true);
+    assert.deepEqual(invokes.at(-1), { channel: IPC_CHANNELS.UPDATE_MENU_SHOWN, args: [3, "shown"] });
+    off();
+    assert.equal(listeners.has(IPC_CHANNELS.UPDATE_MENU), false);
+  });
+
   it("validates onUpdateState payloads strictly and unsubscribes cleanly", () => {
     const { listeners, received, unsubscribe, emit } = listenForUpdates();
     assert.equal(typeof unsubscribe, "function");
@@ -306,7 +318,7 @@ describe("preload thread popouts", () => {
 it("gives a page main does not trust none of these bridges", () => {
   const { desktop } = loadPreload(null);
   const names = [
-    "getUpdateState", "setUpdateChannel", "setInstallPolicy", "checkForUpdate", "downloadUpdate", "installUpdate", "onUpdateState", "restartHostCore",
+    "onUpdateMenu", "getUpdateState", "setUpdateChannel", "setInstallPolicy", "checkForUpdate", "downloadUpdate", "installUpdate", "onUpdateState", "restartHostCore",
     "confirmUpdateWorkspace", "passkeys", "preview", "threadPopouts", "onMenuAction", "getWindowZoomFactor", "loginOffers",
   ] satisfies ReadonlyArray<keyof DesktopBridge>;
   assert.deepEqual(names.filter((name) => desktop[name] !== undefined), []);

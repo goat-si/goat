@@ -1,7 +1,7 @@
 # Browser input that waits for a moving target
 
 A click went to the point where its target was when it was looked up. In a drawer that slides in, that point belonged to
-something else by the time the mouse was pressed. Base: `bccea66027`.
+something else by the time the mouse was pressed. Base: `926123a41d`.
 
 ## Decisions
 
@@ -145,7 +145,10 @@ Each of these came from a review that ran pages on the base and on the change.
 - A click can come later than before though it would have hit then, when its target moves on within the next 100 ms. It
   waits for the end of the animation, three seconds at most.
 - No test moves a field while text is typed by ref. That path hands on the same comparison as a click.
-- A control in a closed shadow root inside another one, and the texts beside it there, are not compared.
+- When a page swaps whole label boxes between rows whose controls stay, or labels that are beside each other in one box,
+  an input by ref does not notice. Texts right inside a closed shadow root within another one are not read.
+- An animation in a closed shadow root around a slot, or of a part that only a pseudo-element names, is not seen.
+- On a page with tens of thousands of elements inside the box that is animated in size, one look takes up to a second.
 - A target that a script moves again and again with less than 100 ms between is refused when each move ends.
 - For a target in a frame of another site only the words of that frame count.
 - A role selector does not notice that the row around its control says something else, and neither did it before.

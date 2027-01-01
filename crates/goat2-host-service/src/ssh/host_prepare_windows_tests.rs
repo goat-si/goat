@@ -567,38 +567,14 @@ fn the_windows_provider_diagnosis_reports_what_goat2_host_can_start() {
     std::fs::write(npm.join("codex.cmd"), "@echo codex-cli 1.0.0\r\n").unwrap();
     std::fs::write(npm.join("codex.ps1"), "Write-Output 'codex-cli ps1'\r\n").unwrap();
     std::fs::write(npm.join("claude.ps1"), "Write-Output 'claude ps1'\r\n").unwrap();
-    let system_root = std::env::var_os("SystemRoot").expect("SystemRoot");
-    let system32 = Path::new(&system_root).join("System32");
-    let cmd = super::Platform::Windows
-        .provider_diagnosis_command()
-        .unwrap();
-    let run = std::process::Command::new(system32.join(r"WindowsPowerShell\v1.0\powershell.exe"))
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-        ])
-        .args(["-EncodedCommand", cmd.strip_prefix(PS_PREFIX).unwrap()])
-        .env_clear()
-        .env("SystemRoot", &system_root)
-        .env(
-            "SystemDrive",
-            std::env::var_os("SystemDrive").expect("SystemDrive"),
-        )
-        .env("ComSpec", system32.join("cmd.exe"))
-        .env(
-            "PATH",
-            std::env::join_paths([npm.clone(), system32.clone()]).unwrap(),
-        )
-        .env("PATHEXT", ".COM;.EXE;.BAT;.CMD")
-        .env("TEMP", dir.path())
-        .env("TMP", dir.path())
-        .env("USERPROFILE", dir.path())
-        .env("LOCALAPPDATA", dir.path().join("local"))
-        .output()
-        .unwrap();
+    let diagnosis = body(
+        &super::Platform::Windows
+            .provider_diagnosis_command()
+            .unwrap(),
+    );
+    let default = Some(".COM;.EXE;.BAT;.CMD");
+    let run =
+        run_in_windows_powershell(&diagnosis, dir.path(), std::slice::from_ref(&npm), default);
     assert!(run.status.success(), "{run:?}");
     let stdout = String::from_utf8_lossy(&run.stdout);
     let line = |cli: &str| {
@@ -614,6 +590,27 @@ fn the_windows_provider_diagnosis_reports_what_goat2_host_can_start() {
         format!("PROVIDER\tcodex\t1\t{codex}\t1\tcodex-cli 1.0.0")
     );
     assert_eq!(line("claude"), "PROVIDER\tclaude\t0\t\t0\tnot installed");
+    // One that never answers is ended, and so is the ping it started. As long as that runs, Windows does not delete the file.
+    std::fs::write(
+        npm.join("pi.cmd"),
+        "@ping -n 90 127.0.0.1 >\"%~dp0held\"\r\n",
+    )
+    .unwrap();
+    let held = npm.join("held").display().to_string();
+    let script = format!(
+        "$env:GOAT2_PROVIDER_PROBE_SECS='5'\n{diagnosis}\n$f='{held}';Test-Path $f\n\
+         1..100|ForEach-Object{{if(Test-Path $f){{Remove-Item $f -ErrorAction SilentlyContinue;Start-Sleep -Milliseconds 100}}}}\nTest-Path $f"
+    );
+    let run = run_in_windows_powershell(&script, dir.path(), &[npm], default);
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        stdout.contains("pi.cmd\t0\tno answer within 5 s"),
+        "{run:?}"
+    );
+    assert!(
+        stdout.ends_with("True\r\nFalse\r\n"),
+        "the ping still runs: {run:?}"
+    );
 }
 
 /// #4763: through the goat2-host.cmd shim cmd.exe splits an & in an argument (C:\Users\R&D); the service
@@ -1017,7 +1014,8 @@ fn run_in_windows_powershell(
     .env("TEMP", dir)
     .env("TMP", dir)
     .env("USERPROFILE", dir)
-    .env("LOCALAPPDATA", dir.join("local"));
+    .env("LOCALAPPDATA", dir.join("local"))
+    .env("GOAT2_PROVIDER_PROBE_SECS", "60");
     if let Some(pathext) = pathext {
         run.env("PATHEXT", pathext);
     }

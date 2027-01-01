@@ -635,6 +635,8 @@ mod run;
 pub use run::prepare_host;
 pub use run::prepare_host_with_config;
 mod remote;
+#[cfg(all(test, unix))]
+pub(crate) use remote::build_provider_diagnosis_command;
 use remote::*;
 
 #[path = "host_prepare_upgrade.rs"]

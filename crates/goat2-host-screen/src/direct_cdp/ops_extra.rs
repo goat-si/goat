@@ -163,9 +163,19 @@ async fn dialog(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     if request.get("promptText").is_some_and(|v| !v.is_string()) {
         return refused("params_not_allowed");
     }
-    let Some(pending) = handle.with_tab(|tab| tab.dialog.clone()).flatten() else {
+    let Some((Some(pending), page)) = handle.with_tab(|tab| (tab.dialog.clone(), tab.url.clone()))
+    else {
         return refused("no_open_dialog");
     };
+    let policy = (handle.browser.policy)();
+    for url in std::iter::once(page.as_str()).chain(pending.url.as_deref()) {
+        if policy.refusal(url).is_some() {
+            return refused("blocked_host");
+        }
+        if let Some(reason) = crate::screen::dialog_page_refusal(url) {
+            return refused(reason);
+        }
+    }
     if Instant::now() >= handle.deadline {
         return refused("expired");
     }

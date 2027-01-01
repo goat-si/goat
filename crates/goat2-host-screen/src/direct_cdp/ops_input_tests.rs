@@ -115,7 +115,7 @@ async fn page_text(port: &Port, tab: &Value) -> String {
     page.unwrap().to_string()
 }
 
-async fn open_page(port: &Port, body: &'static str) -> (Server, Value) {
+pub(super) async fn open_page(port: &Port, body: &'static str) -> (Server, Value) {
     let server = Server::start(html(body)).await;
     let tab = open(port, &server.url("/")).await;
     (server, tab)
@@ -126,7 +126,7 @@ async fn assert_refusal(port: &Port, tab: &Value, op: Value, expected: &str) {
     assert_eq!(refusal(outcome), expected, "{op}");
 }
 
-fn selector(s: &str) -> Value {
+pub(super) fn selector(s: &str) -> Value {
     json!({"kind": "selector", "selector": s})
 }
 
@@ -442,7 +442,7 @@ async fn framed(
     (vec![page, other], address)
 }
 
-async fn run_op(port: &Port, tab: &Value, mut op: Value) -> ScreenTabOutcome {
+pub(super) async fn run_op(port: &Port, tab: &Value, mut op: Value) -> ScreenTabOutcome {
     op["tabRef"] = tab.clone();
     send(port, op).await
 }
@@ -578,7 +578,7 @@ async fn a_left_click_passes_through_a_label_or_an_editor_and_a_right_one_does_n
 }
 
 /// Runs each op and compares its outcome: ok, "differs" when the field holds something else, or the reason.
-async fn assert_outcomes(
+pub(super) async fn assert_outcomes(
     port: &Port,
     tab: &Value,
     cases: impl IntoIterator<Item = (Value, &'static str)>,
@@ -1407,7 +1407,7 @@ async fn a_moving_target_is_clicked_where_it_stops_or_not_at_all() {
 }
 
 /// Rows in a list, the first under a layer. The page behind ?next has no layer.
-const COVERED_ROWS: &str = r#"<!doctype html><body><div id="list"><div><b>Log 12:04:40</b> <button id="ann"><svg width="40" height="20"><title>Drop</title></svg></button><span id="host">Save</span><label><input id="box" type="checkbox"><i id="knob" style="display:inline-block;width:30px;height:20px"></i></label><img id="pic" src="/a.png"></div><div><b>Log 12:04:39</b> <button>Drop</button></div></div>
+const COVERED_ROWS: &str = r#"<!doctype html><body><div id="list"><div><b>Log 12:04:40</b> <button id="ann"><svg width="40" height="20"><title>Drop</title></svg></button><span id="host">Save</span><label><input id="box" type="checkbox"><i id="knob" role="img" style="display:inline-block;width:30px;height:20px"></i></label><img id="pic" src="/a.png"></div><div><b>Log 12:04:39</b> <button>Drop</button></div></div>
 <form><input name="parentNode" hidden><input name="getAttribute" hidden><input name="nodeType" hidden></form><p id="tick">9:00:01</p><p id="out">log:</p><div id="cover" style="position:fixed;inset:0;background:#ccc"></div><script>if (location.search) cover.remove();
 onclick = (e) => { out.textContent += ' ' + e.target.closest('div').firstChild.textContent; };
 host.attachShadow({ mode: 'open' }).innerHTML = '<u>Lee</u><button><slot></slot></button>';

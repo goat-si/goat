@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { IPC_CHANNELS } from "../ipcChannels.ts";
@@ -38,6 +39,7 @@ const untrustedEvent: UpdaterIpcEvent = { sender: { trusted: false }, senderFram
 function setup(
   options: Partial<Omit<InstallDesktopUpdaterIpcOptions, "ipcMain" | "updates" | "isTrustedInvoke">>,
   currentVersion = "1.0.0",
+  trusted = (event: UpdaterIpcEvent) => event === trustedEvent,
 ) {
   const ipcMain = new FakeIpcMain();
   const feed = new FakeUpdateFeed();
@@ -47,7 +49,7 @@ function setup(
     askInstall: async () => "now", autoDownload: false,
   });
   const controller = installDesktopUpdaterIpc({
-    ipcMain, updates, isTrustedInvoke: (event) => event === trustedEvent,
+    ipcMain, updates, isTrustedInvoke: trusted,
     getBroadcastTargets: () => [], ...options,
   });
   const invoke = (channel: string, ...args: unknown[]) => ipcMain.invoke(channel, trustedEvent, ...args);
@@ -55,11 +57,61 @@ function setup(
 }
 
 describe("DesktopUpdaterIpc", () => {
+  it("gives each menu result to a single live renderer or the native fallback", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let state = "", id = 0;
+    const notice = { title: "Check", message: "Latest result", warning: false };
+    const target = Object.assign(new EventEmitter(), {
+      isDestroyed: () => state === "destroyed",
+      isCrashed: () => state === "crashed",
+      isLoadingMainFrame: () => state === "loading",
+      send: (channel: string, payload: unknown) => {
+        assert.equal(channel, IPC_CHANNELS.UPDATE_MENU);
+        if (state === "send failed") throw new Error("closed");
+        id++;
+        assert.partialDeepStrictEqual(payload, { id, notice });
+      },
+    });
+    const win = { webContents: target, isDestroyed: () => state === "closed", isVisible: () => state !== "hidden" } as unknown as Electron.BrowserWindow;
+    const { controller, ipcMain } = setup({ getBroadcastTargets: () => state === "foreign" ? [] : [target] }, "1.0.0", () => true);
+    t.after(() => controller.dispose());
+    const claim = (sender: unknown, ticket: number, stage = "claim") => ipcMain.invoke(IPC_CHANNELS.UPDATE_MENU_SHOWN, { sender, senderFrame: {} }, ticket, stage);
+    assert.equal(await controller.presentMenuResult(undefined, notice), false);
+    for (state of ["closed", "hidden", "destroyed", "crashed", "loading", "foreign"]) {
+      assert.equal(await controller.presentMenuResult(win, notice), false);
+    }
+    assert.equal(id, 0);
+    state = "";
+    for (const event of ["unresponsive", "render-process-gone", "did-navigate", "destroyed", "timeout"]) {
+      const pending = controller.presentMenuResult(win, notice);
+      if (event === "timeout") t.mock.timers.tick(2000);
+      else {
+        assert.equal(await claim(target, id), true);
+        target.emit(event);
+        assert.equal(await claim(target, id, "shown"), false);
+      }
+      assert.equal(await pending, false);
+      assert.equal(await claim(target, id), false);
+      assert.deepEqual(target.eventNames(), []);
+    }
+    const current = controller.presentMenuResult(win, notice);
+    assert.equal(await claim({}, id), false);
+    assert.equal(await claim(target, id - 1), false);
+    assert.equal(await claim(target, id), true);
+    assert.equal(await claim(target, id, "shown"), true);
+    assert.equal(await current, true);
+    assert.equal(await claim(target, id), false);
+    state = "send failed";
+    assert.equal(await controller.presentMenuResult(win, notice), false);
+    assert.deepEqual(target.eventNames(), []);
+  });
+
   it("rejects untrusted senders, invalid channels or policies, switching to dev, and removes handlers on dispose", async () => {
     const { ipcMain, updates, controller, invoke } = setup({ buildDefaultChannel: "latest" });
     updates.configure();
 
     for (const channel of [
+      IPC_CHANNELS.UPDATE_MENU_SHOWN,
       IPC_CHANNELS.UPDATE_GET_STATE,
       IPC_CHANNELS.UPDATE_SET_CHANNEL,
       IPC_CHANNELS.UPDATE_SET_INSTALL_POLICY,
@@ -132,6 +184,10 @@ describe("DesktopUpdaterIpc", () => {
     const install = t.mock.method(updates, "install");
     await invoke(IPC_CHANNELS.UPDATE_INSTALL);
     assert.equal(refreshes, 1);
+    assert.equal(install.mock.callCount(), 1);
+    const expectedReady = { epoch: "stale", seq: 1, version: "2" };
+    const reply = await invoke(IPC_CHANNELS.UPDATE_INSTALL, { expectedReady }) as { accepted: boolean };
+    assert.equal(reply.accepted, false);
     assert.equal(install.mock.callCount(), 1);
   });
 

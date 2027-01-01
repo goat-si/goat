@@ -10,7 +10,8 @@ import type {
   StorageCleanupReport,
   StorageCleanupSettings as HostStorageCleanupSettings,
 } from "@goat2/contracts-rs";
-import type { FleetFeed, StorageCleanupFeed } from "@goat2/client";
+import { machineSample, useFleetLoad } from "./hostLoad.ts";
+import type { StorageCleanupFeed } from "@goat2/client";
 import type { HostClient } from "./host/client.ts";
 import { useHostSettingsFeed, type HostSettingsFeedStatus } from "./hostSettingsFeed.ts";
 import "./i18n/groups/providerSetup.ts";
@@ -56,11 +57,6 @@ export interface HostStorageSettingsState {
   readonly remoteRefusal: string | null;
   /** Another machine's free disk space from the fleet feed; null when it reports none (or on this machine). */
   readonly remoteDisk: HostDiskPressure | null;
-}
-
-export function fleetDisk(feed: FleetFeed | null, nodeId: string): HostDiskPressure | null {
-  const row = feed?.snapshot?.machines.find((machine) => machine.status.machine.nodeId === nodeId);
-  return row?.sample?.disk ?? null;
 }
 
 interface RunCleanupContext {
@@ -133,7 +129,6 @@ export function useHostStorageSettings(): HostStorageSettingsState {
   const [runPending, setRunPending] = useState(false);
   const runInFlightRef = useRef(false);
   const [remoteRefusal, setRemoteRefusal] = useState<string | null>(null);
-  const [remoteDisk, setRemoteDisk] = useState<HostDiskPressure | null>(null);
 
   const { client, liveSettings, status, unavailableReason, isRemoteScope, targetLabel, remoteMachine: scopeMachine } =
     useHostSettingsFeed({
@@ -147,6 +142,8 @@ export function useHostStorageSettings(): HostStorageSettingsState {
   // Every effect and request is keyed by the machine: an answer for a machine the page no longer shows is dropped.
   const remoteMachine = isRemoteScope ? scopeMachine : null;
   const machineKey = remoteMachine?.nodeId ?? null;
+  const { snapshot, connected } = useFleetLoad(machineKey !== null);
+  const remoteDisk = machineKey ? machineSample(snapshot, connected, machineKey)?.disk ?? null : null;
   const remoteMachineRef = useLatestRef<MachineRef | null>(remoteMachine);
   const mountedClientRef = useLatestRef<HostClient | null>(client);
   // Bumped on every client or machine change (A -> B -> A included): a request answers only the scope it started in.
@@ -158,7 +155,6 @@ export function useHostStorageSettings(): HostStorageSettingsState {
     generationRef.current += 1;
     setCleanupFeed(NO_CLEANUP_FEED);
     setRemoteRefusal(null);
-    setRemoteDisk(null);
     runInFlightRef.current = false;
     setRunPending(false);
     setRunUnavailable(false);
@@ -173,11 +169,9 @@ export function useHostStorageSettings(): HostStorageSettingsState {
         setCleanupFeed({ ready: next.ready, report: next.report, run: next.run });
         setRemoteRefusal(next.refusal);
       });
-      const unwatchFleet = client.watchFleet((feed) => setRemoteDisk(fleetDisk(feed, machine.nodeId)));
       return () => {
         mountedClientRef.current = null;
         unwatch();
-        unwatchFleet();
       };
     }
     const unwatch = client.watchStorageCleanup((next) => {

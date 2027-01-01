@@ -229,7 +229,7 @@ export interface AutomationPort extends AutomationInspectPort, AutomationWitness
   cdp(ref: AgentTabRef): Promise<CdpLease | AutomationRefusal>;
   observe(
     ref: AgentTabRef,
-    options?: { readonly limits?: Partial<ObservationLimits>; readonly interactiveOnly?: boolean; readonly fullPage?: boolean; readonly read?: boolean; /** GOAT looks for itself: the agent sees nothing of it, so it still has to look again after a person. */ readonly unseen?: boolean; readonly scope?: string; readonly query?: { readonly text?: string; readonly role?: string; readonly name?: string } },
+    options?: { readonly internal?: boolean; readonly limits?: Partial<ObservationLimits>; readonly interactiveOnly?: boolean; readonly fullPage?: boolean; readonly read?: boolean; /** GOAT looks for itself: the agent sees nothing of it, so it still has to look again after a person. */ readonly unseen?: boolean; readonly scope?: string; readonly query?: { readonly text?: string; readonly role?: string; readonly name?: string } },
   ): Promise<(Observation & { readonly delivery: Delivery }) | AutomationRefusal>;
   logs(ref: AgentTabRef, since: number | { readonly since?: number; readonly sinceTimestampMs?: number }): Promise<(Logs & { readonly delivery: Delivery }) | AutomationRefusal>;
   capture(requestId: string, ref: AgentTabRef): Promise<CaptureResult>;

@@ -175,6 +175,180 @@ impl GatedInterval {
     }
 }
 
+/// Collapses Unicode line breaks and tabs to spaces and strips remaining control characters.
+pub fn normalize_single_line(raw: &str) -> String {
+    raw.chars()
+        .filter_map(|c| {
+            if matches!(
+                c,
+                '\t' | '\r' | '\n' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+            ) {
+                Some(' ')
+            } else if c.is_control() {
+                None
+            } else {
+                Some(c)
+            }
+        })
+        .collect()
+}
+
+/// Collapses Unicode line breaks and tabs to spaces, strips remaining control characters, trims
+/// surrounding whitespace, and caps the result to `max_chars` Unicode scalar values.
+/// Returns `None` when nothing non-whitespace remains.
+pub fn sanitize_single_line(raw: &str, max_chars: usize) -> Option<String> {
+    let collapsed = normalize_single_line(raw);
+    let trimmed = collapsed.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let clipped: String = trimmed.chars().take(max_chars).collect();
+    let clipped = clipped.trim();
+    (!clipped.is_empty()).then(|| clipped.to_owned())
+}
+
+/// Applies `transform` (e.g. secret redaction) BOTH before and after [`normalize_single_line`],
+/// then trims and caps the result to `max_chars` Unicode scalar values.
+///
+/// Redacting before normalization preserves newline/control boundaries required by header, PEM,
+/// and multi-line exact-secret rules; redacting again after normalization catches any secret
+/// split across control characters that stripping reassembles.
+pub fn sanitize_single_line_with(
+    raw: &str,
+    max_chars: usize,
+    transform: impl Fn(&str) -> String,
+) -> Option<String> {
+    if raw.trim().is_empty() {
+        return None;
+    }
+    let first = transform(raw);
+    let normalized = normalize_single_line(&first);
+    if normalized.trim().is_empty() {
+        return None;
+    }
+    let second = transform(&normalized);
+    sanitize_single_line(&second, max_chars)
+}
+
+/// Like [`sanitize_single_line`], keeping only the first non-empty line (for `--version` output
+/// and hostnames).
+pub fn sanitize_first_line(raw: &str, max_chars: usize) -> Option<String> {
+    let first = raw.lines().map(str::trim).find(|line| !line.is_empty())?;
+    sanitize_single_line(first, max_chars)
+}
+
+/// Redacts `wsTicket` and `dpop` query/parameter credentials (`urlCredentialRedaction.ts:3-7`).
+pub fn redact_url_query_credentials(text: &str) -> String {
+    static PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(^|[?&"\s])(wsTicket|dpop)=[^&#"\\\s]*"#)
+            .expect("valid wsTicket/dpop regex")
+    });
+    PATTERN
+        .replace_all(text, "${1}${2}=<redacted>")
+        .into_owned()
+}
+
+/// Parse-free URL credential stripper (`SourceControlRepositoryService.ts:138-149`, whitespace-token
+/// variant): for each whitespace-delimited token containing a URL scheme, removes everything from
+/// the first `?` or `#` after the scheme through the end of the token, then removes everything
+/// between the first `://` and the last `@` in what remains, and finally runs
+/// [`redact_url_query_credentials`] so bare `wsTicket=`/`dpop=` parameters outside `scheme://`
+/// URLs are scrubbed too.
+pub fn redact_url_credentials(text: &str) -> String {
+    static TOKEN: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"\S+").expect("valid token regex"));
+    static SCHEME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)[a-z][a-z0-9+.-]*://").expect("valid scheme regex")
+    });
+    let stripped = TOKEN
+        .replace_all(text, |c: &regex::Captures| {
+            let token = &c[0];
+            let Some(scheme) = SCHEME.find(token) else {
+                return token.to_owned();
+            };
+            let cut = token[scheme.end()..]
+                .find(['?', '#'])
+                .map_or(token.len(), |i| scheme.end() + i);
+            let kept = &token[..cut];
+            match kept[scheme.end()..].rfind('@') {
+                Some(at) => format!(
+                    "{}{}",
+                    &kept[..scheme.end()],
+                    &kept[scheme.end() + at + 1..]
+                ),
+                None => kept.to_owned(),
+            }
+        })
+        .into_owned();
+    redact_url_query_credentials(&stripped)
+}
+
+#[cfg(test)]
+mod sanitizer_tests {
+    use super::{
+        redact_url_credentials, redact_url_query_credentials, sanitize_first_line,
+        sanitize_single_line, sanitize_single_line_with,
+    };
+
+    #[test]
+    fn single_and_first_line_sanitizers_collapse_strip_and_cap() {
+        assert_eq!(
+            sanitize_single_line("  hello\r\nworld\u{2028}ok\x07\tnow  ", 64),
+            Some("hello  world ok now".to_owned())
+        );
+        assert_eq!(sanitize_single_line(" \n\t\x07 ", 64), None);
+        assert_eq!(sanitize_single_line("abcdef", 3), Some("abc".to_owned()));
+        assert_eq!(
+            sanitize_first_line("\n  rustc 1.95.0\x07 (abc)\nsecond line", 120),
+            Some("rustc 1.95.0 (abc)".to_owned())
+        );
+        assert_eq!(sanitize_first_line("   \n\t\n", 120), None);
+        // Redacting on both sides of normalization preserves newline/control-bounded secrets
+        // (multi-line exact values, line-start headers) AND catches control-split secrets.
+        assert_eq!(
+            sanitize_single_line_with("tok sec\x07ret\x1b123", 64, |s| s
+                .replace("secret123", "[REDACTED]")),
+            Some("tok [REDACTED]".to_owned())
+        );
+        assert_eq!(
+            sanitize_single_line_with("prefix line1\nline2 suffix", 64, |s| s
+                .replace("line1\nline2", "[REDACTED]")),
+            Some("prefix [REDACTED] suffix".to_owned())
+        );
+        assert_eq!(
+            sanitize_single_line_with("ok\nCookie: secret_val", 64, |s| {
+                s.lines()
+                    .map(|l| {
+                        if l.starts_with("Cookie:") {
+                            "Cookie: [REDACTED]".to_owned()
+                        } else {
+                            l.to_owned()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }),
+            Some("ok Cookie: [REDACTED]".to_owned())
+        );
+    }
+
+    #[test]
+    fn url_credential_redactors_strip_userinfo_queries_and_ws_tickets() {
+        assert_eq!(
+            redact_url_query_credentials("ws://h/s?wsTicket=abc&dpop=xyz&keep=1"),
+            "ws://h/s?wsTicket=<redacted>&dpop=<redacted>&keep=1"
+        );
+        assert_eq!(
+            redact_url_credentials("fatal: 'https://u:p@h.com/o/r?t=1': 403"),
+            "fatal: 'https://h.com/o/r 403"
+        );
+        assert_eq!(
+            redact_url_credentials("see https://u:pw@h/r#frag?x and wsTicket=tok123"),
+            "see https://h/r and wsTicket=<redacted>"
+        );
+    }
+}
+
 #[cfg(test)]
 mod gated_interval_tests {
     use super::GatedInterval;

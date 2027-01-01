@@ -312,14 +312,8 @@ struct ThreadBoardPlanEditorView: View {
                     }
                 }
         }
-        .interactiveDismissDisabled(model.isDirty || model.isSaving)
+        .goatKeepsUnsavedText(model.isDirty, isBusy: model.isSaving, asksToDiscard: $confirmsDiscard) { dismiss() }
         .task { if model.phase == .loading { await model.load() } }
-        .alert(GoatL10n.sourceText("Discard your changes?", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), isPresented: $confirmsDiscard) {
-            Button(GoatL10n.sourceText("Discard", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), role: .destructive) { dismiss() }
-            Button(GoatL10n.sourceText("Keep editing", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)), role: .cancel) { }
-        } message: {
-            Text(GoatL10n.sourceText("The plan stays as it was.", locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
-        }
     }
 
     @ViewBuilder private var content: some View {

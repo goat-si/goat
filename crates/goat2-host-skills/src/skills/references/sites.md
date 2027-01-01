@@ -1,6 +1,6 @@
 # Browser guide and site notes (BrowserGuide)
 
-Runtime patterns for driving web pages and web apps through GOAT's browser in `goat_screen_run` (`screen.tab()`, `screen.openTab({ url })`, `screen.listTabs()`). Never use `screen.app()` to drive web pages or type URLs into a browser address bar.
+Runtime patterns for driving web pages and web apps through GOAT's browser in `goat_screen_run` (`screen.tab()`, `screen.openTab({ url })`, `screen.listTabs()`). A browser window that no tab can reach is operated with `screen.app()` (references/apps.md).
 
 ## Site notes and untrusted page content
 
@@ -46,6 +46,7 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
 
 ## Replacing and pasting text
 
+- `await tab.type(text, target)` adds to the end of what the field holds. Without a target the text goes in at the caret. `await tab.setValue(target, text)` replaces it all, and says `confirmed` with `matches: true` only when the field then holds exactly that text.
 - `await tab.type(text, target, { replace: true })` replaces what the field holds. A result with `matches: false` means the page cut or formatted the text, so read the field before you go on. Code editors are refused; click into them and type.
 - `await tab.paste(text, target?, { html: true })` hands the page a paste with your text. It goes in at the caret, after a click on the target when you name one, and the text already there stays. Use it for long or formatted text in rich editors. An editor that does not handle a paste itself gets the plain text only. It neither reads nor changes the person's clipboard.
 - `await tab.press("Enter", target)` clicks the target first, which also toggles a checkbox or runs a button. For an element the key goes out only when the focus landed there, otherwise the call is refused with `focus_mismatch`. A canvas or the page itself cannot hold the focus: click it, then press the key without a target. Do the same for a password field in a frame of another site: after a fill it has the focus already. Copy, cut and paste keys take no target either.
@@ -71,17 +72,35 @@ Runtime patterns for driving web pages and web apps through GOAT's browser in `g
   - Rows come in the order of the page's document. A list that reuses its elements can have them in another order than you see.
   - A row counts once. Two rows with the same fields are one row, so add a field that tells them apart. With `key: "link"` the named field
     decides, and a row that was still loading is replaced when it is read again. Without a key its placeholder stays as a row of its own.
-  - When the list scrolls inside a box, pass the box as `in: "#results"`.
+  - When the list scrolls inside a box, pass the box as `in: "#results"`. When another element scrolls the rows, `collect` scrolls the page or
+    says that `in` is wrong. Rows that `rows` matches outside the box are returned too, so name the box in `rows` as well.
   - It stops at `maxRows` (default 200, at most 1000) or `maxScrolls` (default 10, at most 30), or when nothing new shows within `waitMs`
     (default 2000, at most 4000) after a scroll. `stopped` names the reason. After `max_rows`, `max_scrolls`, `time` or `max_calls` there can be more.
     `no_new_rows` means that the list was at its end and nothing came within `waitMs`. `not_scrolled` means that the page did not move although it could, because something else took the scroll.
     `row_too_long` is a row over the limits of `extract`. Any other value is the code of an error, such as a person taking the tab.
     The rows read until then are returned.
   - `incomplete: true` means that rows in view still looked unloaded when `waitMs` was over: their fields were empty, the same as in
-    another row, or without one that all earlier rows had. Rows can be missing then. Try again with a higher `waitMs`. A list that
-    really has such rows is complete all the same.
+    another row, or without one that all earlier rows had, or something else stood in their place, at least half a row tall. Rows can
+    be missing then. Try again with a higher `waitMs`. A list that really has such rows, or ends in a button or a total, is complete all
+    the same. A placeholder with words or a picture between loaded rows is only noticed when `rows` matches it too. When such rows load out of order,
+    let `rows` match both and give a `key`.
   - To go on, also in a later cell, pass the result back with higher limits: `tab.collect({ ..., maxRows: 400, from: earlier })`.
   - It does not click "Load more" or "Next".
+- To read several pages of one site, use `await tab.crawl({ urls: "https://docs.example.com/guide", match: "/guide/", maxPages: 10 })`. It opens
+  one page after the other in this tab, follows its links and returns `{ pages, stopped, queue, skipped, hosts }`. Without `urls` it starts at
+  the page that is open.
+  - Each page is `{ url, depth, title, text }` with up to `maxChars` of text (default 2000, at most 20000). With `rows` and `fields` as in
+    `extract` it has `rows` and no `text`. `truncated: true` says that there is more.
+  - It stays on the hosts of `urls`. `match` keeps to addresses with this part, or one of a list. `links` is a CSS selector for the
+    links to follow. `maxDepth` (default 2) counts the links from the start, and `maxPages` is at most 20.
+  - It only loads addresses and clicks nothing. It leaves out files and links that look like an action, such as Sign out or Delete. They are in
+    `skipped` with the reason. A site can still act on any address that is loaded, so use `match` on a site where the person is signed in.
+  - `stopped` is `done`, `max_pages`, `max_calls`, `max_size`, `time`, `rate_limited` (the site answered 429 or 503), or the code of an error. It ends
+    at once on the page of a sign-in service, a CAPTCHA or when a person takes the tab. Do not go on then before the person has answered. A
+    sign-in form of the site itself is returned like any page. `left` counts addresses that were not kept.
+  - To go on, also in a later cell, pass the result back: `tab.crawl({ ..., from: earlier })`, with the same other options but
+    without `urls`. It returns the new pages, and `read` has the addresses of the earlier ones. A page that stopped the crawl is still in
+    `queue`, or in `skipped` when the error was about the page itself. After `unknown_outcome` or `not_run` go on in a new cell.
 
 ## File uploads
 

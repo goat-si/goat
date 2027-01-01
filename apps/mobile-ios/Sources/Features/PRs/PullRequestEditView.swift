@@ -129,7 +129,7 @@ public struct PullRequestEditView: View {
         }
         .background(palette.sheet.color.ignoresSafeArea())
         .presentationDetents([.fraction(0.75), .large])
-        .goatKeepsUnsavedText(!isUnchanged, asksToDiscard: $asksToDiscard, onDiscard: closeSheet)
+        .goatKeepsUnsavedText(!isUnchanged, isBusy: isSaving, asksToDiscard: $asksToDiscard, onDiscard: closeSheet)
         .task(id: params.target.storageKey) { await loadDetailIfNeeded() }
         .task(id: completionLookupKey) { await loadCompletionsIfNeeded() }
     }

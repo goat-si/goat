@@ -16,7 +16,7 @@ pub mod source;
 mod tools;
 pub mod webhooks;
 
-pub use tools::{ONE_MORE_MESSAGE, caller_of};
+pub use tools::{AppUser, ONE_MORE_MESSAGE, caller_of};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -62,7 +62,7 @@ pub struct AppsHub {
     locks: Mutex<HashMap<String, Arc<RwLock<()>>>>,
     windows: broadcast::Sender<GoatAppWindowEvent>,
     pages: page::PageRequests,
-    webhook_checks: Semaphore,
+    webhook_checks: Arc<Semaphore>,
     webhook_limits: WebhookRateLimits,
 }
 
@@ -111,7 +111,7 @@ impl AppsHub {
             locks: Mutex::default(),
             windows: broadcast::Sender::new(64),
             pages: page::PageRequests::default(),
-            webhook_checks: Semaphore::new(WEBHOOK_CHECKS),
+            webhook_checks: Arc::new(Semaphore::new(WEBHOOK_CHECKS)),
             webhook_limits: WebhookRateLimits::default(),
         });
         hub.watch_fence();
@@ -257,6 +257,14 @@ impl AppsHub {
                     render.close_app_frame(&app_id, frame_generation);
                 }
                 Ok(json!({ "ok": true }))
+            }
+            "finish" => {
+                let page: Finish = read(body)?;
+                let render = self.parts.render.as_ref();
+                let is_there = render.is_some_and(|render| {
+                    render.finish_app_frame(&page.app_id, page.frame_generation, page.finishing)
+                });
+                Ok(json!({ "isThere": is_there }))
             }
             "call_tool" => self.call_for_person(read(body)?).await,
             "answer_page" => Ok(self.answer_page(read(body)?)),

@@ -3,6 +3,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use goat2_engine_api::aside_skills::named_account;
 use goat2_secret_redaction::{redact_diagnostic, redact_exact_needles, replacement};
 use serde::Deserialize;
 
@@ -38,6 +39,8 @@ pub struct AsideAcpConfig {
     pub aside_home: Option<PathBuf>,
     /// Where the Aside app of this machine listens. None where there is no such app (Linux).
     pub local_app: Option<String>,
+    /// The address of the GOAT MCP server that started this bridge.
+    pub goat_mcp_url: Option<String>,
 }
 
 impl fmt::Debug for AsideAcpConfig {
@@ -124,6 +127,7 @@ impl AsideAcpConfig {
             models_config_path: "unused".into(),
             aside_home: None,
             local_app: None,
+            goat_mcp_url: None,
         }
     }
 
@@ -164,6 +168,7 @@ impl AsideAcpConfig {
             models_config_path,
             aside_home,
             local_app: cfg!(any(windows, target_os = "macos")).then(|| LOCAL_ASIDE_APP.to_owned()),
+            goat_mcp_url: env_non_empty(goat2_engine_api::HOST_MCP_URL_ENV),
         }
     }
 
@@ -186,11 +191,13 @@ impl AsideAcpConfig {
     }
 
     /// The account the CLI is told to use. None beside a token, which names its own account: the CLI
-    /// refuses the two together.
+    /// refuses the two together. A person may write U1 for u1, and the CLI is known to take the number alone.
     pub fn account_selector(&self) -> Option<&str> {
-        self.account
-            .as_deref()
-            .filter(|_| self.active_token().is_none())
+        let account = named_account(self.account.as_deref());
+        let account = account.filter(|_| self.active_token().is_none())?;
+        let number = account.strip_prefix('U');
+        let number = number.filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+        Some(number.unwrap_or(account))
     }
 
     /// Whether the CLI drives the Aside of this machine.
@@ -202,7 +209,7 @@ impl AsideAcpConfig {
 
     /// Names the account and profile in the recovery journal.
     pub fn profile_key(&self) -> String {
-        let acct = self.account.as_deref().unwrap_or("default");
+        let acct = named_account(self.account.as_deref()).unwrap_or("default");
         match self.profile.as_deref() {
             Some(prof) => format!("{acct}__{prof}"),
             None => acct.to_owned(),

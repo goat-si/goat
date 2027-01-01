@@ -88,7 +88,7 @@
   "chat.mediaCopyImageFailed": "이미지를 복사하지 못했습니다",
   "chat.mediaDownloadStarted": "다운로드를 시작했습니다",
   "chat.mediaFit": "맞추기",
-  "chat.mediaImageCopied": "이미지를 복사했습니다",
+  "chat.mediaImageCopied": "이미지를 복사했어요",
   "chat.mediaImageUnavailable": "이미지를 사용할 수 없어요",
   "chat.mediaImageUnavailableAlt": "이미지를 사용할 수 없어요: {name}",
   "chat.mediaPreview": "미디어 미리보기",

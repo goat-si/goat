@@ -31,6 +31,7 @@ import {
   inputStyle,
   rowBetween,
   rowCenter,
+  unsavedDraftAttr,
 } from "./slackSettingsStyles.ts";
 
 const DEFAULT_TELEGRAM_BOT_HANDLE = "@trygoat_ai_bot";
@@ -190,8 +191,7 @@ export function TelegramSettingsPage({
 
   return (
     <div
-      data-settings-page="telegram"
-      data-channel-settings-surface=""
+      data-settings-page="telegram" data-channel-settings-surface="" data-settings-unsaved-draft={unsavedDraftAttr(botToken.trim().length > 0)}
       style={{
         display: "flex",
         flex: "1 1 0%",

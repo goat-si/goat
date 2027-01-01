@@ -152,9 +152,16 @@ switch ($Case) {
     $goat2Shim = Join-Path $shimDir 'goat2.cmd'
     # The goat2 launcher an earlier full install left for its own goat2.exe.
     [IO.File]::WriteAllText($goat2Shim, "@rem GOAT2-HOST INSTALLER SHIM v1`r`n@echo off`r`n`"%~dp0..\versions\test-0\goat2.exe`" %*`r`n", [Text.Encoding]::ASCII)
+    # An update holds the prefix until the installer waits for it.
+    $update = [IO.File]::Open((Join-Path $installPrefix 'update.lock'), 'OpenOrCreate', 'ReadWrite', 'ReadWrite')
+    $update.Lock(0, [long]::MaxValue)
+    $seen = @{ waited = $false }
+    function Start-Sleep { $seen.waited = -not (Test-Path (Join-Path $shimDir 'goat2-host.cmd')); $update.Dispose() }
     Invoke-ScratchUser 'binary' 'C:\goat2-test-c' 'String' {
       & $serverInstaller -Binary $hostBinary -AllowUnverified -Version 'test-2' -Prefix $installPrefix -DataDir (Join-Path $Work 'data') -NoService *>&1 | ForEach-Object { "binary OUT=$_" }
     }
+    Remove-Item function:Start-Sleep
+    "binary WAITED=$($seen.waited)"
     Show-Shims 'binary' $installPrefix
     & (Join-Path $shimDir 'goat2-host.cmd') version | ForEach-Object { "binary HOST_VERSION=$_" }
     "binary HOST_EXIT=$LASTEXITCODE"
@@ -382,6 +389,7 @@ fn the_ssh_join_command_joins_only_a_verified_pen() {
 #[test]
 fn a_host_only_install_has_no_goat2_launcher() {
     let run = run("server-binary");
+    run.assert_has("binary WAITED=True");
     run.assert_has(r#"binary goat2-host.cmd="%~dp0..\versions\test-2\goat2-host.exe" %*"#);
     run.assert_has("binary goat2.cmd=absent");
     run.assert_has(

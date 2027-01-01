@@ -507,10 +507,8 @@ async fn a_change_whose_first_run_is_cancelled_early_does_not_resume_the_old_per
 
     client.prompt(&session, "go on").await;
     let last = fx.calls("exec").pop().expect("run");
-    assert!(
-        last.contains("--permission guard") && last.contains("go on"),
-        "{last}"
-    );
+    assert!(last.contains("--permission guard"), "{last}");
+    assert!(last.contains("go on"), "{last}");
     assert!(fx.calls("session resume").is_empty());
 }
 

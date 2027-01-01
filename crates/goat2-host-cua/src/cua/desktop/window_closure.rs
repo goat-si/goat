@@ -43,18 +43,59 @@ impl WindowClosure {
 /// enumeration whose listing agrees with its ids; otherwise nothing, since a missing id proves
 /// nothing. In insertion order, as v1's Set.
 pub fn authoritative_ids(value: Option<&Value>, pid: i64) -> Option<Vec<u64>> {
+    authoritative_ids_for_platform(value, pid, cfg!(windows))
+}
+
+fn authoritative_ids_for_platform(
+    value: Option<&Value>,
+    pid: i64,
+    allow_windows_listing_fallback: bool,
+) -> Option<Vec<u64>> {
     let reply = record(value)?;
-    if reply.get("enumeration_complete") != Some(&Value::Bool(true)) {
+    let has_explicit_authority = reply.get("enumeration_complete").is_some()
+        || reply.get("authoritative_window_ids").is_some();
+    if has_explicit_authority {
+        if reply.get("enumeration_complete") != Some(&Value::Bool(true)) {
+            return None;
+        }
+        let ids: Vec<u64> = reply
+            .get("authoritative_window_ids")?
+            .as_array()?
+            .iter()
+            .map(window_id)
+            .collect::<Option<_>>()?;
+        // The listing and the id snapshot are read separately; an entry the listing cannot be read
+        // from could be the window, and a listed window the ids omit is a contradiction.
+        for item in reply.get("windows")?.as_array()? {
+            let entry = item.as_object()?;
+            let id = window_id(entry.get("window_id")?)?;
+            if let Some(entry_pid) = entry.get("pid")
+                && safe_integer(entry_pid).is_none()
+            {
+                return None;
+            }
+            if same_pid(entry, pid) && !ids.contains(&id) {
+                return None;
+            }
+        }
+        let mut unique = Vec::with_capacity(ids.len());
+        for id in ids {
+            if !unique.contains(&id) {
+                unique.push(id);
+            }
+        }
+        return Some(unique);
+    }
+    if !allow_windows_listing_fallback {
         return None;
     }
-    let ids: Vec<u64> = reply
-        .get("authoritative_window_ids")?
-        .as_array()?
-        .iter()
-        .map(window_id)
-        .collect::<Option<_>>()?;
-    // The listing and the id snapshot are read separately; an entry the listing cannot be read
-    // from could be the window, and a listed window the ids omit is a contradiction.
+    if reply.get("truncated") == Some(&Value::Bool(true))
+        || reply.get("degraded") == Some(&Value::Bool(true))
+        || reply.get("degraded_reason").is_some_and(|v| !v.is_null())
+    {
+        return None;
+    }
+    let mut unique = Vec::new();
     for item in reply.get("windows")?.as_array()? {
         let entry = item.as_object()?;
         let id = window_id(entry.get("window_id")?)?;
@@ -63,13 +104,7 @@ pub fn authoritative_ids(value: Option<&Value>, pid: i64) -> Option<Vec<u64>> {
         {
             return None;
         }
-        if same_pid(entry, pid) && !ids.contains(&id) {
-            return None;
-        }
-    }
-    let mut unique = Vec::with_capacity(ids.len());
-    for id in ids {
-        if !unique.contains(&id) {
+        if same_pid(entry, pid) && !unique.contains(&id) {
             unique.push(id);
         }
     }
@@ -156,6 +191,55 @@ mod tests {
             authoritative_ids(Some(&listing(json!([5, 5, 3]), json!([]))), 10),
             Some(vec![5, 3])
         );
+    }
+
+    #[test]
+    fn windows_listing_fallback_only_accepts_complete_unmarked_listings() {
+        let win_empty =
+            json!({"windows": [], "current_space_id": Value::Null, "_legacy_windows": []});
+        let win_present = json!({
+            "windows": [
+                {"window_id": 77, "pid": 42, "title": "Untitled - Notepad"},
+                {"window_id": 99, "pid": 55, "title": "Other"}
+            ],
+            "current_space_id": Value::Null
+        });
+        assert_eq!(
+            authoritative_ids_for_platform(Some(&win_empty), 42, true),
+            Some(vec![])
+        );
+        assert_eq!(
+            authoritative_ids_for_platform(Some(&win_present), 42, true),
+            Some(vec![77])
+        );
+        assert_eq!(
+            authoritative_ids_for_platform(Some(&win_present), 99, true),
+            Some(vec![])
+        );
+        // Non-Windows platforms stay strictly fail-closed without explicit authority fields.
+        assert_eq!(
+            authoritative_ids_for_platform(Some(&win_empty), 42, false),
+            None
+        );
+        assert_eq!(
+            authoritative_ids_for_platform(Some(&win_present), 42, false),
+            None
+        );
+        // Explicit incomplete, truncated, degraded, or malformed payloads always fail closed.
+        for bad in [
+            json!({"enumeration_complete": false, "windows": []}),
+            json!({"windows": [], "truncated": true}),
+            json!({"windows": [], "degraded": true}),
+            json!({"windows": [], "degraded_reason": "screen_locked:desktop"}),
+            json!({"windows": [{"window_id": 0, "pid": 42}]}),
+            json!({"windows": [{"window_id": 77, "pid": "42"}]}),
+        ] {
+            assert_eq!(
+                authoritative_ids_for_platform(Some(&bad), 42, true),
+                None,
+                "{bad}"
+            );
+        }
     }
 
     #[test]

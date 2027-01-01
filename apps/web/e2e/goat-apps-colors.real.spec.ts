@@ -8,9 +8,10 @@ import { CANVAS, canvasSaved, frameOf, hub, install, localApp, newWindow, NOVEL,
 
 const test = onHost.extend<{ browserOn: (system: "light" | "dark") => Promise<Browser> }>({
   // Playwright's own light or dark mode would win over GOAT's setting inside the apps, so the browser itself has the system's.
+  // Both are set: a Mac can turn dark by itself in the evening.
   browserOn: async ({ playwright, launchOptions }, use) => {
     let browser: Browser | undefined;
-    await use(async (system) => browser = await playwright.chromium.launch({ ...launchOptions, args: system === "dark" ? ["--blink-settings=preferredColorScheme=0"] : [] }));
+    await use(async (system) => browser = await playwright.chromium.launch({ ...launchOptions, args: ["--blink-settings=preferredColorScheme=" + (system === "dark" ? 0 : 1)] }));
     await browser?.close();
   },
 });

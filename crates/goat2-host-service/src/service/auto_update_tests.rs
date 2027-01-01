@@ -11,7 +11,8 @@ use goat2_contracts::fleet_update::{FleetRuntimeUpdateEntry, FleetServerUpdateEn
 
 use super::*;
 use crate::service::fleet_updater::{
-    ApplyStepOutcome, FleetBackend, FleetTarget, RuntimeProbeSnapshot, ServerProbeSnapshot,
+    ApplyStepOutcome, FleetBackend, FleetTarget, RoleRead, RuntimeProbeSnapshot,
+    ServerProbeSnapshot,
 };
 
 fn target(id: &str, local: bool) -> FleetTarget {
@@ -75,7 +76,7 @@ fn runtime(
         } else {
             FleetRuntimeKind::ProviderCli
         },
-        open_codex_role: role,
+        open_codex_role: role.map(RoleRead::Role),
         current_version: Some(current.to_owned()),
         available_version: Some(latest.to_owned()),
         selectable: current != latest,
@@ -880,27 +881,25 @@ async fn a_home_restarts_opencodex_only_once_its_children_are_idle() {
     assert_eq!(fleet.applied(), ["local:opencodex"]);
 }
 
+/// A machine whose OpenCodex says nothing may be such a Child.
 #[tokio::test(start_paused = true)]
 async fn a_child_that_cannot_read_its_home_settings_updates_no_runtime() {
-    let fleet = FakeFleet::with_remotes(&["studio"]);
-    fleet.set_runtimes(
-        "local",
-        vec![
-            opencodex(OpenCodexRole::Child, "2.100.14"),
-            runtime("codex", None, "0.172.0", "0.174.0"),
-        ],
-    );
-    fleet.set_runtimes("studio", vec![opencodex(OpenCodexRole::Home, "2.100.14")]);
-    let host = Arc::new(FakeHost::new(false));
-    let runner = runner(&fleet, &host, None);
-
-    let state = runner.run_round().await;
-    assert_eq!(state.outcome, FleetAutoUpdateOutcome::Waiting);
-    assert_eq!(
-        state.detail.as_deref(),
-        Some("Waiting to read studio's automatic-update settings")
-    );
-    assert!(fleet.applied().is_empty());
+    let child = opencodex(OpenCodexRole::Child, "2.100.14");
+    let mut silent = opencodex(OpenCodexRole::Child, "");
+    (silent.open_codex_role, silent.selectable) = (Some(RoleRead::Silent), false);
+    let unread = "Waiting to read studio's automatic-update settings".to_owned();
+    let unsaid = format!("Could not check part of this machine: {SILENT_OPENCODEX}");
+    for (ocx, why) in [(child, unread), (silent, unsaid)] {
+        let fleet = FakeFleet::with_remotes(&["studio"]);
+        let codex = runtime("codex", None, "0.172.0", "0.174.0");
+        fleet.set_runtimes("local", vec![ocx, codex]);
+        fleet.set_runtimes("studio", vec![opencodex(OpenCodexRole::Home, "2.100.14")]);
+        let host = Arc::new(FakeHost::new(false));
+        let state = runner(&fleet, &host, None).run_round().await;
+        assert_eq!(state.outcome, FleetAutoUpdateOutcome::Waiting);
+        assert_eq!(state.detail, Some(why));
+        assert!(fleet.applied().is_empty());
+    }
 }
 
 #[tokio::test(start_paused = true)]

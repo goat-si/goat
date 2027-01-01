@@ -400,7 +400,7 @@ export function signinUserInput(request: FixedChoiceRequest): ThreadPendingUserI
       question({
         id: SIGNIN_QUESTION_ID,
         header: webT("dock.signin.header"),
-        question: summaryWithContext(request),
+        question: summaryWithContext({ ...request, summary: localizeHostError(request.summary), context: localizeHostError(request.context ?? "") }),
         options: [
           { label: webT("dock.signin.continue"), value: SIGNIN_ACCEPT_LABEL, description: webT("dock.signin.acceptDescription") },
           { label: webT("dock.signin.cancel"), value: SIGNIN_CANCEL_LABEL, description: webT("dock.signin.cancelDescription") },

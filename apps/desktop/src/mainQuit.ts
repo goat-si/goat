@@ -8,6 +8,7 @@ import { desktopText } from "./i18n/desktopText.ts";
 import type { HostSupervisor } from "./hostSupervisor.ts";
 import type { MacTccQuitClassification } from "./macTccQuitFilter.ts";
 import { quitButtons, quitDialogText, quitPrompt } from "./quitPrompt.ts";
+import { finishWindows } from "./finishWindows.ts";
 
 const PREVIEW_CLOSE_ON_QUIT_MS = 2_000;
 const CRASHPAD_PS_TIMEOUT_MS = 500;
@@ -177,7 +178,8 @@ export interface MainQuitContext {
   readonly abandonSubsystems: () => void;
   readonly supervisor: HostSupervisor;
   readonly dataDir?: string;
-  readonly mainWindow: () => BrowserWindow | undefined;
+  /** The main window first. */
+  readonly appWindows: () => readonly BrowserWindow[];
   readonly powerGuard: DesktopPowerGuard;
   readonly backgroundThrottling: { releaseAll(): void };
   readonly updater: () => {
@@ -205,6 +207,20 @@ export interface MainQuitContext {
   readonly cleanupCrashpad?: () => void;
 }
 
+function cleanupCrashpadOf(ctx: MainQuitContext, platform: NodeJS.Platform): void {
+  try {
+    if (ctx.cleanupCrashpad) ctx.cleanupCrashpad();
+    else if (platform === "darwin") stopMacCrashpadHandlers(ctx.dataDir, ctx.log);
+  } catch {
+    // Never let best-effort crashpad cleanup block app exit.
+  }
+}
+
+function showBoxOf(ctx: MainQuitContext, opts: Electron.MessageBoxOptions) {
+  const [win] = ctx.appWindows();
+  return win ? ctx.dialog.showMessageBox(win, opts) : ctx.dialog.showMessageBox(opts);
+}
+
 export function createMainQuit(ctx: MainQuitContext): {
   finishWillQuit(event: Electron.Event): void;
   registerBeforeQuit(): void;
@@ -216,14 +232,7 @@ export function createMainQuit(ctx: MainQuitContext): {
   let keepHost = false, skipInstall = false, fromSignal = false, fromTcc = false;
   let activeTrace: QuitTrace | null = null;
   const inst = ctx.isInstalled, sup = ctx.supervisor;
-  const cleanupCrashpad = () => {
-    try {
-      if (ctx.cleanupCrashpad) ctx.cleanupCrashpad();
-      else if (platform === "darwin") stopMacCrashpadHandlers(ctx.dataDir, ctx.log);
-    } catch {
-      // Never let best-effort crashpad cleanup block app exit.
-    }
-  };
+  const cleanupCrashpad = () => cleanupCrashpadOf(ctx, platform);
   const ensureTrace = (trigger: QuitTraceTrigger): QuitTrace =>
     (activeTrace ??= createQuitTrace({ trigger, log: ctx.log }));
   const tccOf = (e: Electron.Event): MacTccQuitClassification =>
@@ -233,17 +242,13 @@ export function createMainQuit(ctx: MainQuitContext): {
     activeTrace = null;
     ctx.onQuittingChange?.(false);
   };
-  const showBox = (opts: Electron.MessageBoxOptions) => {
-    const win = ctx.mainWindow();
-    return win ? ctx.dialog.showMessageBox(win, opts) : ctx.dialog.showMessageBox(opts);
-  };
 
   async function confirmQuit(ask: boolean): Promise<"stop" | "keep" | "cancel"> {
     for (;;) {
       const { pid, mode } = sup.state;
       const ownedLive = mode === "owned" && pid !== null;
       const prompt = quitPrompt({ ask, ownedLive, work: ask && ownedLive ? await sup.workStatus() : null });
-      const answer: "stop" | "keep" | "cancel" = prompt.kind === "none" ? "stop" : await showBox({
+      const answer: "stop" | "keep" | "cancel" = prompt.kind === "none" ? "stop" : await showBoxOf(ctx, {
         type: "question", ...quitDialogText(prompt), buttons: quitButtons(), defaultId: 0, cancelId: 2,
       }).then(({ response }) => (response === 0 ? "keep" : response === 1 ? "stop" : "cancel"));
       if (sup.state.pid === pid && sup.state.mode === mode) return answer;
@@ -362,10 +367,13 @@ export function createMainQuit(ctx: MainQuitContext): {
           if (ctx.isInstalled()) await ctx.updater().cancelHandOff();
           return;
         }
+        // macOS starts GOAT again after a permission change and does not wait for it.
+        if (!fromTcc) await finishWindows(ctx.appWindows().map((win) => win.webContents));
+        if (myGen !== gen) return;
         if (answer === "keep" && !(await sup.detachAndRelease())) {
           if (myGen !== gen) return;
           ctx.log("quit: the host did not detach; nothing stopped");
-          await showBox({ type: "warning", message: desktopText("backgroundFailure"), detail: desktopText("backgroundFailureDetail"), buttons: [desktopText("ok")] });
+          await showBoxOf(ctx, { type: "warning", message: desktopText("backgroundFailure"), detail: desktopText("backgroundFailureDetail"), buttons: [desktopText("ok")] });
           if (myGen !== gen) return;
           reset();
           if (inst()) await ctx.updater().cancelHandOff();

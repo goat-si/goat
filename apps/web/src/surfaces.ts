@@ -12,15 +12,15 @@ export {
   RailDestinationTooltip, RailHostPressureWarning, RailMorePopover, RemoteViewerIndicator, remoteReadToast,
   reopenClosedRightPanelView, requestThreadRename, resolveGoat2RailDestinations, resolveHostThreadSearcher,
   resolveKeybindingCommand, setGoat2InboxSource, setHostProjectClones,
-  setV1Location, setV1Navigator, shortcutActionToast, showUpdateAppliedToast, SidebarResizeHandle, startWorkspaceFocus,
+  setV1Location, setV1Navigator, shortcutActionToast, SidebarResizeHandle, startWorkspaceFocus,
   StorageSettingsScreen, ThreadTitlebarControls, toggleShortcutsHelp, toggleThreadBrowser, toggleThreadDiffPanel,
-  toggleThreadRightPanel, toggleThreadRightPanelMaximized, unmodifiedKeybindingCommands, UpdateReadyBanner, UpdateRecoveryBanner,
+  toggleThreadRightPanel, toggleThreadRightPanelMaximized, unmodifiedKeybindingCommands, UpdateRecoveryBanner,
   useForgeCapability, usePublishHostProjects, useRailJumpShortcutLabels, useShortcutsHelpOpen,
   useSidebarActivityShortcutLabel, useSidebarActivityToggle, useThreadRightPanel, useThreadSidebarWidth, useV1InboxSummary,
   V1Alert, V1AlertDescription, V1AppRootOverlay, V1BotFace, V1BotFaceAt, V1Boundary, V1CommandPalette,
   V1DiskPressureNotificationCoordinator, V1DiskUsageSection, V1FleetScreen, V1FleetSidebar, V1I18n, V1InboxDetail,
   V1InboxScreen, V1InboxSidebar, v1Notifications, V1ProjectCloneToastCoordinator, V1ThreadRightPanel, V1TooltipProvider,
-  V1WorktreeCleanupNotice, V1WorktreeSettingsSection, V1WorktreeTableSection,
+  V1WorktreeSettingsSection, V1WorktreeTableSection,
 } from "./surfaces.shell.ts";
 import { createElement, lazy, Suspense } from "react";
 export { DEFAULT_SIDEBAR_ROW_LAYOUT, getSidebarRowLayout, setSidebarRowLayout, useSidebarRowLayout } from "./sidebar/sidebarRowLayout.ts";

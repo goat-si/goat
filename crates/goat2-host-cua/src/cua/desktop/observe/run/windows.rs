@@ -9,10 +9,14 @@ use super::super::*;
 pub(super) async fn other_windows(
     driver: &dyn ObserveDriver,
     known_windows: Option<&[WindowEntry]>,
-    bound: &BoundWindow,
+    bound: &mut BoundWindow,
     call: &ObserveCall,
     expected_window_id: u64,
 ) -> Result<Vec<Value>, ObserveError> {
+    // The other windows of the shared frame host are other apps.
+    if bound.pinned {
+        return Ok(Vec::new());
+    }
     // Optional: bounded so it never spends the reserve the rest of the cell needs.
     let list_deadline_ms = call.deadline_ms - CELL_RESERVE_MS;
     let fresh = if list_deadline_ms - driver.now_ms() >= MIN_CALL_MS {
@@ -25,6 +29,9 @@ pub(super) async fn other_windows(
         list.iter()
             .any(|w| w.window_id == expected_window_id || w.window_id == bound.window_id)
     });
+    if let Some(list) = fresh.as_ref() {
+        bound.bound_windows = Some(list.clone());
+    }
     Ok(other_windows_of(
         fresh.as_deref().or(known_windows),
         &[bound.window_id, expected_window_id],
@@ -34,7 +41,7 @@ pub(super) async fn other_windows(
     .collect())
 }
 
-pub(super) fn window_title_of(state: &Map<String, Value>) -> Option<String> {
+pub(crate) fn window_title_of(state: &Map<String, Value>) -> Option<String> {
     string(state.get("window_title"))
         .or_else(|| string(state.get("title")))
         .map(str::to_owned)

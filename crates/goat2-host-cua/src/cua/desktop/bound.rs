@@ -37,6 +37,9 @@ pub struct BoundWindow {
     pub window_id: u64,
     /// Explicit window IDs and mentions disable automatic ghost replacement on reads.
     pub explicit_window_id: bool,
+    /// A window of the shared Windows frame host: the process's other windows belong to other apps, so
+    /// reads never follow a sheet or a replacement out of this one.
+    pub pinned: bool,
     pub app_id: String,
     pub bundle_id: Option<String>,
     /// Set from the person's strict-guards setting before each input; None means relaxed (default).
@@ -65,7 +68,6 @@ pub struct BoundWindow {
     pub bound_windows: Option<Vec<WindowEntry>>,
     pub bound_in_cell_id: Option<String>,
     pub snapshot_id: Option<String>,
-    pub browser_surface: super::browser_surface::Reads,
     pub diff_baseline: bool,
     pub full_observation_id: Option<String>,
     pub structural_diff: bool,
@@ -131,6 +133,7 @@ impl BoundWindow {
             pid,
             window_id,
             explicit_window_id: false,
+            pinned: false,
             app_id,
             bundle_id: None,
             strict_input_guards: None,
@@ -151,7 +154,6 @@ impl BoundWindow {
             bound_windows: None,
             bound_in_cell_id: None,
             snapshot_id: None,
-            browser_surface: Default::default(),
             diff_baseline: false,
             full_observation_id: None,
             structural_diff: false,

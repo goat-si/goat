@@ -2,6 +2,7 @@ package si.goat.mobile.navigation
 
 import android.util.Log
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -241,6 +242,9 @@ class GoatNavigator(
         val index = stack.indexOfFirst { it.key == key }
         if (index >= 0) state.setStack(stack.take(index))
     }
+
+    /** The forms on screen, the one on top last. */
+    internal val unsavedForms = mutableStateListOf<UnsavedForm>()
 
     /** [GoatBeforeRemove] guards by entry key. */
     internal val beforeRemoveGuards = HashMap<Long, () -> Boolean>()

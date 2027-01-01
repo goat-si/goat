@@ -21,7 +21,7 @@ export function FinalScreenshotCard({ client, threadId }: { readonly client: Hos
         <span aria-hidden="true" className="flex size-4 shrink-0 items-center justify-center text-muted-foreground">
           <ComputerUseIcon className="size-4" />
         </span>
-        <span className="min-w-0 flex-1 truncate font-medium text-xs leading-none">{t("previewSessions.finalScreenshot")}</span>
+        <span className="min-w-0 flex-1 truncate font-medium text-xs leading-tight">{t("previewSessions.finalScreenshot")}</span>
         <button
           type="button"
           className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline focus-visible:outline-2"

@@ -172,7 +172,10 @@ public final class NotesRouteViewModel {
     public var isLoading: Bool = false
     public var isTruncated: Bool = false
     private var rowsByHub: [String: [NotesListRow]] = [:]
+    private var answeredHubIDs: Set<String> = []
     private var loadGeneration: UInt64 = 0
+    /// The selected hub sent its list, so no rows means that it has no notes.
+    public var hasAnswer: Bool { selectedHubID.map(answeredHubIDs.contains) ?? false }
     public var rows: [NotesListRow] {
         get { selectedHub.flatMap { rowsByHub[$0.id] } ?? [] }
         set { if let hub = selectedHub { rowsByHub[hub.id] = newValue } }
@@ -231,6 +234,7 @@ public final class NotesRouteViewModel {
         guard hub.isConnected else {
             isLoading = false
             hostError = nil
+            answeredHubIDs.remove(hub.id)
             mergeOutboxRows(for: hub.id, base: [], client: client, outbox: outbox)
             return
         }
@@ -245,6 +249,7 @@ public final class NotesRouteViewModel {
             let feed = try await client.loadNotesFeed(environmentID: hub.id)
             guard generation == loadGeneration, selectedHubID == hub.id else { return }
             isTruncated = feed.truncated
+            answeredHubIDs.insert(hub.id)
             if let hubIndex = hubs.firstIndex(where: { $0.id == hub.id }) {
                 let existing = hubs[hubIndex]
                 if existing.canEdit != feed.canEdit || existing.accessState != feed.accessState {
@@ -262,6 +267,7 @@ public final class NotesRouteViewModel {
             guard generation == loadGeneration, selectedHubID == hub.id else { return }
             isTruncated = false
             hostError = error.localizedDescription
+            answeredHubIDs.remove(hub.id)
             mergeOutboxRows(for: hub.id, base: [], client: client, outbox: outbox)
         }
     }

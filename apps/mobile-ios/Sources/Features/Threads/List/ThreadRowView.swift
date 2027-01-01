@@ -322,12 +322,11 @@ struct ThreadRowView: View, Equatable {
                     .padding(.horizontal, 8)
             }
         }
-        .contentShape(Rectangle())
         .background {
             ThreadRowVisibilityProbe(rowKey: row.id, state: $visibilityState)
                 .id(row.id)
         }
-        .onTapGesture(perform: onOpen)
+        .goatPressableRow(onOpen: onOpen)
         // RN keeps the row one accessible element and offers the badge as the row's openPullRequests action, because
         // VoiceOver cannot focus buttons inside the accessible row (thread-list-v2-items.tsx:588-595,1286-1297).
         .accessibilityElement(children: .ignore)

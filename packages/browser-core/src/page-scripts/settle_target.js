@@ -87,7 +87,8 @@
   // Whether what a click toggles is on or open. One that waited must not turn back what the page did meanwhile.
   function stateNow() {
     var at = around.find(function (one) {
-      return /^(?:LABEL|SUMMARY|INPUT|SELECT|TEXTAREA|BUTTON|A)$/.test(nameOf(one)) || getAttribute.call(one, "role");
+      return /^(?:LABEL|SUMMARY|INPUT|SELECT|TEXTAREA|BUTTON|A)$/.test(nameOf(one)) ||
+        /^(?:button|switch|checkbox|radio|menuitem.*|link|tab|option|combobox|textbox)$/.test(getAttribute.call(one, "role"));
     });
     if (!at) return "";
     if (nameOf(at) === "SUMMARY") return String(parentOf(at) && parentOf(at).open);
@@ -180,8 +181,8 @@
     if (moving.some(function (animation) { return animation.pending && animation.startTime !== null; })) return false;
     var now = boxNow();
     var was = moving.map(function (animation) { return [animation.startTime, animation.currentTime]; });
-    // A page that gets shorter on the way is scrolled up.
-    var scrolled = around.map(function (one) { return one.scrollTop; });
+    // A page that gets smaller on the way is scrolled back.
+    var scrolled = around.map(function (one) { return [one.scrollLeft, one.scrollTop]; });
     try {
       for (var ahead = 10; ahead <= milliseconds; ahead += 10) {
         moving.forEach(function (animation, i) {
@@ -200,7 +201,10 @@
         if (was[i][0] === null) animation.currentTime = was[i][1];
         else animation.startTime = was[i][0];
       });
-      around.forEach(function (one, i) { if (one.scrollTop !== scrolled[i]) one.scrollTop = scrolled[i]; });
+      around.forEach(function (one, i) {
+        if (one.scrollLeft !== scrolled[i][0]) one.scrollLeft = scrolled[i][0];
+        if (one.scrollTop !== scrolled[i][1]) one.scrollTop = scrolled[i][1];
+      });
     }
   }
 

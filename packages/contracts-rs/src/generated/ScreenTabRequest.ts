@@ -59,7 +59,11 @@ byPerson?: boolean, } | { "op": "navigate", tabRef: ScreenTabRef, url: ScreenRel
 /**
  * Answer with a shorter form of the page.
  */
-compact?: boolean, } | { "op": "logs", tabRef: ScreenTabRef, since?: number, sinceTimestampMs?: number, } | { "op": "receipt", requestId: ScreenRelayRequestId, } | { "op": "click", tabRef: ScreenTabRef, target: ScreenTabTarget, button?: ScreenTabMouseButton, count?: number, modifiers?: Array<ScreenTabModifier>, checked?: boolean, timeoutMs?: number, } | { "op": "hover", tabRef: ScreenTabRef, target: ScreenTabTarget, timeoutMs?: number, } | { "op": "type_text", tabRef: ScreenTabRef, text: ScreenRelayText, target?: ScreenTabTarget,
+compact?: boolean,
+/**
+ * Host validation reads do not satisfy the agent's obligation to observe after hand-back.
+ */
+internal?: boolean, } | { "op": "logs", tabRef: ScreenTabRef, since?: number, sinceTimestampMs?: number, } | { "op": "receipt", requestId: ScreenRelayRequestId, } | { "op": "click", tabRef: ScreenTabRef, target: ScreenTabTarget, button?: ScreenTabMouseButton, count?: number, modifiers?: Array<ScreenTabModifier>, checked?: boolean, timeoutMs?: number, } | { "op": "hover", tabRef: ScreenTabRef, target: ScreenTabTarget, timeoutMs?: number, } | { "op": "type_text", tabRef: ScreenTabRef, text: ScreenRelayText, target?: ScreenTabTarget,
 /**
  * Replace what the field holds.
  */

@@ -1,16 +1,20 @@
 // @vitest-environment jsdom
-// discipline-allow: test-bloat-ratio One suite covers rail.tsx, deferredApps.ts, appsShell.tsx and railApps.tsx, whose loading and pins only show together.
+// discipline-allow: test-bloat-ratio One suite covers rail.tsx and the window side of apps (appPages.ts, appPageRequests.ts, deferredApps.ts, appsShell.tsx, railApps.tsx, keepTypingFocus.ts). No browser can be made to deliver a press, the focus and a key in the orders that count here.
 import { act, createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { noteAppPageDead, noteAppPageFailed, noteUnsavedInput, useAppPages } from "../goat-apps/appPages.ts";
-import { setAppsHttpTransportForTest } from "../goat-apps/appsApi.ts";
+import type { KeyboardReport } from "../artifacts/ArtifactFrame.tsx";
+import { noteAppPageDead, noteAppPageFailed, noteAppPageHost, noteAppPageSettles, noteUnsavedInput, startAppPages, useAppPages } from "../goat-apps/appPages.ts";
+import { finishGoatAppRender, setAppsHttpTransportForTest } from "../goat-apps/appsApi.ts";
 import { followInstalledApps, preloadStartApps, useRailApps } from "../goat-apps/deferredApps.ts";
 import { goatAppsStore } from "../goat-apps/GoatAppsStore.ts";
+import type { LastChange } from "../goat-apps/unsavedInput.ts";
+import { keepTypingFocus, tellKeyboard } from "../goat-apps/keepTypingFocus.ts";
 import { rightPanelThreadRef } from "../rightPanel/rightPanelControls.ts";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore.ts";
 import { DEFAULT_UI } from "../ui-state/uiState.ts";
-import { setHostedHttpSource } from "../hosted/hostedHttp.ts";
+import { clearHostedAssetBlobs, setHostedHttpSource } from "../hosted/hostedHttp.ts";
+import { invalidateAccount } from "../host/hostIdentity.ts";
 import { RailMoreApps } from "../sidebar/RailMoreApps.tsx";
 import { resolveGoat2RailDestinations } from "../sidebar/railPrefs.ts";
 import { createTestDom } from "../test/virtualListLayout.ts";
@@ -155,8 +159,132 @@ describe("pinned apps on the rail", () => {
     expect([tabs("thr-1"), tabs("thr-3")], "another window was faster for thr-3").toEqual([[], []]);
     expect(ui.set).not.toHaveBeenCalled();
 
+    // A page that is closed finishes what it stores, out of sight and without calls, and somebody can want it again meanwhile.
+    const running = () => Object.values(useAppPages.getState().pages).map((page) => page.load);
+    const settles = (at: number, last: LastChange = "open") => noteAppPageSettles(id, running()[0]!, at, last);
+    const stopClosing = startAppPages(null);
+    const told: boolean[] = [];
+    const close = async (at = Infinity, last: LastChange = "open") => {
+      await ask({ threadId: "thr-2" }, () => expect(running()).toHaveLength(1));
+      noteAppPageHost(id, running()[0]!, async (finishing) => { told.push(finishing); return true; });
+      settles(at, last);
+      await ask({ threadId: "thr-2", open: false }, () => expect(tabs("thr-2")).toEqual([]));
+    };
+    const passes = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const ended = () => [running(), tabs("thr-2"), useAppPages.getState().ended[id]?.unsaved];
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    await passes(5_000);
+    await close();
+    const [first] = running();
+    await ask({ threadId: "thr-2" }, () => expect(tabs("thr-2")).toEqual(["goat-app:notes"]));
+    expect([running(), told], "one page, and not a second one").toEqual([[first], [true, false]]);
+    await close(Date.now() + 1_000);
+    expect(running()).toEqual([first]);
+    await passes(1_100);
+    expect(ended()).toEqual([[], [], undefined]);
+    // An app that stores all the time is never quiet, and nothing of it is lost.
+    await close(Date.now() + 600);
+    for (let n = 0; n < 9 && running().length; n++) { settles(Date.now() + 600, "stored"); await passes(500); }
+    expect(ended()).toEqual([[], [], undefined]);
+    // What is not stored in time, or was refused, is told to the agent and in the thread.
+    for (const [at, last, ms] of [[Infinity, "open", 4_100], [Date.now() + 60_000, "open", 4_100], [0, "refused", 100]] as const) {
+      await close(at, last);
+      if (last === "open") expect(running()).toHaveLength(1);
+      await passes(ms);
+      expect(ended()).toEqual([[], ["goat-app:notes"], "change"]);
+      expect(answers.at(-1)).toContain("not_stored");
+    }
+    // A page that left its own document can store nothing any more.
+    await ask({ threadId: "thr-2" }, () => expect(running()).toHaveLength(1));
+    settles(Date.now() + 2_500);
+    noteAppPageDead(id, running()[0]!);
+    await ask({ threadId: "thr-2", open: false }, () => expect(running()).toEqual([]));
+    expect(useAppPages.getState().ended[id]?.unsaved).toBe("change");
+    // A quit waits for the same time, and says so once it lasts.
+    await ask({ threadId: "thr-2" }, () => expect(running()).toHaveLength(1));
+    const quits = async (at: number, ms: number) => {
+      settles(at);
+      const waits: Promise<void>[] = [];
+      window.dispatchEvent(new CustomEvent("goat2:before-quit", { detail: { waits } }));
+      let isDone = false;
+      void Promise.all(waits).then(() => { isDone = true; });
+      await passes(ms);
+      return [isDone, useAppPages.getState().isSaving];
+    };
+    expect(await quits(0, 0)).toEqual([true, false]);
+    expect(await quits(Infinity, 500)).toEqual([false, true]);
+    await passes(3_600);
+    expect(useAppPages.getState().isSaving).toBe(false);
+    // An app whose rights changed ends its page at once.
+    settles(0);
+    await close(0);
+    const [installed] = goatAppsStore.getSnapshot().installed;
+    const rights = (storage: boolean) => act(() => goatAppsStore.show({ ...installed!, permissions: { ...installed!.permissions, storage } }));
+    rights(true);
+    await close();
+    expect(running()).toHaveLength(1);
+    rights(false);
+    expect(running()).toEqual([]);
+    act(() => goatAppsStore.show(installed!));
+    stopClosing();
+    vi.useRealTimers();
+    // Only a host that knows the page is gone makes it count as dead.
+    for (const [answer, isThere] of [[Response.json({ code: "unknown_op" }, { status: 400 }), true], [Response.json({ isThere: false }), false]] as const) {
+      expect(await finishGoatAppRender("notes", 1, false, { base: "http://127.0.0.1:4567", token: "t", fetcher: async () => answer })).toBe(isThere);
+    }
+
+    // The addresses of pictures go with the connection, and the apps and their pages stay. Another account ends both, and the
+    // thread says what was not saved.
+    const stopPages = startAppPages(null);
+    await ask({ threadId: "thr-2" }, () => expect(Object.keys(useAppPages.getState().pages)).toEqual([id]));
+    noteUnsavedInput(id, useAppPages.getState().pages[id]!.load, "yes");
+    act(clearHostedAssetBlobs);
+    expect([goatAppsStore.getSnapshot().installed.length, Object.keys(useAppPages.getState().pages)]).toEqual([1, [id]]);
+    act(invalidateAccount);
+    expect([goatAppsStore.getSnapshot().installed.length, Object.keys(useAppPages.getState().pages)]).toEqual([0, []]);
+    expect(useAppPages.getState().ended[id]?.unsaved).toBe("yes");
+    stopPages();
+
     act(stop);
     expect(host.querySelector("[data-rail-app]")).toBeNull();
     setAppsHttpTransportForTest(null);
+  });
+});
+
+describe("the keyboard beside an app", () => {
+  const rows: ReadonlyArray<readonly [string, "app" | "message", (step: {
+    type: () => void; press: () => void; take: () => void; menu: () => void; says: (said: KeyboardReport) => void; wait: (ms: number) => void;
+  }) => void]> = [
+    ["a press that the window hears of after the focus", "app", ({ type, take, wait, says }) => { type(); take(); wait(20); says(25); says("focus"); }],
+    ["a page that took it without a press", "message", ({ type, take, says }) => { type(); take(); says("focus"); }],
+    ["a page that says nothing", "message", ({ type, take, wait }) => { type(); take(); wait(100); }],
+    ["a page that said nothing the last time", "message", ({ type, take, wait }) => { type(); take(); wait(100); take(); wait(1); }],
+    ["a press that the page tells late, after words that were meant for it", "app", ({ type, wait, says, take }) => { type(); wait(300); type(); says(200); take(); says("focus"); }],
+    ["a press that the page tells after the person went back to the message", "message", ({ type, wait, press, says, take }) => { type(); wait(300); press(); type(); says(200); take(); says("focus"); }],
+    ["a press on a menu that gives the focus back", "app", ({ says, take, wait, press, menu }) => { says(0); take(); wait(300); press(); menu(); take(); says("focus"); }],
+    ["a press beside the message after one in the app", "message", ({ says, wait, press, take }) => { says(0); wait(300); press(); take(); says("focus"); }],
+    ["a page of an older host", "app", ({ says, type, take }) => { says(null); type(); take(); }],
+  ];
+  it.each(rows)("%s: the %s has it", (_, owner, run) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const root = document.body.appendChild(document.createElement("div")), message = document.body.appendChild(document.createElement("input"));
+    const page = root.appendChild(document.createElement("iframe"));
+    const stop = keepTypingFocus(root);
+    const now = (target: Node, event: Event) => target.dispatchEvent(Object.defineProperty(event, "timeStamp", { value: performance.now() }));
+    message.focus();
+    run({
+      type: () => { now(message, new KeyboardEvent("keydown", { key: "a", bubbles: true })); vi.advanceTimersByTime(10); },
+      press: () => now(document.body, new MouseEvent("pointerdown", { bubbles: true })),
+      take: () => page.focus(),
+      menu: () => { const item = document.body.appendChild(document.createElement("button")); item.focus(); item.remove(); },
+      says: (said) => tellKeyboard(page, said),
+      wait: (ms) => vi.advanceTimersByTime(ms),
+    });
+    vi.advanceTimersByTime(200);
+    expect(document.activeElement).toBe(owner === "app" ? page : message);
+    stop();
+    root.remove();
+    message.remove();
+    vi.useRealTimers();
   });
 });

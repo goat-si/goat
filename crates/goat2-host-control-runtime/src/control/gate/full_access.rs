@@ -8,6 +8,21 @@ use super::{GatePolicy, declined, request_id_for_scope, unavailable};
 use crate::api::{Caller, SurfaceResult};
 use crate::core::Host;
 
+/// Re-checks live-write preconditions while the caller holds the thread's run fence.
+#[allow(clippy::result_large_err)] // reason: the SurfaceResult goes back to the MCP caller unchanged
+pub fn verify_live_write_fenced(
+    host: &Host,
+    caller: &Caller,
+    path: &str,
+    _fenced: &OwnedMutexGuard<()>,
+) -> Result<(), SurfaceResult> {
+    super::check_preconditions(host, caller)?;
+    if host.is_thread_in_plan_mode(&caller.thread_id) {
+        return Err(super::plan_mode_read_only(path));
+    }
+    Ok(())
+}
+
 /// The gates `RuntimeMode::FullAccess` lifted on 2026-12-18 and 2026-12-31 skip the approval card only
 /// for a run the person stands behind ([crate::grants::full_access_person_run]), so a scheduled
 /// run, an unattended wake, an untrusted bot or an unverified agent dispatch in full-access still

@@ -156,7 +156,7 @@ interface App extends TargetBase { menu(path: string[], o?: { send?: boolean; ve
 type AppBatch = { ok: boolean; verdict: string; completedSteps: number; halted: boolean; nothingSent: boolean; steps: object[]; settle?: Settle; observation?: Observation; observationError?: object };
 // batch checks all steps before sending, stops on first failure, throws unsent on secrets/copy/paste/password/foreground/quit keys (local only). Repeated labels: { name, rowAnchor } or { name, nearLabel }; else ambiguous_target.
 declare const screen: {
-  // Native apps & browser dialogs only; web pages go through tab()/openTab().
+  // Native apps, installed web apps & browser windows; for web pages try tab()/openTab() first.
   // app() without window_id binds sole running window (never launches second); closed app launches in background (5s wait); minimized/hidden needs window_id from discover(); path picks macOS copy.
   app(q: string | { bundle_id?: string; bundleId?: string; name?: string; path?: string; window_id?: number; windowId?: number }): Promise<App>;
   phone(q?: string | { deviceId?: string; device_id?: string; target?: string; host?: string }): Promise<Phone>; // physical iPhone, iOS Simulator, Android; claimControl() (0 args) before input
@@ -227,7 +227,7 @@ declare const screen:{app(q:any):Promise<App>;phone(q?:any):Promise<Phone>;launc
 // Topics: goat_describe {path:"screen.run",detail:"full",topic:"tab"|"app"|"phone"|"errors"|"all"}"#;
 
 /// Detailed browser / `Tab` topic notes for `goat_describe { path: "screen.run", topic: "tab" }`.
-pub const SCREEN_TARGET_API_TAB: &str = r#"// screen.run topic=tab (contract screen-target/36): browser tabs via screen.tab() / screen.openTab(); never screen.app() on web. Reuse a matching tab (screen.discover() / screen.listTabs()) before opening one.
+pub const SCREEN_TARGET_API_TAB: &str = r#"// screen.run topic=tab (contract screen-target/36): browser tabs via screen.tab() / screen.openTab(), the first choice for web pages; screen.app() also operates a browser window, without an extension. Reuse a matching tab (screen.discover() / screen.listTabs()) before opening one.
 // screen.tab({ tabId } | { url } | { mentionId } | { identity } | listTabs() entry); _blank / window.open popups list as :popup:<n>.
 // openTab({ url, engine?: "builtin" | "chrome" | "aside", profile?, profileId? | incognito? }): http(s) only (local files via http://127.0.0.1); failed connect throws & closes tab. profileId: user profile; incognito: builtin in-memory. engine "chrome" | "aside": that browser through the GOAT extension (without it "aside" opens through its own CLI where enabled), never builtin (profile if several).
 // User tabs: listTabs() marks owner "unclaimed" (id, site, title); screen.claimTab({ engine: "builtin" | "chrome" | "aside", tabId, profile?, expectedOrigin?, expectedUrl? }) binds/borrows until turn end. Chrome listTabs({ engine: "chrome", profile? }): non-incognito, no untrusted titles. Refusals: unclaimed_tab, user_in_control, restricted_url, user_owned_tab, stale_tab_mention, extension_not_connected, profile_selection_required, version_mismatch, tab_discarded, file_access_not_enabled, unsupported_oopif_upload.
@@ -243,7 +243,7 @@ pub const SCREEN_TARGET_API_TAB: &str = r#"// screen.run topic=tab (contract scr
 // Tab.screenshot({ scale?, crop?: { x, y, width, height } (CSS), detail?: "high", format?, quality?, dedupe? }) or observe({ screenshot }): long edge 1280; [x, y] = delivered pixels (never convert). screen.contactSheet({ label: shot }).
 // Verify typed CJK/autocomplete with observe({ screenshot: true }) before Enter. Canvas/map: click [x, y] from screenshot (later input retires them: stale_reference).
 // Unmatched selector 2s after load throws target_missing unsent (use waitFor({ target })). click: count 1-3, timeoutMs (5s), checked toggles only when differing.
-// tab.extract({ rows: css, fields?: { name: css | { selector?, get?: "text" | "href" | "label" } }, maxRows? (50, max 200), maxChars? }): repeated rows as { rows, total, truncated, withheld? }. tab.collect({ rows, fields?, key?, in?: css of the scrolling element, maxRows? (200, max 1000), maxScrolls? (10, max 30), waitMs?, from?: earlier result }): scrolls a growing or virtual list, { rows, stopped, scrolls, incomplete? }.
+// tab.extract({ rows: css, fields?: { name: css | { selector?, get?: "text" | "href" | "label" } }, maxRows? (50, max 200), maxChars? }): repeated rows as { rows, total, truncated, withheld? }. tab.collect({ rows, fields?, key?, in?: css of the scrolling element, maxRows? (200, max 1000), maxScrolls? (10, max 30), waitMs?, from?: earlier result }): scrolls a growing or virtual list, { rows, stopped, scrolls, incomplete? }. tab.crawl({ urls?, match?, links?: css, rows?, fields?, maxPages? (10, max 20), maxDepth? (2), maxChars?, from?: earlier result }): reads pages of one site by its links, { pages, stopped, queue, skipped }.
 // Tab.read({ format?, offset?, maxChars?, scope? }): page/PDF text. Tab.fetch runs in page (CORS/CSP; detail cors/csp/dns/network).
 // Tab.fillSecret(target | { selector }, secretRef): observed elements/names first, else CSS. Tab.logs({ since }): inclusive ISO 8601. Tab.close(): agent-opened tabs.
 // Tab.emulate({ viewport?: { width, height (100..4096), deviceScaleFactor? (0.5..4), isMobile?, hasTouch? }, colorScheme?, reducedMotion?, javaScriptEnabled?, offline?, latencyMs? (0..10000) } | { reset: true }): per-cell; emulate, act & screenshot in one cell.
@@ -251,7 +251,7 @@ pub const SCREEN_TARGET_API_TAB: &str = r#"// screen.run topic=tab (contract scr
 // waitForFunction(expr) read-only; annotatedScreenshot() marks [n]; pdf() -> { path } (refused on secret/cross-site frame); exportHar() redacted; route(pattern, spec) / unroute() per-cell, never sign-in/payment hosts. More: browser skill references/sites.md."#;
 
 /// Detailed desktop / `App` topic notes for `goat_describe { path: "screen.run", topic: "app" }`.
-pub const SCREEN_TARGET_API_APP: &str = r#"// screen.run topic=app (contract screen-target/36): native apps & browser dialogs via screen.app().
+pub const SCREEN_TARGET_API_APP: &str = r#"// screen.run topic=app (contract screen-target/36): native apps, installed web apps & browser windows via screen.app(); for web pages try screen.tab() first.
 // app() without windowId binds sole running window (never launches second); multiple windows/processes are ambiguous; pass windowId from screen.discover() for minimized/hidden windows.
 // Closed app launches in background and binds its first window; running app never relaunches (windowless macOS apps: app.menu(["File", "New"])).
 // Multiple copies: running wins, else /Applications; path (launch_path from discover) picks macOS copy. bundleId/windowId preferred (bundle_id/window_id aliases accepted).

@@ -4,6 +4,7 @@ import {
   orderDecisionQueue,
   type DecisionItem,
 } from "../lib/decisionInboxAtoms";
+import { WorktreeCleanupNotice } from "../components/WorktreeCleanupNotice.tsx";
 import { Button } from "../components/ui/button";
 import { CheckIcon, ChevronRightIcon, CircleAlertIcon, SearchIcon } from "../components/solar";
 import { EmptyState } from "../components/ui/empty";
@@ -39,6 +40,7 @@ import {
   resolveInboxSubmission,
   type InboxFilter,
 } from "./inboxModel";
+import { usePendingCleanup } from "./inboxSummary.ts";
 import { inboxSourceAtom } from "./source";
 import { releaseHeldAnswers } from "./uncertainAnswers";
 import { InboxDetailLoadingSkeleton, humanizeInboxReason } from "./InboxStates";
@@ -524,15 +526,16 @@ export function InboxDetail({
   const source = useAtomValue(inboxSourceAtom);
   const items = orderDecisionQueue(snapshot.items, skipOrder);
   const cardRows = inboxCardRows(source);
-  const { entries } = buildInboxEntries(items, cardRows, source, filter, query, t);
+  const cleanup = usePendingCleanup();
+  const { entries, counts } = buildInboxEntries(items, cardRows, source, filter, query, t, cleanup);
 
   const selectedEntry =
     (selectedKey ? entries.find((entry) => entry.key === selectedKey) : undefined) ??
-    entries.find((entry) => entry.kind === "item" || !entry.row.outdated) ??
+    entries.find((entry) => entry.kind !== "card" || !entry.row.outdated) ??
     null;
   const activeSelectedKeyRef = useLatestRef<string | null>(selectedEntry?.key ?? null);
   const selectedInboxThreadId =
-    selectedEntry === null
+    selectedEntry === null || selectedEntry.kind === "cleanup"
       ? null
       : selectedEntry.kind === "item"
         ? resolveInboxItemMeta(selectedEntry.item, source).threadId
@@ -543,7 +546,7 @@ export function InboxDetail({
     return () => setActiveInboxThreadId(null);
   }, [selectedInboxThreadId]);
 
-  const hasUnfilteredItems = items.length + cardRows.length > 0;
+  const hasUnfilteredItems = counts.all > 0;
   const hasActiveFilter = filter !== "all" || query.trim().length > 0;
 
   if (selectedEntry === null) {
@@ -604,23 +607,20 @@ export function InboxDetail({
 
   return (
     <main aria-label={t("inbox.detailAria")} className="goat2-inbox-detail">
-      {selectedEntry.kind === "item" ? (
+      {selectedEntry.kind === "cleanup" ? (
+        <WorktreeCleanupNotice key={selectedEntry.key} entry={selectedEntry} />
+      ) : selectedEntry.kind === "item" ? (
         <SelectedItemDetail
           key={selectedEntry.item.id}
           item={selectedEntry.item}
           onOpenThread={onOpenThread}
           onSkip={(id) => {
-            onSkipItem?.(
-              id,
-              snapshot.items.map((entry) => entry.id),
-            );
-            const nextKey = nextSelectionAfterResolve(entries, id);
-            onSelectKey(nextKey);
+            onSkipItem?.(id, snapshot.items.map((entry) => entry.id));
+            onSelectKey(nextSelectionAfterResolve(entries, id));
           }}
           onResolved={(id) => {
             if (activeSelectedKeyRef.current !== id) return;
-            const nextKey = nextSelectionAfterResolve(entries, id);
-            onSelectKey(nextKey);
+            onSelectKey(nextSelectionAfterResolve(entries, id));
           }}
           onOpenComputerUseSettings={onOpenComputerUseSettings}
         />

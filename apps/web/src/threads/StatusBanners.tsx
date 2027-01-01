@@ -1,6 +1,10 @@
 // Calm, honest status banners for host connectivity, host crashes/fences, and engine rate/usage-limit exhaustion
 // (Wave 2C). Follows DESIGN.md rules: neutral Paper surface (#F7F7F8), hairline border (#ECECEE), ink text (#111113),
 // and explicit text/glyph state so every status is readable without relying on color alone.
+import { useOptionalHostClient } from "../host/HostProvider.tsx";
+import { strainedMachines, useFleetLoad } from "../hostLoad.ts";
+import { localMachineLabel } from "../environment.ts";
+import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { ConnectionState } from "../host/transport.ts";
 import type { LogLine, ThreadCard } from "../host/wire.ts";
@@ -31,23 +35,24 @@ type DiskStatusClient = {
 
 interface DiskCriticalStore {
   subscribe: (listener: () => void) => () => void;
-  getSnapshot: () => boolean;
+  getSnapshot: () => boolean | null;
 }
 
 const diskCriticalStores = new WeakMap<object, DiskCriticalStore>();
-const EMPTY_DISK_STORE: DiskCriticalStore = { subscribe: () => () => {}, getSnapshot: () => false };
+const EMPTY_DISK_STORE: DiskCriticalStore = { subscribe: () => () => {}, getSnapshot: () => null };
 
-function readDiskCritical(status: HostStatus | null): boolean {
-  if (!status) return false;
+function readDiskCritical(status: HostStatus | null): boolean | null {
+  if (!status) return null;
   if (status.disk?.level === "critical") return true;
-  return status.pressure?.reasons?.some((r) => r.signal === "disk" && r.level === "critical") === true;
+  if (status.pressure?.reasons?.some((r) => r.signal === "disk" && r.level === "critical")) return true;
+  return status.disk ? false : null;
 }
 
 function diskStoreFor(client: DiskStatusClient | null | undefined): DiskCriticalStore {
   if (!client || typeof client.watchHostStatus !== "function") return EMPTY_DISK_STORE;
   const cached = diskCriticalStores.get(client);
   if (cached) return cached;
-  let critical = false;
+  let critical: boolean | null = null;
   let unwatch: (() => void) | null = null;
   const listeners = new Set<() => void>();
   const store: DiskCriticalStore = {
@@ -67,7 +72,7 @@ function diskStoreFor(client: DiskStatusClient | null | undefined): DiskCritical
         if (listeners.size === 0 && unwatch) {
           unwatch();
           unwatch = null;
-          critical = false;
+          critical = null;
         }
       };
     },
@@ -77,9 +82,45 @@ function diskStoreFor(client: DiskStatusClient | null | undefined): DiskCritical
 }
 
 /** Subscribes to live host_status disk pressure without useEffect or useMemo. */
-export function useHostDiskCritical(client: DiskStatusClient | null | undefined): boolean {
+function useHostDiskCritical(client: DiskStatusClient | null | undefined): boolean | null {
   const store = diskStoreFor(client);
-  return useSyncExternalStore(store.subscribe, store.getSnapshot, () => false);
+  return useSyncExternalStore(store.subscribe, store.getSnapshot, () => null);
+}
+
+export function DiskPressureBanner({ popout = false, fence }: {
+  readonly popout?: boolean;
+  readonly fence?: { machine: string; row: ReactNode };
+} = {}) {
+  const client = useOptionalHostClient();
+  const local = useHostDiskCritical(client);
+  const { snapshot, connected } = useFleetLoad();
+  const navigate = useNavigate();
+  const t = useWebT();
+  const targets = new Map<string, string>();
+  if (connected && local) targets.set("", localMachineLabel());
+  for (const machine of strainedMachines(snapshot, connected)) {
+    if (machine.local && local !== null) continue;
+    if (machine.kinds.includes("disk")) targets.set(machine.local ? "" : machine.nodeId, machine.name);
+  }
+  if (fence) return targets.has(fence.machine) ? null : fence.row;
+  if (targets.size === 0) return null;
+  return (
+    <div role="alert" data-status-banner="disk-full" style={{
+      display: "flex", alignItems: "center", gap: 8, padding: "6px 14px", flexShrink: 0,
+      fontSize: 13, color: "var(--fg-primary)", background: "var(--surface-sidebar)", overflowX: "auto",
+    }}>
+      <strong style={{ flexShrink: 0 }}>{t("status.diskFull.label")}</strong>
+      {[...targets].map(([scopeMachine, name]) => popout ? (
+        <span key={scopeMachine} style={{ flexShrink: 0 }}>{name}</span>
+      ) : (
+        <button key={scopeMachine} type="button" data-status-banner-action="open-storage"
+          style={RECOVERY_BUTTON_STYLE}
+          onClick={() => void navigate({ to: "/settings/storage", search: { scopeMachine }, hash: "storage-disk-usage" })}>
+          {name} · {t("diskWarning.freeUpSpace")}
+        </button>
+      ))}
+    </div>
+  );
 }
 
 export interface StatusBannerItem {
@@ -155,7 +196,6 @@ export function deriveStatusBanners(input: {
   readonly demo?: string | null | undefined;
   readonly fenced?: boolean | undefined;
   readonly fencedReason?: string | null | undefined;
-  readonly diskFull?: boolean | undefined;
   readonly providerUsage?: UsageSelection | null | undefined;
   readonly usageLimitRecovery?: boolean | undefined;
   readonly lines?: ReadonlyArray<LogLine> | undefined;
@@ -204,8 +244,7 @@ export function deriveStatusBanners(input: {
     });
   }
 
-  const isDiskFull = input.diskFull === true || (input.fenced === true && input.fencedReason === "disk_full");
-  if (isDiskFull) {
+  if (input.fenced && input.fencedReason === "disk_full") {
     items.push({
       id: "disk-full",
       kind: "disk-full",
@@ -303,7 +342,8 @@ export function StatusBanners(props: {
   readonly onSwitchModel?: (() => void) | undefined;
   readonly onRetry?: (() => void) | undefined;
   readonly onReconnect?: (() => void) | undefined;
-  readonly onOpenStorage?: (() => void) | undefined;
+  readonly onOpenStorage?: ((scopeMachine: string) => void) | undefined;
+  readonly fenceMachine?: string | undefined;
 }) {
   const tr = useWebT();
   if (props.items.length === 0 && !props.workspace) return null;
@@ -323,7 +363,7 @@ export function StatusBanners(props: {
           item.recovery === "retry-or-switch";
         const showReconnect = item.recovery === "reconnect" && props.onReconnect !== undefined;
         const showOpenStorage = item.recovery === "open-storage" && props.onOpenStorage !== undefined;
-        return (
+        const row = (
           <div
             key={item.id}
             role={item.urgent ? "alert" : "status"}
@@ -402,7 +442,7 @@ export function StatusBanners(props: {
               <button
                 type="button"
                 data-status-banner-action="open-storage"
-                onClick={props.onOpenStorage}
+                onClick={() => props.onOpenStorage?.(props.fenceMachine ?? "")}
                 style={RECOVERY_BUTTON_STYLE}
               >
                 {tr("status.action.openStorage")}
@@ -410,6 +450,7 @@ export function StatusBanners(props: {
             ) : null}
           </div>
         );
+        return item.kind === "disk-full" ? <DiskPressureBanner key={item.id} fence={{ machine: props.fenceMachine ?? "", row }} /> : row;
       })}
       {props.workspace}
     </div>

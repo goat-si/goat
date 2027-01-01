@@ -24,10 +24,6 @@
     <string name="b22_plan_changed_elsewhere">Изменено в другом месте на «%1$s».</string>
     <string name="b22_plan_removed_elsewhere">Удалено в другом месте.</string>
     <string name="b22_plan_removed_here_changed_elsewhere">Вы удалили этот пункт, но его изменили в другом месте.</string>
-    <string name="b22_plan_discard_title">Отменить изменения?</string>
-    <string name="b22_plan_discard_body">План останется прежним.</string>
-    <string name="b22_plan_discard">Отменить</string>
-    <string name="b22_plan_keep_editing">Продолжить</string>
     <string name="b22_diff_more_below">Показать строки после изменения выше: %1$d</string>
     <string name="b22_diff_more_above">Показать строки перед изменением ниже: %1$d</string>
     <string name="b22_files_actions">Действия с файлом</string>

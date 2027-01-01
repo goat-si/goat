@@ -67,7 +67,6 @@ public struct SettingsMemoryRouteView: View {
                 NavigationStack {
                     SettingsMemoryEditorView(model: editor)
                 }
-                .interactiveDismissDisabled(editor.blocksInteractiveDismiss)
             }
         }
         .sheet(item: Binding(
@@ -396,7 +395,7 @@ public struct SettingsMemoryRouteView: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
     }
 }
 

@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio end-to-end redaction tests cover shared goat2-host-kit and goat2-host-secrets helpers
 //! `mcp.events` Push/Poll event bus, URI parsing, and bounded NDJSON spool ingestion
 //! (PRD Part 2: `03-prompt-diet-and-mcp-governance`).
 //!
@@ -849,10 +850,13 @@ fn now_unix_ms() -> i64 {
 }
 
 fn sanitize_short_field(raw: &str, max_bytes: usize) -> String {
-    let redacted = crate::auth::redact_remote_mcp_tokens(&crate::auth::redact_client_tokens(
-        &goat2_host_secrets::redact::redact_text(raw),
-    ));
-    let cleaned: String = redacted.chars().filter(|c| !c.is_control()).collect();
+    // Redact before AND after normalization so newline/control-bounded secrets (headers, PEM
+    // blocks, `\n`/`\x07`+token) AND control-split secrets are both caught, while collapsing
+    // tabs/newlines to spaces instead of joining adjacent words.
+    let first = redact_string_all(raw);
+    let normalized = goat2_host_kit::util::normalize_single_line(&first);
+    let second = redact_string_all(&normalized);
+    let cleaned = goat2_host_kit::util::normalize_single_line(&second);
     let trimmed = cleaned.trim();
     if trimmed.len() <= max_bytes {
         return trimmed.to_owned();
@@ -870,30 +874,8 @@ fn redact_string_all(s: &str) -> String {
     ))
 }
 
-fn redact_value_in_place(val: &mut Value) {
-    match val {
-        Value::String(s) => {
-            *s = redact_string_all(s);
-        }
-        Value::Array(items) => {
-            for item in items {
-                redact_value_in_place(item);
-            }
-        }
-        Value::Object(map) => {
-            let entries: Vec<(String, Value)> = std::mem::take(map).into_iter().collect();
-            for (k, mut v) in entries {
-                let safe_k = redact_string_all(&k);
-                redact_value_in_place(&mut v);
-                map.insert(safe_k, v);
-            }
-        }
-        _ => {}
-    }
-}
-
 fn sanitize_and_cap_payload(mut payload: Value) -> Value {
-    redact_value_in_place(&mut payload);
+    goat2_host_secrets::redact::redact_value_with(&mut payload, redact_string_all);
     let serialized = serde_json::to_vec(&payload).unwrap_or_default();
     if serialized.len() <= MAX_EVENT_PAYLOAD_BYTES {
         return payload;
@@ -908,3 +890,57 @@ fn sanitize_and_cap_payload(mut payload: Value) -> Value {
 #[cfg(test)]
 #[path = "events_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod short_field_redaction_tests {
+    use super::sanitize_short_field;
+
+    #[test]
+    fn sanitize_short_field_redacts_before_and_after_normalization() {
+        let ghp = format!("{}{}", "ghp_", "0123456789abcdefghij");
+        let pem_body = "MIIEowIBAAKCAQEAn0123456789abcdef0123456789abcdef";
+        let cases: [(&str, String, &str); 9] = [
+            (
+                "control-split token",
+                "ghp_01234\x0756789abcdefghij".to_owned(),
+                "56789abcdefghij",
+            ),
+            (
+                "Cookie header on line 2",
+                "failed\nCookie: session=supersecretvalue".to_owned(),
+                "supersecretvalue",
+            ),
+            (
+                "Set-Cookie header on line 2",
+                "failed\nSet-Cookie: sid=supersecretvalue".to_owned(),
+                "supersecretvalue",
+            ),
+            (
+                "Authorization ApiKey header on line 2",
+                "failed\nAuthorization: ApiKey supersecretvalue".to_owned(),
+                "supersecretvalue",
+            ),
+            (
+                "truncated PEM key",
+                format!("-----BEGIN PRIVATE KEY-----\n{pem_body}"),
+                pem_body,
+            ),
+            (
+                "complete PEM key",
+                format!("-----BEGIN PRIVATE KEY-----\n{pem_body}\n-----END PRIVATE KEY-----"),
+                pem_body,
+            ),
+            ("newline then token", format!("line\n{ghp}"), &ghp),
+            ("tab then token", format!("line\t{ghp}"), &ghp),
+            ("BEL then token", format!("line\x07{ghp}"), &ghp),
+        ];
+        for (label, input, secret) in cases {
+            let cleaned = sanitize_short_field(&input, 256);
+            assert!(
+                !cleaned.contains(secret),
+                "{label} leaked secret: {cleaned}"
+            );
+        }
+        assert_eq!(sanitize_short_field("word1\tword2", 64), "word1 word2");
+    }
+}
