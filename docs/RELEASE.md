@@ -39,7 +39,7 @@ Desktop installers and release manifests carry both `<channel>` (`nightly` or `s
 - **GitHub Release Titles & Flags**:
   - Nightly (`prerelease: true`, `make_latest: "false"`): `GOAT 2 Nightly <version> (<shortSha>)`
   - Stable (`prerelease: false`, `make_latest: "true"`): `GOAT 2 <version> (<shortSha>)`
-- **Required Release Assets** (18 files indexed and verified in `SHA256SUMS`, plus `SHA256SUMS` and detached Ed25519 signature `SHA256SUMS.sig`; ML-DSA-65 requirements are below):
+- **Required Release Assets** (19 files indexed and verified in `SHA256SUMS`, plus `SHA256SUMS` and detached Ed25519 signature `SHA256SUMS.sig`; ML-DSA-65 requirements are below):
   - **Desktop**:
     - `GOAT-2-<channel>-<version>-<shortSha>-darwin-arm64.dmg`
     - `GOAT-2-<channel>-<version>-<shortSha>-darwin-arm64.zip`
@@ -63,6 +63,7 @@ Desktop installers and release manifests carry both `<channel>` (`nightly` or `s
     - `nightly.json` (nightly) or `latest.json` (stable) — Ed25519-signed desktop update feed, also synced to `feeds/<channel>.json` on `goat-si/goat2-releases` `main`
     - `host-nightly.json` (nightly) or `host-latest.json` (stable) — headless server feed, also synced to `feeds/host-<channel>.json` on `goat-si/goat2-releases` `main`
     - `install-goat2-server.sh` and `install-goat2-server.ps1` — also synced to `goat-si/goat2-releases` `main` (skipping unchanged blobs via Git blob SHA-1)
+    - `goat-browser-bridge.zip` — the GOAT Browser Bridge extension, the same file the Chrome Web Store gets (`pnpm --filter @goat2/chrome-extension package:cws`). `assemble` refuses a full release without it and lists it in the release manifest and `SHA256SUMS`. Every desktop bundle carries a copy in its resources folder, from which Settings saves the unpacked extension. A server install has none and downloads this asset of its own release, checked against the signed `SHA256SUMS`.
     - `release-public-key.pem` — standalone Ed25519 public key matching the key in the packaged runtimes
     - `SHA256SUMS` and `SHA256SUMS.sig` (detached Ed25519 signature over `SHA256SUMS`, required on all production publishes and consumed by `crates/goat2-host/src/update.rs`)
     - `SHA256SUMS.mldsa65.sig` (FIPS 204 ML-DSA-65 signature over the same `SHA256SUMS` bytes, context `goat2-release-sha256sums-v1`, one line of canonical base64): made exactly when the release commit carries the ML-DSA-65 public key (section 6), required on every stable publish, and never dropped once a channel shipped one. Hosts built with that key verify it whenever it is published; stable hosts (and hosts set to `require`) refuse a release without it (section 6). Older hosts never ask for it.

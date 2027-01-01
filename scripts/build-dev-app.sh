@@ -965,6 +965,13 @@ fi
 echo "==> apps/web (vite build)"
 # Packaged assets must resolve relative to the renderer's document URL.
 pnpm --filter @goat2/web build --base=./
+# The browser extension people load from a folder. An older commit cannot package it.
+EXTENSION_ZIP=""
+if [[ -f apps/chrome-extension/scripts/package-cws.mjs ]]; then
+  echo "==> apps/chrome-extension (goat-browser-bridge.zip)"
+  pnpm --filter @goat2/chrome-extension package:cws
+  EXTENSION_ZIP=apps/chrome-extension/dist-cws/goat-browser-bridge.zip
+fi
 echo "==> apps/desktop (rolldown bundle)"
 rm -rf apps/desktop/dist
 pnpm --filter @goat2/desktop build
@@ -1225,6 +1232,7 @@ if [[ -z "$NOTICES_FILE" && "$CHANNEL" != dev ]]; then
   node scripts/release/third-party-notices.ts --out "$NOTICES_FILE"
 fi
 [[ -z "$NOTICES_FILE" ]] || install -m 644 "$NOTICES_FILE" "$RES/THIRD-PARTY-NOTICES.txt"
+[[ -z "$EXTENSION_ZIP" ]] || install -m 644 "$EXTENSION_ZIP" "$RES/goat-browser-bridge.zip"
 mkdir -p "$APP/Contents/Helpers"
 ditto "$CU_HELPER" "$APP/Contents/Helpers/$CU_HELPER_NAME"
 ditto "$SPEECH_ENGINE_DEPLOY" "$RES/bin/speech-engine"
