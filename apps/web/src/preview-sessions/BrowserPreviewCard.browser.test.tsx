@@ -1,4 +1,5 @@
 // The browser card in a thread conversation shows the agent's live tab (owner report 2026-12-05: it stayed blank).
+// discipline-allow: test-bloat-ratio covers NativeBrowserPicture.tsx, agentCardsPlacement.ts and PreviewSessionStackSurface.tsx, whose layout exists only in a browser
 // In Chromium with a fake window.goat2Desktop.preview (the shared contract with apps/desktop): the real started-thread
 // canvas with its Details card pinned and tall, the real Goat2BrowserHost hosting the agent's tab, the right panel
 // closed. The guest page is a canvas inside the hosted <webview> that paints fake, changing frames; a person must see

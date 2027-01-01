@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// discipline-allow: test-bloat-ratio also covers what activeProjectionController.ts keeps of a cursor and how useComputerUseSessions.ts matches a call to its tab
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, onTestFinished, vi } from "vitest";

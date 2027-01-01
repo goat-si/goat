@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+// discipline-allow: test-bloat-ratio covers previewCardIdentity.ts, previewSessionStackStore.ts and useComputerUseSessions.ts together, where pins were lost
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";

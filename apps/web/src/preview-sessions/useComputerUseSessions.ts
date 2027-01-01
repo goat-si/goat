@@ -13,7 +13,7 @@ import {
   type SessionState,
 } from "./activeProjectionController.ts";
 import type { PreviewCard } from "./PreviewSessionStack.tsx";
-import { extensionTabId, isTabCursor, placeExtensionTabCards, withExtensionTab } from "./extensionTabs.ts";
+import { extensionTabId, extensionTabsOf, isTabCursor, noteExtensionSites, placeExtensionTabCards, withExtensionTab } from "./extensionTabs.ts";
 import { browserTabCardId, setCardPreservingOrder, withTabIdentity } from "./previewCardIdentity.ts";
 import { UNNAMED_BROWSER_TARGET } from "./shownCardTarget.ts";
 import {
@@ -131,6 +131,18 @@ function buildFirstSeenLineIndices(state: SessionState): Map<string, number> {
   return firstSeen;
 }
 
+/** DF-501: at most one placeholder for a running call with no known target, and none once the thread's run has a desktop or browser card. */
+function placeUnresolvedCard(
+  cards: Map<string, PreviewCard>,
+  callId: string | undefined,
+  card: Pick<PreviewCard, "thread" | "handoffReason"> & { readonly threadId: string; readonly runId: string },
+  isWaiting: boolean,
+): void {
+  if (callId === undefined || [...cards.values()].some((entry) => entry.threadId === card.threadId && entry.runId === card.runId && entry.kind !== "unresolved")) return;
+  const id = JSON.stringify([card.threadId, card.runId, "unresolved", callId]);
+  cards.set(id, { ...card, id, target: "", status: isWaiting ? "waiting" : "working", kind: "unresolved" });
+}
+
 /** A running call remains visible even before target metadata is available. */
 export function collectComputerUseSessions(state: SessionState, cursors: readonly Cursor[], now: number): PreviewCard[] {
   const result = new Map<string, PreviewCard>();
@@ -145,7 +157,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
     const images = screenCellImagesByToolItem(view.lines);
     const engines = browserEnginesByToolItem(view.lines);
     const latestImages = new Map<string, ScreenCellImageRef>();
-    const extensionTabs = machine ? NO_CURSORS : cursors.filter((cursor) => cursor.threadId === key && cursor.runId === runId && extensionTabId(cursor.targetId) !== null);
+    const extensionTabs = machine ? NO_CURSORS : extensionTabsOf(cursors, key, runId);
     const extensionSites = new Map<string, string>();
     const openHandoff = deriveThreadCached(view).openRequests.find((req) => req.kind === "handoff");
     const handoffReason = openHandoff
@@ -276,7 +288,7 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
       const engine = engines.get(item.id);
       const named = item.outputMeta?.screenRun?.targets ?? [];
       const targetList = named.flatMap((target) => withExtensionTab(target, extensionTabs, line.seq, engine?.engine) ?? []);
-      for (const { tabId, label } of targetList) if (tabId && label && extensionTabId(tabId) !== null) extensionSites.set(tabId, label);
+      noteExtensionSites(extensionSites, targetList);
       const cellImages = images.get(item.id)?.images ?? [];
       const normalizedTabIds = targetList.map((t) =>
         t.kind === "tab" && t.tabId ? (extractRuntimeTabId(t.tabId) ?? t.tabId) : undefined,
@@ -391,27 +403,9 @@ export function collectComputerUseSessions(state: SessionState, cursors: readonl
         });
       }
     }
-    placeExtensionTabCards(result, extensionTabs, { threadId: key, runId, thread: card.title, ...(handoffReason ? { handoffReason } : {}) }, openHandoff !== undefined, (tabId) => ({
-      target: extensionSites.get(tabId),
-      imageRef: latestImages.get(JSON.stringify(["tab-id", tabId])),
-    }));
-    // DF-501: suppress "unresolved" fallback card whenever this thread & run already has a resolved
-    // desktop or browser card, and emit at most one unresolved placeholder when no target is known yet.
-    const hasResolvedForRun = [...result.values()].some((entry) => entry.threadId === key && entry.runId === runId && entry.kind !== "unresolved");
-    const firstUnresolvedId = unresolvedRunningIds[0];
-    if (!hasResolvedForRun && firstUnresolvedId !== undefined && !machine) {
-      const id = JSON.stringify([key, card.activeRunId, "unresolved", firstUnresolvedId]);
-      result.set(id, {
-        id,
-        threadId: key,
-        target: "",
-        thread: card.title,
-        status: openHandoff ? "waiting" : "working",
-        kind: "unresolved",
-        runId,
-        ...(handoffReason ? { handoffReason } : {}),
-      });
-    }
+    const shared = { threadId: key, runId, thread: card.title, ...(handoffReason ? { handoffReason } : {}) };
+    placeExtensionTabCards(result, extensionTabs, shared, openHandoff !== undefined, extensionSites, latestImages);
+    if (!machine) placeUnresolvedCard(result, unresolvedRunningIds[0], shared, openHandoff !== undefined);
   }
   return [...result.values()];
 }
