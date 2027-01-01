@@ -6,24 +6,22 @@ use crate::update::activation::{KEEP_NEWEST, Protected, collect_garbage};
 use std::time::{Duration, Instant, SystemTime};
 
 struct Install {
-    _dir: tempfile::TempDir,
-    prefix: PathBuf,
+    prefix: tempfile::TempDir,
     versions: PathBuf,
 }
 
 impl Install {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let prefix = dir.path().join("prefix");
+        let prefix = tempfile::tempdir().unwrap();
         for folder in ["current", "bin", "versions"] {
-            fs::create_dir_all(prefix.join(folder)).unwrap();
+            fs::create_dir(prefix.path().join(folder)).unwrap();
         }
-        let versions = prefix.join("versions");
-        Self {
-            _dir: dir,
-            prefix,
-            versions,
-        }
+        let versions = prefix.path().join("versions");
+        Self { prefix, versions }
+    }
+
+    fn at(&self, path: &str) -> PathBuf {
+        self.prefix.path().join(path)
     }
 
     fn add(&self, name: &str, hours: u64) -> PathBuf {
@@ -36,8 +34,7 @@ impl Install {
         let mut options = fs::OpenOptions::new();
         options.access_mode(0x0012_0189).custom_flags(0x0200_0000);
         let when = SystemTime::now() - Duration::from_secs(3600 * hours);
-        let opened = options.open(&folder).unwrap();
-        opened.set_modified(when).unwrap();
+        options.open(&folder).unwrap().set_modified(when).unwrap();
         folder
     }
 
@@ -50,14 +47,12 @@ impl Install {
     fn clean(&self, tasks: &[&str]) -> Vec<String> {
         let mut texts = texts_now(&self.versions).unwrap();
         texts.extend(tasks.iter().map(|task| (*task).to_owned()));
-        let bin = self.prefix.join("bin");
-        let protected = Protected::gather(&self.versions, &bin, None, &[], &texts);
+        let protected = Protected::gather(&self.versions, &self.at("bin"), None, &[], &texts);
         let now = SystemTime::now();
-        let removed = collect_garbage(&self.versions, &protected, KEEP_NEWEST, now);
+        let mut removed = collect_garbage(&self.versions, &protected, KEEP_NEWEST, now);
+        removed.sort();
         let name = |path: &PathBuf| path.file_name().unwrap().to_string_lossy().into_owned();
-        let mut names: Vec<String> = removed.iter().map(name).collect();
-        names.sort();
-        names
+        removed.iter().map(name).collect()
     }
 }
 
@@ -74,18 +69,14 @@ fn run_from(folder: &Path) -> std::process::Child {
 #[test]
 fn a_folder_in_use_stays_whole_and_an_interrupted_cleanup_goes_on() {
     let it = Install::new();
-    for (hours, v) in [
-        (20, "old-a"),
-        (19, "old-b"),
-        (18, "old-c"),
-        (3, "new-a"),
-        (2, "new-b"),
-        (1, "new-c"),
-    ] {
-        it.add(v, hours);
+    for v in ["old-a", "old-b", "old-c"] {
+        it.add(v, 20);
+    }
+    for v in ["new-a", "new-b", "new-c"] {
+        it.add(v, 1);
     }
     // old-a runs, old-b runs through a junction that moved on, and old-c holds a link.
-    let (unit, outside) = (it.prefix.join("current/unit"), it.prefix.join("outside"));
+    let (unit, outside) = (it.at("current/unit"), it.at("outside"));
     fs::create_dir(&outside).unwrap();
     fs::write(outside.join("file"), "").unwrap();
     point(&it.versions.join("old-c/link"), &outside).unwrap();
@@ -132,16 +123,8 @@ fn a_folder_in_use_stays_whole_and_an_interrupted_cleanup_goes_on() {
         child.wait().unwrap();
     }
     point(&unit, &it.versions.join("new-c")).unwrap();
-    let rest = [
-        ".deleting.old-b",
-        ".removing.again",
-        "again",
-        "late",
-        "named",
-        "old-a",
-        "task",
-    ];
-    assert_eq!(it.clean(&[]), rest);
+    let rest = ".deleting.old-b .removing.again again late named old-a task";
+    assert_eq!(it.clean(&[]).join(" "), rest);
 }
 
 #[test]
@@ -154,9 +137,9 @@ fn a_version_named_in_any_spelling_stays_and_ten_go_at_a_time() {
     for i in 0..15 {
         it.add(&format!("idle-{i:02}"), 50 - i);
     }
-    let (hop, bin) = (it.prefix.join("hop"), it.prefix.join("bin"));
+    let (hop, bin) = (it.at("hop"), it.at("bin"));
     point(&hop, &it.versions.join("by-hop")).unwrap();
-    point(&it.prefix.join("current/unit"), &hop).unwrap();
+    point(&it.at("current/unit"), &hop).unwrap();
     fs::write(bin.join("a.cmd"), "cd /d ..\\VERSIONS\\By-Case").unwrap();
     fs::write(bin.join("b.bat"), "set V=by-variable").unwrap();
     let wide = "..\\versions\\by-utf16"
@@ -170,18 +153,11 @@ fn a_version_named_in_any_spelling_stays_and_ten_go_at_a_time() {
     assert!(named.iter().all(|v| it.is_whole(v)));
 
     // What cannot be told keeps everything.
-    for text in [
-        "X:\\versions\\BY-VAR~1\\goat2.exe",
-        "..\\versions\\%V%\\goat2.exe",
-    ] {
+    for text in ["X:\\versions\\BY-VAR~1\\goat2", "..\\versions\\%V%\\goat2"] {
         fs::write(bin.join("d.cmd"), text).unwrap();
         assert!(texts_now(&it.versions).is_err(), "{text}");
     }
-    fs::write(
-        bin.join("d.cmd"),
-        "\"%~dp0..\\versions\\by-case\\goat2.exe\" %~1",
-    )
-    .unwrap();
+    fs::write(bin.join("d.cmd"), "%~dp0..\\versions\\by-case\\goat2 %~1").unwrap();
     assert!(texts_now(&it.versions).is_ok());
     fs::remove_dir(&hop).unwrap();
     assert!(texts_now(&it.versions).is_err(), "a junction to nothing");

@@ -368,11 +368,11 @@ fn managed_context<'a>(fake: &'a Fake, dir: &'a Path, prefix: &Path, version: &s
     let stable = Stable::new(&root, dir);
     let mut ctx = context(fake, dir);
     ctx.spec.exe = stable.exe.clone();
-    ctx.binary = binary;
+    (ctx.binary, ctx.source) = (binary, Some(source));
     ctx.stable = Some(stable);
-    ctx.source = Some(source);
     ctx
 }
+mod prefix_lock;
 fn stable_of(prefix: &Path, dir: &Path) -> Stable {
     Stable::new(&canonical_prefix(prefix).unwrap(), dir)
 }
@@ -1534,22 +1534,6 @@ fn a_failed_start_after_install_restores_the_previous_service() {
     state.assert_points_at(&prefix, tmp.path(), "old");
     assert_eq!(state.version, "old");
     assert!(state.pid.is_some());
-}
-
-/// An update removes old versions that nothing names, and an install that fails points back at one.
-#[test]
-fn an_install_waits_for_an_update_of_its_prefix() {
-    let (tmp, fake, prefix) = stable_fixture();
-    let before = mutations(&fake);
-    let held = crate::update::activation::lock_prefix_within(&prefix, Duration::ZERO).unwrap();
-    let mut install_new = managed_context(&fake, tmp.path(), &prefix, "new");
-    install_new.deadline = Instant::now() + Duration::from_millis(300);
-    let err = install_new.execute(install()).unwrap_err();
-    assert!(err.contains("another update is running"), "{err}");
-    assert_eq!(mutations(&fake), before);
-    drop(held);
-    let install_new = managed_context(&fake, tmp.path(), &prefix, "new");
-    install_new.execute(install()).unwrap();
 }
 
 /// Review R1 P1: Task Scheduler starts an instance while the junction is being repointed. The
