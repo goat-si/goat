@@ -40,11 +40,11 @@ export const KNOWN_NON_WEB_SCHEMES: ReadonlySet<string> = new Set([
 
 /** Starts of searches whose next word is often an email address, and times. */
 const SEARCH_START_PATTERN =
-  /^(?:-?(?:site|(?:all)?in(?:url|title|text)|filetype|ext|from|to|cc|related|cache|define|before|after):|\d{1,2}:\d{2}\b)/i;
+  /^(?:-?(?:site|(?:all)?in(?:url|title|text)|filetype|ext|from|to|cc|author|lang|related|cache|define|before|after):|\d{1,2}:\d{2}\b)/i;
 /** user:password@host, where the user can be an email address. */
 const TYPED_PASSWORD_PATTERN = /^[^\s/?#:]+:[^\s@]\S*@[^\s@]/;
 /** The same with spaces in the password. The host has to look like one, because "node:fs types @types/node" is a search. */
-const SPACED_PASSWORD_PATTERN = /^[^\s/?#:]+:\S.*@(?:localhost|[^\s@/?#]+(?:\.[^\s@/?#]+|:\d+))(?:[\s/?#]|$)/is;
+const SPACED_PASSWORD_PATTERN = /^[^\s/?#:]+:\S.*@(?:localhost|\[[\da-f:.]+\]|[^\s@/?#.:]+[.:][^\s@/?#]+)(?:[\s/?#:]|$)/is;
 
 /** A local file, a script, page content or an address with a password. A search engine must not get it. */
 export function isPrivateAddressText(text: string): boolean {

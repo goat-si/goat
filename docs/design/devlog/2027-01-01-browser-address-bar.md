@@ -17,8 +17,11 @@
 
 - The address in the toolbar of a remote browser is the one the person opened last, as before. The host does not report where the page went
   after a link, a redirect or a step of the agent.
-- A search such as `re:Invent bob@example.com` is refused, because it looks like a user and a password.
-- Still searched for: a path without a drive or a scheme (`/etc/passwd`, `~/notes.txt`), HTML as text, and a password with a space before a
-  host without a dot (`user:pa ss@intranet`).
+- Some searches are refused, because they look like a password, a script or a path: `re:Invent bob@example.com`,
+  `error:cannot install react@19.3.0`, `JavaScript: Array.map() vs forEach()` and `file: .gitignore syntax`.
+- Still searched for: a path without a drive or a scheme (`/etc/passwd`, `~/notes.txt`), HTML as text, `javascript: document.cookie`, and a
+  password that stands after other words (`ssh user:pass@host`), after a space (`user: pa ss@host.com`) or, with a space in it, before a host
+  without a dot.
+- In forced colors the field shows the start of a long host, as any input does.
 - The address bar of a local tab in the desktop app still cuts a long host at the right.
 - Google as the default for tabs in the person's own Chrome is not built. The setting cannot tell a choice of DuckDuckGo from the default.

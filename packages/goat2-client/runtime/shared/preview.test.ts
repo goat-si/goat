@@ -106,7 +106,7 @@ describe("resolveAddressBarInput", () => {
   it("keeps passwords, files, scripts and page content from a search engine", () => {
     for (const input of [
       "user:pa ss@example.com", "user:p@ss word@example.com/a b", "https:user:pa ss@example.com", "user:pa ss@example.com please",
-      "user:pass@intranet please", "alice@corp.com:pa ss@host.com", "//user:pass@example.com", "open https://user:pass@example.com",
+      "user:pass@intranet please", "user:pa ss@[::1]", "user:pa ss@devbox:8080", "alice@corp.com:pa ss@host.com", "//user:pass@example.com", "open https://user:pass@example.com",
       "file:/etc/my file.txt", "file: /etc/passwd", "C:\\Users\\me\\tax return.pdf", "\"C:\\Users\\me\\tax return.pdf\"", "\\\\server\\share\\tax return.pdf",
       "javascript:alert('a b')", "JavaScript: alert(1)", "\u200bjavascript:alert(1)",
       "data:text/html,<b>a b</b>", "view-source:https://example.com/a b", "mailto:alice@example.com hello",
@@ -117,7 +117,7 @@ describe("resolveAddressBarInput", () => {
     for (const input of [
       "data: science", "JavaScript: The Good Parts", "file: naming conventions", "c: programming", "http: explained",
       "note: mail bob@example.com", "alice@intranet", "12:30 meeting bob@example.com", "東京:天気 @nhk",
-      "site:example.com bob@example.com", "-site:example.com bob@example.com", "from:bob@example.com invoices", "ext:pdf bob@example.com",
+      "site:example.com bob@example.com", "-site:example.com bob@example.com", "from:bob@example.com invoices", "ext:pdf bob@example.com", "author:bob@example.com commits",
       "node:fs types @types/node", "Route::get @csrf", "what is https://medium.com/@user",
     ]) expect(resolveAddressBarInput(input), input).toBe("https://duckduckgo.com/?q=" + encodeURIComponent(input));
   });
@@ -127,6 +127,15 @@ describe("resolveAddressBarInput", () => {
       expect(resolveAddressBarInput(input), input).toBe("https://example.com/x");
     }
     expect(resolveAddressBarInput("http:/example.com")).toBe("http://example.com/");
+    for (const input of ["https:", "https:/", "https://"]) expect(() => resolveAddressBarInput(input), input).toThrow(PreviewUrlNormalizationError);
+  });
+
+  it("stays fast on long pasted text", () => {
+    const started = performance.now();
+    for (const text of ["a:b @" + "a.".repeat(50_000) + "@", "a:b" + " @a".repeat(30_000), "a:" + "b@".repeat(50_000) + " "]) {
+      resolveAddressBarInput(text + " x");
+    }
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 
   it("searches with the given template and still opens addresses directly", () => {
