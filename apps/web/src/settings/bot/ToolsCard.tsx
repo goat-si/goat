@@ -262,7 +262,7 @@ export function ToolsCard({ bot, editable }: { bot: BotProfile; editable: boolea
         : tr("settings.connectors.access.readWrite");
 
   return (
-    <BotCard title={title} data="tools" busy={cmd.busy} description={tr("settings.bot.tools.description")}
+    <BotCard title={title} data="tools" busy={cmd.busy} unsaved={dirty} description={tr("settings.bot.tools.description")}
       footer={<>
         {problem ? <InlineError>{problem === "too_many"
           ? tr("settings.bot.tools.tooMany", { max: TOOL_NAMES_MAX })

@@ -1,7 +1,12 @@
+// discipline-allow: test-bloat-ratio covers File/Diff/Terminal popout dock panelTab encoding and navigated-path handoff
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
+import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { toastManager } from "../components/ui/toast.tsx";
 import type { DesktopThreadPopoutsBridge } from "../env.d.ts";
 import { threadKey } from "../host/threadIdentity.ts";
+import { decodePanelTab } from "../rightPanel/panelHandoff.ts";
+import { encodeSurfacePopoutPanelTab } from "./surfacePopoutClose.ts";
 import {
   buildWebSurfacePopoutUrl,
   popOutSurface,
@@ -154,5 +159,54 @@ describe("surfacePopout (Desktop + Web launcher and return-to-main)", () => {
     await returnPopoutToMain(ref);
     expect(openerFocus).toHaveBeenCalledTimes(1);
     expect(winClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("encodes and forwards panelTab when returning File, Diff, and Terminal popouts to main (#10)", async () => {
+    const dock = vi.fn(async () => ({ closed: true }));
+    const bridge: DesktopThreadPopoutsBridge = {
+      open: vi.fn(async () => ({ ok: true as const, focused: false })),
+      close: vi.fn(async () => ({ closed: true })),
+      dock,
+      list: vi.fn(async () => []),
+    };
+    vi.stubGlobal("window", { goat2Desktop: { platform: "darwin", threadPopouts: bridge } });
+    const ref = toDesktopSurfacePopoutRef({
+      surface: "file",
+      environmentId: "local",
+      threadKey: "thr_1",
+      targetPath: "src/a.ts",
+      line: 42,
+    })!;
+    const filePanelTab = encodeSurfacePopoutPanelTab(ref, "src/b.ts");
+    expect(filePanelTab).toBeDefined();
+    await returnPopoutToMain(ref, { panelTab: filePanelTab });
+    expect(dock).toHaveBeenCalledWith({ ...ref, panelTab: filePanelTab });
+
+    const threadRef = scopeThreadRef(EnvironmentId.make("local"), ThreadId.make("thr_1"));
+    expect(decodePanelTab(threadRef, filePanelTab!)).toMatchObject({
+      id: "file:src/b.ts",
+      kind: "file",
+      relativePath: "src/b.ts",
+      revealLine: null,
+    });
+    const originalFileTab = encodeSurfacePopoutPanelTab(ref, "src/a.ts")!;
+    expect(decodePanelTab(threadRef, originalFileTab)).toMatchObject({
+      id: "file:src/a.ts",
+      kind: "file",
+      relativePath: "src/a.ts",
+      revealLine: 42,
+    });
+
+    const diffRef = toDesktopSurfacePopoutRef({ surface: "diff", threadKey: "thr_1" })!;
+    expect(decodePanelTab(threadRef, encodeSurfacePopoutPanelTab(diffRef)!)).toMatchObject({ id: "diff", kind: "diff" });
+
+    const termRef = toDesktopSurfacePopoutRef({ surface: "terminal", threadKey: "thr_1", terminalId: "term_9" })!;
+    expect(decodePanelTab(threadRef, encodeSurfacePopoutPanelTab(termRef)!)).toMatchObject({
+      id: "terminal:term_9",
+      kind: "terminal",
+      resourceId: "term_9",
+      terminalIds: ["term_9"],
+      activeTerminalId: "term_9",
+    });
   });
 });

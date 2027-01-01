@@ -351,21 +351,27 @@ it("pre-selects the first healthy local provider on New Chat (NEW-CHAT-MODEL-01)
   });
 });
 
-it("keeps a remote new draft unsent until a model is explicitly picked", async () => {
+it("keeps a remote new draft unsent until a healthy remote provider loads, then auto-selects it", async () => {
   const { host, transport } = mountThreadColumn({ card: null });
-  act(() => targetNewThreadMachine({ nodeId: "remote", name: "remote" }));
-  act(() => setRemoteNewThreadOptions({ nodeId: "remote", name: "remote" }, [], handoffEntries(), []));
+  const machine = { nodeId: "remote", name: "remote" };
+  act(() => targetNewThreadMachine(machine));
   write("start after selection");
   await enter(host);
   expect(transport.sent.filter((frame) => frame.type === "start_thread")).toHaveLength(0);
   expect(editor?.getValue()).toBe("start after selection");
-  selectCodexModel(host);
+  // Empty remote catalog (no healthy provider) keeps the draft unsent.
+  act(() => setRemoteNewThreadOptions(machine, [], [], []));
+  await enter(host);
+  expect(transport.sent.filter((frame) => frame.type === "start_thread")).toHaveLength(0);
+  expect(editor?.getValue()).toBe("start after selection");
+  // Loading a healthy remote provider catalog auto-selects the first healthy provider so Enter starts the thread.
+  act(() => setRemoteNewThreadOptions(machine, [], handoffEntries(), []));
   await enter(host);
   expect(transport.sent.filter((frame) => frame.type === "start_thread")).toHaveLength(1);
   expect(transport.sent.find((frame) => frame.type === "start_thread")).toMatchObject({
     text: "start after selection",
     modelSelection: { instanceId: "codex", model: "gpt-6.1-sol" },
-    machine: { nodeId: "remote", name: "remote" },
+    machine,
   });
 });
 
