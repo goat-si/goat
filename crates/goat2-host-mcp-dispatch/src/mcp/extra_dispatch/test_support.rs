@@ -399,8 +399,8 @@ pub(crate) fn open_fake_host(opts: HostOptions, fake: Arc<FakeEngine>) -> Host {
     Host::open(opts, Arc::new(store), fake, stall).unwrap()
 }
 
-#[cfg(test)]
 /// The grant of a session of a built-in provider, whose instance has the driver's name.
+#[cfg(test)]
 pub(crate) fn mcp_grant(
     thread: &ThreadId,
     process_generation: u64,
@@ -421,6 +421,7 @@ pub(crate) fn mcp_grant(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn thread_spec(
     title: &str,
     engine: goat2_contracts::EngineConfig,

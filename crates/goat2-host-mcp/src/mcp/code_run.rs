@@ -24,6 +24,7 @@ use crate::screen::child::{CellRequest, ChildError};
 use crate::screen::goat_port::{
     CellMode, CodeCellCallMeta, CodeCellRunContext, GoatCallOutcome, GoatCallPort,
 };
+use crate::screen::handoff_lease::{self, ReleaseUnopened};
 use crate::screen::journal::{
     CellJournalStore, MAX_ARGS_SUMMARY_BYTES, canonical_json, redact_preserving_lines,
     step_fingerprint, truncate_args_summary,
@@ -350,10 +351,12 @@ pub(super) async fn execute_code_run(
             brain_deadline: None,
         },
     );
-    let outcome = match service.host.engine_router() {
+    let router = service.host.engine_router();
+    let _unopened = (router.clone()).map(|router| ReleaseUnopened(router, cell_id.clone()));
+    let outcome = match &router {
         Some(router) => {
-            let run_id = caller.run_id.as_str();
-            crate::screen::handoff_lease::code_scope(&router, &caller.thread_id, run_id, run).await
+            let cell = (caller.run_id.as_str(), cell_id.as_str());
+            handoff_lease::scope(router, &caller.thread_id, cell, run).await
         }
         None => run.await,
     };

@@ -269,7 +269,6 @@ impl McpSurface {
         duration_ms: u64,
     ) {
         let Ok(_guard) = self.fence(caller).await else {
-            self.drop_unopened_captchas(&caller.thread_id);
             return;
         };
         let screen_turn_id = self

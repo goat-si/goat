@@ -3,23 +3,13 @@
 use super::*;
 
 impl McpSurface {
-    /// Without a card nobody could end these holds.
-    pub(super) fn drop_unopened_captchas(&self, thread: &ThreadId) {
-        let leases = &self.screen_state().engine_router().handoffs;
-        for card in leases.pending(thread) {
-            if card.watch.is_some() {
-                leases.resolved(thread, &card.request.request_id);
-            }
-        }
-    }
-
     pub(super) fn complete_screen_cell(
         &self,
         thread: &ThreadId,
         row: goat2_contracts::ItemCompleted,
     ) -> Option<SurfaceResult> {
         let leases = &self.screen_state().engine_router().handoffs;
-        let cards = leases.pending(thread);
+        let cards = leases.pending(thread, row.item.id.as_str());
         let mut events = vec![LogEvent::ItemCompleted(Box::new(row))];
         events.extend(
             cards
@@ -28,6 +18,7 @@ impl McpSurface {
                 .map(|c| LogEvent::RequestOpened(c.request.clone())),
         );
         if let Err(error) = self.append(thread, events) {
+            tracing::warn!("Could not write the row of a cell: {error}");
             for c in cards.into_iter().filter(|c| c.watch.is_some()) {
                 leases.resolved(thread, &c.request.request_id);
             }
@@ -729,8 +720,11 @@ async fn captcha_cell(cell: &str, from: InputSource, end: &'static str) {
     }
     let open = host.store().fold(thread).unwrap().open_requests;
     if end == "ended before its row" {
-        let leases = &host.screen_state().engine_router().handoffs;
-        assert!(open.is_empty() && leases.pending(thread).is_empty());
+        let holds = &host.screen_state().engine_router().handoffs;
+        assert!(
+            open.is_empty()
+                && !holds.claim_blocked(&goat2_contracts::BrowserEngine::Builtin, "tab-1", None)
+        );
         return;
     }
     assert_eq!((open.len(), desk.requests().len()), (1, 2));

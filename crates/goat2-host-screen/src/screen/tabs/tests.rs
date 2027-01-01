@@ -5820,10 +5820,10 @@ async fn captcha_done_requires_the_same_unheld_tab_and_one_clear_read() {
     let owner = |tab| relay.event_with_controller(desk.seq, &key, tab, &state, None, agent);
     assert!(owner(&tab));
     let reserve = async |tab: &goat2_contracts::screen_relay::ScreenTabRef| {
-        scope(&port, &thread, async {
+        scope(&port, &thread, ("run", "cell"), async {
             assert!(hold(tab, true));
             assert!(hold(tab, false));
-            let mut cards = port.handoffs.pending(&thread);
+            let mut cards = port.handoffs.pending(&thread, "cell");
             assert_eq!(cards.len(), 1);
             cards.pop().unwrap()
         })

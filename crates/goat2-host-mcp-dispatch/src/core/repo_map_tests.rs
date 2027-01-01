@@ -308,6 +308,7 @@ async fn repo_map_outside_cwd_enforces_mode_project_and_worker_boundaries() {
     let grant_for = |thread_id: goat2_contracts::ThreadId, generation| {
         mcp_grant(&thread_id, generation, "codex")
     };
+    let map = async |grant, args| service.call(&breaker, grant, "repo.map", args).await;
 
     // 1. ApprovalRequired User thread: CAN map registered project (by projectId or abs path),
     //    STRICTLY REFUSED on unregistered outside-cwd path.
@@ -320,14 +321,7 @@ async fn repo_map_outside_cwd_enforces_mode_project_and_worker_boundaries() {
     )
     .await;
     let approval_grant = grant_for(approval_tid, approval_caller.process_generation);
-    let mapped_proj = ok(&service
-        .call(
-            &breaker,
-            approval_grant.clone(),
-            "repo.map",
-            json!({"projectId": proj_id}),
-        )
-        .await);
+    let mapped_proj = ok(&map(approval_grant.clone(), json!({"projectId": proj_id})).await);
     assert!(
         mapped_proj["map"]
             .as_str()
@@ -335,14 +329,11 @@ async fn repo_map_outside_cwd_enforces_mode_project_and_worker_boundaries() {
             .contains("RegisteredProject"),
         "{mapped_proj}"
     );
-    let mapped_proj_abs = ok(&service
-        .call(
-            &breaker,
-            approval_grant.clone(),
-            "repo.map",
-            json!({"path": proj_dir.display().to_string()}),
-        )
-        .await);
+    let mapped_proj_abs = ok(&map(
+        approval_grant.clone(),
+        json!({"path": proj_dir.display().to_string()}),
+    )
+    .await);
     assert!(
         mapped_proj_abs["map"]
             .as_str()
@@ -352,14 +343,11 @@ async fn repo_map_outside_cwd_enforces_mode_project_and_worker_boundaries() {
     );
     assert_eq!(
         refusal(
-            &service
-                .call(
-                    &breaker,
-                    approval_grant,
-                    "repo.map",
-                    json!({"path": ext_dir.display().to_string()}),
-                )
-                .await
+            &map(
+                approval_grant,
+                json!({"path": ext_dir.display().to_string()})
+            )
+            .await
         ),
         "workspace_path_outside_root"
     );
@@ -375,14 +363,11 @@ async fn repo_map_outside_cwd_enforces_mode_project_and_worker_boundaries() {
     .await;
     assert_eq!(
         refusal(
-            &service
-                .call(
-                    &breaker,
-                    grant_for(auto_tid, auto_caller.process_generation),
-                    "repo.map",
-                    json!({"path": ext_dir.display().to_string()}),
-                )
-                .await
+            &map(
+                grant_for(auto_tid, auto_caller.process_generation),
+                json!({"path": ext_dir.display().to_string()})
+            )
+            .await
         ),
         "workspace_path_outside_root"
     );
