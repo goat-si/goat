@@ -260,10 +260,7 @@ fn mask_mcp_server_in_place(server: &mut Value) {
                 other => mask_all_strings(other),
             },
             "env" | "headers" => mask_mcp_secret_map(value),
-            "secretRef" => match value {
-                Value::String(_) => {}
-                other => mask_all_strings(other),
-            },
+            "secretRef" => mask_secret_ref(value),
             _ => hide(value, holds_secret(field)),
         }
     }
@@ -296,6 +293,36 @@ fn mask_all_strings(value: &mut Value) {
             }
         }
         _ => {}
+    }
+}
+
+fn is_lower_hex_32(text: &str) -> bool {
+    text.len() == 32 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn is_opaque_secret_ref(text: &str) -> bool {
+    if let Some(hex) = text
+        .strip_prefix("secret-ref:")
+        .or_else(|| text.strip_prefix("mcp-bound:"))
+    {
+        return is_lower_hex_32(hex);
+    }
+    let Some(id) = text.strip_prefix("secret:") else {
+        return false;
+    };
+    !id.is_empty()
+        && text.len() <= 128
+        && !id.contains("..")
+        && id.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+fn mask_secret_ref(value: &mut Value) {
+    match value {
+        Value::String(text) if is_opaque_secret_ref(text) => {}
+        other => mask_all_strings(other),
     }
 }
 
@@ -338,10 +365,7 @@ fn mask_mcp_secret_entry(entry: &mut Value) {
                     if matches!(text.as_str(), "stored" | "reference" | "secret_ref") => {}
                 other => mask_all_strings(other),
             },
-            "secretRef" => match value {
-                Value::String(_) => {}
-                other => mask_all_strings(other),
-            },
+            "secretRef" => mask_secret_ref(value),
             "provider" | "referenceProvider" => match value {
                 Value::String(text) if is_provider_slug(text) => {}
                 other => mask_all_strings(other),
@@ -480,8 +504,12 @@ fn hide(value: &mut Value, secret: bool) {
         }
         Value::Object(fields) => {
             // The name of a Vault item stays, so a person sees which one they approve.
-            for (field, value) in fields.iter_mut().filter(|(field, _)| *field != "secretRef") {
-                hide(value, holds_secret(field));
+            for (field, value) in fields.iter_mut() {
+                if field == "secretRef" {
+                    mask_secret_ref(value);
+                } else {
+                    hide(value, holds_secret(field));
+                }
             }
         }
         _ => {}

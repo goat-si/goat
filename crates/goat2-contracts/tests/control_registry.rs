@@ -634,18 +634,18 @@ fn mcp_server_masking_is_fail_closed_for_args_and_urls() {
     assert_ne!(h1, h2);
 }
 
+fn is_hidden_mark(value: &Value) -> bool {
+    value
+        .as_str()
+        .and_then(|s| s.strip_prefix("[hidden:")?.strip_suffix(']'))
+        .is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 #[test]
 fn mcp_server_masking_hides_secret_references_and_env_headers() {
     let act = |frame: Value| json!([{"id": "a", "action": {"type": "invoke_control_frame", "frame": frame}}]);
     let with = |server: Value| json!([set("a", "mcpServers", json!({"a": server}))]);
-
-    let is_mark = |value: &Value| {
-        value.as_str().is_some_and(|s| {
-            s.strip_prefix("[hidden:")
-                .and_then(|rest| rest.strip_suffix(']'))
-                .is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
-        })
-    };
+    let is_mark = is_hidden_mark;
 
     let stdio = json!({
         "transport": "stdio",
@@ -932,6 +932,66 @@ fn mcp_server_masking_hides_secret_references_and_env_headers() {
         assert!(
             !refused.contains("op://") && !refused.contains("Stripe") && !refused.contains("Corp"),
             "decode error quoted secret reference: {refused}"
+        );
+    }
+}
+
+#[test]
+fn secret_ref_masking_fails_closed_for_non_opaque_values() {
+    use goat2_contracts::{carries_secret, mask_mcp_servers, mask_secrets};
+    let act = |f| json!([{"id": "a", "action": {"type": "invoke_control_frame", "frame": f}}]);
+    let with = |s| json!([set("a", "mcpServers", json!({"a": s}))]);
+    let (vault, host, bound) = (
+        "secret:stripe_key",
+        "secret-ref:0123456789abcdef0123456789abcdef",
+        "mcp-bound:fedcba9876543210fedcba9876543210",
+    );
+    let (op, cred, inj) = (
+        "op://Private/Prod/token",
+        "sk-live-arbitrary-credential-999",
+        "[hidden:0123456789abcdef]INJECTED",
+    );
+    let entry = |r: &str| json!({"kind": "secret_ref", "secretRef": r});
+    fn sr<'a>(m: &'a Value, k: &str) -> &'a Value {
+        &m[k]["secretRef"]
+    }
+    let server = json!({
+        "transport": "stdio", "command": "stripe-mcp",
+        "env": {"V": entry(vault), "H": entry(host), "B": entry(bound), "OP": entry(op), "CR": entry(cred)}
+    });
+    let upsert = act(json!({"type": "upsert_mcp_server", "name": "a", "server": server}));
+    for (steps, ptr) in [(with(server.clone()), "/a/env"), (upsert, "/server/env")] {
+        let built = plan(steps).unwrap();
+        let action = &built.steps()[0].action;
+        let shown = format!("{} {built:?} {}", json!(built), action.after());
+        assert!(!shown.contains(op) && !shown.contains("Private/Prod") && !shown.contains(cred));
+        let after = action.after();
+        let env = after.pointer(ptr).unwrap();
+        assert!(*sr(env, "V") == vault && *sr(env, "H") == host && *sr(env, "B") == bound);
+        assert!(is_hidden_mark(sr(env, "OP")) && is_hidden_mark(sr(env, "CR")));
+        assert!(!action.is_masked() && carries_secret(&action.sent().unwrap()));
+        let rb: ActionPlan = serde_json::from_value(json!(built)).unwrap();
+        assert!(rb.steps()[0].action.is_masked() && rb.plan_hash() == built.plan_hash());
+    }
+    let m = mask_mcp_servers(json!({"a": server}));
+    let env = &m["a"]["env"];
+    assert!(!m.to_string().contains(op) && !m.to_string().contains(cred) && *sr(env, "V") == vault);
+    assert!(is_hidden_mark(sr(env, "OP")) && is_hidden_mark(sr(env, "CR")));
+    let inj_srv = json!({"transport": "stdio", "command": "c", "env": {"X": entry(inj)}});
+    let inj_f = json!({"type": "upsert_mcp_server", "name": "a", "server": inj_srv});
+    let inj_s = json!(plan(act(inj_f)).unwrap()).to_string();
+    assert!(!inj_s.contains("INJECTED") && !inj_s.contains("0123456789abcdef"));
+    for ok in [vault, host, bound] {
+        let o = json!({"secretRef": ok});
+        assert!(carries_secret(&o) && mask_secrets(o.clone()) == o);
+    }
+    let long = format!("secret:{}", "a".repeat(128));
+    let extras = "secret:|secret:op://a/b|secret:a b|secret:a/b|secret:a=b|secret:../x|secret-ref:bad|mcp-bound:bad";
+    for bad in [op, cred, inj, &long].into_iter().chain(extras.split('|')) {
+        let o = json!({"secretRef": bad});
+        let masked = mask_secrets(o.clone());
+        assert!(
+            carries_secret(&o) && carries_secret(&masked) && is_hidden_mark(&masked["secretRef"])
         );
     }
 }
