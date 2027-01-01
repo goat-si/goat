@@ -150,8 +150,9 @@ async fn a_worker_question_rings_once_and_only_when_its_parent_can_no_longer_ans
     use crate::push::{doorbell::Doorbell, sign::PushKind};
     use tokio::time::{Duration, timeout};
     for change in [
-        serde_json::json!({"archivedAt":"2026-01-01T00:00:00Z"}),
-        serde_json::json!({"runtimeMode":"approval-required"}),
+        Some(serde_json::json!({"archivedAt":"2026-01-01T00:00:00Z"})),
+        Some(serde_json::json!({"runtimeMode":"approval-required"})),
+        None,
     ] {
         let script = FakeScript {
             auto_finish: false,
@@ -195,11 +196,12 @@ async fn a_worker_question_rings_once_and_only_when_its_parent_can_no_longer_ans
             let done = timeout(Duration::from_secs(10), wait).await;
             done.unwrap_or_else(|_| panic!("{what}"));
         };
-        let (busy, bot) = (host.clone(), parent.clone());
-        tokio::spawn(async move {
-            let work = NewInput::system("work".into(), "work".into());
-            ask(&busy, &bot, |tx| Msg::Input(work, tx)).await
-        });
+        let give_work = |text: &'static str| {
+            let (host, bot) = (host.clone(), parent.clone());
+            let work = NewInput::system(text.into(), text.into());
+            tokio::spawn(async move { ask(&host, &bot, |tx| Msg::Input(work, tx)).await });
+        };
+        give_work("work");
         until("first turn", &|| fake.turn_inputs(&parent).len() == 1).await;
         let request = open_request("worker-question", RequestKind::Question, "question");
         host.append(&worker.id, vec![LogEvent::RequestOpened(request.clone())])
@@ -215,6 +217,21 @@ async fn a_worker_question_rings_once_and_only_when_its_parent_can_no_longer_ans
         assert!(fake.finish_turn(&parent, "done"));
         until("second turn", &|| fake.turn_inputs(&parent).len() == 2).await;
         assert!(is_parents() && recorded.lock().unwrap().is_empty());
+        let Some(change) = change else {
+            // The turn with the question ends without an answer, also before the host looks, and the parent works on.
+            give_work("more work");
+            until("queued again", &|| !fold().queued_inputs.is_empty()).await;
+            assert!(fake.finish_turn(&parent, "done"));
+            until("third turn", &|| fake.turn_inputs(&parent).len() == 3).await;
+            tokio::spawn(asking);
+            until("a ring", &|| {
+                *recorded.lock().unwrap() == [PushKind::NeedsYou]
+            })
+            .await;
+            assert!(!is_parents());
+            host.shutdown().await;
+            continue;
+        };
         tokio::spawn(asking);
         let noted = || route(&host, &id).is_some_and(|r| r.wake.is_some());
         until("the wake is noted", &noted).await;
