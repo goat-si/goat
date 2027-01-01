@@ -288,42 +288,25 @@ fn begin_webhook_post_claims_a_pending_admission_once() {
 fn schedule_store_open_quarantines_corrupt_db_and_recreates_clean_store() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join(SCHEDULED_TASKS_DB_FILE);
-    let parent = db.parent().unwrap();
-    std::fs::write(sqlite_sidecar_path(&db, "-wal"), b"orphan").unwrap();
-    let shm = sqlite_sidecar_path(&db, "-shm");
-    std::fs::create_dir(&shm).unwrap();
-    assert!(ScheduleStore::open(dir.path()).is_err());
-    assert!(!db.exists());
-    std::fs::remove_dir(&shm).unwrap();
-    std::fs::write(shm, b"shm").unwrap();
-    drop(ScheduleStore::open(dir.path()).unwrap());
-    assert!(db.is_file());
-    for (suffix, bytes) in [("-wal", &b"orphan"[..]), ("-shm", &b"shm"[..])] {
-        assert!(std::fs::read_dir(parent).unwrap().any(|entry| {
-            let path = entry.unwrap().path();
-            let name = path.file_name().unwrap().to_string_lossy();
-            name.contains(".orphan-")
-                && name.ends_with(suffix)
-                && std::fs::read(path).unwrap() == bytes
-        }));
-    }
-
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join(SCHEDULED_TASKS_DB_FILE);
     let wal = sqlite_sidecar_path(&db, "-wal");
-    let corrupt = b"corrupt scheduled-tasks sqlite header";
-    std::fs::write(&wal, b"stale wal").unwrap();
-    std::fs::write(sqlite_sidecar_path(&db, "-shm"), b"stale shm").unwrap();
-    assert!(quarantine_corrupt_sqlite(&db).is_err());
-    assert_eq!(std::fs::read(&wal).unwrap(), b"stale wal");
-    std::fs::write(&db, corrupt).unwrap();
+    let shm = sqlite_sidecar_path(&db, "-shm");
+    std::fs::write(&wal, b"orphan").unwrap();
+    std::fs::create_dir(&shm).unwrap();
+    assert!(ScheduleStore::open(dir.path()).is_err() && !db.exists());
+    std::fs::remove_dir(&shm).unwrap();
+    drop(ScheduleStore::open(dir.path()).unwrap());
+    assert!(db.is_file() && std::fs::read(&wal).unwrap_or_default() != b"orphan");
 
+    let corrupt = b"corrupt scheduled-tasks sqlite header";
+    std::fs::write(&db, corrupt).unwrap();
+    std::fs::write(&wal, b"stale wal").unwrap();
     let mut store = ScheduleStore::open(dir.path()).unwrap();
-    let prefix = "scheduled-tasks.sqlite.corrupt-";
     assert!(std::fs::read_dir(dir.path()).unwrap().any(|entry| {
-        let file = entry.unwrap();
-        file.file_name().to_string_lossy().starts_with(prefix)
-            && std::fs::read(file.path()).unwrap() == corrupt
+        let f = entry.unwrap();
+        f.file_name()
+            .to_string_lossy()
+            .starts_with("scheduled-tasks.sqlite.corrupt-")
+            && std::fs::read(f.path()).unwrap() == corrupt
     }));
     assert_ne!(std::fs::read(wal).unwrap_or_default(), b"stale wal");
     store

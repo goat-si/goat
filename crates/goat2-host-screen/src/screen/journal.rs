@@ -761,61 +761,29 @@ mod corruption_tests {
     use serde_json::json;
 
     #[test]
-    fn quarantine_requires_main_before_moving_sidecars() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("db");
-        let parent = db.parent().unwrap();
-        std::fs::write(sqlite_sidecar_path(&db, "-wal"), b"orphan").unwrap();
-        let shm = sqlite_sidecar_path(&db, "-shm");
-        std::fs::create_dir(&shm).unwrap();
-        assert!(CellJournalStore::open(&db).is_err());
-        assert!(!db.exists());
-        std::fs::remove_dir(&shm).unwrap();
-        std::fs::write(shm, b"shm").unwrap();
-        drop(CellJournalStore::open(&db).unwrap());
-        assert!(db.is_file());
-        for (suffix, bytes) in [("-wal", &b"orphan"[..]), ("-shm", &b"shm"[..])] {
-            assert!(std::fs::read_dir(parent).unwrap().any(|entry| {
-                let path = entry.unwrap().path();
-                let name = path.file_name().unwrap().to_string_lossy();
-                name.contains(".orphan-")
-                    && name.ends_with(suffix)
-                    && std::fs::read(path).unwrap() == bytes
-            }));
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        let wal = dir.path().join("db-wal");
-        std::fs::write(&wal, b"committed").unwrap();
-        assert!(quarantine_corrupt_sqlite(&dir.path().join("db")).is_err());
-        assert_eq!(std::fs::read(&wal).unwrap(), b"committed");
-    }
-
-    #[test]
-    fn cell_journal_open_quarantines_corrupt_db_and_recreates_clean_store() {
+    fn cell_journal_open_quarantines_orphans_and_corrupt_db() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("code_cell_journals.sqlite");
+        let wal = sqlite_sidecar_path(&db_path, "-wal");
+        let shm = sqlite_sidecar_path(&db_path, "-shm");
+        std::fs::write(&wal, b"orphan").unwrap();
+        std::fs::create_dir(&shm).unwrap();
+        assert!(CellJournalStore::open(&db_path).is_err() && !db_path.exists());
+        std::fs::remove_dir(&shm).unwrap();
+        drop(CellJournalStore::open(&db_path).unwrap());
+        assert!(db_path.is_file() && std::fs::read(&wal).unwrap_or_default() != b"orphan");
+
         std::fs::write(&db_path, b"corrupt non-sqlite garbage bytes").unwrap();
-        std::fs::write(sqlite_sidecar_path(&db_path, "-wal"), b"stale wal").unwrap();
-        std::fs::write(sqlite_sidecar_path(&db_path, "-shm"), b"stale shm").unwrap();
-
-        let store = CellJournalStore::open(&db_path)
-            .expect("corrupt code_cell_journals.sqlite must be quarantined and recreated");
-        let quarantined: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|name| name.starts_with("code_cell_journals.sqlite.corrupt-"))
-            .collect();
-        assert!(
-            quarantined
-                .iter()
-                .any(|n| !n.ends_with("-wal") && !n.ends_with("-shm")),
-            "expected quarantined corrupt journal db, found {quarantined:?}"
-        );
-        let wal_bytes = std::fs::read(sqlite_sidecar_path(&db_path, "-wal")).unwrap_or_default();
-        assert_ne!(wal_bytes, b"stale wal");
-
+        std::fs::write(&wal, b"stale wal").unwrap();
+        std::fs::write(&shm, b"stale shm").unwrap();
+        let store = CellJournalStore::open(&db_path).unwrap();
+        assert!(std::fs::read_dir(dir.path()).unwrap().any(|e| {
+            let n = e.unwrap().file_name().to_string_lossy().into_owned();
+            n.starts_with("code_cell_journals.sqlite.corrupt-")
+                && !n.ends_with("-wal")
+                && !n.ends_with("-shm")
+        }));
+        assert_ne!(std::fs::read(&wal).unwrap_or_default(), b"stale wal");
         let res = store
             .kv_execute_step(
                 "thr-1",

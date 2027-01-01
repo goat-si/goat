@@ -744,13 +744,11 @@ app.on("open-file", (e, p) => { if (handleOpenFile(p)) e.preventDefault(); });
 const boot = () => {
   if (!app.requestSingleInstanceLock()) { app.quit(); return; }
   if (!app.isPackaged || !hasEntry(join(userDataDir, "updates/desktop-update-install.json"))) return startWorkspace();
-  void import("./updates/updateInstallRecord.ts")
-    .then((m) => m.verifyInstallOnQuit(userDataDir, app.getVersion(), process.execPath, process.env, process.pid))
-    .then((action) => action === "exit" ? app.exit(0) : startWorkspace(), (error) => { log("update boot check failed: " + String(error)); app.exit(1); });
+  void import("./updates/updateInstallRecord.ts").then((m) => m.verifyInstallOnQuit(userDataDir, app.getVersion(), process.execPath, process.env, process.pid))
+    .then((action) => action === "exit" ? app.exit(0) : startWorkspace(), (e) => { log("update boot check failed: " + String(e)); app.exit(1); });
 };
 const startWorkspace = () => {
-  crashDumps = startCrashReports({ app, crashReporter }, DATA_DIR, dataDirProblem === null);
-  log(crashDumps.summary);
+  crashDumps = startCrashReports({ app, crashReporter }, DATA_DIR, dataDirProblem === null); log(crashDumps.summary);
   if (crashDumps.dir !== null) {
     const dir = crashDumps.dir;
     afterFirstPaint.run("crash-dumps prune", () => void import("./app/localCrashDumpsPrune.ts").then((m) => m.pruneLocalCrashDumps(dir, { log })).catch((e: unknown) => log("crash reports: prune failed: " + String(e))));
