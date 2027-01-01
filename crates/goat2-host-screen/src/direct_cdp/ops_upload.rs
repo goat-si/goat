@@ -465,6 +465,7 @@ async fn trigger_frame(handle: &TabHandle, node: u64, own: String) -> Option<Str
 async fn upload_via_file_chooser(
     handle: &TabHandle,
     trigger: u64,
+    pinned: bool,
     staged: Vec<Staged>,
     directory: bool,
 ) -> Value {
@@ -520,7 +521,7 @@ async fn upload_via_file_chooser(
                 });
             })
             .ok_or_else(|| refused("tab_closed"))?;
-        super::ops_input::click_target_for_chooser(handle, &trigger).await?;
+        super::ops_input::click_target_for_chooser(handle, &trigger, pinned).await?;
         // Once the click has been dispatched to the page, any subsequent failure is post-effect
         // and must settle as unknown/lost_channel rather than claiming nothingSent: true.
         let wait_until = (tokio::time::Instant::now() + FILE_CHOOSER_TIMEOUT).min(handle.deadline);
@@ -626,6 +627,7 @@ pub(crate) async fn run(
         Ok(node) => node,
         Err(refusal) => return refusal,
     };
+    let pinned = target.names_words();
     let (on, node) = match super::oopif::localize(handle, node).await {
         Ok(found) => found,
         Err(refusal) => return refusal,
@@ -664,7 +666,7 @@ pub(crate) async fn run(
             let input = json!({"backendNodeId": raw_bid});
             return deliver(handle, input, None, staged, is_admitted).await;
         }
-        return upload_via_file_chooser(handle, node, staged, directory).await;
+        return upload_via_file_chooser(handle, node, pinned, staged, directory).await;
     }
     let Ok(context) = handle.world().await else {
         return refused("field_mismatch");
@@ -691,7 +693,7 @@ pub(crate) async fn run(
         (Some("node"), Some(object_id)) => object_id.to_owned(),
         _ => match result["value"].as_str() {
             Some("not_file_input") => {
-                return upload_via_file_chooser(handle, node, staged, directory).await;
+                return upload_via_file_chooser(handle, node, pinned, staged, directory).await;
             }
             Some("params_not_allowed") => return refused("params_not_allowed"),
             _ => return refused("field_mismatch"),

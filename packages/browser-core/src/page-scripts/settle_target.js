@@ -47,56 +47,82 @@
     });
   }
 
-  // Tells later whether words, labels or values of the page went and others came. What only came or only went is a page
-  // that loads, and a clock may tick.
+  // Tells later whether words, labels or values of the page went and others came, from what was there at first to what
+  // is there then. What only came or only went is a page that loads, and a clock may tick.
   function watchWords() {
-    var TIME = /\b(\d{1,2}):(\d\d):(\d\d)\b/g;
-    var gone = false;
-    var come = false;
+    var TIME = /\b(?:(\d{1,2}):)?(\d{1,2}):(\d\d)\b/g;
+    var UNSEEN = /^(?:SCRIPT|STYLE|LINK|META|TITLE|NOSCRIPT|TEMPLATE)$/;
+    // What nodes said at first, and the parents that those had which came, went or moved. One that came had none.
+    var said = new Map();
+    var parents = new Map();
     function secondsIn(text) {
-      return Array.from(text.matchAll(TIME), function (time) { return time[1] * 3600 + time[2] * 60 + Number(time[3]); });
+      return Array.from(text.matchAll(TIME), function (time) { return (time[1] || 0) * 3600 + time[2] * 60 + Number(time[3]); });
     }
-    function compare(was, is) {
-      was = (was || "").trim();
-      is = (is || "").trim();
+    function isTick(was, is) {
       var times = secondsIn(is);
-      var isTick = was.replace(TIME, "") === is.replace(TIME, "") &&
+      return was.replace(TIME, "") === is.replace(TIME, "") &&
         secondsIn(was).every(function (time, i) { return Math.abs(time - times[i]) <= 5; });
-      if (isTick) return;
-      gone = gone || Boolean(was);
-      come = come || Boolean(is);
     }
-    function wordsIn(nodes) {
-      return Array.from(nodes, function (one) {
-        var fields = one.nodeType === 1 ? [one].concat(Array.from(one.querySelectorAll("img,input,textarea,select"))) : [];
-        return one.textContent + fields.map(function (at) { return at.alt || at.value || at.src || ""; }).join(" ");
-      }).join(" ");
+    function wordsIn(node) {
+      if (node.nodeType === 3) return node.data;
+      if (node.nodeType !== 1 || UNSEEN.test(node.tagName)) return "";
+      return Array.from(node.childNodes, wordsIn).concat(node.alt || "", /^(?:INPUT|SELECT)$/.test(node.tagName) ? node.value : "").join(" ");
+    }
+    function keep(node, name, was) {
+      if (!said.has(node)) said.set(node, {});
+      if (!(name in said.get(node))) said.get(node)[name] = was;
     }
     function read(changes) {
       changes.forEach(function (change) {
-        if (change.type === "attributes") compare(change.oldValue, change.target.getAttribute(change.attributeName));
-        else if (change.type === "characterData") compare(change.oldValue, change.target.data);
-        else compare(wordsIn(change.removedNodes), wordsIn(change.addedNodes));
+        var at = change.target;
+        if (UNSEEN.test((at.nodeType === 1 ? at : parentOf(at) || at).tagName)) return;
+        change.removedNodes.forEach(function (node) { if (!parents.has(node)) parents.set(node, at); });
+        change.addedNodes.forEach(function (node) { if (!parents.has(node)) parents.set(node, null); });
+        if (change.type === "characterData") keep(at, "data", change.oldValue);
+        // A progress bar has a value too.
+        if (change.type === "attributes" && (change.attributeName !== "value" || at.tagName === "INPUT")) keep(at, change.attributeName, change.oldValue);
       });
     }
     var observer = new MutationObserver(read);
-    var values = new Map();
     // A set also visits what is added on the way: the open shadow roots and frames inside.
     roots.forEach(function (root) {
       observer.observe(root, {
         subtree: true, childList: true, characterDataOldValue: true, attributeOldValue: true,
-        attributeFilter: ["alt", "aria-label", "href", "placeholder", "src", "title", "value"],
+        attributeFilter: ["alt", "aria-label", "href", "placeholder", "title", "value"],
       });
       root.querySelectorAll("*").forEach(function (one) {
-        if (one.shadowRoot instanceof ShadowRoot) roots.add(one.shadowRoot);
+        if (one.shadowRoot && one.shadowRoot.nodeType === 11) roots.add(one.shadowRoot);
         if (one.tagName === "IFRAME" && one.contentDocument) roots.add(one.contentDocument);
-        if (/^(?:INPUT|TEXTAREA|SELECT)$/.test(one.tagName)) values.set(one, one.value);
+        if (/^(?:INPUT|TEXTAREA|SELECT)$/.test(one.tagName)) keep(one, "now", one.value);
       });
     });
     return {
       haveChanged: function () {
         read(observer.takeRecords());
-        values.forEach(function (value, field) { compare(value, field.value); });
+        var gone = false;
+        var come = false;
+        function compare(was, is) {
+          was = (was || "").replace(/\s+/g, " ").trim();
+          is = (is || "").replace(/\s+/g, " ").trim();
+          if (isTick(was, is)) return;
+          gone = gone || Boolean(was);
+          come = come || Boolean(is);
+        }
+        said.forEach(function (names, node) {
+          if (!node.isConnected || parents.has(node)) return;
+          Object.keys(names).forEach(function (name) {
+            compare(names[name], name === "data" ? node.data : name === "now" ? node.value : node.getAttribute(name));
+          });
+        });
+        var lost = new Map();
+        var got = new Map();
+        parents.forEach(function (from, node) {
+          var to = node.isConnected ? node.parentNode : null;
+          if (from === to) return;
+          if (from) lost.set(from, (lost.get(from) || "") + " " + wordsIn(node));
+          if (to) got.set(to, (got.get(to) || "") + " " + wordsIn(node));
+        });
+        new Set(Array.from(lost.keys()).concat(Array.from(got.keys()))).forEach(function (at) { compare(lost.get(at), got.get(at)); });
         return gone && come;
       },
       end: function () { observer.disconnect(); },
@@ -124,15 +150,14 @@
   // Whether a click at the middle would hit the target all through the next milliseconds. The animations are set ahead
   // and back before anything is drawn. A link around floating content has no size.
   function stays(moving, milliseconds) {
+    // Setting the time would end a change of its rate that is under way.
+    if (moving.some(function (animation) { return animation.pending && animation.startTime !== null; })) return false;
     var now = boxNow();
     var was = moving.map(function (animation) { return [animation.startTime, animation.currentTime]; });
     try {
       for (var ahead = 10; ahead <= milliseconds; ahead += 10) {
         moving.forEach(function (animation, i) {
-          var end = animation.effect.getComputedTiming().endTime;
-          var to = was[i][1] + ahead * animation.playbackRate;
-          // At its end it would finish.
-          animation.currentTime = Math.max(Math.min(to, end - 0.01), Math.min(was[i][1], 0.01));
+          animation.currentTime = was[i][1] + ahead * animation.playbackRate;
         });
         var then = boxNow();
         if (Math.abs(then.x - now.x) > Math.max(Math.min(now.w, then.w) * 0.4, 8)) return false;
@@ -149,12 +174,11 @@
 
   var began = performance.now();
   var until = began + args.waitMs;
-  // Whether an animation ends in time, so that waiting for it helps.
-  function endsInTime(animation) {
-    var left = (animation.effect.getComputedTiming().endTime - animation.currentTime) / Math.abs(animation.playbackRate);
-    return performance.now() + left <= until;
+  function timeLeft(animation) {
+    return (animation.effect.getComputedTiming().endTime - animation.currentTime) / Math.abs(animation.playbackRate);
   }
   var words = null;
+  var ending = null;
   try {
     // A hidden page draws no frames, so nothing on it moves.
     while (!document.hidden) {
@@ -162,10 +186,15 @@
         // A frame out of view begins none.
         return animation.currentTime !== null && !(animation.pending && performance.now() - began > 250);
       });
+      // Waiting helps for those that are there at first and end soon. A page may start others for ever.
+      ending = ending || new Set(moving.filter(function (animation) { return timeLeft(animation) <= Math.min(args.waitMs, 3000); }));
       // The mouse is pressed some frames from now. A target that goes on for ever is hit as well as it can be.
       var isOver = performance.now() >= until;
-      if (!moving.length || stays(moving, !isOver && moving.some(endsInTime) ? 100 : 20)) break;
-      if (isOver) return "moving";
+      var ahead = !isOver && moving.some(function (animation) { return ending.has(animation); }) ? 100 : 20;
+      // Where an animation ends, its target may be somewhere else at once.
+      var endsNow = moving.some(function (animation) { return timeLeft(animation) <= ahead; });
+      if (!moving.length || (!endsNow && stays(moving, ahead))) break;
+      if (isOver && !(endsNow && performance.now() < until + 200)) return "moving";
       if (args.pinned && !words) words = watchWords();
       await nextFrame();
       if (isGone()) return null;

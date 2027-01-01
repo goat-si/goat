@@ -449,7 +449,7 @@ pub(super) async fn resolve_point(
     let left =
         |(was, is): (&Option<String>, &Option<String>)| was.is_some() && is.is_some() && was != is;
     if documents.iter().zip(&loaders_of(&landing.on)).any(left) {
-        // Whatever was scrolled is gone with the document.
+        // Nothing but a scroll was sent.
         effect.started = before;
         return Err(effect.fail("stale_reference"));
     }

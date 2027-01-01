@@ -105,9 +105,9 @@ pub(super) async fn run_click(
         count,
         modifiers: &modifiers,
         opens_chooser: false,
+        pinned: target.names_words(),
     };
     let hit = HitTest {
-        pinned: target.names_words(),
         until: timeout_ms.map(|_| wait_until),
         ..click.hit()
     };

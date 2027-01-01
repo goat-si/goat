@@ -56,6 +56,8 @@ struct Click<'a> {
     count: u64,
     modifiers: &'a [String],
     opens_chooser: bool,
+    /// See [HitTest::pinned].
+    pinned: bool,
 }
 
 impl Click<'_> {
@@ -63,7 +65,7 @@ impl Click<'_> {
         HitTest {
             button: self.button,
             file_input: self.opens_chooser,
-            pinned: false,
+            pinned: self.pinned,
             until: None,
         }
     }
@@ -246,12 +248,14 @@ async fn replace_field(
 pub(crate) async fn click_target_for_chooser(
     handle: &TabHandle,
     target: &Target,
+    pinned: bool,
 ) -> Result<(), Value> {
     let click = Click {
         button: "left",
         count: 1,
         modifiers: &[],
         opens_chooser: true,
+        pinned,
     };
     click
         .press(handle, target, &mut Effect::default(), None)

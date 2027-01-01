@@ -78,10 +78,8 @@ fn targets_parse_like_the_helper() {
 #[test]
 fn keys_and_modifiers_map_to_cdp() {
     let enter = key_def("Enter").unwrap();
-    assert_eq!(
-        (enter.code.as_str(), enter.key_code, enter.text.as_deref()),
-        ("Enter", 13, Some("\r"))
-    );
+    let sends = (enter.code.as_str(), enter.key_code, enter.text.as_deref());
+    assert_eq!(sends, ("Enter", 13, Some("\r")));
     let a = key_def("a").unwrap();
     assert_eq!((a.code.as_str(), a.key_code), ("KeyA", 65));
     assert_eq!(key_def("F5").unwrap().key_code, 116);
@@ -258,8 +256,7 @@ async fn b6_rich_editor_file_chooser_canvas_dpr_and_lit_shadow_dom() {
 
     // 3. Page.fileChooserOpened deterministic button upload + post-click single-file mismatch settles as unknown/lost_channel.
     let tmp = tempfile::tempdir().unwrap();
-    let f1 = tmp.path().join("report.txt");
-    let f2 = tmp.path().join("extra.txt");
+    let [f1, f2] = ["report.txt", "extra.txt"].map(|name| tmp.path().join(name));
     std::fs::write(&f1, b"hello").unwrap();
     std::fs::write(&f2, b"world").unwrap();
     let roots = vec![tmp.path().to_path_buf()];
@@ -1435,7 +1432,7 @@ async fn a_waiting_click_reaches_its_target_and_by_ref_no_other_content_or_docum
         ("0", selector("#ann"), "occluded", "log:\""),
         ("lower()", Value::Null, "ok", "log: Ann"),
         (
-            "slide(); then(() => list.append('More'))",
+            "slide(); then(() => { list.append('More', list.firstChild); const s = document.createElement('style'); document.body.append(s); s.append('b {}'); s.remove(); })",
             Value::Null,
             "ok",
             "log: Ann",

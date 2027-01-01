@@ -15,7 +15,7 @@ pub(crate) enum Target {
 
 impl Target {
     /// Whether the agent chose the element by what the page says: a ref was read there, and a role selector has a name.
-    pub(super) fn names_words(&self) -> bool {
+    pub(crate) fn names_words(&self) -> bool {
         match self {
             Self::Ref(_) => true,
             Self::Selector(selector) => parse_role_selector_spec(split_nth(selector).0).is_some(),
@@ -305,7 +305,7 @@ for (const name of ['a', 'b']) {
 }</script></body>"#;
 
     #[tokio::test]
-    async fn a_selector_that_fits_several_elements_names_wordsused_until_one_is_named() {
+    async fn a_selector_that_fits_several_elements_is_refused_until_one_is_named() {
         let Some(port) = port_or_skip() else { return };
         let server = Server::start(html(ROWS)).await;
         let tab = open(&port, &server.url("/")).await;

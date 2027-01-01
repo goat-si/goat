@@ -349,6 +349,7 @@ async fn uploads_without_file_access_go_in_parts() {
         ("lost", PART + 1, 1, "unavailable", "lost_channel"),
         ("changed", PART + 1, 1, "field_mismatch", "lost_channel"),
         ("navigated", 5, 0, "field_mismatch", "lost_channel"),
+        ("refilled", 5, 0, "lost_channel", "stale_reference"),
         ("taken before", 5, 0, "user_in_control", "lost_channel"),
         ("taken", PART + 1, 1, "user_in_control", "lost_channel"),
         ("dialog", PART + 1, 1, "unavailable", "lost_channel"),
@@ -394,7 +395,7 @@ async fn uploads_without_file_access_go_in_parts() {
                         emit("Page.fileChooserOpened", json!({"frameId": "main-frame-1", "backendNodeId": 9, "mode": "selectSingle"}));
                         json!({})
                     }
-                    "DOM.setFileInputFiles" if event == "lost by path" => return Some(Err(CdpError::Closed)),
+                    "DOM.setFileInputFiles" if matches!(event, "lost by path" | "refilled") => return Some(Err(CdpError::Closed)),
                     "DOM.setFileInputFiles" => return Some(Err(extension_refusal("file_access_not_enabled: Chrome denied local file access"))),
                     "DOM.resolveNode" => {
                         match event {
@@ -404,7 +405,9 @@ async fn uploads_without_file_access_go_in_parts() {
                         }
                         json!({"object": {"objectId": "input"}})
                     }
-                    "Runtime.callFunctionOn" if params["functionDeclaration"] == super::scripts::SETTLE_TARGET_FN => json!({"result": {"value": "still"}}),
+                    "Runtime.callFunctionOn" if params["functionDeclaration"] == super::scripts::SETTLE_TARGET_FN => {
+                        json!({"result": {"value": if event == "refilled" && params["arguments"][0]["value"]["pinned"] == true { "changed" } else { "still" }}})
+                    }
                     "Runtime.callFunctionOn" if params["functionDeclaration"] == super::scripts::FILE_INPUT_BY_ID_FN => {
                         if event == "taken before" {
                             take();
