@@ -125,6 +125,9 @@ pub enum ScheduleError {
     PermissionDenied(String),
     #[error("{0}")]
     Conflict(String),
+    /// Nothing of the task starts by itself before a person has answered macOS.
+    #[error("{0}")]
+    Held(String),
     #[error("{0}")]
     Internal(String),
 }

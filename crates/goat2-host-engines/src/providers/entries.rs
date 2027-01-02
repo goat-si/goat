@@ -1,6 +1,7 @@
 //! The published providers list: building each instance's entry from its probe, live catalog,
 //! workspace inventories and usage, and pushing it to subscribers.
 
+use super::account_start::AccountRefusal;
 use super::*;
 
 impl Providers {
@@ -19,15 +20,15 @@ impl Providers {
         read(self.list.borrow().as_deref())
     }
 
-    /// Refuses a start that no person asks for when macOS would ask one about the program, as its last check saw it.
-    pub fn check_not_held(&self, instance_id: &str) -> Result<(), AccountRefusal> {
-        use goat2_engine_api::macos_asks::{MACOS_ASKS, is_held};
-        let held = self.with_current(|list| {
-            let mut rows = list.into_iter().flatten();
-            let row = rows.find(|row| row.instance_id.as_str() == instance_id);
-            row.is_some_and(|row| is_held(&row.probe))
-        });
-        if !held {
+    /// Refuses a start that no person asks for while macOS would ask one about the program. Looks at the program itself: a host that
+    /// has just started has no row yet, and a row can be a minute old.
+    pub async fn check_not_held(&self, instance_id: &str) -> Result<(), AccountRefusal> {
+        use goat2_engine_api::macos_asks::MACOS_ASKS;
+        // Without a factory or a home the start fails by itself, and says why.
+        let Ok((factory, target, _)) = self.factory_for_start(instance_id) else {
+            return Ok(());
+        };
+        if refresh::held_program(&*factory, &target).await.is_none() {
             return Ok(());
         }
         Err(AccountRefusal {

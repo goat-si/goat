@@ -211,7 +211,9 @@ pub fn schedule_error_to_surface(
         ScheduleError::PermissionDenied(msg) => {
             err(ErrorCode::PermissionDenied, "not_allowed", msg)
         }
-        ScheduleError::Conflict(msg) => err(ErrorCode::Conflict, "conflict", msg),
+        ScheduleError::Conflict(msg) | ScheduleError::Held(msg) => {
+            err(ErrorCode::Conflict, "conflict", msg)
+        }
         ScheduleError::Internal(msg) => err(ErrorCode::Internal, "internal", msg),
     }
 }

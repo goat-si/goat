@@ -551,7 +551,7 @@ impl Runner {
 
         if automatic || webhook_id.is_some() {
             // Before its script, which would run again with every new try.
-            self.refuse_held(host, &task, webhook_id, now_ms, automatic)
+            self.refuse_held(host, &task, webhook_id.is_some(), now_ms, automatic)
                 .await?;
         }
 

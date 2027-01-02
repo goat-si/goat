@@ -9,7 +9,7 @@ mod webhook_dedupe;
 mod webhook_ledger;
 
 pub(crate) use dispatch::WebhookFiring;
-pub(crate) use thread_defaults::resolve_gate_context;
+pub(crate) use thread_defaults::{HELD_RETRY_MS, resolve_gate_context};
 
 use std::ops::Deref;
 use std::sync::atomic::Ordering;

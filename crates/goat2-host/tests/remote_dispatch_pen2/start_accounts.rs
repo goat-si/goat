@@ -385,6 +385,7 @@ async fn named_work_is_refused_on_a_closed_or_signed_out_account() {
 /// Nobody may be at the screen of that machine, where a check or a run would wait for an answer.
 #[tokio::test]
 async fn only_a_person_starts_a_program_that_macos_asks_about() {
+    use goat2_contracts::ServerProviderState;
     use goat2_engine_api::macos_asks;
 
     let (a, b, _dialer) = two_peers().await;
@@ -408,15 +409,8 @@ async fn only_a_person_starts_a_program_that_macos_asks_about() {
         let sign_in = serde_json::from_value(sign_in.clone()).unwrap();
         machine.fake.set_provider_setup(Some(sign_in), None);
         let asks = macos_asks::test_support::ask_about(&program);
-        let probes = machine.fake.probes();
-        check(machine, "codex", Some("authenticated")).await;
-        assert!(macos_asks::is_held(&row().probe));
-        assert_eq!(machine.fake.probes(), probes);
-        assert!(
-            row().auth_flow.is_none(),
-            "asking for the ways to sign in starts it"
-        );
 
+        // No check has seen it yet, as in the first moments of a host.
         let threads = machine.host.store().cards().len();
         for error in [
             refused(mcp.thread_launch(&me, launch(to, none.clone(), None)).await),
@@ -430,6 +424,21 @@ async fn only_a_person_starts_a_program_that_macos_asks_about() {
             assert!(error.message.contains("macOS asks"), "{to:?}: {error:?}");
         }
         assert_eq!(machine.host.store().cards().len(), threads);
+
+        let probes = machine.fake.probes();
+        check(machine, "codex", Some("authenticated")).await;
+        assert!(macos_asks::is_held(&row().probe));
+        let status = row().probe.status;
+        assert_eq!(
+            status,
+            ServerProviderState::Warning,
+            "a person may start it"
+        );
+        assert_eq!(machine.fake.probes(), probes);
+        assert!(
+            row().auth_flow.is_none(),
+            "asking for the ways to sign in starts it"
+        );
         // Without a first message nothing starts yet.
         let mut empty = launch(to, none.clone(), None);
         empty.message = None;

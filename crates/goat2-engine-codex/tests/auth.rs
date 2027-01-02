@@ -93,8 +93,9 @@ async fn auth_operations_fall_back_when_first_program_closes_before_initialize()
 
     let entries = session(rpc(2, "account/logout", json!({}), json!({})).to_vec());
     let (dir, opts) = fallback_options(entries);
-    let signed_out = CodexEngineFactory::new(opts).auth_logout(&default_target());
-    assert_eq!(signed_out.await.unwrap().phase, ProviderAuthPhase::Idle);
+    let factory = CodexEngineFactory::new(opts);
+    let signed_out = factory.auth_logout(&default_target()).await.unwrap();
+    assert_eq!(signed_out.phase, ProviderAuthPhase::Idle);
     assert!(dir.0.path().join("asked").exists());
 
     let (_dir, opts) = fallback_options(session(
@@ -146,7 +147,7 @@ async fn auth_does_not_retry_after_initialize_rejection_or_success() {
         r#"{"id":1,"result":{}}"#,
     ] {
         let (dir, opts) = fallback_options(Vec::new());
-        let root = dir.path();
+        let root = dir.0.path();
         test_script::write_script(
             &root.join("first/codex"),
             &format!("#!/bin/sh\nread line\nprintf '%s\\n' '{response}'\n"),

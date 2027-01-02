@@ -4,6 +4,9 @@
 
 use super::*;
 
+/// How long something that comes again waits while macOS asks a person about its program.
+pub(crate) const HELD_RETRY_MS: i64 = if cfg!(test) { 5 } else { 30_000 };
+
 /// The task's registered project, and the folder its unbound runs and its gate start in: the stored
 /// folder, else the project's own, else this host's default. A task stored before #7236 may hold the
 /// folder of a thread of another project: when another project holds it, the project's own wins.
@@ -104,23 +107,31 @@ impl Runner {
         &self,
         host: &Host,
         task: &TaskRecord,
-        delivery: Option<&str>,
+        comes_again: bool,
         now_ms: i64,
         automatic: bool,
     ) -> Result<(), ScheduleError> {
-        self.know_providers(host, task, automatic).await?;
-        let check = |id: &goat2_contracts::ProviderInstanceId| {
-            host.provider_registry().check_not_held(id.as_str()).err()
-        };
-        let Some(refusal) = started_by(host, task).iter().find_map(check) else {
+        if task.bound_thread_id.is_none() {
+            // A new thread may get its model from the list.
+            self.know_providers(host, task, automatic).await?;
+        }
+        let mut refusal = None;
+        for id in started_by(host, task) {
+            let not_held = host.provider_registry().check_not_held(id.as_str()).await;
+            refusal = not_held.err();
+            if refusal.is_some() {
+                break;
+            }
+        }
+        let Some(refusal) = refusal else {
             return Ok(());
         };
         let why = Some(refusal.message.clone());
-        // A delivery comes again within seconds. Its first try is on the record.
         let is_known = task.last_run.as_ref().is_some_and(|last| last.error == why);
-        if delivery.is_none() || !is_known {
+        if !comes_again || !is_known {
             let failed_run = LastRunRecord {
-                firing_id: delivery.map_or_else(|| crate::util::new_id("fire"), str::to_owned),
+                // The id of a delivery or an event stands for its run, which is still to come.
+                firing_id: crate::util::new_id("fire"),
                 run_id: None,
                 thread_id: task.bound_thread_id.clone(),
                 status: "failed".to_owned(),
@@ -134,7 +145,7 @@ impl Runner {
             };
             self.record_failed_firing(host, task, now_ms, failed_run, automatic, true);
         }
-        Err(ScheduleError::Conflict(refusal.message))
+        Err(ScheduleError::Held(refusal.message))
     }
 }
 

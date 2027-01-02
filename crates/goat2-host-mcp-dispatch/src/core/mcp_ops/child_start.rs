@@ -173,8 +173,7 @@ pub(super) fn child_selection(
                 entry.probe.status,
                 goat2_contracts::ServerProviderState::Error
                     | goat2_contracts::ServerProviderState::Disabled
-            ) || goat2_engine_api::macos_asks::is_held(&entry.probe)
-            {
+            ) {
                 constraints.push(entry.probe.message.clone().unwrap_or_else(|| {
                     format!(
                         "Provider status is {}.",

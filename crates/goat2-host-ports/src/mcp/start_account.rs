@@ -100,7 +100,7 @@ impl StartAccount {
 /// The selection the start runs with on this machine. runs: a run starts at once, so a named account has to be signed
 /// in; a thread without a first message can wait for that. Writes no setting.
 #[allow(clippy::result_large_err)] // reason: SurfaceResult is the MCP handlers' answer type
-pub fn resolve_start(
+pub async fn resolve_start(
     providers: &Providers,
     start: StartAccount,
     runs: bool,
@@ -132,7 +132,8 @@ pub fn resolve_start(
     }
     if runs {
         let id = selection.instance_id.as_str();
-        providers.check_not_held(id).map_err(account_refused)?;
+        let not_held = providers.check_not_held(id).await;
+        not_held.map_err(account_refused)?;
     }
     Ok(selection)
 }

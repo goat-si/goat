@@ -360,7 +360,8 @@ pub(super) async fn write(
     };
     let selection = &card.engine.model_selection;
     let providers = host.providers_service();
-    if providers.is_held(selection.instance_id.as_str()) {
+    let instance = selection.instance_id.as_str();
+    if providers.check_not_held(instance).await.is_err() {
         return unavailable("macOS asks a person about the main bot's provider first", 0);
     }
     let Ok((factory, target, driver)) = providers.factory_for_start(selection.instance_id.as_str())

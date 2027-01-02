@@ -1,17 +1,19 @@
 //! What starts by itself while macOS asks a person about the program.
-// discipline-allow: test-bloat-ratio two cases cover every way a routine starts, whose code is in six files
+// discipline-allow: test-bloat-ratio three cases cover every way a routine starts, whose code is in six files
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use goat2_contracts::{AppEventAttemptOutcome, AppEventProvider, BotRole, ThreadId};
 use goat2_engine_api::macos_asks::test_support::ask_about;
 
 use crate::app_event_tests as app_event;
+use crate::gateway::store::GatewayStore;
 use crate::runner::ServiceRunnerTestExt as _;
 use crate::scheduled_tasks::{ScheduleError, StoredSchedule};
 use crate::semantic_webhook_tests as webhook;
 use crate::tests::open_test_host;
-use crate::webhook_durability_tests::delivery;
+use crate::webhook_durability_tests::{delivery, eventually};
 
 const TEAM: &str = r#"goat-team-routine/v1
 id = "one-step"
@@ -64,7 +66,7 @@ async fn only_by_hand_a_routine_starts_a_program_that_macos_asks_about() {
     let waits = delivery(&hook, "whdel-asks", r#"{"status":"x"}"#, at);
     for _ in 0..2 {
         let refused = tasks.accept_webhook(&host, &waits).await.unwrap_err();
-        assert!(matches!(refused, ScheduleError::Conflict(_)), "{refused:?}");
+        assert!(matches!(refused, ScheduleError::Held(_)), "{refused:?}");
     }
     let outcome = || webhook::delivery_row(&host, &hook, "whdel-asks").outcome;
     assert_eq!(outcome(), "pending");
@@ -101,11 +103,57 @@ async fn only_by_hand_a_routine_starts_a_program_that_macos_asks_about() {
         .expect("a person asked for this run");
 
     drop(asks);
-    let providers = host.providers_service();
-    providers.refresh(&host, Some("codex")).await.unwrap();
     webhook::accept(&host, &waits).await;
     assert_eq!(outcome(), "accepted");
     assert_eq!(classified.load(Ordering::SeqCst), 1);
+    host.shutdown().await;
+}
+
+/// It can take days until a person answers. If each delivery waited its time after the one before it, they would fill the outbox.
+#[tokio::test]
+async fn deliveries_wait_side_by_side_while_macos_asks_about_the_program() {
+    let (dir, host, fake) = open_test_host(true).await;
+    let cwd = dir.path().display().to_string();
+    let thread = webhook::start_thread(&host, "asks", &cwd).await;
+    let program = dir.path().join("codex");
+    fake.set_checked_program(&program);
+    let asks = ask_about(&program);
+    let schedule = webhook::webhook_schedule(None);
+    let hook = webhook::create_task(
+        &host,
+        "Hook",
+        "Go",
+        Some(thread.as_str()),
+        schedule,
+        None,
+        &cwd,
+    );
+    let gateway = Arc::new(GatewayStore::open(dir.path().join("gateway.sqlite")).unwrap());
+    let now = u64::try_from(crate::app_events::now_ms()).unwrap();
+    for (id, minutes) in [("first", 40), ("second", 20), ("new", 0)] {
+        let at = now - minutes * 60_000;
+        let sent = delivery(&hook, id, "{}", at);
+        assert!(gateway.enqueue_webhook(&sent, &[], at, at).unwrap());
+    }
+    let tasks = host.scheduled_tasks();
+    tasks.start_webhook_consumer(&host, Arc::clone(&gateway));
+    let outcomes = || {
+        let mut rows = tasks.list_deliveries(&hook, None).unwrap();
+        rows.sort_by(|a, b| a.received_at.cmp(&b.received_at));
+        let outcomes = rows.into_iter().map(|row| row.outcome);
+        outcomes.collect::<Vec<_>>()
+    };
+    eventually("the two old ones to be given up", || {
+        outcomes() == ["dispatch_failed", "dispatch_failed", "pending"]
+    })
+    .await;
+    assert!(fake.calls().is_empty(), "{:?}", fake.calls());
+
+    drop(asks);
+    eventually("the new one to run", || {
+        outcomes() == ["dispatch_failed", "dispatch_failed", "accepted"]
+    })
+    .await;
     host.shutdown().await;
 }
 
@@ -130,10 +178,12 @@ async fn an_event_waits_while_macos_asks_about_the_program() {
         let due = store.claim_due_app_event_batches(in_a_minute, "epoch-1", 8);
         due.unwrap()
     };
-    for _ in 0..2 {
-        for batch in kept() {
-            runner.run_batch(&host, batch).await;
-        }
+    for batch in kept() {
+        runner.run_batch(&host, batch).await;
+    }
+    // A batch that the last host had begun.
+    for batch in kept() {
+        runner.reconcile_batch(&host, batch).await;
     }
     let started = (AppEventAttemptOutcome::Started, None);
     assert_eq!(app_event::attempts(&host, &id), [started]);
@@ -143,8 +193,6 @@ async fn an_event_waits_while_macos_asks_about_the_program() {
     assert!(fake.calls().is_empty(), "{:?}", fake.calls());
 
     drop(asks);
-    let providers = host.providers_service();
-    providers.refresh(&host, Some("codex")).await.unwrap();
     for batch in kept() {
         runner.run_batch(&host, batch).await;
     }

@@ -381,13 +381,14 @@ pub(crate) fn user_home_dir() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::collections::BTreeSet;
+    use std::sync::Mutex;
 
     use super::*;
 
-    /// How often a check started one of the CLIs, which are all installed and signed in.
+    /// The CLIs that a check started. All are installed and signed in.
     #[derive(Default)]
-    struct Starts(AtomicUsize);
+    struct Starts(Mutex<BTreeSet<String>>);
 
     #[async_trait]
     impl ByosCliRunner for Starts {
@@ -395,8 +396,8 @@ mod tests {
             Some(Path::new("/byos-checks").join(program))
         }
 
-        async fn run(&self, _: CliCommandSpec) -> Result<CliCommandOutput, MediaGenError> {
-            self.0.fetch_add(1, Ordering::SeqCst);
+        async fn run(&self, spec: CliCommandSpec) -> Result<CliCommandOutput, MediaGenError> {
+            self.0.lock().unwrap().insert(spec.program);
             Ok(CliCommandOutput {
                 exit_code: Some(0),
                 stdout: "Logged in".into(),
@@ -418,13 +419,14 @@ mod tests {
                 antigravity_cli::probe(&starts).await,
                 grok_launch::probe(&starts, &grok).await,
             ];
-            (states, starts.0.swap(0, Ordering::SeqCst))
+            (states, std::mem::take(&mut *starts.0.lock().unwrap()))
         };
         let asks = ["codex", "agy", "grok"].map(|name| ask_about(&starts.which(name).unwrap()));
         let (states, started) = check().await;
         assert_eq!(states, [const { MediaCliAuthState::NotSignedIn }; 3]);
-        assert_eq!(started, 0);
+        assert!(started.is_empty(), "{started:?}");
         drop(asks);
-        assert!(check().await.1 >= 3);
+        let started = check().await.1;
+        assert_eq!(started.len(), 3, "{started:?}");
     }
 }

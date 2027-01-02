@@ -744,8 +744,8 @@ impl Consumer {
                         tracing::info!(%task_id, seq = event.seq(), kind = event.kind_name(), "event fired scheduled task")
                     }
                     Ok(false) => {}
-                    Err(err @ ScheduleError::Conflict(_)) => {
-                        tracing::debug!(%task_id, %err, "mcp event did not fire now")
+                    Err(ScheduleError::Conflict(_)) => {
+                        tracing::debug!(%task_id, "mcp event firing coalesced with a dispatch in progress")
                     }
                     Err(err) => {
                         tracing::warn!(%task_id, %err, "mcp event scheduled task dispatch failed")
