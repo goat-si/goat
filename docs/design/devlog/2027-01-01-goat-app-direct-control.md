@@ -190,7 +190,17 @@ or out of sight, hears "hidden" once its page is closed and "visible" if it goes
 #8321 and Batch #30 passed 19 of 19 with views and GOAT Canvas `600b48e345d`, which is not pinned yet. Three of them are words in an open
 field of Canvas, in a view, when GOAT quits. GOAT Novel stays in an iframe there.
 
-Playwright makes every page say that it has the focus. The cases about the keyboard turn that off.
+**An app answers while GOAT's window is hidden.** The code that the views share with browser tabs freezes the page of a tab once the
+window is hidden or minimized. A review of the merge asked whether that hits apps, and it did: an agent's next call to the app ended after 15
+seconds with `app_tool_timeout`, where an iframe answered in 98 ms. Pages of apps are no longer frozen or slowed down
+(`staysAwake` in `apps/desktop/src/preview/Manager.ts`). Now the answer takes 81 ms with the window hidden and 98 ms with it minimized. A quit
+hides the window as well, but lost no edit: 4 of 4 were stored before the change and 3 of 3 after it. The price is that an app in a view goes on at full
+speed while nobody sees GOAT's window. What that costs in power was not measured.
+
+Playwright makes every page say that it has the focus and that it is seen, and a second session cannot turn the latter off. So its cases
+passed with the fault. What hiding does was measured in the real window on Linux with only the debugger of the main process attached. The
+case in `goat-apps-stored.real.spec.ts` looks at the setting for slowing down, which main changes together with the freeze.
+The cases about the keyboard turn the pretended focus off.
 
 ## For people who write apps
 
@@ -220,7 +230,7 @@ out of sight, and 0.89 to 1.02 s in a view out of sight.
 
 ## Checks on macOS, for whoever runs them
 
-Done once at `518d34e5477`, `40347042e49` and `b2272e8f5ab`. NOT RUN after the merge of Batch #30.
+Done once at `518d34e5477`, `40347042e49` and `b2272e8f5ab`. NOT RUN after the merge of Batches #30 to #33.
 
 Use a Mac that nobody works on, never the owner's. The screen has to be unlocked, and nobody may touch the keyboard or the mouse
 meanwhile, because the tests send real keys to the window in front. The program that starts them (the terminal, or GOAT) needs the
@@ -291,6 +301,7 @@ To be sure that the app has a view, open the command palette over it: the app tu
 | Come back to GOAT with a press into the message box. | The next words are in the message box, after the second press on a Mac. The first one only brings the window to the front there, as with an iframe. |
 | Light and dark, changed while the app is open, and GOAT set to the other one than the system. | GOAT and the app change, without a flash of the other one. |
 | Minimize, hide with Cmd+H, and put the Mac to sleep for a minute, each with text in the app that is not saved. | The text is still there, and the app answers. |
+| Minimize GOAT, and again with Cmd+H. Each time let the agent change the app and read it back before GOAT is shown again. Not with Playwright, which hides this fault. | Both calls answer at once. None ends with `app_tool_timeout`. |
 | Menus, toasts, the find bar, a question and an approval card of GOAT over the app. | GOAT is always on top and can be pressed. |
 
 Write down the Mac, the version of macOS, the head of the branch, and a screenshot of whatever is not as expected. Afterwards quit the
@@ -298,4 +309,4 @@ app and delete the scratch folder.
 
 ## Still to do
 
-The checks on macOS for what came with Batch #30 (run D, a quit and the cases of two threads), those on Windows, and what is open above.
+The checks on macOS for what came with the last merges (run D, a quit, the cases of two threads, and an agent at work while GOAT is hidden), those on Windows, and what is open above.
