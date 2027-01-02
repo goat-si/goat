@@ -1,8 +1,8 @@
-//! Linux Desktop Credentials Portal D-Bus client (`org.freedesktop.portal.experimental.Credential`
-//! and `xyz.iinuwa.credentialsd.Credentials` / `org.freedesktop.handler.portal.experimental.Credential`).
+//! Linux XDG Desktop Portal Credentials D-Bus client (`org.freedesktop.portal.Desktop` /
+//! `org.freedesktop.portal.experimental.Credential` + `org.freedesktop.portal.Request`).
 //!
 //! All D-Bus probing and invocation is strictly asynchronous (`zbus::Connection::session`);
-//! synchronous status reads observe the cached atomic state so calling `PasskeyBackend::status()`
+//! synchronous status reads observe cached atomic state so calling `PasskeyBackend::status()`
 //! inside a Tokio runtime never blocks or panics.
 
 use super::linux::{
@@ -14,29 +14,17 @@ use super::*;
 use futures_util::StreamExt;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, Ordering};
-use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
+use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
 const XDG_PORTAL_BUS_NAME: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_OBJ_PATH: &str = "/org/freedesktop/portal/desktop";
 const XDG_PORTAL_CREDENTIAL_IFACE: &str = "org.freedesktop.portal.experimental.Credential";
 const XDG_PORTAL_REQUEST_IFACE: &str = "org.freedesktop.portal.Request";
-
-const CREDENTIALSD_BUS_NAME: &str = "xyz.iinuwa.credentialsd.Credentials";
-const CREDENTIALSD_HANDLER_IFACE: &str = "org.freedesktop.handler.portal.experimental.Credential";
-const CREDENTIALSD_HANDLER_REQUEST_IFACE: &str =
-    "org.freedesktop.handler.portal.experimental.Request";
 const PORTAL_REQUEST_PATH_PREFIX: &str = "/org/freedesktop/portal/desktop/request";
-const GOAT_PORTAL_APP_ID: &str = "ai.goat.desktop";
 
 pub(super) const PORTAL_CACHE_UNKNOWN: u8 = 0;
 pub(super) const PORTAL_CACHE_UNAVAILABLE: u8 = 1;
 pub(super) const PORTAL_CACHE_AVAILABLE: u8 = 2;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum LinuxPortalEndpoint {
-    XdgPortal,
-    CredentialsdHandler,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PortalOp {
@@ -109,9 +97,11 @@ async fn xdg_portal_exposes_credential_iface(conn: &zbus::Connection) -> bool {
         .is_ok_and(|xml| xml.contains(XDG_PORTAL_CREDENTIAL_IFACE))
 }
 
-pub(super) async fn probe_credentialsd_portal(
-    cache: &AtomicU8,
-) -> Option<(zbus::Connection, LinuxPortalEndpoint)> {
+/// Probe the XDG Desktop Portal Credentials frontend asynchronously and refresh `cache`.
+/// Direct backend handlers (such as `credentialsd`'s internal portal handler) reject non-portal
+/// callers, so only `org.freedesktop.portal.Desktop` exposing
+/// `org.freedesktop.portal.experimental.Credential` is selected.
+pub(super) async fn probe_xdg_credential_portal(cache: &AtomicU8) -> Option<zbus::Connection> {
     if !has_graphical_desktop_session() {
         cache.store(PORTAL_CACHE_UNAVAILABLE, Ordering::Release);
         return None;
@@ -124,11 +114,7 @@ pub(super) async fn probe_credentialsd_portal(
     };
     if xdg_portal_exposes_credential_iface(&conn).await {
         cache.store(PORTAL_CACHE_AVAILABLE, Ordering::Release);
-        return Some((conn, LinuxPortalEndpoint::XdgPortal));
-    }
-    if name_has_owner(&conn, CREDENTIALSD_BUS_NAME).await {
-        cache.store(PORTAL_CACHE_AVAILABLE, Ordering::Release);
-        return Some((conn, LinuxPortalEndpoint::CredentialsdHandler));
+        return Some(conn);
     }
     cache.store(PORTAL_CACHE_UNAVAILABLE, Ordering::Release);
     None
@@ -217,29 +203,27 @@ fn extract_portal_response_json(
     })
 }
 
-/// Closes an active portal Request object if the ceremony future is dropped or times out.
+/// Closes the active XDG Desktop Portal `Request` object if the ceremony future is dropped or
+/// times out, armed before method dispatch using the predicted `handle_token` request path.
 struct PortalCloseGuard {
     conn: zbus::Connection,
     dest: Option<String>,
     request_path: Option<OwnedObjectPath>,
-    request_iface: &'static str,
     completed: bool,
 }
 
 impl PortalCloseGuard {
-    fn new(
-        conn: &zbus::Connection,
-        dest: Option<&str>,
-        request_path: Option<OwnedObjectPath>,
-        request_iface: &'static str,
-    ) -> Self {
+    fn new(conn: &zbus::Connection, dest: Option<&str>, predicted_path: OwnedObjectPath) -> Self {
         Self {
             conn: conn.clone(),
             dest: dest.map(str::to_owned),
-            request_path,
-            request_iface,
+            request_path: Some(predicted_path),
             completed: false,
         }
+    }
+
+    fn update_path(&mut self, path: OwnedObjectPath) {
+        self.request_path = Some(path);
     }
 
     fn disarm(&mut self) {
@@ -257,12 +241,17 @@ impl Drop for PortalCloseGuard {
         };
         let conn = self.conn.clone();
         let dest = self.dest.take();
-        let iface = self.request_iface;
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async move {
                 let _ = tokio::time::timeout(
                     Duration::from_millis(250),
-                    conn.call_method(dest.as_deref(), path.as_str(), Some(iface), "Close", &()),
+                    conn.call_method(
+                        dest.as_deref(),
+                        path.as_str(),
+                        Some(XDG_PORTAL_REQUEST_IFACE),
+                        "Close",
+                        &(),
+                    ),
                 )
                 .await;
             });
@@ -270,8 +259,30 @@ impl Drop for PortalCloseGuard {
     }
 }
 
-async fn invoke_xdg_portal(
+async fn subscribe_request_response(
     conn: &zbus::Connection,
+    bus: &str,
+    path: &str,
+) -> Result<zbus::proxy::SignalStream<'static>, PasskeyError> {
+    let proxy: zbus::Proxy<'_> = zbus::proxy::Builder::<zbus::Proxy<'_>>::new(conn)
+        .destination(bus)
+        .and_then(|b| b.path(path))
+        .and_then(|b| b.interface(XDG_PORTAL_REQUEST_IFACE))
+        .map(|b| b.cache_properties(zbus::proxy::CacheProperties::No))
+        .map_err(|err| map_dbus_portal_error(&err))?
+        .build()
+        .await
+        .map_err(|err| map_dbus_portal_error(&err))?;
+    proxy
+        .receive_signal("Response")
+        .await
+        .map_err(|err| map_dbus_portal_error(&err))
+}
+
+async fn invoke_xdg_portal_on(
+    conn: &zbus::Connection,
+    dest: Option<&str>,
+    path: &str,
     op: PortalOp,
     origin: &str,
     request_json: String,
@@ -282,47 +293,54 @@ async fn invoke_xdg_portal(
         .unique_name()
         .map(|u| u.as_str().trim_start_matches(':').replace('.', "_"))
         .unwrap_or_else(|| "client".to_owned());
-    let expected_path = format!("{PORTAL_REQUEST_PATH_PREFIX}/{sender_clean}/{token}");
+    let expected_path_str = format!("{PORTAL_REQUEST_PATH_PREFIX}/{sender_clean}/{token}");
+    let expected_path = OwnedObjectPath::try_from(expected_path_str.clone()).map_err(|_| {
+        PasskeyError::Internal {
+            code: "portal_invalid_handle",
+        }
+    })?;
 
-    let req_proxy: zbus::Proxy<'_> = zbus::Proxy::builder(conn)
-        .destination(XDG_PORTAL_BUS_NAME)
-        .and_then(|b| b.path(expected_path.as_str()))
-        .and_then(|b| b.interface(XDG_PORTAL_REQUEST_IFACE))
-        .map(|b| b.cache_properties(zbus::proxy::CacheProperties::No))
-        .map_err(|err| map_dbus_portal_error(&err))?
-        .build()
-        .await
-        .map_err(|err| map_dbus_portal_error(&err))?;
-    let mut responses = req_proxy
-        .receive_signal("Response")
-        .await
-        .map_err(|err| map_dbus_portal_error(&err))?;
+    let mut bus_signals = match dest {
+        Some(bus) => Some(subscribe_request_response(conn, bus, expected_path.as_str()).await?),
+        None => None,
+    };
+    let mut p2p_stream = dest.is_none().then(|| zbus::MessageStream::from(conn));
+
+    let mut close_guard = PortalCloseGuard::new(conn, dest, expected_path.clone());
 
     let mut opts: HashMap<&str, Value<'_>> = HashMap::new();
     opts.insert("handle_token", Value::from(token.as_str()));
     opts.insert("public_key", Value::from(request_json.as_str()));
 
     let deadline = tokio::time::Instant::now() + Duration::from_millis(u64::from(timeout_ms));
-    let call_fut = match op {
-        PortalOp::Get => conn.call_method(
-            Some(XDG_PORTAL_BUS_NAME),
-            PORTAL_OBJ_PATH,
-            Some(XDG_PORTAL_CREDENTIAL_IFACE),
-            op.method(),
-            &("", origin, opts),
-        ),
-        PortalOp::Create => conn.call_method(
-            Some(XDG_PORTAL_BUS_NAME),
-            PORTAL_OBJ_PATH,
-            Some(XDG_PORTAL_CREDENTIAL_IFACE),
-            op.method(),
-            &("", origin, "publicKey", opts),
-        ),
-    };
-    let reply = tokio::time::timeout_at(deadline, call_fut)
-        .await
-        .map_err(|_| PasskeyError::TimedOut)?
-        .map_err(|err| map_dbus_portal_error(&err))?;
+    let reply = tokio::time::timeout_at(deadline, async {
+        match op {
+            PortalOp::Get => {
+                conn.call_method(
+                    dest,
+                    path,
+                    Some(XDG_PORTAL_CREDENTIAL_IFACE),
+                    op.method(),
+                    &("", origin, opts),
+                )
+                .await
+            }
+            PortalOp::Create => {
+                conn.call_method(
+                    dest,
+                    path,
+                    Some(XDG_PORTAL_CREDENTIAL_IFACE),
+                    op.method(),
+                    &("", origin, "publicKey", opts),
+                )
+                .await
+            }
+        }
+    })
+    .await
+    .map_err(|_| PasskeyError::TimedOut)?
+    .map_err(|err| map_dbus_portal_error(&err))?;
+
     let handle: OwnedObjectPath =
         reply
             .body()
@@ -330,36 +348,49 @@ async fn invoke_xdg_portal(
             .map_err(|_| PasskeyError::Internal {
                 code: "bridge_invalid_response",
             })?;
-    let mut close_guard = PortalCloseGuard::new(
-        conn,
-        Some(XDG_PORTAL_BUS_NAME),
-        Some(handle.clone()),
-        XDG_PORTAL_REQUEST_IFACE,
-    );
-
-    if handle.as_str() != expected_path {
-        let actual_proxy: zbus::Proxy<'_> = zbus::Proxy::builder(conn)
-            .destination(XDG_PORTAL_BUS_NAME)
-            .and_then(|b| b.path(handle.as_str()))
-            .and_then(|b| b.interface(XDG_PORTAL_REQUEST_IFACE))
-            .map(|b| b.cache_properties(zbus::proxy::CacheProperties::No))
-            .map_err(|err| map_dbus_portal_error(&err))?
-            .build()
-            .await
-            .map_err(|err| map_dbus_portal_error(&err))?;
-        responses = actual_proxy
-            .receive_signal("Response")
-            .await
-            .map_err(|err| map_dbus_portal_error(&err))?;
+    if handle != expected_path {
+        close_guard.update_path(handle.clone());
+        if let Some(bus) = dest {
+            bus_signals = Some(subscribe_request_response(conn, bus, handle.as_str()).await?);
+        }
     }
 
-    let signal = tokio::time::timeout_at(deadline, responses.next())
+    let signal = if let Some(mut signals) = bus_signals {
+        tokio::time::timeout_at(deadline, signals.next())
+            .await
+            .map_err(|_| PasskeyError::TimedOut)?
+            .ok_or(PasskeyError::BridgeUnavailable {
+                detail: "Linux Desktop Credentials Portal closed before returning a response"
+                    .to_owned(),
+            })?
+    } else if let Some(mut stream) = p2p_stream.take() {
+        tokio::time::timeout_at(deadline, async {
+            while let Some(msg_res) = stream.next().await {
+                let Ok(msg) = msg_res else {
+                    continue;
+                };
+                let hdr = msg.header();
+                if hdr.message_type() == zbus::message::Type::Signal
+                    && hdr.interface().map(|i| i.as_str()) == Some(XDG_PORTAL_REQUEST_IFACE)
+                    && hdr.member().map(|m| m.as_str()) == Some("Response")
+                    && hdr.path().map(|p| p.as_str()) == Some(handle.as_str())
+                {
+                    return Ok(msg);
+                }
+            }
+            Err(PasskeyError::BridgeUnavailable {
+                detail: "Linux Desktop Credentials Portal closed before returning a response"
+                    .to_owned(),
+            })
+        })
         .await
-        .map_err(|_| PasskeyError::TimedOut)?
-        .ok_or(PasskeyError::BridgeUnavailable {
-            detail: "Linux Desktop Credentials Portal closed before returning a response"
-                .to_owned(),
-        })?;
+        .map_err(|_| PasskeyError::TimedOut)??
+    } else {
+        return Err(PasskeyError::Internal {
+            code: "portal_missing_signal_stream",
+        });
+    };
+
     close_guard.disarm();
     let (response_code, results): (u32, HashMap<String, OwnedValue>) = signal
         .body()
@@ -370,126 +401,39 @@ async fn invoke_xdg_portal(
     extract_portal_response_json(response_code, &results, op.response_json_key())
 }
 
-async fn invoke_credentialsd_handler_on(
-    conn: &zbus::Connection,
-    dest: Option<&str>,
-    path: &str,
-    op: PortalOp,
-    origin: &str,
-    request_json: String,
-    timeout_ms: u32,
-) -> Result<String, PasskeyError> {
-    let token = format!("goat_{}", uuid::Uuid::new_v4().simple());
-    let req_handle_str = format!("{PORTAL_REQUEST_PATH_PREFIX}/goat/{token}");
-    let req_handle =
-        ObjectPath::try_from(req_handle_str.as_str()).map_err(|_| PasskeyError::Internal {
-            code: "portal_invalid_handle",
-        })?;
-    let mut opts: HashMap<&str, Value<'_>> = HashMap::new();
-    opts.insert("public_key", Value::from(request_json.as_str()));
-    opts.insert("request_handle", Value::from(req_handle.clone()));
-
-    let mut close_guard = PortalCloseGuard::new(
-        conn,
-        dest,
-        Some(OwnedObjectPath::from(req_handle)),
-        CREDENTIALSD_HANDLER_REQUEST_IFACE,
-    );
-
-    let timeout = Duration::from_millis(u64::from(timeout_ms));
-    let call_fut = match op {
-        PortalOp::Get => conn.call_method(
-            dest,
-            path,
-            Some(CREDENTIALSD_HANDLER_IFACE),
-            op.method(),
-            &("", origin, opts, GOAT_PORTAL_APP_ID),
-        ),
-        PortalOp::Create => conn.call_method(
-            dest,
-            path,
-            Some(CREDENTIALSD_HANDLER_IFACE),
-            op.method(),
-            &("", origin, "publicKey", opts, GOAT_PORTAL_APP_ID),
-        ),
-    };
-    let msg = tokio::time::timeout(timeout, call_fut)
-        .await
-        .map_err(|_| PasskeyError::TimedOut)?
-        .map_err(|err| map_dbus_portal_error(&err))?;
-    close_guard.disarm();
-    let (response_code, results): (u32, HashMap<String, OwnedValue>) = msg
-        .body()
-        .deserialize()
-        .map_err(|_| PasskeyError::Internal {
-            code: "bridge_invalid_response",
-        })?;
-    extract_portal_response_json(response_code, &results, op.response_json_key())
-}
-
 pub(super) async fn assert_via_portal(
     conn: &zbus::Connection,
-    endpoint: LinuxPortalEndpoint,
     request: &PasskeyAssertionRequest,
 ) -> Result<PasskeyAssertionResponse, PasskeyError> {
     let req_json = build_linux_portal_assertion_request_json(request);
-    let resp_json = match endpoint {
-        LinuxPortalEndpoint::XdgPortal => {
-            invoke_xdg_portal(
-                conn,
-                PortalOp::Get,
-                &request.origin,
-                req_json,
-                request.timeout_ms,
-            )
-            .await?
-        }
-        LinuxPortalEndpoint::CredentialsdHandler => {
-            invoke_credentialsd_handler_on(
-                conn,
-                Some(CREDENTIALSD_BUS_NAME),
-                PORTAL_OBJ_PATH,
-                PortalOp::Get,
-                &request.origin,
-                req_json,
-                request.timeout_ms,
-            )
-            .await?
-        }
-    };
+    let resp_json = invoke_xdg_portal_on(
+        conn,
+        Some(XDG_PORTAL_BUS_NAME),
+        PORTAL_OBJ_PATH,
+        PortalOp::Get,
+        &request.origin,
+        req_json,
+        request.timeout_ms,
+    )
+    .await?;
     parse_linux_portal_assertion_json(&resp_json)
 }
 
 pub(super) async fn register_via_portal(
     conn: &zbus::Connection,
-    endpoint: LinuxPortalEndpoint,
     request: &PasskeyRegistrationRequest,
 ) -> Result<PasskeyRegistrationResponse, PasskeyError> {
     let req_json = build_linux_portal_registration_request_json(request);
-    let resp_json = match endpoint {
-        LinuxPortalEndpoint::XdgPortal => {
-            invoke_xdg_portal(
-                conn,
-                PortalOp::Create,
-                &request.origin,
-                req_json,
-                request.timeout_ms,
-            )
-            .await?
-        }
-        LinuxPortalEndpoint::CredentialsdHandler => {
-            invoke_credentialsd_handler_on(
-                conn,
-                Some(CREDENTIALSD_BUS_NAME),
-                PORTAL_OBJ_PATH,
-                PortalOp::Create,
-                &request.origin,
-                req_json,
-                request.timeout_ms,
-            )
-            .await?
-        }
-    };
+    let resp_json = invoke_xdg_portal_on(
+        conn,
+        Some(XDG_PORTAL_BUS_NAME),
+        PORTAL_OBJ_PATH,
+        PortalOp::Create,
+        &request.origin,
+        req_json,
+        request.timeout_ms,
+    )
+    .await?;
     parse_linux_portal_registration_json(&resp_json)
 }
 
@@ -497,10 +441,31 @@ pub(super) async fn register_via_portal(
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
+    use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
-    struct MockCredentialsdGateway {
-        response_code: u32,
-        error_name: Option<String>,
+    enum MockPortalMode {
+        Success,
+        CancelledResponse,
+        HangUntilClosed,
+    }
+
+    struct MockRequestHandle {
+        closed: Arc<AtomicBool>,
+        closed_notify: Arc<tokio::sync::Notify>,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.portal.Request")]
+    impl MockRequestHandle {
+        async fn close(&self) {
+            self.closed.store(true, AtomicOrdering::SeqCst);
+            self.closed_notify.notify_waiters();
+        }
+    }
+
+    struct MockXdgCredentialPortal {
+        mode: MockPortalMode,
+        closed: Arc<AtomicBool>,
+        closed_notify: Arc<tokio::sync::Notify>,
     }
 
     fn auth_data_for(rp_id: &str, flags: u8, attested: bool) -> Vec<u8> {
@@ -530,25 +495,54 @@ mod tests {
         out
     }
 
-    #[zbus::interface(name = "org.freedesktop.handler.portal.experimental.Credential")]
-    impl MockCredentialsdGateway {
+    fn handle_path_from_opts(options: &HashMap<String, OwnedValue>) -> OwnedObjectPath {
+        let token = match &**options.get("handle_token").unwrap() {
+            Value::Str(s) => s.as_str(),
+            other => panic!("expected handle_token string, got {other:?}"),
+        };
+        OwnedObjectPath::try_from(format!("{PORTAL_REQUEST_PATH_PREFIX}/client/{token}")).unwrap()
+    }
+
+    #[zbus::interface(name = "org.freedesktop.portal.experimental.Credential")]
+    impl MockXdgCredentialPortal {
         async fn get_credential(
             &self,
+            #[zbus(connection)] conn: &zbus::Connection,
             _parent_window: String,
             origin: String,
             options: HashMap<String, OwnedValue>,
-            claimed_app_id: String,
-        ) -> (u32, HashMap<String, OwnedValue>) {
-            assert_eq!(claimed_app_id, GOAT_PORTAL_APP_ID);
-            if self.response_code != 0 {
-                let mut err_map = HashMap::new();
-                if let Some(err) = &self.error_name {
-                    err_map.insert(
-                        "error".to_owned(),
-                        Value::from(err.as_str()).try_into().unwrap(),
-                    );
+        ) -> OwnedObjectPath {
+            let handle = handle_path_from_opts(&options);
+            let _ = conn
+                .object_server()
+                .at(
+                    handle.as_str(),
+                    MockRequestHandle {
+                        closed: Arc::clone(&self.closed),
+                        closed_notify: Arc::clone(&self.closed_notify),
+                    },
+                )
+                .await;
+            match self.mode {
+                MockPortalMode::HangUntilClosed => return handle,
+                MockPortalMode::CancelledResponse => {
+                    let c = conn.clone();
+                    let h = handle.clone();
+                    tokio::spawn(async move {
+                        let empty: HashMap<String, OwnedValue> = HashMap::new();
+                        let _ = c
+                            .emit_signal(
+                                None::<&str>,
+                                h.as_str(),
+                                XDG_PORTAL_REQUEST_IFACE,
+                                "Response",
+                                &(1u32, empty),
+                            )
+                            .await;
+                    });
+                    return handle;
                 }
-                return (self.response_code, err_map);
+                MockPortalMode::Success => {}
             }
             let req_str = match &**options.get("public_key").unwrap() {
                 Value::Str(s) => s.as_str(),
@@ -568,22 +562,33 @@ mod tests {
                 }
             })
             .to_string();
-            (
-                0,
-                public_key_results("authentication_response_json", resp_json),
-            )
+            let c = conn.clone();
+            let h = handle.clone();
+            tokio::spawn(async move {
+                let results = public_key_results("authentication_response_json", resp_json);
+                let _ = c
+                    .emit_signal(
+                        None::<&str>,
+                        h.as_str(),
+                        XDG_PORTAL_REQUEST_IFACE,
+                        "Response",
+                        &(0u32, results),
+                    )
+                    .await;
+            });
+            handle
         }
 
         async fn create_credential(
             &self,
+            #[zbus(connection)] conn: &zbus::Connection,
             _parent_window: String,
             origin: String,
             cred_type: String,
             options: HashMap<String, OwnedValue>,
-            claimed_app_id: String,
-        ) -> (u32, HashMap<String, OwnedValue>) {
+        ) -> OwnedObjectPath {
             assert_eq!(cred_type, "publicKey");
-            assert_eq!(claimed_app_id, GOAT_PORTAL_APP_ID);
+            let handle = handle_path_from_opts(&options);
             let req_str = match &**options.get("public_key").unwrap() {
                 Value::Str(s) => s.as_str(),
                 other => panic!("expected string public_key, got {other:?}"),
@@ -604,14 +609,25 @@ mod tests {
                 }
             })
             .to_string();
-            (
-                0,
-                public_key_results("registration_response_json", resp_json),
-            )
+            let c = conn.clone();
+            let h = handle.clone();
+            tokio::spawn(async move {
+                let results = public_key_results("registration_response_json", resp_json);
+                let _ = c
+                    .emit_signal(
+                        None::<&str>,
+                        h.as_str(),
+                        XDG_PORTAL_REQUEST_IFACE,
+                        "Response",
+                        &(0u32, results),
+                    )
+                    .await;
+            });
+            handle
         }
     }
 
-    async fn connect_p2p(service: MockCredentialsdGateway) -> (zbus::Connection, zbus::Connection) {
+    async fn connect_p2p(service: MockXdgCredentialPortal) -> (zbus::Connection, zbus::Connection) {
         let (s0, s1) = tokio::net::UnixStream::pair().unwrap();
         let guid = zbus::Guid::generate();
         tokio::try_join!(
@@ -628,15 +644,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn credentialsd_dbus_roundtrip_and_async_status_do_not_panic() {
+    async fn xdg_portal_dbus_roundtrip_close_on_timeout_and_async_status_do_not_panic() {
         // Calling synchronous `status()` inside a Tokio runtime must never panic (no `block_on`).
         let sys_status = PasskeyBackendLinux::system().status();
         assert_eq!(sys_status.platform, PasskeyPlatform::Linux);
         assert!(sys_status.requires_user_presence);
 
-        let (_server, client) = connect_p2p(MockCredentialsdGateway {
-            response_code: 0,
-            error_name: None,
+        let (_server, client) = connect_p2p(MockXdgCredentialPortal {
+            mode: MockPortalMode::Success,
+            closed: Arc::new(AtomicBool::new(false)),
+            closed_notify: Arc::new(tokio::sync::Notify::new()),
         })
         .await;
 
@@ -648,7 +665,7 @@ mod tests {
             user_verification: UserVerificationRequirement::Required,
             timeout_ms: 10_000,
         };
-        let assert_json = invoke_credentialsd_handler_on(
+        let assert_json = invoke_xdg_portal_on(
             &client,
             None,
             PORTAL_OBJ_PATH,
@@ -688,7 +705,7 @@ mod tests {
             attestation: AttestationConveyance::None,
             timeout_ms: 10_000,
         };
-        let reg_json = invoke_credentialsd_handler_on(
+        let reg_json = invoke_xdg_portal_on(
             &client,
             None,
             PORTAL_OBJ_PATH,
@@ -715,13 +732,14 @@ mod tests {
         )
         .unwrap();
 
-        let (_err_server, err_client) = connect_p2p(MockCredentialsdGateway {
-            response_code: 1,
-            error_name: None,
+        let (_cancel_server, cancel_client) = connect_p2p(MockXdgCredentialPortal {
+            mode: MockPortalMode::CancelledResponse,
+            closed: Arc::new(AtomicBool::new(false)),
+            closed_notify: Arc::new(tokio::sync::Notify::new()),
         })
         .await;
-        let cancelled = invoke_credentialsd_handler_on(
-            &err_client,
+        let cancelled = invoke_xdg_portal_on(
+            &cancel_client,
             None,
             PORTAL_OBJ_PATH,
             PortalOp::Get,
@@ -732,5 +750,33 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(cancelled, PasskeyError::UserCancelled);
+
+        // Dropping/timing out an active XDG portal request must invoke `Request.Close()`.
+        let closed = Arc::new(AtomicBool::new(false));
+        let closed_notify = Arc::new(tokio::sync::Notify::new());
+        let (_hang_server, hang_client) = connect_p2p(MockXdgCredentialPortal {
+            mode: MockPortalMode::HangUntilClosed,
+            closed: Arc::clone(&closed),
+            closed_notify: Arc::clone(&closed_notify),
+        })
+        .await;
+        let timed_out = invoke_xdg_portal_on(
+            &hang_client,
+            None,
+            PORTAL_OBJ_PATH,
+            PortalOp::Get,
+            &assert_req.origin,
+            build_linux_portal_assertion_request_json(&assert_req),
+            50,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(timed_out, PasskeyError::TimedOut);
+        if !closed.load(AtomicOrdering::SeqCst) {
+            tokio::time::timeout(Duration::from_secs(2), closed_notify.notified())
+                .await
+                .expect("Request.Close() should be sent after timeout");
+        }
+        assert!(closed.load(AtomicOrdering::SeqCst));
     }
 }

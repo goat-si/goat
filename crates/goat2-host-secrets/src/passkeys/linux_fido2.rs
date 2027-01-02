@@ -7,7 +7,7 @@ use super::linux::{
 };
 use super::linux_portal::{
     PORTAL_CACHE_AVAILABLE, PORTAL_CACHE_UNKNOWN, assert_via_portal, has_graphical_desktop_session,
-    probe_credentialsd_portal, register_via_portal,
+    probe_xdg_credential_portal, register_via_portal,
 };
 use super::*;
 use sha2::{Digest, Sha256};
@@ -416,7 +416,7 @@ impl Drop for FidoCancelGuard {
                 .name("goat-fido2-cancel".to_owned())
                 .spawn(move || {
                     let mut guard = sync.inner.lock().unwrap_or_else(|e| e.into_inner());
-                    while let FidoCancelPhase::AbortedInFlight(addr) = guard.phase {
+                    while let FidoCancelPhase::AbortedInFlight(_) = guard.phase {
                         let now = Instant::now();
                         if now >= stop_at {
                             break;
@@ -541,19 +541,26 @@ fn map_rk_opt(rk: ResidentKeyRequirement) -> c_int {
     }
 }
 
-/// Live Linux passkey driver: prefers the Linux Desktop Credentials Portal over D-Bus
-/// (`org.freedesktop.portal.experimental.Credential` / `xyz.iinuwa.credentialsd.Credentials`),
+/// Live Linux passkey driver: prefers the XDG Desktop Credentials Portal over D-Bus
+/// (`org.freedesktop.portal.Desktop` / `org.freedesktop.portal.experimental.Credential`),
 /// falling back to dynamically loaded `libfido2.so.1` (>= 1.14) CTAP2 hardware authenticators,
 /// and failing closed cleanly when neither is available.
 pub struct NativeLinuxPasskeyDriver {
-    cached_portal: AtomicU8,
+    cached_portal: Arc<AtomicU8>,
 }
 
 impl NativeLinuxPasskeyDriver {
     pub fn new() -> Self {
-        Self {
-            cached_portal: AtomicU8::new(PORTAL_CACHE_UNKNOWN),
+        let cached_portal = Arc::new(AtomicU8::new(PORTAL_CACHE_UNKNOWN));
+        if has_graphical_desktop_session()
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let cache = Arc::clone(&cached_portal);
+            handle.spawn(async move {
+                let _ = probe_xdg_credential_portal(&cache).await;
+            });
         }
+        Self { cached_portal }
     }
 
     fn has_fido2_device(&self) -> bool {
@@ -594,7 +601,7 @@ impl LinuxPasskeyDriver for NativeLinuxPasskeyDriver {
     }
 
     async fn is_ready_async(&self) -> bool {
-        if probe_credentialsd_portal(&self.cached_portal)
+        if probe_xdg_credential_portal(&self.cached_portal)
             .await
             .is_some()
         {
@@ -615,8 +622,8 @@ impl LinuxPasskeyDriver for NativeLinuxPasskeyDriver {
         request: PasskeyAssertionRequest,
         client_data_json: Vec<u8>,
     ) -> Result<PasskeyAssertionResponse, PasskeyError> {
-        if let Some((conn, endpoint)) = probe_credentialsd_portal(&self.cached_portal).await {
-            return assert_via_portal(&conn, endpoint, &request).await;
+        if let Some(conn) = probe_xdg_credential_portal(&self.cached_portal).await {
+            return assert_via_portal(&conn, &request).await;
         }
 
         let api = load_libfido2().map_err(|reason| PasskeyError::BridgeUnavailable {
@@ -760,8 +767,8 @@ impl LinuxPasskeyDriver for NativeLinuxPasskeyDriver {
         request: PasskeyRegistrationRequest,
         client_data_json: Vec<u8>,
     ) -> Result<PasskeyRegistrationResponse, PasskeyError> {
-        if let Some((conn, endpoint)) = probe_credentialsd_portal(&self.cached_portal).await {
-            return register_via_portal(&conn, endpoint, &request).await;
+        if let Some(conn) = probe_xdg_credential_portal(&self.cached_portal).await {
+            return register_via_portal(&conn, &request).await;
         }
 
         let api = load_libfido2().map_err(|reason| PasskeyError::BridgeUnavailable {

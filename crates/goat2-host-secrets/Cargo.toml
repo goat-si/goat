@@ -57,6 +57,9 @@ security-framework = { version = "3.7", features = ["OSX_10_15"] }
 secret-service = { version = "5.1", features = ["rt-tokio-crypto-rust"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "5", default-features = false, features = ["tokio", "p2p"] }
+
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 libloading.workspace = true
 
