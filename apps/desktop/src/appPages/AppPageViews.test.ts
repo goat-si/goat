@@ -170,8 +170,12 @@ describe("the pages of apps", () => {
     assert.deepEqual(acts, [], "all of this is the agent's");
     press("mouseMove");
     for (const name of ["Meta", "Shift", "NumLock"]) key("keyDown", name), key("keyUp", name);
-    for (const type of ["keyDown", "keyUp"]) now.page.emit("before-input-event", {}, { type, key: "h", code: "KeyH", meta: true });
+    const h = (type: string, meta: boolean) => now.page.emit("before-input-event", {}, { type, key: "h", code: "KeyH", meta });
+    for (const isHeldLonger of [true, false]) h("keyDown", true), h("keyUp", isHeldLonger);
+    h("keyDown", true), now.page.emit("blur");
     assert.deepEqual(acts, [], "they go to another program, or hide GOAT");
+    h("keyUp", false);
+    assert.deepEqual(acts.splice(0), ["pointer", "key"], "a letter for the input method, once GOAT is back");
     key("keyDown"), press("mouseDown");
     assert.deepEqual(acts, ["pointer", "key", "pointer"]);
     key("keyUp");
