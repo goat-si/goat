@@ -118,6 +118,8 @@
   "settings.skillsMcp.secretCountEnvOne": "已存储 1 个环境变量密钥",
   "settings.skillsMcp.secretCountHeaderMany": "已存储 {count} 个请求头密钥",
   "settings.skillsMcp.secretCountHeaderOne": "已存储 1 个请求头密钥",
+  "settings.skillsMcp.showPinnedInComposerDescription": "在输入框底部以快捷芯片显示最多 3 个已固定的技能。关闭后，/ 菜单顶部的固定列表仍会保留。",
+  "settings.skillsMcp.showPinnedInComposerTitle": "在输入框中显示已固定的技能",
   "settings.skillsMcp.skillsFolderPrefix": "将含有 SKILL.md 的技能文件夹放入此主机的技能目录，然后重新扫描。在消息中调用它：",
   "settings.skillsMcp.skillsFolderRescanHint": "重新扫描以显示目录路径。",
   "settings.skillsMcp.skillsFolderTitle": "技能目录"

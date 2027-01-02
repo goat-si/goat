@@ -206,3 +206,126 @@ export function isCursorInMarkdownCodeContext(text: string, cursorInput: number)
 
   return fenceChar !== null || inlineBacktickLength > 0;
 }
+
+export interface MarkdownCodeRange {
+  readonly start: number;
+  readonly end: number;
+}
+
+function isBlankSlice(text: string, from: number, to: number): boolean {
+  for (let p = from; p < to; p += 1) {
+    const ch = text[p];
+    if (ch !== " " && ch !== "\t" && ch !== "\r") return false;
+  }
+  return true;
+}
+
+function countCharRun(text: string, from: number, to: number, ch: string): number {
+  let run = 0;
+  while (from + run < to && text[from + run] === ch) run += 1;
+  return run;
+}
+
+interface FenceScanState {
+  char: "`" | "~" | null;
+  length: number;
+  containers: FenceContainer[];
+  start: number;
+}
+
+function stepFenceAtLine(
+  text: string,
+  lineStart: number,
+  lineEnd: number,
+  fence: FenceScanState,
+  ranges: MarkdownCodeRange[],
+): boolean {
+  let p: number | null = fence.char === null ? null : fenceContentStart(text, lineStart, lineEnd, fence.containers);
+  if (p === null) {
+    if (fence.char !== null) {
+      ranges.push({ start: fence.start, end: lineStart });
+      fence.char = null;
+      fence.start = -1;
+    }
+    const opening = stripContainerPrefixes(text, lineStart, lineEnd);
+    fence.containers = opening.containers;
+    p = opening.pos;
+  }
+  const marker = text[p];
+  if (fence.char !== null) {
+    const run = marker === fence.char ? countCharRun(text, p, lineEnd, fence.char) : 0;
+    if (run >= fence.length && isBlankSlice(text, p + run, lineEnd)) {
+      ranges.push({ start: fence.start, end: lineEnd });
+      fence.char = null;
+      fence.length = 0;
+      fence.containers = [];
+      fence.start = -1;
+    }
+    return true;
+  }
+  if (marker !== "`" && marker !== "~") return false;
+  const run = countCharRun(text, p, lineEnd, marker);
+  if (run < 3 || (marker === "`" && text.slice(p + run, lineEnd).includes("`"))) return false;
+  fence.char = marker;
+  fence.length = run;
+  fence.start = lineStart;
+  return true;
+}
+
+/** Single-pass O(N) collector of fenced code block and inline backtick spans in Markdown text. */
+export function collectMarkdownCodeRanges(text: string): ReadonlyArray<MarkdownCodeRange> {
+  const len = text.length;
+  if (len === 0) return [];
+  const ranges: MarkdownCodeRange[] = [];
+  const fence: FenceScanState = { char: null, length: 0, containers: [], start: -1 };
+  let inlineBacktickLength = 0;
+  let inlineStart = -1;
+  let i = 0;
+
+  while (i < len) {
+    if (i === 0 || text[i - 1] === "\n") {
+      const nl = text.indexOf("\n", i);
+      const lineEnd = nl === -1 ? len : nl;
+      if (fence.char === null && inlineBacktickLength > 0 && i > 0 && isBlankSlice(text, i, lineEnd)) {
+        ranges.push({ start: inlineStart, end: lineEnd });
+        inlineBacktickLength = 0;
+        inlineStart = -1;
+        i = lineEnd + 1;
+        continue;
+      }
+      if (inlineBacktickLength === 0 && stepFenceAtLine(text, i, lineEnd, fence, ranges)) {
+        i = lineEnd + 1;
+        continue;
+      }
+    }
+
+    const ch = text[i] ?? "";
+    if (inlineBacktickLength === 0) {
+      if (ch === "\\" && i + 1 < len) {
+        i += 2;
+        continue;
+      }
+      if (ch === "`") {
+        inlineBacktickLength = countCharRun(text, i, len, "`");
+        inlineStart = i;
+        i += inlineBacktickLength;
+        continue;
+      }
+    } else if (ch === "`") {
+      const run = countCharRun(text, i, len, "`");
+      if (run === inlineBacktickLength) {
+        ranges.push({ start: inlineStart, end: i + run });
+        inlineBacktickLength = 0;
+        inlineStart = -1;
+      }
+      i += run;
+      continue;
+    }
+
+    i += 1;
+  }
+
+  if (fence.char !== null && fence.start !== -1) ranges.push({ start: fence.start, end: len });
+  if (inlineBacktickLength > 0 && inlineStart !== -1) ranges.push({ start: inlineStart, end: len });
+  return ranges;
+}
