@@ -228,7 +228,7 @@ it("takes the windows away after the question, and stops the host once the apps 
     const shown: boolean[] = [];
     const stays = createHarness({ detaches, dialogHandler: async () => { shown.push(stays.isShown()); return { response: 0 }; }, executeJavaScript: async () => undefined });
     for (let quits = 0; quits < 2; quits++) { stays.emitBeforeQuit(makeQuitEvent()); await flushMicrotasks(); }
-    assert.deepEqual([shown, stays.isShown(), stays.counts().hostStopCalls], [Array(dialogs).fill(true), true, 0]);
+    assert.deepEqual([shown, stays.isShown(), stays.counts().hostStopCalls, stays.counts().cancelHandOffCalls], [Array(dialogs).fill(true), true, 0, 2]);
   }
 });
 

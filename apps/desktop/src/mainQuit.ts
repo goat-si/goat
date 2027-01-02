@@ -270,6 +270,11 @@ export function createMainQuit(ctx: MainQuitContext): {
     ctx.onQuittingChange?.(false);
     bringBack();
   };
+  /** GOAT stays. The windows of an update that was to go take input again. */
+  const stays = async () => {
+    reset();
+    if (inst()) await ctx.updater().cancelHandOff();
+  };
 
   async function confirmQuit(ask: boolean): Promise<"stop" | "keep" | "cancel"> {
     for (;;) {
@@ -289,8 +294,7 @@ export function createMainQuit(ctx: MainQuitContext): {
     const updating = !fromTcc && inst() && ctx.updater().isQuittingForUpdate();
     const retained = updating ? ctx.updater().preservedHost() : null;
     if (retained && (sup.state.mode !== "attached" || sup.state.pid !== retained.pid)) {
-      reset();
-      await ctx.updater().cancelHandOff();
+      await stays();
       ctx.log("quit: the retained host changed before the update; keeping the UI open");
       return;
     }
@@ -391,9 +395,8 @@ export function createMainQuit(ctx: MainQuitContext): {
         awaitingConfirm = false;
         trace.mark("confirm-quit", fromTcc ? "skipped:tcc" : answer);
         if (answer === "cancel") {
-          ctx.log("quit: cancelled, work keeps running"); reset();
-          if (ctx.isInstalled()) await ctx.updater().cancelHandOff();
-          return;
+          ctx.log("quit: cancelled, work keeps running");
+          return stays();
         }
         // macOS starts GOAT again after a permission change and does not wait for it.
         if (!fromTcc) showWindows = await ctx.putWindowsAway(ctx.appWindows);
@@ -404,13 +407,14 @@ export function createMainQuit(ctx: MainQuitContext): {
           bringBack();
           await showBoxOf(ctx, { type: "warning", message: desktopText("backgroundFailure"), detail: desktopText("backgroundFailureDetail"), buttons: [desktopText("ok")] });
           if (myGen !== gen) return;
-          reset();
-          if (inst()) await ctx.updater().cancelHandOff();
-          return;
+          return stays();
         }
         if (myGen !== gen) return;
         await stopHostAndQuit(trace);
-      })().catch((error: unknown) => { ctx.log("quit: failed, GOAT stays open: " + String(error)); reset(); });
+      })().catch((error: unknown) => { 
+        ctx.log("quit: failed, GOAT stays open: " + String(error));
+        return stays().catch((failed: unknown) => ctx.log("quit: the update was not called off: " + String(failed)));
+      });
     });
     const quitNow = () => { fromSignal = true; ctx.app.quit(); };
     for (const s of ["SIGINT", "SIGTERM", "SIGHUP"] as const) onSig(s, quitNow);

@@ -28,7 +28,7 @@ it("asks about each popup with unsaved input once, and about all of them again a
 it("does not stay for a popup that closes while its question is open, and asks for a quit and an update one after the other", async () => {
   const open = () => [popup(5, [yes]), popup(6, [yes])];
   const closes = async ({ webContents: { id } }: Popup) => { asked.push(id); if (id === 5) closed.add(id); return id !== 5; };
-  assert.deepEqual([await Promise.all([leavePopups("quit", open, closes), leavePopups("quit", open, answers())]), asked.splice(0)], [[true, true], [5, 6]]);
+  assert.deepEqual([await Promise.all([leavePopups("quit", open, closes), leavePopups("update", open, answers())]), asked.splice(0)], [[true, true], [5, 6, 6]]);
 });
 
 it("asks nobody in an automatic update, which waits for a popup with unsaved input", async () => {
