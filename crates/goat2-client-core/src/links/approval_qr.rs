@@ -413,10 +413,7 @@ fn is_safe_id(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// JavaScript `\s`, the set every other parser of these codes trims and rejects.
-fn is_js_whitespace(c: char) -> bool {
-    c == '\u{FEFF}' || (c.is_whitespace() && c != '\u{85}')
-}
+use crate::indexes::is_js_whitespace;
 
 /// `decodeURIComponent`: `None` on a broken escape or on bytes that are not UTF-8.
 fn percent_decode(raw: &str) -> Option<String> {

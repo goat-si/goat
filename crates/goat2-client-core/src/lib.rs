@@ -26,6 +26,7 @@
 
 pub mod activity;
 pub mod batcher;
+pub mod card_sync_cursor;
 pub mod changes;
 pub mod cloud_auth;
 pub mod composer;
@@ -49,6 +50,7 @@ pub mod outbox_delivery;
 pub mod pipeline;
 pub mod preferences;
 pub mod projection;
+pub mod prompt_suggestions;
 pub mod quoted_reply;
 pub mod routing;
 pub mod rpc;
@@ -63,6 +65,10 @@ pub mod usage_omitted;
 pub mod workspace;
 
 pub use batcher::{BatcherStats, CoalescedBatch, CoalescedFrameBatcher};
+pub use card_sync_cursor::{
+    MAX_CARD_CURSOR_JSON_BYTES, MAX_CARD_CURSOR_REMOTES, apply_cards_caught_up_cursor,
+    card_cursors_semantically_equal, drop_remote_from_card_cursor, sanitize_subscribe_cards_params,
+};
 pub use changes::{CHANGE_OVERHEAD_BYTES, Change, ChangeBatch};
 pub use contracts::{
     AppLifecyclePhase, ClientSurface, CoreContractError, DEFAULT_DRAIN_BATCH_BYTES,
@@ -88,6 +94,12 @@ pub use projection::{
     ProjectionError, ProjectorOptions, RowBatch, RowBatchDiff, RowBatchInput, RowBatchRejection,
     RowBody, RowOp, RowOpInput, RowPosition, RowProjector, TextLane, TextLaneDelta, TextLaneName,
     TextLaneUpdate,
+};
+pub use prompt_suggestions::{
+    MAX_PROMPT_SUGGESTION_FRAME_BYTES, MAX_TRACKED_PROMPT_SUGGESTION_THREADS,
+    PROMPT_SUGGESTION_MAX_UTF16, PromptSuggestionApplyResult, PromptSuggestionKey,
+    PromptSuggestionRecord, PromptSuggestionStore, normalize_prompt_suggestion_key,
+    parse_prompt_suggestion_value, prompt_suggestion_text_fits,
 };
 pub use scope::{ItemKey, StreamLane, StreamScope, ThreadKey};
 pub use stream::{

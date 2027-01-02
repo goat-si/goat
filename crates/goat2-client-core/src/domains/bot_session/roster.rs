@@ -29,12 +29,7 @@ pub fn normalize_scope_key(raw: &str) -> String {
     }
 }
 
-fn non_empty_str(val: Option<&Value>) -> Option<String> {
-    val.and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
+use crate::text_util::non_empty_json_string as non_empty_str;
 
 fn sanitize_image_crop(raw: Option<&str>) -> Option<String> {
     match raw?.trim().to_ascii_lowercase().as_str() {

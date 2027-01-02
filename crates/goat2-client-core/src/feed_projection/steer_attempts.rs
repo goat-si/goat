@@ -38,10 +38,7 @@ pub struct ProjectedSteerCutAttempt {
     pub cut_at: Option<String>,
 }
 
-fn text<'a>(line: &'a Line, key: &str) -> Option<&'a str> {
-    let value = line.get(key)?.as_str()?.trim();
-    (!value.is_empty()).then_some(value)
-}
+use super::trimmed_str as text;
 
 fn ids(value: Option<&Value>) -> impl Iterator<Item = &str> {
     value

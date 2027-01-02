@@ -271,12 +271,7 @@ pub fn run_status_presentation(
     (normalized, label, tone)
 }
 
-fn non_empty_str(val: Option<&Value>) -> Option<String> {
-    val.and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
+use crate::text_util::non_empty_json_string as non_empty_str;
 
 fn decode_run_origin(raw: Option<&str>) -> Option<RoutineRunOrigin> {
     match raw?.trim().to_ascii_lowercase().as_str() {

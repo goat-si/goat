@@ -16,7 +16,7 @@ use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use crate::error::redact_error_message;
 use goat2_mobile_transport::pen::identity::{
@@ -226,13 +226,6 @@ fn register(owner: u64, queue: SleepIngressQueue) -> SleepResult<String> {
         }
         None => Ok(id),
     }
-}
-
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-        .unwrap_or(0)
 }
 
 fn limits(max_depth: u32, max_payload: u32) -> SleepResult<(usize, usize)> {
@@ -451,7 +444,12 @@ pub fn pen_sleep_restore(
             goat2_mobile_transport::svc::sleep::MAX_STATE_BYTES,
             "sleep ingress state",
         )?;
-        let queue = SleepIngressQueue::from_state(&state, depth, payload, now_ms())?;
+        let queue = SleepIngressQueue::from_state(
+            &state,
+            depth,
+            payload,
+            crate::time_util::unix_now_ms_i64(),
+        )?;
         let Some(public_key) = queue.public_key_b64() else {
             queue.stop();
             return Err(fatal("restored queue has no key"));
@@ -469,7 +467,7 @@ pub fn pen_sleep_restore(
 pub fn pen_sleep_export_state(owner: u64, handle_id: String) -> Result<String, PenSleepError> {
     guard(|| {
         let (queue, _) = lookup(owner, &handle_id)?;
-        let state = queue.export_state(now_ms())?;
+        let state = queue.export_state(crate::time_util::unix_now_ms_i64())?;
         Ok(encode_b64url(&state))
     })
 }

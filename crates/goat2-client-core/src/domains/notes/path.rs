@@ -29,22 +29,17 @@ pub enum NotesWireError {
     InvalidTransition { reason: String },
 }
 
+use crate::cursor::utf16_len as utf16_len_u64;
+use crate::indexes::js_trim;
+
 fn bad_path(reason: impl Into<String>) -> NotesWireError {
     NotesWireError::InvalidPath {
         reason: reason.into(),
     }
 }
 
-pub(super) fn is_js_whitespace(c: char) -> bool {
-    c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace())
-}
-
-pub(super) fn js_trim(text: &str) -> &str {
-    text.trim_matches(is_js_whitespace)
-}
-
 pub(super) fn utf16_len(text: &str) -> usize {
-    text.encode_utf16().count()
+    utf16_len_u64(text) as usize
 }
 
 fn is_segment(segment: &str) -> bool {

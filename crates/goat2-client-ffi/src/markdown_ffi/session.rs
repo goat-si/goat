@@ -56,9 +56,7 @@ fn options_eq(a: &FfiRichMarkdownOptions, b: &FfiRichMarkdownOptions) -> bool {
         && a.enable_github_alerts == b.enable_github_alerts
 }
 
-fn utf16_units(s: &str) -> u64 {
-    s.encode_utf16().count() as u64
-}
+use goat2_client_core::utf16_len;
 
 fn shift_span(span: &mut FfiMarkdownSpan, byte_off: u64, utf16_off: u64) {
     span.byte_start = span.byte_start.saturating_add(byte_off);
@@ -584,7 +582,7 @@ impl SessionState {
                 cache.frontmatter_settled = true;
                 cache.frontmatter = fm;
                 cache.settled_byte_end = body_start;
-                cache.settled_utf16_end = utf16_units(&source[..body_start]);
+                cache.settled_utf16_end = utf16_len(&source[..body_start]);
             } else {
                 #[cfg(test)]
                 {
@@ -656,7 +654,7 @@ impl SessionState {
             cache.settled_byte_end = cache.settled_byte_end.saturating_add(settle_rel_end);
             cache.settled_utf16_end = cache
                 .settled_utf16_end
-                .saturating_add(utf16_units(&tail[..settle_rel_end]));
+                .saturating_add(utf16_len(&tail[..settle_rel_end]));
             tail_ffi_blocks = remaining;
         }
 

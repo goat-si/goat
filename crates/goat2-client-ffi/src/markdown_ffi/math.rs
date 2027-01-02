@@ -645,6 +645,4 @@ fn scan_text_slice(
     ops
 }
 
-fn utf16_len(s: &str) -> u64 {
-    s.encode_utf16().count() as u64
-}
+use goat2_client_core::utf16_len;

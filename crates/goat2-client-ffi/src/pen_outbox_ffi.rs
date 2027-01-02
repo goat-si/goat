@@ -616,11 +616,9 @@ impl PenOutboxRegistry {
     /// It never refuses: an over-long reason is cut at 1 KiB and a time that is not an integer is recorded as 0.
     pub fn revoke(&self, handle: f64, reason: String, now_ms: f64) -> Result<String> {
         self.with(handle, |o| {
-            let mut end = reason.len().min(MAX_REASON_BYTES);
-            while !reason.is_char_boundary(end) {
-                end -= 1;
-            }
-            Ok(o.revoke(&reason[..end], js_int(now_ms, "time").unwrap_or(0)))
+            let trimmed =
+                goat2_client_core::text_util::truncate_utf8_str(&reason, MAX_REASON_BYTES);
+            Ok(o.revoke(trimmed, js_int(now_ms, "time").unwrap_or(0)))
         })
     }
 }
