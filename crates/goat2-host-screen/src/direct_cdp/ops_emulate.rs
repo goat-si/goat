@@ -302,6 +302,9 @@ fn holds_secret_in(text: &str, known: &PrintSecrets) -> bool {
 }
 
 async fn pdf(handle: &TabHandle, request: &Map<String, Value>) -> Value {
+    use super::prepaint_blank::{
+        BlankError, DEFAULT_LEASE_MS, MAX_NAV_RETRIES, PrePaintBlankGuard,
+    };
     let options = request
         .get("pdf")
         .and_then(Value::as_object)
@@ -313,16 +316,49 @@ async fn pdf(handle: &TabHandle, request: &Map<String, Value>) -> Value {
     if handle.with_tab(|t| t.dialog.is_some()) != Some(false) {
         return refused("unavailable");
     }
-    // Page scripts and animations stay off from the check through the print: no beforeprint
-    // handler, timer or animation can change what prints after it was checked.
-    if super::ops::freeze(handle, true).await.is_err() {
+    for attempt in 0..MAX_NAV_RETRIES {
+        let pre_screening = Screening::of(handle).await;
+        if pre_screening == Screening::Refused {
+            return refused("redaction_refused");
+        }
+        let guard = if pre_screening != Screening::Off {
+            let include_main = pre_screening == Screening::Full;
+            match PrePaintBlankGuard::acquire(handle, include_main, DEFAULT_LEASE_MS).await {
+                Ok(guard) => Some(guard),
+                Err(BlankError::NavigationRace) if attempt + 1 < MAX_NAV_RETRIES => continue,
+                Err(_) => return refused("redaction_refused"),
+            }
+        } else {
+            None
+        };
+        // Page scripts and animations stay off from the check through the print: no beforeprint
+        // handler, timer or animation can change what prints after it was checked.
+        if super::ops::freeze(handle, true).await.is_err() {
+            let _ = super::ops::freeze(handle, false).await;
+            if let Some(guard) = guard {
+                guard.release(handle).await;
+            }
+            return refused("redaction_refused");
+        }
+        let printed = checked_print(handle, &options, width, height, guard.as_ref()).await;
+        let _ = restore_media(handle).await;
         let _ = super::ops::freeze(handle, false).await;
-        return refused("redaction_refused");
+        if let Some(guard) = guard {
+            guard.release(handle).await;
+        }
+        match printed {
+            Ok(value) => return value,
+            Err(PrintFailure::NavigationRace) if attempt + 1 < MAX_NAV_RETRIES => continue,
+            Err(PrintFailure::NavigationRace) => return refused("redaction_refused"),
+            Err(PrintFailure::Done(value)) => return value,
+        }
     }
-    let printed = checked_print(handle, &options, width, height).await;
-    let _ = restore_media(handle).await;
-    let _ = super::ops::freeze(handle, false).await;
-    printed
+    refused("redaction_refused")
+}
+
+enum PrintFailure {
+    NavigationRace,
+    Done(Value),
 }
 
 /// Puts back the media the tab emulates (or the defaults) after the print-media check.
@@ -416,34 +452,36 @@ async fn checked_print(
     options: &Map<String, Value>,
     width: f64,
     height: f64,
-) -> Value {
+    guard: Option<&super::prepaint_blank::PrePaintBlankGuard>,
+) -> Result<Value, PrintFailure> {
+    use super::prepaint_blank::BlankError;
     let origin_before = handle
         .with_tab(|t| t.url.clone())
         .and_then(|u| url::Url::parse(&u).ok())
         .map(|u| u.origin());
     let Ok(tree) = handle.cdp("Page.getFrameTree", json!({})).await else {
-        return refused("unavailable");
+        return Err(PrintFailure::Done(refused("unavailable")));
     };
     // First, so that a secret only the print shows counts for the screening too.
     if !emulate_print(handle).await {
-        return refused("redaction_refused");
+        return Err(PrintFailure::Done(refused("redaction_refused")));
     }
     let screening = Screening::of(handle).await;
     if screening == Screening::Refused
         || (screening != Screening::Off && has_foreign_frame(&tree["frameTree"]))
     {
-        return refused("redaction_refused");
+        return Err(PrintFailure::Done(refused("redaction_refused")));
     }
     if screening == Screening::Full
         && let Err(refusal) = check_printed_text(handle).await
     {
-        return refusal;
+        return Err(PrintFailure::Done(refusal));
     }
     if Instant::now() >= handle.deadline {
-        return refused("expired");
+        return Err(PrintFailure::Done(refused("expired")));
     }
     if handle.call_world(super::ops::WATCH_START_FN, &[]).await != Ok(Value::Bool(true)) {
-        return refused("redaction_refused");
+        return Err(PrintFailure::Done(refused("redaction_refused")));
     }
     let mut params = json!({
         "landscape": options.get("landscape") == Some(&json!(true)),
@@ -458,30 +496,39 @@ async fn checked_print(
     }
     let printed = handle.cdp("Page.printToPDF", params).await;
     let mutations = handle.call_world(super::ops::WATCH_STOP_FN, &[]).await;
+    if let Some(guard) = guard {
+        match guard.verify(handle).await {
+            Ok(()) => {}
+            Err(BlankError::NavigationRace) => return Err(PrintFailure::NavigationRace),
+            Err(BlankError::Refused) => {
+                return Err(PrintFailure::Done(refused("redaction_refused")));
+            }
+        }
+    }
     let Ok(printed) = printed else {
-        return refused("unavailable");
+        return Err(PrintFailure::Done(refused("unavailable")));
     };
     if (screening != Screening::Off && mutations != Ok(json!(0)))
         || Screening::of(handle).await != screening
     {
-        return refused("redaction_refused");
+        return Err(PrintFailure::Done(refused("redaction_refused")));
     }
     let Some(data) = printed["data"].as_str() else {
-        return refused("unavailable");
+        return Err(PrintFailure::Done(refused("unavailable")));
     };
     use base64::Engine as _;
     let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else {
-        return refused("unavailable");
+        return Err(PrintFailure::Done(refused("unavailable")));
     };
     if bytes.len() > PDF_MAX_BYTES {
-        return refused("image_too_large");
+        return Err(PrintFailure::Done(refused("image_too_large")));
     }
     let origin_after = handle
         .with_tab(|t| t.url.clone())
         .and_then(|u| url::Url::parse(&u).ok())
         .map(|u| u.origin());
     if origin_after != origin_before {
-        return refused("redaction_refused");
+        return Err(PrintFailure::NavigationRace);
     }
     let latin1: String = bytes.iter().map(|b| char::from(*b)).collect();
     let pages = latin1
@@ -491,10 +538,10 @@ async fn checked_print(
             rest.starts_with("/Page") && !rest[5..].starts_with(|c: char| c.is_ascii_alphabetic())
         })
         .count();
-    ok_value(
+    Ok(ok_value(
         json!({"base64": data, "pages": pages, "bytes": bytes.len()}),
         false,
-    )
+    ))
 }
 
 /// Runs emulate or pdf.

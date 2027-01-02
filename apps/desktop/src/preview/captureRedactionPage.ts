@@ -2,6 +2,7 @@
 // Live recording uses a closed shadow overlay in each frame.
 
 import type { CaptureChangeNotes } from "./captureRedactionChanges.ts";
+import type { PrePaintSpec } from "./capturePrePaintBlank.ts";
 import type { recordingOverlay } from "./recordingOverlay.ts";
 import type { captureRedactionHover } from "./captureRedactionHover.ts";
 import type { GeneratedTextReader } from "./captureRedactionGenerated.ts";
@@ -16,10 +17,12 @@ export function captureRedactionPage(
   changes?: CaptureChangeNotes,
   documentSize?: { width: number; height: number; startsBeforeOrigin?: boolean },
   readGenerated?: GeneratedTextReader,
+  prePaintSpec?: PrePaintSpec,
 ): boolean {
   const scope = globalThis as unknown as Record<string, unknown>;
   if (scope[key] !== undefined) return true;
   const isLive = Boolean(live);
+  const prePaint = !isLive && prePaintSpec ? prePaintSpec.make(key, prePaintSpec.leaseMs, prePaintSpec.config, prePaintSpec.apply, prePaintSpec.verify, prePaintSpec.checkStyle) : { applyToRoot: () => true, verify: () => true, release: () => undefined, timeOrigin: () => undefined, painted: null };
   const FIELDS = "input, textarea, select, [contenteditable]";
   const OWNERS = "iframe, frame, object, embed";
   const hiddenText =
@@ -135,19 +138,16 @@ export function captureRedactionPage(
   };
   /** Resolves once the frozen page is on screen. The compositor may have run an animation past its paused time and keeps
    * showing that until the page paints another place: so each one is painted a frame away first, then put back. */
-  const painted = (waitMs: number): Promise<boolean> => new Promise((done) => {
-    let over = false;
-    const finish = (): void => { if (!over) { over = true; nudgePaused(false); done(true); } };
-    // One timer for all of it, as a hidden page runs one a second: a page that paints nothing does not hold this up.
-    setTimeout(finish, waitMs);
-    // Two frames: one may be under way.
-    const afterPaint = (then: () => void): void => {
-      if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => requestAnimationFrame(() => { if (!over) then(); }));
-    };
-    if (pausedAnimations.length === 0) { afterPaint(finish); return; }
-    nudgePaused(true);
-    afterPaint(() => { nudgePaused(false); afterPaint(finish); });
-  });
+  const painted = (waitMs: number): Promise<boolean | { readonly ok: boolean; readonly paintedTimestamp: number }> => prePaint.painted
+    ? prePaint.painted(waitMs, pausedAnimations.length > 0, nudgePaused)
+    : new Promise((done) => {
+      let over = false;
+      const finish = (): void => { if (!over) { over = true; nudgePaused(false); done(true); } };
+      setTimeout(finish, waitMs);
+      const afterPaint = (then: () => void): void => { if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => requestAnimationFrame(() => { if (!over) then(); })); };
+      if (!pausedAnimations.length) { afterPaint(finish); return; }
+      nudgePaused(true); afterPaint(() => { nudgePaused(false); afterPaint(finish); });
+    });
   /** Ends the freeze: the next check starts a new one. */
   const thaw = (): void => {
     resumeAnimations();
@@ -162,27 +162,22 @@ export function captureRedactionPage(
     } catch { return false; }
   };
 
-  const isField = (node: unknown): node is HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement =>
-    node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement || node instanceof HTMLSelectElement;
-  const hasContentEditableAttr = (el: Element): boolean => {
-    const a = el.getAttribute("contenteditable");
-    if (a === null) return false;
-    const v = a.trim().toLowerCase();
-    return v === "" || v === "true" || v === "plaintext-only";
+  const readTextSecurity = (obj: unknown): string => {
+    if (!obj || typeof obj !== "object") return "";
+    const rec = obj as Record<string, unknown>;
+    const raw = (typeof rec["getPropertyValue"] === "function" ? (rec["getPropertyValue"] as (k: string) => string)("-webkit-text-security") : "") ||
+      (["webkitTextSecurity", "-webkit-text-security"].map((k) => rec[k]).find(Boolean) ?? "");
+    return String(raw).trim().toLowerCase();
   };
+  const isField = (node: unknown): node is HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement =>
+    [HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement].some((ctor) => node instanceof ctor);
+  const hasContentEditableAttr = (el: Element): boolean => { const a = el.getAttribute("contenteditable"); return a !== null && ["", "true", "plaintext-only"].includes(a.trim().toLowerCase()); };
   const isContentEditableEl = (el: Element): boolean =>
     (el as HTMLElement).isContentEditable === true || hasContentEditableAttr(el);
   const isContentEditableRoot = (el: Element): boolean =>
     isContentEditableEl(el) && !(el.parentElement && isContentEditableEl(el.parentElement));
   const fieldTypeOf = (el: Element): string | null =>
     isField(el) ? el.type : isContentEditableRoot(el) ? "contenteditable" : null;
-  const readTextSecurity = (obj: unknown): string => {
-    if (!obj || typeof obj !== "object") return "";
-    const rec = obj as Record<string, unknown>;
-    const raw = (typeof rec["getPropertyValue"] === "function" ? (rec["getPropertyValue"] as (k: string) => string)("-webkit-text-security") : "") ||
-      rec["webkitTextSecurity"] || rec["-webkit-text-security"] || "";
-    return String(raw).trim().toLowerCase();
-  };
   const hasTextSecurityMask = (element: Element | null): boolean => {
     let cur: Element | null = element;
     for (let hops = 0; cur && hops < 64; hops += 1) {
@@ -229,11 +224,8 @@ export function captureRedactionPage(
   };
   const SKIPPED_PARENTS = new Set(["SCRIPT", "STYLE", "TEMPLATE", "TEXTAREA", "OPTION", "TITLE", "DESC", "METADATA"]);
   const isSkippedElement = (element: Element): boolean => {
-    let cur: Element | null = element;
-    while (cur) {
-      if (cur === overlayHost) return true;
-      if (SKIPPED_PARENTS.has(cur.tagName.toUpperCase())) return true;
-      cur = cur.parentElement ?? null;
+    for (let cur: Element | null = element; cur; cur = cur.parentElement ?? null) {
+      if (cur === overlayHost || SKIPPED_PARENTS.has(cur.tagName.toUpperCase())) return true;
     }
     return false;
   };
@@ -349,6 +341,7 @@ export function captureRedactionPage(
     if (root === overlay?.shadow || roots.has(root)) return true;
     if (!(root instanceof Document) && !(root instanceof ShadowRoot)) return false;
     roots.add(root);
+    if (!prePaint.applyToRoot(root) && captureFrozen !== null) domMutatedSinceFreeze = true;
     if (notes && root instanceof ShadowRoot) knownRoots.add(root);
     observer.observe(root, observed);
     if (isLive) {
@@ -638,11 +631,11 @@ export function captureRedactionPage(
   };
   const fieldSnapshot = (element: Element): string =>
     [
-      fieldTypeOf(element) ?? "", element.getAttribute("autocomplete") ?? "", element.getAttribute("name") ?? "", element.id,
-      element.getAttribute("aria-label") ?? "", element.getAttribute("placeholder") ?? "", element.getAttribute("title") ?? "",
-      labelTextOf(element) ?? "", hasTextSecurityMask(element) ? "1" : "0",
+      fieldTypeOf(element), element.getAttribute("autocomplete"), element.getAttribute("name"), element.id,
+      element.getAttribute("aria-label"), element.getAttribute("placeholder"), element.getAttribute("title"),
+      labelTextOf(element), hasTextSecurityMask(element) ? "1" : "0",
       isHiddenEmptyField(element, valueOf(element)) ? "1" : "0", valueOf(element),
-    ].join("\u0000");
+    ].map((v) => v ?? "").join("\u0000");
   /** What main decides about a field from. */
   const describeField = (element: Element, index: number, value: string, hiddenEmpty: boolean) => ({
     index, type: fieldTypeOf(element), autocomplete: element.getAttribute("autocomplete"),
@@ -826,6 +819,7 @@ export function captureRedactionPage(
       return {
         fields: fields.map((element, index) => describeField(element, index, fieldValues[index] ?? "", fieldHiddenEmpty[index] === true)),
         texts: collected, used, overflow, origin: globalThis.origin, ...(notes?.sharesOpaqueOrigin() ? { sharesOpaqueOrigin: true } : {}),
+        timeOrigin: prePaint.timeOrigin(),
       };
     },
     apply: (decision: FrameDecision, remask = false): boolean => {
@@ -901,6 +895,7 @@ export function captureRedactionPage(
         drifted = animDriftedSinceFreeze || (failures === 0 && !sampleMotion(geom, false));
         if (domMutatedSinceFreeze || (drifted && (maskedAtFreeze || masksAnything()))) failures += 1;
       }
+      if (!prePaint.verify(roots)) failures += 1;
       return {
         ok: failures === 0, forced: 0, failures, rects: geom.rects, childFrameRects: geom.childFrameRects,
         dpr: geom.dpr, viewportWidth: geom.viewportWidth, viewportHeight: geom.viewportHeight,
@@ -909,7 +904,7 @@ export function captureRedactionPage(
         ...(notes && (notes.changed.texts.length || notes.changed.fields.length || generated?.changed().length)
           ? { changed: { fields: notes.changed.fields, texts: [...notes.changed.texts, ...(generated?.changed() ?? [])].map((text, index) => ({ ...text, index })) } } : {}),
         ...(notes?.takenOut.size ? { takenOut: notes.takenOut.size } : {}), ...(notes?.earlyOut() ? { early: notes.earlyOut()?.size ?? 0 } : {}),
-        childFrameScale: geom.childFrameScale, ...(geom.pinch ? { pinch: geom.pinch } : {}),
+        childFrameScale: geom.childFrameScale, ...(geom.pinch ? { pinch: geom.pinch } : {}), timeOrigin: prePaint.timeOrigin(),
       };
     },
     painted,
@@ -924,6 +919,7 @@ export function captureRedactionPage(
       }
       observer.disconnect();
       overlay?.cleanup();
+      prePaint.release();
       for (const root of [...roots]) leaveRoot(root);
       ownerByFrameId.clear(); maskedTextNodes.clear(); maskedElements.clear(); shownValues.clear();
       delete scope[key];

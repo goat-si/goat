@@ -827,6 +827,7 @@ fn on_attached(
             entry
                 .frame_sessions
                 .insert(target_id.clone(), child.clone());
+            entry.oopif.begin_child_attach();
             entry.network.frame_left(&target_id);
             // A frame that loaded before we attached sends no frameNavigated for that document.
             if let Some(url) = str_at(params, "/targetInfo/url").filter(|url| !url.is_empty()) {
@@ -843,6 +844,20 @@ fn on_attached(
             },
         );
     }
+    struct ChildAttachGuard {
+        browser: Arc<Browser>,
+        tab_id: Option<String>,
+    }
+    impl Drop for ChildAttachGuard {
+        fn drop(&mut self) {
+            if let Some(tab_id) = self.tab_id.as_deref() {
+                self.browser.with_tab(tab_id, |entry| {
+                    entry.oopif.finish_child_attach();
+                    entry.changed.notify_waiters();
+                });
+            }
+        }
+    }
     let tab_of_child = tab;
     let child_target = match external_tab_id {
         Some(ext_id) => CdpTarget::chrome_tab(ext_id, Some(child.clone())),
@@ -850,8 +865,13 @@ fn on_attached(
     };
     let browser = browser.clone();
     let is_frame = kind == "iframe";
+    let attach_guard = ChildAttachGuard {
+        browser: browser.clone(),
+        tab_id: tab_of_child.clone().filter(|_| is_frame),
+    };
     let console_tab = tab_of_child.filter(|_| is_frame && external_tab_id.is_none());
     tokio::spawn(async move {
+        let _attach_guard = attach_guard;
         let call = |method: &'static str, params: Value| {
             let child_target = child_target.clone();
             let browser = browser.clone();
@@ -897,11 +917,22 @@ fn on_attached(
                 super::ops_logs::enable_if_wanted(&browser, tab_id, &child, deadline).await;
             }
         }
-        let _ = call(
+        let auto_attach_ok = call(
             "Target.setAutoAttach",
             json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}),
         )
-        .await;
+        .await
+        .is_ok();
+        if is_frame
+            && !auto_attach_ok
+            && let Some(tab_id) = _attach_guard.tab_id.as_deref()
+        {
+            browser.with_tab(tab_id, |entry| {
+                if entry.frame_sessions.contains_key(&target_id) {
+                    entry.oopif.set_auto_attach_ready(false);
+                }
+            });
+        }
         let _ = call("Runtime.runIfWaitingForDebugger", json!({})).await;
     });
 }

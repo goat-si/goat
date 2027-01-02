@@ -41,6 +41,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("replace_field", scripts::REPLACE_FIELD_FN),
     ("select_option_by_id", scripts::SELECT_OPTION_BY_ID_FN),
     ("select_text_by_id", scripts::SELECT_TEXT_BY_ID_FN),
+    ("sensitive_blank", scripts::SENSITIVE_BLANK_FN),
     ("sensitive_history", scripts::HISTORY_FN),
     ("sensitive_history_read", scripts::HISTORY_READ_FN),
     ("sensitive_values", scripts::SENSITIVE_VALUES_FN),

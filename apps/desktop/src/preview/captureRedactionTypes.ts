@@ -45,6 +45,8 @@ export interface CollectedFrame {
   readonly origin?: string;
   /** A srcdoc frame can share an opaque origin with the top document. */
   readonly sharesOpaqueOrigin?: boolean;
+  /** Document performance.timeOrigin captured at collection for TOCTOU navigation checks. */
+  readonly timeOrigin?: number | undefined;
 }
 
 export interface FrameDecision {
@@ -93,6 +95,8 @@ export interface FrameVerification {
   readonly viewportWidth?: number;
   readonly viewportHeight?: number;
   readonly pinch?: PinchZoom;
+  /** Document performance.timeOrigin observed during verification. */
+  readonly timeOrigin?: number | undefined;
 }
 
 export type LiveFieldCandidate = CollectedField;

@@ -87,6 +87,11 @@
       if (n.isContentEditable && !(n.parentElement && n.parentElement.isContentEditable)) return true;
       return !/^(INPUT|TEXTAREA|SELECT)$/.test(tag) && attr.call(n, 'role') === 'textbox';
     }
+    function recordSensitive(n, boxes) {
+      if (!boxes.length) return;
+      const dataSensitive = attr.call(n, 'data-sensitive');
+      if (dataSensitive !== null && dataSensitive.toLowerCase() !== 'false') opaque.push({reason:'data-sensitive', rect:boxes[0]});
+    }
     function walk(root, doc, map, clip) {
       const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
       let n = walker.nextNode();
@@ -96,6 +101,7 @@
           const style = doc.defaultView.getComputedStyle(n);
           const visible = style.display !== 'none' && style.visibility !== 'hidden' && style.visibility !== 'collapse' && Number(style.opacity) !== 0;
           const boxes = visible ? rectangles([rectOf.call(n)], map, clip) : [];
+          recordSensitive(n, boxes);
           if (boxes.length && (tag === 'IFRAME' || tag === 'FRAME' || tag === 'EMBED' || tag === 'OBJECT')) {
             let child = null;
             if (tag === 'IFRAME' || tag === 'FRAME') {

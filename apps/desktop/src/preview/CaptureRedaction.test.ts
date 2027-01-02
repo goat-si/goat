@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import * as NodeVm from "node:vm";
-import { decideFrame, prepareCaptureRedaction, CAPTURE_TEXT_BUDGET_BYTES } from "./CaptureRedaction.ts";
+import { decideFrame, prepareCaptureRedaction, shouldAdmitScreencastFrame, CAPTURE_TEXT_BUDGET_BYTES } from "./CaptureRedaction.ts";
 import { recordingOverlay } from "./recordingOverlay.ts";
 import { captureRedactionPage, type CollectedFrame, type FrameVerification } from "./captureRedactionPage.ts";
 import { PreviewCaptureRedactionError } from "./ManagerErrors.ts";
@@ -692,4 +692,40 @@ it("keeps the owner of a sensitive nested foreign document opaque after verifica
     assert.ok(cdp.helperCalls.some((c) => c.frameId === "inner" && c.method === "verify"));
     assert.deepEqual(cdp.nodeCalls.filter((c) => c.method === "showOwner").map((c) => c.backendNodeId), [71]);
   } finally { await capture.cleanup(); }
+});
+
+describe("timeOrigin TOCTOU guard, framesKnown, and blankSince", () => {
+  it("refuses capture when performance.timeOrigin changes mid-capture and records blankSince across frames", async () => {
+    const cdp = makeFakeCdp({
+      frames: [
+        { ...TOP_FRAME, origin: "https://app.test" },
+        { frameId: "child-1", parentId: "top", sessionId: "S1", ownerBackendNodeId: 77, origin: "https://app.test" },
+      ],
+      childSessions: [{ sessionId: "S1", targetId: "child-1", parentFrameId: "top" }],
+    });
+    const send = cdp.debuggee.sendCommand.bind(cdp.debuggee);
+    let topVerifyCalls = 0;
+    cdp.debuggee.sendCommand = (async (method: string, params?: object, sessionId?: string) => {
+      const res = (await send(method, params as never, sessionId)) as { result?: { value?: unknown } };
+      const expr = String((params as { expression?: unknown } | undefined)?.expression ?? "");
+      if (method === "Runtime.evaluate" && expr.includes("].collect("))
+        return { result: { value: { ...(res?.result?.value as object), timeOrigin: sessionId ? 2000 : 1000 } } };
+      if (method === "Runtime.evaluate" && expr.includes("].painted("))
+        return { result: { value: { ok: true, paintedTimestamp: sessionId ? 1_700_000_250_000 : 1_700_000_100_000 } } };
+      if (method === "Runtime.evaluate" && expr.includes("].verify(")) {
+        if (!sessionId) topVerifyCalls += 1;
+        return { result: { value: { ...(res?.result?.value as object), timeOrigin: sessionId ? 2000 : topVerifyCalls >= 3 ? 9999 : 1000 } } };
+      }
+      return res;
+    }) as typeof cdp.debuggee.sendCommand;
+    const capture = await prepare(cdp);
+    try {
+      assert.equal(capture.framesKnown(), true);
+      await capture.verify();
+      assert.equal(capture.blankSince(), 1_700_000_250);
+      assert.equal(shouldAdmitScreencastFrame(1_700_000_249.9, capture.blankSince()), false);
+      assert.equal(shouldAdmitScreencastFrame(1_700_000_250.0, capture.blankSince()), true);
+      await assert.rejects(() => capture.verify(), (err: unknown) => err instanceof PreviewCaptureRedactionError && err.subreason === "top-frame-navigated");
+    } finally { await capture.cleanup(); }
+  });
 });

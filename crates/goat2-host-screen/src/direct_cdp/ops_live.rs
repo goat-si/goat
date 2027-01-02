@@ -49,6 +49,9 @@ pub(crate) struct LiveState {
     pub(crate) wanted_until: Option<tokio::time::Instant>,
     /// Frames timed up to then ([cast::now_micros]) may show the tab in a person's hands.
     held_until: u64,
+    /// Pre-paint blanking admission floor (microseconds): screencast frames older than this drop.
+    pub(crate) blank_since: u64,
+    blank_holds: usize,
     /// Keys the person pressed and has not let go, by code (or key): (key, code).
     pressed_keys: BTreeMap<String, (String, String)>,
     /// Mouse buttons the person pressed and has not let go, with where.
@@ -61,6 +64,22 @@ impl LiveState {
     pub(crate) fn is_wanted(&self) -> bool {
         self.wanted_until
             .is_some_and(|until| tokio::time::Instant::now() < until)
+    }
+
+    /// Record `blankSince` (`max(paintedTimestamp) / 1000` in Unix epoch seconds) for screencast admission.
+    pub(crate) fn push_blank_since_secs(&mut self, blank_since_secs: f64) {
+        self.blank_holds = self.blank_holds.saturating_add(1);
+        if blank_since_secs.is_finite() && blank_since_secs > 0.0 {
+            let micros = (blank_since_secs * 1_000_000.0).ceil() as u64;
+            self.blank_since = self.blank_since.max(micros);
+        }
+    }
+
+    pub(crate) fn pop_blank_since(&mut self) {
+        self.blank_holds = self.blank_holds.saturating_sub(1);
+        if self.blank_holds == 0 {
+            self.blank_since = 0;
+        }
     }
 }
 

@@ -82,6 +82,7 @@ pub(crate) mod pierce;
 pub(crate) mod png_mask;
 pub(crate) mod popup;
 pub(crate) mod port;
+pub(crate) mod prepaint_blank;
 pub use port::{DirectCdpConfig, DirectCdpTabPort};
 #[cfg(test)]
 mod e1_abstraction_tests;

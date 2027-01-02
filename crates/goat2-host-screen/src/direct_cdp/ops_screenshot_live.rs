@@ -28,10 +28,37 @@ pub(crate) async fn masked_running_viewport(handle: &TabHandle) -> Result<Dynami
 }
 
 async fn capture_running(handle: &TabHandle) -> Result<DynamicImage, Value> {
+    use crate::direct_cdp::prepaint_blank::{BlankError, DEFAULT_LEASE_MS, PrePaintBlankGuard};
     let screening = Screening::of(handle).await;
     if screening == Screening::Refused {
         return Err(unredactable("image_masking", "prepare", None));
     }
+    let unreadable = |phase| unredactable("page_unreadable", phase, None);
+    let guard = if screening != Screening::Off {
+        let include_main = screening == Screening::Full;
+        match PrePaintBlankGuard::acquire(handle, include_main, DEFAULT_LEASE_MS).await {
+            Ok(guard) => Some(guard),
+            Err(BlankError::NavigationRace) => {
+                return Err(because(MOVED, "page_changed", "prepare", None));
+            }
+            Err(BlankError::Refused) => return Err(unreadable("prepare")),
+        }
+    } else {
+        None
+    };
+    let outcome = capture_running_guarded(handle, screening, guard.as_ref()).await;
+    if let Some(guard) = guard {
+        guard.release(handle).await;
+    }
+    outcome
+}
+
+async fn capture_running_guarded(
+    handle: &TabHandle,
+    screening: Screening,
+    guard: Option<&crate::direct_cdp::prepaint_blank::PrePaintBlankGuard>,
+) -> Result<DynamicImage, Value> {
+    use crate::direct_cdp::prepaint_blank::BlankError;
     let unreadable = |phase| unredactable("page_unreadable", phase, None);
     let secrets = if screening == Screening::Full {
         let known = known_secrets(handle).await;
@@ -49,6 +76,13 @@ async fn capture_running(handle: &TabHandle) -> Result<DynamicImage, Value> {
         .await
         .map_err(|error| refused(no_picture(&error)))?;
     let moved = || because(MOVED, "page_changed", "verify", Some(&before));
+    if let Some(guard) = guard {
+        match guard.verify(handle).await {
+            Ok(()) => {}
+            Err(BlankError::NavigationRace) => return Err(moved()),
+            Err(BlankError::Refused) => return Err(unreadable("verify")),
+        }
+    }
     if Screening::of(handle).await != screening {
         return Err(moved());
     }

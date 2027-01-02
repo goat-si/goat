@@ -170,8 +170,10 @@ describe("screenshots of pages that change while they are taken", { skip: TEST_C
         return count;
       };
       const blue = (r: number, g: number, b: number): boolean => b > r + 40 && b > g + 40;
+      const black = (r: number, g: number, b: number): boolean => r <= 4 && g <= 4 && b <= 4;
       const refused = await capture({ name: item.name, html: item.html(), change: ["void 0"], inspect: (redaction, png) => {
-        const field = countOf(png, blue), masked = redaction.redactPng(png);
+        assert.equal(countOf(png, blue), 0, "pre-paint blanking eliminates raw field leak");
+        const field = countOf(png, black), masked = redaction.redactPng(png);
         assert.ok(field > 1_000);
         assert.equal(countOf(masked, blue), 0);
         const grey = countOf(masked, (r, g, b) => r === 0x80 && g === 0x80 && b === 0x80);

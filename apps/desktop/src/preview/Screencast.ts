@@ -6,6 +6,7 @@ import { captureWithExponentialBackoff } from "./captureBackoff.ts";
 import { artifactSiteSlug } from "./artifactSiteSlug.ts";
 import type { CaptureExemption } from "./captureRedactionPolicy.ts";
 import { prepareCaptureRedaction, type RedactionDebuggee } from "./CaptureRedaction.ts";
+import { runWithCaptureRetries, shouldAdmitScreencastFrame } from "./capturePrePaintBlank.ts";
 import { confirmPreviewPaint } from "./confirmPreviewPaint.ts";
 import type { ControlSessions } from "./ControlSession.ts";
 import { RECORDING_CURSOR_CHANNEL } from "./GuestProtocol.ts";
@@ -672,39 +673,19 @@ export const createScreencast = (deps: {
           await redaction.cleanup();
         }
       };
-      try {
-        const result = await attemptRedactedCapture();
-        image = result.image;
-        cssWidth = result.cssWidth;
-        cssHeight = result.cssHeight;
-        pageScaleFactor = result.pageScaleFactor;
-        visualViewport = result.visualViewport;
-        sensitive = result.sensitive;
-      } catch (firstError) {
-        const timedOut = options?.idlePoster !== true && isCapturePageTimeout(firstError);
-        const navigated = firstError instanceof PreviewCaptureRedactionError && firstError.subreason === "subframe-navigated" && !options?.filledSecrets?.length
-          ? (firstError.navigatedFrameIds ?? []) : undefined;
-        if (!timedOut && !navigated) throw firstError;
-        port.log(
-          `Preview screenshot retrying once after ${SUBFRAME_SETTLE_RETRY_DELAY_MS}ms ${timedOut ? "timeout" : "subframe settle"}. tabId=${tabId} frames=${(navigated ?? []).join(",")}`,
-        );
-        await delay(SUBFRAME_SETTLE_RETRY_DELAY_MS);
-        const stillLive = resolveCurrentGuest(tabId);
-        if (!stillLive || stillLive.wc !== wc || wc.isDestroyed()) {
-          throw new PreviewWebContentsNotFoundError({ tabId, webContentsId: wc.id });
-        }
-        if (!deps.control.get(wc.id)) {
-          throw new PreviewCaptureRedactionError({ tabId, webContentsId: wc.id, reason: "no-control-session" });
-        }
-        // New masks and checks, as for a first capture. After a timeout one more frame is waited for, not a whole series.
-        const retryResult = await attemptRedactedCapture(navigated, timedOut);
-        image = retryResult.image;
-        cssWidth = retryResult.cssWidth;
-        cssHeight = retryResult.cssHeight;
-        pageScaleFactor = retryResult.pageScaleFactor;
-        visualViewport = retryResult.visualViewport;
-        sensitive = retryResult.sensitive;
-      }
+      const result = await runWithCaptureRetries({
+        attempt: attemptRedactedCapture,
+        allowTimeoutRetry: options?.idlePoster !== true,
+        allowNavigationRetry: !options?.filledSecrets?.length,
+        onRetry: async ({ timedOut, navigated }) => {
+          port.log(`Preview screenshot retrying once after ${SUBFRAME_SETTLE_RETRY_DELAY_MS}ms ${timedOut ? "timeout" : "subframe settle"}. tabId=${tabId} frames=${navigated.join(",")}`);
+          await delay(SUBFRAME_SETTLE_RETRY_DELAY_MS);
+          const stillLive = resolveCurrentGuest(tabId);
+          if (!stillLive || stillLive.wc !== wc || wc.isDestroyed()) throw new PreviewWebContentsNotFoundError({ tabId, webContentsId: wc.id });
+          if (!deps.control.get(wc.id)) throw new PreviewCaptureRedactionError({ tabId, webContentsId: wc.id, reason: "no-control-session" });
+        },
+      });
+      ({ image, cssWidth, cssHeight, pageScaleFactor, visualViewport, sensitive } = result);
     } finally {
       await stopFrameCapture(tabId, consumer);
     }
@@ -928,6 +909,7 @@ export const createScreencast = (deps: {
     captureScreenshot,
     captureRedactedPng,
     captureIdlePoster,
+    shouldAdmitScreencastFrame,
     resolveArtifactPath,
     revealArtifact,
     copyArtifactToClipboard,

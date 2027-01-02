@@ -220,3 +220,69 @@ async fn a_cast_never_shows_a_picture_of_an_older_look_or_of_a_wrong_size() {
     browser.with_tab(&id, |tab| tab.session_id = "other".to_owned());
     assert!(!feed.changed().await, "the cast ended");
 }
+
+#[tokio::test]
+async fn screencast_drops_pre_blank_since_frames_and_admits_verified_frames() {
+    assert!(cast::should_admit_frame(None, 0));
+    assert!(!cast::should_admit_frame(None, 1_000_000));
+    assert!(!cast::should_admit_frame(Some(f64::NAN), 1_000_000));
+    assert!(!cast::should_admit_frame(Some(0.999_999), 1_000_000));
+    assert!(cast::should_admit_frame(Some(1.0), 1_000_000));
+
+    let (starts, started) = watch::channel(Vec::new());
+    let chrome = Arc::new(Chrome(starts));
+    let (_events, events) = tokio::sync::mpsc::unbounded_channel();
+    let browser = Browser::from_external_transport(
+        chrome.clone(),
+        Arc::new(HeadlessChromiumLifecycle::new(chrome)),
+        events,
+        Arc::new(|| AgentPolicy {
+            agent_access: true,
+            ..AgentPolicy::default()
+        }),
+        false,
+        "test".to_owned(),
+        (8, 32),
+    );
+    let context = Arc::new(Context {
+        id: "context".into(),
+        thread_key: "t".into(),
+        ephemeral: false,
+        grants: LoopbackGrants::default(),
+        _proxy: None,
+    });
+    let tab = attached_tab(context, "page");
+    let tab_ref = serde_json::from_value(tab.tab_ref()).unwrap();
+    let id = tab.tab_id.clone();
+    {
+        let mut s = browser.state.lock().unwrap();
+        s.sessions
+            .insert("page".into(), SessionRole::Tab(id.clone()));
+        s.tabs.insert(id.clone(), tab);
+    }
+    let mut feed = cast::open(&browser, &tab_ref, 1440).expect("cast opens");
+    feed.look_again();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        started.clone().wait_for(|s| !s.is_empty()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let blank_since_micros = cast::now_micros() + 250_000;
+    browser.with_tab(&id, |tab| {
+        tab.live
+            .push_blank_since_secs(blank_since_micros as f64 / 1_000_000.0)
+    });
+    send_frame(&browser, (1, blank_since_micros - 100_000), (1440, 900), 77);
+    send_frame(&browser, (1, blank_since_micros + 50_000), (1440, 900), 88);
+    assert_eq!(
+        next(&mut feed)
+            .await
+            .expect("post-blankSince frame")
+            .image
+            .base64,
+        picture(ImageFormat::Jpeg, (144, 90), 88)
+    );
+    browser.with_tab(&id, |tab| tab.live.pop_blank_since());
+}

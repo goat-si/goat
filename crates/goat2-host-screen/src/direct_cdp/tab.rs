@@ -194,6 +194,7 @@ impl TabEntry {
         self.surface_generation = self.surface_generation.saturating_add(1);
         self.world = None;
         self.frame_sessions.clear();
+        self.oopif.set_auto_attach_ready(false);
         self.lifecycle_state = TabLifecycleState::Reattaching {
             deadline,
             generation: self.surface_generation,
@@ -211,6 +212,7 @@ impl TabEntry {
         self.world = None;
         self.needs_fresh_observe = true;
         self.must_look_again = true;
+        self.oopif.set_auto_attach_ready(true);
         self.lifecycle_state = TabLifecycleState::Attached;
         self.changed.notify_waiters();
     }
