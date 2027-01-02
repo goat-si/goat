@@ -41,8 +41,8 @@ pub(super) use open::open_canonical_no_follow;
 pub(crate) use open::open_windows_handle_verified;
 pub(crate) use open::path_within_windows_root;
 use verify::has_raw_parent_dir;
-pub(crate) use verify::verify_host_media_fd;
 pub(super) use verify::{names_dos_device_segment, resolve_unicode_whitespace_fallback};
+pub(crate) use verify::{verify_actual_file_len_allow_empty, verify_host_media_fd};
 
 /// Maximum SVG file size served via `HostMediaFile` (10 MiB).
 pub const MAX_SVG_HOST_MEDIA_BYTES: u64 = 10 * 1024 * 1024;
@@ -212,7 +212,7 @@ impl AssetService {
         expected_mime: &str,
         thread_id: Option<&ThreadId>,
         allowed_network_root: Option<&Path>,
-    ) -> Result<(File, String), AssetError> {
+    ) -> Result<(File, String, u64), AssetError> {
         let guard =
             InternalGuard::new(self.internal_dir.as_deref()).map_err(|_| AssetError::Outside)?;
         let scope = self.thread_internal_scope(thread_id);
@@ -248,11 +248,11 @@ impl AssetService {
             (file, meta.len())
         };
 
-        let mime = verify_host_media_fd(&mut file, canonical_path, file_len)?;
-        if mime != expected_mime {
+        let verified = verify_host_media_fd(&mut file, canonical_path, file_len)?;
+        if verified.mime != expected_mime {
             return Err(AssetError::Outside);
         }
-        Ok((file, mime.to_owned()))
+        Ok((file, verified.mime.to_owned(), verified.actual_len))
     }
 
     /// Mints a capability URL for an owner-authorized local media/document file.
