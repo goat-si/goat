@@ -28,9 +28,13 @@ impl Providers {
         let Ok((factory, target, _)) = self.factory_for_start(instance_id) else {
             return Ok(());
         };
-        // A volume that does not answer holds up this start alone, as it would without the look.
-        let look = refresh::held_program(&*factory, &target);
-        let Ok(Some(_)) = tokio::time::timeout(Duration::from_secs(5), look).await else {
+        // A volume that does not answer holds up this start alone, as it would without the look. Off the worker as a whole, because
+        // the search for the program reads files, too.
+        let now = tokio::runtime::Handle::current();
+        let look = tokio::task::spawn_blocking(move || {
+            now.block_on(refresh::held_program(&*factory, &target))
+        });
+        let Ok(Ok(Some(_))) = tokio::time::timeout(Duration::from_secs(5), look).await else {
             return Ok(());
         };
         Err(AccountRefusal {
