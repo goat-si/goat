@@ -30,6 +30,7 @@ export const PAGE_SCRIPT_FILES: Readonly<Record<string, readonly string[]>> = {
   sensitive_tracker: ["sensitive_tracker.js"],
   sensitive_values: ["sensitive_values.js"],
   set_value_by_id: ["set_value_by_id.js"],
+  settle_target: ["settle_target.js"],
   site_probe: ["site_probe.js"],
   tab_fetch: ["tab_fetch.js"],
   upload_parts: ["upload_parts.js"],
