@@ -220,6 +220,18 @@ impl ForgeHost {
         }
     }
 
+    /// Read a strictly validated commit, commit:path, or index-stage:path through the Forge
+    /// `git show` guard.
+    pub async fn git_show(
+        &self,
+        cwd: &Path,
+        spec: &str,
+        max_bytes: Option<usize>,
+    ) -> Result<Vec<u8>, crate::forge::git_show_guard::GitShowError> {
+        let validated = crate::forge::git_show_guard::ValidatedGitShowSpec::parse(spec)?;
+        crate::forge::git_show_guard::git_show_bytes(&self.git, cwd, &validated, max_bytes).await
+    }
+
     /// Pull under the same repository lock used by other Git mutations.
     pub async fn git_pull(
         &self,

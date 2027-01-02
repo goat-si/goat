@@ -1,13 +1,16 @@
-//! Reflog-provenance, `git merge-tree` dry-run, fast-forward-only workspace sync.
+//! Reflog-provenance, `git merge-tree` dry-run, fast-forward-only repository sync.
 //!
-//! Automated workspace and instruction pulls pass through this module so repository-local or
-//! worktree-local git config overrides (`core.fsmonitor`, `core.hooksPath`, `core.sshCommand`,
-//! `credential.helper`, `core.askPass`, `core.gitProxy`, `protocol.{ext,fd}.allow`,
+//! Automated project pulls (`projects::auto_pull`) pass through this module so repository-local
+//! or worktree-local git config overrides (`core.fsmonitor`, `core.hooksPath`, `core.sshCommand`,
+//! `credential.helper`, `core.askPass`, `core.gitProxy`, `core.alternateRefsCommand`,
+//! `merge.*.driver`, `filter.*.{clean,smudge,process}`, `gpg.program`, `protocol.{ext,fd}.allow`,
 //! `remote.*.uploadpack`) and non-fast-forward histories abort before touching the working tree.
 
 use std::path::Path;
 
-use super::git::{Git, GitOptions, NON_INTERACTIVE_ENV, WORKTREE_BASE_FETCH_STALL, complete};
+use super::git::{
+    Git, GitHardening, GitOptions, NON_INTERACTIVE_ENV, WORKTREE_BASE_FETCH_STALL, complete,
+};
 
 const OP: &str = "worktree.safe_sync";
 
@@ -24,6 +27,16 @@ const IN_PROGRESS_SENTINELS: [&str; 6] = [
     "BISECT_LOG",
     "rebase-merge",
     "rebase-apply",
+];
+
+/// Ambient override variables stripped from hardened safe-sync git processes.
+const STRIP_OVERRIDE_ENV: [&str; 6] = [
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_SSH",
+    "GIT_SSH_COMMAND",
+    "GIT_PROXY_COMMAND",
+    "GIT_ALLOW_PROTOCOL",
 ];
 
 /// Validated `GIT_REFLOG_ACTION` provenance tag required for automated syncs.
@@ -89,7 +102,7 @@ impl ReflogProvenance {
 }
 
 /// A disallowed repository-local or worktree-local git config entry.
-/// Raw values are intentionally omitted so credential helpers or commands are never logged.
+/// Raw values and embedded URL credentials in subsection names are omitted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnsafeGitConfigEntry {
     pub scope: String,
@@ -97,12 +110,28 @@ pub struct UnsafeGitConfigEntry {
     pub reason: &'static str,
 }
 
-/// Result of a clean `git merge-tree --write-tree` dry-run.
+/// Parsed result of inspecting repository git config output.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MergeTreeDryRun {
-    pub tree_oid: String,
-    pub target_tree_oid: String,
-    pub matches_target_tree: bool,
+pub struct ConfigAuditReport {
+    /// True only when at least one `local` scope entry (e.g. `core.repositoryformatversion`)
+    /// was observed, ensuring Git actually trusted and read `.git/config`.
+    pub saw_local_config: bool,
+    pub violations: Vec<UnsafeGitConfigEntry>,
+}
+
+/// Result of a `git merge-tree --write-tree` dry-run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MergeTreeDryRun {
+    Clean {
+        tree_oid: String,
+        target_tree_oid: String,
+        matches_target_tree: bool,
+    },
+    Conflict {
+        detail: String,
+    },
+    /// Git < 2.38 does not support `merge-tree --write-tree` (exit 129).
+    UnsupportedGitVersion,
 }
 
 /// Outcome of a safe fast-forward-only upstream sync.
@@ -118,7 +147,7 @@ pub enum SafeSyncOutcome {
     FastForwarded {
         old_oid: String,
         new_oid: String,
-        dry_run_tree_oid: String,
+        dry_run_tree_oid: Option<String>,
         reflog_action: String,
     },
     RejectedUnsafeConfig {
@@ -130,7 +159,6 @@ pub enum SafeSyncOutcome {
     RejectedNonFastForward {
         local_oid: String,
         target_oid: String,
-        dry_run_conflict: bool,
     },
     RejectedMergeTreeMismatch {
         expected_tree_oid: String,
@@ -167,8 +195,8 @@ fn is_explicit_false(value: &str) -> bool {
     )
 }
 
-fn is_hex_oid(oid: &str, min_len: usize) -> bool {
-    (min_len..=64).contains(&oid.len()) && oid.bytes().all(|b| b.is_ascii_hexdigit())
+fn is_full_hex_oid(oid: &str) -> bool {
+    matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn has_in_progress_git_operation(git_dir: &Path) -> bool {
@@ -177,21 +205,11 @@ fn has_in_progress_git_operation(git_dir: &Path) -> bool {
         .any(|name| git_dir.join(name).exists())
 }
 
-fn sync_env(provenance: &ReflogProvenance) -> Vec<(String, String)> {
-    let mut env: Vec<(String, String)> = NON_INTERACTIVE_ENV
-        .iter()
-        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-        .collect();
-    env.push((
-        GIT_REFLOG_ACTION_ENV.to_owned(),
-        provenance.as_str().to_owned(),
-    ));
-    env
-}
-
-fn hardened_args(extra: &[&str]) -> Vec<String> {
+/// Build a hardened [`Git`] runner whose `-c` flags are spliced after `repack::note` inspects
+/// the subcommand, preserving idle repack scheduling while neutralizing hooks/fsmonitor/submodules.
+fn hardened_sync_git(git: &Git, provenance: Option<&ReflogProvenance>) -> Git {
     let hooks = format!("core.hooksPath={}", null_device());
-    let mut args = vec![
+    let config_args = vec![
         "-c".to_owned(),
         "core.fsmonitor=false".to_owned(),
         "-c".to_owned(),
@@ -200,9 +218,36 @@ fn hardened_args(extra: &[&str]) -> Vec<String> {
         "protocol.ext.allow=never".to_owned(),
         "-c".to_owned(),
         "protocol.fd.allow=never".to_owned(),
+        "-c".to_owned(),
+        "submodule.recurse=false".to_owned(),
+        "-c".to_owned(),
+        "merge.verifySignatures=false".to_owned(),
+        "-c".to_owned(),
+        "core.logAllRefUpdates=true".to_owned(),
     ];
-    args.extend(extra.iter().map(|s| (*s).to_owned()));
-    args
+    let mut env: Vec<(String, String)> = NON_INTERACTIVE_ENV
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+    if let Some(prov) = provenance {
+        env.push((GIT_REFLOG_ACTION_ENV.to_owned(), prov.as_str().to_owned()));
+    }
+    git.hardened(GitHardening {
+        config_args,
+        env_remove: STRIP_OVERRIDE_ENV.to_vec(),
+        env,
+        keep: None,
+    })
+}
+
+fn sanitize_violation_key(key: &str) -> String {
+    if (key.contains("://") || key.contains('@'))
+        && let (Some(first_dot), Some(last_dot)) = (key.find('.'), key.rfind('.'))
+        && first_dot < last_dot
+    {
+        return format!("{}.<redacted>.{}", &key[..first_dot], &key[last_dot + 1..]);
+    }
+    key.to_owned()
 }
 
 fn classify_unsafe_key(key_lower: &str, value: Option<&str>) -> Option<&'static str> {
@@ -228,6 +273,24 @@ fn classify_unsafe_key(key_lower: &str, value: Option<&str>) -> Option<&'static 
     if key_lower == "core.gitproxy" {
         return Some("repository config overrides core.gitProxy");
     }
+    if key_lower == "core.alternaterefscommand" {
+        return Some("repository config overrides core.alternateRefsCommand");
+    }
+    if key_lower == "gpg.program"
+        || (key_lower.starts_with("gpg.") && key_lower.ends_with(".program"))
+    {
+        return Some("repository config overrides gpg.program");
+    }
+    if key_lower.starts_with("merge.") && key_lower.ends_with(".driver") {
+        return Some("repository config defines a custom merge driver");
+    }
+    if key_lower.starts_with("filter.")
+        && (key_lower.ends_with(".clean")
+            || key_lower.ends_with(".smudge")
+            || key_lower.ends_with(".process"))
+    {
+        return Some("repository config defines a custom filter command");
+    }
     if key_lower == "protocol.ext.allow" || key_lower == "protocol.fd.allow" {
         let safe = value.is_some_and(|v| v.trim().eq_ignore_ascii_case("never"));
         return (!safe).then_some("repository config weakens dangerous transport protocol policy");
@@ -238,9 +301,11 @@ fn classify_unsafe_key(key_lower: &str, value: Option<&str>) -> Option<&'static 
     None
 }
 
-/// Inspect the NUL-delimited output of `git config --show-scope --includes --list --null`
-/// and return every disallowed `local` or `worktree` config entry.
-pub fn audit_git_config_null_output(raw: &[u8]) -> Vec<UnsafeGitConfigEntry> {
+/// Inspect the NUL-delimited output of `git config --show-scope --includes --list --null`,
+/// tracking whether `local` scope was actually read and returning every disallowed `local`,
+/// `worktree`, or injected `command` entry.
+pub fn audit_git_config_null_output(raw: &[u8]) -> ConfigAuditReport {
+    let mut saw_local_config = false;
     let mut violations = Vec::new();
     let mut records = raw.split(|&b| b == 0);
     while let Some(scope_bytes) = records.next() {
@@ -251,49 +316,68 @@ pub fn audit_git_config_null_output(raw: &[u8]) -> Vec<UnsafeGitConfigEntry> {
             break;
         };
         let scope = String::from_utf8_lossy(scope_bytes);
-        if scope != "local" && scope != "worktree" {
+        if scope == "local" {
+            saw_local_config = true;
+        }
+        if scope != "local" && scope != "worktree" && scope != "command" {
             continue;
         }
         let (key_bytes, value_bytes) = match entry_bytes.iter().position(|&b| b == b'\n') {
             Some(pos) => (&entry_bytes[..pos], Some(&entry_bytes[pos + 1..])),
             None => (entry_bytes, None),
         };
-        let key = String::from_utf8_lossy(key_bytes).into_owned();
+        let key = String::from_utf8_lossy(key_bytes);
         let key_lower = key.to_ascii_lowercase();
         let value = value_bytes.map(|b| String::from_utf8_lossy(b));
         if let Some(reason) = classify_unsafe_key(&key_lower, value.as_deref()) {
             violations.push(UnsafeGitConfigEntry {
                 scope: scope.into_owned(),
-                key,
+                key: sanitize_violation_key(&key),
                 reason,
             });
         }
     }
-    violations
+    ConfigAuditReport {
+        saw_local_config,
+        violations,
+    }
 }
 
 /// Inspect repository-local and worktree-local git config (including `include.path` / `includeIf`)
-/// in an isolated config environment so ambient `GIT_CONFIG_*` variables cannot interfere.
+/// under the same trust/global-config environment as the real sync commands, failing closed if
+/// Git did not expose `local` config (for example when `safe.directory` refuses the repository).
 pub async fn audit_repo_git_config(
     git: &Git,
     repo_root: &Path,
+) -> Result<Vec<UnsafeGitConfigEntry>, SafeSyncError> {
+    audit_repo_git_config_inner(git, repo_root, &[]).await
+}
+
+async fn audit_repo_git_config_inner(
+    git: &Git,
+    repo_root: &Path,
+    extra_env: &[(&str, &str)],
 ) -> Result<Vec<UnsafeGitConfigEntry>, SafeSyncError> {
     let mut env: Vec<(String, String)> = NON_INTERACTIVE_ENV
         .iter()
         .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
         .collect();
-    env.push(("GIT_CONFIG_NOSYSTEM".to_owned(), "1".to_owned()));
-    env.push(("GIT_CONFIG_GLOBAL".to_owned(), null_device().to_owned()));
-
-    let out = git
+    for (k, v) in extra_env {
+        env.push(((*k).to_owned(), (*v).to_owned()));
+    }
+    let runner = git.hardened(GitHardening {
+        config_args: Vec::new(),
+        env_remove: STRIP_OVERRIDE_ENV.to_vec(),
+        env,
+        keep: None,
+    });
+    let out = runner
         .run(
             OP,
             repo_root,
             &["config", "--show-scope", "--includes", "--list", "--null"],
             GitOptions {
-                env,
                 raw_stdout: true,
-                isolate_git_config: true,
                 fallback_detail: Some("git config audit failed"),
                 ..Default::default()
             },
@@ -301,45 +385,48 @@ pub async fn audit_repo_git_config(
         .await
         .map_err(|err| SafeSyncError::GitFailed(err.detail))?;
     complete(OP, repo_root, &out).map_err(|err| SafeSyncError::GitFailed(err.detail))?;
-    Ok(audit_git_config_null_output(&out.stdout_bytes))
+    let report = audit_git_config_null_output(&out.stdout_bytes);
+    if !report.saw_local_config {
+        return Err(SafeSyncError::GitFailed(
+            "git config audit saw no repository-local entries; refusing untrusted or unreadable repo"
+                .to_owned(),
+        ));
+    }
+    Ok(report.violations)
 }
 
-/// Run an in-memory `git merge-tree --write-tree` dry-run between two validated commit OIDs
-/// without touching the index or working tree.
+/// Run an in-memory `git merge-tree --write-tree` dry-run between two full commit OIDs
+/// without touching the index or working tree. Returns [`MergeTreeDryRun::UnsupportedGitVersion`]
+/// on Git < 2.38 (exit 129).
 pub async fn dry_run_merge_tree(
     git: &Git,
     repo_root: &Path,
     head_oid: &str,
     target_oid: &str,
-) -> Result<Result<MergeTreeDryRun, String>, SafeSyncError> {
-    if !is_hex_oid(head_oid, 7) {
+) -> Result<MergeTreeDryRun, SafeSyncError> {
+    if !is_full_hex_oid(head_oid) {
         return Err(SafeSyncError::InvalidTargetOid(
-            "head commit OID must be 7..=64 hex characters".to_owned(),
+            "head commit OID must be a 40- or 64-char hex SHA".to_owned(),
         ));
     }
-    if !is_hex_oid(target_oid, 7) {
+    if !is_full_hex_oid(target_oid) {
         return Err(SafeSyncError::InvalidTargetOid(
-            "target commit OID must be 7..=64 hex characters".to_owned(),
+            "target commit OID must be a 40- or 64-char hex SHA".to_owned(),
         ));
     }
-    let env: Vec<(String, String)> = NON_INTERACTIVE_ENV
-        .iter()
-        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-        .collect();
-    let args = hardened_args(&[
-        "merge-tree",
-        "--write-tree",
-        "--no-messages",
-        head_oid,
-        target_oid,
-    ]);
-    let out = git
+    let runner = hardened_sync_git(git, None);
+    let out = runner
         .run(
             OP,
             repo_root,
-            &args,
+            &[
+                "merge-tree",
+                "--write-tree",
+                "--no-messages",
+                head_oid,
+                target_oid,
+            ],
             GitOptions {
-                env: env.clone(),
                 allow_non_zero_exit: true,
                 ..Default::default()
             },
@@ -348,8 +435,13 @@ pub async fn dry_run_merge_tree(
         .map_err(|err| SafeSyncError::GitFailed(err.detail))?;
     complete(OP, repo_root, &out).map_err(|err| SafeSyncError::GitFailed(err.detail))?;
 
+    if out.exit_code == Some(129) {
+        return Ok(MergeTreeDryRun::UnsupportedGitVersion);
+    }
     if out.exit_code == Some(1) {
-        return Ok(Err("git merge-tree dry-run detected conflicts".to_owned()));
+        return Ok(MergeTreeDryRun::Conflict {
+            detail: "git merge-tree dry-run detected conflicts".to_owned(),
+        });
     }
     if !out.success() {
         return Err(SafeSyncError::GitFailed(format!(
@@ -364,41 +456,58 @@ pub async fn dry_run_merge_tree(
         .map(str::trim)
         .unwrap_or_default()
         .to_owned();
-    if !is_hex_oid(&tree_oid, 40) {
+    if !is_full_hex_oid(&tree_oid) {
         return Err(SafeSyncError::GitFailed(
             "git merge-tree --write-tree returned an invalid tree OID".to_owned(),
         ));
     }
 
     let target_tree_spec = format!("{target_oid}^{{tree}}");
-    let tree_args = hardened_args(&["rev-parse", "--verify", &target_tree_spec]);
-    let target_tree_out = git
+    let target_tree_out = runner
         .run(
             OP,
             repo_root,
-            &tree_args,
-            GitOptions {
-                env,
-                ..Default::default()
-            },
+            &["rev-parse", "--verify", &target_tree_spec],
+            GitOptions::default(),
         )
         .await
         .map_err(|err| SafeSyncError::GitFailed(err.detail))?;
     complete(OP, repo_root, &target_tree_out)
         .map_err(|err| SafeSyncError::GitFailed(err.detail))?;
     let target_tree_oid = target_tree_out.stdout.trim().to_owned();
-    if !is_hex_oid(&target_tree_oid, 40) {
+    if !is_full_hex_oid(&target_tree_oid) {
         return Err(SafeSyncError::GitFailed(
             "git rev-parse target tree returned an invalid tree OID".to_owned(),
         ));
     }
 
     let matches_target_tree = tree_oid == target_tree_oid;
-    Ok(Ok(MergeTreeDryRun {
+    Ok(MergeTreeDryRun::Clean {
         tree_oid,
         target_tree_oid,
         matches_target_tree,
-    }))
+    })
+}
+
+async fn run_probe(
+    runner: &Git,
+    repo_root: &Path,
+    args: &[&str],
+) -> Result<super::git::GitOutput, String> {
+    let out = runner
+        .run(
+            OP,
+            repo_root,
+            args,
+            GitOptions {
+                allow_non_zero_exit: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|err| err.detail)?;
+    complete(OP, repo_root, &out).map_err(|err| err.detail)?;
+    Ok(out)
 }
 
 /// Read the latest HEAD reflog subject (`%gs`) for provenance verification.
@@ -406,39 +515,44 @@ pub async fn read_head_reflog_action(
     git: &Git,
     repo_root: &Path,
 ) -> Result<Option<String>, SafeSyncError> {
-    let args = hardened_args(&["log", "-g", "-1", "--format=%gs", "HEAD"]);
-    let out = git
-        .run(
-            OP,
-            repo_root,
-            &args,
-            GitOptions {
-                allow_non_zero_exit: true,
-                env: NON_INTERACTIVE_ENV
-                    .iter()
-                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-                    .collect(),
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(|err| SafeSyncError::GitFailed(err.detail))?;
-    complete(OP, repo_root, &out).map_err(|err| SafeSyncError::GitFailed(err.detail))?;
-    if !out.success() {
-        return Ok(None);
-    }
+    let runner = hardened_sync_git(git, None);
+    let out = run_probe(
+        &runner,
+        repo_root,
+        &["log", "-g", "-1", "--format=%gs", "HEAD"],
+    )
+    .await
+    .map_err(SafeSyncError::GitFailed)?;
     let subject = out.stdout.trim();
-    Ok((!subject.is_empty()).then(|| subject.to_owned()))
+    Ok((out.success() && !subject.is_empty()).then(|| subject.to_owned()))
 }
 
-/// Execute a fully gated, non-destructive fast-forward sync against `@{u}`:
-/// 1. Audit and reject unsafe repository/worktree git config overrides before any other git step.
-/// 2. Verify attached HEAD, no in-progress operation, clean working tree, and configured upstream.
-/// 3. Optionally fetch upstream non-interactively with hardened config and `GIT_REFLOG_ACTION`.
-/// 4. Verify fast-forward ancestry and run `git merge-tree --write-tree` dry-run without touching
-///    the working tree.
-/// 5. Fast-forward to the pinned target OID with `--ff-only --no-autostash --no-overwrite-ignore`
-///    and `GIT_REFLOG_ACTION`.
+async fn read_attached_branch_ref(
+    runner: &Git,
+    repo_root: &Path,
+) -> Result<Option<String>, String> {
+    let out = run_probe(runner, repo_root, &["symbolic-ref", "--quiet", "HEAD"]).await?;
+    let branch_ref = out.stdout.trim();
+    Ok((out.success() && !branch_ref.is_empty()).then(|| branch_ref.to_owned()))
+}
+
+async fn ensure_same_branch(
+    runner: &Git,
+    repo_root: &Path,
+    expected: &str,
+    changed_detail: &str,
+) -> Option<SafeSyncOutcome> {
+    match read_attached_branch_ref(runner, repo_root).await {
+        Ok(Some(current)) if current == expected => None,
+        Ok(None) => Some(SafeSyncOutcome::RejectedDetachedHead),
+        Ok(Some(_)) => Some(SafeSyncOutcome::Failed {
+            detail: changed_detail.to_owned(),
+        }),
+        Err(detail) => Some(SafeSyncOutcome::Failed { detail }),
+    }
+}
+
+/// Execute a fully gated, non-destructive fast-forward sync against `@{u}`.
 pub async fn safe_ff_sync_upstream(
     git: &Git,
     repo_root: &Path,
@@ -458,151 +572,95 @@ pub async fn safe_ff_sync_upstream(
         }
     }
 
-    let env = sync_env(provenance);
-
-    let branch_args = hardened_args(&["symbolic-ref", "--quiet", "--short", "HEAD"]);
-    let branch_out = match git
-        .run(
-            OP,
-            repo_root,
-            &branch_args,
-            GitOptions {
-                env: env.clone(),
-                allow_non_zero_exit: true,
-                ..Default::default()
-            },
-        )
-        .await
-    {
-        Ok(out) => out,
-        Err(err) => return SafeSyncOutcome::Failed { detail: err.detail },
+    let runner = hardened_sync_git(git, Some(provenance));
+    let initial_branch = match read_attached_branch_ref(&runner, repo_root).await {
+        Ok(Some(branch_ref)) => branch_ref,
+        Ok(None) => return SafeSyncOutcome::RejectedDetachedHead,
+        Err(detail) => return SafeSyncOutcome::Failed { detail },
     };
-    if !branch_out.success() || branch_out.stdout.trim().is_empty() {
-        return SafeSyncOutcome::RejectedDetachedHead;
-    }
-
     if has_in_progress_git_operation(git_dir) {
         return SafeSyncOutcome::RejectedDirty;
     }
-    let status_args = hardened_args(&[
-        "-c",
-        "status.showUntrackedFiles=normal",
-        "status",
-        "--porcelain",
-    ]);
-    let status = match git
-        .run(
-            OP,
-            repo_root,
-            &status_args,
-            GitOptions {
-                env: env.clone(),
-                ..Default::default()
-            },
-        )
-        .await
-    {
-        Ok(out) => out,
-        Err(err) => return SafeSyncOutcome::Failed { detail: err.detail },
-    };
-    if let Err(err) = complete(OP, repo_root, &status) {
-        return SafeSyncOutcome::Failed { detail: err.detail };
-    }
-    if !status.stdout.trim().is_empty() {
-        return SafeSyncOutcome::RejectedDirty;
+    if let Some(outcome) = ensure_clean_worktree(&runner, repo_root).await {
+        return outcome;
     }
 
-    let upstream_args =
-        hardened_args(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]);
-    let upstream_out = match git
-        .run(
-            OP,
-            repo_root,
-            &upstream_args,
-            GitOptions {
-                env: env.clone(),
-                allow_non_zero_exit: true,
-                ..Default::default()
-            },
-        )
-        .await
+    let upstream_out = match run_probe(
+        &runner,
+        repo_root,
+        &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+    )
+    .await
     {
         Ok(out) => out,
-        Err(err) => return SafeSyncOutcome::Failed { detail: err.detail },
+        Err(detail) => return SafeSyncOutcome::Failed { detail },
     };
     if !upstream_out.success() || upstream_out.stdout.trim().is_empty() {
         return SafeSyncOutcome::RejectedNoUpstream;
     }
 
-    if fetch_upstream {
-        let fetch_args = hardened_args(&["fetch", "--prune"]);
-        if let Err(err) = git
+    if fetch_upstream
+        && let Err(err) = runner
             .run(
                 OP,
                 repo_root,
-                &fetch_args,
+                &["fetch", "--prune", "--no-recurse-submodules"],
                 GitOptions {
-                    env: env.clone(),
                     stall: Some(WORKTREE_BASE_FETCH_STALL),
                     fallback_detail: Some("git fetch --prune failed"),
                     ..Default::default()
                 },
             )
             .await
-        {
-            return SafeSyncOutcome::Failed { detail: err.detail };
-        }
+    {
+        return SafeSyncOutcome::Failed { detail: err.detail };
     }
 
-    let local_oid = match resolve_commit_oid(git, repo_root, &env, "HEAD^{commit}").await {
-        Ok(oid) => oid,
-        Err(detail) => return SafeSyncOutcome::Failed { detail },
-    };
-    let target_oid = match resolve_commit_oid(git, repo_root, &env, "@{u}^{commit}").await {
-        Ok(oid) => oid,
-        Err(detail) => return SafeSyncOutcome::Failed { detail },
-    };
+    if let Some(outcome) = ensure_same_branch(
+        &runner,
+        repo_root,
+        &initial_branch,
+        "HEAD branch changed during safe sync; aborting without merge",
+    )
+    .await
+    {
+        return outcome;
+    }
 
+    let local_oid = match resolve_commit_oid(&runner, repo_root, "HEAD^{commit}").await {
+        Ok(oid) => oid,
+        Err(detail) => return SafeSyncOutcome::Failed { detail },
+    };
+    let target_oid = match resolve_commit_oid(&runner, repo_root, "@{u}^{commit}").await {
+        Ok(oid) => oid,
+        Err(detail) => return SafeSyncOutcome::Failed { detail },
+    };
     if local_oid == target_oid {
         return SafeSyncOutcome::UpToDate {
             head_oid: local_oid,
         };
     }
 
-    let ancestor_args = hardened_args(&["merge-base", "--is-ancestor", &local_oid, &target_oid]);
-    let ancestor = match git
-        .run(
-            OP,
-            repo_root,
-            &ancestor_args,
-            GitOptions {
-                env: env.clone(),
-                allow_non_zero_exit: true,
-                ..Default::default()
-            },
-        )
-        .await
+    let ancestor = match run_probe(
+        &runner,
+        repo_root,
+        &["merge-base", "--is-ancestor", &local_oid, &target_oid],
+    )
+    .await
     {
         Ok(out) => out,
-        Err(err) => return SafeSyncOutcome::Failed { detail: err.detail },
+        Err(detail) => return SafeSyncOutcome::Failed { detail },
     };
     if ancestor.exit_code == Some(1) {
-        let ahead_args = hardened_args(&["merge-base", "--is-ancestor", &target_oid, &local_oid]);
-        let ahead = match git
-            .run(
-                OP,
-                repo_root,
-                &ahead_args,
-                GitOptions {
-                    env: env.clone(),
-                    allow_non_zero_exit: true,
-                    ..Default::default()
-                },
-            )
-            .await
+        let ahead = match run_probe(
+            &runner,
+            repo_root,
+            &["merge-base", "--is-ancestor", &target_oid, &local_oid],
+        )
+        .await
         {
             Ok(out) => out,
-            Err(err) => return SafeSyncOutcome::Failed { detail: err.detail },
+            Err(detail) => return SafeSyncOutcome::Failed { detail },
         };
         if ahead.success() {
             return SafeSyncOutcome::AheadOfTarget {
@@ -611,14 +669,9 @@ pub async fn safe_ff_sync_upstream(
             };
         }
         if ahead.exit_code == Some(1) {
-            let dry_run_conflict = matches!(
-                dry_run_merge_tree(git, repo_root, &local_oid, &target_oid).await,
-                Ok(Err(_))
-            );
             return SafeSyncOutcome::RejectedNonFastForward {
                 local_oid,
                 target_oid,
-                dry_run_conflict,
             };
         }
         return SafeSyncOutcome::Failed {
@@ -637,45 +690,71 @@ pub async fn safe_ff_sync_upstream(
         };
     }
 
-    let dry_run = match dry_run_merge_tree(git, repo_root, &local_oid, &target_oid).await {
-        Ok(Ok(report)) => report,
-        Ok(Err(_)) => {
+    let dry_run_tree_oid = match dry_run_merge_tree(git, repo_root, &local_oid, &target_oid).await {
+        Ok(MergeTreeDryRun::Clean {
+            tree_oid,
+            target_tree_oid,
+            matches_target_tree,
+        }) => {
+            if !matches_target_tree {
+                return SafeSyncOutcome::RejectedMergeTreeMismatch {
+                    expected_tree_oid: target_tree_oid,
+                    actual_tree_oid: tree_oid,
+                };
+            }
+            Some(tree_oid)
+        }
+        Ok(MergeTreeDryRun::Conflict { .. }) => {
             return SafeSyncOutcome::RejectedNonFastForward {
                 local_oid,
                 target_oid,
-                dry_run_conflict: true,
             };
         }
+        Ok(MergeTreeDryRun::UnsupportedGitVersion) => None,
         Err(err) => {
             return SafeSyncOutcome::Failed {
                 detail: err.to_string(),
             };
         }
     };
-    if !dry_run.matches_target_tree {
-        return SafeSyncOutcome::RejectedMergeTreeMismatch {
-            expected_tree_oid: dry_run.target_tree_oid,
-            actual_tree_oid: dry_run.tree_oid,
-        };
+
+    if let Some(outcome) = ensure_same_branch(
+        &runner,
+        repo_root,
+        &initial_branch,
+        "HEAD branch changed before merge; aborting",
+    )
+    .await
+    {
+        return outcome;
+    }
+    match resolve_commit_oid(&runner, repo_root, "HEAD^{commit}").await {
+        Ok(current_oid) if current_oid == local_oid => {}
+        Ok(_) => {
+            return SafeSyncOutcome::Failed {
+                detail: "HEAD moved before merge; aborting".to_owned(),
+            };
+        }
+        Err(detail) => return SafeSyncOutcome::Failed { detail },
+    }
+    if let Some(outcome) = ensure_clean_worktree(&runner, repo_root).await {
+        return outcome;
     }
 
-    let merge_args = hardened_args(&[
-        "-c",
-        "core.logAllRefUpdates=true",
-        "merge",
-        "--ff-only",
-        "--no-autostash",
-        "--no-overwrite-ignore",
-        "--quiet",
-        &target_oid,
-    ]);
-    if let Err(err) = git
+    if let Err(err) = runner
         .run(
             OP,
             repo_root,
-            &merge_args,
+            &[
+                "merge",
+                "--ff-only",
+                "--no-squash",
+                "--no-autostash",
+                "--no-overwrite-ignore",
+                "--quiet",
+                "@{u}",
+            ],
             GitOptions {
-                env: env.clone(),
                 fallback_detail: Some(
                     "git merge --ff-only --no-autostash --no-overwrite-ignore failed",
                 ),
@@ -687,40 +766,72 @@ pub async fn safe_ff_sync_upstream(
         return SafeSyncOutcome::Failed { detail: err.detail };
     }
 
-    let new_oid = match resolve_commit_oid(git, repo_root, &env, "HEAD^{commit}").await {
+    if let Some(outcome) = ensure_same_branch(
+        &runner,
+        repo_root,
+        &initial_branch,
+        "HEAD branch changed during merge",
+    )
+    .await
+    {
+        return outcome;
+    }
+    let new_oid = match resolve_commit_oid(&runner, repo_root, "HEAD^{commit}").await {
         Ok(oid) => oid,
         Err(detail) => return SafeSyncOutcome::Failed { detail },
     };
+    if new_oid != target_oid {
+        return SafeSyncOutcome::Failed {
+            detail: format!(
+                "fast-forward post-check failed: expected HEAD {target_oid}, got {new_oid}"
+            ),
+        };
+    }
     SafeSyncOutcome::FastForwarded {
         old_oid: local_oid,
         new_oid,
-        dry_run_tree_oid: dry_run.tree_oid,
+        dry_run_tree_oid,
         reflog_action: provenance.as_str().to_owned(),
     }
 }
 
-async fn resolve_commit_oid(
-    git: &Git,
-    repo_root: &Path,
-    env: &[(String, String)],
-    rev: &str,
-) -> Result<String, String> {
-    let args = hardened_args(&["rev-parse", "--verify", rev]);
-    let out = git
+async fn ensure_clean_worktree(runner: &Git, repo_root: &Path) -> Option<SafeSyncOutcome> {
+    let status = match runner
         .run(
             OP,
             repo_root,
-            &args,
-            GitOptions {
-                env: env.to_vec(),
-                ..Default::default()
-            },
+            &[
+                "-c",
+                "status.showUntrackedFiles=normal",
+                "status",
+                "--porcelain",
+            ],
+            GitOptions::default(),
+        )
+        .await
+    {
+        Ok(out) => out,
+        Err(err) => return Some(SafeSyncOutcome::Failed { detail: err.detail }),
+    };
+    if let Err(err) = complete(OP, repo_root, &status) {
+        return Some(SafeSyncOutcome::Failed { detail: err.detail });
+    }
+    (!status.stdout.trim().is_empty()).then_some(SafeSyncOutcome::RejectedDirty)
+}
+
+async fn resolve_commit_oid(runner: &Git, repo_root: &Path, rev: &str) -> Result<String, String> {
+    let out = runner
+        .run(
+            OP,
+            repo_root,
+            &["rev-parse", "--verify", rev],
+            GitOptions::default(),
         )
         .await
         .map_err(|err| err.detail)?;
     complete(OP, repo_root, &out).map_err(|err| err.detail)?;
     let oid = out.stdout.trim().to_owned();
-    if !is_hex_oid(&oid, 40) {
+    if !is_full_hex_oid(&oid) {
         return Err(format!("rev-parse {rev} returned invalid commit OID"));
     }
     Ok(oid)
@@ -781,17 +892,24 @@ mod tests {
     }
 
     #[test]
-    fn config_audit_rejects_unsafe_local_and_worktree_overrides_only() {
+    fn config_audit_rejects_unsafe_overrides_and_tracks_local_scope_presence() {
+        let empty = audit_git_config_null_output(b"global\0user.name\nTest\0");
+        assert!(!empty.saw_local_config);
+
         let payload = b"global\0core.sshcommand\nssh -i ~/.ssh/id\0\
+            local\0core.repositoryformatversion\n0\0\
             local\0core.fsmonitor\n./evil.sh\0\
             local\0core.hookspath\n.githooks\0\
             worktree\0core.sshcommand\nsh -c evil\0\
             local\0credential.helper\n\0\
-            local\0credential.https://example.com.helper\n!evil\0\
+            local\0credential.https://user:hunter2@example.com.helper\n!evil\0\
+            local\0merge.custom.driver\nevil %A\0\
+            local\0gpg.program\n./evil-gpg\0\
             local\0core.fsmonitor\nfalse\0\
             local\0core.hookspath\n/dev/null\0";
-        let violations = audit_git_config_null_output(payload);
-        let keys: Vec<&str> = violations.iter().map(|v| v.key.as_str()).collect();
+        let report = audit_git_config_null_output(payload);
+        assert!(report.saw_local_config);
+        let keys: Vec<&str> = report.violations.iter().map(|v| v.key.as_str()).collect();
         assert_eq!(
             keys,
             vec![
@@ -799,8 +917,31 @@ mod tests {
                 "core.hookspath",
                 "core.sshcommand",
                 "credential.helper",
-                "credential.https://example.com.helper",
+                "credential.<redacted>.helper",
+                "merge.custom.driver",
+                "gpg.program",
             ]
+        );
+        assert!(
+            !keys.iter().any(|k| k.contains("hunter2")),
+            "credential URL must be redacted from violation key"
+        );
+    }
+
+    #[tokio::test]
+    async fn safe_sync_fails_closed_when_local_config_is_hidden_by_ownership_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_remote, clone, _pusher) = make_remote_clone_and_pusher(tmp.path());
+        let err = audit_repo_git_config_inner(
+            &Git::default(),
+            &clone,
+            &[("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")],
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, SafeSyncError::GitFailed(_)),
+            "untrusted ownership must fail closed, got {err:?}"
         );
     }
 
@@ -823,6 +964,8 @@ mod tests {
             ("core.hooksPath", ".evil-hooks"),
             ("core.sshCommand", "sh -c evil"),
             ("credential.helper", "!sh -c evil"),
+            ("core.askPass", "./evil-askpass"),
+            ("remote.origin.uploadpack", "./evil-uploadpack"),
         ] {
             git_cmd(&clone, &["config", "--local", key, value]);
             let outcome = safe_ff_sync_upstream(&git, &clone, &git_dir, &provenance, true).await;
@@ -853,7 +996,7 @@ mod tests {
         git_cmd(&pusher, &["push", "-q", "origin", "main"]);
         let remote1 = git_cmd(&pusher, &["rev-parse", "HEAD"]);
 
-        let provenance = ReflogProvenance::for_automated_pull("instruction-pull").unwrap();
+        let provenance = ReflogProvenance::for_automated_pull("auto-pull").unwrap();
         let git = Git::default();
         let outcome =
             safe_ff_sync_upstream(&git, &clone, &clone.join(".git"), &provenance, true).await;
@@ -868,9 +1011,9 @@ mod tests {
                 assert_eq!(new_oid, remote1);
                 assert_eq!(
                     dry_run_tree_oid,
-                    git_cmd(&clone, &["rev-parse", "HEAD^{tree}"])
+                    Some(git_cmd(&clone, &["rev-parse", "HEAD^{tree}"]))
                 );
-                assert_eq!(reflog_action, "goat2-safe-sync:instruction-pull");
+                assert_eq!(reflog_action, "goat2-safe-sync:auto-pull");
             }
             other => panic!("expected FastForwarded, got {other:?}"),
         }
@@ -879,11 +1022,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(
-            reflog.starts_with("goat2-safe-sync:instruction-pull"),
+            reflog.starts_with("goat2-safe-sync:auto-pull"),
             "unexpected reflog entry: {reflog}"
         );
 
-        // Diverged conflicting history aborts without touching working tree.
         std::fs::write(pusher.join("README.md"), "remote-conflict\n").unwrap();
         git_cmd(&pusher, &["add", "."]);
         git_cmd(&pusher, &["commit", "-q", "-m", "remote conflict"]);
@@ -902,7 +1044,6 @@ mod tests {
             SafeSyncOutcome::RejectedNonFastForward {
                 local_oid: local2.clone(),
                 target_oid: remote2,
-                dry_run_conflict: true,
             }
         );
         assert_eq!(git_cmd(&clone, &["rev-parse", "HEAD"]), local2);

@@ -3,7 +3,7 @@
 //! Export remains OFF by default (`OtlpExportConfig::default().enabled == false` and all signals
 //! disabled). Callers must explicitly enable export, select at least one signal, and supply a
 //! validated endpoint URL (HTTPS or loopback HTTP, no embedded credentials, query, fragment, or
-//! link-local/unspecified metadata hosts).
+//! link-local/unspecified/cloud-metadata hosts).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -29,7 +29,7 @@ const RESERVED_RESOURCE_KEYS: [&str; 4] = [
     "os.type",
 ];
 
-const SENSITIVE_KEY_TOKENS: [&str; 11] = [
+const SENSITIVE_KEY_TOKENS: [&str; 14] = [
     "secret",
     "token",
     "password",
@@ -41,6 +41,17 @@ const SENSITIVE_KEY_TOKENS: [&str; 11] = [
     "credential",
     "private_key",
     "privatekey",
+    "bearer",
+    "access_key",
+    "session",
+];
+
+const BLOCKED_METADATA_HOSTS: [&str; 5] = [
+    "metadata.google.internal",
+    "metadata.goog",
+    "metadata.azure.internal",
+    "instance-data",
+    "instance-data.ec2.internal",
 ];
 
 /// Wire transport protocol for OTLP export.
@@ -60,6 +71,16 @@ impl OtlpProtocol {
     pub fn is_supported_by_host_worker(self) -> bool {
         matches!(self, Self::HttpJson)
     }
+
+    /// Parse a wire protocol string (`http/json`, `http/protobuf`, `grpc`).
+    pub fn parse_name(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "http/json" => Some(Self::HttpJson),
+            "http/protobuf" => Some(Self::HttpProtobuf),
+            "grpc" => Some(Self::Grpc),
+            _ => None,
+        }
+    }
 }
 
 /// Individual telemetry signal toggles; all signals default to OFF.
@@ -76,6 +97,10 @@ impl OtlpSignals {
         self.traces || self.metrics || self.logs
     }
 
+    pub fn any_worker_signal_enabled(self) -> bool {
+        self.traces || self.metrics
+    }
+
     pub fn traces_and_metrics() -> Self {
         Self {
             traces: true,
@@ -83,10 +108,26 @@ impl OtlpSignals {
             logs: false,
         }
     }
+
+    /// Parse a comma-separated list of signal names (`traces`, `metrics`, `logs`).
+    pub fn parse_csv(raw: &str) -> Option<Self> {
+        let mut signals = Self::default();
+        let mut count = 0usize;
+        for token in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            count += 1;
+            match token.to_ascii_lowercase().as_str() {
+                "traces" => signals.traces = true,
+                "metrics" => signals.metrics = true,
+                "logs" => signals.logs = true,
+                _ => return None,
+            }
+        }
+        (count > 0).then_some(signals)
+    }
 }
 
 /// Strictly-opt-in OTLP telemetry export configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OtlpExportConfig {
     /// Master opt-in switch; strictly `false` by default.
@@ -101,14 +142,41 @@ pub struct OtlpExportConfig {
     pub resource_attributes: BTreeMap<String, String>,
 }
 
+impl fmt::Debug for OtlpExportConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OtlpExportConfig")
+            .field("enabled", &self.enabled)
+            .field(
+                "endpoint_url",
+                &self.endpoint_url.as_ref().map(|_| "<redacted>"),
+            )
+            .field("protocol", &self.protocol)
+            .field("signals", &self.signals)
+            .field("resource_attributes_len", &self.resource_attributes.len())
+            .finish()
+    }
+}
+
 /// Validated, active OTLP export configuration produced only when explicitly enabled.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ValidatedOtlpExport {
     pub endpoint_url: String,
     pub loopback: bool,
     pub protocol: OtlpProtocol,
     pub signals: OtlpSignals,
     pub resource_attributes: BTreeMap<String, String>,
+}
+
+impl fmt::Debug for ValidatedOtlpExport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ValidatedOtlpExport")
+            .field("endpoint_url", &"<redacted>")
+            .field("loopback", &self.loopback)
+            .field("protocol", &self.protocol)
+            .field("signals", &self.signals)
+            .field("resource_attributes_len", &self.resource_attributes.len())
+            .finish()
+    }
 }
 
 impl ValidatedOtlpExport {
@@ -132,6 +200,7 @@ pub enum OtlpConfigError {
     SensitiveResourceAttributeKey,
     InvalidResourceAttributeValue(&'static str),
     UnsupportedProtocol(OtlpProtocol),
+    UnsupportedSignal(&'static str),
     InvalidHeaders,
 }
 
@@ -154,7 +223,7 @@ impl fmt::Display for OtlpConfigError {
             ),
             Self::BlockedHost => write!(
                 f,
-                "OTLP endpoint_url targets a blocked link-local or unspecified host"
+                "OTLP endpoint_url targets a blocked link-local, metadata, or unspecified host"
             ),
             Self::TooManyResourceAttributes => {
                 write!(f, "OTLP resource_attributes exceeds maximum count")
@@ -175,6 +244,10 @@ impl fmt::Display for OtlpConfigError {
             Self::UnsupportedProtocol(protocol) => write!(
                 f,
                 "OTLP protocol {protocol:?} is not supported by the built-in OTLP/HTTP JSON worker"
+            ),
+            Self::UnsupportedSignal(signal) => write!(
+                f,
+                "OTLP signal '{signal}' is not supported by the built-in OTLP/HTTP JSON worker"
             ),
             Self::InvalidHeaders => write!(f, "OTLP request headers are invalid"),
         }
@@ -291,17 +364,25 @@ fn has_raw_path_traversal(raw_url: &str) -> bool {
         return false;
     };
     let path_only = raw_path.split(['?', '#']).next().unwrap_or_default();
-    if path_only.contains('\\') {
+    let lower = path_only.to_ascii_lowercase();
+    if lower.contains('\\')
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+        || lower.contains("%25")
+    {
         return true;
     }
-    path_only.split('/').any(|seg| {
-        let lower = seg.to_ascii_lowercase();
-        lower == ".." || lower == "%2e%2e" || lower == ".%2e" || lower == "%2e."
-    })
+    lower
+        .split('/')
+        .any(|seg| matches!(seg, ".." | "%2e%2e" | ".%2e" | "%2e."))
 }
 
 fn is_blocked_host(host: &str) -> bool {
     let bare = host.trim_matches(['[', ']']);
+    let host_lower = bare.trim_end_matches('.').to_ascii_lowercase();
+    if BLOCKED_METADATA_HOSTS.contains(&host_lower.as_str()) {
+        return true;
+    }
     let Ok(ip) = bare.parse::<IpAddr>() else {
         return false;
     };
@@ -312,12 +393,36 @@ fn is_blocked_host(host: &str) -> bool {
 }
 
 fn is_blocked_v4(ip: Ipv4Addr) -> bool {
-    ip.is_unspecified() || ip.is_link_local() || ip.is_broadcast() || ip.is_multicast()
+    ip.is_unspecified()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || ip == Ipv4Addr::new(100, 100, 100, 200)
+        || ip == Ipv4Addr::new(168, 63, 129, 16)
 }
 
 fn is_blocked_v6(ip: Ipv6Addr) -> bool {
     if let Some(mapped) = ip.to_ipv4_mapped() {
         return is_blocked_v4(mapped);
+    }
+    let segs = ip.segments();
+    // AWS IPv6 IMDS (`fd00:ec2::254`).
+    if ip == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254) {
+        return true;
+    }
+    // Well-known NAT64 prefix (`64:ff9b::/96`) embeds IPv4 in the final 32 bits.
+    if segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2..6] == [0, 0, 0, 0] {
+        let embedded = Ipv4Addr::from(((segs[6] as u32) << 16) | (segs[7] as u32));
+        if is_blocked_v4(embedded) {
+            return true;
+        }
+    }
+    // 6to4 (`2002::/16`) embeds IPv4 in segments 1 and 2.
+    if segs[0] == 0x2002 {
+        let embedded = Ipv4Addr::from(((segs[1] as u32) << 16) | (segs[2] as u32));
+        if is_blocked_v4(embedded) {
+            return true;
+        }
     }
     ip.is_unspecified() || ip.is_unicast_link_local() || ip.is_multicast()
 }
@@ -336,6 +441,22 @@ pub fn validate_resource_attributes(
         validated.insert(key.clone(), value.clone());
     }
     Ok(validated)
+}
+
+/// Parse `key=value,key=value` custom resource attributes from an environment variable.
+pub fn parse_resource_attributes_csv(
+    raw: &str,
+) -> Result<BTreeMap<String, String>, OtlpConfigError> {
+    let mut attrs = BTreeMap::new();
+    for pair in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let (key, value) =
+            pair.split_once('=')
+                .ok_or(OtlpConfigError::InvalidResourceAttributeKey(
+                    "expected key=value pairs",
+                ))?;
+        attrs.insert(key.trim().to_owned(), value.trim().to_owned());
+    }
+    validate_resource_attributes(&attrs)
 }
 
 fn validate_attribute_key(key: &str) -> Result<(), OtlpConfigError> {
@@ -361,7 +482,14 @@ fn validate_attribute_key(key: &str) -> Result<(), OtlpConfigError> {
     if RESERVED_RESOURCE_KEYS.contains(&key) {
         return Err(OtlpConfigError::ReservedResourceAttributeKey);
     }
-    if SENSITIVE_KEY_TOKENS.iter().any(|tok| key.contains(tok)) {
+    let normalized: String = key
+        .chars()
+        .map(|c| if matches!(c, '.' | '-') { '_' } else { c })
+        .collect();
+    if SENSITIVE_KEY_TOKENS
+        .iter()
+        .any(|tok| normalized.contains(tok))
+    {
         return Err(OtlpConfigError::SensitiveResourceAttributeKey);
     }
     Ok(())
@@ -400,15 +528,14 @@ mod tests {
         assert!(cfg.resource_attributes.is_empty());
         assert_eq!(cfg.resolve().unwrap(), None);
 
-        // Even with an endpoint populated, export remains strictly off unless enabled == true.
         let with_endpoint = OtlpExportConfig {
-            endpoint_url: Some("https://otel.example.com".to_owned()),
+            endpoint_url: Some("https://user:hunter2@otel.example.com".to_owned()),
             signals: OtlpSignals::traces_and_metrics(),
             ..Default::default()
         };
         assert_eq!(with_endpoint.resolve().unwrap(), None);
+        assert!(!format!("{with_endpoint:?}").contains("hunter2"));
 
-        // Empty JSON object deserializes strictly off.
         let from_json: OtlpExportConfig = serde_json::from_str("{}").unwrap();
         assert_eq!(from_json.resolve().unwrap(), None);
     }
@@ -478,6 +605,21 @@ mod tests {
             ),
             ("https://0.0.0.0:4318", OtlpConfigError::BlockedHost),
             (
+                "https://100.100.100.200/latest",
+                OtlpConfigError::BlockedHost,
+            ),
+            ("https://168.63.129.16/", OtlpConfigError::BlockedHost),
+            ("https://[fd00:ec2::254]/", OtlpConfigError::BlockedHost),
+            (
+                "https://[64:ff9b::169.254.169.254]/",
+                OtlpConfigError::BlockedHost,
+            ),
+            ("https://[2002:a9fe:a9fe::1]/", OtlpConfigError::BlockedHost),
+            (
+                "https://metadata.google.internal/",
+                OtlpConfigError::BlockedHost,
+            ),
+            (
                 "http://[::ffff:169.254.169.254]:4318",
                 OtlpConfigError::BlockedHost,
             ),
@@ -497,6 +639,14 @@ mod tests {
                 "https://otel.example.com/a/../b",
                 OtlpConfigError::InvalidEndpointUrl("path traversal segments are forbidden"),
             ),
+            (
+                "https://otel.example.com/a/..%2fb",
+                OtlpConfigError::InvalidEndpointUrl("path traversal segments are forbidden"),
+            ),
+            (
+                "https://otel.example.com/a/%252e%252e/b",
+                OtlpConfigError::InvalidEndpointUrl("path traversal segments are forbidden"),
+            ),
         ] {
             let err = validate_endpoint_url(url).unwrap_err();
             assert_eq!(err, expected, "url={url}");
@@ -510,12 +660,22 @@ mod tests {
             OtlpConfigError::ReservedResourceAttributeKey
         );
 
-        let mut sensitive = BTreeMap::new();
-        sensitive.insert("auth.api_key".to_owned(), "benign".to_owned());
-        assert_eq!(
-            validate_resource_attributes(&sensitive).unwrap_err(),
-            OtlpConfigError::SensitiveResourceAttributeKey
-        );
+        for bad_key in [
+            "auth.api_key",
+            "x-api-key",
+            "private-key",
+            "api.key",
+            "bearer.header",
+            "session.id",
+        ] {
+            let mut sensitive = BTreeMap::new();
+            sensitive.insert(bad_key.to_owned(), "benign".to_owned());
+            assert_eq!(
+                validate_resource_attributes(&sensitive).unwrap_err(),
+                OtlpConfigError::SensitiveResourceAttributeKey,
+                "key={bad_key}"
+            );
+        }
 
         let mut secret_val = BTreeMap::new();
         secret_val.insert(
@@ -540,6 +700,10 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        assert!(
+            otlp::Config::parse(Some("https://169.254.169.254/latest"), None).is_err(),
+            "env parse path must also block metadata hosts"
+        );
 
         let hits: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
         let hits_clone = hits.clone();
@@ -563,6 +727,7 @@ mod tests {
 
         let mut attrs = BTreeMap::new();
         attrs.insert("deployment.environment".to_owned(), "ci".to_owned());
+
         let grpc_cfg = OtlpExportConfig {
             enabled: true,
             endpoint_url: Some(address.clone()),
@@ -573,6 +738,22 @@ mod tests {
         assert_eq!(
             otlp::Config::from_export_config(&grpc_cfg, None).unwrap_err(),
             OtlpConfigError::UnsupportedProtocol(OtlpProtocol::Grpc)
+        );
+
+        let logs_only = OtlpExportConfig {
+            enabled: true,
+            endpoint_url: Some(address.clone()),
+            protocol: OtlpProtocol::HttpJson,
+            signals: OtlpSignals {
+                traces: false,
+                metrics: false,
+                logs: true,
+            },
+            resource_attributes: attrs.clone(),
+        };
+        assert_eq!(
+            otlp::Config::from_export_config(&logs_only, None).unwrap_err(),
+            OtlpConfigError::UnsupportedSignal("logs")
         );
 
         let traces_only = OtlpExportConfig {

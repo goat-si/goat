@@ -154,9 +154,13 @@ pub async fn run_auto_pull_for_project(git: &Git, project: &Project) -> AutoPull
             old_oid, new_oid, ..
         } => AutoPullOutcome::FastForwarded { old_oid, new_oid },
         SafeSyncOutcome::RejectedUnsafeConfig { violations } => {
-            AutoPullOutcome::RejectedUnsafeConfig {
-                keys: violations.into_iter().map(|v| v.key).collect(),
-            }
+            let keys: Vec<String> = violations.into_iter().map(|v| v.key).collect();
+            tracing::warn!(
+                project_id = %project.id.as_str(),
+                keys = ?keys,
+                "auto_pull skipped repository with unsafe local git config overrides"
+            );
+            AutoPullOutcome::RejectedUnsafeConfig { keys }
         }
         SafeSyncOutcome::RejectedDirty => AutoPullOutcome::SkippedDirty,
         SafeSyncOutcome::RejectedDetachedHead => AutoPullOutcome::SkippedDetachedHead,
@@ -164,7 +168,6 @@ pub async fn run_auto_pull_for_project(git: &Git, project: &Project) -> AutoPull
         SafeSyncOutcome::RejectedNonFastForward {
             local_oid,
             target_oid,
-            ..
         } => AutoPullOutcome::SkippedDiverged {
             local_oid,
             remote_oid: target_oid,

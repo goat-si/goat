@@ -1,7 +1,8 @@
 //! Strict commit-OID, index-stage, and repo-local path validation for Forge `git show` calls.
 //!
-//! Prevents option injection (leading `-`), path traversal (`..`), arbitrary ref or revision-range
-//! injection (`..`, `...`, `^`, `~`, `@{`, `:/`), and NUL/control characters from reaching git.
+//! Prevents option injection (leading `-`), path traversal (`..`), branch-shadowed abbreviated
+//! hashes, arbitrary ref or revision-range injection (`..`, `...`, `^`, `~`, `@{`, `:/`), and
+//! NUL/control characters from reaching git.
 
 use std::path::Path;
 
@@ -60,7 +61,7 @@ pub enum GitShowGuardError {
     LeadingDashFlag,
     #[error("git show specification contains forbidden revision range or ref syntax")]
     RangeOrRefInjection,
-    #[error("git show revision must be a 7..=64 hex commit OID or HEAD")]
+    #[error("git show revision must be a full 40- or 64-char hex commit OID or HEAD")]
     InvalidCommitOid,
     #[error("git show index stage prefix must be empty or 0..=3")]
     InvalidStagePrefix,
@@ -92,9 +93,9 @@ impl ValidatedGitShowSpec {
     /// Parse and strictly validate a raw `git show` specification.
     ///
     /// Accepted forms:
-    /// - `<hex-oid>` (7..=64 ASCII hex characters)
+    /// - `<full-hex-oid>` (40-char SHA-1 or 64-char SHA-256 hex)
     /// - `HEAD`
-    /// - `<hex-oid>:<repo-local-path>`
+    /// - `<full-hex-oid>:<repo-local-path>`
     /// - `HEAD:<repo-local-path>`
     /// - `:<repo-local-path>` or `:<0|1|2|3>:<repo-local-path>`
     pub fn parse(raw: &str) -> Result<Self, GitShowGuardError> {
@@ -179,12 +180,19 @@ impl ValidatedGitShowSpec {
         &self.arg
     }
 
-    /// Build hardened git arguments for `git show` with option termination.
+    /// Build hardened git arguments for `git show` with option termination and commit peeling.
     pub fn git_show_args(&self) -> Vec<String> {
         let null_hooks = if cfg!(windows) {
             "core.hooksPath=NUL"
         } else {
             "core.hooksPath=/dev/null"
+        };
+        let rev_arg = match &self.target {
+            GitShowTarget::Commit { oid } => format!("{oid}^{{commit}}"),
+            GitShowTarget::Head => "HEAD^{commit}".to_owned(),
+            GitShowTarget::CommitPath { .. }
+            | GitShowTarget::HeadPath { .. }
+            | GitShowTarget::StagedPath { .. } => self.arg.clone(),
         };
         vec![
             "-c".to_owned(),
@@ -195,11 +203,13 @@ impl ValidatedGitShowSpec {
             "core.pager=cat".to_owned(),
             "-c".to_owned(),
             "diff.external=".to_owned(),
+            "-c".to_owned(),
+            "log.showSignature=false".to_owned(),
             "show".to_owned(),
             "--no-textconv".to_owned(),
             "--no-ext-diff".to_owned(),
             "--end-of-options".to_owned(),
-            self.arg.clone(),
+            rev_arg,
         ]
     }
 }
@@ -208,10 +218,7 @@ fn parse_staged_spec(rest: &str) -> Result<ValidatedGitShowSpec, GitShowGuardErr
     if rest.is_empty() {
         return Err(GitShowGuardError::InvalidPath("empty staged path"));
     }
-    if rest.starts_with('/') {
-        return Err(GitShowGuardError::RangeOrRefInjection);
-    }
-    if rest.starts_with('(') {
+    if rest.starts_with('/') || rest.starts_with('(') {
         return Err(GitShowGuardError::RangeOrRefInjection);
     }
     if let Some((prefix, path)) = rest.split_once(':') {
@@ -227,7 +234,8 @@ fn parse_staged_spec(rest: &str) -> Result<ValidatedGitShowSpec, GitShowGuardErr
     ValidatedGitShowSpec::staged_path(IndexStage::Default, rest)
 }
 
-/// Strictly validate a commit OID (7..=64 ASCII hex digits) and reject flags or rev expressions.
+/// Strictly validate a full commit OID (40-char SHA-1 or 64-char SHA-256 hex) so abbreviated
+/// hashes can never be shadowed by branches or tags.
 pub fn validate_commit_oid(oid: &str) -> Result<(), GitShowGuardError> {
     if oid.is_empty() {
         return Err(GitShowGuardError::EmptySpec);
@@ -248,7 +256,7 @@ pub fn validate_commit_oid(oid: &str) -> Result<(), GitShowGuardError> {
     {
         return Err(GitShowGuardError::RangeOrRefInjection);
     }
-    if !(7..=64).contains(&oid.len()) || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(GitShowGuardError::InvalidCommitOid);
     }
     Ok(())
@@ -309,7 +317,7 @@ pub fn validate_repo_local_path(path: &str) -> Result<(), GitShowGuardError> {
     Ok(())
 }
 
-/// Run a guarded `git show` returning raw stdout bytes.
+/// Run a guarded `git show` returning raw stdout bytes without triggering lazy promisor fetches.
 pub async fn git_show_bytes(
     git: &Git,
     cwd: &Path,
@@ -317,6 +325,11 @@ pub async fn git_show_bytes(
     max_bytes: Option<usize>,
 ) -> Result<Vec<u8>, GitShowError> {
     let args = spec.git_show_args();
+    let mut env: Vec<(String, String)> = NON_INTERACTIVE_ENV
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+    env.push(("GIT_NO_LAZY_FETCH".to_owned(), "1".to_owned()));
     let out = git
         .run(
             OP,
@@ -325,10 +338,7 @@ pub async fn git_show_bytes(
             GitOptions {
                 raw_stdout: true,
                 max_stdout: max_bytes,
-                env: NON_INTERACTIVE_ENV
-                    .iter()
-                    .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-                    .collect(),
+                env,
                 ..Default::default()
             },
         )
@@ -370,7 +380,15 @@ mod tests {
     #[test]
     fn accepts_valid_commit_head_and_stage_specs() {
         let oid = "0123456789abcdef0123456789abcdef01234567";
-        assert_eq!(ValidatedGitShowSpec::parse(oid).unwrap().as_arg(), oid);
+        let commit_spec = ValidatedGitShowSpec::parse(oid).unwrap();
+        assert_eq!(commit_spec.as_arg(), oid);
+        assert!(
+            commit_spec
+                .git_show_args()
+                .last()
+                .unwrap()
+                .ends_with("^{commit}")
+        );
         assert_eq!(
             ValidatedGitShowSpec::parse("HEAD").unwrap().as_arg(),
             "HEAD"
@@ -393,12 +411,13 @@ mod tests {
     }
 
     #[test]
-    fn rejects_flags_traversal_ref_range_injection_and_null_bytes() {
+    fn rejects_flags_abbreviated_oids_traversal_ref_range_injection_and_null_bytes() {
         let oid = "0123456789abcdef0123456789abcdef01234567";
         let cases = [
             ("", GitShowGuardError::EmptySpec),
             ("--format=%H", GitShowGuardError::LeadingDashFlag),
             ("-s", GitShowGuardError::LeadingDashFlag),
+            ("deadbee", GitShowGuardError::InvalidCommitOid),
             ("HEAD:-flag.txt", GitShowGuardError::LeadingDashFlag),
             (":-flag.txt", GitShowGuardError::LeadingDashFlag),
             (":0:-flag.txt", GitShowGuardError::LeadingDashFlag),
@@ -457,7 +476,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn guarded_git_show_reads_committed_and_staged_blobs() {
+    async fn guarded_git_show_reads_committed_and_staged_blobs_and_rejects_tree_as_commit() {
         let tmp = tempfile::tempdir().unwrap();
         git_cmd(tmp.path(), &["init", "-q", "-b", "main"]);
         std::fs::create_dir_all(tmp.path().join("src")).unwrap();
@@ -465,6 +484,7 @@ mod tests {
         git_cmd(tmp.path(), &["add", "."]);
         git_cmd(tmp.path(), &["commit", "-q", "-m", "initial"]);
         let oid = git_cmd(tmp.path(), &["rev-parse", "HEAD"]);
+        let tree_oid = git_cmd(tmp.path(), &["rev-parse", "HEAD^{tree}"]);
 
         std::fs::write(tmp.path().join("src/note.txt"), "staged-v2\n").unwrap();
         git_cmd(tmp.path(), &["add", "src/note.txt"]);
@@ -485,6 +505,13 @@ mod tests {
                 .await
                 .unwrap(),
             "staged-v2\n"
+        );
+
+        let tree_as_commit = ValidatedGitShowSpec::commit(&tree_oid).unwrap();
+        assert!(
+            git_show_bytes(&git, tmp.path(), &tree_as_commit, None)
+                .await
+                .is_err()
         );
     }
 }
