@@ -6,9 +6,10 @@ const SETTLE: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(50);
 
 /// Tells the engine to stop `turn`, whose failure the translator already holds: the turn then ends with
-/// it as any other turn does. An engine that does not stop is ended.
-pub(super) fn stop_thinking_loop(
+/// it as any other turn does, keeping the session alive. An engine that does not stop is ended.
+pub(super) fn stop_loop_turn(
     turn: String,
+    fallback_reason: String,
     shared: Arc<StateLock>,
     client: Arc<Client>,
     tx: mpsc::UnboundedSender<EngineEvent>,
@@ -47,9 +48,8 @@ pub(super) fn stop_thinking_loop(
         if state.exited || state.turn.as_deref() != Some(turn.as_str()) {
             return;
         }
-        let reason = goat2_engine_api::empty_thinking_failure(state.translator.name()).message;
-        state.fail_turn(&turn, &reason, &tx);
-        let process = state.exit(reason, &tx);
+        state.fail_turn(&turn, &fallback_reason, &tx);
+        let process = state.exit(fallback_reason, &tx);
         drop(state);
         if let Some(process) = process {
             process.lock().await.kill_group();

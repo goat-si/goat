@@ -674,14 +674,25 @@ pub(super) async fn pump(
                         }
                         let _ = tx.send(event);
                     }
-                    if state.translator.take_thinking_stop()
+                    let loop_stop = if state.translator.take_thinking_stop() {
+                        Some(
+                            goat2_engine_api::empty_thinking_failure(state.translator.name())
+                                .message,
+                        )
+                    } else if state.translator.take_echo_loop_stop() {
+                        Some(goat2_engine_api::echo_loop_failure(state.translator.name()).message)
+                    } else {
+                        None
+                    };
+                    if let Some(fallback_reason) = loop_stop
                         && let Some(turn) = state.turn.clone()
                     {
                         // The turn stays open until the queue is cleared too.
                         state.abort_pending = true;
                         state.idle_probe = None;
-                        thinking_stop::stop_thinking_loop(
+                        thinking_stop::stop_loop_turn(
                             turn,
+                            fallback_reason,
                             shared.clone(),
                             client.clone(),
                             tx.clone(),

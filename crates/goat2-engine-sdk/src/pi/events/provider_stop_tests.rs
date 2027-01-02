@@ -3,8 +3,8 @@
 use super::*;
 use goat2_contracts::ProviderFailure;
 use goat2_engine_api::{
-    EMPTY_THINKING_LIMIT, TurnOutcome, empty_thinking_failure, policy_refusal_failure,
-    policy_refusal_message,
+    ECHO_LOOP_BROKEN, EMPTY_THINKING_LIMIT, TurnOutcome, echo_loop_failure, empty_thinking_failure,
+    policy_refusal_failure, policy_refusal_message,
 };
 use serde_json::json;
 
@@ -197,4 +197,90 @@ fn text_and_tools_start_a_new_count() {
         assert!(!empty_blocks(&mut t, EMPTY_THINKING_LIMIT - 1), "{step:?}");
         assert!(empty_blocks(&mut t, 1), "{step:?}");
     }
+}
+
+#[test]
+fn streaming_echo_loop_terminates_only_the_response_strips_echoes_and_keeps_session_usable() {
+    let mut t = translator();
+    let send =
+        |t: &mut Translator, s: &str, turn: &str| t.translate(&update("text_delta", s), turn);
+    t.start_turn();
+    send(&mut t, "Opening answer.\n", "t1");
+    for n in 1..=2 {
+        send(&mut t, &format!("<goat_memory>{n}</goat_memory>\n"), "t1");
+        assert!(!t.take_echo_loop_stop());
+    }
+    assert!(send(&mut t, "<goat_memory>3</goat_memory>\n", "t1").is_empty());
+    assert!(t.take_echo_loop_stop() && !t.take_echo_loop_stop());
+    assert!(send(&mut t, "runaway echo\n", "t1").is_empty());
+
+    let mut events = t.translate(
+        &json!({"type":"message_end","message":{"role":"assistant","stopReason":"aborted"}}),
+        "t1",
+    );
+    events.extend(t.translate(&json!({"type":"agent_settled","aborted":true}), "t1"));
+
+    let texts: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::ItemCompleted { item, .. } => match &item.body {
+                TurnItemBody::AssistantMessage { text, .. } => Some(text.as_str()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, vec!["Opening answer.\n"]);
+    let expected = echo_loop_failure("Pi");
+    assert_eq!(expected.code.as_deref(), Some(ECHO_LOOP_BROKEN));
+    assert_eq!(failures(&events), std::slice::from_ref(&expected));
+    assert_eq!(
+        outcome(&events),
+        TurnOutcome::Failed {
+            reason: expected.message
+        }
+    );
+
+    let compact = t.translate(
+        &json!({"type":"compaction_end","result":{"summary":"Kept.\n<goat_memory>x</goat_memory>\n```xml\n<goat_memory>f</goat_memory>\n```\n","tokensBefore":5000,"estimatedTokensAfter":1200}}),
+        "t1",
+    );
+    let summary = compact
+        .iter()
+        .find_map(|e| match e {
+            EngineEvent::ItemCompleted { item, .. } => match &item.body {
+                TurnItemBody::Compaction { summary, .. } => summary.as_deref(),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("compaction summary");
+    assert!(summary.contains("Kept.") && !summary.contains("<goat_memory>x</goat_memory>"));
+    assert!(summary.contains("```xml\n<goat_memory>f</goat_memory>\n```"));
+
+    // Next turn on the same live session starts clean and succeeds.
+    t.start_turn();
+    assert!(!send(&mut t, "Recovered next turn.", "t2").is_empty());
+    assert!(!t.take_echo_loop_stop());
+    let settled = t.translate(&json!({"type":"agent_settled"}), "t2");
+    assert_eq!(outcome(&settled), TurnOutcome::Done);
+}
+
+#[test]
+fn fenced_code_blocks_never_trigger_streaming_echo_loop_breaker() {
+    let mut t = translator();
+    t.start_turn();
+    let long = "    assert_eq!(status, Ok(StreamStatus::HealthyAndUninterrupted));\n";
+    let body = format!(
+        "Example:\n```xml\n<goat_memory>1</goat_memory>\n<goat_memory>2</goat_memory>\n<goat_memory>3</goat_memory>\n{long}{long}{long}{long}```\nDone.\n"
+    );
+    for chunk in body.split_inclusive('\n') {
+        assert!(!t.translate(&update("text_delta", chunk), "tf").is_empty());
+        assert!(!t.take_echo_loop_stop());
+    }
+    let end = json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop"}});
+    t.translate(&end, "tf");
+    let events = t.translate(&json!({"type":"agent_settled"}), "tf");
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    assert!(failures(&events).is_empty());
 }
