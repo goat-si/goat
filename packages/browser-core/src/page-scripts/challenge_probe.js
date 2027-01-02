@@ -49,13 +49,29 @@
     }
     return false;
   }
-  // FriendlyCaptcha completion uses non-token DOM markers only (zero reads of the response input's value getter).
+  function visibleMark(el) {
+    if (!el || !el.isConnected || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+    var win = el.ownerDocument && el.ownerDocument.defaultView, r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && (!win || (r.right + win.scrollX > 0 && r.bottom + win.scrollY > 0));
+  }
+  function hasVisibleMarker(root, markerSelector, peerSelector) {
+    if (is(root, markerSelector) && visibleMark(root)) return true;
+    if (typeof root.querySelectorAll !== "function") return false;
+    var marks = root.querySelectorAll(markerSelector);
+    if (!marks.length) return false;
+    var peers = peerSelector ? Array.prototype.slice.call(root.querySelectorAll(peerSelector)) : [];
+    for (var i = 0; i < marks.length; i += 1) {
+      if (visibleMark(marks[i]) && !insideOtherPeer(marks[i], root, peers, root)) return true;
+    }
+    return false;
+  }
+  // FriendlyCaptcha completion uses visible, widget-local DOM markers only (zero reads of response value getters).
   function frcCompleted(el) {
     if (el.getAttribute("data-state") === "completed") return true;
-    if (typeof el.querySelector === "function" && el.querySelector(".frc-success")) return true;
+    if (hasVisibleMarker(el, ".frc-success", ".frc-captcha")) return true;
     for (var up = outside(el), hops = 0; up && hops < 3; up = outside(up), hops += 1) {
       if (up.nodeType === 1 && is(up, ".frc-captcha")) {
-        return up.getAttribute("data-state") === "completed" || Boolean(up.querySelector(".frc-success"));
+        return up.getAttribute("data-state") === "completed" || hasVisibleMarker(up, ".frc-success", ".frc-captcha");
       }
     }
     return false;
@@ -101,7 +117,7 @@
     if (is(el, GEETEST_BOX)) return "geetest";
     if (is(el, GEETEST_ROOT)) {
       if (hasOuter(el, GEETEST_ROOT)) return null;
-      return is(el, GEETEST_DONE) || Boolean(el.querySelector(GEETEST_DONE)) ? null : "geetest";
+      return hasVisibleMarker(el, GEETEST_DONE, ".geetest_holder, .geetest_captcha") ? null : "geetest";
     }
     if (is(el, ".frc-captcha")) return frcCompleted(el) ? null : "friendlycaptcha";
     if (is(el, "#sec-if-cpt-container, iframe#sec-cpt-if")) return "akamai";

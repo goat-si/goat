@@ -321,6 +321,8 @@ describe("challenge_probe detect-only signatures", () => {
     expect(probe([{ tag: "iframe", attrs: { src: "https://gcaptcha4.geetest.com/load" } }])).toEqual({ vendor: "geetest", kind: "widget" });
     expect(probe([{ tag: "div", cls: ["geetest_holder", "geetest_success"], children: [{ tag: "div", cls: ["geetest_widget"] }] }])).toBe(false);
     expect(probe([{ tag: "div", cls: ["geetest_captcha"], children: [{ tag: "div", cls: ["geetest_lock_success"] }] }])).toBe(false);
+    expect(probe([{ tag: "div", cls: ["geetest_holder"], children: [{ tag: "div", cls: ["geetest_widget"], children: [{ tag: "div", cls: ["geetest_success_radar_tip"], visible: false, w: 0, h: 0 }] }] }])).toEqual({ vendor: "geetest", kind: "widget" });
+    expect(probe([{ tag: "div", cls: ["geetest_holder"], children: [{ tag: "div", cls: ["geetest_success_box"], w: 0, h: 0 }] }])).toEqual({ vendor: "geetest", kind: "widget" });
     expect(probe([{ tag: "div", children: [{ tag: "div", cls: ["geetest_panel_box"] }, { tag: "div", cls: ["geetest_holder", "geetest_success"] }] }])).toEqual({ vendor: "geetest", kind: "widget" });
     expect(probe([{ tag: "form", children: [{ tag: "div", cls: ["geetest_holder", "geetest_success"] }, { tag: "div", cls: ["geetest_holder"] }] }])).toEqual({ vendor: "geetest", kind: "widget" });
     expect(probe([{ tag: "iframe", attrs: { src: "https://geetest.com.evil.test/load" } }])).toBe(false);
@@ -347,6 +349,8 @@ describe("challenge_probe detect-only signatures", () => {
     }
     expect(probe([{ tag: "div", cls: ["frc-captcha"], attrs: { "data-state": "completed" } }])).toBe(false);
     expect(probe([{ tag: "div", cls: ["frc-captcha"], children: [{ tag: "div", cls: ["frc-success"] }] }])).toBe(false);
+    expect(probe([{ tag: "div", cls: ["frc-captcha"], children: [{ tag: "div", cls: ["frc-success"], visible: false, w: 0, h: 0 }] }])).toEqual({ vendor: "friendlycaptcha", kind: "widget" });
+    expect(probe([{ tag: "div", cls: ["frc-captcha"], children: [{ tag: "div", cls: ["frc-success"], w: 0, h: 0 }] }])).toEqual({ vendor: "friendlycaptcha", kind: "widget" });
     expect(probe([{ tag: "form", children: [{ tag: "div", cls: ["frc-captcha"], attrs: { "data-state": "completed" } }, { tag: "div", cls: ["frc-captcha"] }] }])).toEqual({ vendor: "friendlycaptcha", kind: "widget" });
     expect(probe([{ tag: "iframe", attrs: { src: "https://global.frcapi.com/widget" } }])).toEqual({ vendor: "friendlycaptcha", kind: "widget" });
     expect(probe([{ tag: "div", cls: ["frc-captcha"], attrs: { "data-state": "completed" }, children: [{ tag: "iframe", attrs: { src: "https://global.frcapi.com/widget" } }] }])).toBe(false);

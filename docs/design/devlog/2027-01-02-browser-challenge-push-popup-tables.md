@@ -49,7 +49,7 @@ Addressed all 3 P1 findings from Round 3 review:
 Addressed all 3 P1 findings from Round 4 review:
 - **Carried-row header lines (`extract_page.js`)**: applied `hdrLine` unconditionally to both carried and non-carried rows (withholding carried rows with `Cookie:`/`Authorization:` headers via `false` and preserving original witnesses on non-carried rows via `null`).
 - **Post-sweep coverage enforcement (`ops_wait.rs`)**: tracked `matched_child` from `probe_admitted_oopifs` and checked post-probe `sweep_secrets` coverage for the matched child (or all admitted children on negative waits), failing closed if any required post-sweep is missing/incomplete.
-- **Zero token-value reads on GeeTest (`challenge_probe.js`)**: switched GeeTest v3/v4 completion detection to non-token DOM markers (`.geetest_success`, `.geetest_lock_success`, `.geetest_success_radar_tip`, `.geetest_success_box`) so ALL four new vendors (AWS WAF, GeeTest, FriendlyCaptcha, Akamai) perform strictly zero reads of response token `.value` getters (`gtReads === 0`, `frcReads === 0`).
+- **Zero token-value reads & visible completion markers (`challenge_probe.js`)**: switched GeeTest v3/v4 and FriendlyCaptcha completion detection to visible, non-zero-size, widget-local DOM markers (`hasVisibleMarker` / `visibleMark`), rejecting hidden or zero-size pre-rendered success elements while performing strictly zero reads of response token `.value` getters (`gtReads === 0`, `frcReads === 0`).
 
 ## Verification
 
