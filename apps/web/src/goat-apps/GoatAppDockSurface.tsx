@@ -8,6 +8,7 @@ import { OFFICIAL_APPS_CATALOG } from "./catalog.ts";
 import { GoatAppFrame } from "./GoatAppFrame.tsx";
 import { goatAppsStore, useGoatAppPermissionsOpen, useGoatAppsState } from "./GoatAppsStore.ts";
 import { openGoatAppsHub } from "./navigation.ts";
+import { installFromCatalog } from "./updateApp.ts";
 import "./goatApps.css";
 
 export function GoatAppDockSurface(props: {
@@ -36,10 +37,7 @@ export function GoatAppDockSurface(props: {
             type="button"
             className="goat-app-btn-primary"
             onClick={() => {
-              void goatAppsStore.install({
-                repoUrl: catalogFallback.repoUrl,
-                commitSha: catalogFallback.pinnedSha,
-              });
+              void installFromCatalog(catalogFallback);
             }}
           >
             {t("goatApps.actions.install")}

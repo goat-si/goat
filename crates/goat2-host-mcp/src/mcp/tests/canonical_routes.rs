@@ -254,6 +254,8 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "cloud.stop"
                 | "computer_use.request"
                 | "computer_use.update"
+                | "browser.export_state"
+                | "browser.import_state"
                 | "queue.list"
                 | "queue.read"
                 | "queue.hold"

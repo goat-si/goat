@@ -17,6 +17,11 @@ impl PenLinks {
         member_gen: u64,
     ) -> bool {
         !pool.stopped
+            && !self.session_proxies.is_host_blocked(device_id)
+            && self
+                .session_proxies
+                .proxy(&format!("device:{device_id}"))
+                .is_none_or(|p| p.state.is_active())
             && pool.active_members.get(pen_node_id).copied() == Some(member_gen)
             && self.bindings.node_of(device_id).as_deref() == Some(pen_node_id)
             && self.machine_enabled(device_id) == Some(true)
@@ -167,6 +172,17 @@ impl PenLinks {
                 drop(conn);
                 return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
             }
+            let pairing_gen = self.session_proxies.current_pairing_generation(device_id);
+            let proxy = self.register_active_session_proxy(
+                format!("device:{device_id}"),
+                device_id,
+                pairing_gen,
+            );
+            if !proxy.state.is_active() {
+                drop(pool);
+                drop(conn);
+                return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
+            }
             pool.legacy_no_mux.remove(pen_node_id);
             let closed_nodes: Vec<String> = pool
                 .conns
@@ -262,11 +278,15 @@ impl PenLinks {
                 tracker.mark_started();
             }
             // the round trip on an open stream keeps its own budget, whatever the dial took
+            let (stopped_away_epoch, stopped_away_since) =
+                self.stopped_away_cursor_with_epoch(device_id);
             let reply = tokio::time::timeout(
                 HOST_STATUS_RPC_TIMEOUT,
                 conn.request_with(
                     PeerMuxRequest {
                         if_status_hash: held_hash.clone(),
+                        stopped_away_epoch,
+                        stopped_away_since: Some(stopped_away_since),
                         ..PeerMuxRequest::new(String::new(), PeerMuxOp::HostStatus)
                     },
                     seq,
@@ -346,6 +366,9 @@ impl PenLinks {
                         RecordStatusOutcome::InvalidIncarnation
                     ) {
                         return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
+                    }
+                    if let Some(delta) = resp.stopped_away_delta.as_ref() {
+                        self.ingest_stopped_away_delta(device_id, delta);
                     }
                     self.observe_live_heads(pen_node_id, device_id, member_gen, &status);
                     return Ok(status);

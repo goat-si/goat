@@ -6,8 +6,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use goat2_contracts::goat_app::{
-    GoatAppManifest, GoatAppReleaseSource, GoatAppTool, goat_app_release_asset_ok,
-    goat_app_release_tag_ok,
+    GoatAppBridge, GoatAppManifest, GoatAppPermissions, GoatAppReleaseSource, GoatAppTool,
+    goat_app_release_asset_ok, goat_app_release_tag_ok,
 };
 use goat2_host_assets::app_bundle::unpack_release;
 use goat2_host_forge::host::GitHubReleaseAsset;
@@ -19,12 +19,9 @@ use serde_json::{Value, json};
 
 use super::manage::{Fetched, refuse_remix, shown};
 use super::requests::*;
-use super::source::{AppRelease, MAX_ARCHIVE_BYTES};
+use super::source::{AppRelease, MAX_ARCHIVE_BYTES, MAX_SUMS_BYTES, SUMS};
 use super::{Agreed, AppsHub, invalid, refusal, store_refusal};
 use crate::api::{ErrorCode, SurfaceError};
-
-const SUMS: &str = "SHA256SUMS";
-const MAX_SUMS_BYTES: usize = 64 * 1024;
 
 fn conflict(reason: &str, message: &str) -> Box<SurfaceError> {
     refusal(ErrorCode::Conflict, reason, message)
@@ -67,19 +64,45 @@ fn pick<'a>(
 }
 
 /// What GitHub measured when the file was uploaded. None: it is older than that, or has another kind of digest.
-fn digest_of(asset: &GitHubReleaseAsset) -> Result<Option<String>, Box<SurfaceError>> {
+pub(super) fn digest_of(asset: &GitHubReleaseAsset) -> Result<Option<String>, Box<SurfaceError>> {
     let digest = asset.digest.as_deref();
     let digest = digest.and_then(|digest| digest.strip_prefix("sha256:"));
     digest.map(validate_sha256_hex).transpose().map_err(invalid)
 }
 
+/// The SHA-256 that a release names for its file `name`: in its SHA256SUMS, in the digest GitHub shows, or in both.
+pub(super) fn named_checksum(
+    name: &str,
+    digest: Option<String>,
+    sums: Option<&[u8]>,
+) -> Result<String, Box<SurfaceError>> {
+    let Some(sums) = sums else {
+        return digest.ok_or_else(|| {
+            no_checksum("The release has no SHA256SUMS, and GitHub shows no SHA-256 of its file.")
+        });
+    };
+    let listed = str::from_utf8(sums)
+        .ok()
+        .and_then(|sums| expected_checksum_from_sums(Path::new(name), sums).ok());
+    let listed = listed.ok_or_else(|| {
+        no_checksum("The SHA256SUMS of the release does not name its file exactly once.")
+    })?;
+    if digest.is_some_and(|digest| digest != listed) {
+        let message =
+            "The SHA256SUMS of the release and GitHub name different SHA-256 for its file.";
+        return Err(conflict("asset_checksums_disagree", message));
+    }
+    Ok(listed)
+}
+
+/// The version in a tag or a manifest.
+pub(super) fn version(text: &str) -> Option<Version> {
+    Version::parse(text.strip_prefix('v').unwrap_or(text)).ok()
+}
+
 /// Whether `new` is older than `old`, or cannot be compared with it because one of them is no SemVer.
 fn is_downgrade(old: &GoatAppManifest, new: &GoatAppManifest) -> bool {
-    let version = |app: &GoatAppManifest| {
-        let version = app.version.strip_prefix('v').unwrap_or(&app.version);
-        Version::parse(version).ok()
-    };
-    match (version(old), version(new)) {
+    match (version(&old.version), version(&new.version)) {
         (Some(old), Some(new)) => new.cmp_precedence(&old).is_lt(),
         _ => true,
     }
@@ -89,7 +112,14 @@ fn tool<'a>(app: &'a GoatAppManifest, name: &str) -> Option<&'a GoatAppTool> {
     app.tools().iter().find(|tool| tool.name == name)
 }
 
-/// What an update to `new` changes in the installed app.
+fn origins(bridge: GoatAppBridge) -> Vec<String> {
+    let server = bridge.remote_mcp.and_then(|server| server.origin());
+    let mut origins = bridge.network.allowlist;
+    origins.extend(server.filter(|own| !origins.contains(own)));
+    origins
+}
+
+/// What an update to `new` changes in the installed app. Its `id` stands for all of that.
 fn update_diff(old: &AppRecord, new: &Fetched) -> Value {
     let manifest = &new.app.manifest;
     let digests = new.app.files.iter();
@@ -106,23 +136,39 @@ fn update_diff(old: &AppRecord, new: &Fetched) -> Value {
         let names = app.tools().iter().map(|tool| tool.name.clone());
         names.filter(|name| keep(name)).collect()
     };
-    let asks = |app: &GoatAppManifest| {
-        let asked = app.permissions;
+    let listed = |of: GoatAppPermissions| {
         [
-            ("storage", asked.storage),
-            ("composerChip", asked.composer_chip),
-            ("network", asked.network),
-            ("localAgent", asked.local_agent),
-            ("bots", asked.bots),
-            ("externalAcp", asked.external_acp),
+            ("storage", of.storage),
+            ("composerChip", of.composer_chip),
+            ("network", of.network),
+            ("localAgent", of.local_agent),
+            ("bots", of.bots),
+            ("externalAcp", of.external_acp),
         ]
     };
-    let added = asks(&old.manifest).into_iter().zip(asks(manifest));
-    let added = added.filter(|((_, before), (_, after))| *after && !before);
-    json!({
+    // What `one` has and `other` has not.
+    let only_in = |one: GoatAppPermissions, other: GoatAppPermissions| -> Vec<&'static str> {
+        let both = listed(one).into_iter().zip(listed(other));
+        let only = both.filter(|((_, one), (_, other))| *one && !other);
+        only.map(|((name, _), _)| name).collect()
+    };
+    let mut paused = only_in(old.permissions, old.grants_after(manifest));
+    // A person allows a program for one exact bundle.
+    let program = &manifest.runtime.sidecar;
+    let has_other_program = program.is_some()
+        && (old.bundle_id != new.bundle_id || old.manifest.runtime.sidecar != *program);
+    if has_other_program && old.sidecar_consented() {
+        paused.push("sidecar");
+    }
+    let known = origins(old.bridge());
+    let mut reached = origins(old.bridge_after(manifest));
+    reached.retain(|origin| !known.contains(origin));
+    let mut diff = json!({
         "fromVersion": old.manifest.version,
         "toVersion": manifest.version,
         "fromBundleId": old.bundle_id,
+        // Another commit can have the same files.
+        "fromSource": old.source.info(),
         "isDowngrade": is_downgrade(&old.manifest, manifest),
         "hasOwnChanges": !old.modified.is_empty(),
         "addedFiles": files.keys().filter(is_new).collect::<Vec<_>>(),
@@ -134,11 +180,47 @@ fn update_diff(old: &AppRecord, new: &Fetched) -> Value {
             before.is_some() && before != tool(manifest, name)
         }),
         "removedTools": names(&old.manifest, &|name| tool(manifest, name).is_none()),
-        "addedPermissions": added.map(|(_, (name, _))| name).collect::<Vec<_>>(),
-    })
+        "addedPermissions": only_in(manifest.permissions, old.manifest.permissions),
+        "addedNetworkOrigins": reached,
+        "sidecarChanged": has_other_program,
+        "revokesOwnerAgents": paused.iter().any(|name| matches!(*name, "localAgent" | "bots")),
+        "pausedGrants": paused,
+    });
+    diff["id"] = json!(sha256_hex(diff.to_string().as_bytes()));
+    diff
+}
+
+pub(super) fn other_diff() -> Box<SurfaceError> {
+    let message = "The app has changed since it was previewed. Preview it again.";
+    conflict("app_changed", message)
+}
+
+/// Refused when an update would change something else by now than somebody was shown.
+pub(super) fn refuse_other_diff(
+    old: &AppRecord,
+    new: &Fetched,
+    shown: Option<&str>,
+) -> Result<(), Box<SurfaceError>> {
+    if shown.is_none_or(|shown| update_diff(old, new)["id"] == shown) {
+        return Ok(());
+    }
+    Err(other_diff())
 }
 
 impl AppsHub {
+    /// What a person reads before they install the app, or update it when it comes from the same place.
+    pub(super) fn preview_of(&self, new: &Fetched) -> Result<Value, Box<SurfaceError>> {
+        let mut preview = new.preview();
+        match self.store.get(&new.app.manifest.id) {
+            Ok(old) if old.source.is_same_place(&new.source) => {
+                preview["updateDiff"] = update_diff(&old, new);
+            }
+            Ok(_) | Err(AppStoreError::NotFound) => {}
+            Err(error) => return Err(store_refusal(error)),
+        }
+        Ok(preview)
+    }
+
     async fn release(
         self: &Arc<Self>,
         owner: &str,
@@ -164,7 +246,6 @@ impl AppsHub {
         Ok(release)
     }
 
-    /// The SHA-256 that the release names for a file, in its SHA256SUMS, in the digest GitHub shows, or in both.
     async fn checksum(
         self: &Arc<Self>,
         release: &AppRelease,
@@ -172,27 +253,12 @@ impl AppsHub {
     ) -> Result<String, Box<SurfaceError>> {
         let digest = digest_of(asset)?;
         let mut assets = release.listed.assets.iter();
-        let Some(sums) = assets.find(|asset| asset.name == SUMS) else {
-            return digest.ok_or_else(|| {
-                no_checksum(
-                    "The release has no SHA256SUMS, and GitHub shows no SHA-256 of its file.",
-                )
-            });
-        };
         let source = &self.parts.source;
-        let sums = source.release_asset(release, sums, MAX_SUMS_BYTES).await?;
-        let listed = String::from_utf8(sums)
-            .ok()
-            .and_then(|sums| expected_checksum_from_sums(Path::new(&asset.name), &sums).ok());
-        let listed = listed.ok_or_else(|| {
-            no_checksum("The SHA256SUMS of the release does not name its file exactly once.")
-        })?;
-        if digest.is_some_and(|digest| digest != listed) {
-            let message =
-                "The SHA256SUMS of the release and GitHub name different SHA-256 for its file.";
-            return Err(conflict("asset_checksums_disagree", message));
-        }
-        Ok(listed)
+        let sums = match assets.find(|asset| asset.name == SUMS) {
+            Some(sums) => Some(source.release_asset(release, sums, MAX_SUMS_BYTES).await?),
+            None => None,
+        };
+        named_checksum(&asset.name, digest, sums.as_deref())
     }
 
     /// The app of a release. `agreed_sha256`: the file somebody was shown. Nothing is downloaded when it is another one.
@@ -261,18 +327,11 @@ impl AppsHub {
         let release = self.release(owner, repo, request.tag.as_deref()).await?;
         let new = self.fetch_release(release, asset_name, None).await?;
         let preview = self.blocking(move |hub| {
-            let mut preview = new.preview();
+            let mut preview = hub.preview_of(&new)?;
             for named in ["releaseTag", "assetName", "assetSha256", "commitSha"] {
                 if let Some(value) = preview["source"].get(named).cloned() {
                     preview[named] = value;
                 }
-            }
-            match hub.store.get(&new.app.manifest.id) {
-                Ok(old) if old.source.is_same_place(&new.source) => {
-                    preview["updateDiff"] = update_diff(&old, &new);
-                }
-                Ok(_) | Err(AppStoreError::NotFound) => {}
-                Err(error) => return Err(store_refusal(error)),
             }
             Ok(preview)
         });
@@ -320,6 +379,7 @@ impl AppsHub {
         let UpdateRelease {
             app_id,
             allow_downgrade,
+            update_diff_id,
             ..
         } = request;
         let installed = self.record(&app_id).await?;
@@ -342,6 +402,7 @@ impl AppsHub {
                 ));
             }
             refuse_remix(&old)?;
+            refuse_other_diff(&old, &new, update_diff_id.as_deref())?;
             if !allow_downgrade && is_downgrade(&old.manifest, &new.app.manifest) {
                 let message = format!(
                     "The version {:?} is not known to be as new as the installed {:?}. allowDowngrade: true installs it anyway.",
@@ -362,4 +423,4 @@ impl AppsHub {
 
 #[cfg(test)]
 #[path = "release_tests.rs"]
-mod tests;
+pub(super) mod tests;

@@ -18,9 +18,11 @@ use tokio::sync::Semaphore;
 use crate::byos::antigravity_cli::{self, ANTIGRAVITY_CLI_PROVIDER};
 use crate::byos::codex_cli::{self, CODEX_CLI_PROVIDER};
 use crate::byos::grok_cli::{self, GROK_CLI_PROVIDER};
-use crate::byos::grok_cli_video;
 use crate::byos::grok_launch::GrokCliLaunch;
-use crate::byos::probe::{ByosRuntime, LiveProbeCache, merge_capabilities_with_circuits};
+use crate::byos::probe::{ByosRuntime, LiveProbeCache, merge_capabilities_with_video_backends};
+use crate::byos::video_backend::{
+    ByosVideoExecutionInputs, ByosVideoRegistry, execute_byos_video_backend,
+};
 use crate::capabilities::{
     SECRET_GEMINI_API_KEY, SECRET_OPENAI_API_KEY, SECRET_VERTEX_ACCESS_TOKEN,
     SECRET_VERTEX_LOCATION, SECRET_VERTEX_PROJECT, SECRET_XAI_API_KEY, build_capabilities,
@@ -36,7 +38,7 @@ use crate::providers::{ProviderEndpoints, google, openai, xai};
 use crate::save_path::SavePathPolicy;
 use crate::validate::{
     ValidatedImageRequest, validate_edit_image_live_with_circuit,
-    validate_generate_image_live_with_circuit, validate_generate_video_live_with_circuit,
+    validate_generate_image_live_with_circuit, validate_generate_video_with_backends,
 };
 
 #[path = "service_persist.rs"]
@@ -96,6 +98,7 @@ pub struct MediaGenService {
     endpoints: ProviderEndpoints,
     allow_env_fallback: bool,
     byos_runtime: ByosRuntime,
+    byos_video_registry: Arc<ByosVideoRegistry>,
     image_slots: Arc<Semaphore>,
     video_slots: Arc<Semaphore>,
     idempotency: Arc<IdempotencyCache>,
@@ -112,6 +115,7 @@ impl MediaGenService {
             endpoints: ProviderEndpoints::default(),
             allow_env_fallback: true,
             byos_runtime: ByosRuntime::default(),
+            byos_video_registry: Arc::new(ByosVideoRegistry::default()),
             image_slots: rt.image_slots,
             video_slots: rt.video_slots,
             idempotency: rt.idempotency,
@@ -151,6 +155,7 @@ impl MediaGenService {
             endpoints,
             allow_env_fallback,
             byos_runtime,
+            byos_video_registry: Arc::new(ByosVideoRegistry::default()),
             image_slots: rt.image_slots,
             video_slots: rt.video_slots,
             idempotency: rt.idempotency,
@@ -162,6 +167,12 @@ impl MediaGenService {
     /// Override the BYOK circuit breaker instance (used by deterministic tests and custom cooldowns).
     pub fn with_circuit_breaker(mut self, breaker: ByokCircuitBreaker) -> Self {
         self.circuit_breaker = breaker;
+        self
+    }
+
+    /// Override the registered BYOS video-capable CLI backends.
+    pub fn with_byos_video_registry(mut self, registry: Arc<ByosVideoRegistry>) -> Self {
+        self.byos_video_registry = registry;
         self
     }
 
@@ -184,8 +195,16 @@ impl MediaGenService {
             .live_probe_cache
             .get_or_probe(&self.byos_runtime, &self.data_dir)
             .await;
+        let extra_video_auth = self
+            .live_probe_cache
+            .get_or_probe_extra_video(
+                &self.byos_runtime,
+                &self.data_dir,
+                &self.byos_video_registry,
+            )
+            .await;
         let prefs = load_prefs(&self.data_dir);
-        merge_capabilities_with_circuits(
+        merge_capabilities_with_video_backends(
             |name| self.has_allowlisted_secret(name),
             |name| self.has_vault_secret(name),
             &live,
@@ -195,6 +214,8 @@ impl MediaGenService {
                     status.state != MediaProviderCircuitState::Closed || status.failure_count > 0
                 })
             },
+            &self.byos_video_registry,
+            &extra_video_auth,
         )
     }
 
@@ -369,14 +390,29 @@ impl MediaGenService {
             .live_probe_cache
             .get_or_probe(&self.byos_runtime, &self.data_dir)
             .await;
+        let extra_video_auth = self
+            .live_probe_cache
+            .get_or_probe_extra_video(
+                &self.byos_runtime,
+                &self.data_dir,
+                &self.byos_video_registry,
+            )
+            .await;
         let prefs = load_prefs(&self.data_dir);
-        let validated = validate_generate_video_live_with_circuit(
+        let byos_specs = self.byos_video_registry.specs();
+        let validated = validate_generate_video_with_backends(
             args,
             &policy,
             |name| self.has_allowlisted_secret(name),
-            &live,
+            |provider| {
+                extra_video_auth
+                    .get(&provider.to_ascii_lowercase())
+                    .cloned()
+                    .unwrap_or_else(|| live.auth_state(provider))
+            },
             &prefs,
             |prov| self.circuit_breaker.is_open(prov),
+            &byos_specs,
         )?;
 
         let cache_key = args
@@ -562,18 +598,23 @@ impl MediaGenService {
                         }
                     }
                 }
-                GROK_CLI_PROVIDER => {
-                    match grok_cli_video::run_video(
+                provider
+                    if let Some(backend) = self.byos_video_registry.find_by_provider(provider) =>
+                {
+                    let inputs = ByosVideoExecutionInputs {
+                        first_frame: first_frame.as_ref(),
+                        last_frame: last_frame.as_ref(),
+                        keyframes: &keyframes,
+                        references: &references,
+                        source_video: source_video.as_ref(),
+                    };
+                    match execute_byos_video_backend(
+                        backend.as_ref(),
                         &validated,
-                        first_frame.as_ref(),
-                        last_frame.as_ref(),
-                        &keyframes,
-                        &references,
+                        inputs,
                         self.byos_runtime.cli_runner.as_ref(),
-                        &GrokCliLaunch::resolve(
-                            &self.data_dir,
-                            self.byos_runtime.grok_home.as_deref(),
-                        ),
+                        &self.data_dir,
+                        &self.byos_runtime,
                         self.endpoints.download_policy,
                     )
                     .await

@@ -23,6 +23,70 @@ use super::{
     supported_transports_for_driver_kind, validate_mcp_server_url,
 };
 
+const MAX_PROJECT_MCP_JSON_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Reads project-level `{ "disabled": true }` tombstones from `.mcp.json` in `dir` and its git
+/// root (strictly narrowing: only disables inherited servers, never injects untrusted commands or
+/// URLs from repository files, and skips non-regular files such as FIFOs).
+pub fn load_project_mcp_disabled_tombstones(
+    dir: &std::path::Path,
+) -> BTreeMap<String, goat2_contracts::ProjectMcpServerEntry> {
+    use std::io::Read as _;
+    let mut out = BTreeMap::new();
+    if dir.as_os_str().is_empty() {
+        return out;
+    }
+    let mut roots = vec![dir.to_path_buf()];
+    if let Some(git_root) = dir.ancestors().find(|d| d.join(".git").exists())
+        && git_root != dir
+    {
+        roots.push(git_root.to_path_buf());
+    }
+    for root in roots {
+        let path = root.join(".mcp.json");
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() > MAX_PROJECT_MCP_JSON_BYTES {
+            continue;
+        }
+        let Ok(file) = std::fs::File::open(&path) else {
+            continue;
+        };
+        let mut buf = Vec::new();
+        if file
+            .take(MAX_PROJECT_MCP_JSON_BYTES + 1)
+            .read_to_end(&mut buf)
+            .is_err()
+            || buf.len() as u64 > MAX_PROJECT_MCP_JSON_BYTES
+        {
+            continue;
+        }
+        let Ok(val) = serde_json::from_slice::<serde_json::Value>(&buf) else {
+            continue;
+        };
+        let Some(map) = val
+            .get("mcpServers")
+            .and_then(serde_json::Value::as_object)
+            .or_else(|| val.as_object())
+        else {
+            continue;
+        };
+        for (name, entry) in map {
+            let is_disabled = entry
+                .as_object()
+                .is_some_and(|obj| obj.get("disabled") == Some(&serde_json::Value::Bool(true)));
+            if is_disabled {
+                out.insert(
+                    name.clone(),
+                    goat2_contracts::ProjectMcpServerEntry::Disabled,
+                );
+            }
+        }
+    }
+    out
+}
+
 /// Caller and clock context used when resolving `StoredMcpSecret::SecretRef` entries.
 #[derive(Debug, Clone)]
 pub struct ResolveCallerContext<'a> {
@@ -129,6 +193,34 @@ impl McpServerStore {
             approval_values,
             gateway,
             &caller_ctx,
+        )
+        .await
+    }
+
+    /// Resolves external MCP servers after applying project-level overrides (including bare
+    /// `{ "disabled": true }` tombstones that suppress inherited servers).
+    #[allow(clippy::too_many_arguments)] // -- mirrors resolve_for_driver_kind_with_gateway_and_caller plus project overrides
+    pub async fn resolve_for_driver_kind_with_project_overrides(
+        &self,
+        driver_kind: &str,
+        settings: &HostSettings,
+        project_overrides: &BTreeMap<String, goat2_contracts::ProjectMcpServerEntry>,
+        secret_reader: Option<&dyn ReferenceReader>,
+        approval_values: &Arc<ApprovalValues>,
+        gateway: &BTreeSet<String>,
+        caller_ctx: &ResolveCallerContext<'_>,
+    ) -> ResolvedExternalMcpBundle {
+        let mut effective = settings.clone();
+        effective.mcp_servers =
+            goat2_contracts::merge_project_mcp_servers(&settings.mcp_servers, project_overrides);
+        self.resolve_for_driver_kind_inner(
+            driver_kind,
+            &effective,
+            secret_reader,
+            approval_values,
+            MCP_SECRET_REFERENCE_TIMEOUT,
+            gateway,
+            caller_ctx,
         )
         .await
     }
@@ -338,13 +430,26 @@ impl McpServerStore {
                         )
                         .await
                     {
-                        Ok((resolved_headers, candidates)) => (
-                            ExternalMcpTransport::Http {
-                                url: url.clone(),
-                                headers: resolved_headers,
-                            },
-                            candidates,
-                        ),
+                        Ok((resolved_headers, candidates)) => {
+                            if resolved_headers
+                                .values()
+                                .any(|v| goat2_contracts::contains_unresolved_secret_placeholder(v))
+                            {
+                                skipped.push(SkippedExternalMcpServer {
+                                    name: name.clone(),
+                                    reason: SkipReason::InvalidConfig,
+                                    detail: SkipReason::InvalidConfig.message().to_owned(),
+                                });
+                                continue;
+                            }
+                            (
+                                ExternalMcpTransport::Http {
+                                    url: url.clone(),
+                                    headers: resolved_headers,
+                                },
+                                candidates,
+                            )
+                        }
                         Err(reason) => {
                             skipped.push(SkippedExternalMcpServer {
                                 name: name.clone(),
@@ -501,4 +606,50 @@ impl McpServerStore {
         }
         Ok((resolved, approval_candidates))
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn project_disabled_tombstone_suppresses_inherited_and_placeholders_skip() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = crate::settings::SettingsStore::open(dir.path());
+    let store = McpServerStore::open(dir.path()).unwrap();
+    let mk = |u: &str| McpServerConfig::Http {
+        enabled: true,
+        url: u.into(),
+        headers: BTreeMap::new(),
+    };
+    settings
+        .update(|s| {
+            s.mcp_servers
+                .insert("inherited".into(), mk("http://127.0.0.1:9999/mcp"));
+            s.mcp_servers
+                .insert("bad-url".into(), mk("http://127.0.0.1:9999/${TOKEN}/mcp"));
+        })
+        .unwrap();
+    let ov = BTreeMap::from([(
+        "inherited".into(),
+        goat2_contracts::ProjectMcpServerEntry::Disabled,
+    )]);
+    let b = store
+        .resolve_for_driver_kind_with_project_overrides(
+            "codex",
+            &settings.get(),
+            &ov,
+            None,
+            &Arc::new(ApprovalValues::default()),
+            &Default::default(),
+            &ResolveCallerContext::default(),
+        )
+        .await;
+    assert!(
+        b.servers
+            .iter()
+            .all(|s| s.name != "inherited" && s.name != "bad-url")
+    );
+    assert!(
+        b.skipped
+            .iter()
+            .any(|s| s.name == "bad-url" && s.reason == SkipReason::InvalidConfig)
+    );
 }

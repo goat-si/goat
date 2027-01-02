@@ -158,6 +158,13 @@ async fn trouble_during_a_refresh_never_ends_the_sign_in() {
         *e.fake.refresh_override.lock().unwrap() = Some((status, body.to_owned()));
         assert!(e.broker.refresh("fake", &current).await.is_err());
         assert_eq!(state_of(&e), McpOAuthState::Connected, "{status} {body}");
+        if status == 429 {
+            assert!(
+                e.broker.issuer_backoff_remaining(&base(&e.fake)).is_some(),
+                "429 must arm shared per-issuer backoff"
+            );
+            e.broker.clear_all_issuer_backoffs();
+        }
         *e.fake.refresh_override.lock().unwrap() = None;
         assert!(
             e.broker.refresh("fake", &current).await.is_ok(),

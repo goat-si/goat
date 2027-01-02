@@ -23,6 +23,7 @@ use goat2_contracts::screen_relay::{
     ScreenTabUnknownReason,
 };
 use goat2_contracts::{BrowserEngine, EngineDiagnosis, EngineDiagnosisState, ThreadId};
+use goat2_host_secrets::state_seal::{SealedBrowserStateEnvelope, StateSealKey};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tokio::task::JoinHandle;
@@ -41,6 +42,7 @@ use crate::direct_cdp::lifecycle::{
 use crate::direct_cdp::port::{DirectCdpConfig, DirectCdpTabPort};
 use crate::direct_cdp::presence_lease::PRESENCE_LEASE_CONFLICT_CODE;
 use crate::direct_cdp::script_effect::looking;
+use crate::direct_cdp::state_handoff::StateHandoffConsentRegistry;
 use crate::direct_cdp::transport::{
     CdpTarget, CdpTransport, NativeMessagingCdpTransport, TransportDetachReason, TransportEvent,
 };
@@ -50,8 +52,8 @@ use crate::screen::relay::TabSend;
 
 #[path = "chrome_family.rs"]
 pub(super) mod family;
-use family::format_tab_id_for_profile;
 pub(crate) use family::{external_tab_id_engine, parse_external_tab_id};
+use family::{format_tab_id_for_profile, is_effecting_request};
 #[path = "chrome_handoff.rs"]
 mod handoff;
 #[path = "chrome_live.rs"]
@@ -582,6 +584,45 @@ impl ExternalTabEngine for ChromeExtensionEngine {
         self.broker.clone()
     }
 
+    fn state_consents(&self) -> Option<&StateHandoffConsentRegistry> {
+        ChromeExtensionEngine::state_consents(self)
+    }
+
+    fn state_seal_key(&self) -> Option<Arc<StateSealKey>> {
+        self.state_seal_key_arc()
+    }
+
+    async fn export_browser_state(
+        &self,
+        thread_key: &ScreenRelayThreadKey,
+        tab_ref: ScreenTabRef,
+        consent_id: &str,
+        deadline: Instant,
+    ) -> TabSend {
+        Self::export_browser_state(self, thread_key, tab_ref, consent_id, deadline).await
+    }
+
+    async fn import_browser_state(
+        &self,
+        thread_key: &ScreenRelayThreadKey,
+        tab_ref: ScreenTabRef,
+        consent_id: &str,
+        sealed: SealedBrowserStateEnvelope,
+        navigate_url: Option<&str>,
+        deadline: Instant,
+    ) -> TabSend {
+        Self::import_browser_state(
+            self,
+            thread_key,
+            tab_ref,
+            consent_id,
+            sealed,
+            navigate_url,
+            deadline,
+        )
+        .await
+    }
+
     async fn diagnose(&self) -> EngineDiagnosis {
         self.diagnose_for_profile(None).await
     }
@@ -929,32 +970,6 @@ fn map_lifecycle_error(err: LifecycleError, effecting: bool) -> TabSend {
         LifecycleError::NotConnected => refused_reason(ScreenTabRefusalReason::Disconnected),
         other => refused_reason(map_wire_code(other.wire_code())),
     }
-}
-
-fn is_effecting_request(request: &ScreenTabRequest) -> bool {
-    !matches!(
-        request,
-        ScreenTabRequest::Observe { .. }
-            | ScreenTabRequest::Screenshot { .. }
-            | ScreenTabRequest::Logs { .. }
-            | ScreenTabRequest::ListTabs {}
-            | ScreenTabRequest::ListEngineTabs { .. }
-            | ScreenTabRequest::SelectTab { .. }
-            | ScreenTabRequest::Status { .. }
-            | ScreenTabRequest::ReadPage { .. }
-            | ScreenTabRequest::Fetch { .. }
-            | ScreenTabRequest::VerifyState { .. }
-            | ScreenTabRequest::WaitFor { .. }
-            | ScreenTabRequest::WaitForFunction { .. }
-            | ScreenTabRequest::DomSettle { .. }
-            | ScreenTabRequest::WaitForDownload { .. }
-            | ScreenTabRequest::Network { .. }
-            | ScreenTabRequest::WsFrames { .. }
-            | ScreenTabRequest::Analyze { .. }
-            | ScreenTabRequest::Pdf { .. }
-            | ScreenTabRequest::ExportHar { .. }
-            | ScreenTabRequest::Receipt { .. }
-    )
 }
 
 #[cfg(test)]

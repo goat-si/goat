@@ -17,6 +17,7 @@ pub mod policy;
 pub mod provenance;
 pub mod registry;
 pub mod scope;
+pub mod token_flight;
 pub mod tool_policy;
 
 #[cfg(test)]
@@ -259,6 +260,10 @@ pub struct ConnectorService {
     packages: declarative::store::PackageStore,
     pub declarative: DeclarativeRuntime,
     install_lock: std::sync::Mutex<()>,
+    /// Per-connector token fetch single-flight coalescer & auth-session epoch tracker.
+    pub token_flights: token_flight::TokenFlightCoalescer<String, String>,
+    /// Shared per-issuer HTTP 429 backoff table across connector token refreshes.
+    pub issuer_backoff: token_flight::IssuerBackoffTable,
     /// The host's tool-less auto-review classifier; unset means every auto review escalates.
     auto_review_classifier: std::sync::OnceLock<Arc<dyn auto_review::AutoReviewClassifier>>,
 }
@@ -310,6 +315,8 @@ impl ConnectorService {
             tool_tiers,
             bot_read_only_allows,
             transfer_consents,
+            token_flights: token_flight::TokenFlightCoalescer::new(),
+            issuer_backoff: token_flight::IssuerBackoffTable::default(),
             auto_review_classifier: std::sync::OnceLock::new(),
         }))
     }
@@ -504,6 +511,11 @@ impl ConnectorService {
             return Ok(());
         }
         let acct_id = account_id.unwrap_or("default").to_owned();
+        self.token_flights
+            .bump_account_epoch(&token_flight::TokenFlightKey::new(
+                connector_id,
+                Some(&acct_id),
+            ));
         self.registry
             .update_accounts(connector_id, |accounts| {
                 if let Some(existing) = accounts.iter_mut().find(|a| a.id == acct_id) {
@@ -594,6 +606,18 @@ impl ConnectorService {
         account_id: Option<&str>,
     ) -> Result<(), RegistryError> {
         if let Some(mut rec) = self.registry.get(connector_id) {
+            match account_id {
+                Some(acct) => {
+                    self.token_flights
+                        .bump_account_epoch(&token_flight::TokenFlightKey::new(
+                            connector_id,
+                            Some(acct),
+                        ));
+                }
+                None => {
+                    self.token_flights.bump_target_epoch(connector_id);
+                }
+            }
             for acct in &mut rec.accounts {
                 if account_id.is_none() || account_id == Some(acct.id.as_str()) {
                     acct.needs_sign_in = true;

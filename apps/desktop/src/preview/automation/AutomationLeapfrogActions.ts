@@ -1,6 +1,13 @@
 // Use the tab's debugger session for these operations. Page reads follow evaluate's secret fence.
 import { checkBlockedEvaluateExpression } from "@goat2/secret-redaction";
 import { isBrowserPartition, resolvePartitionScope } from "../BrowserSession.ts";
+import { matchesDownloadFilename } from "../DownloadVerify.ts";
+import type {
+  BrowserStateConsentScope,
+  BrowserStateImportReceipt,
+  BrowserStatePayload,
+} from "../StateHandoff.ts";
+import { buildVerifiedDownloadInfo, createStateHandoffLeapfrogActions } from "./AutomationStateHandoff.ts";
 import { GOAT2_BROWSER_PARTITION, type DesktopPreviewTabState } from "../previewContracts.ts";
 import { maskAndAdmitJsonValue } from "./AutomationEvaluateResult.ts";
 import { buildHar, type HarLog } from "./AutomationHar.ts";
@@ -29,7 +36,7 @@ const PAPER: Readonly<Record<string, readonly [number, number]>> = {
 export interface AgentTabProfile { readonly profileId?: string; readonly incognito?: boolean }
 export interface PdfOptions { readonly landscape?: boolean; readonly printBackground?: boolean; readonly scale?: number; readonly paper?: string; readonly pageRanges?: string }
 export interface DownloadQuery { readonly filename?: string; readonly urlIncludes?: string; readonly timeoutMs: number }
-export interface DownloadInfo { readonly filename: string; readonly path: string; readonly bytes: number; readonly mimeType: string; readonly state: string; readonly url: string; /** Why the browser refused it before it started. */ readonly reason?: string }
+export interface DownloadInfo { readonly filename: string; readonly suggestedFilename: string; readonly path: string; readonly bytes: number; readonly mimeType: string; readonly sha256?: string; readonly state: string; readonly url: string; /** Why the browser refused it before it started. */ readonly reason?: string; readonly blockedReason?: string }
 export interface WaitResult { readonly status: "met" | "timeout"; readonly met: boolean }
 
 /** The Browser 4.1 methods of AutomationPort; all optional so an older build answers unsupported_op. */
@@ -40,6 +47,14 @@ export interface AutomationLeapfrogPort {
   exportHar?(ref: AgentTabRef, query: { readonly url?: string; readonly limit?: number }): Promise<{ readonly value: { readonly har: HarLog; readonly matched: number; readonly dropped: number } } | AutomationRefusal>;
   routeTab?(requestId: string, ref: AgentTabRef, spec: RouteSpec, options?: { readonly deadlineAt?: number }): Promise<{ readonly receipt: AutomationReceipt; readonly routes?: number }>;
   unrouteTab?(requestId: string, ref: AgentTabRef, pattern: string | undefined, options?: { readonly deadlineAt?: number }): Promise<{ readonly receipt: AutomationReceipt; readonly routes?: number; readonly clearPending?: true }>;
+  exportBrowserState?(ref: AgentTabRef, consent: BrowserStateConsentScope): Promise<{ readonly value: BrowserStatePayload } | AutomationRefusal>;
+  importBrowserState?(
+    requestId: string,
+    ref: AgentTabRef,
+    consent: BrowserStateConsentScope,
+    payload: BrowserStatePayload,
+    options?: { readonly navigateUrl?: string; readonly deadlineAt?: number },
+  ): Promise<{ readonly receipt: AutomationReceipt; readonly value?: BrowserStateImportReceipt }>;
 }
 
 interface LeapfrogTabRecord extends InspectTabRecord { readonly surfaceGeneration: number; readonly threadKey: string; readonly closed: boolean; lastEffectAt?: number; lastEffectStartedAt?: number; readonly claim?: { readonly privateContents: ReadonlySet<number> } }
@@ -49,6 +64,7 @@ export interface LeapfrogContext extends Omit<InspectContext, "live" | "requestE
   readonly agentTabs: ReadonlyMap<string, LeapfrogTabRecord>;
   readonly routes: AgentRouteKeeper;
   readonly now: () => number;
+  readonly navigateGuard?: import("./AutomationStateHandoff.ts").LeapfrogNavigateGuard;
 }
 
 export const rendererProfileId = (profile: AgentTabProfile): string => (profile.incognito === true ? "incognito" : profile.profileId ?? "");
@@ -281,7 +297,7 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
         const since = (checked.tab.lastEffectStartedAt ?? checked.tab.lastEffectAt ?? 0) - DOWNLOAD_START_GRACE_MS;
         const candidates = downloadsFor(ref.tabId)
           .filter((d) => d.startedAt >= since && !consumed.has(d.id) && !(d.webContentsId !== null && checked.tab.claim?.privateContents.has(d.webContentsId)))
-          .filter((d) => query.filename === undefined || d.filename.toLowerCase().includes(query.filename.toLowerCase()))
+          .filter((d) => query.filename === undefined || matchesDownloadFilename(d.filename, query.filename))
           .filter((d) => query.urlIncludes === undefined || agentDownloadUrl(d.url).includes(query.urlIncludes))
           .sort((a, b) => a.startedAt - b.startedAt);
         // A refused download answers only when no other one is still on its way.
@@ -289,16 +305,7 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
         const done = candidates.find((d) => d.state !== "progressing" && !(running && d.refusedReason !== undefined));
         if (done) {
           consumed.add(done.id);
-          const bytes = done.receivedBytes > 0 ? done.receivedBytes : done.state === "completed" && done.totalBytes > 0 ? done.totalBytes : 0;
-          const download: DownloadInfo = {
-            filename: done.filename,
-            path: done.savePath.length <= MAX_PATH_CHARS ? done.savePath : "",
-            bytes,
-            mimeType: done.mimeType.slice(0, 128),
-            state: done.state,
-            url: agentDownloadUrl(done.url),
-            ...(done.refusedReason !== undefined ? { reason: done.refusedReason } : {}),
-          };
+          const download = await buildVerifiedDownloadInfo(done, agentDownloadUrl(done.url));
           return maskInspectReply(ctx.sessions, ctx.threadKey, { status: "met" as const, met: true, download });
         }
         if (performance.now() >= deadline) return { value: { status: "timeout" as const, met: false } };
@@ -424,5 +431,6 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
       );
       return receipt.kind === "dispatched" ? { receipt, routes: ctx.routes.count(ref.tabId), ...(cleared ? {} : { clearPending: true as const }) } : { receipt };
     },
+    ...createStateHandoffLeapfrogActions(ctx),
   };
 }

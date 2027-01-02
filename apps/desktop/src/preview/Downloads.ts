@@ -3,6 +3,7 @@ import { rawFsSync } from "../updates/rawFs.ts";
 const { existsSync, lstatSync, mkdirSync, realpathSync, rmSync } = rawFsSync;
 import { tmpdir } from "node:os";
 import { extname, isAbsolute, join, relative, sep } from "node:path";
+import { buildFinalizedDownloadRecord } from "./DownloadVerify.ts";
 import type { DesktopPreviewDownloadRecord, DesktopPreviewDownloadState } from "./previewContracts.ts";
 import { stripPreviewUrlUserinfo } from "./previewUrl.ts";
 
@@ -496,6 +497,7 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
   const finalizeDownload = (
     id: string,
     terminalState: "completed" | "cancelled" | "interrupted",
+    refusedReason?: DesktopPreviewDownloadRecord["refusedReason"],
   ): DesktopPreviewDownloadRecord | undefined => {
     const active = activeDownloads.get(id);
     if (active !== undefined) {
@@ -505,14 +507,7 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
     }
     const current = records.get(id);
     if (current === undefined) return undefined;
-    const updated: DesktopPreviewDownloadRecord = {
-      ...current,
-      receivedBytes: active ? active.item.getReceivedBytes() : current.receivedBytes,
-      totalBytes: active ? active.item.getTotalBytes() : current.totalBytes,
-      savePath: (active ? active.item.getSavePath() : "") || current.savePath,
-      state: terminalState,
-      completedAt: now(),
-    };
+    const updated = buildFinalizedDownloadRecord(current, terminalState, active?.item, now(), refusedReason);
     records.set(id, updated);
     pruneCompletedHistory();
     emit(updated);
@@ -642,7 +637,7 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
         const totalBytes = item.getTotalBytes();
         if (isAutoSave && (receivedBytes > maxAutoSaveBytes || totalBytes > maxAutoSaveBytes)) {
           deps.log?.(`download cancelled mid-stream: exceeded auto-save cap (${maxAutoSaveBytes}) for ${filename}`);
-          cancelDownload(id);
+          cancelDownload(id, "too_large");
           return;
         }
         const nextState = state === "interrupted" ? "interrupted" : "progressing";
@@ -673,7 +668,7 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
           deps.log?.(`download cancelled on completion: exceeded auto-save cap (${maxAutoSaveBytes}) for ${filename}`);
           const writtenPath = item.getSavePath() || savePath;
           if (writtenPath.length > 0) removeFile?.(writtenPath);
-          finalizeDownload(id, "cancelled");
+          finalizeDownload(id, "cancelled", "too_large");
           return;
         }
         finalizeDownload(id, state);
@@ -696,17 +691,13 @@ export function createBrowserDownloadManager(deps: BrowserDownloadManagerDeps = 
     });
   };
 
-  const cancelDownload = (id: string): boolean => {
+  const cancelDownload = (id: string, refusedReason?: DesktopPreviewDownloadRecord["refusedReason"]): boolean => {
     const active = activeDownloads.get(id);
     const current = records.get(id);
-    if (active === undefined || current === undefined || current.state !== "progressing") {
-      return false;
-    }
+    if (active === undefined || current === undefined || current.state !== "progressing") return false;
+    records.set(id, refusedReason !== undefined ? { ...current, refusedReason, savePath: "" } : current);
     active.item.cancel();
-    // If `item.cancel()` did not synchronously trigger `"done"`, finalize immediately and detach listeners.
-    if (activeDownloads.has(id)) {
-      finalizeDownload(id, "cancelled");
-    }
+    if (activeDownloads.has(id)) finalizeDownload(id, "cancelled", refusedReason);
     return true;
   };
 

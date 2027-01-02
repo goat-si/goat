@@ -1,10 +1,11 @@
 //! Shared single-flight cache for live CLI readiness.
 
-use std::path::Path;
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use futures_util::future::join_all;
 use goat2_contracts::{
     MediaCapabilitiesResponse, MediaCliAuthState, MediaProviderCircuitStatus, MediaProviderStatus,
     MediaRouteKind,
@@ -12,9 +13,8 @@ use goat2_contracts::{
 use tokio::sync::Mutex;
 
 use crate::byos::grok_launch::{self, GrokCliLaunch};
-use crate::byos::{
-    ByosCliRunner, SystemByosCliRunner, antigravity_cli, codex_cli, grok_cli, grok_cli_video,
-};
+use crate::byos::video_backend::{ByosVideoRegistry, is_builtin_cli_provider};
+use crate::byos::{ByosCliRunner, SystemByosCliRunner, antigravity_cli, codex_cli, grok_cli};
 use crate::capabilities::{
     SECRET_GEMINI_API_KEY, SECRET_OPENAI_API_KEY, SECRET_XAI_API_KEY, build_capabilities,
 };
@@ -88,6 +88,19 @@ impl LiveRoutesSnapshot {
     pub fn grok_cli_logged_in(&self) -> bool {
         self.grok_cli == MediaCliAuthState::SignedIn
     }
+
+    /// Auth state for a built-in subscription CLI provider (`codex_cli`, `antigravity_cli`, `grok_cli`).
+    pub fn auth_state(&self, provider: &str) -> MediaCliAuthState {
+        if provider.eq_ignore_ascii_case(codex_cli::CODEX_CLI_PROVIDER) {
+            self.codex_cli.clone()
+        } else if provider.eq_ignore_ascii_case(antigravity_cli::ANTIGRAVITY_CLI_PROVIDER) {
+            self.antigravity_cli.clone()
+        } else if provider.eq_ignore_ascii_case(grok_cli::GROK_CLI_PROVIDER) {
+            self.grok_cli.clone()
+        } else {
+            MediaCliAuthState::NotInstalled
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -96,10 +109,18 @@ struct CacheEntry {
     snapshot: LiveRoutesSnapshot,
 }
 
+#[derive(Debug, Clone)]
+struct ExtraVideoCacheEntry {
+    captured_at: Instant,
+    providers: Vec<String>,
+    states: BTreeMap<String, MediaCliAuthState>,
+}
+
 /// Hold the mutex across the bounded probe so all callers for a data directory share one run.
 #[derive(Debug, Default)]
 pub struct LiveProbeCache {
     inner: Mutex<Option<CacheEntry>>,
+    extra_video: Mutex<Option<ExtraVideoCacheEntry>>,
 }
 
 impl LiveProbeCache {
@@ -122,10 +143,48 @@ impl LiveProbeCache {
         snapshot
     }
 
+    /// Cached auth snapshot for registered extra BYOS video backends beyond the built-in CLIs.
+    pub async fn get_or_probe_extra_video(
+        &self,
+        runtime: &ByosRuntime,
+        data_dir: &Path,
+        registry: &ByosVideoRegistry,
+    ) -> BTreeMap<String, MediaCliAuthState> {
+        if !runtime.enable_live_probes {
+            return BTreeMap::new();
+        }
+        let providers: Vec<String> = registry
+            .backends()
+            .iter()
+            .filter(|b| !is_builtin_cli_provider(b.spec().provider))
+            .map(|b| b.spec().provider.to_ascii_lowercase())
+            .collect();
+        if providers.is_empty() {
+            return BTreeMap::new();
+        }
+        let mut guard = self.extra_video.lock().await;
+        if let Some(entry) = guard.as_ref()
+            && entry.captured_at.elapsed() < LIVE_PROBE_TTL
+            && entry.providers == providers
+        {
+            return entry.states.clone();
+        }
+        let states = probe_extra_video_backends(runtime, data_dir, registry).await;
+        *guard = Some(ExtraVideoCacheEntry {
+            captured_at: Instant::now(),
+            providers,
+            states: states.clone(),
+        });
+        states
+    }
+
     /// Immediately invalidate the cached live route snapshot (e.g. after auth/availability error).
     pub async fn invalidate(&self) {
         let mut guard = self.inner.lock().await;
         *guard = None;
+        drop(guard);
+        let mut extra = self.extra_video.lock().await;
+        *extra = None;
     }
 }
 
@@ -152,6 +211,39 @@ pub async fn probe_live_routes(runtime: &ByosRuntime, data_dir: &Path) -> LiveRo
         .unwrap_or_default()
 }
 
+/// Probe any additional registered BYOS video backends beyond the three built-in CLIs.
+pub async fn probe_extra_video_backends(
+    runtime: &ByosRuntime,
+    data_dir: &Path,
+    registry: &ByosVideoRegistry,
+) -> BTreeMap<String, MediaCliAuthState> {
+    if !runtime.enable_live_probes {
+        return BTreeMap::new();
+    }
+    let extra: Vec<_> = registry
+        .backends()
+        .iter()
+        .filter(|backend| !is_builtin_cli_provider(backend.spec().provider))
+        .collect();
+    if extra.is_empty() {
+        return BTreeMap::new();
+    }
+    let pairs = join_all(extra.into_iter().map(|backend| {
+        let provider = backend.spec().provider.to_ascii_lowercase();
+        async move {
+            let state = tokio::time::timeout(
+                TOTAL_PROBE_BUDGET,
+                backend.probe(runtime.cli_runner.as_ref(), data_dir, runtime),
+            )
+            .await
+            .unwrap_or_else(|_| MediaCliAuthState::Unknown("probe timed out".into()));
+            (provider, state)
+        }
+    }))
+    .await;
+    pairs.into_iter().collect()
+}
+
 /// Combine vault readiness, provider preferences and CLI availability.
 pub fn merge_capabilities(
     has_secret: impl Fn(&str) -> bool,
@@ -170,6 +262,27 @@ pub fn merge_capabilities_with_circuits(
     prefs: &MediaProviderPrefs,
     circuit_status: impl Fn(&str) -> Option<MediaProviderCircuitStatus>,
 ) -> MediaCapabilitiesResponse {
+    merge_capabilities_with_video_backends(
+        has_secret,
+        has_vault_secret,
+        live,
+        prefs,
+        circuit_status,
+        &ByosVideoRegistry::default(),
+        &BTreeMap::new(),
+    )
+}
+
+/// Combine BYOK capabilities, circuits, built-in CLIs, and all registered BYOS video backends.
+pub fn merge_capabilities_with_video_backends(
+    has_secret: impl Fn(&str) -> bool,
+    has_vault_secret: impl Fn(&str) -> bool,
+    live: &LiveRoutesSnapshot,
+    prefs: &MediaProviderPrefs,
+    circuit_status: impl Fn(&str) -> Option<MediaProviderCircuitStatus>,
+    video_registry: &ByosVideoRegistry,
+    extra_video_auth: &BTreeMap<String, MediaCliAuthState>,
+) -> MediaCapabilitiesResponse {
     let mut models = build_capabilities(&has_secret).models;
     for model in &mut models {
         if !prefs.is_enabled(&model.provider) {
@@ -185,9 +298,21 @@ pub fn merge_capabilities_with_circuits(
     ));
     let grok_ready = live.grok_cli_logged_in() && prefs.is_enabled(grok_cli::GROK_CLI_PROVIDER);
     models.push(grok_cli::capability(grok_ready));
-    models.push(grok_cli_video::capability(grok_ready));
 
-    let mut providers = Vec::with_capacity(6);
+    let video_statuses = video_registry.advertise_capabilities(
+        |provider| {
+            extra_video_auth
+                .get(&provider.to_ascii_lowercase())
+                .cloned()
+                .unwrap_or_else(|| live.auth_state(provider))
+        },
+        prefs,
+    );
+    for status in &video_statuses {
+        models.push(status.capability.clone());
+    }
+
+    let mut providers = Vec::with_capacity(6 + video_statuses.len());
     let codex_enabled = prefs.is_enabled(codex_cli::CODEX_CLI_PROVIDER);
     providers.push(MediaProviderStatus {
         provider: codex_cli::CODEX_CLI_PROVIDER.to_owned(),
@@ -230,6 +355,25 @@ pub fn merge_capabilities_with_circuits(
         circuit: None,
         cli_auth: Some(live.grok_cli.clone()),
     });
+    for status in &video_statuses {
+        if is_builtin_cli_provider(status.provider) {
+            continue;
+        }
+        let detected = status.auth_state == MediaCliAuthState::SignedIn;
+        providers.push(MediaProviderStatus {
+            provider: status.provider.to_owned(),
+            display_name: status.display_name.to_owned(),
+            route_kind: MediaRouteKind::ByosCli,
+            detected,
+            enabled: status.enabled,
+            ready: status.readiness.is_ready(),
+            secret_name: None,
+            has_stored_key: false,
+            route_detail: Some(status.route_detail.to_owned()),
+            circuit: None,
+            cli_auth: Some(status.auth_state.clone()),
+        });
+    }
     for (prov, display, secret) in [
         ("openai", "OpenAI", SECRET_OPENAI_API_KEY),
         ("google", "Google Gemini", SECRET_GEMINI_API_KEY),

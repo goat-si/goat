@@ -1,0 +1,19 @@
+[
+  {
+    "id": "goat-canvas",
+    "repo": "goat-si/goat-canvas",
+    "commits": [
+      "9559ecbf28202a21d410ec4f3f15d07d703df015",
+      "11f297f1e4014e0a1c8bc4626552e32bb1e8594e",
+      "8cd39cd2e3e104c9236ec0072248b9847902a582"
+    ]
+  },
+  {
+    "id": "goat-novel",
+    "repo": "goat-si/goat-novel",
+    "commits": [
+      "d2d4cca43c3be7733287c5f9def7b25bfa4e17ba",
+      "f6771f11af89dc5630ec8436922c156a30ba5992"
+    ]
+  }
+]

@@ -201,6 +201,7 @@ async fn run_lazy_stdio_command(args: &[std::ffi::OsString]) -> i32 {
     let mut server_name = None;
     let mut events_spool = None;
     let mut start_timeout = None;
+    let mut startup_grace = None;
     let mut grace = None;
     let mut backoff = None;
     let mut max_crashes: Option<usize> = None;
@@ -232,6 +233,7 @@ async fn run_lazy_stdio_command(args: &[std::ffi::OsString]) -> i32 {
             }
             Some("--events-spool") => events_spool = iter.next().map(std::path::PathBuf::from),
             Some("--start-timeout-ms") => start_timeout = parse_ms(iter.next(), 1),
+            Some("--startup-grace-ms") => startup_grace = parse_ms(iter.next(), 1),
             Some("--grace-ms") => grace = parse_ms(iter.next(), 1),
             Some("--backoff-ms") => backoff = parse_ms(iter.next(), 1),
             Some("--max-crashes") => {
@@ -273,6 +275,9 @@ async fn run_lazy_stdio_command(args: &[std::ffi::OsString]) -> i32 {
     }
     if let Some(v) = start_timeout.filter(|d| !d.is_zero()) {
         cfg.start_timeout = v;
+    }
+    if let Some(v) = startup_grace {
+        cfg.package_startup_grace = v;
     }
     if let Some(v) = grace {
         cfg.stop_grace = v;

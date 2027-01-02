@@ -203,6 +203,9 @@ pub struct FallbackTabPort {
     /// The last policy handed to both browsers, with its generation (grows by one per change).
     pub(super) sent_policy:
         tokio::sync::Mutex<Option<goat2_contracts::screen_relay::ScreenBrowserPolicy>>,
+    /// Fallback consent registry and AEAD sealing key used when Desktop runs without headless.
+    pub(super) desktop_consents: crate::direct_cdp::state_handoff::StateHandoffConsentRegistry,
+    pub(super) desktop_seal_key: Option<Arc<goat2_host_secrets::state_seal::StateSealKey>>,
 }
 
 impl std::fmt::Debug for FallbackTabPort {
@@ -222,6 +225,10 @@ impl FallbackTabPort {
             tab_owners: Mutex::new(TabOwners::default()),
             browser_policy: OnceLock::new(),
             sent_policy: tokio::sync::Mutex::new(None),
+            desktop_consents: crate::direct_cdp::state_handoff::StateHandoffConsentRegistry::new(),
+            desktop_seal_key: goat2_host_secrets::state_seal::StateSealKey::generate()
+                .ok()
+                .map(Arc::new),
         }
     }
 
@@ -729,6 +736,52 @@ impl TabPort for FallbackTabPort {
             .as_ref()
             .and_then(|h| h.take_last_fill_diagnostics(thread_key.as_str(), tab_id))
             .or_else(|| self.desktop.take_last_fill_diagnostics(thread, tab_id))
+    }
+
+    fn state_consents(
+        &self,
+    ) -> Option<&crate::direct_cdp::state_handoff::StateHandoffConsentRegistry> {
+        FallbackTabPort::state_consents(self)
+    }
+
+    fn state_seal_key(&self) -> Option<Arc<goat2_host_secrets::state_seal::StateSealKey>> {
+        self.state_seal_key_arc()
+    }
+
+    fn resolve_state_tab(&self, thread: &ThreadId, tab_id: &str) -> Option<ScreenTabRef> {
+        self.resolve_live_tab(thread, Some(tab_id))
+            .or_else(|| self.resolve_closable_tab(thread, tab_id))
+    }
+
+    async fn export_browser_state_raw(
+        &self,
+        thread: &ThreadId,
+        tab_ref: ScreenTabRef,
+        consent_id: &str,
+        deadline: Instant,
+    ) -> TabSend {
+        self.export_browser_state(thread, tab_ref, consent_id, deadline)
+            .await
+    }
+
+    async fn import_browser_state_raw(
+        &self,
+        thread: &ThreadId,
+        tab_ref: ScreenTabRef,
+        consent_id: &str,
+        sealed_state: goat2_host_secrets::state_seal::SealedBrowserStateEnvelope,
+        navigate_url: Option<&str>,
+        deadline: Instant,
+    ) -> TabSend {
+        self.import_browser_state(
+            thread,
+            tab_ref,
+            consent_id,
+            sealed_state,
+            navigate_url,
+            deadline,
+        )
+        .await
     }
 
     async fn send(

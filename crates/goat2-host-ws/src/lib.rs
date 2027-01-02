@@ -17,6 +17,7 @@ pub mod aside_http;
 pub mod bot_api_http;
 pub mod bot_api_ws;
 pub mod bot_avatar_http;
+pub mod browser_state_http;
 pub mod channel_oauth_http;
 pub mod chrome_bridge_http;
 mod chrome_bridge_ws;
@@ -108,6 +109,11 @@ pub fn auth_routing_router(
     .merge(chrome_bridge_http::router(
         host.0.clone(),
         auth.0.clone(),
+        auth.1.clone(),
+        auth.2.clone(),
+    ))
+    .merge(browser_state_http::router(
+        host.0.clone(),
         auth.1.clone(),
         auth.2.clone(),
     ))

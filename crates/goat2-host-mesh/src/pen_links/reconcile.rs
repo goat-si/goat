@@ -304,6 +304,7 @@ impl PenLinks {
                     .filter(|(node_id, conn)| {
                         detached_link_nodes.contains(*node_id)
                             || (!focus_nodes.contains(*node_id)
+                                && conn.in_flight_count() == 0
                                 && conn.last_used().0.elapsed() >= self.config.idle_evict_after)
                     })
                     .map(|(node_id, _)| node_id.clone())

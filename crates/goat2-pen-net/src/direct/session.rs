@@ -49,6 +49,8 @@ pub(super) async fn upgraded(
         first_seen: Notify::new(),
         answered: Cancel::new(),
         last_heard: Mutex::new(server.env.clock.now()),
+        last_interactive: Mutex::new(server.env.clock.now()),
+        idle_wake: Notify::new(),
         ping_wait: Mutex::new(None),
         ping_seq: AtomicU64::new(0),
         adaptive,
@@ -100,6 +102,11 @@ struct DirectConn {
     /// Ends when the node answers (Go stops the pending timer then).
     answered: Cancel,
     last_heard: Mutex<Instant>,
+    /// Last interactive traffic (binary frames or transition to active); keepalive text pings and
+    /// acks do not extend this while the peer is idle so lazy idle peers tear down cleanly.
+    last_interactive: Mutex<Instant>,
+    /// Permit-retaining wake signal for the idle teardown timer (no lost wakeups).
+    idle_wake: Notify,
     /// The outstanding keepalive ping: its payload and who waits for the matching pong.
     ping_wait: Mutex<Option<(Vec<u8>, oneshot::Sender<()>)>>,
     ping_seq: AtomicU64,
@@ -113,6 +120,14 @@ struct DirectConn {
 }
 
 impl DirectConn {
+    fn touch_interactive(&self) {
+        *self
+            .last_interactive
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = self.env.clock.now();
+        self.idle_wake.notify_one();
+    }
+
     fn is_pending(&self) -> bool {
         match self.s.upgrade() {
             Some(s) => {
@@ -156,15 +171,28 @@ impl DirectConn {
 
     fn start_timers(self: &Arc<Self>) {
         let clock = self.env.clock.clone();
-        // Idle: any message from the client resets it.
+        // Active sessions stay alive on keepalives so quiet open streams do not drop; once a peer
+        // signals idle (no interactive calls/streams), only interactive traffic extends the timer.
         let me = self.clone();
         tokio::spawn(async move {
             loop {
-                let due = *me
-                    .last_heard
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    + DIRECT_IDLE_TIMEOUT;
+                let idle = me.idle.load(Ordering::SeqCst);
+                let anchor = if idle {
+                    *me.last_interactive
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                } else {
+                    let heard = *me
+                        .last_heard
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let interactive = *me
+                        .last_interactive
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    heard.max(interactive)
+                };
+                let due = anchor + DIRECT_IDLE_TIMEOUT;
                 let now = me.env.clock.now();
                 if now >= due {
                     me.close_now(close_code::TIMEOUT);
@@ -173,6 +201,7 @@ impl DirectConn {
                 let s = me.env.clock.sleep(due - now);
                 tokio::select! {
                     () = s => {}
+                    () = me.idle_wake.notified() => {}
                     () = me.timers.cancelled() => return,
                 }
             }
@@ -269,9 +298,14 @@ impl DirectConn {
                     }
                     if self.adaptive && matches!(t.as_str(), DIRECT_LINK_ACTIVE | DIRECT_LINK_IDLE)
                     {
-                        self.idle
-                            .store(t.as_str() == DIRECT_LINK_IDLE, Ordering::SeqCst);
-                        self.idle_changed.notify_one();
+                        let now_idle = t.as_str() == DIRECT_LINK_IDLE;
+                        self.idle.store(now_idle, Ordering::SeqCst);
+                        if !now_idle {
+                            self.touch_interactive();
+                        } else {
+                            self.idle_wake.notify_one();
+                        }
+                        self.idle_changed.notify_waiters();
                         continue;
                     }
                     if parse_ack(t.as_str()).is_some() {
@@ -283,7 +317,10 @@ impl DirectConn {
                     self.close_now(close_code::UNSUPPORTED_DATA);
                     break;
                 }
-                Message::Binary(p) => p,
+                Message::Binary(p) => {
+                    self.touch_interactive();
+                    p
+                }
                 _ => continue,
             };
             if p.is_empty() {
@@ -350,6 +387,8 @@ impl DirectConn {
     async fn next_ping(&self, every: Duration, wait: Duration) -> Option<Duration> {
         let from = self.env.clock.now();
         loop {
+            let idle_sig = self.idle_changed.notified();
+            tokio::pin!(idle_sig);
             let idle = self.idle.load(Ordering::SeqCst);
             let due = if idle {
                 let heard = *self
@@ -367,7 +406,7 @@ impl DirectConn {
             let sleep = self.env.clock.sleep(left);
             tokio::select! {
                 () = sleep => {}
-                () = self.idle_changed.notified() => {}
+                () = &mut idle_sig => {}
                 () = self.timers.cancelled() => return None,
                 () = self.life.cancelled() => return None,
             }
@@ -566,6 +605,7 @@ impl Link for DirectConn {
                 self.close_self(close_code::TIMEOUT);
                 return Err(LinkError::closed(close_code::OFFLINE));
             }
+            self.touch_interactive();
             Ok(())
         })
     }
@@ -607,6 +647,103 @@ impl Conn for DirectConn {
             && let Some(s) = self.s.upgrade()
         {
             s.give_back_handshake(&self.key);
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::{clock::ManualClock, direct::DirectOptions, uplink::AcceptQueue};
+    use futures_util::SinkExt;
+    use goat2_pen_proto::wire::{DIRECT_KEEPALIVE_ADAPTIVE, DIRECT_KEEPALIVE_HEADER};
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    type Ws = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+
+    async fn t5<F: std::future::Future>(f: F) -> F::Output {
+        tokio::time::timeout(Duration::from_secs(5), f)
+            .await
+            .unwrap()
+    }
+
+    async fn ping_steps(clock: &ManualClock, ws: &mut Ws, n: usize) {
+        for _ in 0..n {
+            clock.advance(Duration::from_secs(10));
+            ws.send(Message::text("ping")).await.unwrap();
+            t5(async {
+                loop {
+                    match ws.next().await.unwrap().unwrap() {
+                        Message::Ping(_) => ws.flush().await.unwrap(),
+                        Message::Text(t) if t.as_str() == "pong" => return,
+                        other => panic!("unexpected ws frame: {other:?}"),
+                    }
+                }
+            })
+            .await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn lazy_idle_teardown_and_quiet_active_protection() {
+        for (adaptive, should_close) in [(true, true), (false, false)] {
+            let (clock, accept, life) = (ManualClock::new(), AcceptQueue::new(), Cancel::new());
+            let id = "aaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned();
+            let server = DirectServer::new(
+                NetEnv::system().with_clock(clock.clone()),
+                DirectOptions {
+                    node_id: id.clone(),
+                    noise_pub: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
+                    accept: accept.clone(),
+                    life: life.clone(),
+                    logf: None,
+                    private_peers_only: false,
+                    ping_interval: Duration::ZERO,
+                    pong_timeout: Duration::ZERO,
+                },
+            );
+            let ln = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = ln.local_addr().unwrap();
+            let s = server.clone();
+            tokio::spawn(async move { s.serve(ln).await });
+            let mut req = format!("ws://{addr}/v1/client/{id}")
+                .into_client_request()
+                .unwrap();
+            if adaptive {
+                req.headers_mut().insert(
+                    DIRECT_KEEPALIVE_HEADER,
+                    DIRECT_KEEPALIVE_ADAPTIVE.parse().unwrap(),
+                );
+            }
+            let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+            ws.send(Message::binary(b"hi".to_vec())).await.unwrap();
+            let session = t5(accept.accept()).await.unwrap();
+            assert_eq!(t5(session.recv()).await.unwrap(), b"hi");
+            session.send(b"ok").await.unwrap();
+            assert_eq!(
+                t5(ws.next()).await.unwrap().unwrap(),
+                Message::binary(b"ok".to_vec())
+            );
+            if adaptive {
+                ws.send(Message::text(DIRECT_LINK_IDLE)).await.unwrap();
+            }
+            ping_steps(&clock, &mut ws, 8).await;
+            assert_eq!(server.counts(), (0, 1));
+            clock.advance(Duration::from_secs(10));
+            if should_close {
+                assert_eq!(t5(session.recv()).await, Err(LinkError::LocalClosed));
+                assert_eq!(server.counts(), (0, 0));
+            } else {
+                ping_steps(&clock, &mut ws, 1).await;
+                assert_eq!(server.counts(), (0, 1));
+            }
+            drop(ws);
+            clock.advance(DIRECT_CLOSE_WAIT);
+            life.cancel();
+            t5(server.wait()).await;
         }
     }
 }

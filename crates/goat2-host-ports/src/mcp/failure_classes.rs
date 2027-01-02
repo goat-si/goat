@@ -67,6 +67,9 @@ pub fn class_of(reason: &str) -> Option<FailureClass> {
         "conflict" => before(Conflict),
         // An approval ended between the check and the start of a control plan: ask again under the same key.
         "approval_ended" => fixable(Conflict),
+        // Consent-gated browser state handoff refused before mutation: release key so caller can retry once approved.
+        "state_handoff_consent_required" => fixable(PermissionDenied),
+        "bot_challenge" => fixable(FailedPrecondition),
         // Circuit breaker refused the call before invoking the downstream tool/provider.
         "circuit_open" => before(Unavailable),
         "provider_unavailable" => before(Unavailable),

@@ -23,6 +23,7 @@ pub mod host_process;
 pub mod host_restart;
 pub mod keepalive;
 pub(crate) mod lock_retry;
+pub mod maintenance;
 pub mod offload;
 pub mod offload_fleet;
 mod process_identity;

@@ -148,6 +148,9 @@ pub struct HostDiagnosticsSnapshot {
     /// Windows registry entries lack state. Only a user rescan queries `wsl.exe`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wsl_distros: Vec<goat2_host_kit::wsl::WslDistro>,
+    /// Read-only event-loop stall watchdog counters and latest worktree/build-artifact disk GC summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maintenance: Option<crate::maintenance_health::MaintenanceHealthSnapshot>,
 }
 
 /// One forge credential's quota and pauses (no secret, no token fingerprint).
@@ -315,6 +318,12 @@ impl From<goat2_engine_api::agent_memory_limit::LimitStatus> for AgentMemoryLimi
     }
 }
 
+/// Callback recording a completed slow synchronous section on a Tokio worker thread.
+pub type SlowWorkerOpObserver = Arc<dyn Fn(&'static str, Duration, Instant) + Send + Sync>;
+
+type WatchdogHealthProbe =
+    Arc<dyn Fn() -> crate::maintenance_health::EventLoopWatchdogHealth + Send + Sync>;
+
 struct Inner {
     started_at: Instant,
     host_log: HostLogWriter,
@@ -323,6 +332,9 @@ struct Inner {
     data_dir_volume: OnceLock<DataDirVolumeProblem>,
     pen: Mutex<Option<PenProblem>>,
     agent_loads: crate::agent_load::AgentLoads,
+    watchdog_probe: Mutex<Option<WatchdogHealthProbe>>,
+    slow_op_observer: Mutex<Option<SlowWorkerOpObserver>>,
+    disk_gc: Mutex<Option<crate::maintenance_health::DiskGcHealth>>,
 }
 
 /// Unified host diagnostics service bundling structured logs, stray monitoring, and storage guard.
@@ -359,6 +371,9 @@ impl HostDiagnostics {
                 data_dir_volume: OnceLock::new(),
                 pen: Mutex::new(None),
                 agent_loads: Default::default(),
+                watchdog_probe: Mutex::new(None),
+                slow_op_observer: Mutex::new(None),
+                disk_gc: Mutex::new(None),
             }),
         }
     }
@@ -434,6 +449,101 @@ impl HostDiagnostics {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// Attach a read-only event-loop stall watchdog probe evaluated on each diagnostics snapshot.
+    pub fn attach_event_loop_watchdog(
+        &self,
+        probe: Arc<dyn Fn() -> crate::maintenance_health::EventLoopWatchdogHealth + Send + Sync>,
+    ) {
+        *self
+            .inner
+            .watchdog_probe
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(probe);
+    }
+
+    /// Detach any registered event-loop stall watchdog probe and slow-op observer.
+    pub fn clear_event_loop_watchdog(&self) {
+        *self
+            .inner
+            .watchdog_probe
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        *self
+            .inner
+            .slow_op_observer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Register a callback notified when synchronous diagnostics work on an async worker finishes.
+    pub fn attach_slow_op_observer(&self, observer: SlowWorkerOpObserver) {
+        *self
+            .inner
+            .slow_op_observer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(observer);
+    }
+
+    fn observe_worker_section(&self, site: &'static str, started: Instant) {
+        let now = Instant::now();
+        let took = now.saturating_duration_since(started);
+        let observer = self
+            .inner
+            .slow_op_observer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(obs) = observer {
+            obs(site, took, now);
+        }
+    }
+
+    /// Record the latest read-only worktree/build-artifact disk GC summary for snapshots.
+    pub fn report_disk_gc(&self, report: crate::maintenance_health::DiskGcHealth) {
+        *self.inner.disk_gc.lock().unwrap_or_else(|e| e.into_inner()) = Some(report);
+    }
+
+    /// Attach a read-only JSON-decoded event-loop watchdog probe (convenience for decoupled crates).
+    pub fn attach_event_loop_watchdog_json(
+        &self,
+        probe: Arc<dyn Fn() -> serde_json::Value + Send + Sync>,
+    ) {
+        self.attach_event_loop_watchdog(Arc::new(move || {
+            serde_json::from_value(probe()).unwrap_or_default()
+        }));
+    }
+
+    /// Record a read-only worktree/build-artifact disk GC summary from its serialized JSON value.
+    pub fn report_disk_gc_json(&self, value: serde_json::Value) {
+        if let Ok(report) = serde_json::from_value(value) {
+            self.report_disk_gc(report);
+        }
+    }
+
+    /// Collect the current read-only maintenance health without holding any lock during callbacks.
+    pub fn maintenance_health(
+        &self,
+    ) -> Option<crate::maintenance_health::MaintenanceHealthSnapshot> {
+        let probe = self
+            .inner
+            .watchdog_probe
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let event_loop_watchdog = probe.map(|read| read());
+        let disk_gc = self
+            .inner
+            .disk_gc
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let snapshot = crate::maintenance_health::MaintenanceHealthSnapshot {
+            event_loop_watchdog,
+            disk_gc,
+        };
+        (!snapshot.is_empty()).then_some(snapshot)
     }
 
     /// What the live agents' processes use ([crate::agent_load]).
@@ -541,6 +651,7 @@ impl HostDiagnostics {
             }
         });
 
+        let sync_start = Instant::now();
         let host_log_stats = self.inner.host_log.stats();
         let recent_logs = if opts.include_logs {
             self.inner.host_log.recent(
@@ -553,6 +664,9 @@ impl HostDiagnostics {
         };
         let crashes =
             crate::crash_class::summarize(recent_logs.iter().map(|entry| entry.message.as_str()));
+        let storage_reclaim = self.inner.storage.reclaimer().report();
+        let maintenance = self.maintenance_health();
+        self.observe_worker_section("diagnostics::collect_snapshot", sync_start);
 
         HostDiagnosticsSnapshot {
             collected_at: now_rfc3339(),
@@ -568,7 +682,7 @@ impl HostDiagnostics {
             strays,
             storage,
             data_dir_volume: self.inner.data_dir_volume.get().cloned(),
-            storage_reclaim: self.inner.storage.reclaimer().report(),
+            storage_reclaim,
             pen: self.pen(),
             folders_not_responding: Vec::new(),
             memory_withdrawals: None,
@@ -581,6 +695,7 @@ impl HostDiagnostics {
             device_storage,
             storage_hygiene,
             wsl_distros,
+            maintenance,
         }
     }
 }

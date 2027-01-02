@@ -5,18 +5,17 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use goat2_contracts::{
-    MEDIA_GENERATED_VIDEO_MAX_BYTES, MediaKind, MediaModelCapability, MediaOperation,
-};
+use goat2_contracts::{MEDIA_GENERATED_VIDEO_MAX_BYTES, MediaModelCapability};
 use reqwest::header::HeaderMap;
 use serde_json::Value;
 
 use crate::byos::grok_cli::GROK_CLI_PROVIDER;
 use crate::byos::grok_launch::{
-    GrokCliLaunch, GrokMediaKind, base_capability, classify_grok_media_error,
-    extract_error_from_result, extract_str_from_result, find_in_result_containers,
-    is_non_symlink_dir, is_safe_output_segment, media_output, rel_posix, visit_grok_stream_events,
+    GrokCliLaunch, GrokMediaKind, classify_grok_media_error, extract_error_from_result,
+    extract_str_from_result, find_in_result_containers, is_non_symlink_dir, is_safe_output_segment,
+    media_output, rel_posix, visit_grok_stream_events,
 };
+use crate::byos::video_backend::GROK_CLI_VIDEO_BACKEND_SPEC;
 use crate::byos::{
     ByosCliRunner, find_and_read_generated_video, is_safe_single_segment, stage_named_image,
     stage_reference_images,
@@ -70,25 +69,7 @@ pub static GROK_CLI_VIDEO_PROFILE: ModelProfile = ModelProfile {
 
 /// Wire capability record for the `grok` CLI BYOS video model.
 pub fn capability(configured: bool) -> MediaModelCapability {
-    let mut cap = base_capability(
-        GROK_CLI_VIDEO_MODEL_ID,
-        GROK_CLI_VIDEO_DISPLAY_NAME,
-        MediaKind::Video,
-        vec![MediaOperation::GenerateVideo],
-        configured,
-        GROK_CLI_VIDEO_MAX_REFS,
-        GROK_VIDEO_ASPECT_RATIOS,
-    );
-    cap.supports_first_frame = true;
-    cap.supports_last_frame = true;
-    cap.max_keyframes = GROK_CLI_VIDEO_MAX_KEYFRAMES;
-    cap.resolutions = GROK_VIDEO_RESOLUTIONS
-        .iter()
-        .map(|s| (*s).to_owned())
-        .collect();
-    cap.durations_seconds = GROK_VIDEO_DURATIONS.to_vec();
-    cap.r2v_max_resolution = Some("720p".to_owned());
-    cap
+    GROK_CLI_VIDEO_BACKEND_SPEC.to_wire_capability(configured)
 }
 
 /// Run sandboxed `GenerateVideo` with optional frames or references.
@@ -103,35 +84,13 @@ pub async fn run_video(
     launch: &GrokCliLaunch,
     download_policy: DownloadPolicy,
 ) -> Result<ProviderMediaOutput, MediaGenError> {
-    if req.source_video_path.is_some() {
-        return Err(MediaGenError::UnsupportedCapability(
-            "Grok CLI video generation does not support sourceVideoPath editing or extension."
-                .into(),
-        ));
-    }
-    if references.len() > usize::from(GROK_CLI_VIDEO_MAX_REFS) {
-        return Err(MediaGenError::InvalidRequest(format!(
-            "Grok CLI video accepts at most {GROK_CLI_VIDEO_MAX_REFS} reference images (got {}).",
-            references.len()
-        )));
-    }
-    if keyframes.len() > usize::from(GROK_CLI_VIDEO_MAX_KEYFRAMES) {
-        return Err(MediaGenError::InvalidRequest(format!(
-            "Grok CLI video accepts at most {GROK_CLI_VIDEO_MAX_KEYFRAMES} keyframes (got {}).",
-            keyframes.len()
-        )));
-    }
-    if req
-        .resolution
-        .as_deref()
-        .is_some_and(|r| r.eq_ignore_ascii_case("1080p"))
-        && (last_frame.is_some() || !keyframes.is_empty() || !references.is_empty())
-    {
-        return Err(MediaGenError::ParamConflict(
-            "Grok CLI video caps resolution at 720p when lastFramePath, keyframes, or referenceImages are used."
-                .into(),
-        ));
-    }
+    GROK_CLI_VIDEO_BACKEND_SPEC.validate_request_bounds(
+        req,
+        first_frame.is_some(),
+        last_frame.is_some(),
+        keyframes.len(),
+        references.len(),
+    )?;
 
     let workdir = tempfile::tempdir().map_err(|e| {
         MediaGenError::Storage(format!(

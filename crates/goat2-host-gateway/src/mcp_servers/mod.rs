@@ -49,7 +49,7 @@ use crate::settings::SettingsStore;
 pub mod lazy;
 mod resolve;
 
-pub use resolve::ResolveCallerContext;
+pub use resolve::{ResolveCallerContext, load_project_mcp_disabled_tombstones};
 
 /// Entry keys longer than this switch to SHA-256 hex in the secret filename so
 /// `FileSecretStore::temp_path` (`<name>.bin.<uuid>.tmp`) never hits `NAME_MAX` (255).
@@ -295,6 +295,12 @@ pub fn validate_mcp_server_url(raw: &str) -> Result<(), String> {
     {
         return Err(MSG.to_owned());
     }
+    if goat2_contracts::contains_unresolved_secret_placeholder(raw) {
+        return Err(
+            "URL contains an unresolved secret placeholder (${...}); configure a real secret value or reference before connecting."
+                .to_owned(),
+        );
+    }
     let parsed = Url::parse(raw).map_err(|_| MSG.to_owned())?;
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(MSG.to_owned());
@@ -340,7 +346,7 @@ pub fn validate_server_input(name: &str, input: &McpServerInput) -> Result<(), S
         }
         McpServerInput::Http { url, headers, .. } => {
             validate_mcp_server_url(url)?;
-            for key in headers.keys() {
+            for (key, value) in headers {
                 if !is_valid_header_name(key) {
                     return Err(redact::redact_diagnostic(&format!(
                         "Invalid HTTP header name '{key}'. Use 1 to 64 letters, numbers, or hyphens."
@@ -350,6 +356,14 @@ pub fn validate_server_input(name: &str, input: &McpServerInput) -> Result<(), S
                     return Err(redact::redact_diagnostic(&format!(
                         "HTTP header '{key}' is forbidden for MCP servers (framing, hop-by-hop, proxy, and MCP protocol headers are managed by GOAT)."
                     )));
+                }
+                if let McpSecretInput::Value { value } = value
+                    && goat2_contracts::contains_unresolved_secret_placeholder(value)
+                {
+                    return Err(
+                        "HTTP header value contains an unresolved secret placeholder (${...}); resolve or configure a real secret before connecting."
+                            .to_owned(),
+                    );
                 }
             }
             if has_duplicate_http_header_names(headers.keys()) {
@@ -857,3 +871,18 @@ mod google_name_tests;
 mod header_names_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn rejects_unresolved_secret_placeholders_in_url_and_headers() {
+    assert!(validate_mcp_server_url("https://mcp.example/${TOKEN}").is_err());
+    let hdr = McpSecretInput::Value {
+        value: "Bearer ${ENV_TOKEN}".into(),
+    };
+    let bad = McpServerInput::Http {
+        enabled: true,
+        url: "https://mcp.example/mcp".into(),
+        headers: BTreeMap::from([("Authorization".into(), hdr)]),
+    };
+    assert!(validate_server_input("bad-hdr", &bad).is_err());
+}

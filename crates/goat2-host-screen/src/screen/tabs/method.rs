@@ -47,6 +47,7 @@ pub(in crate::screen) enum TabMethod {
     WsFrames,
     Analyze,
     WaitForFunction,
+    WaitForDownload,
     DomSettle,
     Pdf,
     ExportHar,
@@ -89,6 +90,7 @@ impl TabMethod {
             "tab_ws_frames" => Self::WsFrames,
             "tab_analyze" => Self::Analyze,
             "tab_wait_for_function" => Self::WaitForFunction,
+            "tab_wait_for_download" => Self::WaitForDownload,
             "tab_dom_settle" => Self::DomSettle,
             "tab_pdf" => Self::Pdf,
             "tab_export_har" => Self::ExportHar,
@@ -133,6 +135,7 @@ impl TabMethod {
             | Self::WsFrames
             | Self::Analyze
             | Self::WaitForFunction
+            | Self::WaitForDownload
             | Self::DomSettle
             | Self::Pdf
             | Self::ExportHar

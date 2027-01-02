@@ -94,8 +94,25 @@ impl McpOAuthBroker {
         approval_values: &Arc<ApprovalValues>,
         session: GatewaySession<'_>,
     ) -> ResolvedExternalMcpBundle {
-        let gateway = self.gateway_servers(settings);
         let scope = self.scope.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let project_overrides = scope
+            .as_deref()
+            .map(|s| s.project_mcp_overrides(session.thread_id))
+            .unwrap_or_default();
+        let effective_settings;
+        let settings_for_gateway = if project_overrides.is_empty() {
+            settings
+        } else {
+            effective_settings = HostSettings {
+                mcp_servers: goat2_contracts::merge_project_mcp_servers(
+                    &settings.mcp_servers,
+                    &project_overrides,
+                ),
+                ..settings.clone()
+            };
+            &effective_settings
+        };
+        let gateway = self.gateway_servers(settings_for_gateway);
         // Fail closed for non-bot threads: `allows()` checks thread vault access, not whether the
         // pending run was started by a person vs. a schedule/webhook (`InputSource::System`), and
         // warm session reuse does not yet split by run origin. Bot identity is pinned to the
@@ -125,9 +142,10 @@ impl McpOAuthBroker {
             now_ms,
         };
         let mut bundle = store
-            .resolve_for_driver_kind_with_gateway_and_caller(
+            .resolve_for_driver_kind_with_project_overrides(
                 driver_kind,
                 settings,
+                &project_overrides,
                 secret_reader,
                 approval_values,
                 &gateway,
@@ -302,7 +320,7 @@ pub async fn resolve_session(
 mod secret_ref_caller_tests {
     use super::*;
     use crate::oauth::McpOAuthScope;
-    use goat2_contracts::{McpSecretInput, McpServerInput};
+    use goat2_contracts::{McpSecretInput, McpServerInput, ProjectMcpServerEntry};
     use goat2_host_gateway::mcp_servers::SkipReason;
     use goat2_host_kit::settings::SettingsStore;
     use goat2_host_secrets::mcp_env_ref::{
@@ -322,6 +340,13 @@ mod secret_ref_caller_tests {
 
         fn bot_id(&self, _thread_id: &str) -> Option<String> {
             self.bot.clone()
+        }
+
+        fn project_mcp_overrides(&self, tid: &str) -> BTreeMap<String, ProjectMcpServerEntry> {
+            (tid == "thr_tombstone")
+                .then(|| ("sched-srv".into(), ProjectMcpServerEntry::Disabled))
+                .into_iter()
+                .collect()
         }
     }
 
@@ -439,6 +464,15 @@ mod secret_ref_caller_tests {
             }
             other => panic!("expected stdio, got {other:?}"),
         }
+        let gs = GatewaySession {
+            thread_id: "thr_tombstone",
+            mcp_url: "http://127.0.0.1:41234/mcp",
+        };
+        let s = settings.get();
+        let sup = broker
+            .resolve_session(&bot_store, "claudeAgent", &s, None, &approvals, gs)
+            .await;
+        assert!(sup.servers.is_empty() && sup.skipped.is_empty());
 
         // Wrong bot id fails closed.
         broker.set_scope(Arc::new(ScopeFixture {

@@ -48,16 +48,43 @@ pub const LOGIN_TTL_MS: i64 = 10 * 60 * 1000;
 
 /// Returns the host-configured verified HTTPS SEP-991 CIMD metadata URL (`GOAT2_MCP_CIMD_URL`),
 /// disabled (`None`) by default until the hosted client metadata JSON endpoint is live.
-fn configured_cimd_client_id_url() -> Option<String> {
+fn env_cimd_client_id_url() -> Option<String> {
     let raw = std::env::var("GOAT2_MCP_CIMD_URL").ok()?;
     let trimmed = raw.trim();
+    if goat2_contracts::contains_unresolved_secret_placeholder(trimmed) {
+        return None;
+    }
     let parsed = url::Url::parse(trimmed).ok()?;
     (parsed.scheme() == "https" && parsed.host_str().is_some()).then(|| trimmed.to_owned())
 }
 
+fn cimd_public_client_allowed(d: &Discovered) -> bool {
+    d.token_auth_methods.is_empty() || d.token_auth_methods.iter().any(|m| m == "none")
+}
+
 fn cimd_eligible(d: &Discovered) -> bool {
-    d.client_id_metadata_document_supported
-        && (d.token_auth_methods.is_empty() || d.token_auth_methods.iter().any(|m| m == "none"))
+    d.client_id_metadata_document_supported && cimd_public_client_allowed(d)
+}
+
+enum DcrFailure {
+    Unavailable,
+    /// Any non-429 4xx HTTP refusal from the DCR endpoint; eligible for automatic CIMD fallback
+    /// when a verified HTTPS CIMD metadata URL is configured and public clients are permitted.
+    ClientRefused(u16),
+    RateLimited,
+    Other,
+}
+
+impl DcrFailure {
+    fn into_error_code(self) -> McpOAuthErrorCode {
+        match self {
+            Self::Unavailable => McpOAuthErrorCode::RegistrationUnavailable,
+            Self::ClientRefused(401 | 403) => McpOAuthErrorCode::DcrForbidden,
+            Self::ClientRefused(_) | Self::RateLimited | Self::Other => {
+                McpOAuthErrorCode::Registration
+            }
+        }
+    }
 }
 
 impl McpOAuthBroker {
@@ -94,6 +121,18 @@ impl McpOAuthBroker {
             .filter(|s| !s.is_empty()))
     }
 
+    fn configured_cimd_client_id_url(&self) -> Option<String> {
+        if let Some(url) = self
+            .cimd_url_override
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return Some(url);
+        }
+        env_cimd_client_id_url()
+    }
+
     async fn register_client(
         &self,
         d: &Discovered,
@@ -101,8 +140,20 @@ impl McpOAuthBroker {
         scopes: &[String],
         configured: &ServerHeaders,
     ) -> Result<(String, Option<String>, TokenEndpointAuth), McpOAuthErrorCode> {
+        self.register_client_detailed(d, redirect_uri, scopes, configured)
+            .await
+            .map_err(DcrFailure::into_error_code)
+    }
+
+    async fn register_client_detailed(
+        &self,
+        d: &Discovered,
+        redirect_uri: &str,
+        scopes: &[String],
+        configured: &ServerHeaders,
+    ) -> Result<(String, Option<String>, TokenEndpointAuth), DcrFailure> {
         let Some(endpoint) = &d.registration_endpoint else {
-            return Err(McpOAuthErrorCode::RegistrationUnavailable);
+            return Err(DcrFailure::Unavailable);
         };
         let mut body = json!({
             "client_name": "GOAT",
@@ -126,20 +177,24 @@ impl McpOAuthBroker {
             fetch::MAX_DCR_RESPONSE_BYTES,
         )
         .await
-        .map_err(|_| McpOAuthErrorCode::Registration)?;
-        if matches!(resp.status, 401 | 403) {
-            return Err(McpOAuthErrorCode::DcrForbidden);
+        .map_err(|_| DcrFailure::Other)?;
+        if resp.status == 429 {
+            self.record_issuer_429(&d.issuer, resp.retry_after);
+            return Err(DcrFailure::RateLimited);
+        }
+        if (400..500).contains(&resp.status) {
+            return Err(DcrFailure::ClientRefused(resp.status));
         }
         let reg = resp
             .ok()
             .then(|| resp.json())
             .flatten()
-            .ok_or(McpOAuthErrorCode::Registration)?;
+            .ok_or(DcrFailure::Other)?;
         let client_id = reg
             .get("client_id")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
-            .ok_or(McpOAuthErrorCode::Registration)?
+            .ok_or(DcrFailure::Other)?
             .to_owned();
         let secret = reg
             .get("client_secret")
@@ -261,6 +316,11 @@ impl McpOAuthBroker {
         redirect_uri: &str,
     ) -> Result<McpOAuthLoginResponse, McpOAuthErrorCode> {
         self.clear_discovery_cooldown(&req.server);
+        let storage_key =
+            goat2_contracts::oauth_storage_key(&req.server, req.account_id.as_deref());
+        if let Ok(Some(rec)) = self.store.load(&storage_key) {
+            self.clear_issuer_backoff(&rec.issuer);
+        }
         self.begin_login_inner(req, redirect_uri, true).await
     }
 
@@ -284,6 +344,15 @@ impl McpOAuthBroker {
         let server_url = self
             .enabled_http_url(&req.server)
             .ok_or(McpOAuthErrorCode::NotHttpServer)?;
+        if goat2_contracts::contains_unresolved_secret_placeholder(&server_url)
+            || self.has_unresolved_header_placeholder(&req.server)
+        {
+            tracing::warn!(
+                server = %req.server,
+                "MCP OAuth sign-in refused: unresolved secret placeholder in HTTP server config"
+            );
+            return Err(McpOAuthErrorCode::InvalidRequest);
+        }
         if let Err(refused) = canonical_http_url(&server_url) {
             tracing::warn!(server = %req.server, reason = refused.message(), "MCP OAuth sign-in refused");
             return Err(McpOAuthErrorCode::InvalidRequest);
@@ -350,52 +419,74 @@ impl McpOAuthBroker {
             self.register_live_secret(&format!("byo:{}:client_secret", req.server), csec);
         }
         let effective_static_client_id = req.client_id.clone().or(vault_client_id);
-        let cimd_url = configured_cimd_client_id_url();
-        let (client_id, client_secret, auth, client_kind) =
-            match (&effective_static_client_id, &previous) {
-                (Some(id), _) => {
-                    let auth_method = if vault_client_secret.is_some() {
-                        TokenEndpointAuth::ClientSecretPost
-                    } else {
-                        TokenEndpointAuth::None
-                    };
-                    (
-                        id.clone(),
-                        vault_client_secret,
-                        auth_method,
-                        McpOAuthClientKind::Static,
-                    )
-                }
-                // MCP Auth Spec order: pre-registered/BYO -> verified CIMD -> DCR.
-                (None, _) if cimd_eligible(&d) && cimd_url.is_some() => (
-                    cimd_url.unwrap_or_default(),
-                    None,
-                    TokenEndpointAuth::None,
-                    McpOAuthClientKind::Cimd,
-                ),
-                // Reuse this account's earlier dynamic registration when nothing it depends on moved
-                // and requested scopes have not widened beyond previously registered scopes.
-                (None, Some(prev))
-                    if prev.client_kind == McpOAuthClientKind::Dynamic
-                        && prev.issuer == d.issuer
-                        && prev.redirect_uri == redirect_uri
-                        && scopes.iter().all(|s| prev.scopes.contains(s)) =>
+        let cimd_url = self.configured_cimd_client_id_url();
+        let (client_id, client_secret, auth, client_kind) = match (
+            &effective_static_client_id,
+            &previous,
+        ) {
+            (Some(id), _) => {
+                let auth_method = if vault_client_secret.is_some() {
+                    TokenEndpointAuth::ClientSecretPost
+                } else {
+                    TokenEndpointAuth::None
+                };
+                (
+                    id.clone(),
+                    vault_client_secret,
+                    auth_method,
+                    McpOAuthClientKind::Static,
+                )
+            }
+            // MCP Auth Spec order: pre-registered/BYO -> verified CIMD -> DCR.
+            (None, _) if cimd_eligible(&d) && cimd_url.is_some() => (
+                cimd_url.unwrap_or_default(),
+                None,
+                TokenEndpointAuth::None,
+                McpOAuthClientKind::Cimd,
+            ),
+            // Reuse this account's earlier dynamic registration when nothing it depends on moved
+            // and requested scopes have not widened beyond previously registered scopes.
+            (None, Some(prev))
+                if prev.client_kind == McpOAuthClientKind::Dynamic
+                    && prev.issuer == d.issuer
+                    && prev.redirect_uri == redirect_uri
+                    && scopes.iter().all(|s| prev.scopes.contains(s)) =>
+            {
+                (
+                    prev.client_id.clone(),
+                    prev.client_secret.clone(),
+                    prev.token_endpoint_auth,
+                    McpOAuthClientKind::Dynamic,
+                )
+            }
+            (None, _) => {
+                let configured = self.server_headers(&req.server);
+                match self
+                    .register_client_detailed(&d, redirect_uri, &scopes, &configured)
+                    .await
                 {
-                    (
-                        prev.client_id.clone(),
-                        prev.client_secret.clone(),
-                        prev.token_endpoint_auth,
-                        McpOAuthClientKind::Dynamic,
-                    )
+                    Ok((id, secret, auth)) => (id, secret, auth, McpOAuthClientKind::Dynamic),
+                    // Automatic CIMD fallback when an HTTPS metadata URL is configured and
+                    // DCR returns a non-429 4xx refusal (never on 429 or 5xx/network errors).
+                    Err(DcrFailure::ClientRefused(status))
+                        if cimd_url.is_some() && cimd_public_client_allowed(&d) =>
+                    {
+                        tracing::info!(
+                            server = %req.server,
+                            status,
+                            "DCR returned non-429 4xx refusal; falling back to configured HTTPS CIMD client_id"
+                        );
+                        (
+                            cimd_url.unwrap_or_default(),
+                            None,
+                            TokenEndpointAuth::None,
+                            McpOAuthClientKind::Cimd,
+                        )
+                    }
+                    Err(err) => return Err(err.into_error_code()),
                 }
-                (None, _) => {
-                    let configured = self.server_headers(&req.server);
-                    let (id, secret, auth) = self
-                        .register_client(&d, redirect_uri, &scopes, &configured)
-                        .await?;
-                    (id, secret, auth, McpOAuthClientKind::Dynamic)
-                }
-            };
+            }
+        };
 
         let state = random_token();
         let verifier = random_token();
@@ -484,6 +575,120 @@ mod tests {
         assert_eq!(
             McpOAuthBroker::with_identity_scopes("https://auth.example.com", base.clone()),
             base
+        );
+    }
+
+    #[tokio::test]
+    async fn cimd_fallback_activates_on_non_429_4xx_dcr_refusal_but_never_on_429_or_5xx() {
+        use axum::{
+            Json, Router,
+            extract::State,
+            http::{StatusCode, header},
+            response::IntoResponse,
+            routing::{get, post},
+        };
+        use goat2_contracts::McpOAuthClientKind;
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+
+        type DcrReply = Arc<Mutex<(u16, String, Option<String>)>>;
+        let dcr: DcrReply = Arc::new(Mutex::new((
+            403,
+            r#"{"error":"access_denied"}"#.into(),
+            None,
+        )));
+        let base_h: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+        let (b1, b2, b3) = (base_h.clone(), base_h.clone(), base_h.clone());
+        let app = Router::new()
+            .route("/mcp", post(move || async move {
+                let b = b1.lock().unwrap().clone();
+                (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, format!(r#"Bearer resource_metadata="{b}/.well-known/oauth-protected-resource""#))])
+            }))
+            .route("/.well-known/oauth-protected-resource", get(move || async move {
+                let b = b2.lock().unwrap().clone();
+                Json(json!({"resource": format!("{b}/mcp"), "authorization_servers": [b]}))
+            }))
+            .route("/.well-known/oauth-authorization-server", get(move || async move {
+                let b = b3.lock().unwrap().clone();
+                Json(json!({"issuer": b, "authorization_endpoint": format!("{b}/authorize"), "token_endpoint": format!("{b}/token"), "registration_endpoint": format!("{b}/register"), "code_challenge_methods_supported": ["S256"]}))
+            }))
+            .route("/register", post(|State(d): State<DcrReply>| async move {
+                let (code, body, ra) = d.lock().unwrap().clone();
+                let mut r = (StatusCode::from_u16(code).unwrap(), body).into_response();
+                if let Some(ra) = ra {
+                    r.headers_mut().insert(header::RETRY_AFTER, ra.parse().unwrap());
+                }
+                r
+            }))
+            .with_state(dcr.clone());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        *base_h.lock().unwrap() = base.clone();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let (broker, _, store) =
+            crate::oauth::refresh::tests::seed_broker(dir.path(), &base, &["fake"]);
+        store.remove("fake").unwrap();
+        let req = || McpOAuthLoginRequest {
+            server: "fake".into(),
+            account_id: None,
+            account_label: None,
+            client_id: None,
+            scopes: None,
+            return_to_mobile_app: false,
+            mobile_scheme: None,
+        };
+        let redir = "http://127.0.0.1:8080/cb";
+
+        assert_eq!(
+            broker.begin_login(req(), redir).await.unwrap_err(),
+            McpOAuthErrorCode::DcrForbidden
+        );
+        broker.set_cimd_client_id_url(Some("http://insecure.example/client.json".into()));
+        assert_eq!(
+            broker.begin_login(req(), redir).await.unwrap_err(),
+            McpOAuthErrorCode::DcrForbidden
+        );
+
+        let cimd = "https://clients.example.com/goat-mcp-client.json";
+        broker.set_cimd_client_id_url(Some(cimd.into()));
+        for code in [400, 403, 404] {
+            *dcr.lock().unwrap() = (
+                code,
+                r#"{"error":"registration_not_supported"}"#.into(),
+                None,
+            );
+            let started = broker.begin_login(req(), redir).await.unwrap();
+            let parsed = url::Url::parse(&started.authorization_url).unwrap();
+            let cid = parsed
+                .query_pairs()
+                .find(|(k, _)| k == "client_id")
+                .map(|(_, v)| v.into_owned());
+            assert_eq!(cid.as_deref(), Some(cimd));
+            assert!(
+                broker
+                    .pending
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|p| p.client_kind == McpOAuthClientKind::Cimd)
+            );
+        }
+
+        *dcr.lock().unwrap() = (429, r#"{"error":"slow_down"}"#.into(), Some("20".into()));
+        assert_eq!(
+            broker.begin_login(req(), redir).await.unwrap_err(),
+            McpOAuthErrorCode::Registration
+        );
+        assert!(broker.issuer_backoff_remaining(&base).is_some());
+        *dcr.lock().unwrap() = (503, "down".into(), None);
+        assert_eq!(
+            broker.begin_login(req(), redir).await.unwrap_err(),
+            McpOAuthErrorCode::Registration
         );
     }
 }

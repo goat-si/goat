@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use goat2_contracts::ArtifactId;
 use goat2_contracts::goat_app::{
-    GOAT_APP_MAX_BUNDLE_BYTES, GOAT_APP_MAX_FILES, GoatAppInfo, GoatAppManifest, GoatAppOrigin,
-    GoatAppPermissions, GoatAppRemix,
+    GOAT_APP_MAX_BUNDLE_BYTES, GOAT_APP_MAX_FILES, GoatAppBridge, GoatAppInfo, GoatAppManifest,
+    GoatAppOrigin, GoatAppPermissions, GoatAppRemix,
 };
 use goat2_host_kit::primitives::sha256_hex;
 use rusqlite::{Connection, OptionalExtension};
@@ -64,13 +64,30 @@ impl AppRecord {
         self.files.values().map(|file| file.size).sum()
     }
 
+    /// Where the app would connect with another manifest. What the owner set stays.
+    pub fn bridge_after(&self, manifest: &GoatAppManifest) -> GoatAppBridge {
+        let mut then = self.clone();
+        then.manifest = manifest.clone();
+        then.bridge()
+    }
+
+    /// The grants after an update to `manifest`.
+    pub fn grants_after(&self, manifest: &GoatAppManifest) -> GoatAppPermissions {
+        let same_reach = self.bridge_after(manifest).is_within(&self.bridge());
+        (self.permissions).after_update(&self.manifest, manifest, same_reach)
+    }
+
     fn not_granted(&self) -> Vec<&'static str> {
         let (asked, granted) = (&self.manifest.permissions, &self.permissions);
         let sidecar = self.manifest.runtime.sidecar.is_some();
+        // Bots get what agents get when an app is installed, whatever the manifest says about them.
+        let bots = asked.bots || asked.local_agent;
         [
             ("storage", asked.storage, granted.storage),
             ("composerChip", asked.composer_chip, granted.composer_chip),
             ("localAgent", asked.local_agent, granted.local_agent),
+            ("bots", bots, granted.bots),
+            ("externalAcp", asked.external_acp, granted.external_acp),
             ("network", !self.bridge().is_empty(), granted.network),
             ("sidecar", sidecar, self.sidecar_consented()),
         ]

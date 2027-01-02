@@ -3,10 +3,14 @@ import type { AgentTabRef, AutomationPort, AutomationReceipt } from "../preview/
 import type { PdfOptions } from "../preview/automation/AutomationLeapfrogActions.ts";
 import type { RouteAction, RouteSpec } from "../preview/automation/AutomationRoutes.ts";
 import { parseStorageKinds } from "../preview/automation/AutomationClearStorage.ts";
+import type {
+  BrowserStateConsentScope,
+  BrowserStatePayload,
+} from "../preview/StateHandoff.ts";
 import type { ScreenTabOutcome } from "./ScreenTabVerify.ts";
 
-export const LEAPFROG_EFFECTING_OPS: ReadonlyArray<string> = ["open_with_profile", "route", "unroute", "clear_storage"];
-export const LEAPFROG_READ_OPS: ReadonlyArray<string> = ["wait_for_function", "wait_for_download", "pdf", "export_har", "dom_settle"];
+export const LEAPFROG_EFFECTING_OPS: ReadonlyArray<string> = ["open_with_profile", "route", "unroute", "clear_storage", "import_browser_state"];
+export const LEAPFROG_READ_OPS: ReadonlyArray<string> = ["wait_for_function", "wait_for_download", "pdf", "export_har", "dom_settle", "export_browser_state"];
 
 /** Never set by a route (mirrors goat2-contracts SCREEN_TAB_ROUTE_FORBIDDEN_HEADERS and its sensitive name parts). */
 const FORBIDDEN_HEADERS = new Set(["authorization", "proxy-authorization", "cookie", "cookie2", "set-cookie", "set-cookie2", "host", "content-length", "transfer-encoding", "connection", "keep-alive", "upgrade", "te", "trailer", "origin", "referer"]);
@@ -191,6 +195,69 @@ export async function serveLeapfrogOp(input: {
       return base.kind === "ok" ? { ...base, value: { routes: result.routes ?? 0, ...(result.clearPending ? { clearPending: true } : {}) } } : base;
     }
     default:
-      return refused("unsupported_op");
+      return serveStateHandoffOp(input);
   }
+}
+
+async function serveStateHandoffOp(input: {
+  readonly port: AutomationPort;
+  readonly op: string;
+  readonly id: string;
+  readonly tabRef: AgentTabRef;
+  readonly request: Record<string, unknown>;
+  readonly deadline: number;
+  readonly maxReplyBytes: number;
+}): Promise<ScreenTabOutcome> {
+  const { port, op, id, tabRef, request, deadline, maxReplyBytes } = input;
+  if (op === "export_browser_state") {
+    const consent = parseConsentScope(request["consent"]);
+    if (consent === null) return refused("params_not_allowed");
+    if (typeof port.exportBrowserState !== "function") return refused("unsupported_op");
+    return valueOrRefusal(await port.exportBrowserState(tabRef, consent), maxReplyBytes);
+  }
+  if (op === "import_browser_state") {
+    const consent = parseConsentScope(request["consent"]);
+    const payload = parseStatePayload(request["payload"]);
+    const nav = request["navigateUrl"];
+    if (consent === null || payload === null || (nav !== undefined && !text(nav, 2048))) return refused("params_not_allowed");
+    if (typeof port.importBrowserState !== "function") return refused("unsupported_op");
+    const result = await port.importBrowserState(id, tabRef, consent, payload, {
+      ...(nav !== undefined ? { navigateUrl: nav as string } : {}),
+      deadlineAt: deadline,
+    });
+    const base = outcomeOf(result.receipt);
+    return base.kind === "ok" && result.value !== undefined ? { ...base, value: result.value } : base;
+  }
+  return refused("unsupported_op");
+}
+
+function parseConsentScope(raw: unknown): BrowserStateConsentScope | null {
+  if (!isRecord(raw)) return null;
+  const consentId = raw["consentId"];
+  const allowedOrigins = raw["allowedOrigins"];
+  const includeCookies = raw["includeCookies"];
+  const includeStorage = raw["includeStorage"];
+  const expiresAtMs = raw["expiresAtMs"];
+  if (
+    !text(consentId, 128) ||
+    !Array.isArray(allowedOrigins) ||
+    allowedOrigins.length === 0 ||
+    allowedOrigins.length > 64 ||
+    !allowedOrigins.every((o) => text(o, 256)) ||
+    typeof includeCookies !== "boolean" ||
+    typeof includeStorage !== "boolean" ||
+    typeof expiresAtMs !== "number" ||
+    !Number.isFinite(expiresAtMs)
+  ) {
+    return null;
+  }
+  return { consentId, allowedOrigins: allowedOrigins as string[], includeCookies, includeStorage, expiresAtMs };
+}
+
+function parseStatePayload(raw: unknown): BrowserStatePayload | null {
+  if (!isRecord(raw) || !Array.isArray(raw["cookies"]) || !Array.isArray(raw["storage"])) return null;
+  return {
+    cookies: raw["cookies"] as BrowserStatePayload["cookies"],
+    storage: raw["storage"] as BrowserStatePayload["storage"],
+  };
 }
