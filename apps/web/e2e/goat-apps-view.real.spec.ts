@@ -39,7 +39,7 @@ const still = (frame: Frame, text: RegExp) => expect(async () => {
   expect(await middle(frame, text)).toBe(before);
 }).toPass();
 const pressAt = async (app: ElectronApplication, x: number, y: number) => {
-  const at = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((win) => win.isVisible())!.getContentBounds());
+  const at = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((win) => win.isVisible() && win.webContents.getURL() !== "")!.getContentBounds());
   await clickAt(at.x + x, at.y + y);
 };
 

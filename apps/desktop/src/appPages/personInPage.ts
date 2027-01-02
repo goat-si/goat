@@ -53,6 +53,8 @@ export function watchPerson(page: PersonPage, { hasLeft, isKept, overtakes }: {
   };
   const acts = (kind: "pointer" | "key") => {
     page.actedAt = Date.now();
+    // An answer from before says nothing about now.
+    askedAt = -Infinity;
     isInText = undefined;
     isHere(kind);
   };
@@ -106,11 +108,17 @@ export function watchPerson(page: PersonPage, { hasLeft, isKept, overtakes }: {
 export function watchReturns<Page extends PersonPage>(isOpen: (page: Page) => boolean) {
   const last = new WeakMap<WebContents, Page>(), before = new WeakMap<WebContents, Page>();
   const windows = new WeakSet<BrowserWindow>();
+  const forget = (owner: WebContents): void => {
+    last.delete(owner);
+    before.delete(owner);
+  };
   return {
     watch: (owner: WebContents, win: BrowserWindow): void => {
       if (windows.has(win)) return;
       windows.add(win);
       owner.on("focus", () => last.delete(owner));
+      // Whoever comes back with a press into GOAT wants to be there. The press can arrive before the window has the focus.
+      owner.on("before-mouse-event", (_event, mouse) => { if (mouse.type === "mouseDown") forget(owner); });
       win.on("blur", () => {
         const page = last.get(owner);
         if (page) before.set(owner, page);
@@ -125,9 +133,6 @@ export function watchReturns<Page extends PersonPage>(isOpen: (page: Page) => bo
       });
     },
     entered: (page: Page): void => void last.set(page.owner, page),
-    forget: (owner: WebContents): void => {
-      last.delete(owner);
-      before.delete(owner);
-    },
+    forget,
   };
 }

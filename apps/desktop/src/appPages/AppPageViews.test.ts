@@ -268,6 +268,12 @@ describe("the pages of apps", () => {
     goesAndComes();
     assert.equal(now.page.focus.mock.callCount(), 1, "the person had gone back to GOAT");
     now.page.emit("focus");
+    now.win.emit("blur");
+    now.owner.emit("focus");
+    now.owner.emit("before-mouse-event", {}, { type: "mouseDown" });
+    now.win.emit("focus");
+    assert.equal(now.page.focus.mock.callCount(), 1, "they come back with a press into GOAT");
+    now.page.emit("focus");
     now.win.focused = false;
     now.win.emit("blur");
     now.place(false, now.owner, true);

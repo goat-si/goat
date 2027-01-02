@@ -151,6 +151,29 @@ that a page goes on after all does not reach the host, the host goes on refusing
 The look at that, at `2d41fd1887`, found no P0, P1 or P2 and two P3. A step was cut off after 16 seconds, and a click can wait 20 for its
 target. It is a minute now. The other one is open below.
 
+**The checks on macOS.** The Core lane ran all cases and the list for trying by hand at `518d34e5477`. Two views beside each other, hundreds
+of letters beside an agent, dialogs, shortcuts and both windows passed. Four faults came out. Core fixed the first three on a trial
+branch, which is merged here with its commits.
+
+- An agent went on while the person typed Korean in the app. macOS shows a key that an input method takes only when it goes up. Such a key
+  counts now. The person also keeps the page while their cursor stands in a text, however long they think, because an agent's press would
+  take it away. That ends after five minutes without a key or a press, so that a forgotten cursor does not keep agents out for a night.
+  Only the direct way into the page waits for it. The app's tools and other threads do not.
+- After a look at another program the next words were lost, because Electron gives the focus to GOAT's own document. The page that had it
+  last gets it back now, unless the person comes back with a press into GOAT or something of GOAT wants the keyboard.
+- At a zoom other than 100 % the app was mostly not drawn, and a thread's app got 125 % for 120 %. Chromium looks 2 px further inside the
+  place of the page now. Something of GOAT that reaches no further than that over the edge would be covered.
+- An app was light in a dark GOAT on a light system. The document around the app now has the color scheme of GOAT, as an iframe has it, from
+  its first moment and after every change.
+
+The review of that found no P0 or P1, and four P2 in three looks, all fixed: pages of apps share one zoom, so a second page changed the
+one on screen. The look at the cursor ended too early after a double-click. Steps that were refused counted as an agent's work. And a slow
+page could keep agents out for minutes after a press on a button. The code for agents knows who has the page, and is asked now.
+
+In the real window on Linux: an agent is refused five seconds after the person's last letter while the cursor stands in the text, the
+person types on after another window was in front, a press into GOAT stays in GOAT, the app is drawn at 83, 91, 110, 120 and 131 %, and it
+follows GOAT from light to dark and back. Korean through an input method is only checked by a unit test here.
+
 Playwright makes every page say that it has the focus. The cases about the keyboard turn that off.
 
 ## For people who write apps
@@ -247,7 +270,9 @@ To be sure that the app has a view, open the command palette over it: the app tu
 | VoiceOver. Move into the app, read it, move out. Open the palette over it. | The app is reached by its name and read. The still picture is not. |
 | Resize the panel and the window, zoom GOAT in and out, enter and leave full screen. | The app stays inside its panel, without an edge beside it, and at GOAT's zoom. |
 | Two screens with different scale. Drag the window from one to the other, and leave it across both. | The app is sharp and in place. Presses land where they are made. |
-| Light and dark, changed while the app is open. | GOAT and the app change, without a flash of the other one. |
+| Type Korean in the app, think for ten seconds, look at another program, come back and type on, while an agent works there all the time. | The agent waits. Every syllable is in the person's text, in one piece. |
+| Come back to GOAT with a press into the message box. | The next words are in the message box. |
+| Light and dark, changed while the app is open, and GOAT set to the other one than the system. | GOAT and the app change, without a flash of the other one. |
 | Minimize, hide with Cmd+H, and put the Mac to sleep for a minute, each with text in the app that is not saved. | The text is still there, and the app answers. |
 | Menus, toasts, the find bar, a question and an approval card of GOAT over the app. | GOAT is always on top and can be pressed. |
 
@@ -256,4 +281,4 @@ app and delete the scratch folder.
 
 ## Still to do
 
-The checks on macOS and Windows, and what is open above.
+The checks on macOS once more for the four faults above, those on Windows, and what is open above.
