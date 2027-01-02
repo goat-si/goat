@@ -204,8 +204,16 @@ impl PenLinks {
         u64::try_from(self.relay_health_epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
+    fn pen_channel(&self) -> Option<PenChannel> {
+        self.pen_node.as_ref().map(|(ch, _)| *ch)
+    }
+
+    fn pen_home(&self) -> Option<&Path> {
+        self.pen_node.as_ref().map(|(_, dir)| dir.as_path())
+    }
+
     pub(super) fn publish_relay_health(&self) {
-        let Some(ch) = self.channel else {
+        let Some(ch) = self.pen_channel() else {
             return;
         };
         let snapshot = self
@@ -254,7 +262,7 @@ impl PenLinks {
 
     fn refresh_observed_snapshot_relays(&self) -> Vec<SnapshotRelay> {
         if let Some(observed) =
-            crate::pen_snapshot::snapshot_relays_for(self.channel, &self.self_id)
+            crate::pen_snapshot::snapshot_relays_for(self.pen_channel(), &self.self_id)
         {
             let changed = {
                 let held = self
@@ -324,10 +332,11 @@ impl PenLinks {
         &self,
         snapshot_relays: &[SnapshotRelay],
     ) -> Vec<goat2_mesh::relay_health::RelayCandidate> {
-        let roles = self
-            .channel
-            .map(crate::pen_snapshot::channel_roles)
-            .unwrap_or_default();
+        let roles = crate::pen_snapshot::effective_roles_for(
+            self.pen_channel(),
+            &self.self_id,
+            self.pen_home(),
+        );
         snapshot_relays
             .iter()
             .map(|r| {
@@ -399,7 +408,8 @@ impl PenLinks {
             return Some(reason);
         }
         let ranked = health.rank_candidates(&candidates, now_ms);
-        let primary_key = RelaySelector::configured_primary(&candidates)
+        let primary_key = health
+            .configured_primary(&candidates)
             .map(|c| goat2_mesh::relay_health::canonical_relay_key(&c.url));
         if primary_key.as_deref() == Some(to_key.as_str())
             && ranked.first().is_some_and(|best| {
@@ -819,8 +829,9 @@ mod ha_and_direct_tests {
         );
         assert!(recovered.recoveries >= 1);
 
-        // Standby-first runtime override `[S standby, A primary, B current]`: parked S at index 0
-        // must never block probing or committing recovery onto effective primary A.
+        // Standby-first `[S standby, A primary, B current]`: parked S at index 0 must never
+        // block probing or committing onto effective primary A across Closed, Open, HalfOpen,
+        // AND the 60s make-before-break overlap (`S parked -> S up/current -> A up while S up`).
         pen.sync_relays(&[
             SnapshotRelay {
                 url: "https://sb.example".into(),
@@ -835,16 +846,65 @@ mod ha_and_direct_tests {
                 uplink: "up".into(),
             },
         ]);
+        // 1. A Up/Closed -> probe & commit allowed.
         assert!(pen.should_attempt_primary_relay("https://r2.example"));
         assert_eq!(
             pen.should_commit_relay_switch("https://r2.example", "https://r1.example"),
             Some(FailoverReason::PrimaryRecovered)
         );
-        // When A trips open, probing is suppressed even with parked S at index 0.
+        // 2. A Open -> probe suppressed.
         for _ in 0..3 {
             pen.record_relay_dial_failure("https://r1.example");
         }
         assert!(!pen.should_attempt_primary_relay("https://r2.example"));
+        // 3. A HalfOpen (uplink flap -> up) while S is parked -> probe allowed.
+        pen.sync_relays(&[
+            SnapshotRelay {
+                url: "https://sb.example".into(),
+                uplink: "up".into(),
+            },
+            SnapshotRelay {
+                url: "https://r1.example".into(),
+                uplink: "connecting".into(),
+            },
+            SnapshotRelay {
+                url: "https://r2.example".into(),
+                uplink: "connecting".into(),
+            },
+        ]);
+        // 4. Make-before-break overlap: S still "up" (current) as A returns "up" (HalfOpen).
+        pen.sync_relays(&[
+            SnapshotRelay {
+                url: "https://sb.example".into(),
+                uplink: "up".into(),
+            },
+            SnapshotRelay {
+                url: "https://r1.example".into(),
+                uplink: "up".into(),
+            },
+            SnapshotRelay {
+                url: "https://r2.example".into(),
+                uplink: "up".into(),
+            },
+        ]);
+        assert!(pen.should_attempt_primary_relay("https://sb.example"));
+        assert!(pen.should_attempt_primary_relay("https://r2.example"));
+        pen.record_relay_dial_success("https://r1.example", Duration::from_millis(10));
+        assert_eq!(
+            pen.should_commit_relay_switch("https://sb.example", "https://r1.example"),
+            Some(FailoverReason::PrimaryRecovered)
+        );
+
+        // Disk-backed `relay-roles.json` override works immediately even if S was never seen parked.
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("relay-roles.json"),
+            r#"{"primary":[],"standby":["https://sb.example"]}"#,
+        )
+        .unwrap();
+        let disk_roles = crate::pen_snapshot::effective_roles(PenChannel::Dev, Some(tmp.path()));
+        assert!(disk_roles.is_standby("https://sb.example"));
+        assert!(!disk_roles.is_standby("https://r1.example"));
 
         pen.record_direct_failure(A, DirectFailureReason::NoDirectAddress);
         assert!(pen.direct_upgrade_cached_absent(A));

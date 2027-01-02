@@ -429,7 +429,7 @@ pub type PeerConnectedCallback = Arc<dyn Fn(String) + Send + Sync>;
 /// Every member's link for one Pen service run (dropped with the run: links and tasks stop).
 pub struct PenLinks {
     transport: Arc<dyn PeerTransport>,
-    channel: Option<PenChannel>,
+    pen_node: Option<(PenChannel, PathBuf)>,
     self_id: String,
     links: Arc<RemoteLinks>,
     bindings: Arc<Bindings>,
@@ -587,11 +587,11 @@ impl PenLinks {
         bindings: Arc<Bindings>,
         alerts: Arc<IdentityAlerts>,
     ) -> Arc<Self> {
-        let channel = node.channel;
+        let pen_meta = (node.channel, node.dir.clone());
         Self::with_transport_channel_and_config(
             (
                 Arc::new(PenServiceTransport::new(node, binary)),
-                Some(channel),
+                Some(pen_meta),
             ),
             self_id,
             links,
@@ -611,11 +611,11 @@ impl PenLinks {
         alerts: Arc<IdentityAlerts>,
         on_change: Option<ChangeHook>,
     ) -> Arc<Self> {
-        let channel = node.channel;
+        let pen_meta = (node.channel, node.dir.clone());
         let links = Self::with_transport_channel_and_config(
             (
                 Arc::new(PenServiceTransport::new(node.clone(), binary)),
-                Some(channel),
+                Some(pen_meta),
             ),
             self_id,
             links,
@@ -674,7 +674,7 @@ impl PenLinks {
     }
 
     fn with_transport_channel_and_config(
-        (transport, channel): (Arc<dyn PeerTransport>, Option<PenChannel>),
+        (transport, pen_node): (Arc<dyn PeerTransport>, Option<(PenChannel, PathBuf)>),
         self_id: String,
         links: Arc<RemoteLinks>,
         bindings: Arc<Bindings>,
@@ -684,7 +684,7 @@ impl PenLinks {
     ) -> Arc<Self> {
         let this = Arc::new(PenLinks {
             transport,
-            channel,
+            pen_node,
             self_id,
             links,
             bindings,
@@ -747,10 +747,11 @@ impl PenLinks {
             #[cfg(test)]
             probe_sweeps: AtomicU64::new(0),
         });
-        if let Some(ch) = this.channel {
+        if let Some((ch, ref dir)) = this.pen_node {
             crate::pen_snapshot::register_relay_wake(
                 ch,
                 &this.self_id,
+                Some(dir.clone()),
                 Arc::downgrade(&this.direct_upgrade_wake),
             );
         }

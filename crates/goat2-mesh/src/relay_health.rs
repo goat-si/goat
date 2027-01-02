@@ -191,6 +191,9 @@ struct EndpointHealth {
     circuit_opens: u64,
     recoveries: u64,
     last_updated_ms: u64,
+    /// True once Pen reported this relay with `uplink == "standby"`, preserving standby role
+    /// across the 60s make-before-break overlap while it reports `"up"` alongside a recovered primary.
+    observed_standby: bool,
 }
 
 impl EndpointHealth {
@@ -207,6 +210,7 @@ impl EndpointHealth {
             circuit_opens: 0,
             recoveries: 0,
             last_updated_ms: now_ms,
+            observed_standby: false,
         }
     }
 
@@ -300,6 +304,9 @@ impl RelaySelector {
             let was_up = entry.uplink.is_up();
             entry.url = relay.url.trim().to_owned();
             entry.uplink = next_uplink;
+            if relay.uplink.trim().eq_ignore_ascii_case("standby") {
+                entry.observed_standby = true;
+            }
             entry.last_updated_ms = now_ms;
             if was_up && !next_uplink.is_up() {
                 self.uplink_losses = self.uplink_losses.saturating_add(1);
@@ -310,11 +317,14 @@ impl RelaySelector {
             }
         }
         for (key, entry) in self.endpoints.iter_mut() {
-            if !seen.contains(key) && entry.uplink.is_up() {
-                entry.uplink = RelayUplink::Connecting;
-                entry.last_updated_ms = now_ms;
-                self.uplink_losses = self.uplink_losses.saturating_add(1);
-                lost.push(entry.url.clone());
+            if !seen.contains(key) {
+                entry.observed_standby = false;
+                if entry.uplink.is_up() {
+                    entry.uplink = RelayUplink::Connecting;
+                    entry.last_updated_ms = now_ms;
+                    self.uplink_losses = self.uplink_losses.saturating_add(1);
+                    lost.push(entry.url.clone());
+                }
             }
         }
         lost
@@ -462,9 +472,10 @@ impl RelaySelector {
         if candidates.len() == 1 {
             let c = &candidates[0];
             let (circuit, ewma, uplink) = self.effective_state(c, now_ms);
+            let role = self.effective_role(c);
             return vec![RankedRelay {
                 url: c.url.clone(),
-                role: c.role,
+                role,
                 uplink,
                 circuit,
                 ewma_latency_ms: ewma,
@@ -482,14 +493,9 @@ impl RelaySelector {
             }
             let entry = self.endpoints.get(&key);
             let (circuit, ewma, uplink) = self.effective_state(c, now_ms);
+            let role = self.effective_role(c);
             let failures = entry.map_or(0, |e| e.consecutive_failures);
-            let tier = selection_tier(
-                c.role,
-                uplink,
-                circuit,
-                ewma,
-                self.config.degraded_latency_ms,
-            );
+            let tier = selection_tier(role, uplink, circuit, ewma, self.config.degraded_latency_ms);
             let score =
                 ewma.unwrap_or(100.0) + f64::from(failures) * self.config.failure_penalty_ms;
             let open_until = match circuit {
@@ -499,12 +505,12 @@ impl RelaySelector {
             ranked.push((
                 tier,
                 open_until,
-                c.role,
+                role,
                 score,
                 idx,
                 RankedRelay {
                     url: c.url.clone(),
-                    role: c.role,
+                    role,
                     uplink,
                     circuit,
                     ewma_latency_ms: ewma,
@@ -577,33 +583,43 @@ impl RelaySelector {
         None
     }
 
+    /// Effective role of `candidate`, preserving `Standby` from explicit config or prior
+    /// observed `"standby"` uplink state across make-before-break `"up"` overlap windows.
+    pub fn effective_role(&self, candidate: &RelayCandidate) -> RelayRole {
+        if candidate.role == RelayRole::Standby {
+            return RelayRole::Standby;
+        }
+        if self
+            .endpoints
+            .get(&canonical_relay_key(&candidate.url))
+            .is_some_and(|e| e.observed_standby)
+        {
+            return RelayRole::Standby;
+        }
+        RelayRole::Primary
+    }
+
     /// The node's effective configured primary relay, matching Pen's `Core::primary_relay`:
-    /// the first configured relay that does not stand by (`RelayRole::Primary`), falling back to
-    /// the first candidate when every relay is marked `Standby`.
-    pub fn configured_primary(candidates: &[RelayCandidate]) -> Option<&RelayCandidate> {
+    /// first candidate whose effective role is `Primary`, else the first candidate.
+    pub fn configured_primary<'a>(
+        &self,
+        candidates: &'a [RelayCandidate],
+    ) -> Option<&'a RelayCandidate> {
         candidates
             .iter()
-            .find(|c| c.role == RelayRole::Primary)
+            .find(|c| self.effective_role(c) == RelayRole::Primary)
             .or_else(|| candidates.first())
     }
 
-    /// Whether a link currently on `current_relay` is eligible to probe the node's effective
-    /// configured primary relay ([`Self::configured_primary`], the only relay Pen's
-    /// `service.dial.primary` dials).
-    ///
-    /// Separated from [`Self::should_failover`]: allows periodic verification of the effective
-    /// primary whenever it differs from `current_relay`, its uplink is `Up`, and its circuit is
-    /// not `Open` — covering standby-first lists (`[S standby, A primary, B current]`),
-    /// initially-connecting primaries that just came `Up` (`Closed` with no RTT sample yet),
-    /// `HalfOpen` recoveries, and previously slower primaries re-probed for EWMA refresh — while
-    /// preventing non-primary relays from authorizing probes of an `Open` primary.
+    /// Whether a link on `current_relay` may probe the effective primary ([`Self::configured_primary`]):
+    /// allowed whenever the primary differs from `current_relay`, is `Up`, and is not `Open`.
     pub fn should_probe_primary(
         &self,
         current_relay: &str,
         candidates: &[RelayCandidate],
         now_ms: u64,
     ) -> bool {
-        let Some(primary) = Self::configured_primary(candidates) else {
+        let Some(primary) = self.configured_primary(candidates) else {
             return false;
         };
         let primary_key = canonical_relay_key(&primary.url);
@@ -668,47 +684,20 @@ fn selection_tier(
     ewma: Option<f64>,
     degraded_latency_ms: f64,
 ) -> u8 {
+    use {CircuitState as C, RelayRole as R, RelayUplink as U};
     let degraded = ewma.is_some_and(|ms| ms >= degraded_latency_ms);
     match (role, uplink, circuit, degraded) {
-        // Healthy, low-latency, closed-circuit primaries win first.
-        (RelayRole::Primary, RelayUplink::Up, CircuitState::Closed, false) => 0,
-        // Half-open primary ready for a recovery probe.
-        (RelayRole::Primary, RelayUplink::Up, CircuitState::HalfOpen, _) => 1,
-        // Healthy primary with high latency still outranks standby unless standby is healthy,
-        // wait: a healthy low-latency standby beats a degraded primary so multi-relay HA can shift
-        // load off a saturated primary.
-        (RelayRole::Standby, RelayUplink::Up, CircuitState::Closed, false) => 2,
-        (RelayRole::Primary, RelayUplink::Up, CircuitState::Closed, true) => 3,
-        (RelayRole::Standby, RelayUplink::Up, CircuitState::HalfOpen, _) => 4,
-        (RelayRole::Standby, RelayUplink::Up, CircuitState::Closed, true) => 5,
-        // Unknown uplink (e.g. invite list before snapshot) with closed/half-open circuit.
-        (
-            RelayRole::Primary,
-            RelayUplink::Unknown,
-            CircuitState::Closed | CircuitState::HalfOpen,
-            _,
-        ) => 6,
-        (
-            RelayRole::Standby,
-            RelayUplink::Unknown,
-            CircuitState::Closed | CircuitState::HalfOpen,
-            _,
-        ) => 7,
-        // Connecting/replaced uplinks that have not tripped the circuit breaker.
-        (
-            RelayRole::Primary,
-            RelayUplink::Connecting | RelayUplink::Replaced,
-            CircuitState::Closed | CircuitState::HalfOpen,
-            _,
-        ) => 8,
-        (
-            RelayRole::Standby,
-            RelayUplink::Connecting | RelayUplink::Replaced,
-            CircuitState::Closed | CircuitState::HalfOpen,
-            _,
-        ) => 9,
-        // Open-circuit fallback: share one tier so earliest cooldown expiry wins regardless of role.
-        (_, _, CircuitState::Open { .. }, _) => 10,
+        (R::Primary, U::Up, C::Closed, false) => 0,
+        (R::Primary, U::Up, C::HalfOpen, _) => 1,
+        (R::Standby, U::Up, C::Closed, false) => 2,
+        (R::Primary, U::Up, C::Closed, true) => 3,
+        (R::Standby, U::Up, C::HalfOpen, _) => 4,
+        (R::Standby, U::Up, C::Closed, true) => 5,
+        (R::Primary, U::Unknown, C::Closed | C::HalfOpen, _) => 6,
+        (R::Standby, U::Unknown, C::Closed | C::HalfOpen, _) => 7,
+        (R::Primary, U::Connecting | U::Replaced, C::Closed | C::HalfOpen, _) => 8,
+        (R::Standby, U::Connecting | U::Replaced, C::Closed | C::HalfOpen, _) => 9,
+        (_, _, C::Open { .. }, _) => 10,
     }
 }
 
@@ -939,11 +928,13 @@ mod tests {
             cand("https://a.example", RelayRole::Primary, RelayUplink::Up),
             cand("https://b.example", RelayRole::Primary, RelayUplink::Up),
         ];
+        let mut sb_sel = RelaySelector::default();
         assert_eq!(
-            RelaySelector::configured_primary(&standby_first).map(|c| c.url.as_str()),
+            sb_sel
+                .configured_primary(&standby_first)
+                .map(|c| c.url.as_str()),
             Some("https://a.example")
         );
-        let mut sb_sel = RelaySelector::default();
         sb_sel.record_success("https://b.example", 20.0, 1_000);
         // 1. A Up + Closed (fresh) -> probe allowed.
         assert!(sb_sel.should_probe_primary("https://b.example", &standby_first, 1_100));
@@ -954,6 +945,41 @@ mod tests {
         assert!(!sb_sel.should_probe_primary("https://b.example", &standby_first, 1_500));
         // 3. A HalfOpen (cooldown expired) -> probe allowed.
         assert!(sb_sel.should_probe_primary("https://b.example", &standby_first, 20_000));
+        // 4. Make-before-break 60s overlap: S parked -> S up/current -> A up while S still up.
+        let mut overlap = RelaySelector::default();
+        overlap.sync_uplinks(
+            &snap(&[
+                ("https://s.example", "standby"),
+                ("https://a.example", "up"),
+            ]),
+            1_000,
+        );
+        overlap.sync_uplinks(
+            &snap(&[
+                ("https://s.example", "up"),
+                ("https://a.example", "connecting"),
+            ]),
+            2_000,
+        );
+        overlap.sync_uplinks(
+            &snap(&[("https://s.example", "up"), ("https://a.example", "up")]),
+            3_000,
+        );
+        let overlap_cands = vec![
+            cand("https://s.example", RelayRole::Primary, RelayUplink::Up),
+            cand("https://a.example", RelayRole::Primary, RelayUplink::Up),
+        ];
+        assert_eq!(
+            overlap
+                .configured_primary(&overlap_cands)
+                .map(|c| c.url.as_str()),
+            Some("https://a.example")
+        );
+        assert!(overlap.should_probe_primary("https://s.example", &overlap_cands, 3_100));
+        assert_eq!(
+            overlap.should_failover("https://s.example", &overlap_cands, 3_100),
+            Some(("https://a.example".into(), FailoverReason::PrimaryRecovered))
+        );
 
         // Invalid RTT samples must not overwrite EWMA with 0.0.
         sel.record_success("https://r2.example", 42.0, 3_100);

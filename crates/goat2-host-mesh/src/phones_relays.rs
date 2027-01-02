@@ -4,7 +4,7 @@ use super::{NodeInfo, PenChannel};
 use goat2_mesh::pen::SnapshotRelay;
 use goat2_mesh::relay_health::{RelayCandidate, RelayRole, RelaySelector};
 use goat2_pen_proto::relay_roles::RelayRoles;
-use goat2_pen_proto::wire::{ChannelTag, compiled_relay_roles, compiled_relays};
+use goat2_pen_proto::wire::{ChannelTag, compiled_relays};
 
 /// The most relays a pairing QR carries.
 const QR_RELAYS: usize = 2;
@@ -37,7 +37,7 @@ fn relay_host(url: &str) -> Option<String> {
 /// falls back to static primary-first ordering.
 pub(super) fn for_invite(node: &NodeInfo) -> Vec<&str> {
     let allowed = allowed_relays(node.channel);
-    let roles = compiled_relay_roles(tag(node.channel));
+    let roles = crate::pen_snapshot::effective_roles_for(Some(node.channel), &node.node_id, None);
     if let Some(observed) =
         crate::pen_snapshot::snapshot_relays_for(Some(node.channel), &node.node_id)
         && observed.len() == node.relays.len()

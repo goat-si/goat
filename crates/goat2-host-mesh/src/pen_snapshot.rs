@@ -2,6 +2,7 @@
 //! invites' node info, the relays that lost their uplink, and which deliveries wait while the member list is stale.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, Weak};
 use std::time::Instant;
 
@@ -9,6 +10,9 @@ use goat2_mesh::pen::{PenChannel, PenNode, ServiceFrom, Snapshot, SnapshotRelay}
 use goat2_mesh::relay_health::{RelayCandidate, RelayRole, RelaySelector, canonical_relay_key};
 use goat2_pen_proto::relay_roles::RelayRoles;
 use goat2_pen_proto::wire::{ChannelTag, compiled_relay_roles};
+
+/// Filename Pen uses for local relay-role overrides beside `config.json` (`goat2-pen-node/src/standby.rs`).
+const RELAY_ROLES_FILE: &str = "relay-roles.json";
 
 /// Latest observed snapshot relay states, live health scores, and recovery wakeups keyed by
 /// `(channel, self_node_id)` so `phones_relays` and `PenLinks` consume live snapshot uplink and
@@ -27,6 +31,7 @@ struct ObservedNodeState {
     relays: Vec<SnapshotRelay>,
     selector: Option<(RelaySelector, Instant)>,
     wake: Option<Weak<tokio::sync::Notify>>,
+    pen_home: Option<PathBuf>,
 }
 
 type ObservedRelayMap = HashMap<(u8, String), ObservedNodeState>;
@@ -39,6 +44,7 @@ fn observed_relays() -> &'static Mutex<ObservedRelayMap> {
 pub(crate) fn register_relay_wake(
     channel: PenChannel,
     self_id: &str,
+    pen_home: Option<PathBuf>,
     wake: Weak<tokio::sync::Notify>,
 ) {
     if self_id.is_empty() {
@@ -49,7 +55,11 @@ pub(crate) fn register_relay_wake(
     if map.len() >= MAX_OBSERVED_NODES && !map.contains_key(&key) {
         map.clear();
     }
-    map.entry(key).or_default().wake = Some(wake);
+    let entry = map.entry(key).or_default();
+    entry.wake = Some(wake);
+    if pen_home.is_some() {
+        entry.pen_home = pen_home;
+    }
 }
 
 pub(crate) fn record_relay_health(
@@ -143,6 +153,57 @@ pub(crate) fn channel_roles(channel: PenChannel) -> RelayRoles {
     compiled_relay_roles(tag)
 }
 
+/// Effective relay roles for `channel` overlaid with local `relay-roles.json` overrides in
+/// `pen_home` (identical to `goat2_pen_node::standby::relay_roles`), independent of transient
+/// relay uplink state.
+pub(crate) fn effective_roles(channel: PenChannel, pen_home: Option<&Path>) -> RelayRoles {
+    let base = channel_roles(channel);
+    let Some(dir) = pen_home else {
+        return base;
+    };
+    let Ok(bytes) = std::fs::read(dir.join(RELAY_ROLES_FILE)) else {
+        return base;
+    };
+    let Ok(val) = goat2_pen_proto::strictjson::parse(&bytes) else {
+        return base;
+    };
+    match RelayRoles::from_value(&val) {
+        Ok(own) => base.overlaid(&own),
+        Err(_) => base,
+    }
+}
+
+pub(crate) fn effective_roles_for(
+    channel: Option<PenChannel>,
+    self_id: &str,
+    pen_home: Option<&Path>,
+) -> RelayRoles {
+    let Some(ch) = channel else {
+        return RelayRoles::new();
+    };
+    if let Some(dir) = pen_home {
+        return effective_roles(ch, Some(dir));
+    }
+    let cached_home = observed_relays()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(&(channel_key(ch), self_id.to_owned()))
+        .and_then(|s| s.pen_home.clone());
+    effective_roles(ch, cached_home.as_deref())
+}
+
+fn record_pen_home(channel: PenChannel, self_id: &str, dir: &Path) {
+    if self_id.is_empty() {
+        return;
+    }
+    let mut map = observed_relays().lock().unwrap_or_else(|p| p.into_inner());
+    let key = (channel_key(channel), self_id.to_owned());
+    if map.len() >= MAX_OBSERVED_NODES && !map.contains_key(&key) {
+        map.clear();
+    }
+    map.entry(key).or_default().pen_home = Some(dir.to_path_buf());
+}
+
 /// Rank `relays` using [`RelaySelector`] (uplink state, EWMA latency, circuit-breaker backoff,
 /// and primary/standby role awareness so healthy standbys outrank down or open-circuit primaries).
 pub fn rank_snapshot_relays(
@@ -176,12 +237,13 @@ pub fn node_info_ranked(
     selector: &RelaySelector,
     now_ms: u64,
 ) -> Option<crate::phones::NodeInfo> {
+    record_pen_home(node.channel, &snapshot.self_id, &node.dir);
     record_snapshot_relays(node.channel, &snapshot.self_id, &snapshot.relays);
     let me = snapshot
         .members
         .iter()
         .find(|m| m.node_id == snapshot.self_id)?;
-    let roles = channel_roles(node.channel);
+    let roles = effective_roles(node.channel, Some(&node.dir));
     Some(crate::phones::NodeInfo {
         channel: node.channel,
         node_id: snapshot.self_id.clone(),
