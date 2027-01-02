@@ -177,7 +177,7 @@ pub(super) fn request_opened(
         match posted {
             CardPost::Posted(card) => {
                 agent
-                    .card_posted(store, tid, request_id.clone(), card)
+                    .card_posted(store, tid, request_id.clone(), *card)
                     .await;
                 // Closed while the post was on its way (and no click is resolving it): the card
                 // loses its buttons now, since the scan that read the close found no card.
@@ -437,11 +437,12 @@ async fn post_shared_channel_approval_to_dm(
             // Persist the DM card BEFORE posting the shared-channel notice so early clicks in the
             // DM are never lost and a crash in this window never leaves dead buttons.
             rt.agent
+                .clone()
                 .card_posted(
                     rt.conversations.clone(),
                     thread_id.to_string(),
                     request.request_id.as_str().to_owned(),
-                    card.clone(),
+                    (*card).clone(),
                 )
                 .await;
             let (notice_blocks, notice_text) = cards::shared_channel_approval_notice();

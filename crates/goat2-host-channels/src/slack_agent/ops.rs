@@ -325,7 +325,7 @@ pub async fn record_bridge_failure(
 
 /// Result of attempting to post an interactive Slack request card.
 pub enum CardPost {
-    Posted(Card),
+    Posted(Box<Card>),
     NotSent { retry_after_ms: Option<u64> },
     Refused,
     Settled,
@@ -397,7 +397,7 @@ pub async fn post_request_card(
     match answer {
         Ok(answer) => match answer.get("outcome").and_then(Value::as_str) {
             Some("delivered") => match answer.get("ts").and_then(Value::as_str) {
-                Some(ts) => CardPost::Posted(Card {
+                Some(ts) => CardPost::Posted(Box::new(Card {
                     channel_id: address.channel_id.clone(),
                     ts: ts.to_owned(),
                     text,
@@ -405,7 +405,7 @@ pub async fn post_request_card(
                     approver_user_id: None,
                     notice_channel_id: None,
                     notice_ts: None,
-                }),
+                })),
                 None => CardPost::Settled,
             },
             Some("retryable") => CardPost::NotSent {

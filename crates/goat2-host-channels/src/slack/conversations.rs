@@ -74,7 +74,9 @@ pub enum SlackCardClaim {
     Claimed,
     /// A card was claimed before (by this host before a restart, or a post whose outcome is
     /// unknown): never posted again. `posted` holds it once Slack confirmed it.
-    Held { posted: Option<SlackPostedCard> },
+    Held {
+        posted: Option<Box<SlackPostedCard>>,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -346,7 +348,7 @@ impl SlackConversationStore {
                 notice_channel_id,
                 notice_ts,
             )) => SlackCardClaim::Held {
-                posted: Some(SlackPostedCard {
+                posted: Some(Box::new(SlackPostedCard {
                     channel_id,
                     ts,
                     text: text.unwrap_or_default(),
@@ -354,7 +356,7 @@ impl SlackConversationStore {
                     approver_user_id,
                     notice_channel_id,
                     notice_ts,
-                }),
+                })),
             },
             Some(_) => SlackCardClaim::Held { posted: None },
             None => {
@@ -731,7 +733,9 @@ mod tests {
         let store = SlackConversationStore::open(&path).unwrap();
         assert_eq!(
             held(&store, "req_posted", 2_000),
-            SlackCardClaim::Held { posted: Some(card) }
+            SlackCardClaim::Held {
+                posted: Some(Box::new(card))
+            }
         );
         assert_eq!(
             held(&store, "req_unknown", 2_000),

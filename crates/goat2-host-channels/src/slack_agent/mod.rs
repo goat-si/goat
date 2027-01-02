@@ -497,7 +497,9 @@ impl AgentState {
             Ok(SlackCardClaim::Claimed) => true,
             Ok(SlackCardClaim::Held { posted }) => {
                 if let Some(card) = posted {
-                    self.lock().cards.insert(request_id.to_owned(), card.into());
+                    self.lock()
+                        .cards
+                        .insert(request_id.to_owned(), (*card).into());
                 }
                 false
             }

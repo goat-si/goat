@@ -227,8 +227,10 @@ mod tests {
                 hits_bg.fetch_add(1, Ordering::SeqCst);
             }
         });
-        let guard = super::super::net_guard::NetGuard::new();
-        let policy = super::super::net_guard::EndpointPolicy::LoopbackHttp;
+        let guard = super::super::net_guard::NetGuard::system();
+        let policy = super::super::net_guard::EndpointPolicy::for_server_class(
+            super::super::net_guard::IpClass::Loopback,
+        );
         for f in "Host content-length Transfer-Encoding Connection Keep-Alive TE Trailer Upgrade Proxy-Authorization Mcp-Session-Id Mcp-Protocol-Version".split(' ') {
             let h = ServerHeaders::new(&url, [(f.to_owned(), "bad".to_owned())]);
             assert!(h.has_forbidden_header() && h.for_target(&url.parse().unwrap()).is_empty());

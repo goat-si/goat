@@ -105,7 +105,12 @@ fn reconcile_resolved_holds(
         let Some(outcome) = resolved else {
             continue;
         };
-        let approve = matches!(outcome, RequestOutcome::Approved);
+        let approve = matches!(
+            outcome,
+            RequestOutcome::Accept
+                | RequestOutcome::AcceptForSession
+                | RequestOutcome::AcceptAlways
+        );
         let _ = decide_egress_hold(&hold.hold_id, approve);
         pending_threads
             .lock()
