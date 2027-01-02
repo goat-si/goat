@@ -5,16 +5,17 @@ import { EventEmitter } from "node:events";
 import { beforeEach, describe, it, mock } from "node:test";
 import { debuggerThatMarksInput, PERSON_ACTS } from "../preview/cdpInput.ts";
 import type { AutomationPort } from "../preview/automation/AutomationPort.ts";
-import { clipToWindow, createAppPageViews, FREE_FOR_MS, STILL_THERE_MS } from "./AppPageViews.ts";
+import { clipToWindow, createAppPageViews, FREE_FOR_MS } from "./AppPageViews.ts";
+import { FORGOTTEN_MS, STILL_THERE_MS } from "./personInPage.ts";
 import { addressMask, appAddress } from "./appPageAddress.ts";
 import { appPageContents } from "./appPageContents.ts";
 import { isAppPageUrl } from "./appPageRules.ts";
-import { appPageViewsEnabled, APP_PAGE_CLOSE, APP_PAGE_EDGE, APP_PAGE_EVENT, APP_PAGE_FINISH, APP_PAGE_HELLO, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_TAB_IN } from "./channels.ts";
+import { appPageViewsEnabled, APP_PAGE_CLOSE, APP_PAGE_EDGE, APP_PAGE_EVENT, APP_PAGE_FINISH, APP_PAGE_HELLO, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_SCHEME, APP_PAGE_TAB_IN } from "./channels.ts";
 import { namesApp, servedOp } from "./appPageRelay.ts";
 import { joinAutomation } from "./joinAutomation.ts";
 
 const URL_OF_APP = "http://127.0.0.1:4100/api/artifacts/render/abc";
-const REQUEST = { page: "goat-app:goat2-local:thr_1:notes", app: "notes", name: "Notes", thread: "goat2-local:thr_1", url: URL_OF_APP, allowForms: false };
+const REQUEST = { page: "goat-app:goat2-local:thr_1:notes", app: "notes", name: "Notes", thread: "goat2-local:thr_1", url: URL_OF_APP, allowForms: false, dark: true };
 const RECT = { x: 10, y: 20, width: 300, height: 200 };
 
 class Contents extends EventEmitter {
@@ -176,7 +177,7 @@ describe("the pages of apps", () => {
   });
 
   it("keep agents away as long as the cursor of the person stands in a text", async (t) => {
-    t.mock.timers.enable({ apis: ["setInterval"] });
+    t.mock.timers.enable({ apis: ["setInterval", "Date"] });
     await now.open(now.owner);
     let answer: () => Promise<unknown> = async () => true;
     Object.assign(now.page, { focusedFrame: { executeJavaScript: () => answer() } });
@@ -200,6 +201,11 @@ describe("the pages of apps", () => {
     now.owner.focused = false;
     now.page.emit("focus");
     assert.equal(await later(), 2, "a dialog gave them the keyboard back");
+    assert.equal(now.stepStarts("goat2-local:thr_1", "app:notes"), undefined, "a step that is refused beside them is none");
+    t.mock.timers.tick(FORGOTTEN_MS);
+    assert.equal(await later(), 0, "nobody was there for a long time");
+    now.page.emit("before-input-event", {}, { type: "keyUp", key: "한" });
+    assert.equal(await later(), 2, "and they type again");
     answer = async () => false;
     assert.equal(await later(), 0, "their press closed the text");
     now.page.emit("before-mouse-event", {}, { type: "mouseDown" });
@@ -233,6 +239,24 @@ describe("the pages of apps", () => {
     now.owner.emit("focus");
     goesAndComes();
     assert.equal(now.page.focus.mock.callCount(), 1, "the person had gone back to GOAT");
+    now.page.emit("focus");
+    now.win.focused = false;
+    now.win.emit("blur");
+    now.place(false, now.owner, true);
+    now.win.focused = true;
+    now.owner.emit("focus");
+    now.win.emit("focus");
+    assert.equal(now.page.focus.mock.callCount(), 1, "a dialog that opened meanwhile waits for the keyboard");
+  });
+
+  it("are light or dark as GOAT is", async () => {
+    await now.open(now.owner);
+    const shell = now.session.protocol.handle.mock.calls[0]!.arguments[1] as (request: { url: string }) => Response;
+    assert.match(await shell({ url: now.page.url }).text(), /^<!doctype html><html style="color-scheme:dark">/);
+    now.ipcMain.emit(APP_PAGE_SCHEME, { sender: now.page }, REQUEST.page, false);
+    assert.equal(now.page.send.mock.callCount(), 0, "only GOAT's window says so");
+    now.ipcMain.emit(APP_PAGE_SCHEME, { sender: now.owner }, REQUEST.page, false);
+    assert.deepEqual(now.page.send.mock.calls.map((call) => call.arguments), [[APP_PAGE_SCHEME, false]]);
   });
 
   it("have exactly the zoom of GOAT's window", async () => {
@@ -322,11 +346,10 @@ describe("the pages of apps", () => {
     await now.open(now.owner);
     const key = () => now.page.emit("before-input-event", {}, { type: "keyDown", key: "a" });
     const told = () => now.owner.send.mock.calls.map((call) => (call.arguments[1] as { type: string }).type);
-    key();
-    assert.deepEqual(told(), []);
     const ends = now.stepStarts("goat2-local:thr_1", "app:notes")!;
     key(), key();
     ends();
+    key();
     assert.deepEqual(told(), ["stepStarts", "personActs", "stepEnds"]);
   });
 

@@ -1,6 +1,6 @@
 // What GOAT's own window can do with the pages of apps. A port cannot go through the context bridge, so it comes as a message.
 import type { IpcRenderer } from "electron";
-import { appPageViewsEnabled, APP_PAGE_CLOSE, APP_PAGE_EVENT, APP_PAGE_FINISH, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_PORT, APP_PAGE_TAB_IN, APP_PAGE_TAB_ON } from "./channels.ts";
+import { appPageViewsEnabled, APP_PAGE_CLOSE, APP_PAGE_EVENT, APP_PAGE_FINISH, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_PORT, APP_PAGE_SCHEME, APP_PAGE_TAB_IN, APP_PAGE_TAB_ON } from "./channels.ts";
 
 export interface AppPageRequest {
   readonly page: string;
@@ -10,6 +10,8 @@ export interface AppPageRequest {
   readonly thread: string | null;
   readonly url: string;
   readonly allowForms: boolean;
+  /** Whether GOAT is dark when the page opens. */
+  readonly dark: boolean;
 }
 export interface AppPagePlace {
   readonly page: string;
@@ -29,6 +31,7 @@ export interface AppPagesBridge {
   readonly close: (page: string) => void;
   readonly place: (place: AppPagePlace) => void;
   readonly finish: (page: string, finishing: boolean) => void;
+  readonly scheme: (page: string, dark: boolean) => void;
   /** Moves the person from the slot into the page, and on from the slot to what comes after it. */
   readonly tabIn: (page: string, backward: boolean) => void;
   readonly tabOn: (page: string, backward: boolean) => void;
@@ -46,6 +49,7 @@ export function appPagesBridge(ipc: Pick<IpcRenderer, "invoke" | "send" | "on" |
       close: (page: string) => ipc.send(APP_PAGE_CLOSE, page),
       place: (place: AppPagePlace) => ipc.send(APP_PAGE_PLACE, place),
       finish: (page: string, finishing: boolean) => ipc.send(APP_PAGE_FINISH, page, finishing),
+      scheme: (page: string, dark: boolean) => ipc.send(APP_PAGE_SCHEME, page, dark),
       tabIn: (page: string, backward: boolean) => ipc.send(APP_PAGE_TAB_IN, page, backward),
       tabOn: (page: string, backward: boolean) => ipc.send(APP_PAGE_TAB_ON, page, backward),
       onEvent: (listener: (event: AppPageEvent) => void) => {

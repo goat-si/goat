@@ -33,7 +33,7 @@ beforeEach(async () => {
     disconnect() {}
   });
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
-  views = { open: vi.fn(async () => true), close: vi.fn(), place: vi.fn(), finish: vi.fn(), tabIn: vi.fn(), tabOn: vi.fn(), onEvent: vi.fn((listener) => { hears = listener; return () => undefined; }) };
+  views = { open: vi.fn(async () => true), close: vi.fn(), place: vi.fn(), finish: vi.fn(), scheme: vi.fn(), tabIn: vi.fn(), tabOn: vi.fn(), onEvent: vi.fn((listener) => { hears = listener; return () => undefined; }) };
   slot = document.createElement("div");
   slot.tabIndex = 0;
   document.body.append(slot);
@@ -89,6 +89,17 @@ it("passes on an agent's steps to the page's bridge, and to main that the page o
   expect(steps).toEqual(["stepStarts", "personActs", "stepEnds"]);
   for (const detail of [true, false]) frame!.dispatchEvent(new CustomEvent("goat:page-finishes", { detail }));
   expect(views.finish.mock.calls).toEqual([["p", true], ["p", false]]);
+});
+
+it("says whether GOAT is dark, when the page opens and when that changes", async () => {
+  expect(views.open).toHaveBeenCalledWith({ ...PAGE, dark: false });
+  slot.style.colorScheme = "dark";
+  for (const name of ["dark", "another"]) {
+    document.documentElement.classList.add(name);
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  expect(views.scheme.mock.calls).toEqual([["p", true]]);
+  document.documentElement.removeAttribute("class");
 });
 
 const lastSaid = () => views.place.mock.calls.at(-1)?.[0].free as boolean | undefined;

@@ -14,6 +14,8 @@ export interface AgentPage {
   finishing: boolean;
   /** An agent acted there, and the person has not since. */
   isAgents: boolean;
+  /** The person acts there now, or their cursor stands in a text. Agents are kept out. */
+  hasPerson: boolean;
 }
 
 /** The longest that a page counts as busy with one step of an agent, which can wait 20 seconds for its target alone. */
@@ -56,7 +58,8 @@ export function pagesForAgents<Page extends AgentPage>({ agents, pages, windowOf
         what a script sets. */
     stepStarts: (thread: string, id: string): (() => void) | undefined => {
       const page = byTab.get(runtimeTabIdFor(thread, id) ?? "");
-      if (!page) return undefined;
+      // A step beside the person is refused. Counted as one, it would make what they type meanwhile the agent's.
+      if (!page || page.hasPerson) return undefined;
       page.isAgents = true;
       tell(page, "stepStarts");
       let isOver = false;

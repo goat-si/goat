@@ -3,15 +3,16 @@
 // shows only while the window keeps saying that its rectangle is free.
 import { randomBytes } from "node:crypto";
 import type { BrowserWindow, IpcMain, IpcMainEvent, Session, WebContents, WebContentsView, WebContentsViewConstructorOptions } from "electron";
-import { APP_PAGE_CLOSE, APP_PAGE_EDGE, APP_PAGE_EVENT, APP_PAGE_FINISH, APP_PAGE_HELLO, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_PORT, APP_PAGE_TAB_IN, APP_PAGE_TAB_ON } from "./channels.ts";
-import { isInputOverCdp, PERSON_ACTS } from "../preview/cdpInput.ts";
+import { APP_PAGE_CLOSE, APP_PAGE_EDGE, APP_PAGE_EVENT, APP_PAGE_FINISH, APP_PAGE_HELLO, APP_PAGE_OPEN, APP_PAGE_PLACE, APP_PAGE_PORT, APP_PAGE_SCHEME, APP_PAGE_TAB_IN, APP_PAGE_TAB_ON } from "./channels.ts";
+import { isInputOverCdp } from "../preview/cdpInput.ts";
 import { isImeComposingInput } from "../preview/Input.ts";
 import type { PreviewManager } from "../preview/Manager.ts";
 import { runtimeTabIdFor } from "../preview/automation/AutomationPortsContract.ts";
 import { addressMask, appAddress } from "./appPageAddress.ts";
 import { appPageContents } from "./appPageContents.ts";
 import { APP_TAB_PREFIX } from "./appPageRelay.ts";
-import { pagesForAgents, type AgentPage } from "./pagesForAgents.ts";
+import { pagesForAgents } from "./pagesForAgents.ts";
+import { watchPerson, watchReturns, type PersonPage } from "./personInPage.ts";
 import { guardContents, guardSession, isAppPageUrl } from "./appPageRules.ts";
 import type { AppPageEvent, AppPagePlace, AppPageRequest } from "./appPagesPreload.ts";
 
@@ -22,16 +23,13 @@ export const FREE_FOR_MS = 1_000;
 /** The size of a page that was never on screen. */
 const UNSEEN = { width: 1280, height: 800 };
 
-interface Page extends AgentPage {
+interface Page extends PersonPage {
   /** Its place among the pages, and the id of its contents. A window that is gone names neither. */
   readonly key: string;
   readonly contentsId: number;
   readonly request: AppPageRequest;
-  readonly view: WebContentsView;
   readonly shell: string;
   shown: boolean;
-  /** When the person last pressed Tab in the page. */
-  tabbedAt: number;
   lease: ReturnType<typeof setTimeout> | undefined;
 }
 
@@ -69,64 +67,6 @@ const isInFront = ({ shown, view }: Page) => shown && view.webContents.isFocused
 /** After a dialog, for example. Never out of another program or another page. */
 function goBackInto({ owner, view }: Page, win: BrowserWindow) {
   if (owner.isFocused() && win.isFocused()) view.webContents.focus();
-}
-
-/** Shorter than the pause after which an agent may go on (HUMAN_INPUT_IDLE_MS). */
-export const STILL_THERE_MS = 300;
-/** Whether the cursor stands in a text of the document that has the focus. */
-const IS_IN_TEXT = `(() => {
-  let at = document.activeElement;
-  while (at && at.shadowRoot && at.shadowRoot.activeElement) at = at.shadowRoot.activeElement;
-  if (!at) return false;
-  if (at.isContentEditable || at.editContext) return true;
-  const textless = ["button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit"];
-  const isField = at.tagName === "TEXTAREA" || (at.tagName === "INPUT" && !textless.includes(at.type));
-  return isField && !at.disabled && !at.readOnly;
-})()`;
-
-/**
- * What the person does in a page counts at once, whatever an agent is doing there. Agents send all of theirs over CDP. A page has
- * one cursor. While that of the person stands in a text, what they type next belongs there, however long they think and also
- * after a look at another program. So they count as acting until they leave the text.
- */
-function watchPerson(page: Page, hasLeft: () => boolean, overtakes: () => void) {
-  const contents = page.view.webContents;
-  let looking: ReturnType<typeof setInterval> | undefined, isAsked = false;
-  const acts = (kind: "pointer" | "key") => {
-    if (page.isAgents) overtakes();
-    page.isAgents = false;
-    contents.emit(PERSON_ACTS, { kind });
-    looking ??= setInterval(look, STILL_THERE_MS);
-  };
-  const stop = () => {
-    clearInterval(looking);
-    looking = undefined;
-  };
-  const look = () => {
-    if (contents.isDestroyed() || hasLeft()) return stop();
-    // A busy page answers late. Until then nothing has changed.
-    if (isAsked) return acts("pointer");
-    isAsked = true;
-    void Promise.resolve(contents.focusedFrame?.executeJavaScript(IS_IN_TEXT)).catch(() => false).then((isInText: unknown) => {
-      isAsked = false;
-      if (isInText !== true || contents.isDestroyed() || hasLeft()) stop();
-      else if (looking) acts("pointer");
-    });
-  };
-  // Back from a dialog of GOAT, for example. An agent that was there since has moved the cursor.
-  contents.on("focus", () => { if (!page.isAgents) looking ??= setInterval(look, STILL_THERE_MS); });
-  contents.on("before-input-event", (_event, input) => {
-    // macOS shows a key that its input method takes, as every key of a Korean text, only when it goes up.
-    const isKey = input.type === "keyDown" || (input.type === "keyUp" && input.key.length === 1);
-    if (!isKey || isInputOverCdp(contents)) return;
-    if (input.type === "keyDown" && input.key === "Tab") page.tabbedAt = Date.now();
-    // Whoever types there has the focus there, as after a press.
-    acts("pointer");
-    acts("key");
-  });
-  contents.on("before-mouse-event", (_event, mouse) => {
-    if (mouse.type === "mouseDown" && !isInputOverCdp(contents)) acts("pointer");
-  });
 }
 
 /** GOAT's shortcuts work in every page, also where no agent can be, such as the full tab. */
@@ -173,6 +113,10 @@ function listen({ ipcMain, trustedInvoke }: AppPageViewsDeps, pages: Pages) {
   ipcMain.on(APP_PAGE_FINISH, (event: IpcMainEvent, id: string, finishing: boolean) => {
     const page = trustedInvoke(event) ? pages.pageOf(event.sender, id) : undefined;
     if (page) pages.finish(page, finishing === true);
+  });
+  ipcMain.on(APP_PAGE_SCHEME, (event: IpcMainEvent, id: string, dark: boolean) => {
+    const page = trustedInvoke(event) ? pages.pageOf(event.sender, id) : undefined;
+    page?.view.webContents.send(APP_PAGE_SCHEME, dark === true);
   });
   /** The page that a message came from, if GOAT's own document around the app sent it. */
   const shellOf = (event: IpcMainEvent): Page | undefined => {
@@ -265,21 +209,7 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     owner.on("did-navigate", endAll);
   };
 
-  /** The page that had the focus of GOAT's window last, if nothing of GOAT had it since. */
-  const typedIn = new WeakMap<WebContents, Page>();
-  const windows = new WeakSet<BrowserWindow>();
-  /** Electron gives the focus of a window that comes back to GOAT's own document, also when the person was in a page before. */
-  const comeBackWithWindow = (owner: WebContents, win: BrowserWindow) => {
-    if (windows.has(win)) return;
-    windows.add(win);
-    let before: Page | undefined;
-    owner.on("focus", () => typedIn.delete(owner));
-    win.on("blur", () => { before = typedIn.get(owner); });
-    win.on("focus", () => {
-      if (before && pages.get(before.key) === before) before.view.webContents.focus();
-      before = undefined;
-    });
-  };
+  const returns = watchReturns((page: Page) => pages.get(page.key) === page);
 
   const open = async (owner: WebContents, request: AppPageRequest): Promise<boolean> => {
     const win = deps.windowOf(owner);
@@ -292,7 +222,7 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     const url = appAddress(request.app);
     const mask = addressMask([shellOrigin + "/app-page", new URL(request.url).origin + "/"], url);
     const guest = appPageContents(contents, { owner, url, title: request.name, mask });
-    const page: Page = { key, contentsId: contents.id, request, owner, view, guest, shell: shellOrigin + "/app-page?" + randomBytes(16).toString("hex"), tabId: request.thread === null ? null : runtimeTabIdFor(request.thread, APP_TAB_PREFIX + request.app), shown: false, loaded: false, finishing: false, isAgents: false, tabbedAt: 0, lease: undefined };
+    const page: Page = { key, contentsId: contents.id, request, owner, view, guest, shell: shellOrigin + "/app-page?" + randomBytes(16).toString("hex"), tabId: request.thread === null ? null : runtimeTabIdFor(request.thread, APP_TAB_PREFIX + request.app), shown: false, loaded: false, finishing: false, isAgents: false, hasPerson: false, tabbedAt: 0, lease: undefined };
     pages.set(key, page);
     byContents.set(contents.id, page);
     guardContents(contents, request.url);
@@ -301,8 +231,8 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     watchPerson(page, hasLeft, () => tell(page, { page: request.page, type: "personActs" }));
     passShortcuts(page, agents);
     endWithWindow(owner);
-    comeBackWithWindow(owner, win);
-    contents.on("focus", () => typedIn.set(owner, page));
+    returns.watch(owner, win);
+    contents.on("focus", () => returns.entered(page));
     contents.on("did-frame-finish-load", (_event, _isMainFrame, process, routing) => {
       // The app's own document, and none of the frames that the app makes for itself.
       const isApp = contents.mainFrame.frames.some((frame) => frame.processId === process && frame.routingId === routing);
@@ -325,6 +255,8 @@ export function createAppPageViews(deps: AppPageViewsDeps) {
     const page = pages.get(keyOf(owner, id));
     const win = deps.windowOf(owner);
     if (!page || !win) return;
+    // It also gets the keyboard of a person who is in another program now, once they are back.
+    if (keyboard) returns.forget(owner);
     const bounds = clipToWindow(rect, owner.getZoomFactor(), win.contentView.getBounds());
     if (!free || !bounds) {
       const was = page.shown;

@@ -327,7 +327,8 @@ test("the full tab of an app passes GOAT's shortcuts, and says when the app stop
     await hub(page);
     await page.locator('[data-catalog-install="' + CANVAS.id + '"]').click();
     await page.locator('[data-sidebar-app="' + CANVAS.id + '"]').click();
-    await canvasSaved((await pagesOf(app, 1))[0]!);
+    const canvas = (await pagesOf(app, 1))[0]!;
+    await canvasSaved(canvas);
     await expect.poll(async () => (await drawn(app)).length).toBe(1);
     const [view] = await drawn(app);
     await pressAt(app, view!.x + view!.width / 2, view!.y + view!.height - 30);
@@ -346,6 +347,54 @@ test("the full tab of an app passes GOAT's shortcuts, and says when the app stop
     await page.keyboard.press("Escape");
     await expect.poll(async () => (await drawn(app)).length).toBe(1);
     await expect.poll(() => keyboardAt(app), "the person goes on in the app").toContain("/app-page?");
+
+    // At every zoom of GOAT, and light or dark as GOAT is, whatever the system says.
+    for (const factor of [0.83, 0.91, 1.1, 1.2, 1.31, 1]) {
+      await app.evaluate(({ BrowserWindow }, to) => BrowserWindow.getAllWindows().find((win) => win.isVisible())!.webContents.setZoomFactor(to), factor);
+      await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().flatMap((win) => win.contentView.children).filter((each) => each.getVisible())
+        .map((each) => Math.round((each as Electron.WebContentsView).webContents.getZoomFactor() * 100))), "drawn at " + factor).toEqual([Math.round(factor * 100)]);
+    }
+    await canvas.page().emulateMedia({ colorScheme: null });
+    for (const colorScheme of ["dark", "light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await expect.poll(() => canvas.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches), "GOAT is " + colorScheme).toBe(colorScheme === "dark");
+    }
+
+    // Whoever was in the app before another program goes on there, and whoever presses into GOAT to come back is in GOAT.
+    await canvas.evaluate(() => {
+      const late = document.createElement("input");
+      late.id = "field";
+      late.style.cssText = "position:fixed;left:40px;top:100px;width:300px;height:40px;z-index:99999";
+      document.body.append(late);
+    });
+    const field = canvas.locator("#field"), at = (await field.boundingBox())!;
+    const other = (act: "open" | "focus" | "destroy") => app.evaluate(async ({ BrowserWindow }, what) => {
+      const held = globalThis as unknown as { other: Electron.BrowserWindow };
+      if (what === "open") held.other = new BrowserWindow({ x: 0, y: 0, width: 200, height: 120 });
+      if (what === "destroy") held.other.destroy();
+      else held.other.focus();
+    }, act);
+    const isElsewhere = () => app.evaluate(() => (globalThis as unknown as { other: Electron.BrowserWindow }).other.isFocused());
+    await pressAt(app, view!.x + at.x + 20, view!.y + at.y + 20);
+    await typeText("one", 28);
+    await other("open");
+    await expect.poll(isElsewhere).toBe(true);
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((win) => win.contentView.children.length > 0)!.focus());
+    await expect.poll(() => keyboardAt(app), "the person is back in the app").toContain("/app-page?");
+    await typeText(" two", 28);
+    await expect(field).toHaveValue("one two");
+    await other("focus");
+    await expect.poll(isElsewhere).toBe(true);
+    const threads = (await page.getByRole("button", { name: "Threads" }).first().boundingBox())!;
+    await pressAt(app, threads.x + threads.width / 2, threads.y + threads.height / 2);
+    await expect.poll(isElsewhere).toBe(false);
+    await typeText("zz", 100);
+    expect(await field.inputValue(), "nothing of it goes into the app").toBe("one two");
+    expect(await keyboardAt(app)).toBe(page.url());
+    await other("destroy");
+    await page.locator("[data-rail-apps]").click();
+    await page.locator('[data-sidebar-app="' + CANVAS.id + '"]').click();
+    await expect.poll(async () => (await drawn(app)).length).toBe(1);
 
     await app.evaluate(({ webContents }) => {
       const { frames } = webContents.getAllWebContents().find((contents) => contents.getURL().includes("/app-page?"))!.mainFrame;

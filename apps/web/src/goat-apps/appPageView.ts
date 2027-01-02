@@ -39,6 +39,19 @@ function frameOf(slot: HTMLElement) {
   return { frame: frame as unknown as HTMLIFrameElement, source };
 }
 
+/** Light or dark as GOAT is, which an iframe takes from the document around it. */
+const isDark = (slot: HTMLElement) => getComputedStyle(slot).colorScheme === "dark";
+function watchScheme(slot: HTMLElement, tell: (dark: boolean) => void) {
+  let told = isDark(slot);
+  const changes = new MutationObserver(() => {
+    if (isDark(slot) === told) return;
+    told = !told;
+    tell(told);
+  });
+  changes.observe(document.documentElement, { attributeFilter: ["class", "data-theme", "style"] });
+  return () => changes.disconnect();
+}
+
 /** Hands the port of the app, which main sends to this window, to the bridge as an iframe would. */
 function takePort(page: string, source: MessagePort, closed: () => void) {
   const onPort = (event: MessageEvent) => {
@@ -257,8 +270,9 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     if (free) place();
   } });
   // Main hears nothing when the process of the app dies. Its bridge closes with it.
+  const stopScheme = watchScheme(slot, (dark) => views.scheme(page, dark));
   const stopPort = takePort(page, source, () => { if (!ended) failed(); });
-  void views.open(request).catch(() => false).then((isOpen) => {
+  void views.open({ ...request, dark: isDark(slot) }).catch(() => false).then((isOpen) => {
     if (ended) return;
     if (isOpen) seen.observe(inside);
     else failed();
@@ -277,6 +291,7 @@ export function attachAppPageView(views: AppPageViews, slot: HTMLElement, reques
     moved.disconnect();
     stopEvents();
     stopPort();
+    stopScheme();
     focus.stop();
     views.close(page);
     detach?.();

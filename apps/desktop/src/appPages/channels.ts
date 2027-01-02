@@ -7,6 +7,8 @@ export const APP_PAGE_CLOSE = "goat2:app-page-close";
 export const APP_PAGE_PLACE = "goat2:app-page-place";
 /** GOAT's window ends a page and only waits for what it still stores, or keeps it after all. */
 export const APP_PAGE_FINISH = "goat2:app-page-finish";
+/** GOAT is light or dark, which the system need not be. To main, and from there to the page around an app. */
+export const APP_PAGE_SCHEME = "goat2:app-page-scheme";
 /** From the page around an app to main: the two ports that the page made for GOAT, its bridge and what it says of the keyboard. */
 export const APP_PAGE_HELLO = "goat2:app-page-hello";
 /** Tab reached the slot of a page in GOAT's window, or Tab goes on there from the slot. */
