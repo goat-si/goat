@@ -399,10 +399,9 @@ impl PenLinks {
             return Some(reason);
         }
         let ranked = health.rank_candidates(&candidates, now_ms);
-        let first_configured_key = candidates
-            .first()
+        let primary_key = RelaySelector::configured_primary(&candidates)
             .map(|c| goat2_mesh::relay_health::canonical_relay_key(&c.url));
-        if first_configured_key.as_deref() == Some(to_key.as_str())
+        if primary_key.as_deref() == Some(to_key.as_str())
             && ranked.first().is_some_and(|best| {
                 goat2_mesh::relay_health::canonical_relay_key(&best.url) == to_key
             })
@@ -819,6 +818,33 @@ mod ha_and_direct_tests {
                 .any(|e| e.url == "https://r1.example" && e.circuit == CircuitState::Closed)
         );
         assert!(recovered.recoveries >= 1);
+
+        // Standby-first runtime override `[S standby, A primary, B current]`: parked S at index 0
+        // must never block probing or committing recovery onto effective primary A.
+        pen.sync_relays(&[
+            SnapshotRelay {
+                url: "https://sb.example".into(),
+                uplink: "standby".into(),
+            },
+            SnapshotRelay {
+                url: "https://r1.example".into(),
+                uplink: "up".into(),
+            },
+            SnapshotRelay {
+                url: "https://r2.example".into(),
+                uplink: "up".into(),
+            },
+        ]);
+        assert!(pen.should_attempt_primary_relay("https://r2.example"));
+        assert_eq!(
+            pen.should_commit_relay_switch("https://r2.example", "https://r1.example"),
+            Some(FailoverReason::PrimaryRecovered)
+        );
+        // When A trips open, probing is suppressed even with parked S at index 0.
+        for _ in 0..3 {
+            pen.record_relay_dial_failure("https://r1.example");
+        }
+        assert!(!pen.should_attempt_primary_relay("https://r2.example"));
 
         pen.record_direct_failure(A, DirectFailureReason::NoDirectAddress);
         assert!(pen.direct_upgrade_cached_absent(A));

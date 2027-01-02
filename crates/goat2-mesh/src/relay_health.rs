@@ -68,10 +68,18 @@ pub struct RelayCandidate {
 }
 
 impl RelayCandidate {
+    /// Build a candidate from a Pen snapshot relay entry. When Pen reports `uplink == "standby"`
+    /// (parked via compiled or runtime role override), effective role resolves to
+    /// [`RelayRole::Standby`] regardless of the static compiled role.
     pub fn from_snapshot(relay: &SnapshotRelay, role: RelayRole) -> Self {
+        let effective_role = if relay.uplink.trim().eq_ignore_ascii_case("standby") {
+            RelayRole::Standby
+        } else {
+            role
+        };
         Self {
             url: relay.url.clone(),
-            role,
+            role: effective_role,
             uplink: RelayUplink::parse(&relay.uplink),
         }
     }
@@ -569,22 +577,33 @@ impl RelaySelector {
         None
     }
 
-    /// Whether a link currently on `current_relay` is eligible to probe the node's configured
-    /// primary relay (`candidates[0]`, the only relay Pen's `service.dial.primary` dials).
+    /// The node's effective configured primary relay, matching Pen's `Core::primary_relay`:
+    /// the first configured relay that does not stand by (`RelayRole::Primary`), falling back to
+    /// the first candidate when every relay is marked `Standby`.
+    pub fn configured_primary(candidates: &[RelayCandidate]) -> Option<&RelayCandidate> {
+        candidates
+            .iter()
+            .find(|c| c.role == RelayRole::Primary)
+            .or_else(|| candidates.first())
+    }
+
+    /// Whether a link currently on `current_relay` is eligible to probe the node's effective
+    /// configured primary relay ([`Self::configured_primary`], the only relay Pen's
+    /// `service.dial.primary` dials).
     ///
-    /// Separated from [`Self::should_failover`]: allows periodic verification of the configured
-    /// primary whenever it is different from `current_relay`, its uplink is `Up`, and its circuit
-    /// is not `Open` — covering initially-connecting primaries that just came `Up` (`Closed` with
-    /// no RTT sample yet), `HalfOpen` recoveries, and previously slower primaries re-probed for
-    /// EWMA refresh — while preventing non-primary relays from authorizing probes of an `Open`
-    /// primary.
+    /// Separated from [`Self::should_failover`]: allows periodic verification of the effective
+    /// primary whenever it differs from `current_relay`, its uplink is `Up`, and its circuit is
+    /// not `Open` — covering standby-first lists (`[S standby, A primary, B current]`),
+    /// initially-connecting primaries that just came `Up` (`Closed` with no RTT sample yet),
+    /// `HalfOpen` recoveries, and previously slower primaries re-probed for EWMA refresh — while
+    /// preventing non-primary relays from authorizing probes of an `Open` primary.
     pub fn should_probe_primary(
         &self,
         current_relay: &str,
         candidates: &[RelayCandidate],
         now_ms: u64,
     ) -> bool {
-        let Some(primary) = candidates.first() else {
+        let Some(primary) = Self::configured_primary(candidates) else {
             return false;
         };
         let primary_key = canonical_relay_key(&primary.url);
@@ -905,6 +924,36 @@ mod tests {
             cand("https://r3.example", RelayRole::Primary, RelayUplink::Up),
         ];
         assert!(!fresh.should_probe_primary("https://r2.example", &three_primary, 1_500));
+
+        // Standby-first list `[S standby/parked, A primary, B current]`: effective primary is A
+        // (matching Pen's `Core::primary_relay`), never parked S. Verify A across Up/Closed,
+        // HalfOpen, and Open states.
+        let standby_first = vec![
+            RelayCandidate::from_snapshot(
+                &SnapshotRelay {
+                    url: "https://s.example".into(),
+                    uplink: "standby".into(),
+                },
+                RelayRole::Primary,
+            ),
+            cand("https://a.example", RelayRole::Primary, RelayUplink::Up),
+            cand("https://b.example", RelayRole::Primary, RelayUplink::Up),
+        ];
+        assert_eq!(
+            RelaySelector::configured_primary(&standby_first).map(|c| c.url.as_str()),
+            Some("https://a.example")
+        );
+        let mut sb_sel = RelaySelector::default();
+        sb_sel.record_success("https://b.example", 20.0, 1_000);
+        // 1. A Up + Closed (fresh) -> probe allowed.
+        assert!(sb_sel.should_probe_primary("https://b.example", &standby_first, 1_100));
+        // 2. A Open (circuit-broken) -> probe suppressed.
+        for i in 0..3 {
+            sb_sel.record_failure("https://a.example", 1_200 + i * 10);
+        }
+        assert!(!sb_sel.should_probe_primary("https://b.example", &standby_first, 1_500));
+        // 3. A HalfOpen (cooldown expired) -> probe allowed.
+        assert!(sb_sel.should_probe_primary("https://b.example", &standby_first, 20_000));
 
         // Invalid RTT samples must not overwrite EWMA with 0.0.
         sel.record_success("https://r2.example", 42.0, 3_100);
