@@ -155,10 +155,23 @@ fn dry_run_plans_stale_worktree_with_cargo_lock_and_apply_removes_only_build_cac
     policy.dry_run = false;
     let applied = run_disk_gc_with_env(&[DiskGcRoot::worktrees(&wt_root)], &policy, &env);
     assert!(!applied.dry_run);
-    assert_eq!(applied.removed_entries, 1);
-    assert_eq!(applied.reclaimed_bytes, 4096);
-    assert_eq!(applied.entries[0].outcome, DiskGcOutcome::Removed);
-    assert!(!wt.join("target").exists());
+    #[cfg(unix)]
+    {
+        assert_eq!(applied.removed_entries, 1);
+        assert_eq!(applied.reclaimed_bytes, 4096);
+        assert_eq!(applied.entries[0].outcome, DiskGcOutcome::Removed);
+        assert!(!wt.join("target").exists());
+    }
+    #[cfg(not(unix))]
+    {
+        assert_eq!(applied.removed_entries, 0);
+        assert_eq!(applied.reclaimed_bytes, 0);
+        assert_eq!(
+            applied.entries[0].outcome,
+            DiskGcOutcome::RefusedUnsupportedPlatform
+        );
+        assert!(wt.join("target/debug/app.bin").exists());
+    }
     assert!(wt.join("src/lib.rs").exists());
     assert!(wt.join("Cargo.lock").exists());
     assert!(wt.join(".git").exists());
@@ -472,11 +485,21 @@ fn per_root_low_disk_tightens_only_pressured_root_and_scratch_protects_top_level
         &env,
     );
     assert!(report.low_disk_triggered);
-    assert_eq!(report.removed_entries, 1);
-    assert_eq!(report.reclaimed_bytes, 512);
     assert_eq!(report.skipped_entries, 1);
-    assert_eq!(report.refused_entries, 5);
-    assert!(!low_entry.exists());
+    #[cfg(unix)]
+    {
+        assert_eq!(report.removed_entries, 1);
+        assert_eq!(report.reclaimed_bytes, 512);
+        assert_eq!(report.refused_entries, 5);
+        assert!(!low_entry.exists());
+    }
+    #[cfg(not(unix))]
+    {
+        assert_eq!(report.removed_entries, 0);
+        assert_eq!(report.reclaimed_bytes, 0);
+        assert_eq!(report.refused_entries, 6);
+        assert!(low_entry.exists());
+    }
     assert!(ok_entry.exists());
     assert!(git_root.join("stale-sibling").exists());
     assert!(low_root.join("nested-repo/.git").exists());

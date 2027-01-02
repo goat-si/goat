@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use goat2_contracts::ThreadCard;
 use goat2_host_kit::cancel::CancellationToken;
@@ -28,6 +28,28 @@ const DISK_GC_APPLY_ENV: &str = "GOAT2_DISK_GC_APPLY";
 /// Callback acquiring an exclusive workspace lease conflicting with run admission (`try_share`).
 pub type WorkspaceLeaseAcquirer =
     Arc<dyn Fn(&Path) -> Result<Option<WorkspaceLeaseGuard>, String> + Send + Sync>;
+
+/// Callback recording completed slow async-worker sections for watchdog call-site attribution.
+pub type WatchdogSiteRecorder = Arc<dyn Fn(&'static str, Duration, Instant) + Send + Sync>;
+
+/// Compact read-only JSON summary of a [`DiskGcReport`] (scalar fields only, omitting `entries`),
+/// built on the blocking pool so async workers never serialize large entry lists.
+pub fn disk_gc_summary_json(report: &DiskGcReport) -> serde_json::Value {
+    serde_json::json!({
+        "scannedAt": report.scanned_at,
+        "dryRun": report.dry_run,
+        "lowDiskTriggered": report.low_disk_triggered,
+        "freeBytesBefore": report.free_bytes_before,
+        "freeBytesAfter": report.free_bytes_after,
+        "scannedRoots": report.scanned_roots,
+        "scannedWorktrees": report.scanned_worktrees,
+        "reclaimableBytes": report.reclaimable_bytes,
+        "reclaimedBytes": report.reclaimed_bytes,
+        "removedEntries": report.removed_entries,
+        "skippedEntries": report.skipped_entries,
+        "refusedEntries": report.refused_entries,
+    })
+}
 
 /// Cancellable host environment wrapper used by background loops so shutdown stops in-flight
 /// blocking passes, re-checks live card activity, and acquires exclusive workspace leases.
@@ -101,8 +123,8 @@ impl DiskGcEnv for LiveDiskGcEnv {
     }
 }
 
-/// Spawn a cancellable background disk GC loop that builds its pass inputs and executes GC on
-/// Tokio's blocking pool so store reads, filesystem scans, and git checks never stall workers.
+/// Spawn a cancellable background disk GC loop that builds its pass inputs, runs GC, and
+/// serializes the compact summary on Tokio's blocking pool so async workers stay unblocked.
 pub fn spawn_disk_gc_loop<B, A, R>(
     schedule: DiskGcScheduleConfig,
     cancel: CancellationToken,
@@ -114,7 +136,7 @@ pub fn spawn_disk_gc_loop<B, A, R>(
 where
     B: Fn() -> (Vec<DiskGcRoot>, DiskGcPolicy) + Send + Sync + 'static,
     A: Fn(&Path) -> bool + Send + Sync + 'static,
-    R: FnMut(DiskGcReport) + Send + 'static,
+    R: FnMut(DiskGcReport, serde_json::Value) + Send + 'static,
 {
     let build_pass = Arc::new(build_pass);
     let is_active = Arc::new(is_active);
@@ -142,10 +164,12 @@ where
                         if roots.is_empty() || pass_env.is_cancelled() {
                             return None;
                         }
-                        Some(run_disk_gc_with_env(&roots, &policy, &pass_env))
+                        let report = run_disk_gc_with_env(&roots, &policy, &pass_env);
+                        let summary = disk_gc_summary_json(&report);
+                        Some((report, summary))
                     });
                     match pass.await {
-                        Ok(Some(report)) => on_report(report),
+                        Ok(Some((report, summary))) => on_report(report, summary),
                         Ok(None) => {}
                         Err(err) => {
                             tracing::warn!(%err, "background disk GC pass failed unexpectedly");
@@ -176,10 +200,11 @@ impl HostMaintenanceRuntime {
         enable_disk_gc: bool,
         list_cards: Arc<dyn Fn() -> Vec<ThreadCard> + Send + Sync>,
         acquire_lease: WorkspaceLeaseAcquirer,
-        on_disk_gc: Arc<dyn Fn(DiskGcReport) + Send + Sync>,
+        on_disk_gc_summary: Arc<dyn Fn(serde_json::Value) + Send + Sync>,
     ) -> Self {
         let watchdog =
             StallWatchdog::spawn(StallWatchdogConfig::default(), CancellationToken::new());
+        let delivery_metrics = watchdog.metrics();
 
         let disk_gc_cancel = CancellationToken::new();
         let env_enabled = std::env::var(DISK_GC_ENABLED_ENV).as_deref() != Ok("0");
@@ -206,7 +231,14 @@ impl HostMaintenanceRuntime {
                     matches_active_worktree(candidate, &active)
                 },
                 acquire_lease,
-                move |report| on_disk_gc(report),
+                move |_report, summary| {
+                    delivery_metrics.measure_worker_site(
+                        "maintenance::disk_gc::report_delivery",
+                        || {
+                            on_disk_gc_summary(summary);
+                        },
+                    );
+                },
             ))
         } else {
             None
@@ -232,6 +264,14 @@ impl HostMaintenanceRuntime {
     pub fn watchdog_json_probe(&self) -> Arc<dyn Fn() -> serde_json::Value + Send + Sync> {
         let metrics = self.watchdog_metrics();
         Arc::new(move || serde_json::to_value(metrics.snapshot()).unwrap_or_default())
+    }
+
+    /// Callback wired into async-worker sections (such as diagnostics snapshot assembly) so slow
+    /// synchronous work on Tokio workers attributes subsequent watchdog stall samples.
+    #[must_use]
+    pub fn watchdog_site_recorder(&self) -> WatchdogSiteRecorder {
+        let metrics = self.watchdog_metrics();
+        Arc::new(move |site, took, at| metrics.record_completed_site(site, took, at))
     }
 
     /// Cancel and await all running maintenance tasks.

@@ -10,8 +10,8 @@ mod disk_gc_safety;
 pub mod stall_watchdog;
 
 pub use coordinator::{
-    HostMaintenanceRuntime, LiveDiskGcEnv, WorkspaceLeaseAcquirer, active_worktrees_from_cards,
-    host_gc_roots, spawn_disk_gc_loop,
+    HostMaintenanceRuntime, LiveDiskGcEnv, WatchdogSiteRecorder, WorkspaceLeaseAcquirer,
+    active_worktrees_from_cards, disk_gc_summary_json, host_gc_roots, spawn_disk_gc_loop,
 };
 pub use disk_gc::{
     DEFAULT_GC_INITIAL_DELAY, DEFAULT_GC_SCHEDULE_INTERVAL, DEFAULT_LOW_DISK_FREE_BYTES,

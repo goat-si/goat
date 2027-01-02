@@ -210,6 +210,23 @@ impl StallWatchdogMetrics {
         self.last_stall_ms.load(Ordering::Relaxed)
     }
 
+    /// Measure a synchronous section executing on a Tokio worker thread, attributing any active
+    /// or newly completed slow section (`took >= threshold`) to `site`.
+    pub fn measure_worker_site<T>(
+        self: &Arc<Self>,
+        site: &'static str,
+        f: impl FnOnce() -> T,
+    ) -> T {
+        let _guard = self.enter_site(site);
+        let started = Instant::now();
+        let out = f();
+        let took = started.elapsed();
+        if took >= self.threshold {
+            self.record_completed_site(site, took, Instant::now());
+        }
+        out
+    }
+
     /// Record an active async-worker call-site label for the lifetime of the returned guard.
     /// Only instrument code executing on Tokio worker threads (never `spawn_blocking` tasks).
     pub fn enter_site(self: &Arc<Self>, site: &'static str) -> StallSiteGuard {

@@ -210,28 +210,29 @@ pub(super) fn parse_auto_settle_after(
 
 pub(super) fn start_maintenance(
     host: &Host,
-    data_dir: &std::path::Path,
+    dir: &std::path::Path,
     real: bool,
 ) -> goat2_host_service::maintenance::HostMaintenanceRuntime {
     let (diag, store) = (host.diagnostics().cloned(), crate::api::WsHost::store(host));
     let gc_diag = diag.clone();
     let rt = goat2_host_service::maintenance::HostMaintenanceRuntime::start(
-        data_dir.to_path_buf(),
+        dir.to_path_buf(),
         real,
         Arc::new(move || store.cards()),
         Arc::new(|wt| {
             goat2_host_worktree::lease::try_lease(wt)
                 .map(|g| Some(Box::new(g) as _))
-                .ok_or_else(|| "worktree lease held by an active run or operation".to_owned())
+                .ok_or_else(|| "worktree lease held".to_owned())
         }),
-        Arc::new(move |r| {
-            if let (Some(d), Ok(v)) = (&gc_diag, serde_json::to_value(&r)) {
+        Arc::new(move |v| {
+            if let Some(d) = &gc_diag {
                 d.report_disk_gc_json(v);
             }
         }),
     );
     if let Some(d) = diag {
         d.attach_event_loop_watchdog_json(rt.watchdog_json_probe());
+        d.attach_slow_op_observer(rt.watchdog_site_recorder());
     }
     rt
 }

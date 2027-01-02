@@ -636,10 +636,10 @@ impl PassContext<'_> {
             }
             self.evaluate_and_clean_candidate(
                 DiskGcRootKind::Worktrees,
-                &canon_wt,
-                &canon_wt,
+                raw_root,
+                canon_root,
                 &candidate,
-                Some(rel),
+                Some((&canon_wt, rel)),
                 vol,
             );
         }
@@ -683,7 +683,7 @@ impl PassContext<'_> {
         raw_root: &Path,
         canon_root: &Path,
         candidate: &Path,
-        worktree_rel: Option<&Path>,
+        worktree_ctx: Option<(&Path, &Path)>,
         vol: VolumeState,
     ) {
         let canon_candidate = match verify_confined_non_symlink(
@@ -808,7 +808,8 @@ impl PassContext<'_> {
         if self.env.is_cancelled() {
             return;
         }
-        let _workspace_lease = match self.env.try_acquire_workspace_lease(canon_root) {
+        let lease_target = worktree_ctx.map_or(canon_root, |(wt, _)| wt);
+        let _workspace_lease = match self.env.try_acquire_workspace_lease(lease_target) {
             Ok(guard) => guard,
             Err(reason) => {
                 self.record(
@@ -822,8 +823,8 @@ impl PassContext<'_> {
                 return;
             }
         };
-        if matches_active_worktree(canon_root, &self.active_set)
-            || self.env.is_worktree_active(canon_root)
+        if matches_active_worktree(lease_target, &self.active_set)
+            || self.env.is_worktree_active(lease_target)
             || self.env.is_worktree_active(&canon_candidate)
         {
             self.record(
@@ -845,14 +846,14 @@ impl PassContext<'_> {
             self.record(root_kind, &canon_candidate, outcome, reason, 0, age_secs);
             return;
         }
-        if let Some(rel) = worktree_rel {
-            if let Err((outcome, reason)) = verify_git_worktree_safe(canon_root, self.env) {
+        if let Some((canon_wt, rel)) = worktree_ctx {
+            if let Err((outcome, reason)) = verify_git_worktree_safe(canon_wt, self.env) {
                 self.record(root_kind, &canon_candidate, outcome, reason, 0, age_secs);
                 return;
             }
             if self
                 .env
-                .has_git_tracked_files(canon_root, rel)
+                .has_git_tracked_files(canon_wt, rel)
                 .unwrap_or(true)
             {
                 self.record(

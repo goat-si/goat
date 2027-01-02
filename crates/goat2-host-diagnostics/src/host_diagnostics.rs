@@ -318,6 +318,9 @@ impl From<goat2_engine_api::agent_memory_limit::LimitStatus> for AgentMemoryLimi
     }
 }
 
+/// Callback recording a completed slow synchronous section on a Tokio worker thread.
+pub type SlowWorkerOpObserver = Arc<dyn Fn(&'static str, Duration, Instant) + Send + Sync>;
+
 type WatchdogHealthProbe =
     Arc<dyn Fn() -> crate::maintenance_health::EventLoopWatchdogHealth + Send + Sync>;
 
@@ -330,6 +333,7 @@ struct Inner {
     pen: Mutex<Option<PenProblem>>,
     agent_loads: crate::agent_load::AgentLoads,
     watchdog_probe: Mutex<Option<WatchdogHealthProbe>>,
+    slow_op_observer: Mutex<Option<SlowWorkerOpObserver>>,
     disk_gc: Mutex<Option<crate::maintenance_health::DiskGcHealth>>,
 }
 
@@ -368,6 +372,7 @@ impl HostDiagnostics {
                 pen: Mutex::new(None),
                 agent_loads: Default::default(),
                 watchdog_probe: Mutex::new(None),
+                slow_op_observer: Mutex::new(None),
                 disk_gc: Mutex::new(None),
             }),
         }
@@ -458,13 +463,41 @@ impl HostDiagnostics {
             .unwrap_or_else(|e| e.into_inner()) = Some(probe);
     }
 
-    /// Detach any registered event-loop stall watchdog probe.
+    /// Detach any registered event-loop stall watchdog probe and slow-op observer.
     pub fn clear_event_loop_watchdog(&self) {
         *self
             .inner
             .watchdog_probe
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = None;
+        *self
+            .inner
+            .slow_op_observer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Register a callback notified when synchronous diagnostics work on an async worker finishes.
+    pub fn attach_slow_op_observer(&self, observer: SlowWorkerOpObserver) {
+        *self
+            .inner
+            .slow_op_observer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(observer);
+    }
+
+    fn observe_worker_section(&self, site: &'static str, started: Instant) {
+        let now = Instant::now();
+        let took = now.saturating_duration_since(started);
+        let observer = self
+            .inner
+            .slow_op_observer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(obs) = observer {
+            obs(site, took, now);
+        }
     }
 
     /// Record the latest read-only worktree/build-artifact disk GC summary for snapshots.
@@ -618,6 +651,7 @@ impl HostDiagnostics {
             }
         });
 
+        let sync_start = Instant::now();
         let host_log_stats = self.inner.host_log.stats();
         let recent_logs = if opts.include_logs {
             self.inner.host_log.recent(
@@ -630,6 +664,9 @@ impl HostDiagnostics {
         };
         let crashes =
             crate::crash_class::summarize(recent_logs.iter().map(|entry| entry.message.as_str()));
+        let storage_reclaim = self.inner.storage.reclaimer().report();
+        let maintenance = self.maintenance_health();
+        self.observe_worker_section("diagnostics::collect_snapshot", sync_start);
 
         HostDiagnosticsSnapshot {
             collected_at: now_rfc3339(),
@@ -645,7 +682,7 @@ impl HostDiagnostics {
             strays,
             storage,
             data_dir_volume: self.inner.data_dir_volume.get().cloned(),
-            storage_reclaim: self.inner.storage.reclaimer().report(),
+            storage_reclaim,
             pen: self.pen(),
             folders_not_responding: Vec::new(),
             memory_withdrawals: None,
@@ -658,7 +695,7 @@ impl HostDiagnostics {
             device_storage,
             storage_hygiene,
             wsl_distros,
-            maintenance: self.maintenance_health(),
+            maintenance,
         }
     }
 }
