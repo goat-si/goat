@@ -135,7 +135,7 @@ pub struct RemoteMcpController {
 impl RemoteMcpController {
     pub fn new(data_dir: PathBuf) -> Self {
         let config = load_config_from_disk(&data_dir).unwrap_or_default();
-        let http = reqwest::Client::builder()
+        let http = goat2_host_kit::outbound::hardened_client_builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(AUTH_PROXY_TIMEOUT)
             .build()

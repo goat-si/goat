@@ -35,7 +35,7 @@ hmac.workspace = true
 jiff.workspace = true
 rand.workspace = true
 regex.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["http2"] }
 ring.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
@@ -57,8 +57,11 @@ windows-sys = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_Secur
 
 [dev-dependencies]
 goat2-engine-api = { workspace = true, features = ["test-support"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 
 [build-dependencies]
 cc = "1"

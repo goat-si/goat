@@ -142,7 +142,7 @@ pub(super) async fn run_tunnel_loop(
         };
 
         let node_id = resolve_node_id_from(&data_dir, &overrides).await;
-        let mut request = match ws_url.into_client_request() {
+        let mut request = match ws_url.as_str().into_client_request() {
             Ok(req) => req,
             Err(_) => {
                 update_state(
@@ -221,6 +221,11 @@ pub(super) async fn run_tunnel_loop(
                 );
             }
             Ok(Err(err)) => {
+                if let Ok(parsed) = url::Url::parse(&ws_url) {
+                    let endpoint = goat2_host_kit::outbound::endpoint_key_from_url(&parsed);
+                    let _ = goat2_host_kit::outbound::shared_tls_log_limiter()
+                        .log_error_chain(&endpoint, &err);
+                }
                 let safe_msg =
                     sanitize_upstream_message(&format!("Gateway connect failed: {err}"), &token);
                 update_state(
