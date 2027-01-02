@@ -235,7 +235,7 @@ impl PenProcess for RealPenProcess {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use tokio::time::{sleep, timeout};
+    use tokio::time::timeout;
 
     #[tokio::test]
     async fn dropping_or_timing_out_supervisor_aborts_task_and_stops_child() {
@@ -245,28 +245,26 @@ mod tests {
         assert!(cfg.graceful_stop_timeout <= Duration::from_millis(4000));
         cfg.extra_args = vec!["30".into()];
         let spawner = Arc::new(RealProcessSpawner::raw());
-        for cancel_stop in [false, true] {
+        for cancel in [false, true] {
             let sup = PenSupervisor::start_with_spawner(cfg.clone(), spawner.clone());
             let mut rx = sup.subscribe();
-            let snap = timeout(Duration::from_secs(2), rx.wait_for(|s| s.pid.is_some()))
+            let pid = timeout(Duration::from_secs(2), rx.wait_for(|s| s.pid.is_some()))
                 .await
                 .unwrap()
+                .unwrap()
+                .pid
                 .unwrap();
-            let pid = snap.pid.unwrap();
-            if cancel_stop {
+            if cancel {
                 let _ = timeout(Duration::from_millis(1), sup.stop()).await;
             } else {
                 drop(sup);
             }
             let gone = timeout(Duration::from_secs(3), async {
                 while goat2_engine_api::spawn_guard::process_exists(pid) {
-                    sleep(Duration::from_millis(20)).await;
+                    tokio::task::yield_now().await;
                 }
             });
-            assert!(
-                gone.await.is_ok(),
-                "child {pid} must exit after drop/cancel"
-            );
+            assert!(gone.await.is_ok());
         }
     }
 }
