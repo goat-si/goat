@@ -21,6 +21,11 @@ use super::{
 };
 
 pub(super) async fn gateway_host(dir: &std::path::Path) -> Host {
+    host_without_scheduler(dir, FakeEngine::new(FakeScript::default())).await
+}
+
+/// The scheduler brings its own catalog of app events, and the first one stays.
+pub(super) async fn host_without_scheduler(dir: &std::path::Path, fake: FakeEngine) -> Host {
     let (store, _) = LaneAStore::open(dir).unwrap();
     let host = Host::open(
         HostOptions::new(
@@ -30,7 +35,7 @@ pub(super) async fn gateway_host(dir: &std::path::Path) -> Host {
             dir.display().to_string(),
         ),
         Arc::new(store),
-        Arc::new(FakeEngine::new(FakeScript::default())),
+        Arc::new(fake),
         StallRecorder::open(dir).unwrap(),
     )
     .unwrap();

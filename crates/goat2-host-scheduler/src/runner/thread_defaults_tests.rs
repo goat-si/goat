@@ -8,11 +8,12 @@ use goat2_contracts::{AppEventAttemptOutcome, AppEventProvider, BotRole, ThreadI
 use goat2_engine_api::macos_asks::test_support::ask_about;
 
 use crate::app_event_tests as app_event;
+use crate::engine::fake::{FakeEngine, FakeScript};
 use crate::gateway::store::GatewayStore;
 use crate::runner::ServiceRunnerTestExt as _;
 use crate::scheduled_tasks::{ScheduleError, StoredSchedule};
 use crate::semantic_webhook_tests as webhook;
-use crate::tests::open_test_host;
+use crate::tests::{host_without_scheduler, open_test_host};
 use crate::webhook_durability_tests::{delivery, eventually};
 
 const TEAM: &str = r#"goat-team-routine/v1
@@ -160,7 +161,12 @@ async fn deliveries_wait_side_by_side_while_macos_asks_about_the_program() {
 /// Nothing brings an event again, so the queue keeps it until a person has answered.
 #[tokio::test]
 async fn an_event_waits_while_macos_asks_about_the_program() {
-    let (dir, host, fake) = open_test_host(true).await;
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: true,
+        ..FakeScript::default()
+    });
+    let host = host_without_scheduler(dir.path(), fake.clone()).await;
     let program = dir.path().join("codex");
     fake.set_checked_program(&program);
     let asks = ask_about(&program);
