@@ -45,6 +45,8 @@ const renderedListeners = new Set<() => void>();
 let currentMode: ThemeMode | null = null;
 let cachedSnapshot: ThemeSnapshot | null = null;
 let lastResolvedAppearance: ResolvedAppearance | null = null;
+/** What the listeners were told last. The cached snapshot can be newer, because a component asked before the event. */
+let toldSnapshot: ThemeSnapshot | null = null;
 
 let boundMediaQueryList: MediaQueryList | null = null;
 let mediaChangeHandler: (() => void) | null = null;
@@ -140,11 +142,12 @@ function handleStorageEvent(event: StorageEvent): void {
 
 function ensureEnvironmentListeners(): void {
   if (typeof window === "undefined") return;
-  if (typeof window.matchMedia === "function") {
+  // matchMedia makes a new object for every call. A listener that moves to another one between a change of the system and the
+  // event for it never hears of that change.
+  if (boundMediaQueryList === null && typeof window.matchMedia === "function") {
     try {
       const mql = window.matchMedia(MEDIA_QUERY);
-      if (mql && mql !== boundMediaQueryList) {
-        detachMediaListener();
+      if (mql) {
         boundMediaQueryList = mql;
         mediaChangeHandler = handleEnvironmentChange;
         if (typeof mql.addEventListener === "function") {
@@ -162,11 +165,7 @@ function ensureEnvironmentListeners(): void {
     storageEventBound = true;
   }
   if (paletteUnsubscribe === null) {
-    paletteUnsubscribe = subscribeAppearancePalette(() => {
-      const previous = cachedSnapshot;
-      const next = computeSnapshot();
-      emitChanges(previous, next);
-    });
+    paletteUnsubscribe = subscribeAppearancePalette(() => emitChanges(computeSnapshot()));
   }
 }
 
@@ -195,18 +194,14 @@ function computeSnapshot(): ThemeSnapshot {
   return cachedSnapshot;
 }
 
-function emitChanges(previousSnapshot: ThemeSnapshot | null, nextSnapshot: ThemeSnapshot): void {
-  const modeOrPaletteChanged =
-    previousSnapshot === null ||
-    previousSnapshot.theme !== nextSnapshot.theme ||
-    previousSnapshot.systemDark !== nextSnapshot.systemDark ||
-    previousSnapshot.resolvedTheme !== nextSnapshot.resolvedTheme ||
-    !themeHalvesEqual(previousSnapshot.themeHalves, nextSnapshot.themeHalves);
+function emitChanges(nextSnapshot: ThemeSnapshot): void {
+  const themeChanged = toldSnapshot !== nextSnapshot;
   const resolvedChanged =
     lastResolvedAppearance !== null && lastResolvedAppearance !== nextSnapshot.resolvedTheme;
+  toldSnapshot = nextSnapshot;
   lastResolvedAppearance = nextSnapshot.resolvedTheme;
 
-  if (modeOrPaletteChanged) {
+  if (themeChanged) {
     for (const listener of themeListeners) listener();
   }
   if (resolvedChanged) {
@@ -215,10 +210,9 @@ function emitChanges(previousSnapshot: ThemeSnapshot | null, nextSnapshot: Theme
 }
 
 function refreshFromEnvironment(): ThemeSnapshot {
-  const previous = cachedSnapshot;
   const next = computeSnapshot();
   applyThemeToDocument(next.theme, next.resolvedTheme);
-  emitChanges(previous, next);
+  emitChanges(next);
   return next;
 }
 
@@ -226,7 +220,8 @@ function commitModeChange(
   normalized: ThemeMode,
   options?: { readonly syncHost?: boolean },
 ): boolean {
-  const previous = cachedSnapshot ?? getThemeSnapshot();
+  // What is shown now, so that the change is seen as one.
+  if (cachedSnapshot === null) getThemeSnapshot();
   currentMode = normalized;
   let persisted = true;
   if (typeof window !== "undefined") {
@@ -238,7 +233,7 @@ function commitModeChange(
   }
   const snapshot = computeSnapshot();
   applyThemeToDocument(snapshot.theme, snapshot.resolvedTheme);
-  emitChanges(previous, snapshot);
+  emitChanges(snapshot);
   if (options?.syncHost !== false) {
     syncThemeModeToHost(normalized);
   }
@@ -393,6 +388,7 @@ export function __resetThemeStoreForTests(): void {
   }
   currentMode = null;
   cachedSnapshot = null;
+  toldSnapshot = null;
   lastResolvedAppearance = null;
   if (typeof document !== "undefined" && document.documentElement) {
     document.documentElement.classList.remove("dark");
