@@ -249,7 +249,7 @@ jobs:
           fi
       - name: Download verified FFI from Nightly run
         if: ${{ env.MOBILE_FFI_RUN_ID != '' }}
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: mobile-ffi-android-${{ needs.resolve_source.outputs.source_sha }}
           path: ${{ runner.temp }}/ffi
@@ -416,7 +416,7 @@ jobs:
           : "${GOAT2_STABLE_HOLD_READ_TOKEN:?the environment needs GOAT2_STABLE_HOLD_READ_TOKEN}"
           node release-tools/scripts/release/stable-hold.ts --live
       - name: Download the release package of this run
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: mobile-android-release-${{ github.run_id }}
           path: ${{ runner.temp }}/android-release
