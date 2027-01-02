@@ -2,10 +2,8 @@ import { detectBrowserFamilyAndVersion } from "../auth.ts";
 import { getBrowserApi } from "../browserRuntime.ts";
 import type { BridgeUiSnapshot, ControlledTabUiInfo, UiMessage } from "../protocol.ts";
 import { getEl, sendUiMessage } from "../ui/bridgeUi.ts";
+import { createPopupSubscription } from "./popupSubscription.ts";
 import { buildPopupView, type PopupView } from "./popupView.ts";
-
-/** The service worker does not announce changes, so an open popup asks again. */
-const REFRESH_MS = 1_500;
 
 const BROWSER_NAMES: Readonly<Record<string, string>> = {
   aside: "Aside",
@@ -113,8 +111,14 @@ function render(snapshot: BridgeUiSnapshot | null): void {
 /** Sends the message, then shows the state after it: an older answer must not undo a newer one. */
 async function run(message?: UiMessage): Promise<void> {
   pending += 1;
-  if (message) notice = (await sendUiMessage(message)) ? "" : "That did not work. Try again.";
-  const snapshot = await sendUiMessage({ type: "goat.ui.get_status" });
+  let snapshot: BridgeUiSnapshot | null;
+  if (message) {
+    snapshot = await sendUiMessage(message);
+    notice = snapshot ? "" : "That did not work. Try again.";
+    if (!snapshot) snapshot = await sendUiMessage({ type: "goat.ui.get_status" });
+  } else {
+    snapshot = await sendUiMessage({ type: "goat.ui.get_status" });
+  }
   pending -= 1;
   if (pending === 0) render(snapshot);
 }
@@ -148,10 +152,22 @@ function initPopup(): void {
     void api?.tabs.create({ url: `chrome://extensions/?id=${extensionId}` });
   });
 
-  void run();
-  setInterval(() => {
-    if (pending === 0) void run();
-  }, REFRESH_MS);
+  const subscription = createPopupSubscription({
+    api,
+    onSnapshot: (snapshot) => {
+      if (pending === 0) render(snapshot);
+    },
+    fetchSnapshot: async () => {
+      if (pending === 0) await run();
+    },
+  });
+  subscription.start();
+
+  const cleanup = (): void => {
+    subscription.dispose();
+  };
+  window.addEventListener("pagehide", cleanup, { once: true });
+  window.addEventListener("unload", cleanup, { once: true });
 }
 
 initPopup();

@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio covers popupPortHub.ts, popupSubscription.ts, backgroundState.ts and backgroundRoutes.ts across folders
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +9,8 @@ import { BridgeController, DEFERRED_RELOAD_ALARM_NAME, SESSION_STATE_KEY } from 
 import { handleLifecycleReqHelper, withCatalogScript } from "../backgroundRoutes.ts";
 import { computeAdvertisedCapabilities, detectRuntimeCapabilities } from "../browserRuntime.ts";
 import { HumanYieldManager } from "../humanYield.ts";
+import { createPopupSubscription } from "../popup/popupSubscription.ts";
+import { POPUP_PORT_NAME, type BridgeUiSnapshot, type PopupPushMessage } from "../protocol.ts";
 import {
   BROWSER_TARGETS,
   EXPECTED_EXTENSION_CSP,
@@ -386,5 +389,171 @@ describe("browserRuntime & auth: cross-browser detection and safe boot without C
     expect(caps.supportsOptionalDownloads).toBe(true);
     expect(caps.supportsOptionalNotifications).toBe(true);
     expect(computeAdvertisedCapabilities(caps)).toContain("dynamic_downloads");
+  });
+
+  it("pushes live popup snapshots over chrome.runtime.connect without polling and cleans up on disconnect", async () => {
+    const extId = "c".repeat(32);
+    const connectListeners: Array<(port: chrome.runtime.Port) => void> = [];
+    const base = bareBrowserApi(extId);
+    const api: ChromeGlobalApi = {
+      ...base,
+      runtime: {
+        ...base.runtime,
+        onConnect: {
+          addListener: (cb) => { connectListeners.push(cb); },
+          removeListener: (cb) => {
+            const idx = connectListeners.indexOf(cb);
+            if (idx >= 0) connectListeners.splice(idx, 1);
+          },
+        },
+      },
+    };
+    const controller = new BridgeController(api);
+    await controller.start();
+    // onConnect registered synchronously once.
+    expect(connectListeners).toHaveLength(1);
+
+    const makePort = (name: string, senderId: string) => {
+      const messages: unknown[] = [];
+      const disconnectListeners: Array<() => void> = [];
+      const port: chrome.runtime.Port = {
+        name,
+        sender: { id: senderId },
+        postMessage: vi.fn((msg) => { messages.push(msg); }),
+        disconnect: vi.fn(),
+        onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+        onDisconnect: {
+          addListener: (cb) => { disconnectListeners.push(cb); },
+          removeListener: (cb) => {
+            const idx = disconnectListeners.indexOf(cb);
+            if (idx >= 0) disconnectListeners.splice(idx, 1);
+          },
+        },
+      };
+      return {
+        port,
+        messages,
+        disconnectListeners,
+        close: () => { for (const cb of [...disconnectListeners]) cb(); },
+      };
+    };
+
+    // Foreign extension ID and unknown port names are ignored.
+    const foreign = makePort(POPUP_PORT_NAME, "d".repeat(32));
+    const other = makePort("unrelated.port", extId);
+    connectListeners[0]?.(foreign.port);
+    connectListeners[0]?.(other.port);
+    await new Promise(setImmediate);
+    expect(foreign.messages).toHaveLength(0);
+    expect(other.messages).toHaveLength(0);
+
+    // Legitimate popup port receives initial snapshot push and live pushes on state mutations.
+    const popup = makePort(POPUP_PORT_NAME, extId);
+    connectListeners[0]?.(popup.port);
+    await vi.waitFor(() => expect(popup.messages.length).toBeGreaterThanOrEqual(1));
+    expect((popup.messages.at(-1) as PopupPushMessage)).toMatchObject({
+      type: "goat.ui.snapshot",
+      snapshot: { agentPaused: false },
+    });
+
+    const beforeCount = popup.messages.length;
+    const [hear] = vi.mocked(api.runtime.onMessage.addListener).mock.calls[0]!;
+    await new Promise((resolve) => hear({ type: "goat.ui.set_agent_paused", paused: true }, { id: extId }, resolve));
+    await vi.waitFor(() => expect(popup.messages.length).toBeGreaterThan(beforeCount));
+    expect((popup.messages.at(-1) as PopupPushMessage).snapshot.agentPaused).toBe(true);
+
+    // Disconnecting removes the port and prevents any subsequent deliveries.
+    const countAtClose = popup.messages.length;
+    popup.close();
+    expect(popup.disconnectListeners).toHaveLength(0);
+    await new Promise((resolve) => hear({ type: "goat.ui.set_agent_paused", paused: false }, { id: extId }, resolve));
+    await new Promise(setImmediate);
+    expect(popup.messages.length).toBe(countAtClose);
+    controller.nativePort.disconnect();
+  });
+
+  it("subscribes popup via runtime.connect with bounded reconnect, fallback, and zero polling timers", async () => {
+    const snapshots: Array<BridgeUiSnapshot | null> = [];
+    const fetchSnapshot = vi.fn(async () => {});
+    const scheduled: Array<{ fn: () => void; ms: number }> = [];
+    const clearTimer = vi.fn();
+    const ports: Array<{
+      readonly port: chrome.runtime.Port;
+      emitMessage(msg: unknown): void;
+      emitDisconnect(): void;
+    }> = [];
+    const connect = vi.fn(() => {
+      const onMsg: Array<(m: unknown) => void> = [];
+      const onDisc: Array<() => void> = [];
+      const port: chrome.runtime.Port = {
+        name: POPUP_PORT_NAME,
+        postMessage: vi.fn(),
+        disconnect: vi.fn(),
+        onMessage: {
+          addListener: (cb) => { onMsg.push(cb); },
+          removeListener: (cb) => { const i = onMsg.indexOf(cb); if (i >= 0) onMsg.splice(i, 1); },
+        },
+        onDisconnect: {
+          addListener: (cb) => { onDisc.push(cb); },
+          removeListener: (cb) => { const i = onDisc.indexOf(cb); if (i >= 0) onDisc.splice(i, 1); },
+        },
+      };
+      const entry = {
+        port,
+        emitMessage: (msg: unknown) => { for (const cb of [...onMsg]) cb(msg); },
+        emitDisconnect: () => { for (const cb of [...onDisc]) cb(); },
+      };
+      ports.push(entry);
+      return port;
+    });
+    const fakeSnap = { status: "on", agentPaused: false } as unknown as BridgeUiSnapshot;
+    const api = { ...bareBrowserApi("e".repeat(32)), runtime: { ...bareBrowserApi("e".repeat(32)).runtime, connect } };
+
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+    try {
+      const sub = createPopupSubscription({
+        api,
+        onSnapshot: (s) => snapshots.push(s),
+        fetchSnapshot,
+        setTimer: (fn, ms) => {
+          scheduled.push({ fn, ms });
+          return scheduled.length as unknown as ReturnType<typeof setTimeout>;
+        },
+        clearTimer,
+      });
+      sub.start();
+      expect(connect).toHaveBeenCalledWith({ name: POPUP_PORT_NAME });
+      expect(setIntervalSpy).not.toHaveBeenCalled();
+
+      ports[0]?.emitMessage({ type: "goat.ui.snapshot", snapshot: fakeSnap });
+      expect(snapshots).toEqual([fakeSnap]);
+      expect(fetchSnapshot).not.toHaveBeenCalled();
+
+      // Mid-session SW disconnect triggers bounded exponential backoff reconnect.
+      ports[0]?.emitDisconnect();
+      expect(scheduled.map((s) => s.ms)).toEqual([250]);
+      scheduled.shift()?.fn();
+      expect(connect).toHaveBeenCalledTimes(2);
+      ports[1]?.emitDisconnect();
+      expect(scheduled.map((s) => s.ms)).toEqual([500]);
+
+      // Dispose clears pending timer and disconnects cleanly.
+      sub.dispose();
+      expect(clearTimer).toHaveBeenCalledTimes(1);
+
+      // When runtime.connect is unavailable, falls back once to fetchSnapshot with zero polling.
+      const fallbackFetch = vi.fn(async () => {});
+      const fallbackSub = createPopupSubscription({
+        api: bareBrowserApi("f".repeat(32)),
+        onSnapshot: () => {},
+        fetchSnapshot: fallbackFetch,
+      });
+      fallbackSub.start();
+      expect(fallbackFetch).toHaveBeenCalledTimes(1);
+      expect(setIntervalSpy).not.toHaveBeenCalled();
+      fallbackSub.dispose();
+    } finally {
+      setIntervalSpy.mockRestore();
+    }
   });
 });

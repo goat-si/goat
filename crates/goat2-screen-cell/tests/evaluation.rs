@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio executes src/extract_page.js table grid and bulletin extraction inside ScreenCell
 use std::time::{Duration, Instant};
 
 use goat2_screen_cell::{CONSOLE_BYTES, RETURN_BYTES, SOURCE_BYTES, ScreenCell, Status};
@@ -239,4 +240,171 @@ fn suspended_guest_promise_requires_reset_even_if_the_cell_returned() {
     );
     assert_eq!(result.status, Status::Failed);
     assert_eq!(run(&mut cell, "release()").status, Status::Failed);
+}
+
+#[test]
+fn extract_page_preserves_colspan_rowspan_and_bulletin_structures() {
+    let raw = include_str!("../src/extract_page.js");
+    let stripped: String = raw[raw.find("(function").unwrap()..]
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .map(|line| line.trim_start_matches(' '))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        stripped.len() <= 15_800,
+        "extract_page.js stripped size {} leaves insufficient headroom under 16384",
+        stripped.len()
+    );
+
+    let mut cell = ScreenCell::new().unwrap();
+    let script = format!(
+        r##"(() => {{
+        const extract = {extract};
+        class El {{
+          constructor(tag, attrs = {{}}, text = '') {{
+            this.tagName = tag.toUpperCase();
+            this.attrs = attrs;
+            this.children = [];
+            this.parentElement = null;
+            this._text = text;
+          }}
+          append(...kids) {{
+            for (const k of kids) {{ k.parentElement = this; this.children.push(k); }}
+            return this;
+          }}
+          get innerText() {{
+            return this.children.length ? this.children.map((c) => c.innerText).join(' ') : this._text;
+          }}
+          get colSpan() {{ return Number(this.attrs.colspan || 1); }}
+          get rowSpan() {{ return Number(this.attrs.rowspan ?? 1); }}
+          get rows() {{ return this.children.filter((c) => c.tagName === 'TR'); }}
+          get cells() {{ return this.children.filter((c) => c.tagName === 'TD' || c.tagName === 'TH'); }}
+          get tHead() {{ return this.children.find((c) => c.tagName === 'THEAD') || null; }}
+          get tBodies() {{ return this.children.filter((c) => c.tagName === 'TBODY'); }}
+          get tFoot() {{ return this.children.find((c) => c.tagName === 'TFOOT') || null; }}
+          getAttribute(k) {{ return Object.prototype.hasOwnProperty.call(this.attrs, k) ? String(this.attrs[k]) : null; }}
+          getClientRects() {{ return [{{ width: 10, height: 10 }}]; }}
+          contains(other) {{
+            for (let cur = other; cur; cur = cur.parentElement) if (cur === this) return true;
+            return false;
+          }}
+          matches(sel) {{
+            return sel.split(',').some((p) => {{
+              const s = p.trim();
+              if (s.startsWith('.')) return (this.attrs.class || '').split(/\s+/).includes(s.slice(1));
+              if (s.includes('contenteditable')) return this.attrs.contenteditable === 'true';
+              if (s === 'textarea') return this.tagName === 'TEXTAREA';
+              if (s === 'a[href]') return this.tagName === 'A' && Boolean(this.attrs.href);
+              return this.tagName === s.toUpperCase();
+            }});
+          }}
+          closest(sel) {{
+            for (let cur = this; cur; cur = cur.parentElement) if (cur.matches(sel)) return cur;
+            return null;
+          }}
+          querySelectorAll(sel) {{
+            const out = [];
+            const walk = (n) => {{ for (const c of n.children) {{ if (c.matches(sel)) out.push(c); walk(c); }} }};
+            walk(this);
+            return out;
+          }}
+          querySelector(sel) {{ return this.querySelectorAll(sel)[0] || null; }}
+        }}
+        const h = (tag, attrs, text, ...kids) => new El(tag, attrs, text).append(...kids);
+        const dataTable = h('table', {{}}, '',
+          h('tbody', {{}}, '',
+            h('tr', {{}}, '', h('td', {{ rowspan: 2 }}, 'Engineering'), h('td', {{}}, 'Alice'), h('td', {{}}, '95')),
+            h('tr', {{}}, '', h('td', {{}}, 'Bob'), h('td', {{}}, '88')),
+            h('tr', {{}}, '', h('td', {{ colspan: 2 }}, 'Total'), h('td', {{}}, '183')),
+          ),
+        );
+        const bulletinTable = h('table', {{}}, '',
+          h('tbody', {{}}, '',
+            h('tr', {{}}, '', h('th', {{}}, 'Title'), h('td', {{ colspan: 3 }}, 'Q4 Release')),
+            h('tr', {{}}, '', h('th', {{}}, 'Author'), h('td', {{}}, 'Alice'), h('th', {{}}, 'Date'), h('td', {{}}, '2027-01-02')),
+            h('tr', {{}}, '', h('th', {{}}, 'Draft'), h('td', {{ contenteditable: 'true' }}, 'typed secret')),
+            h('tr', {{}}, '', h('th', {{ rowspan: 0 }}, 'Attachments'), h('td', {{}}, 'spec.pdf')),
+            h('tr', {{}}, '', h('td', {{}}, 'slides.pdf')),
+          ),
+        );
+        const bulletinDl = h('dl', {{}}, '',
+          h('dt', {{}}, 'Owner'), h('dd', {{}}, 'Core Team'),
+          h('dt', {{}}, 'Tags'), h('dd', {{}}, 'browser'), h('dd', {{}}, 'tables'),
+        );
+        const root = h('body', {{}}, '', dataTable, bulletinTable, bulletinDl);
+        globalThis.TextEncoder = class {{ encode(s) {{ return {{ length: s.length }}; }} }};
+        globalThis.document = {{
+          createRange: () => ({{ selectNodeContents() {{}}, getClientRects: () => [{{ width: 10, height: 10 }}] }}),
+          querySelector: (s) => {{
+            if (s === 'table.data tr') return dataTable.tBodies[0].rows[0];
+            if (s === 'table.bulletin tr') return bulletinTable.tBodies[0].rows[0];
+            if (s === 'dl') return bulletinDl;
+            return root.querySelector(s);
+          }},
+          querySelectorAll: (s) => {{
+            if (s === 'table.data tr') return dataTable.tBodies[0].rows;
+            if (s === 'table.bulletin tr') return bulletinTable.tBodies[0].rows;
+            if (s === 'dl') return [bulletinDl];
+            return root.querySelectorAll(s);
+          }},
+        }};
+        const cols = extract({{
+          rows: 'table.data tr', maxRows: 10, maxChars: 10000,
+          fields: [
+            {{ selector: 'td:nth-child(1)', get: 'text' }},
+            {{ selector: 'td + td', get: 'text' }},
+            {{ selector: 'td:nth-child(3)', get: 'text' }},
+          ],
+        }});
+        const dataWhole = extract({{
+          rows: 'table.data tr', maxRows: 10, maxChars: 10000,
+          fields: [{{ get: 'text' }}],
+        }});
+        const bulletin = extract({{
+          rows: 'table.bulletin tr', maxRows: 10, maxChars: 10000,
+          fields: [{{ get: 'text' }}],
+        }});
+        const dl = extract({{
+          rows: 'dl', maxRows: 10, maxChars: 10000,
+          fields: [{{ get: 'text' }}],
+        }});
+        return {{
+          cols: cols[3].map((r) => r[1]),
+          row2WitnessHasCarried: cols[3][1][0].some((p) => p.includes('Engineering')) && cols[3][1][2].split(' ')[0] !== 'a',
+          dataWhole: dataWhole[3].map((r) => r[1][0]),
+          bulletin: bulletin[3].map((r) => r[1][0]),
+          dl: dl[3].map((r) => r[1][0]),
+        }};
+        }})()"##,
+        extract = raw
+    );
+    let eval = run(&mut cell, &script);
+    assert_eq!(eval.status, Status::Completed, "{eval:?}");
+    assert_eq!(
+        eval.value,
+        Some(json!({
+            "cols": [
+                ["Engineering", "Alice", "95"],
+                ["Engineering", "Bob", "88"],
+                ["Total", "Total", "183"],
+            ],
+            "row2WitnessHasCarried": true,
+            "dataWhole": [
+                "Engineering | Alice | 95",
+                "Engineering | Bob | 88",
+                "Total | 183",
+            ],
+            "bulletin": [
+                "Title: Q4 Release",
+                "Author: Alice | Date: 2027-01-02",
+                false,
+                "Attachments: spec.pdf",
+                "Attachments: slides.pdf",
+            ],
+            "dl": [
+                "Owner: Core Team | Tags: browser, tables",
+            ],
+        }))
+    );
 }

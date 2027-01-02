@@ -8,6 +8,7 @@ import type { DebuggerManager } from "./debugger.ts";
 import type { DownloadGuardManager } from "./downloads.ts";
 import type { HumanYieldManager } from "./humanYield.ts";
 import type { NativePortManager } from "./nativePort.ts";
+import { broadcastPopupSnapshot, notifyPopupPorts } from "./popupPortHub.ts";
 import {
   BridgeOperationError,
   MAX_UPLOAD_CHUNK_CHARS,
@@ -158,6 +159,23 @@ async function setAgentPaused(deps: BridgeRoutesDeps, paused: boolean): Promise<
 }
 
 export async function handleLifecycleReqHelper(
+  deps: BridgeRoutesDeps,
+  req: LifecycleReqFrame,
+): Promise<unknown> {
+  const result = await dispatchLifecycleReq(deps, req);
+  if (
+    req.op === "open_tab" ||
+    req.op === "claim_user_tab" ||
+    req.op === "attach_tab" ||
+    req.op === "detach_tab" ||
+    req.op === "close_tab"
+  ) {
+    if (deps.api) notifyPopupPorts(deps.api);
+  }
+  return result;
+}
+
+async function dispatchLifecycleReq(
   deps: BridgeRoutesDeps,
   req: LifecycleReqFrame,
 ): Promise<unknown> {
@@ -332,6 +350,17 @@ export async function handleLifecycleReqHelper(
 }
 
 export async function handleUiMessageHelper(
+  deps: BridgeRoutesDeps,
+  message: UiMessage,
+): Promise<BridgeUiSnapshot> {
+  const snapshot = await runUiMessage(deps, message);
+  if (message.type !== "goat.ui.get_status" && deps.api) {
+    broadcastPopupSnapshot(deps.api, snapshot);
+  }
+  return snapshot;
+}
+
+async function runUiMessage(
   deps: BridgeRoutesDeps,
   message: UiMessage,
 ): Promise<BridgeUiSnapshot> {

@@ -1,3 +1,4 @@
+// discipline-allow: test-bloat-ratio covers page-scripts/challenge_probe.js and page-scripts/page_wait.js across directories
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
@@ -227,5 +228,197 @@ describe("omitEditableDerivedAxNames", () => {
       node(4, "generic", [], editable(true)), node(5, "heading", [], editable("richtext")), node(6, "generic"),
     ]);
     expect([1, 2, 3, 4, 5, 6].map((id) => seen[id]?.[0])).toEqual(["textbox", "generic", "generic", "textbox", "heading", "generic"]);
+  });
+});
+
+describe("challenge_probe detect-only signatures", () => {
+  // discipline-allow: test-source-oracle executes the standalone page script directly against synthetic DOM fixtures
+  const CHALLENGE_PROBE = readFileSync(new URL("../page-scripts/challenge_probe.js", import.meta.url), "utf8").trim();
+
+  type Spec = { tag: string; id?: string; cls?: string[]; attrs?: Record<string, string>; value?: string; visible?: boolean; w?: number; h?: number; children?: Spec[] };
+  interface NodeLike {
+    nodeType: 1; tagName: string; id: string; classes: readonly string[]; attrs: Record<string, string>; value: string; src: string;
+    visible: boolean; rect: { width: number; height: number; right: number; bottom: number }; parentElement: NodeLike | null;
+    children: NodeLike[]; ownerDocument: DocLike; baseURI: string; isConnected: boolean;
+    checkVisibility(): boolean; getBoundingClientRect(): { width: number; height: number; right: number; bottom: number };
+    getRootNode(): DocLike; getAttribute(name: string): string | null; querySelector(s: string): NodeLike | null; querySelectorAll(s: string): NodeLike[];
+  }
+  interface DocLike {
+    nodeType: 9; baseURI: string; defaultView: { scrollX: number; scrollY: number }; children: NodeLike[];
+    createTreeWalker(root: DocLike | NodeLike): { nextNode(): NodeLike | null }; querySelector(s: string): NodeLike | null; querySelectorAll(s: string): NodeLike[];
+  }
+  function matchesSimple(el: NodeLike, sel: string): boolean {
+    const s = sel.trim();
+    if (!s) return false;
+    if (s.includes(",")) return s.split(",").some((p) => matchesSimple(el, p));
+    if (s.includes(" ")) {
+      const parts = s.split(/\s+/), last = parts.pop()!;
+      if (!matchesSimple(el, last)) return false;
+      for (let cur = el.parentElement; cur; cur = cur.parentElement) if (matchesSimple(cur, parts.join(" "))) return true;
+      return false;
+    }
+    const tm = /^[a-z][a-z0-9-]*/i.exec(s);
+    if (tm && el.tagName !== tm[0].toUpperCase()) return false;
+    for (const m of s.matchAll(/#([a-z0-9_-]+)/gi)) if (el.id !== m[1]) return false;
+    for (const m of s.matchAll(/\.([a-z0-9_-]+)/gi)) if (!el.classes.includes(m[1]!)) return false;
+    for (const m of s.matchAll(/\[([a-z0-9_-]+)(?:([\^*$|~]?)=["']?([^"'\]]*)["']?)?\]/gi)) {
+      const v = el.getAttribute(m[1]!);
+      if (v === null) return false;
+      if (m[2] === "" && v !== m[3]) return false;
+      if (m[2] === "*" && !v.includes(m[3]!)) return false;
+      if (m[2] === "^" && !v.startsWith(m[3]!)) return false;
+      if (m[2] === "$" && !v.endsWith(m[3]!)) return false;
+    }
+    return true;
+  }
+  function allUnder(root: DocLike | NodeLike): NodeLike[] {
+    const out: NodeLike[] = [];
+    const walk = (kids: readonly NodeLike[]) => { for (const k of kids) { out.push(k); walk(k.children); } };
+    walk(root.children);
+    return out;
+  }
+  function probe(specs: Spec[]): unknown {
+    const baseURI = "https://shop.example/";
+    const doc: DocLike = {
+      nodeType: 9, baseURI, defaultView: { scrollX: 0, scrollY: 0 }, children: [],
+      createTreeWalker(root) { const list = allUnder(root); let i = 0; return { nextNode: () => list[i++] ?? null }; },
+      querySelector(s) { return allUnder(this).find((n) => matchesSimple(n, s)) ?? null; },
+      querySelectorAll(s) { return allUnder(this).filter((n) => matchesSimple(n, s)); },
+    };
+    const build = (sp: Spec, parent: NodeLike | null): NodeLike => {
+      const attrs: Record<string, string> = { ...(sp.attrs ?? {}), ...(sp.id ? { id: sp.id } : {}) };
+      const w = sp.w ?? 300, h = sp.h ?? 75;
+      const n: NodeLike = {
+        nodeType: 1, tagName: sp.tag.toUpperCase(), id: sp.id ?? "", classes: sp.cls ?? [], attrs, value: sp.value ?? "", src: attrs["src"] ?? "",
+        visible: sp.visible ?? true, rect: { width: w, height: h, right: w, bottom: h }, parentElement: parent, children: [], ownerDocument: doc, baseURI, isConnected: true,
+        checkVisibility() { return this.visible; }, getBoundingClientRect() { return this.rect; }, getRootNode() { return doc; },
+        getAttribute(k) { return this.attrs[k] ?? null; },
+        querySelector(s) { return allUnder(this).find((x) => matchesSimple(x, s)) ?? null; },
+        querySelectorAll(s) { return allUnder(this).filter((x) => matchesSimple(x, s)); },
+      };
+      for (const c of sp.children ?? []) n.children.push(build(c, n));
+      return n;
+    };
+    for (const s of specs) doc.children.push(build(s, null));
+    return new Function("document", "Element", `return (${CHALLENGE_PROBE})();`)(doc, { prototype: { matches(this: NodeLike, s: string) { return matchesSimple(this, s); } } });
+  }
+
+  it("detects AWS WAF, GeeTest, FriendlyCaptcha, and Akamai interstitials while rejecting negatives", () => {
+    // AWS WAF CAPTCHA widgets, interstitials, and negatives (undersized, passive jsapi, spoofed host).
+    expect(probe([{ tag: "awswaf-captcha" }])).toEqual({ vendor: "awswaf", kind: "widget" });
+    expect(probe([{ tag: "button", id: "amzn-captcha-verify-button" }])).toEqual({ vendor: "awswaf", kind: "widget" });
+    expect(probe([{ tag: "div", cls: ["amzn-captcha-modal"] }])).toEqual({ vendor: "awswaf", kind: "widget" });
+    expect(probe([{ tag: "iframe", attrs: { src: "https://us-east-1.captcha.awswaf.com/render" } }])).toEqual({ vendor: "awswaf", kind: "widget" });
+    expect(probe([{ tag: "script", attrs: { src: "https://abc.captcha.awswaf.com/abc/captcha.js" } }])).toEqual({ vendor: "awswaf", kind: "page" });
+    expect(probe([{ tag: "script", attrs: { src: "https://abc.token.awswaf.com/abc/challenge.js" } }, { tag: "div", id: "captcha-container" }])).toEqual({ vendor: "awswaf", kind: "page" });
+    expect(probe([{ tag: "awswaf-captcha", w: 16, h: 16 }])).toBe(false);
+    expect(probe([{ tag: "script", attrs: { src: "https://abc.edge.sdk.awswaf.com/abc/jsapi.js" } }])).toBe(false);
+    expect(probe([{ tag: "iframe", attrs: { src: "https://captcha.awswaf.com.evil.test/frame" } }])).toBe(false);
+    expect(probe([{ tag: "form", attrs: { action: "https://awswaf.com.evil.test/verify" } }])).toBe(false);
+
+    // GeeTest v3/v4 widgets, popups, solved states, nested holder, neighbor isolation, and spoofed host.
+    expect(probe([{ tag: "div", cls: ["geetest_widget"] }])).toEqual({ vendor: "geetest", kind: "widget" });
+    expect(probe([{ tag: "iframe", attrs: { src: "https://gcaptcha4.geetest.com/load" } }])).toEqual({ vendor: "geetest", kind: "widget" });
+    expect(probe([{ tag: "form", children: [{ tag: "div", cls: ["geetest_holder"], children: [{ tag: "div", cls: ["geetest_widget"] }] }, { tag: "input", attrs: { name: "geetest_validate" }, value: "ok" }] }])).toBe(false);
+    expect(probe([{ tag: "div", cls: ["geetest_captcha"], children: [{ tag: "input", attrs: { name: "captcha_output" }, value: "v4" }] }])).toBe(false);
+    expect(probe([{ tag: "div", children: [{ tag: "div", cls: ["geetest_panel_box"] }, { tag: "input", attrs: { name: "captcha_output" }, value: "v4" }] }])).toEqual({ vendor: "geetest", kind: "widget" });
+    expect(probe([{ tag: "form", children: [{ tag: "div", cls: ["geetest_holder"], children: [{ tag: "input", attrs: { name: "geetest_validate" }, value: "tok" }] }, { tag: "div", cls: ["geetest_holder"] }] }])).toEqual({ vendor: "geetest", kind: "widget" });
+    expect(probe([{ tag: "iframe", attrs: { src: "https://geetest.com.evil.test/load" } }])).toBe(false);
+
+    // FriendlyCaptcha v1/v2 widgets, dot-prefixed sentinels, solved tokens, neighbor isolation, and iframe.
+    expect(probe([{ tag: "div", cls: ["frc-captcha"] }])).toEqual({ vendor: "friendlycaptcha", kind: "widget" });
+    for (const [name, val] of [["frc-captcha-solution", ".UNSTARTED"], ["frc-captcha-solution", ".SOLVING"], ["frc-captcha-response", ".EXPIRED"]] as const) {
+      expect(probe([{ tag: "div", cls: ["frc-captcha"], children: [{ tag: "input", attrs: { name }, value: val }] }])).toEqual({ vendor: "friendlycaptcha", kind: "widget" });
+    }
+    expect(probe([{ tag: "div", cls: ["frc-captcha"], children: [{ tag: "input", attrs: { name: "frc-captcha-solution" }, value: "v1-ok" }] }])).toBe(false);
+    expect(probe([{ tag: "div", cls: ["frc-captcha"], children: [{ tag: "input", attrs: { name: "frc-captcha-response" }, value: "v2-ok" }] }])).toBe(false);
+    expect(probe([{ tag: "form", children: [{ tag: "div", cls: ["frc-captcha"], children: [{ tag: "input", attrs: { name: "frc-captcha-response" }, value: "ok" }] }, { tag: "div", cls: ["frc-captcha"], children: [{ tag: "input", attrs: { name: "frc-captcha-response" }, value: ".UNSTARTED" }] }] }])).toEqual({ vendor: "friendlycaptcha", kind: "widget" });
+    expect(probe([{ tag: "iframe", attrs: { src: "https://global.frcapi.com/widget" } }])).toEqual({ vendor: "friendlycaptcha", kind: "widget" });
+
+    // Akamai Bot Manager interstitials, visible overlays, and negatives (hidden, unrelated, passive sensor).
+    expect(probe([{ tag: "script", attrs: { src: "/_sec/cp_challenge/sec-cpt.js" } }])).toEqual({ vendor: "akamai", kind: "page" });
+    expect(probe([{ tag: "form", id: "sec-cpt-form" }])).toEqual({ vendor: "akamai", kind: "page" });
+    expect(probe([{ tag: "div", id: "sec-if-cpt-container" }])).toEqual({ vendor: "akamai", kind: "page" });
+    expect(probe([{ tag: "iframe", id: "sec-cpt-if" }])).toEqual({ vendor: "akamai", kind: "page" });
+    expect(probe([{ tag: "div", id: "sec-overlay", children: [{ tag: "div", id: "sec-text-container" }] }])).toEqual({ vendor: "akamai", kind: "widget" });
+    expect(probe([{ tag: "div", id: "sec-overlay", visible: false, children: [{ tag: "div", id: "sec-text-container" }] }])).toBe(false);
+    expect(probe([{ tag: "div", id: "sec-overlay", children: [{ tag: "p" }] }])).toBe(false);
+    expect(probe([{ tag: "script", attrs: { src: "/_bm/sensor.js" } }])).toBe(false);
+  });
+});
+
+describe("page_wait admitted cross-origin OOPIF support", () => {
+  // discipline-allow: test-source-oracle executes page_wait.js directly against cross-origin iframe fixtures
+  const PAGE_WAIT = readFileSync(new URL("../page-scripts/page_wait.js", import.meta.url), "utf8").trim();
+  const rect = (left: number, top: number, width: number, height: number) => ({ left, top, right: left + width, bottom: top + height, width, height });
+
+  interface WaitNode {
+    nodeType: 1 | 3; tagName?: string; id?: string; attrs?: Record<string, string>; childNodes: WaitNode[];
+    parentNode: WaitNode | null; parentElement: WaitNode | null; nodeValue?: string; ownerDocument?: unknown;
+    isConnected: boolean; isContentEditable: boolean; value: string; contentDocument?: unknown; readonly innerText?: string;
+    getAttribute?(k: string): string | null; checkVisibility?(): boolean; getBoundingClientRect?(): ReturnType<typeof rect>;
+  }
+  const txt = (v: string): WaitNode => ({ nodeType: 3, nodeValue: v, childNodes: [], parentNode: null, parentElement: null, isConnected: true, isContentEditable: false, value: "" });
+  function h(tag: string, attrs: Record<string, string>, kids: Array<WaitNode | string>): WaitNode {
+    const n: WaitNode = {
+      nodeType: 1, tagName: tag.toUpperCase(), id: attrs["id"] ?? "", attrs, childNodes: [], parentNode: null, parentElement: null,
+      isConnected: true, isContentEditable: false, value: "", getAttribute: (k) => attrs[k] ?? null,
+      checkVisibility: () => true, getBoundingClientRect: () => rect(10, 10, 80, 20),
+      get innerText() { return this.childNodes.map((c) => c.nodeType === 3 ? c.nodeValue ?? "" : c.innerText ?? "").join(" "); },
+    };
+    for (const k of kids) {
+      const c = typeof k === "string" ? txt(k) : k;
+      c.parentNode = n; c.parentElement = n; n.childNodes.push(c);
+    }
+    return n;
+  }
+  function makeDoc(origin: string, url: string, body: WaitNode, frameEl: WaitNode | null, w: number, hh: number, throwFrame = false) {
+    const all = (n: WaitNode): WaitNode[] => [n, ...n.childNodes.filter((c) => c.nodeType === 1).flatMap(all)];
+    const defaultView = {
+      origin, innerWidth: w, innerHeight: hh,
+      getComputedStyle: () => ({ display: "block", visibility: "visible", getPropertyValue: () => "" }),
+      get frameElement() { if (throwFrame) throw new Error("SecurityError"); return frameEl; },
+    };
+    const doc = {
+      URL: url, baseURI: url, body, documentElement: body, visibilityState: "hidden", defaultView,
+      createRange: () => ({ setStart() {}, setEnd() {}, getBoundingClientRect: () => rect(10, 10, 80, 20) }),
+      querySelectorAll: (sel: string) => all(body).filter((e) => sel === "*" ? true : sel.startsWith("#") ? e.id === sel.slice(1) : sel.includes("aria-label") ? e.attrs?.["aria-label"] !== undefined : e.tagName === sel.toUpperCase()),
+    };
+    const bind = (n: WaitNode) => { n.ownerDocument = doc; for (const c of n.childNodes) bind(c); };
+    bind(body);
+    return doc;
+  }
+  const runWait = (doc: ReturnType<typeof makeDoc>, args: Record<string, unknown>) =>
+    new Function("document", "window", "innerWidth", "innerHeight", "getComputedStyle", "MutationObserver", "Element", `return ${PAGE_WAIT}(${JSON.stringify({ timeoutMs: 0, ...args })});`)(
+      doc, { origin: doc.defaultView.origin, innerWidth: 800, innerHeight: 600 }, 800, 600,
+      doc.defaultView.getComputedStyle, class { observe() {} disconnect() {} }, { prototype: { matches: () => false } },
+    ) as Promise<{ met: boolean; reason?: string; selectorMatched?: boolean }>;
+
+  it("fences unadmitted cross-origin frames and supports admitted frames and direct OOPIF clip geometry", async () => {
+    const frame = h("iframe", { id: "partner", name: "partner", src: "https://widget.other.example/panel" }, []);
+    const blocked = h("iframe", { id: "opaque", src: "https://blocked.other.example/frame" }, []);
+    const mainDoc = makeDoc("https://app.example", "https://app.example/", h("body", {}, [h("p", {}, ["Outer"]), blocked, frame]), null, 800, 600);
+    frame.getBoundingClientRect = () => rect(20, 40, 300, 200);
+    Object.defineProperty(blocked, "contentDocument", { get() { throw new Error("SecurityError"); } });
+    frame.contentDocument = makeDoc("https://widget.other.example", "https://widget.other.example/panel", h("body", {}, [
+      h("button", { id: "confirm", "aria-label": "Confirm partner" }, ["Partner ready"]),
+      h("div", { role: "textbox", "aria-label": "password" }, ["secret-in-frame"]),
+    ]), frame, 300, 200);
+
+    expect(await runWait(mainDoc, { selector: "#confirm" })).toMatchObject({ met: false, reason: "selector_not_found" });
+    expect(await runWait(mainDoc, { text: "Partner ready" })).toMatchObject({ met: false, reason: "text_not_found" });
+    const admitted = { admittedOrigins: ["https://widget.other.example"] };
+    expect(await runWait(mainDoc, { ...admitted, selector: "#confirm", state: "enabled" })).toMatchObject({ met: true, selectorMatched: true });
+    expect(await runWait(mainDoc, { ...admitted, text: "Partner ready" })).toMatchObject({ met: true });
+    expect(await runWait(mainDoc, { ...admitted, text: "Confirm partner" })).toMatchObject({ met: true });
+    expect(await runWait(mainDoc, { ...admitted, text: "secret-in-frame" })).toMatchObject({ met: false, reason: "text_not_found" });
+    expect(await runWait(mainDoc, { admittedFrames: [{ origin: "https://widget.other.example", id: "partner" }], text: "Partner ready" })).toMatchObject({ met: true });
+    frame.getBoundingClientRect = () => rect(20, 1200, 300, 200);
+    expect(await runWait(mainDoc, { ...admitted, text: "Partner ready" })).toMatchObject({ met: false, reason: "text_offscreen" });
+
+    // Direct execution inside an admitted OOPIF world with clip geometry and SecurityError on frameElement.
+    const oopifDoc = makeDoc("https://widget.other.example", "https://widget.other.example/panel", h("body", {}, [h("p", { id: "ok" }, ["Widget loaded"])]), null, 300, 200, true);
+    expect(await runWait(oopifDoc, { selector: "#ok", text: "Widget loaded", offsetX: 100, offsetY: 100, scale: 1, clip: { left: 100, top: 100, right: 400, bottom: 300 } })).toMatchObject({ met: true, selectorMatched: true });
+    expect(await runWait(oopifDoc, { text: "Widget loaded", offsetX: 100, offsetY: 900, scale: 1, clip: { left: 0, top: 0, right: 800, bottom: 600 } })).toMatchObject({ met: false, reason: "text_offscreen" });
   });
 });
