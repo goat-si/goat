@@ -133,20 +133,33 @@ impl GlobalSkills {
         }
     }
 
-    /// Explicitly approves a skill content hash so scanned findings do not quarantine it.
-    pub fn approve_skill_content_hash(&self, content_hash: impl Into<String>) {
+    /// Explicitly approves a skill's whole-tree scan hash so scanned findings do not quarantine it.
+    pub fn approve_skill_tree_hash(&self, tree_hash: impl Into<String>) {
         self.approved_skill_hashes
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .insert(content_hash.into());
+            .insert(tree_hash.into());
         self.scan_cache.invalidate_all();
     }
 
     pub(super) fn approved_hashes_snapshot(&self) -> HashSet<String> {
-        self.approved_skill_hashes
+        let mut hashes = self
+            .approved_skill_hashes
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .clone()
+            .clone();
+        if let Some(data_dir) = self.root.parent() {
+            let file = data_dir.join("approved-skill-hashes.json");
+            if let Ok(raw) = goat2_host_kit::regular_file::read_regular_to_string(
+                &file,
+                256 * 1024,
+                goat2_host_kit::regular_file::SymlinkPolicy::Refuse,
+            ) && let Ok(parsed) = serde_json::from_str::<Vec<String>>(&raw)
+            {
+                hashes.extend(parsed);
+            }
+        }
+        hashes
     }
 
     /// Runs the versioned static scanner on a skill directory or file and returns the structured report.
@@ -156,10 +169,32 @@ impl GlobalSkills {
         confinement: Option<&Path>,
     ) -> SkillScanReport {
         let approved = self.approved_hashes_snapshot();
-        let content_hash = read_skill_meta_nofollow(dir, confinement, MAX_FILE)
-            .ok()
-            .map(|meta| meta.content_hash);
-        scan_skill_dir_with_approvals(dir, confinement, content_hash.as_deref(), &approved)
+        scan_skill_dir_with_approvals(dir, confinement, &approved)
+    }
+
+    /// Returns structured quarantine reports for all unapproved skills flagged in the unified roots.
+    pub fn quarantined_skills(&self, opts: &SkillListOptions<'_>) -> Vec<SkillScanReport> {
+        let approved = self.approved_hashes_snapshot();
+        let roots = discover_skill_roots_for_driver_with_host_root(
+            &self.root,
+            opts.cwd,
+            opts.home_dir,
+            None,
+            false,
+        );
+        let scanned = self.catalog.skills_of(&roots);
+        scanned
+            .into_iter()
+            .flat_map(|skills| {
+                skills
+                    .iter()
+                    .filter(|s| {
+                        s.scan_report.quarantined && !approved.contains(&s.scan_report.tree_hash)
+                    })
+                    .map(|s| s.scan_report.clone())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
     }
 
     /// Listeners run once per burst on the watcher thread. Hand off blocking work.
@@ -197,9 +232,9 @@ impl GlobalSkills {
             let name = format!("{GOAT_SKILL_NAME_PREFIX}{folder}");
             let approved = self.approved_hashes_snapshot();
             let report = self.scan_cache.get_or_scan(&dir, &meta.content_hash, || {
-                scan_skill_dir_with_approvals(&dir, None, Some(&meta.content_hash), &approved)
+                scan_skill_dir_with_approvals(&dir, None, &approved)
             });
-            let quarantined = report.quarantined && !approved.contains(&meta.content_hash);
+            let quarantined = report.quarantined && !approved.contains(&report.tree_hash);
             if quarantined {
                 tracing::warn!(
                     scanner_version = report.scanner_version,
@@ -377,8 +412,8 @@ impl GlobalSkills {
                 }
 
                 let approved = self.approved_hashes_snapshot();
-                let quarantined =
-                    skill.scan_report.quarantined && !approved.contains(&skill.content_hash);
+                let quarantined = skill.scan_report.quarantined
+                    && !approved.contains(&skill.scan_report.tree_hash);
                 let enabled = !quarantined
                     && ![slug.as_str(), folder.as_str()].into_iter().any(|name| {
                         is_name_disabled(&disabled_global, name)

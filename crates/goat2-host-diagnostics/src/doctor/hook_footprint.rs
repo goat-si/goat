@@ -376,10 +376,20 @@ impl HookFootprint {
             checks.push(check(format!("hooks.{}", tool.id()), Status::Ok, summary));
             checks.extend(self.start_checks(tool));
         }
+        let missing_names: Vec<&str> = self.missing.iter().map(|m| base_name(m)).collect();
         let filtered_warnings: Vec<HookValidationWarning> = self
             .warnings
             .iter()
             .filter(|w| w.code != HookValidationCode::UnreadableConfig)
+            .filter(|w| {
+                !(w.code == HookValidationCode::MissingBinary
+                    && w.event
+                        .as_deref()
+                        .is_some_and(|e| When::of(e) == When::Start)
+                    && missing_names
+                        .iter()
+                        .any(|name| w.summary.contains(&format!("`{name}`"))))
+            })
             .cloned()
             .collect();
         checks.extend(hook_validation::checks_from_warnings(&filtered_warnings));

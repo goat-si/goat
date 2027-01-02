@@ -1,6 +1,8 @@
-//! Linear-time JavaScript/TypeScript lexer for the static skill code scanner.
+//! Bounded, linear-time JavaScript/TypeScript lexer for the static skill code scanner.
 
 const MAX_EXCERPT_CHARS: usize = 120;
+/// Maximum nested template-expression depth allowed before marking the scan incomplete.
+pub(super) const MAX_LEX_DEPTH: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum TokKind {
@@ -25,6 +27,11 @@ pub(super) enum TokKind {
 pub(super) struct Tok {
     pub(super) kind: TokKind,
     pub(super) line: usize,
+}
+
+pub(super) struct LexOutput {
+    pub(super) tokens: Vec<Tok>,
+    pub(super) incomplete: bool,
 }
 
 impl Tok {
@@ -62,7 +69,23 @@ impl Tok {
     }
 }
 
-pub(super) fn lex_js(input: &str, start_line: usize, contraction_safe: bool) -> Vec<Tok> {
+pub(super) fn lex_js(input: &str, start_line: usize, contraction_safe: bool) -> LexOutput {
+    let mut incomplete = false;
+    let tokens = lex_js_bounded(input, start_line, contraction_safe, 0, &mut incomplete);
+    LexOutput { tokens, incomplete }
+}
+
+fn lex_js_bounded(
+    input: &str,
+    start_line: usize,
+    contraction_safe: bool,
+    depth: usize,
+    incomplete: &mut bool,
+) -> Vec<Tok> {
+    if depth >= MAX_LEX_DEPTH {
+        *incomplete = true;
+        return Vec::new();
+    }
     let bytes = input.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
@@ -89,16 +112,32 @@ pub(super) fn lex_js(input: &str, start_line: usize, contraction_safe: bool) -> 
         }
         if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
             i += 2;
+            let mut closed = false;
             while i + 1 < len {
                 if bytes[i] == b'\n' {
                     line += 1;
                 }
                 if bytes[i] == b'*' && bytes[i + 1] == b'/' {
                     i += 2;
+                    closed = true;
                     break;
                 }
                 i += 1;
             }
+            if !closed {
+                i = len;
+            }
+            continue;
+        }
+        if b == b'/'
+            && can_start_regex_literal(&out)
+            && let Some(after_regex) = skip_regex_literal(bytes, i)
+        {
+            i = after_regex;
+            out.push(Tok {
+                kind: TokKind::Other("/regex/".to_owned()),
+                line,
+            });
             continue;
         }
         if b == b'"' || b == b'\'' {
@@ -118,6 +157,9 @@ pub(super) fn lex_js(input: &str, start_line: usize, contraction_safe: bool) -> 
                     break;
                 }
                 if c == b'\\' && i + 1 < len {
+                    if bytes[i + 1] == b'\n' {
+                        line += 1;
+                    }
                     i += 2;
                     continue;
                 }
@@ -147,6 +189,9 @@ pub(super) fn lex_js(input: &str, start_line: usize, contraction_safe: bool) -> 
                     continue;
                 }
                 if c == b'\\' && i + 1 < len {
+                    if bytes[i + 1] == b'\n' {
+                        line += 1;
+                    }
                     i += 2;
                     continue;
                 }
@@ -158,25 +203,36 @@ pub(super) fn lex_js(input: &str, start_line: usize, contraction_safe: bool) -> 
                     i += 2;
                     let expr_start = i;
                     let expr_line = line;
-                    let mut depth = 1usize;
-                    while i < len && depth > 0 {
+                    let mut brace_depth = 1usize;
+                    while i < len && brace_depth > 0 {
                         match bytes[i] {
                             b'\n' => line += 1,
-                            b'{' => depth += 1,
-                            b'}' => depth -= 1,
-                            b'\\' if i + 1 < len => i += 1,
+                            b'{' => brace_depth += 1,
+                            b'}' => brace_depth -= 1,
+                            b'\\' if i + 1 < len => {
+                                if bytes[i + 1] == b'\n' {
+                                    line += 1;
+                                }
+                                i += 1;
+                            }
                             _ => {}
                         }
-                        if depth > 0 {
+                        if brace_depth > 0 {
                             i += 1;
                         }
                     }
-                    let slice = &input[expr_start..i];
-                    let inner = lex_js(slice, expr_line, false);
-                    out.push(Tok {
-                        kind: TokKind::TemplateExpr(inner),
-                        line: tok_line,
-                    });
+                    if depth + 1 >= MAX_LEX_DEPTH {
+                        *incomplete = true;
+                    } else if input.is_char_boundary(expr_start) && input.is_char_boundary(i) {
+                        let slice = &input[expr_start..i];
+                        let inner = lex_js_bounded(slice, expr_line, false, depth + 1, incomplete);
+                        out.push(Tok {
+                            kind: TokKind::TemplateExpr(inner),
+                            line: tok_line,
+                        });
+                    } else {
+                        *incomplete = true;
+                    }
                     if i < len && bytes[i] == b'}' {
                         i += 1;
                     }
@@ -265,14 +321,83 @@ pub(super) fn lex_js(input: &str, start_line: usize, contraction_safe: bool) -> 
                 TokKind::Other(op)
             }
             _ => {
-                let ch = input[i..].chars().next().unwrap_or(' ');
-                i += ch.len_utf8();
-                TokKind::Other(ch.to_string())
+                if input.is_char_boundary(i) {
+                    let ch = input[i..].chars().next().unwrap_or(' ');
+                    i += ch.len_utf8();
+                    TokKind::Other(ch.to_string())
+                } else {
+                    i += 1;
+                    continue;
+                }
             }
         };
         out.push(Tok { kind, line });
     }
     out
+}
+
+fn can_start_regex_literal(prev: &[Tok]) -> bool {
+    let Some(last) = prev.last() else {
+        return true;
+    };
+    match &last.kind {
+        TokKind::Eq
+        | TokKind::LParen
+        | TokKind::LBracket
+        | TokKind::LBrace
+        | TokKind::Comma
+        | TokKind::Colon
+        | TokKind::Semi => true,
+        TokKind::Other(op) => !matches!(op.as_str(), "++" | "--"),
+        TokKind::Ident(kw) => matches!(
+            kw.as_str(),
+            "return"
+                | "typeof"
+                | "in"
+                | "of"
+                | "throw"
+                | "case"
+                | "yield"
+                | "await"
+                | "void"
+                | "delete"
+                | "new"
+        ),
+        _ => false,
+    }
+}
+
+/// Skips a single-line JS regex literal `/pattern/flags`, returning the byte offset after it.
+fn skip_regex_literal(bytes: &[u8], start: usize) -> Option<usize> {
+    let len = bytes.len();
+    let mut i = start + 1;
+    let mut in_class = false;
+    while i < len {
+        let c = bytes[i];
+        if c == b'\n' || c == b'\r' {
+            return None;
+        }
+        if c == b'\\' && i + 1 < len {
+            if bytes[i + 1] == b'\n' || bytes[i + 1] == b'\r' {
+                return None;
+            }
+            i += 2;
+            continue;
+        }
+        if c == b'[' {
+            in_class = true;
+        } else if c == b']' {
+            in_class = false;
+        } else if c == b'/' && !in_class {
+            i += 1;
+            while i < len && bytes[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
 }
 
 fn is_ident_start(b: u8) -> bool {

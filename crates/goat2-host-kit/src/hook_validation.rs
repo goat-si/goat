@@ -22,20 +22,27 @@ pub use self::command::extract_program_word;
 pub const MAX_HOOK_CONFIG_BYTES: usize = 4 * 1024 * 1024;
 /// Minimum valid hook timeout in seconds (1 ms).
 pub const MIN_HOOK_TIMEOUT_SECS: f64 = 0.001;
-/// Maximum valid hook timeout in seconds (10 minutes).
-pub const MAX_HOOK_TIMEOUT_SECS: f64 = 600.0;
-/// Maximum valid hook timeout in milliseconds (10 minutes).
-pub const MAX_HOOK_TIMEOUT_MS: f64 = 600_000.0;
+/// Maximum valid hook timeout in seconds (1 hour).
+pub const MAX_HOOK_TIMEOUT_SECS: f64 = 3600.0;
+/// Maximum valid hook timeout in milliseconds (1 hour).
+pub const MAX_HOOK_TIMEOUT_MS: f64 = 3_600_000.0;
 
 /// Known Claude Code hook event names.
 pub const CLAUDE_HOOK_EVENTS: &[&str] = &[
     "PreToolUse",
     "PostToolUse",
     "PostToolUseFailure",
+    "PostToolBatch",
     "PermissionRequest",
+    "PermissionDenied",
     "UserPromptSubmit",
+    "UserPromptExpansion",
+    "PreSkillShellCommand",
+    "MessageDisplay",
     "Notification",
     "Stop",
+    "StopFailure",
+    "Interrupt",
     "SubagentStart",
     "SubagentStop",
     "PreCompact",
@@ -44,11 +51,17 @@ pub const CLAUDE_HOOK_EVENTS: &[&str] = &[
     "SessionEnd",
     "Setup",
     "TeammateIdle",
+    "TaskCreated",
     "TaskCompleted",
     "WorktreeCreate",
     "WorktreeRemove",
+    "CwdChanged",
+    "DirectoryAdded",
+    "FileChanged",
     "ConfigChange",
     "InstructionsLoaded",
+    "PreModelSwitch",
+    "PostModelSwitch",
     "Elicitation",
     "ElicitationResult",
 ];
@@ -71,6 +84,14 @@ pub const CODEX_HOOK_EVENTS: &[&str] = &[
     "notification",
     "Stop",
     "stop",
+    "Interrupt",
+    "interrupt",
+    "PreModelRequest",
+    "preModelRequest",
+    "pre_model_request",
+    "PostModelRequest",
+    "postModelRequest",
+    "post_model_request",
     "SubagentStart",
     "subagent_start",
     "SubagentStop",
@@ -348,12 +369,13 @@ pub fn validate_hook_config_with_callback(
         };
         let groups_val = &events_obj[event];
         if !is_known_event(tool, event) {
+            let shown_event = truncate_label(event, 48);
             let suggestion = closest_event(tool, event);
             let hint = suggestion
                 .map(|wanted| format!(" Did you mean `{wanted}`?"))
                 .unwrap_or_default();
             let fix = match suggestion {
-                Some(wanted) => format!("Rename `{event}` to `{wanted}` in {source_path}."),
+                Some(wanted) => format!("Rename `{shown_event}` to `{wanted}` in {source_path}."),
                 None => format!(
                     "Use a supported {} hook event name in {source_path}.",
                     tool.title()
@@ -365,7 +387,7 @@ pub fn validate_hook_config_with_callback(
                 ctx.warning(
                     HookValidationCode::UnknownEvent,
                     format!(
-                        "Unknown {} hook event `{event}` in {source_path}.{hint}",
+                        "Unknown {} hook event `{shown_event}` in {source_path}.{hint}",
                         tool.title()
                     ),
                     fix,
@@ -409,6 +431,18 @@ pub fn validate_hook_config_with_callback(
                 validate_matcher(ctx, matcher_val, &mut warnings, on_warning);
             }
             let Some(handlers) = group_obj.get("hooks").and_then(Value::as_array) else {
+                emit(
+                    &mut warnings,
+                    on_warning,
+                    ctx.warning(
+                        HookValidationCode::MalformedEntry,
+                        format!(
+                            "{} hook group under `{event}` in {source_path} is missing a `hooks` array.",
+                            tool.title()
+                        ),
+                        "Add a `hooks` array of handler objects to each matcher group.".to_owned(),
+                    ),
+                );
                 continue;
             };
             for handler in handlers {
@@ -511,8 +545,12 @@ fn validate_matcher(
         return;
     }
     if let Err(err) = regex::Regex::new(pattern) {
-        let shown_pat = truncate_label(pattern, 48);
         let first_line = err.to_string();
+        // Claude Code uses JS RegExp, which supports look-around assertions rejected by Rust's regex crate.
+        if first_line.contains("look-around") {
+            return;
+        }
+        let shown_pat = truncate_label(pattern, 48);
         let reason = first_line
             .lines()
             .last()

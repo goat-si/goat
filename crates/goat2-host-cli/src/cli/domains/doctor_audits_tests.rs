@@ -492,35 +492,28 @@ fn doctor_hook_footprint_reports_malformed_and_non_executable_hooks_deterministi
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644)).unwrap();
     }
+    let missing = machine.path("work/missing-hook");
     let config = json!({"hooks": {"PreTolUse": [{"matcher": "[broken", "hooks": [
-        {"type": "command", "command": format!("{} --api-key hunter2", machine.path("work/missing-hook").display()), "timeout": 0},
-        {"type": "command", "command": non_exec.display().to_string(), "timeout": 900}
+        {"type": "command", "command": format!("{} --api-key hunter2", missing.display()), "timeout": 0},
+        {"type": "command", "command": non_exec.display().to_string(), "timeout": 7200}
     ]}]}});
     machine.write("work/.claude/settings.json", config.to_string());
-    let audit = hook(&machine.places("work"), &[]);
-    let (json, text) = printed(DoctorAudit::Hooks, &audit);
+    let (json, text) = printed(DoctorAudit::Hooks, &hook(&machine.places("work"), &[]));
     assert_eq!(json["health"], "warn");
-    let ids: Vec<&str> = json["checks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|c| c["id"].as_str())
-        .collect();
-    for expected in [
+    let checks = json["checks"].as_array().unwrap();
+    let has = |id: &str| checks.iter().any(|c| c["id"] == id);
+    for id in [
         "hooks.claude.unknownEvent",
         "hooks.claude.invalidMatcher",
         "hooks.claude.missingBinary",
         "hooks.claude.invalidTimeout",
     ] {
-        assert!(ids.contains(&expected), "{expected}: {ids:?}");
+        assert!(has(id), "{id}: {checks:?}");
     }
     #[cfg(unix)]
-    assert!(ids.contains(&"hooks.claude.nonExecutableBinary"), "{ids:?}");
-    assert!(
-        text.contains("PreToolUse")
-            && !text.contains("hunter2")
-            && !json.to_string().contains("hunter2")
-    );
+    assert!(has("hooks.claude.nonExecutableBinary"), "{checks:?}");
+    assert!(text.contains("PreToolUse") && !text.contains("hunter2"));
+    assert!(!json.to_string().contains("hunter2"));
 }
 
 #[cfg(unix)]
@@ -539,16 +532,7 @@ fn doctor_hook_footprint_rejects_fifo_config_without_blocking() {
     std::thread::spawn(move || {
         let _ = tx.send(hook(&places, &[]));
     });
-    let audit = rx
-        .recv_timeout(std::time::Duration::from_secs(2))
-        .expect("FIFO must fail fast");
-    assert!(
-        audit
-            .hooks
-            .as_ref()
-            .unwrap()
-            .sources
-            .iter()
-            .any(|s| s.problem.is_some())
-    );
+    let audit = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+    let sources = &audit.hooks.as_ref().unwrap().sources;
+    assert!(sources.iter().any(|s| s.problem.is_some()));
 }

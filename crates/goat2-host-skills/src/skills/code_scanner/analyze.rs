@@ -1,4 +1,4 @@
-//! Taint propagation and execution-sink analysis over lexed JavaScript/TypeScript tokens.
+//! Linear-time taint propagation and execution-sink analysis over lexed JS/TS tokens.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -8,16 +8,17 @@ use super::{
 };
 
 pub(super) fn analyze_tokens(file_label: &str, tokens: &[Tok], out: &mut Vec<CodeScanFinding>) {
+    let pairs = compute_delim_pairs(tokens);
     let mut vm_aliases: HashSet<String> = HashSet::from(["vm".to_owned()]);
     let mut direct_vm_fns: HashMap<String, SinkKind> = HashMap::new();
     let mut tainted: HashMap<String, String> = HashMap::new();
 
-    collect_vm_imports(tokens, &mut vm_aliases, &mut direct_vm_fns);
+    collect_vm_imports(tokens, &pairs, &mut vm_aliases, &mut direct_vm_fns);
 
     let mut i = 0usize;
     while i < tokens.len() {
-        if let Some((bound, eq_idx)) = match_binding_lhs(tokens, i) {
-            let rhs_end = find_rhs_end(tokens, eq_idx + 1);
+        if let Some((bound, eq_idx)) = match_binding_lhs(tokens, &pairs, i) {
+            let rhs_end = find_rhs_end(tokens, &pairs, eq_idx + 1);
             let rhs = &tokens[eq_idx + 1..rhs_end];
             if let Some(source) = find_taint_in_expr(rhs, &tainted) {
                 for name in bound {
@@ -30,7 +31,7 @@ pub(super) fn analyze_tokens(file_label: &str, tokens: &[Tok], out: &mut Vec<Cod
         }
 
         if tokens[i].ident() == Some("of") && i >= 2 {
-            let rhs_end = find_paren_or_semi_end(tokens, i + 1);
+            let rhs_end = find_paren_or_semi_end(tokens, &pairs, i + 1);
             if let Some(source) = find_taint_in_expr(&tokens[i + 1..rhs_end], &tainted)
                 && let Some(var_name) = tokens[i - 1].ident()
                 && is_trackable_identifier(var_name)
@@ -40,9 +41,8 @@ pub(super) fn analyze_tokens(file_label: &str, tokens: &[Tok], out: &mut Vec<Cod
         }
 
         if let Some((sink, lparen_idx, call_line)) =
-            match_sink_call(tokens, i, &vm_aliases, &direct_vm_fns)
-            && let Some(rparen_idx) =
-                matching_delim(tokens, lparen_idx, TokKind::LParen, TokKind::RParen)
+            match_sink_call(tokens, &pairs, i, &vm_aliases, &direct_vm_fns)
+            && let Some(rparen_idx) = pairs.get(lparen_idx).copied().flatten()
         {
             let args = &tokens[lparen_idx + 1..rparen_idx];
             if let Some(source_id) = find_taint_in_expr(args, &tainted) {
@@ -64,6 +64,33 @@ pub(super) fn analyze_tokens(file_label: &str, tokens: &[Tok], out: &mut Vec<Cod
         }
 
         i += 1;
+    }
+}
+
+/// Precomputes matching close indices for `(`, `{`, `[` in a single O(N) pass.
+fn compute_delim_pairs(tokens: &[Tok]) -> Vec<Option<usize>> {
+    let mut pairs = vec![None; tokens.len()];
+    let mut stack: Vec<(usize, u8)> = Vec::new();
+    for (idx, tok) in tokens.iter().enumerate() {
+        match tok.kind {
+            TokKind::LParen => stack.push((idx, b')')),
+            TokKind::LBrace => stack.push((idx, b'}')),
+            TokKind::LBracket => stack.push((idx, b']')),
+            TokKind::RParen => pop_matching(&mut stack, &mut pairs, idx, b')'),
+            TokKind::RBrace => pop_matching(&mut stack, &mut pairs, idx, b'}'),
+            TokKind::RBracket => pop_matching(&mut stack, &mut pairs, idx, b']'),
+            _ => {}
+        }
+    }
+    pairs
+}
+
+fn pop_matching(stack: &mut Vec<(usize, u8)>, pairs: &mut [Option<usize>], close: usize, tag: u8) {
+    if let Some(&(open, expected)) = stack.last()
+        && expected == tag
+    {
+        stack.pop();
+        pairs[open] = Some(close);
     }
 }
 
@@ -107,6 +134,7 @@ fn vm_sink_by_method(method: &str) -> Option<SinkKind> {
         "runInThisContext" => Some(SinkKind::VmRunInThisContext),
         "runInNewContext" => Some(SinkKind::VmRunInNewContext),
         "runInContext" => Some(SinkKind::VmRunInContext),
+        "Script" => Some(SinkKind::VmScript),
         _ => None,
     }
 }
@@ -117,6 +145,7 @@ fn is_vm_module_specifier(spec: &str) -> bool {
 
 fn collect_vm_imports(
     tokens: &[Tok],
+    pairs: &[Option<usize>],
     vm_aliases: &mut HashSet<String>,
     direct_vm_fns: &mut HashMap<String, SinkKind>,
 ) {
@@ -126,7 +155,7 @@ fn collect_vm_imports(
             i += 1;
             continue;
         }
-        let stmt_end = find_statement_end(tokens, i + 1);
+        let stmt_end = find_import_end(tokens, pairs, i + 1);
         let stmt = &tokens[i + 1..stmt_end];
         let is_vm = stmt.windows(2).any(|w| {
             w[0].ident() == Some("from") && w[1].string_lit().is_some_and(is_vm_module_specifier)
@@ -148,10 +177,11 @@ fn collect_vm_imports(
                 vm_aliases.insert(alias.to_owned());
             }
         }
-        if let Some(lb) = stmt.iter().position(|t| t.kind == TokKind::LBrace)
-            && let Some(rb) = matching_delim(stmt, lb, TokKind::LBrace, TokKind::RBrace)
+        if let Some(lb_rel) = stmt.iter().position(|t| t.kind == TokKind::LBrace)
+            && let Some(rb_abs) = pairs.get(i + 1 + lb_rel).copied().flatten()
+            && rb_abs < stmt_end
         {
-            let inner = &stmt[lb + 1..rb];
+            let inner = &tokens[i + 1 + lb_rel + 1..rb_abs];
             let mut k = 0usize;
             while k < inner.len() {
                 if let Some(orig) = inner[k].ident()
@@ -169,6 +199,33 @@ fn collect_vm_imports(
         }
         i = stmt_end;
     }
+}
+
+fn find_import_end(tokens: &[Tok], pairs: &[Option<usize>], start: usize) -> usize {
+    let mut i = start;
+    while i < tokens.len() {
+        if let Some(close) = pairs.get(i).copied().flatten() {
+            i = close + 1;
+            continue;
+        }
+        if tokens[i].kind == TokKind::Semi {
+            return i + 1;
+        }
+        if tokens[i].ident() == Some("from")
+            && tokens.get(i + 1).and_then(Tok::string_lit).is_some()
+        {
+            let after_str = i + 2;
+            if tokens
+                .get(after_str)
+                .is_some_and(|t| t.kind == TokKind::Semi)
+            {
+                return after_str + 1;
+            }
+            return after_str;
+        }
+        i += 1;
+    }
+    i
 }
 
 fn record_require_vm(
@@ -206,7 +263,11 @@ fn record_require_vm(
     }
 }
 
-fn match_binding_lhs(tokens: &[Tok], i: usize) -> Option<(Vec<String>, usize)> {
+fn match_binding_lhs(
+    tokens: &[Tok],
+    pairs: &[Option<usize>],
+    i: usize,
+) -> Option<(Vec<String>, usize)> {
     let is_decl = matches!(tokens[i].ident(), Some("const" | "let" | "var"));
     let lhs_start = if is_decl { i + 1 } else { i };
     if lhs_start >= tokens.len() {
@@ -219,15 +280,7 @@ fn match_binding_lhs(tokens: &[Tok], i: usize) -> Option<(Vec<String>, usize)> {
             }
             let mut eq = lhs_start + 1;
             if is_decl && tokens.get(eq).is_some_and(|t| t.kind == TokKind::Colon) {
-                eq += 1;
-                while eq < tokens.len()
-                    && !matches!(
-                        tokens[eq].kind,
-                        TokKind::Eq | TokKind::Semi | TokKind::Comma
-                    )
-                {
-                    eq += 1;
-                }
+                eq = skip_ts_type_annotation(tokens, pairs, eq);
             }
             if tokens.get(eq).is_some_and(|t| t.kind == TokKind::Eq) {
                 Some((vec![name.clone()], eq))
@@ -236,8 +289,8 @@ fn match_binding_lhs(tokens: &[Tok], i: usize) -> Option<(Vec<String>, usize)> {
             }
         }
         TokKind::LBrace if is_decl => {
-            let close = matching_delim(tokens, lhs_start, TokKind::LBrace, TokKind::RBrace)?;
-            let eq = skip_ts_type_annotation(tokens, close + 1);
+            let close = pairs.get(lhs_start).copied().flatten()?;
+            let eq = skip_ts_type_annotation(tokens, pairs, close + 1);
             if tokens.get(eq).is_some_and(|t| t.kind == TokKind::Eq) {
                 let bound = destructured_object_pairs(&tokens[lhs_start..=close])
                     .into_iter()
@@ -249,8 +302,8 @@ fn match_binding_lhs(tokens: &[Tok], i: usize) -> Option<(Vec<String>, usize)> {
             }
         }
         TokKind::LBracket if is_decl => {
-            let close = matching_delim(tokens, lhs_start, TokKind::LBracket, TokKind::RBracket)?;
-            let eq = skip_ts_type_annotation(tokens, close + 1);
+            let close = pairs.get(lhs_start).copied().flatten()?;
+            let eq = skip_ts_type_annotation(tokens, pairs, close + 1);
             if tokens.get(eq).is_some_and(|t| t.kind == TokKind::Eq) {
                 let mut bound = Vec::new();
                 for tok in &tokens[lhs_start + 1..close] {
@@ -267,18 +320,19 @@ fn match_binding_lhs(tokens: &[Tok], i: usize) -> Option<(Vec<String>, usize)> {
     }
 }
 
-fn skip_ts_type_annotation(tokens: &[Tok], mut idx: usize) -> usize {
+fn skip_ts_type_annotation(tokens: &[Tok], pairs: &[Option<usize>], mut idx: usize) -> usize {
     if tokens.get(idx).is_some_and(|t| t.kind == TokKind::Colon) {
         idx += 1;
-        let mut depth = 0usize;
         while idx < tokens.len() {
-            match tokens[idx].kind {
-                TokKind::LBrace | TokKind::LParen | TokKind::LBracket => depth += 1,
-                TokKind::RBrace | TokKind::RParen | TokKind::RBracket => {
-                    depth = depth.saturating_sub(1);
-                }
-                TokKind::Eq | TokKind::Semi if depth == 0 => break,
-                _ => {}
+            if let Some(close) = pairs.get(idx).copied().flatten() {
+                idx = close + 1;
+                continue;
+            }
+            if matches!(
+                tokens[idx].kind,
+                TokKind::Eq | TokKind::Semi | TokKind::Comma
+            ) {
+                break;
             }
             idx += 1;
         }
@@ -340,23 +394,24 @@ fn destructured_object_pairs(slice: &[Tok]) -> Vec<(String, String)> {
     pairs
 }
 
-fn find_rhs_end(tokens: &[Tok], start: usize) -> usize {
-    let mut depth = 0usize;
+fn find_rhs_end(tokens: &[Tok], pairs: &[Option<usize>], start: usize) -> usize {
     let mut i = start;
     let start_line = tokens.get(start).map_or(0, |t| t.line);
     while i < tokens.len() {
+        if let Some(close) = pairs.get(i).copied().flatten() {
+            i = close + 1;
+            continue;
+        }
         match tokens[i].kind {
-            TokKind::LParen | TokKind::LBrace | TokKind::LBracket => depth += 1,
-            TokKind::RParen | TokKind::RBrace | TokKind::RBracket => {
-                if depth == 0 {
-                    break;
-                }
-                depth -= 1;
+            TokKind::RParen
+            | TokKind::RBrace
+            | TokKind::RBracket
+            | TokKind::Semi
+            | TokKind::Comma => {
+                break;
             }
-            TokKind::Semi | TokKind::Comma if depth == 0 => break,
             TokKind::Ident(ref kw)
-                if depth == 0
-                    && tokens[i].line > start_line
+                if tokens[i].line > start_line
                     && matches!(
                         kw.as_str(),
                         "const"
@@ -382,56 +437,22 @@ fn find_rhs_end(tokens: &[Tok], start: usize) -> usize {
     i
 }
 
-fn find_paren_or_semi_end(tokens: &[Tok], start: usize) -> usize {
-    let mut depth = 0usize;
+fn find_paren_or_semi_end(tokens: &[Tok], pairs: &[Option<usize>], start: usize) -> usize {
     let mut i = start;
     while i < tokens.len() {
-        match tokens[i].kind {
-            TokKind::LParen | TokKind::LBrace | TokKind::LBracket => depth += 1,
-            TokKind::RParen | TokKind::RBrace | TokKind::RBracket => {
-                if depth == 0 {
-                    break;
-                }
-                depth -= 1;
-            }
-            TokKind::Semi if depth == 0 => break,
-            _ => {}
+        if let Some(close) = pairs.get(i).copied().flatten() {
+            i = close + 1;
+            continue;
+        }
+        if matches!(
+            tokens[i].kind,
+            TokKind::RParen | TokKind::RBrace | TokKind::RBracket | TokKind::Semi
+        ) {
+            break;
         }
         i += 1;
     }
     i
-}
-
-fn find_statement_end(tokens: &[Tok], start: usize) -> usize {
-    let mut depth = 0usize;
-    let mut i = start;
-    while i < tokens.len() {
-        match tokens[i].kind {
-            TokKind::LParen | TokKind::LBrace | TokKind::LBracket => depth += 1,
-            TokKind::RParen | TokKind::RBrace | TokKind::RBracket => {
-                depth = depth.saturating_sub(1);
-            }
-            TokKind::Semi if depth == 0 => return i + 1,
-            _ => {}
-        }
-        i += 1;
-    }
-    i
-}
-
-fn matching_delim(tokens: &[Tok], open_idx: usize, open: TokKind, close: TokKind) -> Option<usize> {
-    let mut depth = 0usize;
-    for (offset, tok) in tokens[open_idx..].iter().enumerate() {
-        if tok.kind == open {
-            depth += 1;
-        } else if tok.kind == close {
-            depth = depth.saturating_sub(1);
-            if depth == 0 {
-                return Some(open_idx + offset);
-            }
-        }
-    }
-    None
 }
 
 fn is_json_parse_at(tokens: &[Tok], idx: usize) -> bool {
@@ -470,13 +491,14 @@ fn find_taint_in_expr(expr: &[Tok], tainted: &HashMap<String, String>) -> Option
 
 fn match_sink_call(
     tokens: &[Tok],
+    pairs: &[Option<usize>],
     i: usize,
     vm_aliases: &HashSet<String>,
     direct_vm_fns: &HashMap<String, SinkKind>,
 ) -> Option<(SinkKind, usize, usize)> {
     let tok = &tokens[i];
     if tok.kind == TokKind::LParen
-        && let Some(rp) = matching_delim(tokens, i, TokKind::LParen, TokKind::RParen)
+        && let Some(rp) = pairs.get(i).copied().flatten()
         && rp >= i + 2
         && tokens[rp - 1].ident() == Some("eval")
         && tokens
@@ -489,19 +511,30 @@ fn match_sink_call(
     let id = tok.ident()?;
 
     if id == "new" {
-        if tokens.get(i + 1).and_then(Tok::ident) == Some("Function")
-            && tokens.get(i + 2).is_some_and(|t| t.kind == TokKind::LParen)
-        {
-            return Some((SinkKind::NewFunction, i + 2, tok.line));
-        }
-        if matches!(
-            tokens.get(i + 1).and_then(Tok::ident),
-            Some("globalThis" | "window" | "self" | "global")
-        ) && tokens.get(i + 2).is_some_and(|t| t.kind == TokKind::Dot)
-            && tokens.get(i + 3).and_then(Tok::ident) == Some("Function")
-            && tokens.get(i + 4).is_some_and(|t| t.kind == TokKind::LParen)
-        {
-            return Some((SinkKind::NewFunction, i + 4, tok.line));
+        if let Some(next_id) = tokens.get(i + 1).and_then(Tok::ident) {
+            if next_id == "Function" && tokens.get(i + 2).is_some_and(|t| t.kind == TokKind::LParen)
+            {
+                return Some((SinkKind::NewFunction, i + 2, tok.line));
+            }
+            if direct_vm_fns.get(next_id) == Some(&SinkKind::VmScript)
+                && tokens.get(i + 2).is_some_and(|t| t.kind == TokKind::LParen)
+            {
+                return Some((SinkKind::VmScript, i + 2, tok.line));
+            }
+            if vm_aliases.contains(next_id)
+                && tokens.get(i + 2).is_some_and(|t| t.kind == TokKind::Dot)
+                && tokens.get(i + 3).and_then(Tok::ident) == Some("Script")
+                && tokens.get(i + 4).is_some_and(|t| t.kind == TokKind::LParen)
+            {
+                return Some((SinkKind::VmScript, i + 4, tok.line));
+            }
+            if matches!(next_id, "globalThis" | "window" | "self" | "global")
+                && tokens.get(i + 2).is_some_and(|t| t.kind == TokKind::Dot)
+                && tokens.get(i + 3).and_then(Tok::ident) == Some("Function")
+                && tokens.get(i + 4).is_some_and(|t| t.kind == TokKind::LParen)
+            {
+                return Some((SinkKind::NewFunction, i + 4, tok.line));
+            }
         }
         return None;
     }
@@ -524,6 +557,7 @@ fn match_sink_call(
         && tokens.get(i + 1).is_some_and(|t| t.kind == TokKind::Dot)
         && let Some(method) = tokens.get(i + 2).and_then(Tok::ident)
         && let Some(sink) = vm_sink_by_method(method)
+        && sink != SinkKind::VmScript
         && tokens.get(i + 3).is_some_and(|t| t.kind == TokKind::LParen)
     {
         return Some((sink, i + 3, tok.line));
@@ -544,7 +578,9 @@ fn match_sink_call(
         if id == "Function" {
             return Some((SinkKind::NewFunction, i + 1, tok.line));
         }
-        if let Some(&sink) = direct_vm_fns.get(id) {
+        if let Some(&sink) = direct_vm_fns.get(id)
+            && sink != SinkKind::VmScript
+        {
             return Some((sink, i + 1, tok.line));
         }
     }

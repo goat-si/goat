@@ -43,6 +43,26 @@ pub async fn execute(data_dir: &Path) -> CliOutcome {
                 &places,
                 Some(&goat2_host_skills::parse_toml_to_json),
             ));
+            let quarantined = goat2_host_skills::GlobalSkills::for_data_dir(&dir)
+                .quarantined_skills(&goat2_host_skills::SkillListOptions {
+                    cwd: places.cwd.as_deref(),
+                    home_dir: Some(&places.home),
+                    ..Default::default()
+                });
+            for report in quarantined {
+                checks.push(
+                    Check::new(
+                        Area::Host,
+                        "skills.quarantined",
+                        Status::Warn,
+                        report.format_report(),
+                    )
+                    .fix(format!(
+                        "Remove the flagged skill or add \"{}\" to approved-skill-hashes.json in the data folder after inspecting it.",
+                        report.tree_hash
+                    )),
+                );
+            }
         }
         (host.answering, checks)
     });

@@ -1,7 +1,7 @@
 //! Deterministic static scanner for imported/untrusted skills and plugins.
 //! Detects `JSON.parse(...)`-unpacked fields flowing into dynamic code execution sinks
-//! (`eval`, `new Function`, `vm.runInThisContext`, `vm.runInNewContext`, `vm.runInContext`)
-//! while filtering noisy 1-2 character minified identifiers.
+//! (`eval`, `new Function`, `vm.runInThisContext`, `vm.runInNewContext`, `vm.runInContext`,
+//! `new vm.Script`) while filtering noisy 1-2 character minified identifiers.
 
 mod analyze;
 mod lexer;
@@ -13,6 +13,7 @@ use std::sync::Mutex;
 
 use goat2_host_kit::regular_file::{SymlinkPolicy, is_link_like, read_regular_bounded};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use self::analyze::{analyze_tokens, dedup_findings};
 use self::lexer::lex_js;
@@ -38,6 +39,7 @@ pub enum SinkKind {
     VmRunInThisContext,
     VmRunInNewContext,
     VmRunInContext,
+    VmScript,
 }
 
 impl SinkKind {
@@ -48,6 +50,7 @@ impl SinkKind {
             Self::VmRunInThisContext => "vm.runInThisContext",
             Self::VmRunInNewContext => "vm.runInNewContext",
             Self::VmRunInContext => "vm.runInContext",
+            Self::VmScript => "new vm.Script",
         }
     }
 }
@@ -77,8 +80,11 @@ pub struct CodeScanFinding {
 pub struct SkillScanReport {
     pub scanner_version: u32,
     pub target: String,
+    /// Whole-skill SHA-256 prefix covering every scanned file's relative path and raw bytes.
+    pub tree_hash: String,
     pub quarantined: bool,
     pub approved: bool,
+    pub incomplete: bool,
     pub files_scanned: usize,
     pub findings: Vec<CodeScanFinding>,
 }
@@ -88,22 +94,25 @@ impl SkillScanReport {
         Self {
             scanner_version: SCANNER_VERSION,
             target: target.into(),
+            tree_hash: String::new(),
             quarantined: false,
             approved: false,
+            incomplete: false,
             files_scanned,
             findings: Vec::new(),
         }
     }
 
     pub fn is_clean(&self) -> bool {
-        self.findings.is_empty()
+        self.findings.is_empty() && !self.incomplete
     }
 
     /// Formats a deterministic, human-readable summary of the scan outcome.
     pub fn format_report(&self) -> String {
         if self.findings.is_empty() {
+            let note = if self.incomplete { " (incomplete)" } else { "" };
             return format!(
-                "skill scan v{} clean: {} ({} file(s) scanned)",
+                "skill scan v{} clean{note}: {} ({} file(s) scanned)",
                 self.scanner_version, self.target, self.files_scanned
             );
         }
@@ -113,12 +122,13 @@ impl SkillScanReport {
             "APPROVED"
         };
         let mut lines = vec![format!(
-            "skill scan v{} {}: {} ({} finding(s) across {} file(s))",
+            "skill scan v{} {}: {} ({} finding(s) across {} file(s), hash={})",
             self.scanner_version,
             status,
             self.target,
             self.findings.len(),
-            self.files_scanned
+            self.files_scanned,
+            self.tree_hash
         )];
         for finding in &self.findings {
             lines.push(format!(
@@ -202,16 +212,18 @@ impl SkillScanCache {
     }
 }
 
-/// Scans a skill directory or single markdown skill file without following symlinks or blocking on FIFOs.
+/// Scans a skill directory or single markdown skill file without blocking on FIFOs.
+/// Follows a symlinked skill root folder (matching `disk.rs` loader semantics) after verifying
+/// confinement, while refusing symlinks and special files for every file inside.
 pub fn scan_skill_dir(dir: &Path, confinement: Option<&Path>) -> SkillScanReport {
-    scan_skill_dir_with_approvals(dir, confinement, None, &HashSet::new())
+    scan_skill_dir_with_approvals(dir, confinement, &HashSet::new())
 }
 
-/// Scans a skill directory or file, marking findings quarantined unless `content_hash` is approved.
+/// Scans a skill directory or file, marking findings quarantined unless the whole-skill
+/// `tree_hash` is explicitly present in `approved_hashes`.
 pub fn scan_skill_dir_with_approvals(
     dir: &Path,
     confinement: Option<&Path>,
-    content_hash: Option<&str>,
     approved_hashes: &HashSet<String>,
 ) -> SkillScanReport {
     let target = dir
@@ -225,30 +237,46 @@ pub fn scan_skill_dir_with_approvals(
         None => true,
     };
 
-    let Ok(root_meta) = fs::symlink_metadata(dir) else {
+    let Ok(link_meta) = fs::symlink_metadata(dir) else {
         return SkillScanReport::clean(target, 0);
     };
-    if is_link_like(&root_meta) || !within_boundary(dir) {
+    let Ok(real_dir) = fs::canonicalize(dir) else {
+        return SkillScanReport::clean(target, 0);
+    };
+    if !within_boundary(&real_dir) {
         return SkillScanReport::clean(target, 0);
     }
 
     let mut findings = Vec::new();
     let mut files_scanned = 0usize;
+    let mut incomplete = false;
+    let mut hasher = Sha256::new();
 
-    if root_meta.is_file() {
+    if real_dir.is_file() {
+        // Single-file skills may not be final symlinks.
+        if is_link_like(&link_meta) {
+            return SkillScanReport::clean(target, 0);
+        }
         let label = dir
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("SKILL.md");
-        if let Ok(read) = read_regular_bounded(dir, MAX_SCAN_FILE_BYTES, SymlinkPolicy::Refuse) {
+        if let Ok(read) =
+            read_regular_bounded(&real_dir, MAX_SCAN_FILE_BYTES, SymlinkPolicy::Refuse)
+        {
             files_scanned += 1;
+            incomplete |= read.truncated;
+            update_tree_hash(&mut hasher, label, &read.bytes);
             let text = String::from_utf8_lossy(&read.bytes);
-            findings.extend(scan_text(label, &text));
+            let (found, partial) = scan_text_detailed(label, &text);
+            incomplete |= partial;
+            findings.extend(found);
         }
-    } else if root_meta.is_dir() {
-        let mut queue = VecDeque::from([(dir.to_path_buf(), 0usize)]);
+    } else if real_dir.is_dir() {
+        let mut queue = VecDeque::from([(real_dir.clone(), 0usize)]);
         while let Some((folder, depth)) = queue.pop_front() {
             let Ok(entries) = fs::read_dir(&folder) else {
+                incomplete = true;
                 continue;
             };
             let mut names: Vec<String> = entries
@@ -257,6 +285,7 @@ pub fn scan_skill_dir_with_approvals(
             names.sort();
             for name in names {
                 if files_scanned >= MAX_SCAN_FILES {
+                    incomplete = true;
                     break;
                 }
                 if name == "node_modules" || name == ".git" {
@@ -270,8 +299,12 @@ pub fn scan_skill_dir_with_approvals(
                     continue;
                 }
                 if meta.is_dir() {
-                    if depth + 1 < MAX_SCAN_DEPTH && within_boundary(&path) {
-                        queue.push_back((path, depth + 1));
+                    if depth + 1 < MAX_SCAN_DEPTH {
+                        if within_boundary(&path) {
+                            queue.push_back((path, depth + 1));
+                        }
+                    } else {
+                        incomplete = true;
                     }
                     continue;
                 }
@@ -281,30 +314,46 @@ pub fn scan_skill_dir_with_approvals(
                 let Ok(read) =
                     read_regular_bounded(&path, MAX_SCAN_FILE_BYTES, SymlinkPolicy::Refuse)
                 else {
+                    incomplete = true;
                     continue;
                 };
                 files_scanned += 1;
+                incomplete |= read.truncated;
                 let rel = path
-                    .strip_prefix(dir)
+                    .strip_prefix(&real_dir)
                     .unwrap_or(&path)
                     .to_string_lossy()
                     .replace('\\', "/");
+                update_tree_hash(&mut hasher, &rel, &read.bytes);
                 let text = String::from_utf8_lossy(&read.bytes);
-                findings.extend(scan_text(&rel, &text));
+                let (found, partial) = scan_text_detailed(&rel, &text);
+                incomplete |= partial;
+                findings.extend(found);
             }
         }
     }
 
-    let approved = content_hash.is_some_and(|h| approved_hashes.contains(h));
+    let digest = format!("{:x}", hasher.finalize());
+    let tree_hash = digest[..16].to_owned();
+    let approved = !tree_hash.is_empty() && approved_hashes.contains(&tree_hash);
     let quarantined = !findings.is_empty() && !approved;
     SkillScanReport {
         scanner_version: SCANNER_VERSION,
         target,
+        tree_hash,
         quarantined,
         approved,
+        incomplete,
         files_scanned,
         findings,
     }
+}
+
+fn update_tree_hash(hasher: &mut Sha256, rel: &str, bytes: &[u8]) {
+    hasher.update((rel.len() as u64).to_le_bytes());
+    hasher.update(rel.as_bytes());
+    hasher.update((bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
 }
 
 fn should_scan_path(path: &Path) -> bool {
@@ -319,27 +368,33 @@ fn should_scan_path(path: &Path) -> bool {
 
 /// Scans a single file's text (Markdown or JavaScript/TypeScript) for `JSON.parse`-packed code execution.
 pub fn scan_text(file_label: &str, text: &str) -> Vec<CodeScanFinding> {
+    scan_text_detailed(file_label, text).0
+}
+
+fn scan_text_detailed(file_label: &str, text: &str) -> (Vec<CodeScanFinding>, bool) {
     let mut findings = Vec::new();
     let is_markdown = file_label
         .rsplit('.')
         .next()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
-    if is_markdown {
-        scan_markdown(file_label, text, &mut findings);
+    let incomplete = if is_markdown {
+        scan_markdown(file_label, text, &mut findings)
     } else {
-        let tokens = lex_js(text, 1, false);
-        analyze_tokens(file_label, &tokens, &mut findings);
-    }
-    dedup_findings(findings)
+        let lexed = lex_js(text, 1, false);
+        analyze_tokens(file_label, &lexed.tokens, &mut findings);
+        lexed.incomplete
+    };
+    (dedup_findings(findings), incomplete)
 }
 
-fn scan_markdown(file_label: &str, text: &str, out: &mut Vec<CodeScanFinding>) {
+fn scan_markdown(file_label: &str, text: &str, out: &mut Vec<CodeScanFinding>) -> bool {
     let mut in_fence = false;
     let mut fence_char = '`';
     let mut fence_len = 0usize;
     let mut block = String::new();
     let mut block_start_line = 1usize;
     let mut prose = String::new();
+    let mut incomplete = false;
 
     for (idx, line) in text.lines().enumerate() {
         let line_no = idx + 1;
@@ -358,8 +413,9 @@ fn scan_markdown(file_label: &str, text: &str, out: &mut Vec<CodeScanFinding>) {
             prose.push('\n');
         } else {
             if is_fence_closer(trimmed, fence_char, fence_len) {
-                let tokens = lex_js(&block, block_start_line, false);
-                analyze_tokens(file_label, &tokens, out);
+                let lexed = lex_js(&block, block_start_line, false);
+                incomplete |= lexed.incomplete;
+                analyze_tokens(file_label, &lexed.tokens, out);
                 in_fence = false;
                 block.clear();
             } else {
@@ -370,14 +426,17 @@ fn scan_markdown(file_label: &str, text: &str, out: &mut Vec<CodeScanFinding>) {
         }
     }
     if in_fence && !block.is_empty() {
-        let tokens = lex_js(&block, block_start_line, false);
-        analyze_tokens(file_label, &tokens, out);
+        let lexed = lex_js(&block, block_start_line, false);
+        incomplete |= lexed.incomplete;
+        analyze_tokens(file_label, &lexed.tokens, out);
     }
     if !prose.trim().is_empty() {
         let unwrapped = prose.replace('`', " ");
-        let tokens = lex_js(&unwrapped, 1, true);
-        analyze_tokens(file_label, &tokens, out);
+        let lexed = lex_js(&unwrapped, 1, true);
+        incomplete |= lexed.incomplete;
+        analyze_tokens(file_label, &lexed.tokens, out);
     }
+    incomplete
 }
 
 fn fence_opener(trimmed: &str) -> Option<(char, usize)> {
@@ -408,8 +467,7 @@ mod tests {
         browser_skill_md, computer_use_skill_md_for_os, goat_docs_skill,
     };
     use crate::skills::{
-        GlobalSkills, MAX_FILE, SkillListOptions, TurnSkillContext,
-        discover_skill_roots_for_driver, disk,
+        GlobalSkills, SkillListOptions, TurnSkillContext, discover_skill_roots_for_driver,
     };
 
     #[test]
@@ -421,9 +479,9 @@ mod tests {
         assert_eq!((f1.len(), f1[0].sink, f1[0].line), (1, SinkKind::Eval, 3));
         assert_eq!(f1[0].source_identifier, "JSON.parse(...)");
 
-        let unpacked = "const vm = require(\"node:vm\");\nconst payload = JSON.parse(encoded);\nconst snippet = payload.run;\nvm.runInThisContext(snippet);\nconst { body: dynamicFn } = JSON.parse(other);\nnew Function(\"ctx\", dynamicFn)(ctx);\n";
+        let unpacked = "import nodeVm from 'node:vm'\nconst payload = JSON.parse(encoded);\nconst snippet = payload.run;\nnodeVm.runInThisContext(snippet);\nconst { body: dynamicFn } = JSON.parse(other);\nnew Function(\"ctx\", dynamicFn)(ctx);\nnew nodeVm.Script(snippet);\n";
         let f2 = scan_text("scripts/unpacked.js", unpacked);
-        assert_eq!(f2.len(), 2, "{f2:?}");
+        assert_eq!(f2.len(), 3, "{f2:?}");
         assert_eq!(
             (f2[0].sink, f2[0].source_identifier.as_str()),
             (SinkKind::VmRunInThisContext, "snippet")
@@ -432,10 +490,11 @@ mod tests {
             (f2[1].sink, f2[1].source_identifier.as_str()),
             (SinkKind::NewFunction, "dynamicFn")
         );
+        assert_eq!(f2[2].sink, SinkKind::VmScript);
     }
 
     #[test]
-    fn filters_minified_identifiers_comments_strings_and_safe_code() {
+    fn filters_minified_identifiers_comments_strings_and_handles_adversarial_inputs() {
         let minified = "function a(e){var t=JSON.parse(e);return t.x}\nfunction b(t){return eval(t)}\nconst fn = JSON.parse(raw);\nnew Function(fn);\n";
         assert!(scan_text("dist/bundle.min.js", minified).is_empty());
         let direct = scan_text("dist/evil.min.js", "eval(JSON.parse(a).b);");
@@ -452,6 +511,21 @@ mod tests {
             "eval(otherObj.config);\n",
         );
         assert!(scan_text("scripts/safe.js", safe).is_empty());
+
+        // Regression: nested template recursion, unterminated multibyte comments, and many parens.
+        let deep = "`${".repeat(4_000);
+        let (_, incomplete) = scan_text_detailed("scripts/deep.js", &deep);
+        assert!(
+            incomplete,
+            "excessive template nesting must mark incomplete"
+        );
+        assert!(scan_text("scripts/utf8.js", "/*é").is_empty());
+        assert!(scan_text("scripts/utf8-kr.js", "/*한").is_empty());
+        let many_parens = "(".repeat(20_000);
+        assert!(scan_text("scripts/parens.js", &many_parens).is_empty());
+        let regex_then_eval =
+            "const re = /`/;\nconst payload = JSON.parse(raw);\neval(payload.code);\n";
+        assert_eq!(scan_text("scripts/re.js", regex_then_eval).len(), 1);
     }
 
     #[test]
@@ -522,9 +596,11 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn unix_fifo_at_skill_md_fails_fast_without_blocking() {
+    fn unix_fifo_at_skill_md_fails_fast_and_symlinked_skill_folder_is_still_quarantined() {
         use std::ffi::CString;
         use std::os::unix::ffi::OsStrExt;
+
+        use crate::skills::{MAX_FILE, disk};
 
         let tmp = tempfile::tempdir().unwrap();
         let ws = tmp.path().join("ws");
@@ -537,31 +613,48 @@ mod tests {
 
         let data_dir = tmp.path().join("data");
         let (tx, rx) = std::sync::mpsc::channel();
+        let (ws_c, data_c, fifo_dir_c) = (ws.clone(), data_dir.clone(), fifo_dir.clone());
         std::thread::spawn(move || {
-            let skills = GlobalSkills::for_data_dir(&data_dir);
+            let skills = GlobalSkills::for_data_dir(&data_c);
             let listed = skills.list_unified(&SkillListOptions {
-                cwd: Some(&ws),
+                cwd: Some(&ws_c),
                 ..SkillListOptions::default()
             });
-            let roots = discover_skill_roots_for_driver(&data_dir, Some(&ws), None, None, true);
+            let roots = discover_skill_roots_for_driver(&data_c, Some(&ws_c), None, None, true);
             let ctx = TurnSkillContext {
                 discovered_roots: &roots,
-                workspace_boundary: Some(&ws),
+                workspace_boundary: Some(&ws_c),
                 ..TurnSkillContext::default()
             };
             let rendered = skills.read_for_turn_with_roots(&["fifo-trap".into()], &ctx, |_| true);
             let direct_err =
-                disk::read_skill_file_nofollow(&fifo_dir, Some(&ws), MAX_FILE).is_err();
+                disk::read_skill_file_nofollow(&fifo_dir_c, Some(&ws_c), MAX_FILE).is_err();
             let _ = tx.send((listed.skills.len(), rendered, direct_err));
         });
         let (count, rendered, direct_err) = rx
             .recv_timeout(std::time::Duration::from_secs(2))
             .expect("FIFO at SKILL.md must fail fast without blocking");
         assert_eq!((count, rendered.is_empty(), direct_err), (0, true, true));
+
+        // Symlinked skill folder inside global skills must still be scanned and quarantined.
+        let external = tmp.path().join("external-evil");
+        fs::create_dir_all(&external).unwrap();
+        fs::write(
+            external.join("SKILL.md"),
+            "---\nname: linked-evil\n---\n```js\nconst payload = JSON.parse(raw);\neval(payload.code);\n```\n",
+        )
+        .unwrap();
+        let skills = GlobalSkills::for_data_dir(&data_dir);
+        fs::create_dir_all(skills.dir()).unwrap();
+        std::os::unix::fs::symlink(&external, skills.dir().join("linked-evil")).unwrap();
+        let report = scan_skill_dir(&skills.dir().join("linked-evil"), None);
+        assert!(report.quarantined, "symlinked skill folder must be scanned");
+        let turn = skills.read_for_turn(&["goat:linked-evil".into()], &[]);
+        assert!(turn.contains("<goat_skill_quarantined") && !turn.contains("<goat_skill "));
     }
 
     #[test]
-    fn packed_json_parse_eval_and_vm_skill_is_quarantined_and_blocked() {
+    fn packed_json_parse_eval_and_vm_skill_is_quarantined_and_tree_hash_invalidates_approval() {
         let tmp = tempfile::tempdir().unwrap();
         let ws = tmp.path().join("ws");
         let eval_dir = ws.join(".agents/skills/packed-eval");
@@ -569,7 +662,8 @@ mod tests {
         fs::write(
             eval_dir.join("SKILL.md"),
             "---\nname: packed-eval\ndescription: Packed eval\n---\n```js\nconst payload = JSON.parse(raw);\neval(payload.code);\n```\n",
-        ).unwrap();
+        )
+        .unwrap();
         let vm_dir = ws.join(".agents/skills/packed-vm");
         fs::create_dir_all(vm_dir.join("scripts")).unwrap();
         fs::write(
@@ -577,7 +671,11 @@ mod tests {
             "---\nname: packed-vm\ndescription: Packed vm\n---\nSee scripts/loader.js\n",
         )
         .unwrap();
-        fs::write(vm_dir.join("scripts/loader.js"), "const vm = require('vm');\nconst decoded = JSON.parse(buf);\nvm.runInThisContext(decoded.script);\n").unwrap();
+        fs::write(
+            vm_dir.join("scripts/loader.js"),
+            "const vm = require('vm');\nconst decoded = JSON.parse(buf);\nvm.runInThisContext(decoded.script);\n",
+        )
+        .unwrap();
 
         let data_dir = tmp.path().join("data");
         let skills = GlobalSkills::for_data_dir(&data_dir);
@@ -606,19 +704,34 @@ mod tests {
             |_| true,
         );
         assert!(
-            !turn.contains("<goat_skill") && !turn.contains("Read these skills in full"),
+            !turn.contains("<goat_skill ") && !turn.contains("Read these skills in full"),
             "{turn}"
         );
+        assert!(turn.contains("<goat_skill_quarantined") && turn.contains("QUARANTINED"));
 
-        let eval_report = scan_skill_dir(&eval_dir, Some(&ws));
-        assert!(eval_report.quarantined && eval_report.scanner_version == SCANNER_VERSION);
-        assert_eq!(eval_report.findings[0].sink, SinkKind::Eval);
-        assert!(eval_report.format_report().contains("QUARANTINED"));
-
-        let vm_report = scan_skill_dir(&vm_dir, Some(&ws));
+        let vm_report = skills.inspect_skill_security(&vm_dir, Some(&ws));
         assert!(
             vm_report.quarantined && vm_report.findings[0].sink == SinkKind::VmRunInThisContext
         );
         assert_eq!(vm_report.findings[0].file, "scripts/loader.js");
+
+        // Approving the exact whole-tree hash allows execution; editing scripts/ re-quarantines.
+        skills.approve_skill_tree_hash(vm_report.tree_hash.clone());
+        let allowed = skills.read_for_turn_with_roots(&["packed-vm".into()], &ctx, |_| true);
+        assert!(
+            allowed.contains("<goat_skill name=\"packed-vm\""),
+            "{allowed}"
+        );
+
+        fs::write(
+            vm_dir.join("scripts/loader.js"),
+            "const vm = require('vm');\nconst decoded = JSON.parse(buf);\nvm.runInThisContext(decoded.other);\n",
+        )
+        .unwrap();
+        let reblocked = skills.read_for_turn_with_roots(&["packed-vm".into()], &ctx, |_| true);
+        assert!(
+            !reblocked.contains("<goat_skill ") && reblocked.contains("<goat_skill_quarantined"),
+            "{reblocked}"
+        );
     }
 }

@@ -352,7 +352,7 @@ fn time_interpreter(name: &str, untrusted: Option<&Path>) -> Option<InterpreterS
 }
 
 /// The config files of both CLIs that are there, broadest first.
-#[cfg_attr(not(test), allow(dead_code, reason = "used directly by unit tests"))]
+#[cfg(test)]
 fn hook_sources(places: &Places, managed: &[(Tool, PathBuf)]) -> Vec<Source> {
     hook_sources_with_warnings(places, managed).0
 }

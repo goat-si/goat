@@ -180,6 +180,13 @@ fn expand_known_prefixes(word: &str, env: &HookValidationEnv<'_>) -> String {
             }
         }
     }
+    if let Some(cwd) = env.cwd {
+        for prefix in ["${CLAUDE_PROJECT_DIR}/", "$CLAUDE_PROJECT_DIR/"] {
+            if let Some(rest) = word.strip_prefix(prefix) {
+                return cwd.join(rest).to_string_lossy().into_owned();
+            }
+        }
+    }
     if let Some(home) = env.home {
         for prefix in ["~/", "$HOME/", "${HOME}/"] {
             if let Some(rest) = word.strip_prefix(prefix) {
