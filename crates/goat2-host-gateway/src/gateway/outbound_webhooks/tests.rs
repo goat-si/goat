@@ -1055,7 +1055,7 @@ async fn shutdown_persists_accepted_events_and_stops_the_worker() {
 
 #[tokio::test]
 async fn outbound_webhook_holds_payload_containing_live_vault_secret_before_dial() {
-    let (receiver, h) = (Receiver::start().await.unwrap(), Harness::new());
+    let (receiver, h) = (Receiver::start().await.unwrap(), harness());
     let sub = h.subscribe(&receiver.url("/hook"), &["run.completed"]);
     let canary = "vault-webhook-canary-9911eeff";
     let _g = goat2_host_secrets::register_vault_secret_fingerprint(canary).unwrap();

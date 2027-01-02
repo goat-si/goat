@@ -31,8 +31,8 @@ fn http_header_names_are_case_insensitive_and_stdio_keys_are_case_sensitive() {
 async fn forbidden_http_mcp_headers_are_rejected_at_save_and_resolve_case_insensitively() {
     let dir = tempfile::tempdir().unwrap();
     let store = McpServerStore::open(dir.path()).unwrap();
-    let settings = SettingsStore::open(dir.path().join("settings.json"));
-    let av = Arc::new(goat2_host_secrets::approval_values::ApprovalValues::new());
+    let settings = SettingsStore::open(dir.path());
+    let av = Arc::new(goat2_host_secrets::approval_values::ApprovalValues::default());
     let slot = McpSecretSlot {
         has_value: true,
         source: McpSecretSource::Stored,

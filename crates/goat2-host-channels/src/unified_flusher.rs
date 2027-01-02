@@ -16,7 +16,7 @@ pub(crate) fn check_channel_egress(
     connection_id: &str,
     outbox_id: &str,
     payload: &str,
-) -> Result<(), OutboundEgressHold> {
+) -> Result<(), Box<OutboundEgressHold>> {
     let target = format!("{connection_id}/{outbox_id}");
     scan_outbound_egress(platform, &target, payload.as_bytes())
 }

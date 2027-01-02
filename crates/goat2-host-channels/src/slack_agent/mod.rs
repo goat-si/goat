@@ -17,7 +17,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use goat2_contracts::UserInputQuestion;
 use goat2_contracts::leaf_directives::strip_leaf_directives;
 use goat2_host_kit::inline_marks::{strip_inline_marks, strip_inline_marks_streaming};
 use goat2_host_kit::push::silence::is_no_reply_placeholder;

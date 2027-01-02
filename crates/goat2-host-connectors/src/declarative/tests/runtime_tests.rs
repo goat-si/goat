@@ -692,7 +692,10 @@ async fn outbound_connector_holds_live_vault_and_pattern_secrets_before_transmis
         let msg = text(&res);
         let code = goat2_host_secrets::ERR_OUTBOUND_SECRET_EGRESS_HELD;
         assert!(
-            failed && msg.contains(code) && msg.contains("confirm in GOAT") && !msg.contains(s)
+            failed
+                && msg.contains(code)
+                && msg.contains("confirm or discard in GOAT")
+                && !msg.contains(s)
         );
     }
     assert!(server.seen().is_empty());

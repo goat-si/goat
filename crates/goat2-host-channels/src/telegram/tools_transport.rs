@@ -85,7 +85,7 @@ impl TelegramToolRuntime<'_> {
                             Error::new(
                                 Code::FailedPrecondition,
                                 hold.code,
-                                hold.confirmation_prompt,
+                                &hold.confirmation_prompt,
                             )
                         })?;
                         args["text"] = json!(cleaned);
@@ -130,7 +130,7 @@ impl TelegramToolRuntime<'_> {
                     Error::new(
                         Code::FailedPrecondition,
                         hold.code,
-                        hold.confirmation_prompt,
+                        &hold.confirmation_prompt,
                     )
                 })?;
                 api.send_message(
@@ -164,7 +164,7 @@ impl TelegramToolRuntime<'_> {
                         Error::new(
                             Code::FailedPrecondition,
                             hold.code,
-                            hold.confirmation_prompt,
+                            &hold.confirmation_prompt,
                         )
                     })?;
                 }
@@ -173,7 +173,7 @@ impl TelegramToolRuntime<'_> {
                         Error::new(
                             Code::FailedPrecondition,
                             hold.code,
-                            hold.confirmation_prompt,
+                            &hold.confirmation_prompt,
                         )
                     })?;
                 let req = SendMediaRequest {

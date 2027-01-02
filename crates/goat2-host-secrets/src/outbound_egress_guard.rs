@@ -122,6 +122,7 @@ struct HoldLedger {
 }
 
 type EgressHoldObserver = Arc<dyn Fn(&OutboundEgressHold) + Send + Sync>;
+type VaultFingerprintMap = HashMap<PathBuf, HashMap<String, Vec<LiveSecretGroup>>>;
 
 static HMAC_KEY: LazyLock<[u8; 32]> = LazyLock::new(rand::random);
 static HOLD_LEDGER: LazyLock<Mutex<HoldLedger>> =
@@ -129,9 +130,8 @@ static HOLD_LEDGER: LazyLock<Mutex<HoldLedger>> =
 static HOLD_OBSERVERS: LazyLock<Mutex<Vec<(u64, EgressHoldObserver)>>> =
     LazyLock::new(|| Mutex::new(Vec::new()));
 static NEXT_OBSERVER_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-static VAULT_LIVE_FINGERPRINTS: LazyLock<
-    Mutex<HashMap<PathBuf, HashMap<String, Vec<LiveSecretGroup>>>>,
-> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static VAULT_LIVE_FINGERPRINTS: LazyLock<Mutex<VaultFingerprintMap>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Guard that unregisters an egress hold observer when dropped.
 pub struct EgressHoldObserverGuard(u64);
@@ -309,7 +309,7 @@ fn floor_char_boundary(text: &str, mut idx: usize) -> usize {
 /// - any trailing token/suffix that could be the prefix of a high-confidence credential or
 ///   private-key marker (e.g. `ghp_`, `sk-`, `-----BEGIN`, `AGE-SECRET-KEY-1`, `PuTTY-...`), AND
 /// - a full `max_live_secret_len()` lookbehind window whenever live Vault secrets are registered,
-/// so no secret can leak across two stream flushes before `detect_secret` sees it in full.
+///   so no secret can leak across two stream flushes before `detect_secret` sees it in full.
 pub fn safe_stream_prefix_len(text: &str) -> usize {
     if has_outbound_secret(text.as_bytes()) {
         return 0;
@@ -336,7 +336,7 @@ pub fn scan_outbound_egress(
     surface: &str,
     target: &str,
     payload: &[u8],
-) -> Result<(), OutboundEgressHold> {
+) -> Result<(), Box<OutboundEgressHold>> {
     let Some((kind, rule_id, byte_offset)) = detect_secret(payload) else {
         return Ok(());
     };
@@ -412,7 +412,7 @@ pub fn scan_outbound_egress(
     for observer in observers {
         observer(&hold);
     }
-    Err(hold)
+    Err(Box::new(hold))
 }
 
 /// Returns a snapshot of recent value-free egress holds (newest last).
