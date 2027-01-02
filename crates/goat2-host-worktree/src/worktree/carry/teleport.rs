@@ -2,7 +2,9 @@
 //! active-turn/subagent grace shutdown, `--continue-with` handoff notes, durable ledger,
 //! and fail-closed split-brain guard.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -16,6 +18,36 @@ pub const DEFAULT_GRACE_SHUTDOWN_SECS: u64 = 60;
 pub const MIN_GRACE_SHUTDOWN_SECS: u64 = 1;
 /// Maximum allowed grace shutdown window in seconds.
 pub const MAX_GRACE_SHUTDOWN_SECS: u64 = 300;
+
+/// Process-wide serialization of in-flight teleports per `(ledger_dir, thread_id)`.
+static ACTIVE_TELEPORTS: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
+
+struct ActiveTeleportGuard(PathBuf);
+
+impl ActiveTeleportGuard {
+    fn try_acquire(key: PathBuf, thread_id: &str) -> Result<Self, TeleportError> {
+        let mut active = ACTIVE_TELEPORTS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if active.contains(&key) {
+            return Err(TeleportError::new(
+                TeleportRefusal::SplitBrainGuardActive,
+                format!("A workspace teleport is already in progress for thread `{thread_id}`."),
+            ));
+        }
+        active.insert(key.clone());
+        Ok(Self(key))
+    }
+}
+
+impl Drop for ActiveTeleportGuard {
+    fn drop(&mut self) {
+        ACTIVE_TELEPORTS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.0);
+    }
+}
 
 /// Stable machine-readable refusal codes for workspace teleport operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,6 +105,10 @@ impl TeleportError {
     }
 }
 
+fn redact_detail(raw: &str) -> String {
+    crate::worktree::redact::redact_log_text(raw)
+}
+
 /// Validated, secret-redacted `--continue-with` handoff note delivered to the destination host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -105,8 +141,7 @@ impl ContinueWithNote {
                 "--continue-with note must not contain non-whitespace control characters.",
             ));
         }
-        let redacted = crate::worktree::redact::redact_log_text(trimmed);
-        Ok(Self(redacted))
+        Ok(Self(redact_detail(trimmed)))
     }
 
     pub fn as_str(&self) -> &str {
@@ -121,7 +156,7 @@ pub fn build_continuation_prompt(
     history: &str,
     continue_with: Option<&ContinueWithNote>,
 ) -> String {
-    let redacted_history = crate::worktree::redact::redact_log_text(history.trim());
+    let redacted_history = redact_detail(history.trim());
     let mut prompt = format!(
         "This workspace thread was teleported here from host `{source_node_id}`. \
          The source host quiesced and archived the original thread before dispatch. \
@@ -296,7 +331,7 @@ pub struct ReconciliationState {
     pub steps: Vec<String>,
 }
 
-/// Operator/agent resolution of an `UnknownOutcomeReconciliationRequired` record.
+/// Operator/agent resolution of a teleport split-brain guard record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "resolution",
@@ -311,8 +346,11 @@ pub enum ReconciliationResolution {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         destination_worktree: Option<String>,
     },
-    /// Operator verified the destination host did NOT start any continuation thread.
+    /// Operator verified the destination host did NOT start any continuation thread and closed
+    /// any open host offload move first.
     VerifiedAbsentAtDestination { operator_note: String },
+    /// Operator deliberately re-opened an archived source thread after a completed teleport.
+    OperatorReopenedSource { operator_note: String },
 }
 
 /// Durable teleport record stored atomically per source thread.
@@ -444,7 +482,7 @@ impl TeleportLedger {
                 }
                 TeleportPhase::Completed => format!(
                     "Thread `{thread_id}` was already teleported to `{}` (destination thread `{}`); \
-                     source execution is archived and prohibited.",
+                     source execution is archived and prohibited until explicitly reopened.",
                     record.target_node_id,
                     record.destination_thread_id.as_deref().unwrap_or("unknown")
                 ),
@@ -461,7 +499,7 @@ impl TeleportLedger {
         Ok(())
     }
 
-    /// Records an explicit reconciliation decision for an in-flight or unknown-outcome teleport.
+    /// Records an explicit reconciliation decision for an in-flight, unknown-outcome, or completed teleport.
     pub fn reconcile(
         &self,
         thread_id: &str,
@@ -474,20 +512,20 @@ impl TeleportLedger {
                 format!("No teleport record exists for thread `{thread_id}`."),
             )
         })?;
-        if !record.requires_reconciliation() {
-            return Err(TeleportError::new(
-                TeleportRefusal::InvalidRequest,
-                format!(
-                    "Teleport `{}` is in phase {:?} and does not require reconciliation.",
-                    record.teleport_id, record.phase
-                ),
-            ));
-        }
         match resolution {
             ReconciliationResolution::ConfirmedAtDestination {
                 destination_thread_id,
                 destination_worktree,
             } => {
+                if !record.requires_reconciliation() {
+                    return Err(TeleportError::new(
+                        TeleportRefusal::InvalidRequest,
+                        format!(
+                            "Teleport `{}` is in phase {:?} and does not require reconciliation.",
+                            record.teleport_id, record.phase
+                        ),
+                    ));
+                }
                 if !valid_id(&destination_thread_id) {
                     return Err(TeleportError::new(
                         TeleportRefusal::InvalidRequest,
@@ -503,6 +541,15 @@ impl TeleportLedger {
                 record.last_error = None;
             }
             ReconciliationResolution::VerifiedAbsentAtDestination { operator_note } => {
+                if !record.requires_reconciliation() {
+                    return Err(TeleportError::new(
+                        TeleportRefusal::InvalidRequest,
+                        format!(
+                            "Teleport `{}` is in phase {:?} and does not require reconciliation.",
+                            record.teleport_id, record.phase
+                        ),
+                    ));
+                }
                 let note = operator_note.trim();
                 if note.is_empty() {
                     return Err(TeleportError::new(
@@ -514,7 +561,30 @@ impl TeleportLedger {
                 record.source_archived = false;
                 record.auto_resume_prohibited = false;
                 record.reconciliation = None;
-                record.last_error = Some(crate::worktree::redact::redact_log_text(note));
+                record.last_error = Some(redact_detail(note));
+            }
+            ReconciliationResolution::OperatorReopenedSource { operator_note } => {
+                if record.phase != TeleportPhase::Completed {
+                    return Err(TeleportError::new(
+                        TeleportRefusal::InvalidRequest,
+                        format!(
+                            "Teleport `{}` is in phase {:?}; OperatorReopenedSource applies only to Completed teleports.",
+                            record.teleport_id, record.phase
+                        ),
+                    ));
+                }
+                let note = operator_note.trim();
+                if note.is_empty() {
+                    return Err(TeleportError::new(
+                        TeleportRefusal::InvalidRequest,
+                        "operatorNote is required when reopening a completed source thread.",
+                    ));
+                }
+                record.phase = TeleportPhase::AbortedBeforeDispatch;
+                record.source_archived = false;
+                record.auto_resume_prohibited = false;
+                record.reconciliation = None;
+                record.last_error = Some(redact_detail(note));
             }
         }
         record.updated_at_ms = now_ms;
@@ -586,6 +656,10 @@ pub async fn run_teleport(
     request: TeleportRequest,
     now_ms: u64,
 ) -> Result<TeleportExecutionOutcome, TeleportError> {
+    // 0. Serialize concurrent teleports for the same (ledger, thread_id).
+    let _active =
+        ActiveTeleportGuard::try_acquire(ledger.path_for(&request.thread_id), &request.thread_id)?;
+
     // 1. Fail-closed split-brain guard BEFORE any state mutation.
     ledger.guard_source_execution(&request.thread_id)?;
 
@@ -629,21 +703,22 @@ pub async fn run_teleport(
         record.grace_shutdown = Some(shutdown.clone());
         if !shutdown.quiesced {
             record.phase = TeleportPhase::AbortedBeforeDispatch;
-            record.last_error = Some(format!(
+            let detail = format!(
                 "Active turn or {} subagent(s) did not settle within {}s grace window.",
                 initial_queue.running_subagents, request.grace_shutdown_secs
-            ));
+            );
+            record.last_error = Some(redact_detail(&detail));
             ledger.save(&record)?;
             return Err(TeleportError::new(
                 TeleportRefusal::GraceShutdownTimedOut,
-                record.last_error.clone().unwrap_or_default(),
+                detail,
             ));
         }
         // Re-check queue after grace shutdown to prevent TOCTOU loss of newly queued input.
         let post_shutdown_queue = driver.inspect_queue(&request.thread_id).await?;
         if let Err(err) = post_shutdown_queue.validate_ready_for_teleport() {
             record.phase = TeleportPhase::AbortedBeforeDispatch;
-            record.last_error = Some(err.detail.clone());
+            record.last_error = Some(redact_detail(&err.detail));
             ledger.save(&record)?;
             return Err(err);
         }
@@ -656,17 +731,27 @@ pub async fn run_teleport(
         Ok(worktree) => worktree,
         Err(err) => {
             record.phase = TeleportPhase::AbortedBeforeDispatch;
-            record.last_error = Some(err.detail.clone());
+            record.last_error = Some(redact_detail(&err.detail));
             ledger.save(&record)?;
             return Err(err);
         }
     };
     record.destination_worktree = destination_worktree.clone();
 
+    // 5b. Re-check queue right before archiving and dispatching so messages queued during transfer
+    // are never silently abandoned.
+    let pre_dispatch_queue = driver.inspect_queue(&request.thread_id).await?;
+    if let Err(err) = pre_dispatch_queue.validate_ready_for_teleport() {
+        record.phase = TeleportPhase::AbortedBeforeDispatch;
+        record.last_error = Some(redact_detail(&err.detail));
+        ledger.save(&record)?;
+        return Err(err);
+    }
+
     // 6. Quiesce and archive source thread BEFORE dispatching to destination.
     if let Err(err) = driver.archive_source(&request.thread_id).await {
         record.phase = TeleportPhase::AbortedBeforeDispatch;
-        record.last_error = Some(err.detail.clone());
+        record.last_error = Some(redact_detail(&err.detail));
         ledger.save(&record)?;
         return Err(err);
     }
@@ -710,11 +795,11 @@ pub async fn run_teleport(
             record.auto_resume_prohibited = false;
             record.source_archived = unarchive_res.is_err();
             let full_reason = match unarchive_res {
-                Ok(()) => reason,
-                Err(unarchive_err) => format!(
+                Ok(()) => redact_detail(&reason),
+                Err(unarchive_err) => redact_detail(&format!(
                     "{reason} (source thread remained archived: {})",
                     unarchive_err.detail
-                ),
+                )),
             };
             record.last_error = Some(full_reason.clone());
             ledger.save(&record)?;
@@ -725,7 +810,7 @@ pub async fn run_teleport(
         }
         DispatchResult::Unknown { reason } => {
             // Fail-closed split-brain guard: NEVER unarchive, auto-resume, or restart source!
-            let redacted_reason = crate::worktree::redact::redact_log_text(&reason);
+            let redacted_reason = redact_detail(&reason);
             let reconciliation = ReconciliationState {
                 teleport_id: record.teleport_id.clone(),
                 thread_id: record.thread_id.clone(),
@@ -742,7 +827,7 @@ pub async fn run_teleport(
                     ),
                     "Do NOT unarchive or restart execution on the source host until destination state is confirmed."
                         .to_owned(),
-                    "Reconcile explicitly as ConfirmedAtDestination (keep source archived) or VerifiedAbsentAtDestination (after verifying nothing started on target)."
+                    "Reconcile explicitly as ConfirmedAtDestination (keep source archived) or VerifiedAbsentAtDestination (after closing any open host move and verifying nothing started on target)."
                         .to_owned(),
                 ],
             };

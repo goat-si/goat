@@ -155,9 +155,6 @@ pub const MESH_CAP_UI_REMOVE_WORKTREE: &str = "ui_thread_control.remove_worktree
 pub const MESH_CAP_UI_MERGE_RECEIPTS: &str = "ui_thread_control.merge_receipts/1";
 /// Peer moves its own thread to another machine for a person (`offload_thread`).
 pub const MESH_CAP_UI_OFFLOAD: &str = "ui_thread_control.offload/1";
-/// Peer supports confirmation-gated workspace teleport with `--continue-with` handoff notes
-/// and fail-closed split-brain reconciliation.
-pub const MESH_CAP_WORKSPACE_TELEPORT: &str = "workspace_teleport/1";
 /// Peer lists and deletes the finished threads below one of its own (`delete_finished_threads`).
 pub const MESH_CAP_UI_DELETE_FINISHED: &str = "ui_thread_control.delete_finished/1";
 /// Peer moves its own thread to one of its projects or out of one (set_thread_project).
@@ -533,7 +530,6 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_UI_THREAD_WORKSPACE,
     MESH_CAP_UI_MERGE_RECEIPTS,
     MESH_CAP_UI_OFFLOAD,
-    MESH_CAP_WORKSPACE_TELEPORT,
     MESH_CAP_UI_DELETE_FINISHED,
     MESH_CAP_UI_SET_PROJECT,
     MESH_CAP_UI_WORKTREE_SCRIPTS,

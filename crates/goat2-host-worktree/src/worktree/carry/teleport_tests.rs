@@ -282,6 +282,36 @@ async fn grace_shutdown_drains_active_turn_and_subagents_and_delivers_continue_w
 }
 
 #[tokio::test]
+async fn queued_message_arriving_during_transfer_aborts_before_archive_and_dispatch() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ledger = TeleportLedger::open(tmp.path());
+    let driver = MockDriver::new(
+        SourceQueueSnapshot::default(),
+        DispatchResult::Started {
+            destination_thread_id: "thr-dst-never".to_owned(),
+            destination_worktree: None,
+        },
+    )
+    .with_queues(vec![
+        SourceQueueSnapshot::default(),
+        SourceQueueSnapshot {
+            queued_messages: 1,
+            queue_paused: false,
+            ..Default::default()
+        },
+    ]);
+
+    let err = run_teleport(&ledger, &driver, base_request(true), 1_700_000_000_015)
+        .await
+        .expect_err("message queued during transfer must abort before archive/dispatch");
+    assert_eq!(err.refusal, TeleportRefusal::QueuedMessagesPending);
+    let calls = driver.calls.lock().expect("calls");
+    assert_eq!(calls.transfer_calls, 1);
+    assert_eq!(calls.archive_calls, 0);
+    assert!(calls.dispatch_calls.is_empty());
+}
+
+#[tokio::test]
 async fn unknown_destination_outcome_never_restarts_source_and_surfaces_reconciliation_state() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let ledger = TeleportLedger::open(tmp.path());

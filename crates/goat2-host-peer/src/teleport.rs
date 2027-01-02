@@ -5,7 +5,7 @@ use goat2_contracts::{ClientFrame, MachineRef, ProjectId, ThreadId};
 use goat2_host_api::{ErrorCode, SurfaceResult};
 use serde::{Deserialize, Serialize};
 
-use crate::peer::{MESH_CAP_UI_OFFLOAD, MESH_CAP_UI_SET_PROJECT, MESH_CAP_WORKSPACE_TELEPORT};
+use crate::peer::{MESH_CAP_UI_OFFLOAD, MESH_CAP_UI_SET_PROJECT};
 
 /// Maximum UTF-8 byte length of a `--continue-with` handoff note on the peer wire.
 pub const TELEPORT_MAX_CONTINUE_WITH_BYTES: usize = 16 * 1024;
@@ -169,8 +169,35 @@ impl TeleportWireOutcome {
     }
 }
 
+/// Strictly allowlisted error codes that prove the destination host rejected the request BEFORE
+/// starting execution. Every other code (`UnknownOutcome`, `Timeout`, `Unavailable`, `Internal`,
+/// `Cancelled`, `Expired`, `ResourceExhausted`, etc.) fails closed as unknown.
+fn is_definite_pre_start_refusal(code: ErrorCode, reason: &str) -> bool {
+    let definite_code = matches!(
+        code,
+        ErrorCode::InvalidRequest
+            | ErrorCode::PermissionDenied
+            | ErrorCode::FailedPrecondition
+            | ErrorCode::Conflict
+            | ErrorCode::NotFound
+    );
+    let ambiguous_reason = matches!(
+        reason,
+        "" | "unknown_outcome"
+            | "timeout"
+            | "connection_closed"
+            | "connection_error"
+            | "transport_error"
+            | "internal"
+            | "cancelled"
+            | "expired"
+    );
+    definite_code && !ambiguous_reason
+}
+
 /// Classifies a peer RPC reply received AFTER the destination dispatch was placed on the wire.
-/// Network drops, timeouts, unavailable links, or missing thread ids ALWAYS fail closed into
+/// Only strictly allowlisted pre-start refusals clear the guard; every ambiguous, internal,
+/// cancelled, timeout, unavailable, or missing-threadId reply fails closed into
 /// [`TeleportWireOutcome::UnknownReconciliationRequired`].
 pub fn classify_post_dispatch_surface_result(
     dispatch_request_id: &str,
@@ -202,28 +229,17 @@ pub fn classify_post_dispatch_surface_result(
             }
         }
         SurfaceResult::Error { error } => {
-            let unknown_or_transport = matches!(
-                error.code,
-                ErrorCode::UnknownOutcome | ErrorCode::Timeout | ErrorCode::Unavailable
-            ) || matches!(
-                error.reason.as_str(),
-                "unknown_outcome"
-                    | "timeout"
-                    | "connection_closed"
-                    | "connection_error"
-                    | "transport_error"
-            );
-            if unknown_or_transport {
+            if is_definite_pre_start_refusal(error.code, error.reason.as_str()) {
+                TeleportWireOutcome::RefusedBeforeStart {
+                    code: error.reason.clone(),
+                    message: error.message.clone(),
+                }
+            } else {
                 TeleportWireOutcome::UnknownReconciliationRequired {
                     dispatch_request_id: dispatch_request_id.to_owned(),
                     source_archived: true,
                     auto_resume_prohibited: true,
                     reason: error.message.clone(),
-                }
-            } else {
-                TeleportWireOutcome::RefusedBeforeStart {
-                    code: error.reason.clone(),
-                    message: error.message.clone(),
                 }
             }
         }
@@ -279,11 +295,9 @@ impl CrossProjectMoveWireRequest {
     }
 }
 
-/// Whether a peer advertises workspace teleport (`workspace_teleport/1` or `ui_thread_control.offload/1`).
+/// Whether a peer advertises workspace offload/teleport (`ui_thread_control.offload/1`).
 pub fn supports_workspace_teleport(capabilities: &[String]) -> bool {
-    capabilities
-        .iter()
-        .any(|cap| cap == MESH_CAP_WORKSPACE_TELEPORT || cap == MESH_CAP_UI_OFFLOAD)
+    capabilities.iter().any(|cap| cap == MESH_CAP_UI_OFFLOAD)
 }
 
 /// Whether a peer advertises cross-project thread move (`ui_thread_control.set_project/1`).
@@ -300,8 +314,8 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn advertises_workspace_teleport_and_cross_project_move_capabilities() {
-        assert!(MESH_CAPABILITIES.contains(&MESH_CAP_WORKSPACE_TELEPORT));
+    fn advertises_served_offload_and_cross_project_move_capabilities() {
+        assert!(MESH_CAPABILITIES.contains(&MESH_CAP_UI_OFFLOAD));
         assert!(MESH_CAPABILITIES.contains(&MESH_CAP_UI_SET_PROJECT));
         let advertised: Vec<String> = MESH_CAPABILITIES.iter().map(|s| (*s).to_owned()).collect();
         assert!(supports_workspace_teleport(&advertised));
@@ -336,7 +350,7 @@ mod tests {
     }
 
     #[test]
-    fn post_dispatch_unknown_and_timeout_errors_prohibit_source_auto_resume() {
+    fn post_dispatch_unknown_internal_and_timeout_errors_prohibit_source_auto_resume() {
         for (label, result) in [
             (
                 "unknown outcome",
@@ -364,6 +378,14 @@ mod tests {
                     "pen stream dropped",
                     true,
                 ),
+            ),
+            (
+                "internal error",
+                SurfaceResult::err(ErrorCode::Internal, "internal", "host crashed", false),
+            ),
+            (
+                "cancelled",
+                SurfaceResult::err(ErrorCode::Cancelled, "cancelled", "call cancelled", false),
             ),
             ("missing thread id in ok", SurfaceResult::ok(json!({}))),
         ] {
