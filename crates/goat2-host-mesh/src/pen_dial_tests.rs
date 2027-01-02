@@ -550,3 +550,37 @@ async fn primary_relay_open_sends_relay_and_handles_no_better_path() {
         ));
     }
 }
+
+#[tokio::test]
+async fn direct_open_diagnosed_preserves_structured_failure_reasons() {
+    use goat2_mesh::pen::DirectFailureReason;
+    for (answer, want) in [
+        (
+            r#"{"t":"failed","code":"no_direct_path","error":"no direct addr"}"#,
+            DirectFailureReason::NoDirectAddress,
+        ),
+        (
+            r#"{"t":"busy","error":"too many service streams"}"#,
+            DirectFailureReason::NodeBusy,
+        ),
+        (
+            r#"{"error":"unknown op \"service.dial.direct\""}"#,
+            DirectFailureReason::UnsupportedOp,
+        ),
+        (
+            r#"{"t":"failed","error":"connection refused"}"#,
+            DirectFailureReason::DialFailed,
+        ),
+    ] {
+        let f = Fixture::new("release");
+        let _pen = f.pen();
+        let _seen = node_answering(&f, answer, b"");
+        let got = open_pen_service_direct_diagnosed(&f.node(), &target(), "goat2").await;
+        assert_eq!(got.err(), Some(want), "answer={answer}");
+        assert_eq!(f.spawns(), 0);
+    }
+    let f = Fixture::new("release");
+    let _pen = f.pen();
+    let got = open_pen_service_direct_diagnosed(&f.node(), &target(), "goat2").await;
+    assert_eq!(got.err(), Some(DirectFailureReason::SocketUnavailable));
+}

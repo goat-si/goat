@@ -24,7 +24,8 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use goat2_mesh::pen::{
-    OpenError, PathWatch, PenChannel, PenNode, ServiceStream, ServiceTarget, open_service,
+    DirectFailureReason, OpenError, PathWatch, PenChannel, PenNode, ServiceStream, ServiceTarget,
+    open_service,
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
@@ -202,6 +203,43 @@ pub async fn open_pen_service_direct(
     }
 }
 
+/// Diagnosed variant of [`open_pen_service_direct`] that preserves structured
+/// [`DirectFailureReason`] codes (`no_direct_path`, `busy`, `uds_disabled`, `unknown_op`,
+/// `socket_unavailable`, `direct_timeout`, `protocol_error`, `direct_dial_failed`) instead of
+/// collapsing them to `Ok(None)` or untyped errors.
+pub async fn open_pen_service_direct_diagnosed(
+    node: &PenNode,
+    target: &ServiceTarget,
+    service: &str,
+) -> Result<PenServiceStream, DirectFailureReason> {
+    #[cfg(any(unix, windows))]
+    {
+        let var = |k: &str| std::env::var(k).ok();
+        if uds_dial_off(var) {
+            return Err(DirectFailureReason::UdsDisabled);
+        }
+        match uds::try_open_op_diagnosed(
+            node,
+            target,
+            service,
+            uds::Limits::default(),
+            uds::DialOp::Direct,
+        )
+        .await
+        {
+            uds::DiagnosedOutcome::Open(s) => Ok(PenServiceStream::Uds(s)),
+            uds::DiagnosedOutcome::Failed(_, reason) | uds::DiagnosedOutcome::Fallback(reason) => {
+                Err(reason)
+            }
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (node, target, service);
+        Err(DirectFailureReason::UnsupportedOp)
+    }
+}
+
 /// Opens `service` on `target` over the dialing node's primary relay only (op `service.dial.primary`), for a link
 /// that runs on `current_relay`: Ok(None) when that relay already is the primary (`no_better_path`, nothing
 /// dialed), when the node is older and does not know the op, or when the control socket is off; never a pipe and
@@ -245,8 +283,8 @@ pub(crate) mod uds {
     use std::time::Duration;
 
     use goat2_mesh::pen::{
-        PathWatch, PenNode, READY_DEADLINE, ServiceTarget, decode_key32, parse_path_line,
-        valid_service_name,
+        DirectFailureReason, PathWatch, PenNode, READY_DEADLINE, ServiceTarget, decode_key32,
+        parse_path_line, valid_service_name,
     };
     use std::sync::{Arc, Mutex};
 
@@ -321,6 +359,22 @@ pub(crate) mod uds {
         Fallback,
     }
 
+    pub(crate) enum DiagnosedOutcome {
+        Open(UdsStream),
+        Failed(PenOpenError, DirectFailureReason),
+        Fallback(DirectFailureReason),
+    }
+
+    impl DiagnosedOutcome {
+        fn into_outcome(self) -> Outcome {
+            match self {
+                Self::Open(s) => Outcome::Open(s),
+                Self::Failed(e, _) => Outcome::Failed(e),
+                Self::Fallback(_) => Outcome::Fallback,
+            }
+        }
+    }
+
     /// Which service dial op to send.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum DialOp<'a> {
@@ -368,11 +422,23 @@ pub(crate) mod uds {
         limits: Limits,
         op: DialOp<'_>,
     ) -> Outcome {
+        try_open_op_diagnosed(node, target, service, limits, op)
+            .await
+            .into_outcome()
+    }
+
+    pub(crate) async fn try_open_op_diagnosed(
+        node: &PenNode,
+        target: &ServiceTarget,
+        service: &str,
+        limits: Limits,
+        op: DialOp<'_>,
+    ) -> DiagnosedOutcome {
         let started = tokio::time::Instant::now();
         // The pipe's own checks answer a malformed target, and a folder of the other channel or none (CONTRACT "State
         // folder": the channel is checked before connecting to control.sock).
         if !target_ok(target, service) || node.check_channel().is_err() {
-            return Outcome::Fallback;
+            return DiagnosedOutcome::Fallback(DirectFailureReason::ProtocolError);
         }
         let mut line = serde_json::json!({
             "op": op.name(),
@@ -393,14 +459,26 @@ pub(crate) mod uds {
         .await;
         // No node, a node that takes no connection now, or a request that did not go out whole: the node opened nothing.
         let Ok(Ok(sock)) = connected else {
-            return Outcome::Fallback;
+            return DiagnosedOutcome::Fallback(DirectFailureReason::SocketUnavailable);
         };
         let mut io = BufReader::new(sock);
         let left = limits.answer.saturating_sub(started.elapsed());
         let answer = match tokio::time::timeout(left, read_answer(&mut io)).await {
-            Err(_) => return Outcome::Failed(PenOpenError::Deadline),
-            Ok(Err(AnswerError::Ended)) => return Outcome::Fallback,
-            Ok(Err(AnswerError::Malformed)) => return Outcome::Failed(PenOpenError::Answer),
+            Err(_) => {
+                return DiagnosedOutcome::Failed(
+                    PenOpenError::Deadline,
+                    DirectFailureReason::Timeout,
+                );
+            }
+            Ok(Err(AnswerError::Ended)) => {
+                return DiagnosedOutcome::Fallback(DirectFailureReason::SocketUnavailable);
+            }
+            Ok(Err(AnswerError::Malformed)) => {
+                return DiagnosedOutcome::Failed(
+                    PenOpenError::Answer,
+                    DirectFailureReason::ProtocolError,
+                );
+            }
             Ok(Ok(a)) => a,
         };
         decide(answer, target, io, op)
@@ -457,10 +535,13 @@ pub(crate) mod uds {
         target: &ServiceTarget,
         io: BufReader<Sock>,
         op: DialOp<'_>,
-    ) -> Outcome {
+    ) -> DiagnosedOutcome {
         let Ok(serde_json::Value::Object(a)) = serde_json::from_slice::<serde_json::Value>(&answer)
         else {
-            return Outcome::Failed(PenOpenError::Answer);
+            return DiagnosedOutcome::Failed(
+                PenOpenError::Answer,
+                DirectFailureReason::ProtocolError,
+            );
         };
         let text = |k: &str| a.get(k).and_then(|v| v.as_str());
         match text("t") {
@@ -468,31 +549,48 @@ pub(crate) mod uds {
                 if text("nodeId") != Some(target.node_id.as_str())
                     || text("noisePub") != Some(target.noise_pub.as_str())
                 {
-                    return Outcome::Failed(PenOpenError::Identity);
+                    return DiagnosedOutcome::Failed(
+                        PenOpenError::Identity,
+                        DirectFailureReason::ProtocolError,
+                    );
                 }
                 let path = text("path").and_then(|p| parse_path_line(p.as_bytes()));
                 let (_, path) = tokio::sync::watch::channel(path);
-                Outcome::Open(UdsStream::new(io, path))
+                DiagnosedOutcome::Open(UdsStream::new(io, path))
             }
             Some("failed")
                 if matches!(op, DialOp::Primary(_)) && text("code") == Some("no_better_path") =>
             {
-                Outcome::Fallback
+                DiagnosedOutcome::Fallback(DirectFailureReason::DialFailed)
             }
-            Some("failed") | Some("refused") => Outcome::Failed(PenOpenError::Dial(
-                text("error").unwrap_or_default().to_owned(),
-            )),
+            Some("failed") | Some("refused") => {
+                let reason = if text("code") == Some("no_direct_path") {
+                    DirectFailureReason::NoDirectAddress
+                } else {
+                    DirectFailureReason::DialFailed
+                };
+                DiagnosedOutcome::Failed(
+                    PenOpenError::Dial(text("error").unwrap_or_default().to_owned()),
+                    reason,
+                )
+            }
             // Its stream slots are full: nothing was opened.
-            Some("busy") => Outcome::Fallback,
+            Some("busy") => DiagnosedOutcome::Fallback(DirectFailureReason::NodeBusy),
             // A plain error comes before any dial: an older node's unknown op, or a request it refused.
             None if text("error").is_some() => {
+                let is_unknown = text("error").is_some_and(|e| e.contains("unknown op"));
                 // An older node that lacks only the direct op still has service.dial: nothing to say about it.
-                if op == DialOp::Any && text("error").is_some_and(|e| e.contains("unknown op")) {
+                if op == DialOp::Any && is_unknown {
                     note_no_service_dial();
                 }
-                Outcome::Fallback
+                let reason = if is_unknown {
+                    DirectFailureReason::UnsupportedOp
+                } else {
+                    DirectFailureReason::ProtocolError
+                };
+                DiagnosedOutcome::Fallback(reason)
             }
-            _ => Outcome::Failed(PenOpenError::Answer),
+            _ => DiagnosedOutcome::Failed(PenOpenError::Answer, DirectFailureReason::ProtocolError),
         }
     }
 

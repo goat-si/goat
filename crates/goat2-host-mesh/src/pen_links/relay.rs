@@ -1,6 +1,48 @@
-//! Relay traffic, connection paths, drain state and machine telemetry.
+//! Relay traffic, connection paths, relay health scoring, direct-path diagnostics, drain state
+//! and machine telemetry.
 
 use super::*;
+
+/// How long a peer that answered `no_direct_path` skips redundant `service.dial.direct` probes
+/// unless `notify_direct_mode_changed` or a direct path observation clears it.
+const NO_DIRECT_PATH_CACHE_TTL: Duration = Duration::from_secs(300);
+
+/// Per-peer relay/direct transport telemetry state.
+///
+/// Keeps monotonic byte totals separate from the currently active local link transport path
+/// (`Option<MachinePath>`) so reconnecting a peer never inflates active connection counts,
+/// disconnecting clears `active_path` and `active_relay_url`, and unverified remote self-reports
+/// (`reported_relay_url`) never mark a locally direct link as relayed.
+#[derive(Debug, Clone, Default)]
+pub(super) struct PeerRelayState {
+    pub(super) bytes_in: u64,
+    pub(super) bytes_out: u64,
+    pub(super) active_path: Option<MachinePath>,
+    /// Most recently observed local path (direct vs relay), preserved across disconnects as a
+    /// `DialRank` hint for subsequent reconnects/probes without affecting active link telemetry.
+    pub(super) last_known_path: Option<MachinePath>,
+    pub(super) active_relay_url: Option<String>,
+    /// The address class of a direct active path, when Pen named one.
+    pub(super) active_direct_route: Option<DirectRoute>,
+    pub(super) reported_relay_url: Option<String>,
+}
+
+impl PeerRelayState {
+    pub(super) fn to_counters(&self) -> RelayTrafficCounters {
+        let (direct_connections, relayed_connections, active_relay_url) = match &self.active_path {
+            Some(MachinePath::Direct) => (1, 0, None),
+            Some(MachinePath::Relay) => (0, 1, self.active_relay_url.clone()),
+            Some(MachinePath::Unknown(_)) | None => (0, 0, None),
+        };
+        RelayTrafficCounters {
+            bytes_in: self.bytes_in,
+            bytes_out: self.bytes_out,
+            relayed_connections,
+            direct_connections,
+            active_relay_url,
+        }
+    }
+}
 
 impl PenLinks {
     /// Record inbound/outbound traffic bytes for a Pen node, optionally noting a locally confirmed
@@ -47,12 +89,12 @@ impl PenLinks {
             entry.active_path = Some(MachinePath::Relay);
             entry.last_known_path = Some(MachinePath::Relay);
             entry.active_relay_url = relay_url.filter(|u| !u.trim().is_empty());
+            entry.active_direct_route = None;
         } else {
             entry.active_path = Some(MachinePath::Direct);
             entry.last_known_path = Some(MachinePath::Direct);
             entry.active_relay_url = None;
         }
-        entry.active_direct_route = None;
         self.publish_direct_hint(pen_node_id, !relayed);
     }
 
@@ -102,29 +144,217 @@ impl PenLinks {
 
     /// Dial priority for a Pen node: known-relayed peers yield to direct/unknown peers behind the
     /// shared [`DialGate`] so LAN/Tailscale peers are not starved behind slower relayed setups.
+    /// Peers with known Tailscale reachability (`100.64.0.0/10`) are never demoted solely by an
+    /// unverified remote `reported_relay_url` before a local path is observed.
     pub fn dial_rank_for_node(&self, pen_node_id: &str) -> DialRank {
-        let map = self
-            .relay_counters
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let Some(entry) = map.get(pen_node_id) else {
-            return DialRank::Direct;
+        let (path_hint, has_reported_relay) = {
+            let map = self
+                .relay_counters
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let Some(entry) = map.get(pen_node_id) else {
+                return DialRank::Direct;
+            };
+            let path = entry
+                .active_path
+                .as_ref()
+                .or(entry.last_known_path.as_ref())
+                .cloned();
+            (path, entry.reported_relay_url.is_some())
         };
-        match entry
-            .active_path
-            .as_ref()
-            .or(entry.last_known_path.as_ref())
-        {
+        match path_hint {
             Some(MachinePath::Relay) => DialRank::Relayed,
             Some(MachinePath::Direct) => DialRank::Direct,
             Some(MachinePath::Unknown(_)) | None => {
-                if entry.reported_relay_url.is_some() {
-                    DialRank::Relayed
-                } else {
+                if !has_reported_relay {
+                    return DialRank::Direct;
+                }
+                let has_tailscale_ip = self
+                    .members
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(pen_node_id)
+                    .and_then(|m| m.last_status.as_ref())
+                    .and_then(|s| s.tailscale_ipv4.as_deref())
+                    .and_then(|ip| ip.parse::<std::net::Ipv4Addr>().ok())
+                    .is_some_and(|v4| goat2_mesh::pen::is_tailscale_ipv4(&v4));
+                if has_tailscale_ip {
                     DialRank::Direct
+                } else {
+                    DialRank::Relayed
                 }
             }
         }
+    }
+
+    pub(super) fn relay_now_ms(&self) -> u64 {
+        u64::try_from(self.relay_health_epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// Update the multi-relay health scorer with the latest Pen snapshot relays. Returns relays
+    /// that transitioned out of `up` and wakes relayed links when any relay recovers to `up`.
+    pub fn sync_relays(&self, relays: &[SnapshotRelay]) -> Vec<String> {
+        let now_ms = self.relay_now_ms();
+        let (lost, had_recovery) = {
+            let mut health = self.relay_health.lock().unwrap_or_else(|p| p.into_inner());
+            let prev_up: HashSet<String> = health
+                .telemetry(now_ms)
+                .endpoints
+                .into_iter()
+                .filter(|e| e.uplink.is_up())
+                .map(|e| e.key)
+                .collect();
+            let lost = health.sync_uplinks(relays, now_ms);
+            let recovered = relays.iter().any(|r| {
+                r.uplink == "up"
+                    && !prev_up.contains(&goat2_mesh::relay_health::canonical_relay_key(&r.url))
+            });
+            (lost, recovered)
+        };
+        if had_recovery {
+            self.direct_upgrade_wake.notify_waiters();
+        }
+        lost
+    }
+
+    /// Rank snapshot relays using live EWMA latency, circuit-breaker state, uplink status, and
+    /// primary/standby roles.
+    pub fn ranked_relays(
+        &self,
+        relays: &[SnapshotRelay],
+        roles: &goat2_pen_proto::relay_roles::RelayRoles,
+    ) -> Vec<String> {
+        let now_ms = self.relay_now_ms();
+        let health = self.relay_health.lock().unwrap_or_else(|p| p.into_inner());
+        crate::pen_snapshot::rank_snapshot_relays(relays, roles, &health, now_ms)
+    }
+
+    /// Record a successful dial/session over `relay_url` with its observed setup latency.
+    pub fn record_relay_dial_success(&self, relay_url: &str, rtt: Duration) {
+        let now_ms = self.relay_now_ms();
+        self.relay_health
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .record_success(relay_url, rtt.as_secs_f64() * 1000.0, now_ms);
+    }
+
+    /// Record a failed dial/probe against `relay_url`, advancing its circuit-breaker state.
+    pub fn record_relay_dial_failure(&self, relay_url: &str) {
+        let now_ms = self.relay_now_ms();
+        self.relay_health
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .record_failure(relay_url, now_ms);
+    }
+
+    /// Snapshot multi-relay EWMA latency, circuit-breaker, and failover telemetry.
+    pub fn relay_health_telemetry(&self) -> RelayFailoverTelemetry {
+        let now_ms = self.relay_now_ms();
+        self.relay_health
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .telemetry(now_ms)
+    }
+
+    /// Whether a link pinned on `current_relay` should probe `service.dial.primary` right now.
+    /// Skips probing when every known primary is currently open-circuit or down.
+    pub(super) fn should_attempt_primary_relay(&self, current_relay: &str) -> bool {
+        let now_ms = self.relay_now_ms();
+        let health = self.relay_health.lock().unwrap_or_else(|p| p.into_inner());
+        let snap = health.telemetry(now_ms);
+        if snap.endpoints.is_empty() {
+            return true;
+        }
+        let cur_key = goat2_mesh::relay_health::canonical_relay_key(current_relay);
+        snap.endpoints.iter().any(|e| {
+            e.key != cur_key
+                && e.uplink.is_up()
+                && !matches!(
+                    e.circuit,
+                    goat2_mesh::relay_health::CircuitState::Open { .. }
+                )
+        })
+    }
+
+    /// Record a successful direct P2P upgrade/connection for `pen_node_id`.
+    pub fn record_direct_success(&self, pen_node_id: &str) {
+        self.no_direct_path_until
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(pen_node_id);
+        self.direct_diagnostics
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(pen_node_id.to_owned())
+            .or_default()
+            .record_success();
+    }
+
+    /// Record a structured direct-path failure reason for `pen_node_id`.
+    pub fn record_direct_failure(&self, pen_node_id: &str, reason: DirectFailureReason) {
+        if reason == DirectFailureReason::NoDirectAddress {
+            let until = tokio::time::Instant::now() + NO_DIRECT_PATH_CACHE_TTL;
+            self.no_direct_path_until
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(pen_node_id.to_owned(), until);
+        }
+        self.direct_diagnostics
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(pen_node_id.to_owned())
+            .or_default()
+            .record_failure(reason);
+    }
+
+    /// True while `pen_node_id` is in its bounded `no_direct_path` negative-cache window.
+    pub(super) fn direct_upgrade_cached_absent(&self, pen_node_id: &str) -> bool {
+        let now = tokio::time::Instant::now();
+        let mut cache = self
+            .no_direct_path_until
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        match cache.get(pen_node_id).copied() {
+            Some(until) if now < until => true,
+            Some(_) => {
+                cache.remove(pen_node_id);
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// Clear `no_direct_path` negative caches and wake relayed links to re-probe direct paths
+    /// immediately (e.g. after `DirectMode` transitions from `Off` to `Tailnet`/`Lan`).
+    pub fn notify_direct_mode_changed(&self) {
+        self.no_direct_path_until
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.direct_upgrade_wake.notify_waiters();
+    }
+
+    /// Structured direct-path diagnostics for a specific Pen node id.
+    pub fn direct_diagnostics_for_node(&self, pen_node_id: &str) -> DirectFailureDiagnostics {
+        self.direct_diagnostics
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(pen_node_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Aggregate structured direct-path diagnostics summed across all tracked peers.
+    pub fn aggregate_direct_diagnostics(&self) -> DirectFailureDiagnostics {
+        let map = self
+            .direct_diagnostics
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let mut total = DirectFailureDiagnostics::default();
+        for entry in map.values() {
+            total.merge(entry);
+        }
+        total
     }
 
     /// Clear a Pen node's active transport path and active relay URL on disconnect while keeping
@@ -286,5 +516,132 @@ impl PenLinks {
                 goat2_fleet::project_fleet_machine_telemetry(&machine, drain_state, Some(relay))
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod ha_and_direct_tests {
+    use super::*;
+    use goat2_contracts::MeshHello;
+    use goat2_mesh::relay_health::CircuitState;
+    use goat2_pen_proto::relay_roles::{RelayRole, RelayRoles};
+
+    const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const T: &str = "2026-12-11T00:00:00Z";
+
+    struct NeverConnect;
+    impl PeerTransport for NeverConnect {
+        fn open(&self, _target: ServiceTarget) -> TransportFuture {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[tokio::test]
+    async fn multi_relay_ha_telemetry_demotes_lost_relay_and_tracks_direct_diagnostics() {
+        let bindings = Arc::new(Bindings::in_memory());
+        bindings.check_and_bind("device-a", A, T).unwrap();
+        let pen = PenLinks::with_transport(
+            Arc::new(NeverConnect),
+            "self".into(),
+            RemoteLinks::new(),
+            bindings,
+            Arc::new(IdentityAlerts::default()),
+            None,
+        );
+        pen.sync(&[SnapshotMember {
+            node_id: A.into(),
+            noise_pub: "x".into(),
+            name: "Peer".into(),
+            online: true,
+        }]);
+        pen.set_machine_interest(1, None, "device-a", MachineInterest::Focus)
+            .unwrap();
+        let link_gen = pen.members.lock().unwrap().get(A).unwrap().link_gen;
+        let conn_gen = pen
+            .on_link_connected(
+                A,
+                "device-a",
+                link_gen,
+                PeerHello {
+                    hello: MeshHello {
+                        protocol_version: 1,
+                        min_protocol_version: 1,
+                        capabilities: vec!["cards".into()],
+                        host_version: "1".into(),
+                    },
+                    machine: MachineRef {
+                        node_id: "device-a".into(),
+                        name: "Peer".into(),
+                    },
+                },
+            )
+            .unwrap();
+        pen.on_link_path(
+            A,
+            link_gen,
+            conn_gen,
+            &PenPath::Relay(Some("https://r1.example".into())),
+        );
+        pen.record_relay_dial_success("https://r1.example", Duration::from_millis(30));
+        pen.record_relay_dial_success("https://r2.example", Duration::from_millis(60));
+        let mut roles = RelayRoles::new();
+        roles.set("https://sb.example", RelayRole::Standby);
+
+        assert_eq!(
+            pen.retire_links_on_lost_relays(&["https://r1.example".into()]),
+            vec![A.to_owned()]
+        );
+        let ranked = pen.ranked_relays(
+            &[
+                SnapshotRelay {
+                    url: "https://r1.example".into(),
+                    uplink: "connecting".into(),
+                },
+                SnapshotRelay {
+                    url: "https://r2.example".into(),
+                    uplink: "up".into(),
+                },
+                SnapshotRelay {
+                    url: "https://sb.example".into(),
+                    uplink: "up".into(),
+                },
+            ],
+            &roles,
+        );
+        assert_eq!(ranked[0], "https://r2.example");
+        assert_eq!(ranked[2], "https://r1.example");
+        let tel = pen.relay_health_telemetry();
+        assert_eq!(tel.failovers, 1);
+        assert_eq!(tel.last_failover_reason, Some(FailoverReason::UplinkLost));
+
+        pen.sync_relays(&[
+            SnapshotRelay {
+                url: "https://r1.example".into(),
+                uplink: "up".into(),
+            },
+            SnapshotRelay {
+                url: "https://r2.example".into(),
+                uplink: "up".into(),
+            },
+        ]);
+        pen.record_relay_dial_success("https://r1.example", Duration::from_millis(20));
+        let recovered = pen.relay_health_telemetry();
+        assert!(
+            recovered
+                .endpoints
+                .iter()
+                .any(|e| e.url == "https://r1.example" && e.circuit == CircuitState::Closed)
+        );
+        assert!(recovered.recoveries >= 1);
+
+        pen.record_direct_failure(A, DirectFailureReason::NoDirectAddress);
+        assert!(pen.direct_upgrade_cached_absent(A));
+        assert_eq!(pen.direct_diagnostics_for_node(A).no_direct_address, 1);
+        pen.notify_direct_mode_changed();
+        assert!(!pen.direct_upgrade_cached_absent(A));
+        pen.record_direct_success(A);
+        assert_eq!(pen.aggregate_direct_diagnostics().successes, 1);
+        assert_eq!(pen.aggregate_direct_diagnostics().hit_rate(), Some(0.5));
+        pen.stop();
     }
 }

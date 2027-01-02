@@ -1,0 +1,842 @@
+//! Health-scored multi-relay selection, EWMA latency tracking, circuit-breaker backoff, and
+//! seamless failover state for Pen 2 meshes (Issue #7114).
+//!
+//! Pure Layer-0 logic with explicit monotonic millisecond timestamps so callers can run
+//! deterministic tests without real clocks or background timers. Single-relay configurations
+//! take an O(1) fast path while still recording health and failover telemetry.
+
+use std::collections::{BTreeMap, HashSet};
+
+use crate::pen::SnapshotRelay;
+
+/// Operational role of a configured relay endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RelayRole {
+    /// Preferred active relay.
+    Primary,
+    /// Backup relay preferred only when primary relays are unavailable or circuit-broken.
+    Standby,
+}
+
+/// Observed Pen uplink status for a relay endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RelayUplink {
+    Up,
+    Connecting,
+    Replaced,
+    Unknown,
+}
+
+impl RelayUplink {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim() {
+            "up" => Self::Up,
+            "connecting" => Self::Connecting,
+            "replaced" => Self::Replaced,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub fn is_up(self) -> bool {
+        matches!(self, Self::Up)
+    }
+}
+
+/// Circuit-breaker state of a relay endpoint at a given timestamp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CircuitState {
+    Closed,
+    Open { until_ms: u64 },
+    HalfOpen,
+}
+
+/// Why a failover away from a relay occurred.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FailoverReason {
+    UplinkLost,
+    CircuitOpened,
+    HighLatency,
+    PrimaryRecovered,
+}
+
+/// Candidate input fed into [`RelaySelector::rank_candidates`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelayCandidate {
+    pub url: String,
+    pub role: RelayRole,
+    pub uplink: RelayUplink,
+}
+
+impl RelayCandidate {
+    pub fn from_snapshot(relay: &SnapshotRelay, role: RelayRole) -> Self {
+        Self {
+            url: relay.url.clone(),
+            role,
+            uplink: RelayUplink::parse(&relay.uplink),
+        }
+    }
+}
+
+/// Tunable parameters for [`RelaySelector`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RelayHealthConfig {
+    /// EWMA smoothing factor in `(0.0, 1.0]`.
+    pub ewma_alpha: f64,
+    /// Consecutive failures before tripping the circuit breaker open.
+    pub failure_threshold: u32,
+    /// Initial open-circuit backoff duration in milliseconds.
+    pub circuit_base_ms: u64,
+    /// Upper bound on exponential circuit-breaker backoff in milliseconds.
+    pub circuit_max_ms: u64,
+    /// Latency penalty (ms) added per consecutive failure while still closed.
+    pub failure_penalty_ms: f64,
+    /// EWMA latency (ms) above which a relay is considered degraded.
+    pub degraded_latency_ms: f64,
+    /// Minimum relative score improvement required before proactively switching away from a
+    /// healthy active relay (prevents flap on minor RTT jitter).
+    pub switch_hysteresis_ratio: f64,
+    /// Minimum interval (ms) between proactive latency-driven failovers.
+    pub min_switch_interval_ms: u64,
+}
+
+impl Default for RelayHealthConfig {
+    fn default() -> Self {
+        Self {
+            ewma_alpha: 0.25,
+            failure_threshold: 3,
+            circuit_base_ms: 15_000,
+            circuit_max_ms: 300_000,
+            failure_penalty_ms: 250.0,
+            degraded_latency_ms: 800.0,
+            switch_hysteresis_ratio: 0.20,
+            min_switch_interval_ms: 15_000,
+        }
+    }
+}
+
+/// Canonical relay identity key used across snapshot, path-line, and invite normalization:
+/// lowercase, trimmed, trailing slashes stripped, and default `:443` stripped on `https`/`wss`.
+pub fn canonical_relay_key(url: &str) -> String {
+    let trimmed = url.trim().trim_end_matches('/');
+    let lower = trimmed.to_ascii_lowercase();
+    let Some((scheme, rest)) = lower.split_once("://") else {
+        return lower;
+    };
+    if matches!(scheme, "https" | "wss") {
+        let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+        if let Some(host) = authority.strip_suffix(":443") {
+            return format!("{scheme}://{host}{path}");
+        }
+    }
+    lower
+}
+
+/// Ranked candidate returned by [`RelaySelector::rank_candidates`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct RankedRelay {
+    pub url: String,
+    pub role: RelayRole,
+    pub uplink: RelayUplink,
+    pub circuit: CircuitState,
+    pub ewma_latency_ms: Option<f64>,
+    pub score: f64,
+}
+
+/// Per-relay health snapshot for host diagnostics and fleet telemetry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RelayEndpointSnapshot {
+    pub key: String,
+    pub url: String,
+    pub uplink: RelayUplink,
+    pub circuit: CircuitState,
+    pub ewma_latency_ms: Option<f64>,
+    pub samples: u64,
+    pub consecutive_failures: u32,
+    pub total_failures: u64,
+    pub circuit_opens: u64,
+    pub recoveries: u64,
+}
+
+/// Aggregate multi-relay health and failover telemetry.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RelayFailoverTelemetry {
+    pub endpoints: Vec<RelayEndpointSnapshot>,
+    pub failovers: u64,
+    pub uplink_losses: u64,
+    pub circuit_opens: u64,
+    pub recoveries: u64,
+    pub last_failover_reason: Option<FailoverReason>,
+    pub last_failover_from: Option<String>,
+    pub last_failover_to: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct EndpointHealth {
+    url: String,
+    uplink: RelayUplink,
+    ewma_latency_ms: Option<f64>,
+    samples: u64,
+    consecutive_failures: u32,
+    total_failures: u64,
+    trip_streak: u32,
+    open_until_ms: Option<u64>,
+    circuit_opens: u64,
+    recoveries: u64,
+    last_updated_ms: u64,
+}
+
+impl EndpointHealth {
+    fn new(url: &str, now_ms: u64) -> Self {
+        Self {
+            url: url.trim().to_owned(),
+            uplink: RelayUplink::Unknown,
+            ewma_latency_ms: None,
+            samples: 0,
+            consecutive_failures: 0,
+            total_failures: 0,
+            trip_streak: 0,
+            open_until_ms: None,
+            circuit_opens: 0,
+            recoveries: 0,
+            last_updated_ms: now_ms,
+        }
+    }
+
+    fn circuit_at(&self, now_ms: u64) -> CircuitState {
+        match self.open_until_ms {
+            None => CircuitState::Closed,
+            Some(until_ms) if now_ms < until_ms => CircuitState::Open { until_ms },
+            Some(_) => CircuitState::HalfOpen,
+        }
+    }
+}
+
+/// Health-scored multi-relay candidate selector with EWMA latency + exponential circuit-breaker
+/// backoff and hysteresis-guarded failover decisions.
+#[derive(Debug, Clone)]
+pub struct RelaySelector {
+    config: RelayHealthConfig,
+    endpoints: BTreeMap<String, EndpointHealth>,
+    failovers: u64,
+    uplink_losses: u64,
+    circuit_opens: u64,
+    recoveries: u64,
+    last_failover_ms: Option<u64>,
+    last_failover_reason: Option<FailoverReason>,
+    last_failover_from: Option<String>,
+    last_failover_to: Option<String>,
+}
+
+impl Default for RelaySelector {
+    fn default() -> Self {
+        Self::new(RelayHealthConfig::default())
+    }
+}
+
+impl RelaySelector {
+    pub fn new(config: RelayHealthConfig) -> Self {
+        let mut cfg = config;
+        if !cfg.ewma_alpha.is_finite() || cfg.ewma_alpha <= 0.0 || cfg.ewma_alpha > 1.0 {
+            cfg.ewma_alpha = RelayHealthConfig::default().ewma_alpha;
+        }
+        cfg.failure_threshold = cfg.failure_threshold.max(1);
+        cfg.circuit_base_ms = cfg.circuit_base_ms.max(1);
+        cfg.circuit_max_ms = cfg.circuit_max_ms.max(cfg.circuit_base_ms);
+        Self {
+            config: cfg,
+            endpoints: BTreeMap::new(),
+            failovers: 0,
+            uplink_losses: 0,
+            circuit_opens: 0,
+            recoveries: 0,
+            last_failover_ms: None,
+            last_failover_reason: None,
+            last_failover_from: None,
+            last_failover_to: None,
+        }
+    }
+
+    pub fn config(&self) -> RelayHealthConfig {
+        self.config
+    }
+
+    fn entry_mut(&mut self, url: &str, now_ms: u64) -> &mut EndpointHealth {
+        let key = canonical_relay_key(url);
+        let entry = self
+            .endpoints
+            .entry(key)
+            .or_insert_with(|| EndpointHealth::new(url, now_ms));
+        if entry.url.is_empty() && !url.trim().is_empty() {
+            entry.url = url.trim().to_owned();
+        }
+        entry.last_updated_ms = now_ms;
+        entry
+    }
+
+    /// Synchronize observed Pen snapshot uplinks. Returns canonical URLs whose uplink just
+    /// transitioned out of `Up` (or disappeared while previously `Up`).
+    pub fn sync_uplinks(&mut self, relays: &[SnapshotRelay], now_ms: u64) -> Vec<String> {
+        let mut seen = HashSet::with_capacity(relays.len());
+        let mut lost = Vec::new();
+        for relay in relays {
+            let key = canonical_relay_key(&relay.url);
+            if key.is_empty() {
+                continue;
+            }
+            seen.insert(key.clone());
+            let next_uplink = RelayUplink::parse(&relay.uplink);
+            let entry = self
+                .endpoints
+                .entry(key)
+                .or_insert_with(|| EndpointHealth::new(&relay.url, now_ms));
+            let was_up = entry.uplink.is_up();
+            entry.url = relay.url.trim().to_owned();
+            entry.uplink = next_uplink;
+            entry.last_updated_ms = now_ms;
+            if was_up && !next_uplink.is_up() {
+                self.uplink_losses = self.uplink_losses.saturating_add(1);
+                lost.push(relay.url.clone());
+            } else if !was_up && next_uplink.is_up() && entry.open_until_ms.is_some() {
+                // Uplink came back up: allow an immediate half-open verification probe.
+                entry.open_until_ms = Some(now_ms);
+            }
+        }
+        for (key, entry) in self.endpoints.iter_mut() {
+            if !seen.contains(key) && entry.uplink.is_up() {
+                entry.uplink = RelayUplink::Connecting;
+                entry.last_updated_ms = now_ms;
+                self.uplink_losses = self.uplink_losses.saturating_add(1);
+                lost.push(entry.url.clone());
+            }
+        }
+        lost
+    }
+
+    /// Record a successful dial/round-trip over `url` with observed latency in milliseconds.
+    pub fn record_success(&mut self, url: &str, rtt_ms: f64, now_ms: u64) {
+        if url.trim().is_empty() {
+            return;
+        }
+        let alpha = self.config.ewma_alpha;
+        let sample = if rtt_ms.is_finite() && rtt_ms >= 0.0 {
+            rtt_ms
+        } else {
+            0.0
+        };
+        let mut recovered = false;
+        {
+            let entry = self.entry_mut(url, now_ms);
+            entry.ewma_latency_ms = Some(match entry.ewma_latency_ms {
+                Some(prev) => alpha * sample + (1.0 - alpha) * prev,
+                None => sample,
+            });
+            entry.samples = entry.samples.saturating_add(1);
+            entry.consecutive_failures = 0;
+            entry.trip_streak = 0;
+            if entry.open_until_ms.take().is_some() {
+                entry.recoveries = entry.recoveries.saturating_add(1);
+                recovered = true;
+            }
+            if entry.uplink == RelayUplink::Unknown {
+                entry.uplink = RelayUplink::Up;
+            }
+        }
+        if recovered {
+            self.recoveries = self.recoveries.saturating_add(1);
+        }
+    }
+
+    /// Record a dial/transport failure for `url`, advancing consecutive failures and tripping
+    /// the circuit breaker with exponential backoff when the threshold is reached (or when a
+    /// half-open recovery probe fails). Returns the resulting [`CircuitState`].
+    pub fn record_failure(&mut self, url: &str, now_ms: u64) -> CircuitState {
+        if url.trim().is_empty() {
+            return CircuitState::Closed;
+        }
+        let threshold = self.config.failure_threshold;
+        let base_ms = self.config.circuit_base_ms;
+        let max_ms = self.config.circuit_max_ms;
+        let mut opened_now = false;
+        let state = {
+            let entry = self.entry_mut(url, now_ms);
+            let prev_state = entry.circuit_at(now_ms);
+            entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
+            entry.total_failures = entry.total_failures.saturating_add(1);
+            let should_open = matches!(prev_state, CircuitState::HalfOpen)
+                || entry.consecutive_failures >= threshold;
+            if should_open {
+                let shift = entry.trip_streak.min(10);
+                let backoff = base_ms.saturating_mul(1u64 << shift).min(max_ms);
+                entry.trip_streak = entry.trip_streak.saturating_add(1);
+                let until_ms = now_ms.saturating_add(backoff);
+                entry.open_until_ms = Some(until_ms);
+                if !matches!(prev_state, CircuitState::Open { .. }) {
+                    entry.circuit_opens = entry.circuit_opens.saturating_add(1);
+                    opened_now = true;
+                }
+                CircuitState::Open { until_ms }
+            } else {
+                prev_state
+            }
+        };
+        if opened_now {
+            self.circuit_opens = self.circuit_opens.saturating_add(1);
+        }
+        state
+    }
+
+    /// Mark an uplink loss for `url` (e.g. from `retire_links_on_lost_relays`) and open a short
+    /// circuit-breaker cooldown so other healthy relays are selected immediately.
+    pub fn record_uplink_lost(&mut self, url: &str, now_ms: u64) {
+        if url.trim().is_empty() {
+            return;
+        }
+        let base_ms = self.config.circuit_base_ms;
+        let mut opened_now = false;
+        {
+            let entry = self.entry_mut(url, now_ms);
+            let was_open = matches!(entry.circuit_at(now_ms), CircuitState::Open { .. });
+            entry.uplink = RelayUplink::Connecting;
+            let until_ms = now_ms.saturating_add(base_ms);
+            entry.open_until_ms = Some(entry.open_until_ms.map_or(until_ms, |u| u.max(until_ms)));
+            if !was_open {
+                entry.circuit_opens = entry.circuit_opens.saturating_add(1);
+                opened_now = true;
+            }
+        }
+        self.uplink_losses = self.uplink_losses.saturating_add(1);
+        if opened_now {
+            self.circuit_opens = self.circuit_opens.saturating_add(1);
+        }
+    }
+
+    /// Record a failover event for telemetry and hysteresis pacing.
+    pub fn record_failover(
+        &mut self,
+        from_url: &str,
+        to_url: Option<&str>,
+        reason: FailoverReason,
+        now_ms: u64,
+    ) {
+        self.failovers = self.failovers.saturating_add(1);
+        self.last_failover_ms = Some(now_ms);
+        self.last_failover_reason = Some(reason);
+        self.last_failover_from = Some(from_url.to_owned());
+        self.last_failover_to = to_url.map(str::to_owned);
+    }
+
+    /// Inspect current circuit state of `url` at `now_ms`.
+    pub fn circuit_state(&self, url: &str, now_ms: u64) -> CircuitState {
+        self.endpoints
+            .get(&canonical_relay_key(url))
+            .map_or(CircuitState::Closed, |e| e.circuit_at(now_ms))
+    }
+
+    /// Inspect current EWMA latency (ms) of `url`, if observed.
+    pub fn ewma_latency_ms(&self, url: &str) -> Option<f64> {
+        self.endpoints
+            .get(&canonical_relay_key(url))
+            .and_then(|e| e.ewma_latency_ms)
+    }
+
+    /// Rank relay candidates in selection order.
+    ///
+    /// - **Single-relay fast path**: `<= 1` candidate returns immediately without composite
+    ///   sorting overhead.
+    /// - **Multi-relay HA**: deduplicates by canonical relay key, places healthy `Up` primaries
+    ///   ahead of half-open primaries, healthy `Up` standbys ahead of down/open primaries, and
+    ///   falls back to earliest-expiry open relays if every relay is circuit-broken so callers
+    ///   never deadlock on an empty list.
+    pub fn rank_candidates(&self, candidates: &[RelayCandidate], now_ms: u64) -> Vec<RankedRelay> {
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+        if candidates.len() == 1 {
+            let c = &candidates[0];
+            let (circuit, ewma, uplink) = self.effective_state(c, now_ms);
+            return vec![RankedRelay {
+                url: c.url.clone(),
+                role: c.role,
+                uplink,
+                circuit,
+                ewma_latency_ms: ewma,
+                score: ewma.unwrap_or(0.0),
+            }];
+        }
+
+        let mut seen = HashSet::with_capacity(candidates.len());
+        let mut ranked: Vec<(u8, f64, u64, usize, RankedRelay)> =
+            Vec::with_capacity(candidates.len());
+        for (idx, c) in candidates.iter().enumerate() {
+            let key = canonical_relay_key(&c.url);
+            if key.is_empty() || !seen.insert(key.clone()) {
+                continue;
+            }
+            let entry = self.endpoints.get(&key);
+            let (circuit, ewma, uplink) = self.effective_state(c, now_ms);
+            let failures = entry.map_or(0, |e| e.consecutive_failures);
+            let tier = selection_tier(
+                c.role,
+                uplink,
+                circuit,
+                ewma,
+                self.config.degraded_latency_ms,
+            );
+            let score =
+                ewma.unwrap_or(100.0) + f64::from(failures) * self.config.failure_penalty_ms;
+            let open_until = match circuit {
+                CircuitState::Open { until_ms } => until_ms,
+                _ => 0,
+            };
+            ranked.push((
+                tier,
+                score,
+                open_until,
+                idx,
+                RankedRelay {
+                    url: c.url.clone(),
+                    role: c.role,
+                    uplink,
+                    circuit,
+                    ewma_latency_ms: ewma,
+                    score,
+                },
+            ));
+        }
+
+        ranked.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| a.1.total_cmp(&b.1))
+                .then_with(|| a.3.cmp(&b.3))
+        });
+        ranked.into_iter().map(|(_, _, _, _, item)| item).collect()
+    }
+
+    /// Decide whether a link currently pinned on `current_relay` should seamlessly fail over to
+    /// a better candidate in `candidates`. Applies hysteresis for latency-only differences so
+    /// minor RTT jitter never triggers detach/reattach flapping.
+    pub fn should_failover(
+        &self,
+        current_relay: &str,
+        candidates: &[RelayCandidate],
+        now_ms: u64,
+    ) -> Option<(String, FailoverReason)> {
+        let ranked = self.rank_candidates(candidates, now_ms);
+        let best = ranked.first()?;
+        let cur_key = canonical_relay_key(current_relay);
+        if canonical_relay_key(&best.url) == cur_key {
+            return None;
+        }
+        let cur = ranked
+            .iter()
+            .find(|r| canonical_relay_key(&r.url) == cur_key);
+        let Some(cur) = cur else {
+            return Some((best.url.clone(), FailoverReason::UplinkLost));
+        };
+        if !cur.uplink.is_up() && best.uplink.is_up() {
+            return Some((best.url.clone(), FailoverReason::UplinkLost));
+        }
+        if matches!(cur.circuit, CircuitState::Open { .. })
+            && !matches!(best.circuit, CircuitState::Open { .. })
+        {
+            return Some((best.url.clone(), FailoverReason::CircuitOpened));
+        }
+        if cur.role == RelayRole::Standby
+            && best.role == RelayRole::Primary
+            && best.uplink.is_up()
+            && matches!(best.circuit, CircuitState::Closed | CircuitState::HalfOpen)
+        {
+            return Some((best.url.clone(), FailoverReason::PrimaryRecovered));
+        }
+        // Proactive latency failover requires hysteresis + cooldown.
+        if let Some(last_ms) = self.last_failover_ms
+            && now_ms.saturating_sub(last_ms) < self.config.min_switch_interval_ms
+        {
+            return None;
+        }
+        if let (Some(cur_rtt), Some(best_rtt)) = (cur.ewma_latency_ms, best.ewma_latency_ms)
+            && cur_rtt >= self.config.degraded_latency_ms
+            && best_rtt <= cur_rtt * (1.0 - self.config.switch_hysteresis_ratio)
+        {
+            return Some((best.url.clone(), FailoverReason::HighLatency));
+        }
+        None
+    }
+
+    /// Snapshot all tracked relay endpoints and failover counters.
+    pub fn telemetry(&self, now_ms: u64) -> RelayFailoverTelemetry {
+        let endpoints = self
+            .endpoints
+            .iter()
+            .map(|(key, e)| RelayEndpointSnapshot {
+                key: key.clone(),
+                url: e.url.clone(),
+                uplink: e.uplink,
+                circuit: e.circuit_at(now_ms),
+                ewma_latency_ms: e.ewma_latency_ms,
+                samples: e.samples,
+                consecutive_failures: e.consecutive_failures,
+                total_failures: e.total_failures,
+                circuit_opens: e.circuit_opens,
+                recoveries: e.recoveries,
+            })
+            .collect();
+        RelayFailoverTelemetry {
+            endpoints,
+            failovers: self.failovers,
+            uplink_losses: self.uplink_losses,
+            circuit_opens: self.circuit_opens,
+            recoveries: self.recoveries,
+            last_failover_reason: self.last_failover_reason,
+            last_failover_from: self.last_failover_from.clone(),
+            last_failover_to: self.last_failover_to.clone(),
+        }
+    }
+
+    fn effective_state(
+        &self,
+        candidate: &RelayCandidate,
+        now_ms: u64,
+    ) -> (CircuitState, Option<f64>, RelayUplink) {
+        let entry = self.endpoints.get(&canonical_relay_key(&candidate.url));
+        let circuit = entry.map_or(CircuitState::Closed, |e| e.circuit_at(now_ms));
+        let ewma = entry.and_then(|e| e.ewma_latency_ms);
+        let uplink = match candidate.uplink {
+            RelayUplink::Unknown => entry.map_or(RelayUplink::Unknown, |e| e.uplink),
+            explicit => explicit,
+        };
+        (circuit, ewma, uplink)
+    }
+}
+
+fn selection_tier(
+    role: RelayRole,
+    uplink: RelayUplink,
+    circuit: CircuitState,
+    ewma: Option<f64>,
+    degraded_latency_ms: f64,
+) -> u8 {
+    let degraded = ewma.is_some_and(|ms| ms >= degraded_latency_ms);
+    match (role, uplink, circuit, degraded) {
+        // Healthy, low-latency, closed-circuit primaries win first.
+        (RelayRole::Primary, RelayUplink::Up, CircuitState::Closed, false) => 0,
+        // Half-open primary ready for a recovery probe.
+        (RelayRole::Primary, RelayUplink::Up, CircuitState::HalfOpen, _) => 1,
+        // Healthy primary with high latency still outranks standby unless standby is healthy,
+        // wait: a healthy low-latency standby beats a degraded primary so multi-relay HA can shift
+        // load off a saturated primary.
+        (RelayRole::Standby, RelayUplink::Up, CircuitState::Closed, false) => 2,
+        (RelayRole::Primary, RelayUplink::Up, CircuitState::Closed, true) => 3,
+        (RelayRole::Standby, RelayUplink::Up, CircuitState::HalfOpen, _) => 4,
+        (RelayRole::Standby, RelayUplink::Up, CircuitState::Closed, true) => 5,
+        // Unknown uplink (e.g. invite list before snapshot) with closed/half-open circuit.
+        (
+            RelayRole::Primary,
+            RelayUplink::Unknown,
+            CircuitState::Closed | CircuitState::HalfOpen,
+            _,
+        ) => 6,
+        (
+            RelayRole::Standby,
+            RelayUplink::Unknown,
+            CircuitState::Closed | CircuitState::HalfOpen,
+            _,
+        ) => 7,
+        // Connecting/replaced uplinks that have not tripped the circuit breaker.
+        (
+            RelayRole::Primary,
+            RelayUplink::Connecting | RelayUplink::Replaced,
+            CircuitState::Closed | CircuitState::HalfOpen,
+            _,
+        ) => 8,
+        (
+            RelayRole::Standby,
+            RelayUplink::Connecting | RelayUplink::Replaced,
+            CircuitState::Closed | CircuitState::HalfOpen,
+            _,
+        ) => 9,
+        // Open-circuit fallback (sorted by earliest cooldown expiry in rank_candidates).
+        (RelayRole::Primary, _, CircuitState::Open { .. }, _) => 10,
+        (RelayRole::Standby, _, CircuitState::Open { .. }, _) => 11,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cand(url: &str, role: RelayRole, uplink: RelayUplink) -> RelayCandidate {
+        RelayCandidate {
+            url: url.to_owned(),
+            role,
+            uplink,
+        }
+    }
+
+    #[test]
+    fn single_relay_fast_path_preserves_config() {
+        let sel = RelaySelector::default();
+        let ranked = sel.rank_candidates(
+            &[cand(
+                "https://r1.example",
+                RelayRole::Primary,
+                RelayUplink::Up,
+            )],
+            1_000,
+        );
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].url, "https://r1.example");
+        assert_eq!(ranked[0].circuit, CircuitState::Closed);
+    }
+
+    #[test]
+    fn multi_relay_ranks_by_ewma_latency_and_demotes_open_circuit() {
+        let mut sel = RelaySelector::default();
+        sel.record_success("https://r1.example", 180.0, 1_000);
+        sel.record_success("https://r2.example", 35.0, 1_000);
+        let cands = vec![
+            cand("https://r1.example", RelayRole::Primary, RelayUplink::Up),
+            cand("https://r2.example", RelayRole::Primary, RelayUplink::Up),
+            cand("https://sb.example", RelayRole::Standby, RelayUplink::Up),
+        ];
+        let ranked = sel.rank_candidates(&cands, 1_000);
+        assert_eq!(ranked[0].url, "https://r2.example");
+        assert_eq!(ranked[1].url, "https://r1.example");
+        assert_eq!(ranked[2].url, "https://sb.example");
+
+        // Trip r2's circuit breaker (3 consecutive failures).
+        for i in 0..3 {
+            sel.record_failure("https://r2.example", 2_000 + i * 100);
+        }
+        assert!(matches!(
+            sel.circuit_state("https://r2.example", 2_500),
+            CircuitState::Open { .. }
+        ));
+        let after_trip = sel.rank_candidates(&cands, 2_500);
+        assert_eq!(after_trip[0].url, "https://r1.example");
+        assert_eq!(after_trip[1].url, "https://sb.example");
+        assert_eq!(after_trip[2].url, "https://r2.example");
+
+        // After cooldown expires, r2 enters HalfOpen and recovers on success.
+        assert_eq!(
+            sel.circuit_state("https://r2.example", 20_000),
+            CircuitState::HalfOpen
+        );
+        sel.record_success("https://r2.example", 25.0, 20_000);
+        assert_eq!(
+            sel.circuit_state("https://r2.example", 20_000),
+            CircuitState::Closed
+        );
+        let recovered = sel.rank_candidates(&cands, 20_000);
+        assert_eq!(recovered[0].url, "https://r2.example");
+        assert_eq!(sel.telemetry(20_000).recoveries, 1);
+    }
+
+    #[test]
+    fn healthy_standby_outranks_down_primaries_and_all_open_still_picks_earliest() {
+        let mut sel = RelaySelector::default();
+        let cands = vec![
+            cand(
+                "https://p1.example",
+                RelayRole::Primary,
+                RelayUplink::Connecting,
+            ),
+            cand(
+                "https://p2.example",
+                RelayRole::Primary,
+                RelayUplink::Replaced,
+            ),
+            cand("https://sb.example", RelayRole::Standby, RelayUplink::Up),
+        ];
+        let ranked = sel.rank_candidates(&cands, 1_000);
+        assert_eq!(ranked[0].url, "https://sb.example");
+
+        // When all relays are open, earliest cooldown expiry is returned (never empty).
+        for _ in 0..3 {
+            sel.record_failure("https://p1.example", 1_000);
+        }
+        for _ in 0..3 {
+            sel.record_failure("https://p2.example", 5_000);
+        }
+        for _ in 0..3 {
+            sel.record_failure("https://sb.example", 6_000);
+        }
+        let all_open = sel.rank_candidates(&cands, 7_000);
+        assert_eq!(all_open.len(), 3);
+        assert_eq!(all_open[0].url, "https://p1.example");
+    }
+
+    #[test]
+    fn failover_hysteresis_avoids_jitter_flaps_but_switches_on_degradation() {
+        let mut sel = RelaySelector::default();
+        sel.record_success("https://r1.example", 90.0, 1_000);
+        sel.record_success("https://r2.example", 80.0, 1_000);
+        let cands = vec![
+            cand("https://r1.example", RelayRole::Primary, RelayUplink::Up),
+            cand("https://r2.example", RelayRole::Primary, RelayUplink::Up),
+        ];
+        // Healthy small RTT difference -> stay pinned on r1.
+        assert_eq!(
+            sel.should_failover("https://r1.example", &cands, 2_000),
+            None
+        );
+
+        // Severe degradation on r1 (>800ms vs 80ms) -> failover to r2.
+        for i in 0..10 {
+            sel.record_success("https://r1.example", 1_200.0, 3_000 + i * 100);
+        }
+        assert_eq!(
+            sel.should_failover("https://r1.example", &cands, 5_000),
+            Some(("https://r2.example".into(), FailoverReason::HighLatency))
+        );
+    }
+
+    #[test]
+    fn sync_uplinks_normalizes_urls_detects_loss_and_enables_half_open_recovery() {
+        let mut sel = RelaySelector::default();
+        let snap = |pairs: &[(&str, &str)]| -> Vec<SnapshotRelay> {
+            pairs
+                .iter()
+                .map(|(url, uplink)| SnapshotRelay {
+                    url: (*url).to_owned(),
+                    uplink: (*uplink).to_owned(),
+                })
+                .collect()
+        };
+        assert!(
+            sel.sync_uplinks(
+                &snap(&[
+                    ("https://R1.Example:443/", "up"),
+                    ("https://r2.example", "up"),
+                ]),
+                1_000
+            )
+            .is_empty()
+        );
+        // Trip r1 circuit and lose uplink.
+        for i in 0..3 {
+            sel.record_failure("https://r1.example", 1_100 + i * 100);
+        }
+        let lost = sel.sync_uplinks(
+            &snap(&[
+                ("https://r1.example", "connecting"),
+                ("https://r2.example", "up"),
+            ]),
+            2_000,
+        );
+        assert_eq!(lost, vec!["https://r1.example"]);
+        // When r1 returns `up`, open circuit advances immediately to HalfOpen for verification.
+        assert!(
+            sel.sync_uplinks(
+                &snap(&[("https://r1.example", "up"), ("https://r2.example", "up"),]),
+                3_000
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            sel.circuit_state("https://r1.example", 3_000),
+            CircuitState::HalfOpen
+        );
+    }
+}

@@ -79,4 +79,55 @@ impl PeerTransport for EnabledPeerTransport {
         });
         Box::pin(async move { open.await.ok() })
     }
+
+    fn open_direct_diagnosed(&self, target: ServiceTarget) -> DiagnosedDirectTransportFuture {
+        let weak = self.links.clone();
+        let inner = self.inner.clone();
+        let device = self.device.clone();
+        let node = self.node.clone();
+        let generation = self.member_gen;
+        Box::pin(async move {
+            let links = weak.upgrade().ok_or(DirectFailureReason::CommitRejected)?;
+            let mut changed = links.state_tx.subscribe();
+            if target.node_id != node || !links.is_valid_rpc_incarnation(&node, &device, generation)
+            {
+                return Err(DirectFailureReason::CommitRejected);
+            }
+            let opening = inner.open_direct_diagnosed(target);
+            tokio::pin!(opening);
+            let (mut stream, path) = loop {
+                tokio::select! {
+                    result = &mut opening => break result?,
+                    result = changed.changed() => {
+                        if result.is_err()
+                            || !links.is_valid_rpc_incarnation(&node, &device, generation)
+                        {
+                            return Err(DirectFailureReason::CommitRejected);
+                        }
+                    }
+                }
+            };
+            if !links.is_valid_rpc_incarnation(&node, &device, generation) {
+                return Err(DirectFailureReason::CommitRejected);
+            }
+            let (client, mut bridge) = tokio::io::duplex(64 * 1024);
+            tokio::spawn(async move {
+                let copy = tokio::io::copy_bidirectional(&mut bridge, &mut stream);
+                tokio::pin!(copy);
+                loop {
+                    tokio::select! {
+                        _ = &mut copy => break,
+                        result = changed.changed() => {
+                            if result.is_err()
+                                || !links.is_valid_rpc_incarnation(&node, &device, generation)
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+            Ok((Box::pin(client) as PeerIo, path))
+        })
+    }
 }

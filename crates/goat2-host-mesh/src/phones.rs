@@ -345,7 +345,7 @@ impl Phones {
 
 #[path = "phones_relays.rs"]
 mod relays;
-pub use relays::allowed_relays;
+pub use relays::{allowed_relays, select_with_health};
 
 #[path = "phones_room_revocations.rs"]
 mod room_revocations;

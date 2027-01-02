@@ -30,9 +30,23 @@ impl PenLinks {
     /// instead of sitting on a dead one until the silence timeout. Links on other relays or direct are untouched.
     /// Returns the retired members' Pen node ids.
     pub fn retire_links_on_lost_relays(self: &Arc<Self>, lost: &[String]) -> Vec<String> {
-        let lost: HashSet<String> = lost.iter().map(|u| relay_key(u)).collect();
+        let lost_urls: Vec<String> = lost
+            .iter()
+            .filter(|u| !u.trim().is_empty())
+            .cloned()
+            .collect();
+        let lost: HashSet<String> = lost_urls.iter().map(|u| relay_key(u)).collect();
         if lost.is_empty() {
             return Vec::new();
+        }
+        // Always record uplink loss in the leaf-locked relay health scorer even if no link was
+        // actively pinned on the lost relay yet, so subsequent ranking demotes it immediately.
+        {
+            let now_ms = self.relay_now_ms();
+            let mut health = self.relay_health.lock().unwrap_or_else(|p| p.into_inner());
+            for url in &lost_urls {
+                health.record_uplink_lost(url, now_ms);
+            }
         }
         // A first read without the lock only skips the lock when nothing runs on a lost relay.
         if self.links_on_relays(&lost).is_empty() {
@@ -100,6 +114,13 @@ impl PenLinks {
             self.reconcile_links_locked();
         }
         if !retired.is_empty() {
+            {
+                let now_ms = self.relay_now_ms();
+                let mut health = self.relay_health.lock().unwrap_or_else(|p| p.into_inner());
+                for url in &lost_urls {
+                    health.record_failover(url, None, FailoverReason::UplinkLost, now_ms);
+                }
+            }
             tracing::info!(target: "goat2_host_mesh::pen_links",
                 members = retired.len(),
                 "relay lost its uplink: links through it dial again"

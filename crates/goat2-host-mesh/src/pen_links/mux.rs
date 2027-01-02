@@ -130,25 +130,35 @@ impl PenLinks {
             .admit_rpc_slot(pen_node_id, device_id, member_gen, tracker)
             .await
             .map_err(MuxFetchOutcome::Error)?;
-        let mut socket = match dial_path(&self.transport, target, PEER_MUX_PATH).await {
-            Ok(s) => s,
-            Err(LinkError::Refused) => {
-                let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
-                if pool.stopped
-                    || pool.active_members.get(pen_node_id).copied() != Some(member_gen)
-                    || pool.peer_gen.get(pen_node_id).copied().unwrap_or(0) != gen_before
-                {
-                    return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
+        let dial_started = std::time::Instant::now();
+        let (mut socket, session_path) =
+            match dial_path_with(&self.transport, target, PEER_MUX_PATH).await {
+                Ok(s) => s,
+                Err(LinkError::Refused) => {
+                    let mut pool = self.mux_pool.lock().unwrap_or_else(|p| p.into_inner());
+                    if pool.stopped
+                        || pool.active_members.get(pen_node_id).copied() != Some(member_gen)
+                        || pool.peer_gen.get(pen_node_id).copied().unwrap_or(0) != gen_before
+                    {
+                        return Err(MuxFetchOutcome::Error(PeerStatusError::NotFound));
+                    }
+                    pool.legacy_no_mux.insert(pen_node_id.to_owned());
+                    return Err(MuxFetchOutcome::FallbackLegacy);
                 }
-                pool.legacy_no_mux.insert(pen_node_id.to_owned());
-                return Err(MuxFetchOutcome::FallbackLegacy);
+                Err(e) => {
+                    return Err(MuxFetchOutcome::Error(PeerStatusError::Unreachable(
+                        e.to_string(),
+                    )));
+                }
+            };
+        if let Some(path_watch) = session_path
+            && let Some(seen) = path_watch.borrow().clone()
+        {
+            if let PenPath::Relay(Some(url)) = &seen {
+                self.record_relay_dial_success(url, dial_started.elapsed());
             }
-            Err(e) => {
-                return Err(MuxFetchOutcome::Error(PeerStatusError::Unreachable(
-                    e.to_string(),
-                )));
-            }
-        };
+            self.record_observed_path_hint(pen_node_id, &seen);
+        }
         let hello = self
             .read_rpc_hello(&mut socket, pen_node_id, device_id, member_gen, "mux")
             .await

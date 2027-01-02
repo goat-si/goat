@@ -12,6 +12,7 @@ pub mod live_heads;
 pub mod memory_sync;
 pub mod pen;
 pub mod port_scan;
+pub mod relay_health;
 pub mod remote;
 pub mod rollups;
 pub mod ssh_mux;

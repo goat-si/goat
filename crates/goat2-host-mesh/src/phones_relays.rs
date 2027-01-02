@@ -1,6 +1,8 @@
 //! Which of this machine's relays a pairing QR names.
 
 use super::{NodeInfo, PenChannel};
+use goat2_mesh::pen::SnapshotRelay;
+use goat2_mesh::relay_health::{RelayCandidate, RelayRole, RelaySelector};
 use goat2_pen_proto::relay_roles::RelayRoles;
 use goat2_pen_proto::wire::{ChannelTag, compiled_relay_roles, compiled_relays};
 
@@ -58,6 +60,41 @@ fn select<'a>(configured: &'a [String], allowed: &[String], roles: &RelayRoles) 
     relays
 }
 
+/// Health-scored invite relay selection: filters against `allowed` (deduplicated by relay host),
+/// ranks via [`RelaySelector`] so healthy `up` standbys outrank down or open-circuit primaries
+/// while healthy primaries still outrank standbys, and caps at [`QR_RELAYS`].
+pub fn select_with_health(
+    relays: &[SnapshotRelay],
+    allowed: &[String],
+    roles: &RelayRoles,
+    selector: &RelaySelector,
+    now_ms: u64,
+) -> Vec<String> {
+    let allowed_hosts: Vec<String> = allowed.iter().filter_map(|r| relay_host(r)).collect();
+    let mut seen: Vec<String> = Vec::new();
+    let mut candidates: Vec<RelayCandidate> = Vec::new();
+    for r in relays {
+        if let Some(host) = relay_host(&r.url)
+            && allowed_hosts.contains(&host)
+            && !seen.contains(&host)
+        {
+            seen.push(host);
+            let role = if roles.is_standby(&r.url) {
+                RelayRole::Standby
+            } else {
+                RelayRole::Primary
+            };
+            candidates.push(RelayCandidate::from_snapshot(r, role));
+        }
+    }
+    selector
+        .rank_candidates(&candidates, now_ms)
+        .into_iter()
+        .take(QR_RELAYS)
+        .map(|r| r.url)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,5 +130,33 @@ mod tests {
             select(&list(&[S, B, A]), &allowed, &RelayRoles::new()),
             [S, B]
         );
+    }
+
+    #[test]
+    fn health_scored_qr_selection_promotes_healthy_standby_over_down_or_open_primaries() {
+        let allowed = list(&[S, A, B]);
+        let mut roles = RelayRoles::new();
+        roles.set(S, RelayRole::Standby);
+        let mut selector = RelaySelector::default();
+        for _ in 0..3 {
+            selector.record_failure(A, 1_000);
+        }
+        let relays = vec![
+            SnapshotRelay {
+                url: A.into(),
+                uplink: "up".into(),
+            },
+            SnapshotRelay {
+                url: B.into(),
+                uplink: "connecting".into(),
+            },
+            SnapshotRelay {
+                url: S.into(),
+                uplink: "up".into(),
+            },
+        ];
+        let picked = select_with_health(&relays, &allowed, &roles, &selector, 1_500);
+        assert_eq!(picked[0], S);
+        assert_eq!(picked.len(), 2);
     }
 }
