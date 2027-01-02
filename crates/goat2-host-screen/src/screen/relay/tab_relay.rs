@@ -291,6 +291,7 @@ impl TabRelay {
                 tabs_listed: false,
                 capture_redaction: false,
                 field_writes: false,
+                holds: false,
             },
         )
     }

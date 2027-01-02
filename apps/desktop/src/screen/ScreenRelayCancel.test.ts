@@ -43,7 +43,7 @@ function leasePort(beforeLease: () => void) {
       effects.push(method);
       return { result: {}, receipt: { kind: "dispatched", requestId: requestId ?? "", ref: REF, at: 1 } };
     },
-    end() {},
+    hold: async () => undefined, end() {},
   };
   const port = {
     version: 1,

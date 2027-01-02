@@ -169,6 +169,15 @@ pub enum ScreenTabRequest {
         #[ts(optional)]
         #[schemars(with = "u32")]
         timeout_ms: Option<u32>,
+        /// Keep the button down this long. Not with a count or checked.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "u32", range(min = 1, max = 10000))]
+        hold_ms: Option<u32>,
     },
     /// Hover the pointer over an element, selector, or viewport point.
     Hover {
@@ -226,6 +235,15 @@ pub enum ScreenTabRequest {
         #[ts(optional)]
         #[schemars(with = "ScreenTabTarget")]
         target: Option<ScreenTabTarget>,
+        /// Keep the key down this long. The page sees one press and one release.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "u32", range(min = 1, max = 10000))]
+        hold_ms: Option<u32>,
     },
     /// Scroll the viewport or an optional target.
     Scroll {
