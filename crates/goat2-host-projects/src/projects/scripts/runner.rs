@@ -561,17 +561,22 @@ pub async fn run_shell_script_with_env(
             tree.terminate();
             let _ = child.kill().await;
             let _ = child.wait().await;
-            if tokio::time::timeout(EXIT_DRAIN, &mut drain_fut)
-                .await
-                .is_err()
-            {
-                out_abort.abort();
-                err_abort.abort();
-            }
+            let drain_err = match tokio::time::timeout(EXIT_DRAIN, &mut drain_fut).await {
+                Ok(Ok(())) => None,
+                Ok(Err(err)) => Some(err),
+                Err(_) => {
+                    out_abort.abort();
+                    err_abort.abort();
+                    None
+                }
+            };
             tree.close();
             {
                 let _st = state.lock().unwrap_or_else(|p| p.into_inner());
                 forward.store(false, Ordering::SeqCst);
+            }
+            if let Some(err) = drain_err {
+                return Err(err);
             }
             Ok(ScriptOutcome::TimedOut { duration: limit })
         }

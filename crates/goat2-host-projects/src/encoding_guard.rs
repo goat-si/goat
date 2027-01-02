@@ -263,10 +263,10 @@ fn detect_probe(buf: &[u8], eof: bool) -> Option<(StreamEncoding, usize)> {
             }
         }
     }
-    if ascii_le > 0 && ascii_be == 0 {
+    if ascii_le >= 2 && ascii_be == 0 {
         return Some((StreamEncoding::Utf16Le, 0));
     }
-    if ascii_be > 0 && ascii_le == 0 {
+    if ascii_be >= 2 && ascii_le == 0 {
         return Some((StreamEncoding::Utf16Be, 0));
     }
     if ascii_le != ascii_be && (eof || buf.len() >= 8) {
@@ -632,7 +632,24 @@ fn tokenize_for_alignment(text: &str) -> Vec<&str> {
         let is_delim = ch.is_ascii_whitespace()
             || matches!(
                 ch,
-                ',' | ';' | ':' | '(' | ')' | '[' | ']' | '{' | '}' | '='
+                ',' | ';'
+                    | ':'
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | '='
+                    | '/'
+                    | '\\'
+                    | '.'
+                    | '-'
+                    | '"'
+                    | '\''
+                    | '<'
+                    | '>'
+                    | '|'
             );
         if is_delim {
             if let Some(s) = start.take() {
@@ -671,9 +688,14 @@ fn measure_token_span_deltas(before: &str, after: &str) -> (EncodingCorruptionCo
             a_pos += 1;
             continue;
         }
+        // Only clean (uncorrupted) tokens may serve as forward alignment anchors so a newly
+        // introduced `U+FFFD` or mojibake token can never match an older damaged token elsewhere.
         let mut anchor = None;
         let search_limit = (b_pos + 64).min(b_toks.len());
         for (bi, &tok) in b_toks.iter().enumerate().take(search_limit).skip(b_pos) {
+            if measure_encoding_corruption(tok).total() > 0 {
+                continue;
+            }
             if let Some(positions) = after_index.get(tok)
                 && let Some(&ai) = positions
                     .iter()
@@ -749,18 +771,15 @@ fn measure_hunk_deltas(before: &str, after: &str) -> (EncodingCorruptionCounts, 
 
         let b_hunk = &b_lines[b_pos..b_end];
         let a_hunk = &a_lines[a_pos..a_end];
-        if b_hunk.len() == a_hunk.len() {
-            for (&bl, &al) in b_hunk.iter().zip(a_hunk.iter()) {
-                let (d_counts, d_prior) = measure_token_span_deltas(bl, al);
-                added.add_assign(d_counts);
-                corrupted_prior += d_prior;
-            }
-        } else {
-            let b_joined = b_hunk.join("\n");
-            let a_joined = a_hunk.join("\n");
-            let (d_counts, d_prior) = measure_token_span_deltas(&b_joined, &a_joined);
+        let paired = b_hunk.len().min(a_hunk.len());
+        for (&bl, &al) in b_hunk.iter().take(paired).zip(a_hunk.iter().take(paired)) {
+            let (d_counts, d_prior) = measure_token_span_deltas(bl, al);
             added.add_assign(d_counts);
             corrupted_prior += d_prior;
+        }
+        for &extra_line in a_hunk.iter().skip(paired) {
+            let a_pass1 = scan_single_mojibake(extra_line);
+            added.add_assign(counts_from_scan(extra_line, &a_pass1));
         }
         b_pos = b_end;
         a_pos = a_end;

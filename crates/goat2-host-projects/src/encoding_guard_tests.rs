@@ -95,7 +95,7 @@ fn streaming_decoder_detects_bomless_utf16_and_handles_odd_byte_newline_boundari
     // BOM-less UTF-16LE CJK whose first 4 bytes are pure ASCII (`你好\n` = 60 4f 7d 59 0a 00)
     // and Hangul starting with U+AC00 (`가나다\r\n` = 00 ac 98 b0 e4 b2 0d 00 0a 00) must decode
     // identically across every chunk size.
-    for sample in ["你好\n", "가나다\r\n"] {
+    for sample in ["你好\n", "가나다\r\n", "一二\r\n"] {
         let raw = encode_utf16_le(sample, false);
         for chunk_size in [1, 2, 3, 4, 5, 6, raw.len()] {
             let (decoded, enc) = decode_with_chunk_size(&raw, chunk_size);
@@ -211,6 +211,16 @@ fn mojibake_guard_is_baseline_relative_and_refuses_destructive_corruption() {
     );
     assert_eq!(unequal_hunk.verdict, EncodingGuardVerdict::Refuse);
     assert_eq!(unequal_hunk.added.replacement_chars, 1);
+
+    let replace_plus_new_line =
+        evaluate_file_edit_encoding(Some("old: \u{FFFD}\n"), "old: fixed\nnew: \u{FFFD}\n");
+    assert_eq!(replace_plus_new_line.verdict, EncodingGuardVerdict::Refuse);
+    assert_eq!(replace_plus_new_line.added.replacement_chars, 1);
+
+    let path_segment =
+        evaluate_file_edit_encoding(Some("docs/\u{FFFD}/한.txt"), "docs/fixed/\u{FFFD}.txt");
+    assert_eq!(path_segment.verdict, EncodingGuardVerdict::Refuse);
+    assert_eq!(path_segment.added.replacement_chars, 1);
 
     // Single isolated mojibake on a brand-new file produces Warn.
     let report = evaluate_file_edit_encoding(None, "note: cafÃ©");

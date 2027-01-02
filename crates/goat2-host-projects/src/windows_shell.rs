@@ -532,12 +532,16 @@ pub async fn run_windows_shell_command(
             tree.terminate();
             let _ = child.kill().await;
             let _ = child.wait().await;
-            if tokio::time::timeout(exit_drain, &mut drain_fut)
-                .await
-                .is_err()
-            {
-                stdout_abort.abort();
-                stderr_abort.abort();
+            match tokio::time::timeout(exit_drain, &mut drain_fut).await {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    tree.close();
+                    return Err(err);
+                }
+                Err(_) => {
+                    stdout_abort.abort();
+                    stderr_abort.abort();
+                }
             }
             None
         }
